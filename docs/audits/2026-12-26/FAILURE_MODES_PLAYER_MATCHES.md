@@ -15,3 +15,6 @@ Written on 26 December 2026. Tests: `tests/player-matches-page.test.mjs` (the nu
 | PM7 | The hosting serves a page made days ago: matches were played since | after a day the list is hidden before the code runs, then read, as today |
 | PM8 | The list's new read fails | the list stays; without one, today's message |
 | PM9 | The browser's own data (a followed player, the preferred season) in a page kept for everyone | the page is made from its address alone; a season not named keeps today's page, where the browser knows the visitor's |
+| PM10 | A page without its list (a career, a period, no season) pays for the one that has it: the layout waits for all the page's code before it asks for the catalogue | it starts as before; the layout leaves the page alone only for a route that brings its list, told by the route's segments (`app/providers.jsx`): the path differs between Vercel's render and the browser's |
+
+The top bar. Before, the bar that answered first (3.9 s on a slow phone) was the waiting frame's, thrown away with whatever was open in it when the page came: the one that stays answered at 4.7 s. Now there is one bar, at 5.0 s. The list in a `Suspense` boundary of its own changed nothing (measured): React wakes both in the same pass.

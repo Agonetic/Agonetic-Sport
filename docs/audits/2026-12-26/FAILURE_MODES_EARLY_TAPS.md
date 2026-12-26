@@ -28,7 +28,8 @@ less and less often.
   typed elsewhere, went back, left the page (a browser may keep it whole for the back button), a link led to another page or another club
   meanwhile, a window opened over the page, or ten seconds went by: nothing.
 - **ET-7.** Never replayed: a link and a field (the browser's own), a form's button (the browser sends the form: the clubs' first rows), a
-  favourite, a button that shows no state (`aria-selected`, `-pressed`, `-expanded`, `-haspopup`). The favourite and « Compare » are also drawn
+  favourite. A button that shows no state (`aria-selected`, `-pressed`, `-expanded`, `-haspopup`) has rules of its own: EI-6 and EI-7,
+  `FAILURE_MODES_EARLY_INPUT.md`. The favourite and « Compare » are also drawn
   off by the server: a tap on them makes no click. On the real site the server draws no button of its own for signing in, the account or the cookie
   bar; of the plans page, only the month / year switch; of the withdrawal page, its form's button.
 - **ET-8.** The code never comes: some two hundred looks at one tag, then nothing.
@@ -47,7 +48,5 @@ less and less often.
 
 ## What stays
 
-- Letters typed in the search field before the code are erased when it comes: 6 of 6 on a slow connection, 4 of 6 on an ordinary one. The field is
-  drawn on computers only, where the wait is a third of a second on a good line.
-- Buttons without a state (next page, sort a column, « All the matches ») are lost as before.
+- What is typed, and buttons without a state: `FAILURE_MODES_EARLY_INPUT.md`.
 - Nothing shows that the tap was heard until it is answered.

@@ -212,7 +212,9 @@ test("H1 the home's strip: places on the matches in play, the script after them,
 /** The match page's header as the server draws it at `now`, before any live read. The page's other parts are left out. */
 async function matchHeader(match, now) {
   const file = "components/MatchDetail.jsx", source = await fs.readFile(path.join(root, "dashboard/frontend/src", file), "utf8");
-  const only = (value) => new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => value) }), stubs = {};
+  // A module left out: its functions give `value`; its constants (another branch's too) can be read to any depth.
+  const constant = new Proxy({}, { get: () => constant }), stubs = {};
+  const only = (value) => new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : /^[A-Z][A-Z_]+$/.test(name) ? constant : () => value) });
   for (const [, name] of source.matchAll(/from "(\.\.?\/[^"]+)"/g))
     if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? only({}) : name.endsWith(".jsx") ? only(null) : await src(path.join("components", name));
   const { default: MatchDetail } = await compile(file, {

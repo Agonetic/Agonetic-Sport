@@ -6,7 +6,7 @@ import {
   isExplicitPublication,
   notifyPublicationChanged,
 } from "./publication-change.js";
-import { publicApiFetch } from "./public-api-fetch.js";
+import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { createResourceCache } from "./resource-cache.js";
 import { parisDay, shiftDay } from "./fixtures.js";
 
@@ -80,6 +80,7 @@ export async function competitionFixturePreview(
 // leaving cancels it.
 const seasons = createResourceCache({ maxEntries: 24 });
 const SEASON_UNSERVED = Symbol("season read unserved");
+const SEASON_UNAVAILABLE = Symbol("season read unavailable");
 const otherPublication = () =>
   Object.assign(new Error(PUBLICATION_UNAVAILABLE), {
     code: "PUBLICATION_CHANGED",
@@ -107,25 +108,34 @@ async function readSeasonNav(league, season, signal) {
 }
 
 // Pinned to the manifest's publication (GH129-i): the API refuses another (409), and an answer of another generation
-// (an edge holding an older one) is never kept under the one asked.
+// (an edge holding an older one) is never kept under the one asked. Without a generation, the current publication's:
+// one answer is of one publication, whichever it is.
 async function readSeason(league, season, generation, signal) {
   const response = await publicApiFetch(
     apiUrl(
       "/api/fixtures/season?" +
-        new URLSearchParams({ league, season, generation }),
+        new URLSearchParams({
+          league,
+          season,
+          ...(generation && { generation }),
+        }),
     ),
     { signal },
   );
   // A season longer than the read takes (413), invalid season format (400), or an API without it: fall back cleanly.
   if ([400, 404, 405, 413, 501].includes(response.status))
     return SEASON_UNSERVED;
+  // Read for no manifest, a base that could not give the whole season is asked for its pages, as it always was.
+  if (!generation && response.status >= 500 && !wasPublicApiThrottle(response))
+    return SEASON_UNAVAILABLE;
   if (response.status === 409) throw otherPublication();
   if (!response.ok)
     throw new Error("Données indisponibles (HTTP " + response.status + ").");
   const body = await response.json();
   if (!Array.isArray(body?.data?.matches) || body.meta?.generation == null)
     throw new Error("Page de rencontres invalide.");
-  if (String(body.meta.generation) !== generation) throw otherPublication();
+  if (generation && String(body.meta.generation) !== generation)
+    throw otherPublication();
   return [body.data];
 }
 
@@ -202,10 +212,20 @@ export async function completeFixtures(
       tell();
     }
   }
+  // A cup's reader names no manifest (cup-worker-client.js): its season came fifty matches at a time, each page waiting
+  // for the one before it (five for the Champions League, nine for the Conference League).
+  let unavailable = false;
+  if (!pages && !manifest && !day && league && season) {
+    const read = await readSeason(league, season, null, signal);
+    unavailable = read === SEASON_UNAVAILABLE;
+    if (!unavailable && read !== SEASON_UNSERVED) pages = read;
+  }
   if (!pages) {
     try {
       pages = await readPages("/api/fixtures", filters, fetch, {
         signal,
+        // An API in trouble is not asked more than before: its second read is the small page the pages would try next.
+        unavailable,
         ...(held && { expectedGeneration: held }),
       });
     } catch (error) {

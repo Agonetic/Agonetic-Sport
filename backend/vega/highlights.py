@@ -46,11 +46,14 @@ CHANNEL_RECHECK_STALE = timedelta(hours=6)
 RECENT_FIXTURE_WINDOW = timedelta(hours=24)
 # Between two whole passes, a look for the matches just played alone. Half of their videos are out within the hour after the
 # final whistle, when the match is opened most, and each waited a quarter of an hour more for the next pass (26 Dec 2026).
-# At most LOOK_CHANNELS channels a look, the longest unseen first, for one request each, two when a video came out since the
-# kick-off: YouTube allows 10,000 a day, whole passes included. Once it refuses, no look for LOOK_PAUSE.
+# At most LOOK_CHANNELS channels a look, the longest unseen first, for one request each, two when one of its titles is a
+# match's. YouTube allows so many requests a day, whole passes included, and we do not know how many are left: the looks
+# spend only the second requests the whole passes of the day have spared (`saved`, refresh), so that at any time of the day
+# fewer have been made than by whole passes that ask for both. Once YouTube refuses, no look for LOOK_PAUSE.
 LOOK_EVERY = timedelta(minutes=4)  # the media child comes back every five
 LOOK_WITHIN = timedelta(hours=3, minutes=30)  # after the kick-off
 LOOK_CHANNELS = 12
+LOOK_COST = 3  # requests a channel may take: its list, the lengths, and one of the two tried again (json_getter)
 LOOK_SECONDS = 30.0
 LOOK_PAUSE = timedelta(hours=24)
 DEFAULT_REFRESH_BUDGET_SECONDS = 90.0
@@ -405,6 +408,12 @@ def refresh_period():
 
 def youtube_key():
     return (os.environ.get("V2_YOUTUBE_API_KEY") or "").strip() or None
+
+
+def allowance_day(now):
+    """Changes when YouTube's daily allowance starts again, midnight in California: 07:00 UTC in summer, 08:00 in winter
+    (at both all year round: what was spared is forgotten once for nothing, at an hour without matches just played)."""
+    return tuple((now.astimezone(timezone.utc) - timedelta(hours=hours)).date() for hours in (7, 8))
 
 
 def normalize_text(value):
@@ -1237,12 +1246,17 @@ def refresh(
     monotonic=time.monotonic,
     whole_at=None,
     looked=None,
+    room=0,
 ):
     """Poll due highlight channels (YouTube + optional VK Video / China feeds) for recent finished matches.
 
     `whole_at`, when the whole pass before this one ran: a video found by a look since is chosen again among all those out
     by now, so that what is kept is what whole passes alone would keep. `looked`, for a look (LOOK_EVERY): when each channel
-    was last looked at, kept by the caller. A look leaves no trace on the channels, whose whole passes keep their rhythm."""
+    was last looked at, kept by the caller. A look leaves no trace on the channels, whose whole passes keep their rhythm, and
+    makes `room` requests at most.
+
+    Returns, among others, the requests YouTube's API was `asked`, and those `saved`: the lengths of a channel's videos, not
+    asked for when no title is that of a match in need. Known, they only ever rule a video out."""
     instant = now or datetime.now(timezone.utc)
     if api_key is None:
         api_key = youtube_key()
@@ -1254,7 +1268,7 @@ def refresh(
     channel_state = sync_catalog(conn, instant) if looked is None else held_channels(conn)
     fixtures, existing = load_recent_fixtures(conn, instant, whole_at)
     if not fixtures:
-        return {"channels": 0, "fetched": 0, "written": 0, "errors": 0, "incomplete": False}
+        return {"channels": 0, "fetched": 0, "written": 0, "errors": 0, "incomplete": False, "asked": 0, "saved": 0}
 
     channels, wanted = CATALOG, fixtures
     if looked is not None:
@@ -1275,6 +1289,14 @@ def refresh(
     written = 0
     errors = 0
     incomplete = False
+    asked = saved = 0
+
+    def ask(*args, **kwargs):
+        nonlocal asked
+        asked += 2  # one that fails has been made twice (json_getter)
+        body = get(*args, **kwargs)
+        asked -= 1
+        return body
 
     for ch in channels:
         if ch.platform == "vkvideo" and not vk_token:
@@ -1293,6 +1315,8 @@ def refresh(
             incomplete = True
             break
         if looked is not None:
+            if asked + LOOK_COST > room:
+                break
             looked[ch.channel_key] = instant
             since = min(f.kickoff_at for f in target_fixtures)
 
@@ -1300,8 +1324,13 @@ def refresh(
         all_channel_fixtures = [f for f in fixtures if f.competition_key in covered_set]
         needed_ids = {f.match_id for f in target_fixtures}
 
+        nothing_new = False
+
         def worth(listed):
-            return looked is None or needed_ids & match_videos_to_fixtures(listed, all_channel_fixtures).keys()
+            nonlocal nothing_new, saved
+            nothing_new = not needed_ids & match_videos_to_fixtures(listed, all_channel_fixtures).keys()
+            saved += nothing_new
+            return not nothing_new
 
         error_code = None
         videos = []
@@ -1310,7 +1339,7 @@ def refresh(
                 channels_checked += 1
                 if api_key and not api_quota_exhausted:
                     try:
-                        videos = fetch_channel_videos_api(get, channel_id, api_key, since=since, worth=worth)
+                        videos = fetch_channel_videos_api(ask, channel_id, api_key, since=since, worth=worth)
                     except SourceError as error:
                         if str(error) in ("HTTP_403", "HTTP_429"):
                             api_quota_exhausted = True
@@ -1352,7 +1381,7 @@ def refresh(
                        WHERE channel_key = %s""",
                     (channel_id, instant, error_code, instant, ch.channel_key),
                 )
-                if whole_at is not None and videos and not api_quota_exhausted:
+                if whole_at is not None and (videos or nothing_new) and not api_quota_exhausted:
                     # What a look found since is chosen again below: a longer video may have followed, or this one be gone.
                     conn.execute("DELETE FROM core.match_highlights WHERE channel_key = %s AND match_id = ANY(%s) AND fetched_at > %s",
                                  (ch.channel_key, sorted(needed_ids), whole_at))
@@ -1430,4 +1459,4 @@ def refresh(
                     written += 1
 
     return {"channels": channels_checked, "fetched": videos_fetched, "written": written, "errors": errors, "incomplete": incomplete,
-            "refused": api_quota_exhausted}
+            "refused": api_quota_exhausted, "asked": asked, "saved": saved}

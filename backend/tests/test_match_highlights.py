@@ -635,6 +635,25 @@ class FetcherTest(unittest.TestCase):
         self.assertFalse(cn_vids[0].embeddable)
         self.assertEqual(cn_vids[0].source, "china_api")
 
+    def test_a_video_s_length_only_ever_rules_it_out(self):
+        # A pass asks for the lengths of a channel's videos only when a title, without them, is that of a match in need: the
+        # matches found with the lengths have to be among those found without.
+        rnd = random.Random(26)
+        fixtures = [_fixture(), _fixture(match_id=102, kickoff_at=KICKOFF - timedelta(days=4), home_name="FC Barcelona", away_name="Real Madrid"),
+                    _fixture(match_id=103, home_name="Sevilla FC", away_name="Valencia CF")]
+        titles = ("Real Madrid 2-1 FC Barcelona | Highlights", "Real Madrid vs FC Barcelona | Highlights", "Real Madrid - FC Barcelona",
+                  "FC Barcelona vs Real Madrid | Extended Highlights", "Sevilla 2-1 Valencia", "Sevilla FC v Valencia CF | Jornada 17", "Press conference")
+        found = 0
+        for _ in range(400):
+            videos = [_video(video_id=f"Video{i:06d}", title=rnd.choice(titles), description=rnd.choice(("", "Highlights", "#shorts")),
+                             published_at=KICKOFF + timedelta(hours=rnd.uniform(-90, 90)), embeddable=rnd.random() < 0.8,
+                             duration_seconds=rnd.choice((None, 20, 80, 100, 200, 1300, 2300, 5000))) for i in range(rnd.randint(1, 4))]
+            listed = [replace(video, duration_seconds=None, embeddable=True) for video in videos]
+            matches = match_videos_to_fixtures(videos, fixtures).keys()
+            self.assertLessEqual(matches, match_videos_to_fixtures(listed, fixtures).keys())
+            found += len(matches)
+        self.assertGreater(found, 100)
+
     def test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget(self):
         from unittest.mock import patch
 
@@ -825,6 +844,23 @@ class LookTest(unittest.TestCase):
         self.worker.match_highlights()
         return len(self.requests)
 
+    def lists(self, channel):
+        """How many times the last turn asked for the channel's videos."""
+        return sum("/playlistItems?" in url and "UU" + channel.youtube_channel_id[2:] in url for url in self.requests)
+
+    def among_others(self, channel):
+        """The catalogue, reduced to the channel and six others without a match's video: a look may ask what the whole pass
+        spares on those."""
+        others = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions and ch != channel]
+        self.uploads += [(ch.youtube_channel_id, f"Press{i:06d}", self.start - timedelta(minutes=30), "Press conference", 300)
+                         for i, ch in enumerate(others[:6])]
+        return patch.object(highlights, "CATALOG", (channel, *others[:6]))
+
+    def press(self):
+        """Every channel has published, and nothing about a match."""
+        self.uploads += [(ch.youtube_channel_id, f"Press{i:06d}", self.start - timedelta(minutes=30), "Press conference", 300)
+                         for i, ch in enumerate(highlights.CATALOG) if ch.platform == "youtube"]
+
     def kept(self):
         return self.db.execute("SELECT match_id, video_id FROM core.match_highlights ORDER BY 1, 2").fetchall()
 
@@ -836,18 +872,21 @@ class LookTest(unittest.TestCase):
                         (channel.youtube_channel_id, "Interview01", self.start + timedelta(minutes=8), "Press conference", 300),
                         (channel.youtube_channel_id, "LongVideo01", self.start + timedelta(minutes=12), title + "Extended Highlights", 700),
                         (channel.youtube_channel_id, "MadridOther", self.start + timedelta(minutes=50), title + "Highlights", 130)]
-        with patch.object(highlights, "CATALOG", (channel,)):
+        with self.among_others(channel):
             self.tick(0)
             self.assertEqual(self.kept(), [])
             self.tick(5)
             self.assertEqual(self.kept(), [(match, "ShortVideo1")])
             # Found: not asked for again until the whole pass, which chooses among all those out by then, as it would alone.
-            self.assertEqual(self.tick(10), 0)
-            checked = "SELECT last_checked_at FROM core.highlight_channels"
+            self.tick(10)
+            self.assertEqual(self.lists(channel), 0)
+            checked = "SELECT DISTINCT last_checked_at FROM core.highlight_channels"
             self.assertEqual(self.db.execute(checked).fetchone()[0], self.start)
             self.tick(31)
             self.assertEqual(self.kept(), [(match, "LongVideo01")])
-            self.assertEqual(self.tick(36) + self.tick(62), 0)
+            for minutes in (36, 62):
+                self.tick(minutes)
+                self.assertEqual(self.lists(channel), 0)
             self.assertEqual(self.kept(), [(match, "LongVideo01")])
 
     def test_a_video_taken_down_before_the_whole_pass_goes(self):
@@ -855,12 +894,13 @@ class LookTest(unittest.TestCase):
         self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
         found = (channel.youtube_channel_id, "TakenDown01", self.start + timedelta(minutes=2), "Real Madrid 2-1 FC Barcelona | Highlights", 300)
         other = (channel.youtube_channel_id, "Interview01", self.start, "Press conference", 300)
-        with patch.object(highlights, "CATALOG", (channel,)):
+        with self.among_others(channel):
+            self.uploads.append(other)
             self.tick(0)
-            self.uploads = [found, other]
+            self.uploads.append(found)
             self.tick(5)
             self.assertEqual(len(self.kept()), 1)
-            self.uploads = [other]
+            self.uploads.remove(found)
             self.tick(31)
             self.assertEqual(self.kept(), [])
 
@@ -869,8 +909,7 @@ class LookTest(unittest.TestCase):
         self.match(highlights_catalog.SERIE_A, "Torino FC", "Cagliari Calcio", KICKOFF - timedelta(hours=20))
         channels = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions]
         self.assertGreater(len(channels), highlights.LOOK_CHANNELS)
-        self.uploads = [(ch.youtube_channel_id, f"Press{i:06d}", self.start - timedelta(minutes=30), "Press conference", 300)
-                        for i, ch in enumerate(channels)]
+        self.press()
         self.assertGreater(self.tick(0), highlights.LOOK_CHANNELS * 2)
         # One request a channel, whatever else it published; each look takes the channels the others left.
         asked = []
@@ -880,8 +919,9 @@ class LookTest(unittest.TestCase):
         self.assertEqual(len(set(asked)), min(len(channels), 2 * highlights.LOOK_CHANNELS))
         self.assertLessEqual(set(asked), {"UU" + ch.youtube_channel_id[2:] for ch in channels})
         # The day's allowance spent: one request says so, then none, and the whole pass goes on.
-        self.refused = True
+        self.refused, room = True, self.worker._highlights_room
         self.assertEqual(self.tick(15), 1)
+        self.assertEqual(self.worker._highlights_room, room - 2)  # one that fails may have been made twice (json_getter)
         self.assertEqual(self.tick(20), 0)
         self.assertGreater(self.tick(31), 1)
         self.refused = False
@@ -893,6 +933,43 @@ class LookTest(unittest.TestCase):
         # Long after the match, whole passes alone.
         self.tick(100)
         self.assertEqual(self.tick(105), 0)
+
+    def test_youtube_is_never_asked_more_than_by_whole_passes_alone(self):
+        # We do not know how much of the day's allowance is left: at any time of the day the looks and the passes together have
+        # asked no more than the passes that asked, each time, for the list of a channel and the lengths of its videos.
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        self.match(highlights_catalog.LALIGA, "Sevilla FC", "Valencia CF", KICKOFF + timedelta(hours=2))
+        self.press()
+        titles = ("Real Madrid 2-1 FC Barcelona | Highlights", "Sevilla FC 2-1 Valencia CF | Highlights")
+        laliga = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions]
+        self.uploads += [(ch.youtube_channel_id, f"Video{i:02d}{j:04d}", self.start + timedelta(minutes=7 * i + 120 * j), title, 300)
+                         for i, ch in enumerate(laliga[::2]) for j, title in enumerate(titles)]
+        made = alone = looks = 0
+        for minutes in range(0, 300, 5):
+            whole = self.worker._highlights is None or self.start + timedelta(minutes=minutes) >= self.worker._highlights + highlights.EVERY
+            asked = self.tick(minutes)
+            made += asked
+            alone += 2 * sum("/playlistItems?" in url for url in self.requests) if whole else 0
+            looks += 0 if whole else asked
+            self.assertLessEqual(made, alone, minutes)
+        self.assertGreater(looks, 50)
+        self.assertEqual(len(self.kept()), 2 * len(laliga[::2]))
+
+    def test_what_was_spared_is_not_kept_for_the_next_day_nor_by_a_new_process(self):
+        self.start = datetime(2026, 12, 8, 7, 40, tzinfo=timezone.utc)  # 20 minutes before the allowance starts again
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona", self.start - timedelta(hours=2))
+        self.press()
+        self.tick(0)
+        self.assertGreater(self.tick(5), 0)
+        self.assertEqual(self.tick(21), 0)
+        self.tick(31)
+        self.assertGreater(self.tick(36), 0)
+        again = Worker(Store(self.db), None, clock=lambda: self.now, source_get=self.youtube)
+        again._highlights, self.worker = self.worker._highlights, again
+        self.assertEqual(self.tick(41), 0)
+        for before in (datetime(2026, 7, 10, 6, 59, tzinfo=timezone.utc), datetime(2026, 12, 10, 7, 59, tzinfo=timezone.utc)):
+            self.assertNotEqual(highlights.allowance_day(before), highlights.allowance_day(before + timedelta(minutes=1)))
+            self.assertEqual(highlights.allowance_day(before - timedelta(minutes=50)), highlights.allowance_day(before))
 
 
 if __name__ == "__main__":

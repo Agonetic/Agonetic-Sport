@@ -12,11 +12,18 @@
  *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
-import { mergeFirstSignIn, mergeThreeWay } from "./account-merge.js";
+import {
+  mergeFirstSignIn,
+  mergeThreeWay,
+  withAdditions,
+} from "./account-merge.js";
 import { validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
-/** { id, base, revision, mine, sent? }: the account as last known, this browser's contract, a save not answered yet. */
+/**
+ * { id, base, revision, mine, sent?, lost? }: the account as last known, this browser's contract, a save not answered
+ * yet, the first of those before it that never were.
+ */
 export const UNSENT_KEY = "vega.account.unsent.v1";
 const ROUNDS = 3;
 
@@ -118,6 +125,11 @@ function writeMarkers(storage, list) {
 /** Whether this browser already merged its data into that account. */
 export const hasMerged = (storage, accountId) =>
   markers(storage).includes(accountId);
+/** The account whose lists this browser holds, signed out without having asked to; null when several may be. */
+export function onlyMerged(storage) {
+  const list = markers(storage);
+  return list.length === 1 ? list[0] : null;
+}
 export function markMerged(storage, accountId) {
   const list = markers(storage).filter((id) => id !== accountId);
   writeMarkers(storage, [...list, accountId]);
@@ -132,24 +144,61 @@ export function forgetMerged(storage, accountId) {
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** What a contract holds, one line each: every star, list, view and index, every other choice. */
+function linesOf(contract) {
+  const lines = new Map();
+  for (const [key, value] of Object.entries(contract))
+    if (!["lists", "views", "templates"].includes(key))
+      lines.set(key, JSON.stringify(value));
+    else
+      for (const { entries = [], ...item } of value) {
+        lines.set(`${key} ${item.id}`, JSON.stringify(item));
+        for (const entry of entries)
+          lines.set(
+            `${key} ${item.id} ${entry.kind} ${entry.id}`,
+            JSON.stringify(entry),
+          );
+      }
+  return lines;
+}
+/** The one of `known` and the later `saves` that `theirs` is nearest to, over what those saves changed. */
+function nearest(theirs, known, saves) {
+  const now = linesOf(theirs);
+  const all = [known, ...saves].map((one) => ({ one, lines: linesOf(one) }));
+  const changed = [
+    ...new Set(all.flatMap(({ lines }) => [...lines.keys()])),
+  ].filter((key) =>
+    all.some(({ lines }) => lines.get(key) !== all[0].lines.get(key)),
+  );
+  const [before, first, last] = all.map(({ one, lines }) => ({
+    one,
+    away: changed.filter((key) => lines.get(key) !== now.get(key)).length,
+  }));
+  const best = first.away <= before.away ? first : before;
+  return (last?.away < best.away ? last : best).one;
+}
 function readUnsent(storage, accountId) {
   try {
     const kept = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
     if (kept?.id !== accountId) return null;
-    for (const key of ["base", "mine", "sent"])
-      if (kept[key] || key !== "sent") kept[key] = validateContract(kept[key]);
+    for (const key of ["base", "mine", "sent", "lost"])
+      if (kept[key] || key === "base" || key === "mine")
+        kept[key] = validateContract(kept[key]);
     return kept;
   } catch {
     return null;
   }
 }
-function writeUnsent(storage, kept) {
+/** `id`: only that account's is removed; the late answer of a person who left must not erase the next one's. */
+function writeUnsent(storage, kept, id) {
   try {
     if (kept) return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
   } catch {}
   // Also when it could not be written: an older one would bring back what was undone since.
   try {
-    storage?.removeItem(UNSENT_KEY);
+    const own = `{"id":${JSON.stringify(id)},`;
+    if (!id || storage?.getItem(UNSENT_KEY)?.startsWith(own))
+      storage?.removeItem(UNSENT_KEY);
   } catch {}
 }
 
@@ -208,7 +257,22 @@ export function createAccountAdapter({
     const waits =
       hasMerged(storage, accountId) &&
       (unsent.sent || !same(unsent.mine, unsent.base));
-    writeUnsent(storage, waits ? { id: accountId, ...unsent } : null);
+    writeUnsent(
+      storage,
+      waits ? { id: accountId, ...unsent } : null,
+      accountId,
+    );
+  };
+  /**
+   * What this browser's contract and the account's both come from: a save nobody saw answered if it arrived, else the
+   * account as last known. After other writes, the one the account is nearest to; back to what it was before them, the
+   * save arrived and was undone elsewhere.
+   */
+  const shared = ({ base: known, revision: at, sent, lost }, theirs) => {
+    const saves = [lost, sent].filter(Boolean);
+    const exact = saves.find((one) => same(one, theirs));
+    if (exact || !saves.length || revision <= at + 1) return exact ?? known;
+    return same(known, theirs) ? saves[0] : nearest(theirs, known, saves);
   };
   const status = (state, reason) => {
     try {
@@ -240,6 +304,11 @@ export function createAccountAdapter({
     base = contract;
     revision = Number.isSafeInteger(answer?.revision) ? answer.revision : null;
   };
+  /** Refused, and said so: any other failure may be an answer lost, the save having arrived. */
+  const answered = (error) =>
+    error instanceof AccountApiError &&
+    error.status >= 400 &&
+    error.status < 500;
   const stale = (error) =>
     error instanceof AccountApiError &&
     error.status === 409 &&
@@ -288,8 +357,12 @@ export function createAccountAdapter({
 
   async function saveOnce(contract) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
-    let sending = contract;
-    keep({ sent: contract, mine: contract });
+    let sending = contract,
+      from = base;
+    const { sent, lost } = unsent,
+      known = { base, revision, sent, lost },
+      onItsWay = { sent: contract, lost: lost ?? sent };
+    keep({ mine: contract, ...onItsWay });
     for (let round = 0; ; round++) {
       try {
         await put(sending, revision);
@@ -297,9 +370,10 @@ export function createAccountAdapter({
           sending === contract
             ? unsent.mine
             : mergeThreeWay(contract, unsent.mine, sending);
-        keep({ base, revision, mine, sent: undefined });
+        keep({ base, revision, mine, sent: undefined, lost: undefined });
         return sending === contract ? undefined : sending;
       } catch (failure) {
+        if (answered(failure)) keep({ sent, lost }); // this one did not arrive
         if (!stale(failure) || round >= ROUNDS) throw failure;
       }
       const held = await api.getPreferences();
@@ -309,7 +383,9 @@ export function createAccountAdapter({
         throw new Error(
           `Version de préférences non reconnue : ${held.contract?.v}.`,
         );
-      sending = mergeThreeWay(base, contract, held.contract);
+      if (round === 0) from = shared(known, validateContract(held.contract));
+      sending = mergeThreeWay(from, contract, held.contract);
+      keep(onItsWay);
     }
   }
 
@@ -337,11 +413,15 @@ export function createAccountAdapter({
         } catch (error) {
           // With the revision read for a merge that was not written, the next save would replace the other device's.
           revision = known;
-          if (loaded) keep({ sent: undefined });
+          // Refused for good: kept, it would be sent again at every page, and no later change would ever pass.
+          const refused = FINAL.has(error?.code) && { mine: unsent.base };
+          if (refused && loaded) keep(refused);
           return failed(error);
         }
       }),
     report,
+    /** For the seam: what changed here while a save was under way, onto the contract that save gave back. */
+    merge: mergeThreeWay,
     /** The browser's contract changed: kept until it is saved. */
     keep() {
       const local = readLocal();
@@ -357,16 +437,15 @@ export function createAccountAdapter({
       if (!local) return theirs;
       let from = opened,
         mine = local;
-      const arrived = left?.sent && same(left.sent, theirs);
-      // A save the page did not see answered, and other writes since: it may have arrived and been undone elsewhere,
-      // so the account's contract stands. One write since that is not ours: ours was refused.
-      if (left && (!left.sent || arrived || revision <= left.revision + 1)) {
-        from = arrived ? theirs : left.base;
+      if (left) {
+        from = shared(left, theirs);
         mine = mergeThreeWay(opened, local, left.mine);
       }
+      // No write since: the save of the page that went may still be on its way.
+      const { sent, lost } = left?.revision === revision ? left : {};
       left = null;
       const out = same(mine, from) ? theirs : mergeThreeWay(from, mine, theirs);
-      keep({ base: theirs, revision, mine: out, sent: undefined });
+      keep({ base: theirs, revision, mine: out, sent, lost });
       return out;
     },
     /** The sign-out's last save: { ok, error }, never a throw. */
@@ -380,4 +459,38 @@ export function createAccountAdapter({
     },
   };
   return adapter;
+}
+
+/**
+ * The same, signed out without having asked to: nothing is read nor saved, what changes is kept for this account's next
+ * sign-in. `ended` (no session any more, whoever is there): only what is added, nothing is taken off the account.
+ * `again()`: called when set, then at each change: the session may be back.
+ */
+export function createWaitingAdapter({
+  accountId,
+  readLocal,
+  opened,
+  storage,
+  ended,
+  again,
+}) {
+  const base = readUnsent(storage, accountId)?.base ?? opened;
+  // What the account had and the browser still showed when the page opened.
+  const held = mergeThreeWay(withAdditions(base, opened), opened, base);
+  const local = () => {
+    const now = readLocal();
+    return now && withAdditions(held, now);
+  };
+  const { keep } = createAccountAdapter({
+    api: null,
+    accountId,
+    opened,
+    storage,
+    readLocal: ended ? local : readLocal,
+  });
+  const signedOut = async () => {
+    await again();
+    throw new Error("Signed out.");
+  };
+  return { keep, load: signedOut, save: signedOut };
 }

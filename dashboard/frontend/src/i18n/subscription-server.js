@@ -37,6 +37,7 @@ const ORDER = {
     resume: "Revenir à la page",
     endsTrial: "Met fin à l’essai gratuit : paiement dès aujourd’hui.",
     atEnd: "Prend effet à la fin de la période en cours.",
+    upgradeNow: "Effet immédiat. Les jours payés et non utilisés sont déduits.",
     month: "Passer au mois",
     year: "Passer à l’année",
     trialUsed:
@@ -71,6 +72,7 @@ const ORDER = {
     resume: "Back to the page",
     endsTrial: "Ends the free trial: payment starts today.",
     atEnd: "Takes effect at the end of the current period.",
+    upgradeNow: "Starts immediately. Unused paid time is credited.",
     month: "Switch to monthly",
     year: "Switch to yearly",
     trialUsed:
@@ -107,6 +109,8 @@ const ORDER = {
     resume: "Volver a la página",
     endsTrial: "Termina la prueba gratuita: el pago empieza hoy.",
     atEnd: "Se aplica al final del periodo en curso.",
+    upgradeNow:
+      "El cambio es inmediato. Se descuentan los días pagados y no usados.",
     month: "Pasar al pago mensual",
     year: "Pasar al pago anual",
     trialUsed:
@@ -141,6 +145,8 @@ const ORDER = {
     resume: "Voltar à página",
     endsTrial: "Encerra o teste grátis: o pagamento começa hoje.",
     atEnd: "Vale a partir do fim do período atual.",
+    upgradeNow:
+      "A mudança é imediata. Os dias pagos e não usados viram crédito.",
     month: "Passar para o mensal",
     year: "Passar para o anual",
     trialUsed:
@@ -179,6 +185,7 @@ const ORDER = {
     resume: "Zurück zur Seite",
     endsTrial: "Beendet die Testphase: Die Zahlung beginnt heute.",
     atEnd: "Gilt ab dem Ende des laufenden Zeitraums.",
+    upgradeNow: "Gilt sofort. Bezahlte, ungenutzte Tage werden gutgeschrieben.",
     month: "Zu monatlich wechseln",
     year: "Zu jährlich wechseln",
     trialUsed:
@@ -214,6 +221,7 @@ const ORDER = {
     resume: "Terug naar de pagina",
     endsTrial: "Beëindigt de proefperiode: de betaling begint vandaag.",
     atEnd: "Gaat in aan het einde van de lopende periode.",
+    upgradeNow: "Gaat direct in. Betaalde, ongebruikte dagen worden verrekend.",
     month: "Naar maandelijks",
     year: "Naar jaarlijks",
     trialUsed:
@@ -249,6 +257,8 @@ const ORDER = {
     resume: "Torna alla pagina",
     endsTrial: "Termina la prova gratuita: il pagamento parte oggi.",
     atEnd: "Ha effetto alla fine del periodo in corso.",
+    upgradeNow:
+      "Il cambio è immediato. I giorni pagati e non utilizzati vengono accreditati.",
     month: "Passa al mensile",
     year: "Passa all’annuale",
     trialUsed:
@@ -284,6 +294,8 @@ const ORDER = {
     resume: "Вернуться на страницу",
     endsTrial: "Завершает пробный период: оплата начинается сегодня.",
     atEnd: "Вступит в силу в конце текущего периода.",
+    upgradeNow:
+      "Сразу после подтверждения. Стоимость неиспользованных дней зачтём в счёт оплаты.",
     month: "Перейти на месяц",
     year: "Перейти на год",
     trialUsed:

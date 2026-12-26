@@ -72,7 +72,8 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
       payment_method_update: { enabled: true },
       // The reasons are not asked, yet Stripe wants two of them.
       subscription_cancel: { enabled: true, mode: "at_period_end", cancellation_reason: { enabled: false, options: ["other", "unused"] } },
-      // Up: at once, the difference charged. Down, or from a year to a month: at the end of the period paid for.
+      // Upgrades are immediate even from annual Plus to monthly Pro. Only downgrades and a shorter interval
+      // on the same plan wait for renewal.
       subscription_update: {
         enabled: true,
         default_allowed_updates: ["price"],

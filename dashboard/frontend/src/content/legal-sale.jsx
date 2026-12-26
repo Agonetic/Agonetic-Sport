@@ -332,10 +332,15 @@ export const sale = {
           <p>Vous pouvez changer d'offre ou de durée depuis « Mon compte ».</p>
           <ul>
             <li>
-              Passer à une offre supérieure prend effet tout de suite. Vous
-              payez la différence pour le reste de la période en cours, au
-              prorata. Pendant les 14 jours qui suivent la souscription, une
-              rétractation arrête tout l'abonnement, montée d'offre comprise (
+              Le passage de Plus à Pro prend effet dès confirmation, tout comme
+              le passage du mois à l'année pour une même offre. Le passage de
+              Plus annuel à Pro mensuel est donc immédiat. Stripe déduit au
+              prorata la part inutilisée de la période déjà payée et affiche le
+              montant à régler avant confirmation.
+            </li>
+            <li>
+              Pendant les 14 jours qui suivent la souscription, une rétractation
+              arrête tout l'abonnement, montée d'offre comprise (
               <Ref to="retractation" />
               ). Pour vous rétracter d'une montée d'offre faite plus tard, dans
               les 14 jours qui la suivent, écrivez à <Email /> : vous revenez à
@@ -343,9 +348,8 @@ export const sale = {
               part déjà fournie.
             </li>
             <li>
-              Passer à une offre inférieure prend effet à la fin de la période
-              déjà payée. Passer du paiement à l'année au paiement au mois
-              aussi, même vers une offre supérieure.
+              Le passage de Pro à Plus et le passage de l'année au mois sans
+              changer d'offre prennent effet à la fin de la période en cours.
             </li>
             <li>
               Passer à une offre supérieure, ou du paiement au mois au paiement

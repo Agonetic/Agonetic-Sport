@@ -1,4 +1,23 @@
 // « S'il signe là »: what the page works out from the API's answer (backend/api/src/routes/signing.mjs), at the price chosen.
+import { clubLabel } from "./club-names.js";
+
+/** Where the site's own example is read, and one club's part of it: open to all, whoever asks. */
+export const exampleAddress = (club) =>
+  `signing-example${club && `?club=${club}`}`;
+/** The name of a read, in the browser and in the page's HTML (server/transfer-example.js). */
+export const signingKey = (address) => `transfer:${address}`;
+
+/** The clubs of an answer, named as the site names them. */
+export function named(body) {
+  const { player, clubs = [], near = [], past = [] } = body;
+  for (const team of [
+    ...(player ? [player.team] : []),
+    ...clubs,
+    ...[...near, ...past].flatMap((p) => [p.from, p.to]),
+  ])
+    team.name = clubLabel(team.name);
+  return body;
+}
 
 /** The chance, in %, at a price in millions of euros (0: free or on loan): backend/api/src/signing.mjs, `price` and `percent`. */
 export function chanceAt([base, ln, hinge], z, millions) {
@@ -28,11 +47,15 @@ export function spread(marks, [left, top, right, bottom]) {
   for (let turn = 0, crowded = true; crowded && turn < TURNS; turn++) {
     crowded = turn < PULLED;
     out.forEach((a, i) => {
-      for (const b of out.slice(i + 1)) {
-        const dx = b.x - a.x || 0.01,
+      for (let next = i + 1; next < out.length; next++) {
+        const b = out[next],
+          dx = b.x - a.x || 0.01,
           dy = b.y - a.y || 0.01,
-          far = Math.hypot(dx, dy),
-          push = (a.r + b.r + 1 - far) / far / 2;
+          reach = a.r + b.r + 1;
+        // Most pairs are far apart: told so without their distance, the map is placed five times faster.
+        if (Math.abs(dx) >= reach || Math.abs(dy) >= reach) continue;
+        const far = Math.hypot(dx, dy),
+          push = (reach - far) / far / 2;
         if (push <= 0) continue;
         crowded = true;
         const moves = a.held ? [0, 2] : b.held ? [2, 0] : [1, 1];

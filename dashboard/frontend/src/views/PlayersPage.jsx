@@ -91,7 +91,8 @@ function DeferredProfile(props) {
   );
 }
 
-export default function PlayersPage({ Profile = DeferredProfile }) {
+/** `Transfer`: the tool « S'il signe là », from the page whose HTML already shows it. */
+export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const { t } = useI18n();
   const params = useStaticQuery(useSearchParams());
   const profileView = params.get("playerView") || "overview";
@@ -594,6 +595,7 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             {!id && (
               <PlayerWorkspace
                 view={directoryView}
+                Transfer={Transfer}
                 duel={duel}
                 summaryRows={summaryRows}
                 minimum={minimum}

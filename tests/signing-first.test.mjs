@@ -1,0 +1,140 @@
+// « S'il signe là » opens on the site's example, in the page's HTML (docs/audits/2026-12-26/FAILURE_MODES_SIGNING_FIRST.md).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+import * as config from "../dashboard/frontend/src/i18n/config.js";
+import * as details from "../dashboard/frontend/src/i18n/details-server.js";
+import * as transfer from "../dashboard/frontend/src/services/transfer.js";
+import * as pageRead from "../dashboard/frontend/src/server/page-read.js";
+import { examplePage, viewPage, viewQuery, viewsOf } from "../dashboard/frontend/src/services/view-pages.js";
+
+const HOUR = 3600_000, NOW = Date.UTC(2026, 11, 26, 12);
+const address = (query) => viewPage("/joueurs", new URLSearchParams(query));
+
+test("SF-1 an address that names a player, a club or a price never gets the example's page", () => {
+  assert.equal(address("playersView=transfer"), "transfer-example");
+  assert.equal(address("season=2026%2F2027&focus=europe&playersView=transfer"), "transfer-example");
+  for (const setting of ["joueur=p_0pG7uM", "club=t_21IR9d", "prix=0", "vue=affiche", "joueur="])
+    assert.equal(address(`playersView=transfer&${setting}`), "transfer", setting);
+  // The page's own name is no view: typed in an address, it is the directory's.
+  assert.equal(address("playersView=transfer-example"), "");
+  assert.equal(address("playersView=finds"), "finds");
+});
+
+test("SF-2 the example's page is one of its own, for the same view, and no other view has one", () => {
+  assert.deepEqual(viewsOf("/joueurs"), ["finds", "compare", "transfer"]);
+  const own = readFileSync(new URL("../dashboard/frontend/app/(locale)/loc/[lang]/joueurs/v/transfer-example/page.jsx", import.meta.url), "utf8");
+  // Its code comes with the page's: a lazy one took the tool away for half a second as the page woke up.
+  assert.match(own, /^import Transfer from .*tools\/Transfer\.jsx";$/m);
+  for (const page of ["transfer", "transfer-example"]) assert.equal(viewQuery("/joueurs", page), "playersView=transfer");
+  assert.equal(viewQuery("/joueurs", "finds-example"), "");
+  assert.equal(viewQuery("/clubs", "transfer-example"), "");
+  assert.equal(examplePage("/joueurs", "transfer-example"), "transfer");
+  for (const page of ["transfer", undefined, "-example", "constructor-example"]) assert.equal(examplePage("/joueurs", page), "", String(page));
+});
+
+const club = (id, name) => ({ id, name });
+const EXAMPLE = {
+  player: { id: "p_0pG7uM", name: "A", team: club("t_aaaaaa", "Fenerbahçe Spor Kulübü") },
+  clubs: [{ ...club("t_bbbbbb", "Manchester United FC"), z: 0 }], best: "t_bbbbbb", past: [],
+};
+const THERE = { near: [{ player: { id: "p_1" }, from: club("t_c", "Paris FC"), to: club("t_d", "Manchester City FC") }], dots: { 50: [1] } };
+const BOOT = { resources: { manifest: { defaultSeason: "2026/2027" } }, createdAt: 1 };
+
+async function server(answers, { lang = "fr", now = NOW, at } = {}) {
+  const asked = [];
+  const { withTransferExample } = await compile("server/transfer-example.js", {
+    "../i18n/config.js": config, "../i18n/details-server.js": details, "../services/transfer.js": transfer,
+    "./page-read.js": pageRead, "./directory-bootstrap.js": { serverJson: () => assert.fail("the real API") },
+  });
+  const fetchJson = async (path, { onKept }) => {
+    asked.push(path);
+    const answer = answers[path.split("signing-example")[1]];
+    if (answer instanceof Error || answer === undefined) throw answer || new Error(`unexpected ${path}`);
+    if (at) onKept(at);
+    return structuredClone(answer);
+  };
+  return { asked, page: await withTransferExample(BOOT, lang, { fetchJson, now }) };
+}
+const KEY = "transfer:signing-example", ONE = `${KEY}?club=t_bbbbbb`;
+
+test("SF-3 the page holds the example, his best club and the tool's texts, under the names the browser reads", async () => {
+  const { asked, page } = await server({ "": EXAMPLE, "?club=t_bbbbbb": THERE }, { lang: "de" });
+  assert.deepEqual(asked, ["/api/forecasts/signing-example", "/api/forecasts/signing-example?club=t_bbbbbb"]);
+  assert.equal(page.resources[KEY].player.team.name, "Fenerbahçe");
+  assert.equal(page.resources[KEY].clubs[0].name, "Man United");
+  assert.equal(page.resources[ONE].near[0].to.name, "Man City");
+  assert.deepEqual(page.resources["tool-texts:de"], JSON.parse(readFileSync(new URL("../dashboard/frontend/public/i18n/tools/de.json", import.meta.url), "utf8")));
+  assert.equal(page.resources.manifest, BOOT.resources.manifest);
+  assert.equal(page.resourceTimes[KEY], NOW);
+  assert.equal(page.resourceUntil[KEY], NOW + 12 * HOUR);
+  // The texts change with the site alone.
+  assert.ok(Date.now() - page.resourceTimes["tool-texts:de"] < 0);
+  assert.equal(page.resourceUntil["tool-texts:de"], undefined);
+});
+
+test("SF-4 without an answer, a player or his club, the page is the one of before", async () => {
+  const down = new Error("503");
+  for (const answers of [
+    { "": down }, { "": null }, { "": { ...EXAMPLE, player: null } }, { "": { ...EXAMPLE, best: "t_zzzzzz" } }, { "": {} },
+  ])
+    assert.equal((await server(answers)).page, BOOT);
+  // His club alone missing: the map is there, the browser asks for the rest.
+  const { page } = await server({ "": EXAMPLE, "?club=t_bbbbbb": down });
+  assert.ok(page.resources[KEY]);
+  assert.ok(!(ONE in page.resources));
+});
+
+test("SF-5 an answer kept through an outage is dated when it was read, and not shown past twelve hours", async () => {
+  const answers = { "": EXAMPLE, "?club=t_bbbbbb": THERE };
+  const { page } = await server(answers, { at: NOW - HOUR });
+  assert.equal(page.resourceTimes[KEY], NOW - HOUR);
+  assert.equal(page.resourceUntil[KEY], NOW + 11 * HOUR);
+  assert.equal((await server(answers, { at: NOW - 13 * HOUR })).page, BOOT);
+});
+
+test("SF-6 every language of the site has its file of texts on the server", async () => {
+  for (const file of readdirSync(new URL("../dashboard/frontend/public/i18n/tools", import.meta.url)))
+    assert.ok((await details.readTextsJson("tools", file.slice(0, -5)))["ask.transfer"], file);
+});
+
+/** The tool as it is drawn for a reader whose plan is `access`, before or after the page's code. */
+function tool(access, code = true) {
+  const figure = [[0.6, 0.4]];
+  const data = {
+    player: { id: "p_0pG7uM", name: "Victor", role: "O", price: 65, team: club("t_aaaaaa", "Galatasaray") },
+    clubs: [{ ...club("t_bbbbbb", "Everton"), league: "l_1", z: 0, to: figure }], best: "t_bbbbbb", fee: [0, 0, 0],
+    leagues: [{ id: "l_1", name: "Premier League" }], stats: ["goals"], now: [0.5], ideas: [], past: [], dots: {},
+  };
+  const load = tree({
+    "next/link": { __esModule: true, default: ({ prefetch, ...rest }) => React.createElement("a", rest) },
+    "hooks/useAccess.js": { useAccess: () => access, useLevel: () => null },
+    "hooks/useStaticRender.js": { useHydrated: () => code },
+    "hooks/useToolState.js": { __esModule: true, default: () => [{ joueur: "", club: "", prix: -1, vue: "" }, () => {}] },
+    "hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key, lang: "fr" }) },
+    "i18n/tools.js": { useTools: () => ({ tl: (key) => key, ready: true }) },
+    "services/resources.js": { useResource: () => ({ value: data }), json: () => {} },
+    "components/ClubPicker.jsx": { PlayerPicker: () => React.createElement("search") },
+    "components/IfOld.jsx": { __esModule: true, default: () => null },
+    "components/SelectPill.jsx": { __esModule: true, default: () => null },
+  });
+  return renderToStaticMarkup(React.createElement(load("components/tools/Transfer.jsx").default));
+}
+
+test("SF-7 only a reader without the plan is sent to the plans: not one whose plan is on its way, or whose account did not answer", () => {
+  assert.match(tool("locked"), /href="\/offres\?offre=pro"/);
+  assert.match(tool("open"), /<search>/);
+  for (const access of ["pending", "error"]) {
+    const html = tool(access);
+    assert.match(html, /Victor/);
+    assert.doesNotMatch(html, /offres|<search>/, access);
+  }
+});
+
+test("SF-8 the price does not move before the page's code can follow it", () => {
+  assert.match(tool("pending", false), /<label class="tool-range" inert="">/);
+  assert.match(tool("pending", true), /<label class="tool-range">/);
+});

@@ -12,7 +12,11 @@ import {
   playerRecordKey,
 } from "../services/player-resources.js";
 import { clubPowerKey } from "../services/club-resources.js";
-import { clubSeason } from "../services/club-season.js";
+import {
+  clubSeason,
+  mayPlayAhead,
+  playsAhead,
+} from "../services/club-season.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
 import { API_ORIGIN } from "../api-origin.js";
@@ -454,7 +458,7 @@ export async function prepareEntityBootstrap(
           ...extraPromises,
         ]);
         if (!manifest || manifest.storage !== "aws-relational") return null;
-        const season = [
+        let season = [
           requestedSeason,
           kind === "club"
             ? clubSeason(manifest, id, manifest.defaultSeason)
@@ -466,21 +470,44 @@ export async function prepareEntityBootstrap(
 
         const generation = compactGeneration(manifest);
         const media = manifest.capabilities?.resolvedMedia ? { media: 1 } : {};
-        const actorParams = actorReadParams(manifest, kind, {
-          id,
-          season,
-          leagues: "all",
-          include: "",
-        });
-        const exactQuery = httpActorQuery(actorParams, media);
-        const read =
-          exactQuery === optimisticQuery && optimisticRead?.data
-            ? optimisticRead
-            : await readJson(`/api/read/${kind}?${exactQuery}`, {
-                revalidate: 60,
-                signal: budget,
-              });
+        const readSeason = async (season) => {
+          const params = actorReadParams(manifest, kind, {
+            id,
+            season,
+            leagues: "all",
+            include: "",
+          });
+          const query = httpActorQuery(params, media);
+          const read =
+            query === optimisticQuery && optimisticRead?.data
+              ? optimisticRead
+              : await readJson(`/api/read/${kind}?${query}`, {
+                  revalidate: 60,
+                  signal: budget,
+                });
+          return [params, query, read];
+        };
+        let [actorParams, exactQuery, read] = await readSeason(season);
         if (!read?.data) return null;
+        // A player whose club is on the season after the site's opens there, once he has played in it (services/club-season.js).
+        const findsSeason =
+          kind === "player" &&
+          manifest.clubsAhead &&
+          season === manifest.defaultSeason &&
+          season !== requestedSeason;
+        if (findsSeason && mayPlayAhead(manifest, read.data.appearances, now)) {
+          const next = await quiet(readSeason(manifest.clubsAhead.season));
+          if (
+            playsAhead(
+              manifest,
+              read.data.appearances,
+              next?.[2]?.data?.appearances,
+            )
+          ) {
+            season = manifest.clubsAhead.season;
+            [actorParams, exactQuery, read] = next;
+          }
+        }
 
         const versioned = actorParams.versioned === 1;
         const meta =
@@ -561,7 +588,12 @@ export async function prepareEntityBootstrap(
           return {
             resources,
             resourceTimes,
-            state: { page: ENTITY_PAGE.player, season },
+            // Whose season it is: the browser does not look for it again.
+            state: {
+              page: ENTITY_PAGE.player,
+              season,
+              ...(findsSeason && { player: id }),
+            },
             now,
             entityReady: { kind: "player", id, season, seo },
             media: mergedMedia,

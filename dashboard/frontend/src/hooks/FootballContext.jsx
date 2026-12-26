@@ -52,6 +52,7 @@ import {
   selectMatchManifest,
   selectSeasonSnapshot,
 } from "../services/season-version.js";
+import { usePlayerSeason } from "./usePlayerSeason.js";
 import { slimManifestLacks } from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
 import {
@@ -399,11 +400,21 @@ export function FootballProvider({
   const validSeason = (value) =>
     manifest.value?.seasons.some((s) => s.id === value);
   const openClub = pathname.startsWith("/clubs") ? urlId : null;
-  const chosen = pageSeason(manifest.value, {
+  const openPlayer = playerScope ? urlId : null;
+  const opened = pageSeason(manifest.value, {
     asked: season,
     remembered: pageSeasons[currentPage],
     club: openClub,
   });
+  // A player's page whose address names no season finds his own: null, and the page waits, until his reads say it.
+  const own = usePlayerSeason(manifest.value, {
+    id: loadData && !validSeason(season) ? openPlayer : null,
+    season: opened,
+    known: initialState?.player === openPlayer ? initialState?.season : null,
+    read: readActor,
+  });
+  const findsSeason = own === null;
+  const chosen = findsSeason ? manifest.value.defaultSeason : own || opened;
   // The page's first manifest is a slim one (services/bootstrap-manifest.js): the full one, 41 KB compressed, is read
   // when a page needs what it leaves out, and not otherwise. A followed club's country: OverviewPage.jsx.
   const slimHydratedRef = useRef(null);
@@ -559,10 +570,10 @@ export function FootballProvider({
           },
     [emptySeasonManifest, emptyCatalogue, chosen, compactMode],
   );
-  function readActor({ signal } = {}) {
-    return readCompactPages(compactKind, actorParams, { signal })
+  function readActor(params, { signal } = {}) {
+    return readCompactPages(compactKind, params, { signal })
       .then((value) => {
-        const data = mergeActorPages(value, manifest.value, chosen);
+        const data = mergeActorPages(value, manifest.value, params.season);
         data.meta.actorScope = actorScope;
         return data;
       })
@@ -573,8 +584,12 @@ export function FootballProvider({
   }
   const dataset = useResource(
     seasonKey,
-    ({ signal } = {}) =>
-      !chosen ? null : readsActor ? readActor({ signal }) : emptySeason,
+    (options) =>
+      !chosen
+        ? null
+        : readsActor
+          ? readActor(actorParams, options)
+          : emptySeason,
     !deferSeason,
   );
   // Start the club's summary-backed dossier (league cohort + Europe pool)
@@ -672,20 +687,29 @@ export function FootballProvider({
     !deferSeason,
   );
   useEffect(() => {
-    if (currentSnapshot.data) previousDataset.current = currentSnapshot;
+    if (currentSnapshot.data && !findsSeason)
+      previousDataset.current = currentSnapshot;
   }, [
     dataset.value,
+    findsSeason,
     seasonKey,
     dataIntent,
     currentSnapshot.scope,
     manifest.value,
   ]);
   const instantEmptySeason = Boolean(emptySeason && !readsActor);
-  const displayedDataset = displayedSnapshot.retained
-    ? { ...dataset, value: displayedSnapshot.data, loading: false, error: null }
-    : !dataset.value && !dataset.error && instantEmptySeason
-      ? { ...dataset, value: emptySeason, loading: false, error: null }
-      : dataset;
+  const displayedDataset = findsSeason
+    ? { ...dataset, value: undefined, loading: true, error: null }
+    : displayedSnapshot.retained
+      ? {
+          ...dataset,
+          value: displayedSnapshot.data,
+          loading: false,
+          error: null,
+        }
+      : !dataset.value && !dataset.error && instantEmptySeason
+        ? { ...dataset, value: emptySeason, loading: false, error: null }
+        : dataset;
   const displayedManifest = detailId
     ? stableMatchManifest
     : displayedSnapshot.manifest;
@@ -991,6 +1015,7 @@ export function FootballProvider({
       page: seasonPage(page),
       id,
       club: openClub,
+      player: openPlayer,
     });
   const href = (page, params = {}) => {
     const query = new URLSearchParams({
@@ -1099,7 +1124,13 @@ export function FootballProvider({
   const defaultSeason = manifest.value?.defaultSeason || "";
   useEffect(() => {
     if (!preferencesReady || !chosen) return;
-    if (keepsSeason(manifest.value, { club: openClub, season: chosen }))
+    if (
+      keepsSeason(manifest.value, {
+        club: openClub,
+        player: openPlayer,
+        season: chosen,
+      })
+    )
       setPageSeasons((previous) =>
         previous[currentPage] === chosen
           ? previous

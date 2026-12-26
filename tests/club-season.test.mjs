@@ -51,7 +51,7 @@ test("C1 C2 a link from the pages that are not a club's", () => {
   assert.equal(link(NEXT, "/clubs", ARSENAL), SITE);
   assert.equal(link(PAST, "/clubs", PALMEIRAS), PAST);
   assert.equal(link(SITE, "/clubs", undefined), SITE);
-  assert.equal(link(SITE, "/joueurs", "p_abcdef"), SITE);
+  assert.equal(link(SITE, "/joueurs", "p_abcdef"), "", "a player's page finds his season (player-season.test.mjs)");
   assert.equal(link(NEXT, "/matchs", undefined), NEXT, "the season chosen for a list");
 });
 

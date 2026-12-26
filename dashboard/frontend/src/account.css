@@ -459,6 +459,14 @@ a.signin-submit:hover {
     margin: 0;
     border-radius: 0 0 26px 26px;
   }
+  /* The scene above the form comes with the page's code: its place is held, or it threw the form down by 182 px under
+     the thumb (layout shift 0.25). Given back when it cannot be read. */
+  .signin-stage:not(:has(.scene, .scene-none)) {
+    min-height: 244px;
+  }
+  .signin[data-mode="sign-up"] .signin-stage:not(:has(.scene, .scene-none)) {
+    min-height: 202px;
+  }
   .signin-wordmark {
     top: 18px;
     left: 20px;

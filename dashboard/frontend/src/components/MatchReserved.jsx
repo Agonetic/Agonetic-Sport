@@ -6,7 +6,7 @@
  * This file is loaded both with the page and with the preview's code (MatchPreviewHeld.jsx): it imports no
  * component and no CSS module, because a CSS module shared between the two moves to an earlier stylesheet,
  * where the page's global rules then override it (the leaders' cards lost their side borders that way). */
-import React from "react";
+import React, { useState } from "react";
 
 /** The upcoming match's strip, before its forecast and its form are in: one empty tile of the strip's height. */
 export function PreviewStripPlaceholder() {
@@ -22,5 +22,23 @@ export function PreviewStripPlaceholder() {
         <strong>&nbsp;</strong>
       </div>
     </div>
+  );
+}
+
+/** The channels' row of a coming or live match, before its code is there or the live feed has answered. */
+export function BroadcastPlace() {
+  // The row in the server's HTML leaves while the page starts, and is still there when this is first drawn: it gives its
+  // height (two lines where a country has several channels). Without it, one line (match-analysis.css).
+  const [height] = useState(
+    () =>
+      globalThis.document?.querySelector("[data-match-broadcast]")
+        ?.offsetHeight || undefined,
+  );
+  return (
+    <div
+      className="match-broadcast-place"
+      aria-hidden="true"
+      style={height && { height }}
+    />
   );
 }

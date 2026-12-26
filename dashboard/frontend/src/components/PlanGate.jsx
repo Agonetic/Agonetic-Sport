@@ -182,6 +182,8 @@ export function LockArt({ kind = "bars", cover = false }) {
   return <Art fit={cover ? "xMidYMid slice" : undefined} />;
 }
 
+/** The sentences that take two lines on a phone: their place is held until they are read. */
+const TWO_LINES = new Set(["physical", "swap", "faced", "gains", "threat"]);
 /**
  * The card in the place of a locked block. `title` names what is behind it, `says` is its row on /offres, whose sentence
  * explains it, `parts` the blocks it stands for when there are several. `level` "error": the accounts did not answer, so it offers to ask again instead of selling a plan.
@@ -205,6 +207,8 @@ export function PlanLock({
     currency: "EUR",
   }).format(PRICES[plan].month / 100);
   const monthly = t("account.plan.month", { price });
+  const sentence = tl(`lock.${says}`);
+  const trial = level === 0 && plan === "plus";
   return (
     <section
       className={`${s.card} ${className || ""}`}
@@ -218,7 +222,12 @@ export function PlanLock({
       <div className={s.copy}>
         <PlanBadge plan={plan} />
         <h3 id={heading}>{title}</h3>
-        <p className={s.says}>{tl(`lock.${says}`)}</p>
+        <p
+          className={s.says}
+          data-awaited={(!sentence && TWO_LINES.has(says)) || undefined}
+        >
+          {sentence}
+        </p>
         {parts && (
           <ul>
             {parts.map((part) => (
@@ -238,9 +247,8 @@ export function PlanLock({
             <PlansLink className={s.cta} plan={plan}>
               {t("account.plan.upgrade", { plan: name })}
             </PlansLink>
-            <span>
-              {(level === 0 &&
-                plan === "plus" &&
+            <span data-awaited={(trial && !sentence) || undefined}>
+              {(trial &&
                 tl("lock.trial", { days: TRIAL_DAYS, price: monthly })) ||
                 monthly}
             </span>

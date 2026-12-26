@@ -181,8 +181,9 @@ export default function PlayerWorkspace({ resource, view, duel, ...props }) {
           </div>
         ) : (
           <>
+            {/* Said, not drawn, as on every other page: a box above the table pushed it down for half a second. */}
             {resource?.refreshing && (
-              <p className="notice" role="status">
+              <p className="sr-only" role="status">
                 {t("players.refreshingPlayers")}
               </p>
             )}

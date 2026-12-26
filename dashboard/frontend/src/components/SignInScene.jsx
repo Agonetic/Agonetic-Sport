@@ -213,12 +213,14 @@ function Replay({ replays }) {
 }
 
 export default function SignInScene() {
-  const [replays, setReplays] = useState([]);
+  const [replays, setReplays] = useState(null);
   useEffect(() => {
     fetch("/branding/vega/replays.json")
       .then((answer) => (answer.ok ? answer.json() : null))
       .then((body) => setReplays(cleanReplays(body)))
-      .catch(() => {});
+      .catch(() => setReplays([]));
   }, []);
-  return replays.length ? <Replay replays={replays} /> : null;
+  if (replays?.length) return <Replay replays={replays} />;
+  // None can be read: the page gives their place back (account.css).
+  return replays && <i className="scene-none" hidden />;
 }

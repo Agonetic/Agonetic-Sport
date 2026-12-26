@@ -310,6 +310,10 @@
 .match-kpis[data-reserved] {
   grid-template-columns: minmax(0, 1fr);
 }
+/* The channels' row: one line of pills and its bottom padding (MatchBroadcast.module.css). */
+.match-broadcast-place {
+  height: 46px;
+}
 .match-overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
@@ -960,6 +964,17 @@
 @media (min-width: 761px) {
   .match-kpis[data-reserved] strong {
     min-height: 40px;
+  }
+}
+@media (max-width: 760px) {
+  /* The five tiles take two rows there. */
+  .match-kpis[data-reserved] > div {
+    min-height: 124px;
+  }
+}
+@media (max-width: 640px) {
+  .match-broadcast-place {
+    height: 42px;
   }
 }
 /* « Intervalle » of an analysis: two sliders over one track. Stronger than the site's text fields (styles.css), whose

@@ -113,6 +113,16 @@ export function slimManifestLacks(
     : Boolean(clubs);
 }
 
+/**
+ * The full manifest read for what a slim one leaves out, under the publication the page holds: a newer one renames every
+ * read, those under way are dropped and asked again (docs/audits/2026-12-26/FAILURE_MODES_PLAYER_SEASON.md). The next
+ * regular check, four minutes at most after the page was made, takes the new one.
+ */
+export const heldManifestDetails = (full, slim) =>
+  slim?.publicationVersion && full?.publicationVersion
+    ? { ...full, publicationVersion: slim.publicationVersion }
+    : full;
+
 /** Returns the resource key for a compactCatalogueSeed descriptor, or null. */
 export function compactCatalogueSeedKey(seed) {
   if (!seed?.season || !seed?.kind) return null;

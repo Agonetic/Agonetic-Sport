@@ -52,7 +52,10 @@ import {
   selectMatchManifest,
   selectSeasonSnapshot,
 } from "../services/season-version.js";
-import { slimManifestLacks } from "../services/bootstrap-manifest.js";
+import {
+  heldManifestDetails,
+  slimManifestLacks,
+} from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
 import {
   createBrowserStateStore,
@@ -342,9 +345,17 @@ export function FootballProvider({
   const [player, setPlayer] = useState(null),
     [comparing, setComparing] = useState(false),
     [notice, setNotice] = useState("");
+  // The slim manifest whose details are being read (below).
+  const slimRef = useRef(null);
   const currentManifest = useResource(
     "manifest",
-    ({ signal } = {}) => json("/api/dashboard/manifest", { signal }),
+    async ({ signal } = {}) => {
+      const slim = slimRef.current;
+      return heldManifestDetails(
+        await json("/api/dashboard/manifest", { signal }),
+        slim,
+      );
+    },
     allowOuterManifest,
   );
   const requestedVersion = initial.get("v");
@@ -413,8 +424,12 @@ export function FootballProvider({
     const clubs =
       pathname.startsWith("/clubs") || pathname.startsWith("/competitions");
     if (!slimManifestLacks(raw, { season: chosen, clubs })) return;
-    slimHydratedRef.current = raw;
-    void Promise.resolve(refreshManifest()).catch(() => {});
+    slimHydratedRef.current = slimRef.current = raw;
+    void Promise.resolve(refreshManifest())
+      .catch(() => {})
+      .finally(() => {
+        slimRef.current = null;
+      });
   }, [
     currentManifest.value,
     chosen,

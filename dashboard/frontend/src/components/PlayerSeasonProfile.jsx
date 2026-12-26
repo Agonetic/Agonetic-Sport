@@ -753,6 +753,7 @@ export default function PlayerSeasonProfile({
   const profileBar = (
     <PlayerProfileFilters
       period={view !== "evolution"}
+      levels={level && cohortView}
       after={
         (canSplit && competitions.length > 1) || cohortView ? (
           <>

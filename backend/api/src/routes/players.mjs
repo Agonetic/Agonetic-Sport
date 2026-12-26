@@ -992,10 +992,17 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   const restrictEarlyDetails = earlyHaving.length > 0 || Boolean(filters.teamIds?.length) || Boolean(needle);
   // The appearances read are already those of the players a text can match (found).
   const narrowed = Boolean(needle) && fromAppearances && !oneWord;
+  // A player is compared with those of thirty clubs of his level. Asked one by one, the 890 players of these clubs were a thousand
+  // reads all over the disk, to keep 211 of them (1.3 s for a season not in memory, 26 December 2026). The covering
+  // indexes (215, 217) hold these columns in the order of the competitions: the scope is walked there. IS TRUE keeps the list a
+  // hashed one, never a join (prefixRows). Over every competition the walk reads as much as the players do.
+  const inScopeOrder = filters.whole && !fromAppearances && !needsText && filters.teamIds.length > 0 && filters.scope.leagueIds !== null;
+  const earlyMembers = (alias, list) => inScopeOrder ? ` AND (${alias}.player_id IN(SELECT player_id FROM ${list})) IS TRUE`
+    : ` AND ${alias}.player_id IN(SELECT player_id FROM ${list})`;
   const earlyAggFilter = (alias) => narrowed && !earlyHaving.length && !filters.teamIds.length ? ""
     : needle && !fromAppearances
     ? ` AND ${alias}.player_id=ANY(ARRAY(SELECT player_id FROM aggregates))`
-    : restrictEarlyDetails ? ` AND ${alias}.player_id IN(SELECT player_id FROM aggregates)` : "";
+    : restrictEarlyDetails ? earlyMembers(alias, "aggregates") : "";
   // Whole dated comparisons can return 3,000 players. Let PostgreSQL hash the
   // page once per semi-join instead of scanning an array for each fact row.
   // Keep the index-friendly array probes on rollups and ordinary pages.
@@ -1138,7 +1145,9 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
     `CASE WHEN ${alias}.player_id IS NULL THEN NULL ELSE json_build_object('id',${mk}.public_id||':'||p.player_id,
      'name',${playerNameExpr},'image_url',${imageUrlExpr},'date',${alias}.date,'team',${team}.name,'team_id',${team}.public_id,
      'league_id',${alias}.league_id,'league',${alias}.league,'position_number',${alias}.position_number) END`;
-  const prefIdentityJson = (prefix, team, mk) =>
+  // A profile alone keeps the club of these rows (playerProfileRecord): their match's public id, two reads each, is for the lists.
+  const prefIdentityJson = (prefix, team, mk) => filters.profiles
+    ? `CASE WHEN ${prefix}_player_id IS NULL THEN NULL ELSE json_build_object('team_id',${team}.public_id) END` :
     `CASE WHEN ${prefix}_player_id IS NULL THEN NULL ELSE json_build_object('id',${mk}.public_id||':'||p.player_id,
      'name',p.raw_name,'image_url',p.image_url,'date',${prefix}_date,'team',${team}.name,'team_id',${team}.public_id,
      'league_id',${prefix}_league_id,'league',${prefix}_league,'position_number',${prefix}_position_number) END`;
@@ -1150,7 +1159,7 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // group=O cause the planner to underestimate `page` on whole=1 (3,000-36,000 rows), avoiding O(N^2) Nested Loops.
   // Joined to a hashed statement, the match keys are those of every season (4,400 blocks here, read twice): each of the page's is asked by
   // its id, by the same rule (066).
-  const matchKey = (alias, id) => hashed ? `CROSS JOIN LATERAL (SELECT api.public_id('match',${id}) public_id) ${alias}`
+  const matchKey = (alias, id) => filters.profiles ? "" : hashed ? `CROSS JOIN LATERAL (SELECT api.public_id('match',${id}) public_id) ${alias}`
     : `LEFT JOIN api.match_keys ${alias} ON ${alias}.match_id=${id}`;
   const lateIndexedSql = () => {
     const idPrefix = earlyIdentity ? "p.i" : "a.i";
@@ -1303,7 +1312,7 @@ team_ids AS (
 ),
 `
     : "";
-  const teamFilterWhere = filters.teamIds?.length ? " AND r.player_id IN(SELECT player_id FROM team_filter)" : "";
+  const teamFilterWhere = filters.teamIds?.length ? earlyMembers("r", "team_filter") : "";
   const matchingTeams = needle ? `matching_teams AS MATERIALIZED (
  SELECT team_id FROM api.team_keys WHERE search_key LIKE ANY(${needle})
 ), ` : "";

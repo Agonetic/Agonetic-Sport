@@ -10,7 +10,9 @@ import {
   routePrefetchTarget,
 } from "../services/navigation-prefetch.js";
 import {
-  readMatchCodeAhead,
+  loadPlayerProfile,
+  readCodeAhead,
+  readOpenedActor,
   readOpenedMatchCode,
 } from "../services/page-code.js";
 import { publicPathname } from "../services/route-data.js";
@@ -18,7 +20,36 @@ import { publicPathname } from "../services/route-data.js";
 const MAX_PREFETCHED_ROUTES = 96;
 const HOVER_DELAY_MS = 100;
 const SCROLL_QUIET_MS = 250;
-const LISTS_MATCHES = new Set(["/", "/matchs"]);
+/** The lists, and the page opened from them. */
+const LISTS = {
+  "/": "match",
+  "/matchs": "match",
+  "/joueurs": "player",
+  "/classement-joueurs": "player",
+  "/clubs": "club",
+  "/power-ranking": "club",
+};
+const KINDS = { m: "match", p: "player", t: "club" };
+/** So many links of one kind on the screen are a list: a squad, a league's matches. */
+const LIST_LINKS = 6;
+
+/** The kind of page a visitor who looks through this one may open next, or undefined. */
+function nextKind() {
+  const list = LISTS[publicPathname(location.pathname)];
+  if (list && !new URLSearchParams(location.search).has("id")) return list;
+  const seen = {};
+  for (const link of document.querySelectorAll("main a[href*='id=']")) {
+    const [, letter] =
+      /\/(?:joueurs|clubs|matchs)\/?\?(?:.*&)?id=([mpt])_/.exec(
+        link.getAttribute("href"),
+      ) || [];
+    if (!letter) continue;
+    const { width, top, bottom } = link.getBoundingClientRect();
+    if (!width || bottom < 0 || top > window.innerHeight) continue;
+    seen[letter] = (seen[letter] || 0) + 1;
+    if (seen[letter] === LIST_LINKS) return KINDS[letter];
+  }
+}
 
 const linkOf = (event) => {
   if (
@@ -46,11 +77,14 @@ export default function NavigationPrefetch() {
   const routerRef = useRef(router);
   footballRef.current = football;
   routerRef.current = router;
-  // A match's code: with its data once its link is opened, and ahead of it for a visitor who scrolls through
-  // the matches. Someone who only reads the first screen, saves data or is on a slow network downloads nothing.
+  // The code of a match, a player or a club: with its data once its link is opened, and ahead of it for a visitor who
+  // scrolls through a list of them. Someone who only reads the first screen, saves data or is on a slow network
+  // downloads nothing.
   useEffect(() => {
     let quiet,
-      turn = 0;
+      turn = 0,
+      letGo;
+    const read = new Set();
     // A finger or a key may be opening another page: that page's files come first.
     const hold = () => {
       clearTimeout(quiet);
@@ -59,25 +93,35 @@ export default function NavigationPrefetch() {
     const onClick = (event) => {
       hold();
       const link = linkOf(event);
-      if (!link || !matchIntent(link.href, location.href, footballRef.current))
-        return;
-      const tab = new URL(link.href).searchParams.get("tab");
+      if (!link) return;
+      letGo?.();
+      const { searchParams } = new URL(link.href);
+      const here = [link.href, location.href, footballRef.current];
       // After the router's own request, which draws the page's skeleton.
-      setTimeout(() => readOpenedMatchCode(tab));
+      if (matchIntent(...here)) {
+        const tab = searchParams.get("tab");
+        setTimeout(() => readOpenedMatchCode(tab));
+        return;
+      }
+      const intent = actorIntent(...here);
+      if (!intent) return;
+      const view = searchParams.get(`${intent.kind}View`) || "overview";
+      setTimeout(() => {
+        letGo = readOpenedActor(intent, view === "overview");
+      });
     };
     const readAhead = async () => {
       const { saveData, effectiveType } = navigator.connection || {};
       if (saveData || /[23]g$/.test(effectiveType || "")) return;
+      const kind = nextKind();
+      if (!kind || read.has(kind)) return;
       const mine = turn;
-      if (await readMatchCodeAhead(() => turn === mine))
-        window.removeEventListener("scroll", onScroll);
+      if (await readCodeAhead(kind, () => turn === mine)) read.add(kind);
     };
     const onScroll = () => {
       hold();
-      if (
-        document.readyState === "complete" &&
-        LISTS_MATCHES.has(publicPathname(location.pathname))
-      )
+      // At the top: the router brought the page there, not the visitor.
+      if (document.readyState === "complete" && window.scrollY > 0)
         quiet = setTimeout(readAhead, SCROLL_QUIET_MS);
     };
     document.addEventListener("pointerdown", hold, true);
@@ -115,6 +159,9 @@ export default function NavigationPrefetch() {
       try {
         routerRef.current?.prefetch?.(target);
       } catch {}
+      // The player's shell leaves his profile to its loader.
+      if (/^\/joueurs\/?\?.*\bid=p_/.test(target))
+        void loadPlayerProfile().catch(() => {});
     };
     const dataIntentOf = (link) =>
       actorIntent(link.href, location.href, footballRef.current) ||

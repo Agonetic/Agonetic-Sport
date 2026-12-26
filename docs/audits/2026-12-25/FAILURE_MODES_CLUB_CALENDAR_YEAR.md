@@ -46,8 +46,8 @@ the middle of its own season, and the base does not say which competition is a c
 
 ## Not covered
 
-- The page of a player opens on the site's season when the link does not come from his club's page. The manifest cannot name thousands of
-  players: it needs another way.
+- The page of a player opens on the site's season when the link does not come from his club's page. Done the next day:
+  `../2026-12-26/FAILURE_MODES_PLAYER_CALENDAR_YEAR.md`.
 
 ## Checked in the browser (25 December 2026)
 

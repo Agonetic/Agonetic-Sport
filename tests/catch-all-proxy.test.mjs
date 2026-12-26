@@ -10,11 +10,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as catchAll from "../dashboard/frontend/app/api/[...path]/route.js";
 
-const site = new URL("../dashboard/frontend/", import.meta.url).pathname;
+const site = fileURLToPath(new URL("../dashboard/frontend/", import.meta.url));
 
 test("C1 the catch-all proxy forwards reads only", () => {
   assert.equal(typeof catchAll.GET, "function");

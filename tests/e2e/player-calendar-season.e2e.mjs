@@ -63,6 +63,8 @@ async function regular(team, season) {
 const [brazilian, european] = await Promise.all([regular("t_1RYE8n", AHEAD), regular("t_4XayA9", SITE)]);
 console.log("Palmeiras", brazilian, "| European club", european);
 
+// A server left by a run that broke would answer with an older build's files.
+if (await fetch(BASE).then(() => true, () => false)) throw new Error(`${BASE} is already taken: stop that server first`);
 const next = fileURLToPath(new URL("../../dashboard/node_modules/next/dist/bin/next", import.meta.url));
 const site = spawn(process.execPath, [next, "start", "frontend", "--hostname", "127.0.0.1", "--port", "3423"], {
   cwd: fileURLToPath(new URL("../../dashboard", import.meta.url)), env: { ...process.env, NEXT_PUBLIC_API_ORIGIN: "http://127.0.0.1:3899" }, stdio: "ignore",
@@ -123,10 +125,12 @@ async function search(page, player) {
 
 try {
   let page = await newPage();
-  const html = await (await fetch(`${BASE}/joueurs?id=${brazilian.id}`, { headers: { cookie: "vega.lang=fr" } })).text();
+  const still = await (await browser.newContext({ javaScriptEnabled: false, locale: "fr-FR" })).newPage();
+  await still.goto(`${BASE}/joueurs?id=${brazilian.id}`);
+  const served = await still.locator(".player-bar").allTextContents();
   await page.goto(`${BASE}/joueurs?id=${brazilian.id}`);
   await settled(page);
-  check("B1 the served HTML names the season ahead", { ahead: html.includes(AHEAD) }, html.includes(AHEAD));
+  check("B1 the served HTML is on the season ahead", served, served.length && served.every((text) => text.startsWith(AHEAD)));
   check("B1 the page shows it alone", await shown(page), same(await shown(page), AHEAD, brazilian));
   check("B1 the browser does not read the other season", page.reads, !page.reads.includes(`${brazilian.id} ${SITE}`));
   check("B1 the address says it", page.url(), new URL(page.url()).searchParams.get("season") === AHEAD);

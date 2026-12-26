@@ -40,3 +40,12 @@ he has not played for thirty days (a transfer, a first season). No other player 
   the site's.
 - **C4.** From Palmeiras: nothing changes (its players on 2027; on 2026 when the visitor chose it).
 - **C5.** No named club: every link is the same as before, to the byte.
+
+## Checked in the browser (26 December 2026)
+
+`tests/e2e/player-calendar-season.e2e.mjs`: the built site on the live data, dated as in spring (site on 2025/2026, the clubs of Brazil's Serie A
+and of MLS named on 2026/2027). 12 checks of 12. On the code before, three fail: a bare address and the search both show the finished season, and
+the address does not name the other. The links' season (C) and the cost of a European regular (A8) are held by `tests/player-season.test.mjs`.
+
+Known cost: the browser asks the next season once more for a player the server had a doubt about and left on the site's (A8, injured for two
+months): the page's outer provider does not know the server's answer.

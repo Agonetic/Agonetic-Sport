@@ -196,10 +196,13 @@ async function compressInputs(key, raw) {
   while (raw) {
     compressing = raw;
     try {
-      const body = new Response(raw).body.pipeThrough(
-        new CompressionStream("gzip"),
-      );
-      const packed = await new Response(body).arrayBuffer();
+      const gzip = new CompressionStream("gzip");
+      const writer = gzip.writable.getWriter();
+      const [packed] = await Promise.all([
+        new Response(gzip.readable).arrayBuffer(),
+        writer.write(raw),
+        writer.close(),
+      ]);
       if (packed.byteLength < raw.byteLength && savedInputs.get(key) === raw)
         savedInputs.set(key, packed);
     } catch {

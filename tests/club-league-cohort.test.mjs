@@ -37,6 +37,7 @@ const page = (matches) => ({ pages: [{ matches, fixtures: [], appearances: [], t
 /** club-scout.js with its real code; React, the football context and the reads stubbed. */
 function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait, {
   matches = MATCHES, CompressionStream = globalThis.CompressionStream, DecompressionStream = globalThis.DecompressionStream,
+  Response = globalThis.Response,
 } = {}) {
   const stubs = {
     react: React,
@@ -71,7 +72,7 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
     const mod = { exports: {} };
     cache.set(file, mod);
     const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process,CompressionStream,DecompressionStream){" + code + "\n})", { filename: file })(
+    vm.runInThisContext("(function(require,module,exports,process,CompressionStream,DecompressionStream,Response){" + code + "\n})", { filename: file })(
       (name) => {
         if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
         if (!name.startsWith(".")) return requireLocal(name);
@@ -82,6 +83,7 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
       process,
       CompressionStream,
       DecompressionStream,
+      Response,
     );
     return mod.exports;
   };
@@ -346,8 +348,16 @@ test("the reserve skips empty, unrankable and oversized inputs", async () => {
 test("a full season larger than the reserve can fit once compressed", async () => {
   const packing = hold(CompressionStream);
   const matches = [{ ...MATCHES[0], extra: "x".repeat(1_240_000) }];
-  const { revisit, first, reads, count } = await displaced({ matches, CompressionStream: packing.stream });
+  let copied = 0;
+  class MeasuredResponse extends Response {
+    constructor(body) {
+      if (body instanceof Uint8Array) copied += body.byteLength;
+      super(body);
+    }
+  }
+  const { revisit, first, reads, count } = await displaced({ matches, CompressionStream: packing.stream, Response: MeasuredResponse });
   await packing.finish();
+  assert.equal(copied, 0, "building a response from raw bytes copies the entire season before gzip");
   assert.deepEqual(await revisit(), first);
   assert.equal(reads.length, count);
 });
@@ -467,8 +477,12 @@ test("a restore finishing two publications late cannot replace a fresh read of t
 
 test("failed or unsupported compression keeps raw inputs, a decoder error falls back to a read", async () => {
   class Broken { constructor() { throw new Error("stream unavailable"); } }
-  for (const CompressionStream of [null, Broken]) {
+  class FailingWrite extends TransformStream {
+    constructor() { super({ transform() { throw new Error("write failed"); } }); }
+  }
+  for (const CompressionStream of [null, Broken, FailingWrite]) {
     const { revisit, first, reads, count } = await displaced({ CompressionStream });
+    await new Promise(setImmediate);
     assert.deepEqual(await revisit(), first);
     assert.equal(reads.length, count);
   }

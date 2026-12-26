@@ -2,7 +2,7 @@
  * Club profile: real published data, read once per club and generation.
  *
  * The club is read once with its shots and appearances; its domestic league's
- * matches are read once (club by club on an API without that read) so every
+ * matches are shared (read club by club on an API without that read) so every
  * team indicator below can be ranked against the same twenty clubs. Nothing
  * here is fictitious: values
  * the API does not publish (squad value, age profile) live in the pages and
@@ -24,7 +24,10 @@ import {
   supportsCompactRead,
 } from "./compact-reads.js";
 import { apiUrl } from "../data-url.js";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
+import {
+  EUROPE_FOCUS,
+  EUROPE_FOCUS_COUNTRIES,
+} from "../../../shared/competition-scope.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import {
   PUBLICATION_UNAVAILABLE,
@@ -153,20 +156,63 @@ function releaseOldPublications() {
   }
 }
 
-/** Cached read shared by every mount: a remount joins it, never restarts it. */
+// The seven top flights plus another comparison. Track use separately because
+// the cache's insertion order determines which two publications stay.
+const COMPARISON_LIMIT = EUROPE_FOCUS_COUNTRIES.size + 1;
+let comparisonUse = 0;
+function cachedComparison(key, loader) {
+  const entry = cachedLoad(key, loader);
+  entry.lastComparison = ++comparisonUse;
+  return entry;
+}
+
+// A league and every group containing it hold the very same cohort. Count it
+// once across both paths, dropping groups that would keep an old one alive.
+function finishComparison(completedKey, completed) {
+  if (completed.waitingFor) completed.waitingFor = null;
+  if (cache.get(completedKey) !== completed) return;
+  const generation = publicationOfKey(completedKey);
+  const ready = [];
+  const pending = new Set();
+  for (const [key, entry] of cache) {
+    if (!entry.lastComparison || publicationOfKey(key) !== generation) continue;
+    if (entry.value) ready.push([key, entry]);
+    // A group can still be waiting for its last league. Keep its first
+    // leagues shared until the whole group succeeds or fails.
+    else for (const league of entry.waitingFor || []) pending.add(league);
+  }
+  ready.sort(([, a], [, b]) => b.lastComparison - a.lastComparison);
+  const kept = new Set();
+  for (const [key, entry] of ready) {
+    if (entry.inDossier || pending.has(entry)) continue;
+    const { value } = entry;
+    for (const cohort of Array.isArray(value) ? value : [value]) {
+      if (kept.size < COMPARISON_LIMIT) kept.add(cohort);
+      else if (!kept.has(cohort)) {
+        cache.delete(key);
+        break;
+      }
+    }
+  }
+}
+
+/** Cached read shared by every mount: a remount joins a read in flight. */
 function cachedLoad(key, loader) {
   let entry = cache.get(key);
   if (!entry) {
     entry = { listeners: new Set(), progress: null };
-    entry.promise = loader((progress) => {
+    const report = (progress) => {
       entry.progress = progress;
       entry.listeners.forEach((listener) => listener(progress));
-    }).then(
+    };
+    entry.promise = loader(report, entry).then(
       (value) => {
         entry.value = value;
+        if (entry.lastComparison) finishComparison(key, entry);
         return value;
       },
       (error) => {
+        if (entry.waitingFor) finishComparison(key, entry);
         if (cache.get(key) === entry) cache.delete(key);
         throw error;
       },
@@ -187,7 +233,7 @@ function cachedLoad(key, loader) {
  */
 export function leagueCohort(league, publication) {
   const { generation, season } = publication;
-  return cachedLoad(
+  return cachedComparison(
     `${generation}|${season}|league:${league.id}`,
     async (progress) => {
       const [cohort, taken] = await Promise.all([
@@ -359,6 +405,9 @@ async function loadClubLeagueCohort(
       played,
       versioned,
     });
+    // The dossier already holds the league's rows. Keep them shared when
+    // upgrading to detail, even after comparing many other competitions.
+    entry.inDossier = true;
     const relay = (progress) => onProgress(progress);
     entry.listeners.add(relay);
     if (entry.progress) onProgress(entry.progress);
@@ -787,9 +836,10 @@ export function useLeagueCohort(league) {
 export function referentialLoad(leagues, publication) {
   const ids = leagues.map((league) => league.id).sort();
   const key = `${publication.generation}|${publication.season}|ref:${ids.join(",")}`;
-  return cachedLoad(key, async (progress) => {
+  return cachedComparison(key, async (progress, group) => {
     const done = [],
       entries = leagues.map((league) => leagueCohort(league, publication));
+    group.waitingFor = entries;
     // Awaited below in their order: one that fails before its turn is not loose.
     for (const { promise } of entries) promise.catch(() => {});
     for (const [i, league] of leagues.entries()) {

@@ -27,7 +27,14 @@ function Replay({ replays }) {
   const { t } = useI18n();
   const [index, setIndex] = useState(0);
   const [at, setAt] = useState(FIRST_MINUTE);
+  const clock = useRef(FIRST_MINUTE);
+  const seek = useCallback((minute) => {
+    clock.current = minute;
+    setAt(minute);
+  }, []);
   const [paused, setPaused] = useState(false);
+  const panel = useRef(null);
+  const [visible, setVisible] = useState(false);
   const [box, width] = useBoxWidth(640);
   const plot = useRef(null);
   const attach = useCallback(
@@ -45,30 +52,47 @@ function Replay({ replays }) {
   useEffect(() => {
     if (!still()) return;
     setPaused(true);
-    setAt(last);
-  }, [last]);
-  // V2: a frame is only asked for while the tab is seen.
+    seek(last);
+  }, [last, seek]);
+  // V2: a phone keyboard can put the whole replay above the screen in a visible tab.
   useEffect(() => {
-    if (paused) return undefined;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return undefined;
+    }
+    let watching = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (watching) setVisible(entries.at(-1).isIntersecting);
+    });
+    observer.observe(panel.current);
+    return () => {
+      watching = false;
+      observer.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    if (paused || !visible) return undefined;
     let frame,
       before = performance.now();
     const tick = (now) => {
       const seconds = Math.min(0.06, Math.max(0, now - before) / 1000);
       before = now;
-      setAt((v) => {
-        const slow = replay.goals.some(
-          (g) => v >= g.minute && v < g.minute + 1.6,
-        );
-        return v + seconds * SPEED * (slow ? 0.45 : 1);
-      });
+      const v = clock.current;
+      const slow = replay.goals.some(
+        (g) => v >= g.minute && v < g.minute + 1.6,
+      );
+      const next = v + seconds * SPEED * (slow ? 0.45 : 1);
+      // During the final score the clock keeps running, but the picture is complete.
+      if (v >= last && next <= last + REST) clock.current = next;
+      else seek(next);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [paused, replay]);
+  }, [paused, visible, replay, last, seek]);
   const play = (i, from = 0) => {
     setIndex(i);
-    setAt(paused && still() ? replays[i].points.length - 1 : from);
+    seek(paused && still() ? replays[i].points.length - 1 : from);
   };
   useEffect(() => {
     if (at > last + REST) play((index + 1) % replays.length);
@@ -91,7 +115,7 @@ function Replay({ replays }) {
     shift = apart < room ? (room - apart) / 2 : 0,
     homeAbove = scene.home >= scene.away;
   return (
-    <div className="scene" style={colours}>
+    <div className="scene" style={colours} ref={panel}>
       <div className="scene-score">
         <span>
           <Crest team={home} />
@@ -197,7 +221,7 @@ function Replay({ replays }) {
           className="scene-pause"
           aria-label={t(paused ? "signin.play" : "signin.pause")}
           onClick={() => {
-            if (paused && at >= last) setAt(0);
+            if (paused && at >= last) seek(0);
             setPaused(!paused);
           }}
         >

@@ -89,7 +89,7 @@ ZONES = {
         r"infra/aws/", r"backend/sql/", r"backend/panna/sql/", r"backend/api/(?!test/)", r"backend/account/(?!test/)",
         r"backend/Dockerfile", r"backend/requirements\.txt$", r"backend/vega/migrate\.py$",
         r"\.github/workflows/deploy\.yml$",
-        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_repo|prerequisites)\.py$",
+        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_programs|deploy_repo|prerequisites)\.py$",
         r"backend/tests/fixtures/",
         r"backend/ci/durations\.json$",
     ),

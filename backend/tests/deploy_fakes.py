@@ -1,7 +1,7 @@
 """Stateful stand-ins of the tools infra/aws/deploy.sh calls, for its end-to-end tests (test_deploy_flow.py,
 test_account_deploy.py; FAILURE_MODES_OPTIMISATIONS.md GH157/GH158).
 
-One program, run under the names `aws`, `docker`, `python3`, `node` and `npm` (bin/<name> wrappers made by
+Stand-ins run under the names `aws`, `docker`, `python3`, `node` and `npm` (bin/<name> wrappers made by
 `install`). Everything it knows and changes is one JSON state file (FAKE_STATE); every call is appended to FAKE_LOG.
 
 - aws: CloudFormation stacks (status, parameters and the template's parameter keys, outputs; `deploy` keeps a previous
@@ -51,7 +51,6 @@ removes it (`containers`). `update-stack` of the worker stack gives its task def
 revisions, as `deploy` does; `faults["update-stack"]` "applied-lost" applies a change then loses the answer, once.
 """
 import atexit
-import fcntl
 import hashlib
 import io
 import json
@@ -70,6 +69,8 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
+
+from deploy_programs import PROGRAMS, invoke, load, log
 
 HERE = Path(__file__).resolve()
 NAMES = ("aws", "docker", "python3", "node", "npm", "gh")
@@ -354,9 +355,7 @@ class _DaemonHandler(socketserver.BaseRequestHandler):
                 os.environ.clear()
                 os.environ.update(env)
                 sys.stdout, sys.stderr = out_stream, err_stream
-                with open(os.environ["FAKE_STATE"] + ".lock", "a") as held:
-                    fcntl.flock(held, fcntl.LOCK_EX)
-                    {"aws": aws, "docker": docker, "python3": python3, "node": node, "npm": npm, "gh": gh}[tool](argv)
+                invoke(TOOLS[tool], argv)
             except _Hang as h:
                 hang_for = h.seconds
             except SystemExit as e:
@@ -462,7 +461,7 @@ def install(bin_dir, python=sys.executable):
     _, shim = _ensure_daemon(python)
     for name in NAMES:
         path = bin_dir / name
-        if shim is not None and name not in ("python3", "node"):
+        if shim is not None and name not in PROGRAMS:
             if path.exists():
                 path.unlink()
             try:
@@ -470,9 +469,10 @@ def install(bin_dir, python=sys.executable):
             except OSError:
                 shutil.copy2(shim, path)
         else:
+            module = "deploy_programs" if name in PROGRAMS else "deploy_fakes"
             path.write_text(
                 f"#!{python}\nimport sys\nsys.path.insert(0, {str(HERE.parent)!r})\n"
-                f"import deploy_fakes\ndeploy_fakes.cli({name!r})\n"
+                f"import {module}\n{module}.cli({name!r})\n"
             )
             path.chmod(0o755)
     return bin_dir
@@ -480,20 +480,11 @@ def install(bin_dir, python=sys.executable):
 
 # --- the state --------------------------------------------------------------------------------------------------------
 
-def load():
-    return json.loads(Path(os.environ["FAKE_STATE"]).read_text())
-
-
 def save(state):
     path = Path(os.environ["FAKE_STATE"])
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1))
     tmp.replace(path)
-
-
-def log(tool, argv, **extra):
-    with open(os.environ["FAKE_LOG"], "a") as f:
-        f.write(json.dumps({"tool": tool, "argv": argv, **extra}) + "\n")
 
 
 def fail(code, operation, message, exit_code=254):
@@ -1351,41 +1342,6 @@ def docker(argv):
     sys.exit(99)
 
 
-def python3(argv):
-    log("python3", argv)
-    if argv[:1] == ["infra/aws/package_api.py"] and argv[1:2] not in (["verify"], ["bundle"]):
-        kind = argv[2] if len(argv) > 2 else "api"
-        os.makedirs(argv[1], exist_ok=True)
-        path = os.path.join(argv[1], hashlib.sha256(kind.encode()).hexdigest() + ".zip")
-        open(path, "w").write(kind)
-        print(path)
-        return
-    if argv == ["infra/aws/run_lock.py", "host"] and load().get("faults", {}).get("no_machine_identity"):
-        # A machine with no identity of its own (GH157-af): the real script, its two sources absent.
-        real = os.environ["FAKE_PYTHON_REAL"]
-        os.execv(real, [real, "-c", "import sys; sys.path.insert(0, 'infra/aws'); from pathlib import Path; import run_lock; "
-                        "run_lock.MACHINE_ID = run_lock.IOREG = Path('/nonexistent/vega-machine-identity'); sys.exit(run_lock.main(['host']))"])
-    if argv[:1] and argv[0].startswith("infra/aws/") and argv[0].endswith(".py"):
-        real = os.environ["FAKE_PYTHON_REAL"]
-        os.execv(real, [real, *argv])
-    sys.exit(99)
-
-
-def node(argv):
-    log("node", argv)
-    script = argv[0] if argv else ""
-    # FAKE_NODE_REAL runs step 12's probe for real (GH220-s), FAKE_NODE_VERIFY_REAL step 11b's checks (GH202);
-    # FAKE_NODE_FAIL names a script that fails (exit 1); any other run passed.
-    if script == os.environ.get("FAKE_NODE_FAIL"):
-        print(f"fake node: {script} failed", file=sys.stderr)
-        sys.exit(1)
-    real = {"infra/aws/smoke-favourites.mjs": os.environ.get("FAKE_NODE_REAL"),
-            "infra/aws/verify-deploy.mjs": os.environ.get("FAKE_NODE_VERIFY_REAL")}.get(script)
-    if real:
-        os.execv(real, [real, *argv])
-    sys.exit(0)
-
-
 def npm(argv):
     log("npm", argv)
 
@@ -1402,6 +1358,9 @@ def gh(argv):
     print(status if "--jq" in argv and argv[argv.index("--jq") + 1:][:1] == [".status"] else json.dumps({"status": status}))
 
 
+TOOLS = {"aws": aws, "docker": docker, "npm": npm, "gh": gh, **PROGRAMS}
+
+
 def cli(tool=None):
     tool = tool or globals().get("TOOL") or os.path.basename(sys.argv[0])
     if tool == "aws":
@@ -1413,9 +1372,7 @@ def cli(tool=None):
     # One call at a time in one world (two Deploys may share it); a tool that hands over to a real program releases it
     # then (the lock's descriptor is not inherited).
     try:
-        with open(os.environ["FAKE_STATE"] + ".lock", "a") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            {"aws": aws, "docker": docker, "python3": python3, "node": node, "npm": npm, "gh": gh}[tool](sys.argv[1:])
+        invoke(TOOLS[tool], sys.argv[1:])
     except _Hang as h:
         time.sleep(h.seconds)
 

@@ -17,7 +17,7 @@ import {
   mergeThreeWay,
   withAdditions,
 } from "./account-merge.js";
-import { validateContract } from "./user-preferences.js";
+import { LIMITS, validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
 /**
@@ -177,13 +177,76 @@ function nearest(theirs, known, saves) {
   const best = first.away <= before.away ? first : before;
   return (last?.away < best.away ? last : best).one;
 }
+// A star can leave several snapshots of the same large lists beside the browser's own copy.
+// If they do not fit, keep the base whole. In later snapshots, a number points to an identical
+// entry of the base list with the same id. New and changed entries stay whole.
+function mapLists(contract, mapEntries) {
+  const seen = new Set();
+  if (contract.lists.length > LIMITS.lists)
+    throw new Error("Too many saved lists");
+  return {
+    ...contract,
+    lists: contract.lists.map((list) => {
+      if (seen.has(list.id) || list.entries.length > LIMITS.entries)
+        throw new Error("Invalid saved list");
+      seen.add(list.id);
+      return { ...list, entries: mapEntries(list.id, list.entries) };
+    }),
+  };
+}
+function packUnsent({ id, revision, base, mine, sent, lost }) {
+  const key = (entry) => `${entry.kind}:${entry.id}`;
+  const indexes = new Map();
+  for (const list of base.lists) {
+    const index = new Map();
+    list.entries.forEach((entry, i) =>
+      index.set(key(entry), { i, json: JSON.stringify(entry) }),
+    );
+    indexes.set(list.id, index);
+  }
+  const pack = (value) =>
+    value &&
+    mapLists(value, (listId, entries) => {
+      const index = indexes.get(listId);
+      if (!index) return entries;
+      return entries.map((entry) => {
+        const match = index.get(key(entry));
+        return match && match.json === JSON.stringify(entry) ? match.i : entry;
+      });
+    });
+  const packed = { mine: pack(mine), lost: pack(lost) };
+  packed.sent = sent === mine ? packed.mine : pack(sent);
+  return { id, revision, base, packed };
+}
+function unpackUnsent({ id, revision, base, packed }) {
+  const kept = { id, revision, base };
+  const lists = new Map(base.lists.map((list) => [list.id, list.entries]));
+  for (const key of ["mine", "sent", "lost"]) {
+    if (packed[key] == null) continue;
+    kept[key] = mapLists(packed[key], (listId, entries) => {
+      // Bound the expansion to one copy of each original entry per snapshot.
+      const source = lists.get(listId),
+        seen = new Set();
+      return entries.map((entry) => {
+        if (entry && typeof entry === "object" && !Array.isArray(entry))
+          return entry;
+        if (!Number.isSafeInteger(entry) || !source?.[entry] || seen.has(entry))
+          throw new Error("Invalid saved entry");
+        seen.add(entry);
+        return source[entry];
+      });
+    });
+  }
+  return kept;
+}
 function readUnsent(storage, accountId) {
   try {
-    const kept = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
-    if (kept?.id !== accountId) return null;
-    for (const key of ["base", "mine", "sent", "lost"])
-      if (kept[key] || key === "base" || key === "mine")
-        kept[key] = validateContract(kept[key]);
+    const saved = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
+    if (saved?.id !== accountId) return null;
+    saved.base = validateContract(saved.base);
+    const kept = saved.packed ? unpackUnsent(saved) : saved;
+    for (const key of ["mine", "sent", "lost"])
+      if (kept[key] || key === "mine") kept[key] = validateContract(kept[key]);
     return kept;
   } catch {
     return null;
@@ -192,7 +255,14 @@ function readUnsent(storage, accountId) {
 /** `id`: only that account's is removed; the late answer of a person who left must not erase the next one's. */
 function writeUnsent(storage, kept, id) {
   try {
-    if (kept) return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
+    if (kept) {
+      try {
+        // Older tabs can read every record that fit before.
+        return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
+      } catch {
+        return storage?.setItem(UNSENT_KEY, JSON.stringify(packUnsent(kept)));
+      }
+    }
   } catch {}
   // Also when it could not be written: an older one would bring back what was undone since.
   try {

@@ -59,6 +59,7 @@ class ScorePaceTest(unittest.TestCase):
             client=client or object(), store=store or self.store, clock=lambda: self.now, log=self.logs.append, spare_share=share, **settings
         )
         self.addCleanup(ad.close)
+        ad._spare_left = 60000  # what the provider's answers say
         return ad
 
     def afternoon(self, unopened=36, opened=4):
@@ -147,8 +148,8 @@ class ScorePaceTest(unittest.TestCase):
         self.assertFaster(self.round(ad))
 
     def test_a_low_remaining_quota_brings_back_the_usual_cadences_for_hours(self):
-        # A fifth of the day's quota, for the finished matches' data; twice the reserve when that is more, or no limit is said.
-        for limit, left in ((None, 6001), (20000, 6001), (75000, 15001)):
+        # A quarter of the day's quota above the reserve: more than the usual cadences take in the busiest day, start to end.
+        for limit, left in ((20000, 8001), (75000, 21751)):
             ad = self.adapter(50, store=MemoryStore())
             ad._sync_quota_headers({"remaining": left, "limit": limit, "reset_seconds": 3600}, self.now)
             self.assertFaster(self.round(ad))
@@ -158,6 +159,16 @@ class ScorePaceTest(unittest.TestCase):
         self.now += timedelta(hours=5, minutes=59)
         self.assertUsual(self.round(ad), "low_quota")
         self.now += timedelta(minutes=2)
+        self.assertFaster(self.round(ad))
+
+    def test_the_usual_cadences_until_the_provider_says_what_is_left(self):
+        ad = self.adapter(50)
+        ad._spare_left = None
+        self.assertUsual(self.round(ad), "quota_unread")
+        for quota in (None, {"remaining": 70000, "limit": None, "reset_seconds": 3600}, {"remaining": None, "limit": 75000, "reset_seconds": 3600}):
+            ad._sync_quota_headers(quota, self.now)
+            self.assertUsual(self.round(ad), "quota_unread")
+        ad._sync_quota_headers({"remaining": 70000, "limit": 75000, "reset_seconds": 3600}, self.now)
         self.assertFaster(self.round(ad))
 
     def test_past_the_days_calls_the_usual_cadences_until_midnight_whatever_the_task(self):
@@ -249,7 +260,7 @@ class ScorePaceTest(unittest.TestCase):
         self.assertEqual(len(self.pace_lines()), 1)
         self.assertRegex(
             self.pace_lines()[0],
-            r"^live provider=pitchapi outcome=score_pace pace=faster reason=none share=25 warm_s=\d+ cold_s=\d+ calls_minute=0 calls_day=0 quota_left=unknown fetch_ms=0$",
+            r"^live provider=pitchapi outcome=score_pace pace=faster reason=none share=25 warm_s=\d+ cold_s=\d+ calls_minute=0 calls_day=0 quota_left=60000 fetch_ms=0$",
         )
         ad._admit_call("m_000001", self.now)
         self.now += timedelta(minutes=6)

@@ -908,7 +908,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._daily_paused_until = None
         self._spare_paused_until = None  # the last pause an earlier run left in the store
         self._spare_low_at = None  # when the remaining quota was last seen low
-        self._spare_left = None  # that quota, as last said
+        self._spare_left = None  # that quota, as last said with the day's; None until then
         self._spare_seen_at = None  # when a match was last seen opened
         self._spare_off = False  # SPARE_OFF_KEY, as last read
         self._spare_calls = None  # calls of the UTC day in the store; None until read
@@ -1575,6 +1575,8 @@ class PitchApiLiveAdapter(LiveAdapter):
         for paused in (self._embargo_until, self._daily_paused_until, self._spare_paused_until):
             if paused is not None and now < paused + SPARE_RECOVERY:
                 return "provider_refusal"
+        if self._spare_left is None:
+            return "quota_unread"  # until the provider says what is left of the day's
         if self._spare_low_at is not None and now < self._spare_low_at + SPARE_RECOVERY:
             return "low_quota"
         if self._spare_calls + self._spare_calls_new >= SPARE_DAILY_CALLS:
@@ -2359,11 +2361,11 @@ class PitchApiLiveAdapter(LiveAdapter):
         remaining = quota.get("remaining")
         reset_seconds = quota.get("reset_seconds")
         limit = quota.get("limit")
-        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+        if all(isinstance(said, (int, float)) and not isinstance(said, bool) for said in (remaining, limit)):
             self._spare_left = remaining
-            # A fifth of it stays for the data of the matches that end (the worker spends the same quota).
-            fifth = limit / 5 if isinstance(limit, (int, float)) else 0
-            if remaining <= max(2 * self.quota_reserve, fifth):
+            # A quarter of it, above the reserve no match is read under, is more than the busiest day takes from its first match
+            # to its last at the usual cadences, the worker's calls included: the faster ones cannot be what empties it.
+            if remaining <= self.quota_reserve + limit / 4:
                 self._spare_low_at = now
         # R5-P1-3: anchor reset_at & utc_day to response-receipt timestamp (not late drain time)!
         receipt = received_at if received_at is not None else now

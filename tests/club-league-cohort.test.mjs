@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { compileSource } from "./support/compile.mjs";
+import { EUROPE_FOCUS_COUNTRIES } from "../dashboard/shared/competition-scope.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url)),
   requireLocal = createRequire(path.join(root, "dashboard/package.json")),
@@ -161,6 +162,119 @@ test("two seasons and several leagues of one publication are all kept", async ()
   const again = await Promise.all(asked.map(([league, publication]) => scout.leagueCohort(league, publication).promise));
   again.forEach((value, i) => assert.equal(value, first[i]));
   assert.equal(reads.length, count);
+});
+
+const publication = { season: "2027/2028", generation: "61", whole: true };
+const capacity = EUROPE_FOCUS_COUNTRIES.size + 1;
+const choices = Array.from({ length: capacity + 1 }, (_, i) => ({ ...LIGUE_1, id: `l_${String(i).padStart(6, "0")}` }));
+
+test("the comparison picker and direct reads share the most recently used leagues of each publication", async () => {
+  const reads = [];
+  let offline = false;
+  const scout = loadClubScout(reads, undefined, undefined, () => {
+    if (offline) throw new Error("offline");
+  });
+  const pick = (league, pub = publication) => scout.referentialLoad([league], pub).promise;
+  const next = { ...publication, generation: "62" };
+  const held = [];
+  for (const league of choices.slice(0, capacity)) held.push(await pick(league));
+  const other = await pick(choices[2], next);
+  assert.equal(await pick(choices[0]), held[0]);
+  assert.equal(await scout.leagueCohort(choices[1], publication).promise, held[1][0]);
+  await pick(choices[capacity]);
+  const count = reads.length;
+  offline = true;
+  assert.equal(await pick(choices[2], next), other);
+  for (const [i, value] of held.entries()) {
+    if (i !== 2) assert.equal(await pick(choices[i]), value);
+  }
+  assert.equal(reads.length, count);
+  await assert.rejects(pick(choices[2]), /offline/);
+  offline = false;
+  const again = await pick(choices[2]);
+  assert.deepEqual(again, held[2]);
+  assert.equal(reads.length, count + 4, "one failed and one successful pair of reads");
+});
+
+test("a group releases an old league and reuses the rest on its next visit", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const group = () => scout.referentialLoad(choices.slice(0, 2), publication).promise;
+  const first = await group();
+  for (const league of choices.slice(1)) await scout.leagueCohort(league, publication).promise;
+  const count = reads.length;
+  const again = await group();
+  assert.equal(reads.length, count + 2);
+  assert.equal(again[1], first[1]);
+  assert.deepEqual(again, first);
+});
+
+test("six comparisons across two seasons stay ready in both publications", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const picks = [];
+  for (const generation of ["61", "62"])
+    for (const season of ["2026/2027", "2027/2028"])
+      for (const league of choices.slice(0, 3))
+        picks.push(() => scout.referentialLoad([league], { ...publication, generation, season }).promise);
+  const first = await Promise.all(picks.map((pick) => pick()));
+  for (let turn = 0; turn < 3; turn++)
+    for (const [i, pick] of picks.entries()) assert.equal(await pick(), first[i]);
+  assert.equal(reads.length, 2 * picks.length);
+});
+
+test("a pending comparison stays shared while other leagues come and go", async () => {
+  const reads = [];
+  let finish;
+  const slow = new Promise((resolve) => { finish = resolve; });
+  const scout = loadClubScout(reads, undefined, undefined, (kind, { league }) => league === LIGUE_1.id ? slow : null);
+  const group = [choices[0], LIGUE_1];
+  const first = scout.referentialLoad(group, publication);
+  const direct = scout.leagueCohort(LIGUE_1, publication);
+  const ready = await scout.leagueCohort(choices[0], publication).promise;
+  for (const league of choices) await scout.referentialLoad([league], publication).promise;
+  const count = reads.length;
+  assert.equal(scout.referentialLoad(group, publication), first);
+  finish();
+  assert.equal((await first.promise)[1], await direct.promise);
+  assert.equal(direct.listeners.size, 0);
+  assert.equal(await scout.leagueCohort(choices[0], publication).promise, ready);
+  assert.equal(scout.leagueCohort(LIGUE_1, publication), direct);
+  assert.equal(reads.length, count);
+  await scout.leagueCohort(choices[1], publication).promise;
+  assert.equal(reads.length, count + 2);
+});
+
+test("a failed group lets go of its earlier leagues", async () => {
+  const reads = [];
+  let fail;
+  const stalled = new Promise((_, reject) => { fail = reject; });
+  const scout = loadClubScout(reads, undefined, undefined, (kind, { league }) => league === LIGUE_1.id ? stalled : null);
+  const group = scout.referentialLoad([choices[0], LIGUE_1], publication);
+  const first = await scout.leagueCohort(choices[0], publication).promise;
+  for (const league of choices.slice(1)) await scout.leagueCohort(league, publication).promise;
+  const count = reads.length;
+  fail(new Error("network"));
+  await assert.rejects(group.promise, /network/);
+  assert.equal(group.waitingFor?.length ?? 0, 0, "a mounted error state holds no league through the group");
+  assert.deepEqual(await scout.leagueCohort(choices[0], publication).promise, first);
+  assert.equal(reads.length, count + 2);
+});
+
+test("browsing other leagues keeps a prepared club's cohort for its detailed dossier", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const manifest = { publicationVersion: publication.generation, capabilities: { compactReads: { league: true } } };
+  const start = (detail) => scout.startClubDossier(CLUBS[0].id, { manifest, season: publication.season }, { detail });
+  start(false);
+  await new Promise(setImmediate);
+  const cohort = await scout.leagueCohort(LIGUE_1, publication).promise;
+  for (const league of choices) await scout.referentialLoad([league], publication).promise;
+  const count = reads.length;
+  start(true);
+  await new Promise(setImmediate);
+  assert.deepEqual(reads.slice(count), [["club", CLUBS[0].id, ""]]);
+  assert.equal(await scout.leagueCohort(LIGUE_1, publication).promise, cohort);
 });
 
 test("a read let go that fails later does not take away the one that replaced it", async () => {

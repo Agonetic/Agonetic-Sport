@@ -1,11 +1,11 @@
 # Good tests
 
-These 289 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
+These 292 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
 Three entries are browser checks run by hand. The rest run in CI.
 
 The 26 December 2026 review followed 225 failed jobs on pull requests over the preceding 30 days, including retries
-and failures in cancelled runs. The new entries link to 22 cases from CI, 75 from saved local runs and 14 from
-agent reports on pull requests. Each has a link to the fix. A stale expectation or a timing failure alone does
+and failures in cancelled runs. The new entries link to 22 cases from CI, 75 from saved local runs and 17 from
+agent reports and review replies on pull requests. Each has a link to the fix. A stale expectation or a timing failure alone does
 not qualify. The saved reports include earlier versions of the work log. The review could not independently
 reopen the private session transcripts.
 
@@ -56,6 +56,7 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 ## `backend/api/test/gh374-home-scale.test.mjs`
 
+- **GH374-2: /api/read/home parity across scopes, archive, dirty fallback, UCL raceOpen, empty scope and generation fence** — The weekly best-player selection used stale minutes after a correction across the 60-minute threshold. [Review on #378](https://github.com/Agonetic/Vega-Sport/pull/378#discussion_r4803407288) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c78127557c1eb07f96d76378c5dc7776c5c09a42)
 - **GH374-1: /api/read/home?leagues=all EXPLAIN stays indexed with zero temp spills at multi-edition multi-season scale** — The home query missed its match-date index and timed out when many competitions were selected. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-12-04/preuves/gh374-home-dependabot-pr373/EVIDENCE.md#L42-L44) · [fix](https://github.com/Agonetic/Vega-Sport/commit/3c8d5076cfcbdb5c799fdb0f5c9155c0bb1b9a10)
 
 ## `backend/api/test/match-absences.test.mjs`
@@ -248,6 +249,7 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 - **test_youtube_is_never_asked_more_than_by_whole_passes_alone** — The extra video checks spent more requests than the regular passes saved. [Reported in #770](https://github.com/Agonetic/Vega-Sport/pull/770) · [fix](https://github.com/Agonetic/Vega-Sport/commit/88045c7b2a98958d4cbacd6aa85d4d0e8bb444bf)
 - **test_what_was_spared_is_not_kept_for_the_next_day_nor_by_a_new_process** — The video checks had no daily or per-process limit on reusing saved requests. [Reported in #770](https://github.com/Agonetic/Vega-Sport/pull/770) · [fix](https://github.com/Agonetic/Vega-Sport/commit/88045c7b2a98958d4cbacd6aa85d4d0e8bb444bf)
+- **test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget** — A highlights video could be assigned to the wrong game when the same clubs played twice in a week. [Review on #471](https://github.com/Agonetic/Vega-Sport/pull/471#discussion_r4824270013) · [fix](https://github.com/Agonetic/Vega-Sport/commit/288d7355c19f42cf7cfb51a009a39882b30a3f1a)
 
 ## `backend/tests/test_mls_sprint_season.py`
 
@@ -559,6 +561,10 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 - **the preview waits for its insights, which decide how its style card opens; the strip does not** — The upcoming-match style card opened on the wrong tab when the preview arrived before the insights. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
 - **the finished match's figures hold their fifth tile's place while the events load** — When the fifth statistics tile arrived late, it moved the four tiles already on the match page. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
 - **what both the page and the on-demand preview load brings no component and no CSS module** — A shared component changed stylesheet order and made the leaders’ cards lose their side borders. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
+
+## `tests/match-preview-table.test.mjs`
+
+- **T2 a result-derived table of a split league is withheld** — The match preview displayed a result-derived league table that was misleading after the league split. [Review on #263](https://github.com/Agonetic/Vega-Sport/pull/263#discussion_r4721560045) · [fix](https://github.com/Agonetic/Vega-Sport/commit/f856ef3f81a95743dd00817d36901b0adda077ab)
 
 ## `tests/remote-match.test.mjs`
 

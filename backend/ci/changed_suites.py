@@ -112,13 +112,8 @@ ZONES = {
     "package": (r"backend/api/(?!test/)", r"backend/account/(?!test/)", r"infra/aws/package_api\.py$", r"infra/aws/[^/]+\.mjs$"),
 }
 SUITES = ("python", "panna", "deploy", "api")
-# Each suite's entries in the « Suites » matrix, each on its own runner and run there in four lanes side by side, one per
-# core (lanes.py). The seconds are durations.json's sums, measured on arm64 on 25 December 2026, one test after the other;
-# the longest lane of a part is what counts, and no lane is shorter than its longest unit (api/directory-search.test.mjs).
-# - python-1..4: non-Panna, non-Deploy Python suites (~980 s, longest lane 78 s)
-# - panna-1: PannaData/REEP suites (~235 s, longest lane 59 s)
-# - deploy-1..2: Deploy end-to-end and grant suites (~470 s, longest lane 59 s)
-# - api-1..2: Read API + Account API Node suites (~550 s, longest lane 130 s)
+# Each part gets a runner with four lanes (lanes.py). The longest lane determines the part's time.
+# Refresh durations.json from full CI runs after changing an expensive test or its setup (durations.py).
 PARTS = {"python": 4, "panna": 1, "deploy": 2, "api": 2}
 FLAGS = ("site", "infra", "image", "package")
 

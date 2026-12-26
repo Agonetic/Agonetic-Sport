@@ -8,6 +8,7 @@
  */
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
 import { withdrawalCopy } from "../i18n/subscription-server.js";
+import { legalSale } from "../content/legal-identity.js";
 import { handleAccountRequest } from "./account-proxy.js";
 import {
   RATE_MAX_PER_IP,
@@ -222,6 +223,7 @@ export async function handleWithdrawal(
           }),
           mail({
             to: [receipt],
+            reply_to: legalSale.supportEmail,
             subject,
             text: [
               thanks,

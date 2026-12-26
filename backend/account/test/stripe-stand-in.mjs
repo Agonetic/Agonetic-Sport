@@ -28,6 +28,7 @@ export function createStripeStandIn({ clock }) {
   const run = randomBytes(4).toString("hex");
   const id = (prefix) => `${prefix}_${++count}x${run}`;
   const kept = { customers: new Map(), products: new Map(), prices: new Map(), subscriptions: new Map(), sessions: new Map(), invoices: new Map(), refunds: new Map(), configurations: new Map(), endpoints: new Map(), schedules: new Map() };
+  kept.balanceTransactions = new Map();
   const calls = [], replays = new Map();
   // A test's ways into a request, by its method and path. `fail`: it gets a 500. `refuse`: it is told no, with the status
   // given (400: a disputed payment cannot be refunded, disputes/withdrawing). `travel`: awaited before it is worked out,
@@ -43,6 +44,14 @@ export function createStripeStandIn({ clock }) {
   const refused = (more) => [400, { error: { type: "invalid_request_error", ...more } }];
   /** A deleted customer is still there to be read, and takes no further operation (api/customers/delete). */
   const isCustomer = (key) => kept.customers.has(key) && !kept.customers.get(key).deleted;
+  // An invoice can credit the next bill. This is separate from the card payment and any refunds.
+  stripe.balanceTransaction = (customer, amount, more = {}) => {
+    const owner = kept.customers.get(customer);
+    owner.balance = (owner.balance ?? 0) + amount;
+    const row = { id: id("cbtxn"), customer, type: "adjustment", invoice: null, currency: "eur", metadata: {}, ...more, amount, ending_balance: owner.balance };
+    kept.balanceTransactions.set(row.id, row);
+    return row;
+  };
   /** What is left to refund of a payment. */
   const leftOf = (payment) => {
     const { amount_paid } = all("invoices").find(({ payments }) => payments.data.some((made) => made.payment.payment_intent === payment));
@@ -96,6 +105,11 @@ export function createStripeStandIn({ clock }) {
   const routes = [
     ["POST", /^customers$/, (_, p) => { const row = { id: id("cus"), email: null, metadata: {}, ...p }; kept.customers.set(row.id, row); return [200, row]; }],
     ["POST", /^customers\/(\w+)$/, ([key], p) => (isCustomer(key) ? [200, patch(kept.customers.get(key), p)] : missing("id"))],
+    ["GET", /^customers\/(\w+)\/balance_transactions$/, ([key], p) => listed(all("balanceTransactions").filter((row) => row.customer === key).reverse(), p)],
+    ["POST", /^customers\/(\w+)\/balance_transactions$/, ([key], p) => {
+      if (!isCustomer(key) || !Number.isInteger(Number(p.amount)) || p.currency !== "eur") return refused({ param: "amount" });
+      return [200, stripe.balanceTransaction(key, Number(p.amount), { metadata: p.metadata ?? {} })];
+    }],
     ["GET", /^customers$/, (_, p) => listed(all("customers").filter(({ email }) => !p.email || email === p.email), p)],
     ["GET", /^subscription_schedules\/(\w+)$/, ([key]) => (kept.schedules.has(key) ? [200, kept.schedules.get(key)] : missing("id"))],
     // Once only (api/subscription_schedules/release).
@@ -157,7 +171,7 @@ export function createStripeStandIn({ clock }) {
     // Several times, never more than is left of the payment (api/refunds/create).
     ["POST", /^refunds$/, (_, p) => {
       if (Number(p.amount) > leftOf(p.payment_intent)) return refused({ param: "amount" });
-      const row = { id: id("re"), status: "succeeded", ...p, amount: Number(p.amount) };
+      const row = { id: id("re"), status: stripe.refundStatus ?? "succeeded", ...p, amount: Number(p.amount) };
       kept.refunds.set(row.id, row);
       return [200, row];
     }],

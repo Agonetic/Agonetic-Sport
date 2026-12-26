@@ -11,6 +11,7 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { planChangesEn } from "./legal-plan-changes.js";
 
 const Ref = legalRefs(() => saleIntl.sections);
 const Name = () => <LegalPublisher lang="en" />;
@@ -249,12 +250,8 @@ export const saleIntl = {
           A subscription runs for a month or a year from the day it starts and
           renews automatically for the same length until you cancel it. The next
           renewal date is always shown in “My account”. For a yearly
-          subscription, we remind you by email 35 days before each renewal. You
-          can change plan or payment period from “My account”: moving to a
-          higher plan takes effect at once, and you pay the difference for the
-          rest of the current period; moving to a lower plan, or from yearly to
-          monthly payment, even for a higher plan, takes effect at the end of
-          the period already paid.
+          subscription, we remind you by email 35 days before each renewal.{" "}
+          {planChangesEn}
         </p>
       ),
     },

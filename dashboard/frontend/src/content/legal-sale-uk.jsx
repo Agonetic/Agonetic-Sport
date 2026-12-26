@@ -14,6 +14,7 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { planChangesEn } from "./legal-plan-changes.js";
 
 const Ref = legalRefs(() => saleUk.sections);
 const Name = () => <LegalPublisher lang="en" />;
@@ -309,13 +310,7 @@ export const saleUk = {
             renews automatically for the same length until you end it. The next
             renewal date is always shown in “My account”.
           </p>
-          <p>
-            You can change plan or payment period from “My account”. Moving to a
-            higher plan takes effect at once, and you pay the difference for the
-            rest of the current period. Moving to a lower plan, or from yearly
-            to monthly payment, even for a higher plan, takes effect at the end
-            of the period already paid.
-          </p>
+          <p>{planChangesEn}</p>
           <p>We send you a reminder by email:</p>
           <ul>
             <li>three days before a free trial ends;</li>

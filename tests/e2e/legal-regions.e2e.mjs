@@ -21,6 +21,7 @@
 //  R8 (phone) At 390 px no version scrolls sideways (the switcher wraps).
 //  R9 (law) The terms of use state French law without excluding mandatory local rights or the consumer's courts.
 //  R10 (contact) Billing questions go to support in all regions. General enquiries keep their own mailbox.
+//  R11 (changes) An upgrade is immediate even from annual Plus to monthly Pro. Changing frequency alone can wait.
 //  X1 No page error and no console error, apart from network failures of resources a local server cannot reach.
 //
 // Run against a local front (accounts off is fine; the pages are static):
@@ -106,6 +107,12 @@ try {
     check(`R2 ${v.path}`, "switcher: the four versions in order, aria-current on this one only", facts.links,
       facts.links.length === 4 && facts.links.every((l, i) => bare(l.href) === VERSIONS[i].path && (VERSIONS[i].path === v.path ? l.current === "page" : l.current === null)));
     const body = flat(facts.body);
+    const change = v.lang === "fr"
+      ? [/Plus annuel à Pro mensuel.{0,55}immédiat/i, /sans changer d'offre.{0,95}fin de la période/i, /part inutilisée/i]
+      : [/annual Plus to monthly Pro.{0,55}immediate/i, /on the same plan.{0,90}end of the (?:current|paid) period/i, /unused (?:portion|time)/i];
+    check(`R11 ${v.path}`, "immediate upgrades, credit for unused time and deferred changes on the same plan",
+      change.filter((rule) => !rule.test(body)).map(String),
+      change.every((rule) => rule.test(body)) && !/even for a higher plan|même vers une offre supérieure/i.test(body));
     const addresses = await fr.locator('[data-legal-text] a[href^="mailto:"]').evaluateAll((links) => links.map((a) => a.getAttribute("href")));
     check(`R10 ${v.path}`, "billing and withdrawal contacts use the support inbox", [...new Set(addresses)],
       addresses.length > 1 && addresses.every((a) => a === "mailto:support@agonetic.com"));

@@ -560,7 +560,10 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
-              <Skeleton label={t("players.loadingComparisons")} lines={2} />
+              // Said, not drawn: the tab shows its own wait, and two grey lines here pushed the whole page down and up again.
+              <p className="sr-only" role="status">
+                {t("players.loadingComparisons")}
+              </p>
             )}
             {id && !overview && needsCohort && cohort.error && (
               <p role="alert" className="notice notice-warning">

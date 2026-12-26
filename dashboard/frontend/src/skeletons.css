@@ -5,6 +5,18 @@
 .skeleton-pill {
   border-radius: 999px;
 }
+/* While a block of the page is on its way, the footer waits below the screen: a wait shorter than what it stands for
+   brought « Mentions légales » into view, then threw it down (layout shift 0.39 on /archives, 0.3 to 0.9 on the tabs of
+   a player). Same rule as the match page's panel (.match-view-panel). */
+.workspace:has([data-page-loading], .skeleton-block, .skeleton-table) {
+  min-height: 100vh;
+}
+/* A wait for a block taller than the screen, with another block under it: « Absents » under the line-ups, a locked card
+   under a player's advanced figures were seen, then thrown off the screen. */
+.skeleton-screen {
+  min-height: 100vh;
+  align-content: start;
+}
 
 /* ------------------------------------------------------------------------------------------------- competition */
 .competition-skeleton {

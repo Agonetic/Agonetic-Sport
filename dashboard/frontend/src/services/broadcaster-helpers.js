@@ -155,3 +155,23 @@ export function isBroadcastEligibleMatch(
   const status = String(match.status || "").toLowerCase();
   return status === "scheduled" || status === "in_play" || status === "live";
 }
+
+/* The competitions the rights table covers (broadcasters.js, loaded on demand): the match page knows from its first
+ * paint whether the channels' row will come, and holds its place. tests/match-broadcasters.test.mjs keeps the two in step. */
+const COVERED = new Set(
+  `l_0275VP l_0ALvwF l_0ErfuF l_0Lpz1f l_0S1uaf l_0bfbkO l_0eg6C9
+   l_0jy5yE l_0uqFK8 l_1D8Xrl l_1Isor4 l_1LMdEO l_1XLtP0 l_214sqK
+   l_2L6d1F l_2Mh0jT l_2WZ2tt l_38d9HA l_3FJFUl l_3hvsne l_3kyHLd
+   l_3v84VE l_3xwVF2 l_3zsMpo l_45VZuL l_49Zmno l_4DWyTT l_4H43wr
+   l_4MPd7x l_4QexZg l_4WFCIZ l_4d6Bwl l_v0000063 l_v0000064 l_v0000065
+   l_v0000066 l_v0000076 l_v0000077 l_v0000078 l_v0000087 l_v0000088
+   l_v0000089 l_v0000090 l_v0000091 l_v0000180 l_v0000236 l_v0000240
+   l_v0000241 l_v0000254 l_v0000276 l_v0000279 l_v0000283 l_v0000292
+   l_v0000305 l_v0000339 l_v0000340 l_v0000341 l_v0000349 l_v0000378`.split(
+    /\s+/,
+  ),
+);
+
+/** Whether a match will have its channels' row once the rights table is there. */
+export const hasBroadcastRow = (match) =>
+  Boolean(match?.broadcasts) || COVERED.has(match?.leagueId);

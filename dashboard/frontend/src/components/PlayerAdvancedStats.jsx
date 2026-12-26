@@ -530,7 +530,11 @@ export default function PlayerAdvancedStats({
   return (
     <section className={s.advanced} aria-label={td("player.adv.aria")}>
       {!ready ? (
-        <Skeleton label={td("player.adv.loadingCohort")} lines={2} />
+        <Skeleton
+          className={role && enoughMinutes ? "skeleton-screen" : ""}
+          label={td("player.adv.loadingCohort")}
+          lines={2}
+        />
       ) : !role ? (
         <p className={s.notice}>{td("player.adv.noPosition")}</p>
       ) : !enoughMinutes ? (

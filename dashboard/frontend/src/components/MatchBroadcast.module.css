@@ -125,7 +125,8 @@ a.stripChip:focus-visible {
   flex: none;
 }
 
-.chevron {
+/* Two classes: this file comes with the page (MatchDetail.jsx), before the site's own rule for the icons. */
+.countryBtn .chevron {
   width: 13px;
   height: 13px;
   color: var(--muted);
@@ -161,14 +162,14 @@ a.stripChip:focus-visible {
   border-bottom: 1px solid var(--border);
 }
 
-.searchIcon {
+.searchWrap .searchIcon {
   width: 14px;
   height: 14px;
   color: var(--muted);
   flex: none;
 }
 
-.searchInput {
+.searchWrap .searchInput {
   width: 100%;
   min-width: 0;
   border: 0;
@@ -179,7 +180,7 @@ a.stripChip:focus-visible {
   outline: none;
 }
 
-.searchInput::placeholder {
+.searchWrap .searchInput::placeholder {
   color: var(--muted);
 }
 

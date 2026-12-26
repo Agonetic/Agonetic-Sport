@@ -310,6 +310,10 @@ html[data-theme="light"] {
 :root .team-page .club-overview-info > .card > .card-body {
   flex: 1 1 auto;
 }
+/* « Informations » reads nothing before it is seen: until then it keeps the screen, or the footer came up in its place. */
+.club-overview-info:empty {
+  min-height: 100vh;
+}
 :root .team-page .club-facts-card > .card-body {
   display: flex;
   flex-direction: column;

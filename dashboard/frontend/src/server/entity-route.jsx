@@ -1,6 +1,7 @@
 import { cache } from "react";
 import Providers from "../../app/providers.jsx";
 import DetailsSeed from "../components/DetailsSeed.jsx";
+import { clubFirstReader } from "./club-first.js";
 import { prepareEntityBootstrap, resolveEntityId } from "./entity-bootstrap.js";
 import { entityJsonLd, entityMetadata, safeJsonLd } from "./seo.js";
 import { loadServerDetails } from "../i18n/details-server.js";
@@ -23,7 +24,9 @@ const loadEntityBootstrap = cache(async (kind, id, season, v) => {
   if (id) params.set("id", id);
   if (season) params.set("season", season);
   if (v) params.set("v", v);
-  return prepareEntityBootstrap(kind, params);
+  return prepareEntityBootstrap(kind, params, undefined, undefined, {
+    clubFirstReader,
+  });
 });
 
 export async function buildDirectoryMetadata(kind, params) {

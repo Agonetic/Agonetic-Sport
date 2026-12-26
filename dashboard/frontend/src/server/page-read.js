@@ -38,7 +38,7 @@ const named = (read) =>
   Object.defineProperty(read, "toString", { value: () => "page-read" });
 
 /** Lets a read end once the page is sent: the hosting stops a function that has answered. */
-function finishAfterPage(read) {
+export function finishAfterPage(read) {
   try {
     if (process.env.NEXT_RUNTIME) after(() => read);
   } catch {

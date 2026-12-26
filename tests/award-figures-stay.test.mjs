@@ -25,8 +25,8 @@ async function panel(t) {
     "../hooks/FootballContext.jsx": { useFootballData: () => f },
     "../services/resources.js": {
       useResource: (key) => {
-        const [, , player, publication] = key.split(":");
-        const answer = answers[`${publication}:${player}`];
+        const [, year, player, publication] = key.split(":");
+        const answer = year === season ? answers[`${publication}:${player}`] : undefined;
         return typeof answer === "string" ? { error: answer } : { value: answer, loading: !answer };
       },
     },
@@ -47,8 +47,8 @@ async function panel(t) {
   return {
     answers,
     /** What the panel says for a player, once the site holds this publication. */
-    async shows(id, publication) {
-      f.manifest = { publicationVersion: publication };
+    async shows(id, publication, of = season) {
+      Object.assign(f, { season: of, manifest: { publicationVersion: publication } });
       await view.render(players(id));
       const html = view.html();
       return /(\d+) min/.exec(html)?.[1] ?? (html.includes('role="status"') ? "loading" : html);
@@ -74,10 +74,13 @@ test("AW2: a new publication keeps the player's figures on screen until its own 
   assert.equal(await page.shows("p_a", "42"), "180");
 });
 
-test("AW3: another player never shows the figures of the one before", async (t) => {
+test("AW3: another player, or another season, never shows the figures of the one before", async (t) => {
   const page = await panel(t);
   page.answers["41:p_a"] = figures("p_a", 90);
   await page.shows("p_a", "41");
+  assert.equal(await page.shows("p_a", "41", "2025/2026"), "loading");
+  assert.equal(await page.shows("p_a", "42", "2025/2026"), "loading");
+  assert.equal(await page.shows("p_a", "42"), "90");
   assert.equal(await page.shows("p_b", "41"), "loading");
   assert.equal(await page.shows("p_b", "42"), "loading");
   page.answers["42:p_b"] = "HTTP 503";

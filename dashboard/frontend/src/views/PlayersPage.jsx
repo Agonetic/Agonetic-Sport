@@ -1,6 +1,5 @@
 "use client";
 import "../players-pills.css";
-import { Skeleton } from "../components/UI.jsx";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
 import { useAccess } from "../hooks/useAccess.js";
@@ -22,7 +21,7 @@ import {
   useFootballData,
   useFootballFilters,
 } from "../hooks/FootballContext.jsx";
-const LazyProfile = lazy(() => import("../components/PlayerSeasonProfile.jsx"));
+const LazyProfile = lazy(loadPlayerProfile);
 import { PAGE_SIZE } from "../services/directory-report.js";
 import PlayerWorkspace from "../components/PlayerWorkspace.jsx";
 import PlayersSkeleton from "../components/PlayersSkeleton.jsx";
@@ -57,6 +56,7 @@ import {
 } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
 import { readDuel } from "../services/duel.js";
+import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
@@ -74,17 +74,12 @@ const OTHER_PROFILE_VIEWS = [
   "matches",
 ];
 
+// The directory and the in-app shell load a player's code when one is opened; his own page brings it (PlayerPage.jsx).
 function DeferredProfile(props) {
   const { t } = useI18n();
   return (
     <Suspense
-      fallback={
-        <Skeleton
-          data-page-loading=""
-          label={t("players.loadingProfile")}
-          lines={2}
-        />
-      }
+      fallback={<PlayersSkeleton player label={t("players.loadingProfile")} />}
     >
       <LazyProfile {...props} />
     </Suspense>
@@ -132,6 +127,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     });
   }, []);
   const id = params.get("id") || f.entityId || null;
+  // The profile's code starts with the page, not after his season's read (as ClubsPage.jsx).
+  useEffect(() => {
+    if (id && Profile === DeferredProfile)
+      void loadPlayerProfile().catch(() => {});
+  }, [id, Profile]);
   const duel = readDuel(params.get("duel"));
   // An address with players to compare opens « Comparer », alone he waits for the other (PL-3).
   const directoryView =

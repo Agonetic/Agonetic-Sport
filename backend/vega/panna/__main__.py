@@ -28,6 +28,7 @@ from .identity_cli import (
     rotate_team_key,
     unhijack_team,
 )
+from . import fixture_doubles
 from ..match_reports import settle_match_reports
 from .extra_time import repair_opta_extra_time
 from .shoot_outs import repair_shoot_outs
@@ -246,7 +247,7 @@ def main(argv=None) -> int:
         "--mode",
         choices=(
             "opta-f9", "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
-            "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "rotate-team-key",
+            "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "rotate-team-key",
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
@@ -607,6 +608,15 @@ def main(argv=None) -> int:
                 return 1
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary.get("status", "ok") == "ok" else 1
+
+        if args.mode == "repair-fixture-doubles":
+            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+            if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
+                return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
+            with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
+                summary = fixture_doubles.settle_fixture_doubles(conn, calc_conn, dry_run=args.dry_run)
+            print(json.dumps(summary, indent=2, default=str))
+            return 0 if summary["status"] == "ok" and not summary["held"] else 1
 
         if args.mode == "rotate-team-key":
             try:
@@ -1123,6 +1133,8 @@ def main(argv=None) -> int:
                 native_identity=args.native_identity,
                 replay_squads=args.replay_squads,
             )
+            if args.mode == "sync" and not (args.dry_run or only) and isinstance(result, dict) and result.get("status") != "locked":
+                fixture_doubles.after_import(conn, sync_calc_conn, result)
         if isinstance(result, dict):
             if eff_with_reep:
                 load_state = get_last_reep_load_state()

@@ -1819,7 +1819,12 @@ _AET_SHARED_CROSS_PROVIDER_TABLES = frozenset({
 _DUPLICATE_MATCH_FIRST_Z_CANON_WINS_RULES = frozenset({
     "knockout_aet_same_day",
     "pitch_same_day_result",
+    "one_match_two_sources",
 })
+# The rules whose loser is a date and nothing else: what was prepared for it (forecast, probable eleven, head-to-head) goes
+# with it and holds nothing (docs/audits/2026-12-26/FAILURE_MODES_LEAGUE_MATCH_DOUBLES.md, LD-12).
+_DATE_ONLY_RULES = frozenset({"moved_same_round", "moved_known_once"})
+_PREPARED_GHOST_RULES = _DATE_ONLY_RULES | {"team_rotation_ghost"}
 # PN-69: The exact 11 stat/derived tables with minor PitchAPI recalibration diffs on
 # pitch_same_day_result duplicates (Liga Pro 5/5); canonical c_mid non-NULL facts win via
 # coalesce(c, d) while non-coalescible tables (momentum, odds, physical, events, shots, etc.) stay guarded.
@@ -7362,6 +7367,22 @@ _NON_FACTUAL_META_COLS = frozenset({"updated_at", "fetched_at", "as_of", "source
 
 # Pre-match planner tables discarded on retired `team_rotation_ghost` losers before keyed merge (PN-110).
 _PRE_MATCH_GHOST_TABLES = frozenset({"lineups", "lineup_players", "match_h2h"})
+# Told whole by one source or the other. Opta's own tables, kept beside, are not here.
+_ONE_OWNER_TABLES = frozenset(t for t, _pk, _family, beside in _KEYED_MATCH_TABLES if not beside)
+
+
+def _leave_what_is_told(cur, sid: int, loser: int, keeper: int) -> None:
+    """Two sources told one match (LD-2). Of each family the keeper has, the loser's rows go, but for those of the same player,
+    team or minute, which fill the keeper's blanks. Added up, the goals, the shots and the eleven would be there twice."""
+    told = [(table, pk_cols) for table, pk_cols, _family, beside in _KEYED_MATCH_TABLES if pk_cols and not beside]
+    for table, pk_cols in (*told, ("match_events", ()), ("shots", ())):
+        same = sql.SQL(" AND ").join([sql.SQL("k.{c} = d.{c}").format(c=sql.Identifier(c)) for c in pk_cols] or [sql.SQL("false")])
+        cur.execute(
+            sql.SQL("""DELETE FROM core.{t} d WHERE d.season_id = %s AND d.match_id = %s
+                         AND EXISTS (SELECT 1 FROM core.{t} k WHERE k.season_id = %s AND k.match_id = %s)
+                         AND NOT EXISTS (SELECT 1 FROM core.{t} k WHERE k.season_id = %s AND k.match_id = %s AND {same})""").format(t=sql.Identifier(table), same=same),
+            (sid, loser, sid, keeper, sid, keeper),
+        )
 
 
 def _load_core_match_table_cols(conn) -> dict[str, list[str]]:
@@ -7779,7 +7800,7 @@ def _execute_match_merges(
             rot_ghost_probe_pairs = sorted({
                 (int(sid), int(d_mid))
                 for d_mid, _c_mid, sid, rule, _dr, _cr in match_merge_pairs
-                if rule == "team_rotation_ghost"
+                if rule in _PREPARED_GHOST_RULES
             })
             locked_played_facts_no_prematch = (
                 _find_played_fact_mids(cur, rot_ghost_probe_pairs, ignore_pre_match=True)
@@ -7848,7 +7869,7 @@ def _execute_match_merges(
                 ]
                 if rule != "knockout_aet_same_day":
                     score_leg_pairs.extend([(d_hs, c_hs), (d_as, c_as)])
-                if rule not in ("pitch_same_day_result", "pitch_rescheduled_ghost", "team_rotation_ghost", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day"):
+                if rule not in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "pitch_same_day_result", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day", "one_match_two_sources"}:
                     score_leg_pairs.append((d_rid, c_rid))
                 if any(a is not None and b is not None and a != b for a, b in score_leg_pairs):
                     if rule == "pitch_rescheduled_ghost" and c_ed is not None:
@@ -7915,9 +7936,9 @@ def _execute_match_merges(
                     )
                     if not _lineup_players_match_aet(lu_d_lk, lu_c_lk, c_ht, c_at, ht_parity=ht_par_lk):
                         continue
-                if rule in ("pitch_rescheduled_ghost", "team_rotation_ghost", "opta_vs_opta_superseded_ghost"):
+                if rule in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "opta_vs_opta_superseded_ghost"}:
                     ghost_allowed_statuses = unplayed_statuses | ({"canceled"} if rule == "team_rotation_ghost" else set())
-                    ghost_facts_set = locked_played_facts_no_prematch if rule == "team_rotation_ghost" else locked_played_facts
+                    ghost_facts_set = locked_played_facts_no_prematch if rule in _PREPARED_GHOST_RULES else locked_played_facts
                     has_any_ghost_score = any(
                         v is not None
                         for v in (d_hs, d_as, d_hht, d_aht, d_h90, d_a90, d_het, d_aet, d_hpen, d_apen)
@@ -8047,7 +8068,7 @@ def _execute_match_merges(
                     }
                 for item in verified_pairs:
                     d_mid, c_mid, sid, rule, _dr, c_rec = item
-                    if d_mid in forecast_mids and not (allow_loser_forecasts and c_mid in forecast_mids):
+                    if d_mid in forecast_mids and rule not in _DATE_ONLY_RULES and not (allow_loser_forecasts and c_mid in forecast_mids):
                         reason = "DUAL_PUBLISHED_FORECAST_LOG" if c_mid in forecast_mids else "LOSER_RETAINED_FORECAST_LOG"
                         record_review(
                             conn, "match", "pitchapi", f"loser_forecast:{d_mid}", f"match {d_mid} -> {c_mid}",
@@ -8056,7 +8077,7 @@ def _execute_match_merges(
                         if rule == "pitch_rescheduled_ghost" and c_rec[2] is not None:
                             aborted_2a_editions.add(c_rec[2])
                         continue
-                    if (sid, d_mid) in lineup_forecast_mids and not (allow_loser_forecasts and (sid, c_mid) in lineup_forecast_mids):
+                    if (sid, d_mid) in lineup_forecast_mids and rule not in _DATE_ONLY_RULES and not (allow_loser_forecasts and (sid, c_mid) in lineup_forecast_mids):
                         reason = "DUAL_LINEUP_FORECAST" if (sid, c_mid) in lineup_forecast_mids else "LOSER_RETAINED_LINEUP_FORECAST"
                         record_review(
                             conn, "match", "pitchapi", f"loser_lineup_forecast:{d_mid}", f"match {d_mid} -> {c_mid}",
@@ -8076,7 +8097,7 @@ def _execute_match_merges(
                     )
                     allow_canon_first_z = (
                         rule in _DUPLICATE_MATCH_FIRST_Z_CANON_WINS_RULES
-                        and not pair_has_any_forecast
+                        and (not pair_has_any_forecast or rule == "one_match_two_sources")
                     )
                     if not allow_canon_first_z and "player_match_grades" in agg_existing_tables and agg_target.execute(
                         """SELECT EXISTS (
@@ -8123,8 +8144,10 @@ def _execute_match_merges(
                         pair_skip_tables = _AET_SHARED_CROSS_PROVIDER_TABLES
                     elif rule == "pitch_same_day_result":
                         pair_skip_tables = _PITCH_DUP_COALESCIBLE_TABLES
-                    elif rule == "team_rotation_ghost":
+                    elif rule in _PREPARED_GHOST_RULES:
                         pair_skip_tables = _PRE_MATCH_GHOST_TABLES
+                    elif rule == "one_match_two_sources":
+                        pair_skip_tables = _ONE_OWNER_TABLES
                     else:
                         pair_skip_tables = frozenset()
                     conflict_tbl = _find_fk_table_conflict(
@@ -8167,7 +8190,11 @@ def _execute_match_merges(
                         d_a = grp[idx_a][0]
                         for idx_b in range(idx_a + 1, len(grp)):
                             d_b = grp[idx_b][0]
-                            sib_tbl = _find_fk_table_conflict(cur, sid_g, d_a, d_b, core_table_cols=core_table_cols)
+                            both_dates = {grp[idx_a][3], grp[idx_b][3]} <= _PREPARED_GHOST_RULES
+                            sib_tbl = _find_fk_table_conflict(
+                                cur, sid_g, d_a, d_b, core_table_cols=core_table_cols,
+                                skip_tables=_PRE_MATCH_GHOST_TABLES if both_dates else frozenset(),
+                            )
                             if sib_tbl is not None:
                                 record_review(
                                     conn,
@@ -8349,7 +8376,7 @@ def _execute_match_merges(
                 #    SKIP UPDATE core.matches completely so obsolete ghost fields NEVER touch keeper! PN-56i / PN-110)
                 ht_governed = c_mid in locked_governed_ht
                 summary_moved = False
-                is_ghost_rule = rule in ("pitch_rescheduled_ghost", "team_rotation_ghost")
+                is_ghost_rule = rule == "pitch_rescheduled_ghost" or rule in _PREPARED_GHOST_RULES
                 is_live_progression = (not is_ghost_rule) and (
                     (c_st == "postponed" and d_st in ("not_started", "in_play", "finished", "awarded"))
                     or (c_st == "not_started" and d_st in ("in_play", "finished", "awarded"))
@@ -8357,8 +8384,10 @@ def _execute_match_merges(
                 )
                 promote_loser_pitch_key = bool(rule.startswith("pitch_") and not is_ghost_rule and is_live_progression and d_mid in loser_has_pitch_key)
                 eff_adopt_opta = bool(adopt_opta_date and (d_mid in loser_is_opta_only))
+                if rule == "one_match_two_sources":
+                    _leave_what_is_told(cur, sid, d_mid, c_mid)
                 if is_ghost_rule:
-                    if rule == "team_rotation_ghost":
+                    if rule in _PREPARED_GHOST_RULES:
                         # Discard obsolete pre-match forecast lineups & h2h on the retired ghost loser
                         # so they never overwrite or collide with the live keeper (PN-110).
                         for pre_tbl in ("lineup_players", "lineups", "match_h2h_meetings", "match_h2h"):

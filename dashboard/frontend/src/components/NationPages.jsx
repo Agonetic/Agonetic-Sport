@@ -279,6 +279,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
   const board = useBoard(ordered, [scope, sort, direction, target].join("|"), {
     size,
     preferred,
+    keep: `nations:${f.season}`,
   });
   const selected = board.selected;
   const current = useNation(selected?.id, f.season);

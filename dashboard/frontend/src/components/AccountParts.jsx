@@ -472,8 +472,14 @@ export function useAccountPage() {
   const seen = useRef(false);
   useEffect(() => {
     if (account.status === "signed-in") seen.current = true;
-    if (account.status === "signed-out" && !leaving)
-      router.replace(seen.current ? "/" : signInHref(ACCOUNT_PATH));
+    if (account.status === "signed-out" && !leaving) {
+      // Payment reminders link directly to the plan. Carry only a known section through sign-in.
+      const { tab, anchor } = resolveAccountTarget(window.location.hash);
+      const destination = anchor ? `#${anchor}` : hashForTab(tab);
+      router.replace(
+        seen.current ? "/" : signInHref(ACCOUNT_PATH + destination),
+      );
+    }
   }, [account.status, leaving, router]);
 
   const ready = account.status === "signed-in";

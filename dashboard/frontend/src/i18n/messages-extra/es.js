@@ -243,11 +243,11 @@ export default {
     "Conservas el acceso hasta el {date} y después no se cobrará nada más.",
   "account.billing.banner.canceling.copy":
     "Conservas el acceso hasta el final del periodo pagado.",
-  "account.billing.banner.past_due.title": "Pago rechazado",
+  "account.billing.banner.past_due.title": "Pago pendiente",
   "account.billing.banner.past_due.copy":
-    "Actualiza tu tarjeta en «Gestionar mi suscripción» para conservar tu plan.",
+    "Si tu banco pide confirmación, sigue las instrucciones del correo de Stripe. En caso contrario, revisa tu tarjeta en «Gestionar mi suscripción».",
   "account.billing.banner.past_due.copyWithDate":
-    "Actualiza tu tarjeta en «Gestionar mi suscripción» para conservar tu plan.",
+    "Si tu banco pide confirmación, sigue las instrucciones del correo de Stripe. En caso contrario, revisa tu tarjeta en «Gestionar mi suscripción».",
   "account.billing.ended": "Tu suscripción terminó el {date}.",
   "account.billing.status.free": "Gratis",
   "account.billing.status.active": "Activa",

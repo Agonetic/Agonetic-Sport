@@ -242,11 +242,11 @@ export default {
     "Je houdt toegang tot {date}, daarna wordt er niets meer afgeschreven.",
   "account.billing.banner.canceling.copy":
     "Je houdt toegang tot het einde van de betaalde periode.",
-  "account.billing.banner.past_due.title": "Betaling geweigerd",
+  "account.billing.banner.past_due.title": "Betaling in afwachting",
   "account.billing.banner.past_due.copy":
-    "Werk je kaart bij via ‘Mijn abonnement beheren’ om je abonnement te houden.",
+    "Vraagt je bank om bevestiging? Volg dan de instructies in de e-mail van Stripe. Controleer anders je kaart via ‘Mijn abonnement beheren’.",
   "account.billing.banner.past_due.copyWithDate":
-    "Werk je kaart bij via ‘Mijn abonnement beheren’ om je abonnement te houden.",
+    "Vraagt je bank om bevestiging? Volg dan de instructies in de e-mail van Stripe. Controleer anders je kaart via ‘Mijn abonnement beheren’.",
   "account.billing.ended": "Je abonnement is geëindigd op {date}.",
   "account.billing.status.free": "Gratis",
   "account.billing.status.active": "Actief",

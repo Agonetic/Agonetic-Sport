@@ -183,3 +183,30 @@ test("PM9 a career is never the season the page holds", () => {
   assert.equal(rows(html), 0);
   assert.match(html, /data-page-loading/);
 });
+
+/** What the layout's providers are told: whether to leave the page to the one that comes with its own data. */
+async function layoutWaits(address, segments) {
+  let told;
+  const none = { __esModule: true, default: ({ children }) => children ?? null };
+  const load = tree({
+    "next/navigation": { usePathname: () => address, useSearchParams: () => new URLSearchParams(), useSelectedLayoutSegments: () => segments },
+    "hooks/FootballContext.jsx": { FootballProvider: ({ passthroughWhileBootstrapping }) => ((told = passthroughWhileBootstrapping), null), useFootball: () => null },
+    "hooks/ResearchContext.jsx": { ResearchProvider: none.default },
+    "services/back-navigation.js": { useBackMemory() {} },
+    "services/resources.js": { seedBootstrapResources() {} },
+    "shared-modules.js": {},
+    ...Object.fromEntries(["AccountOnboarding", "AccountSync", "DetailsSeed", "LoadingPage", "PreferencesSync", "ResourceBootstrap", "WebVitalsReporter"].map((name) => [`components/${name}.jsx`, none])),
+    "components/MediaContext.jsx": { MediaProvider: none.default },
+  });
+  renderToStaticMarkup(React.createElement(load("../app/providers.jsx").default));
+  return told;
+}
+
+test("PM10 only the page that brings its list holds back the layout's catalogue: a career asks for it at once, as before", async () => {
+  // Vercel draws a page at its internal path, the browser at the public one: the route's segments are the same.
+  for (const address of ["/joueurs/matchs", `/loc/fr/joueurs/matchs/e/${ID}~2026-2027`])
+    assert.equal(await layoutWaits(address, ["joueurs", "matchs", "e", `${ID}~2026-2027`]), true, address);
+  for (const address of ["/joueurs/matchs", "/loc/fr/joueurs/matchs"])
+    assert.equal(await layoutWaits(address, ["joueurs", "matchs"]), false, address);
+  assert.equal(await layoutWaits("/clubs", ["clubs"]), true);
+});

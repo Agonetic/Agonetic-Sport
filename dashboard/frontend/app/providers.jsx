@@ -1,6 +1,10 @@
 "use client";
 import React, { useLayoutEffect, useMemo, useRef } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import {
+  usePathname,
+  useSearchParams,
+  useSelectedLayoutSegments,
+} from "next/navigation";
 import {
   FootballProvider,
   useFootball,
@@ -38,10 +42,10 @@ const DIRECTORY_BOOTSTRAPPED_PATHS = new Set([
   "/archives",
   "/clubs",
   "/joueurs",
-  "/joueurs/matchs",
 ]);
 
-function routeHasServerBootstrap(rawPathname) {
+/** `segments`: the route's own, the same on the server and in the browser whatever the address was rewritten from. */
+function routeHasServerBootstrap(rawPathname, segments) {
   if (
     /^\/loc\/[a-z]{2}\/(?:home-shell|(?:joueurs|clubs|matchs)\/s)(?:\/|$)/.test(
       rawPathname || "",
@@ -52,6 +56,8 @@ function routeHasServerBootstrap(rawPathname) {
   const normalized = publicPathname(rawPathname);
   if (normalized === "/") return true;
   if (DIRECTORY_BOOTSTRAPPED_PATHS.has(normalized)) return true;
+  // A season of a player's matches brings its list; a career, a period or no season (one page for all) does not.
+  if (normalized === "/joueurs/matchs") return segments.includes("e");
   return normalized === "/matchs";
 }
 
@@ -189,8 +195,9 @@ function DataProviders({
   persistent = false,
 }) {
   const params = useStaticQuery(useSearchParams());
+  const segments = useSelectedLayoutSegments();
   const deferToPageBootstrap =
-    persistent && routeHasServerBootstrap(rawPathname || pathname);
+    persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
     <ResourceBootstrap bootstrap={bootstrap}>
       <MediaProvider media={bootstrap?.media}>

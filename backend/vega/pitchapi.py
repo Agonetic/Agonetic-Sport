@@ -951,7 +951,10 @@ class PitchClient:
                     received_at=headers_received_at,
                     retry_after_at=raw_retry_after_at,
                 )
-            if status == 429 and (self._own_interval > 0 or self._pacer is not None):
+            if status == 429 and ahead is not None and self._pacer is not None:
+                # Refused at a pace that was not the usual one, and that ends (worker.py): a minute to be under the limit again.
+                self._pacer.slow(1.0, 60)
+            elif status == 429 and (self._own_interval > 0 or self._pacer is not None):
                 with self._lock:
                     self.interval = max(self.interval, 1.0)
                     self._slowed_at = self._clock()

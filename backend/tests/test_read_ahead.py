@@ -116,6 +116,7 @@ class ReadAheadTest(unittest.TestCase):
         # 0.5 s, the pace of one call at a time, is too long for a test: 0.2 s here.
         self.client = PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(self.db))
         self.worker = Worker(Store(self.db), self.client, lanes=("score", "details"), ahead_interval=0.05)
+        self.worker._step = 2  # as after good answers; it begins at 0 (test_it_begins_at_the_usual_pace...)
         planner.enqueue(self.db, "score", "calendar", target_date=self.kickoff.date())
         self.quiet(self.worker.step)
         self.db.execute("DELETE FROM ops.fetch_jobs")
@@ -178,6 +179,106 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*), count(DISTINCT duration_ms >= 100), min(duration_ms) >= 100 FROM ops.fetch_log WHERE family <> 'calendar'").fetchone(), (15, 1, True))
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.player_match_stats").fetchone()[0], 3)
 
+    def pace(self):
+        """How many at once at most and how close together, as Worker says it: its last line."""
+        return re.findall(r"^read ahead: at_once=(\d+) per_minute=(\d+) (\S+)", self.log.getvalue(), re.M)
+
+    def test_it_begins_at_the_usual_pace_and_goes_faster_only_while_answers_are_good(self):
+        self.worker._step, self.api.latency = 0, 0.5
+        self.queue("events", "lineups", "player_stats", "shots", "momentum", "team_stats", "heatmaps", "network")
+        self.drain()
+        self.assertEqual(self.pace(), [("2", "300", "start"), ("4", "600", "good_answers"), ("8", "1200", "good_answers")])
+        starts = [at for at, _, _ in self.api.asked]
+        self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:5])), 0.18)  # the usual pace: 0.2 s here
+        self.assertGreaterEqual(min(b - a for a, b in zip(starts[5:], starts[6:12])), 0.08)
+        self.assertLessEqual(max(now for _, _, now in self.api.asked[:5]), 2)
+        self.assertLessEqual(max(now for _, _, now in self.api.asked[:12]), 4)
+        self.assertGreater(self.api.most, 4)
+        self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 24}, 24, 24))
+
+    def test_answers_that_get_slower_bring_back_the_usual_pace(self):
+        from vega import worker as worker_mod
+
+        self.queue("events", "lineups", "player_stats", "shots", "momentum", "team_stats")
+        with unittest.mock.patch.object(worker_mod, "AHEAD_FAST", 0.1):
+            self.drain()
+        self.assertEqual(self.pace(), [("8", "1200", "start"), ("2", "300", "slow_answer")])
+        self.assertLessEqual(max(now for _, _, now in self.api.asked[-6:]), 2)
+        self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 18}, 18, 18))
+
+    def test_a_refusal_brings_back_the_usual_pace_for_hours_and_a_restart_does_not_forget_it(self):
+        from vega.pitchapi import DbPacer, PitchClient
+        from vega.store import Store
+        from vega.worker import Worker
+
+        self.queue("events", "lineups")
+        bad = f"/matches/{self.keys[0]}/events"
+        self.api.wrong = {bad: [lambda: (429, {"Retry-After": "1"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}')]}
+        self.drain()
+        self.assertEqual(self.pace(), [("8", "1200", "start"), ("1", "300", "RATE_LIMIT_EXCEEDED")])
+        self.assertIn("RATE_LIMIT_EXCEEDED for_s=21600\n", self.log.getvalue())
+        self.assertAlmostEqual(self.db.execute("SELECT extract(epoch FROM slowed_until - now())::float FROM ops.rate_bucket WHERE bucket = 'pitchapi-ahead'").fetchone()[0], 6 * 3600, delta=60)
+        # A pace that was not the usual one was refused: the usual one is back after a minute, not ten, for the backfill too.
+        self.assertFalse(self.client.slowed)
+        self.assertLess(self.db.execute("SELECT extract(epoch FROM slowed_until - now())::float FROM ops.rate_bucket WHERE bucket = 'pitchapi'").fetchone()[0], 61)
+        self.db.execute("DELETE FROM ops.rate_bucket WHERE bucket = 'pitchapi'")
+        self.api.most = 0
+        self.worker = Worker(Store(self.db), PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(self.db)),
+                             lanes=("score", "details"), ahead_interval=0.05)
+        self.queue("momentum", "team_stats")
+        self.drain()
+        self.assertEqual((self.api.most, self.pace(), self.states()), (1, [("1", "300", "switched_off")], {"done": 12}))
+        self.db.execute("UPDATE ops.rate_bucket SET slowed_until = now() - interval '1 second' WHERE bucket = 'pitchapi-ahead'")
+        self.worker._looked, self.api.latency = float("-inf"), 0.3
+        self.queue("shots", "heatmaps")
+        self.drain()
+        self.assertGreater(self.api.most, 1)
+
+    def test_it_is_switched_off_and_on_without_a_deploy(self):
+        from vega import worker as worker_mod
+
+        def switch(to):
+            with unittest.mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN}), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(worker_mod.main(["--read-ahead", to]), 0)
+            return out.getvalue()
+
+        self.assertIn("read ahead: off", switch("off"))
+        with unittest.mock.patch.object(worker_mod, "AHEAD_LOOK", 0), unittest.mock.patch.object(self.client, "ahead", side_effect=AssertionError):
+            self.queue("events", "lineups", "player_stats")
+            leases = []
+            with unittest.mock.patch.object(self.worker, "details", side_effect=lambda job, run=self.worker.details: (leases.append(self.leases()), run(job))):
+                self.drain()
+        self.assertEqual((self.api.most, self.states()), (1, {"done": 9}))
+        self.assertEqual({len(held) for held in leases}, {1})  # one job taken at a time, for five minutes, as without --ahead-interval
+        self.assertGreater(min(left for held in leases for left in held.values()), 290)
+        self.assertIn("read ahead: on", switch("on"))
+        self.queue("shots", "momentum", "team_stats")
+        with unittest.mock.patch.object(worker_mod, "AHEAD_LOOK", 0):
+            self.drain()
+        self.assertGreater(self.api.most, 1)
+        self.assertEqual(self.states(), {"done": 18})
+
+    def test_switched_off_while_jobs_are_held_it_writes_them_and_takes_no_other(self):
+        from vega import worker as worker_mod
+
+        self.queue("events", "lineups", "player_stats", "shots", "momentum")
+        self.quiet(self.worker.step)
+        held = len(self.worker._held)
+        self.assertGreater(held, 1)
+        worker_mod.switch_ahead(self.db, False)
+        with unittest.mock.patch.object(worker_mod, "AHEAD_LOOK", 0):
+            for left in range(held - 1, -1, -1):
+                self.quiet(self.worker.step)
+                self.assertEqual(len(self.worker._held), left)
+            self.drain()
+        self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 15}, 15, 15))
+
+    def test_whatever_goes_wrong_in_asking_ahead_the_job_runs_alone(self):
+        self.queue("events", "lineups", "player_stats")
+        with unittest.mock.patch.object(self.client, "ahead", side_effect=ValueError("a bug")):
+            self.drain()
+        self.assertEqual((self.api.most, self.states(), len(self.asked())), (1, {"done": 9}, 9))
+
     def test_an_answer_that_goes_wrong_brings_back_one_call_at_a_time(self):
         from vega.worker import ALONE_FOR
 
@@ -191,8 +292,7 @@ class ReadAheadTest(unittest.TestCase):
         for name, answer in wrong.items():
             with self.subTest(name):
                 self.db.execute("DELETE FROM ops.fetch_jobs; DELETE FROM ops.rate_bucket; DELETE FROM ops.fetch_log")
-                self.client._slowed_at, self.client.interval = None, 0.2
-                self.worker._alone_until, self.api.most = None, 0
+                self.worker._alone_until, self.worker._step, self.worker._looked, self.api.most = None, 2, float("-inf"), 0
                 self.api.asked.clear()
                 self.queue(*families)
                 bad = f"/matches/{self.keys[0]}/lineups"
@@ -212,7 +312,8 @@ class ReadAheadTest(unittest.TestCase):
                 if name == "429":
                     self.assertGreaterEqual(alone[0][0] - self.api.asked[1][0], 1)  # Retry-After, for every call
                 left = (self.worker._alone_until - datetime.now(timezone.utc)).total_seconds()
-                self.assertGreater(left, (500 if name == "429" else ALONE_FOR) - 30)
+                self.assertGreater(left, (600 if name == "429" else ALONE_FOR) - 30)
+                self.assertEqual((self.worker._step, self.pace()[-1][0]), (0, "1"))
 
     def test_a_slow_provider_is_asked_one_thing_at_a_time_then_together_again(self):
         from vega import worker as worker_mod
@@ -222,7 +323,7 @@ class ReadAheadTest(unittest.TestCase):
             self.drain()
         self.assertEqual({now for _, _, now in self.api.asked[8:]}, {1})
         self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 12}, 12, 12))
-        self.worker._alone_until, self.api.most = datetime.now(timezone.utc), 0
+        self.worker._alone_until, self.api.most, self.api.latency = datetime.now(timezone.utc), 0, 0.3
         self.queue("momentum", "team_stats")
         self.drain()
         self.assertGreater(self.api.most, 1)
@@ -390,6 +491,7 @@ class ReadAheadTest(unittest.TestCase):
         self.addCleanup(other.close)
         second = Worker(Store(other), PitchClient("pk_test_synthetic", interval=0.2, transport=self.api, pacer=DbPacer(other)),
                         lanes=("score", "details"), ahead_interval=0.05)
+        second._step = 2
         thread = threading.Thread(target=lambda: [None for _ in iter(second.step, False)])
         with contextlib.redirect_stdout(io.StringIO()):
             thread.start()

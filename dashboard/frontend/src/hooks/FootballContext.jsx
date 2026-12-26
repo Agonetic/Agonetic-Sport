@@ -53,7 +53,10 @@ import {
   selectSeasonSnapshot,
 } from "../services/season-version.js";
 import { usePlayerSeason } from "./usePlayerSeason.js";
-import { slimManifestLacks } from "../services/bootstrap-manifest.js";
+import {
+  manifestReads,
+  slimManifestLacks,
+} from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
 import {
   createBrowserStateStore,
@@ -89,6 +92,9 @@ export const FootballDataContext = createContext(null);
 export const FootballFilterContext = createContext(null);
 export const FootballUIContext = createContext(null);
 const manifestTime = () => resourceTime("manifest");
+// One manifest for the page, whatever its providers: a slim one's details come under its publication (below), unless
+// another request for the manifest joins them.
+const manifestRead = manifestReads();
 const PAGE_SEASONS_KEY = "statarena:page-seasons:v1";
 const EMPTY_PREFERENCES = {
   focus: "europe",
@@ -345,7 +351,8 @@ export function FootballProvider({
     [notice, setNotice] = useState("");
   const currentManifest = useResource(
     "manifest",
-    ({ signal } = {}) => json("/api/dashboard/manifest", { signal }),
+    ({ signal } = {}) =>
+      manifestRead.read(() => json("/api/dashboard/manifest", { signal })),
     allowOuterManifest,
   );
   const requestedVersion = initial.get("v");
@@ -370,10 +377,10 @@ export function FootballProvider({
   const catalogueManifest = manifest.value;
   // Background refresh never unpins an explicitly requested representation.
   const refreshCurrentManifest = currentManifest.revalidate;
-  const refreshManifest = useCallback(
-    () => refreshCurrentManifest(),
-    [refreshCurrentManifest],
-  );
+  const refreshManifest = useCallback(() => {
+    manifestRead.release();
+    return refreshCurrentManifest();
+  }, [refreshCurrentManifest]);
   usePublishedDataRefresh(
     refreshManifest,
     Boolean(currentManifest.value),
@@ -425,13 +432,16 @@ export function FootballProvider({
       pathname.startsWith("/clubs") || pathname.startsWith("/competitions");
     if (!slimManifestLacks(raw, { season: chosen, clubs })) return;
     slimHydratedRef.current = raw;
-    void Promise.resolve(refreshManifest()).catch(() => {});
+    manifestRead.hold(raw);
+    void Promise.resolve(refreshCurrentManifest())
+      .catch(() => {})
+      .finally(manifestRead.release);
   }, [
     currentManifest.value,
     chosen,
     pathname,
     requestedVersion,
-    refreshManifest,
+    refreshCurrentManifest,
   ]);
   const actorId = urlId;
   const clubDetail = pathname.startsWith("/clubs") && Boolean(actorId);

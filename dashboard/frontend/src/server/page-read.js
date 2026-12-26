@@ -49,13 +49,14 @@ function finishAfterPage(read) {
 /**
  * Reads `path` with `fetchJson` (pageReader) beside the page's own reads, `budgetMs` long at most. The page waits for it
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),
- * else the last one kept, else undefined. Neither is ever older than `keptS` seconds, an outage included. A late answer
- * is kept for the next making of the page. `revalidate`: as pageReader.
+ * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
+ * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
+ * answer is kept for the next making of the page. `revalidate`: as pageReader.
  */
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, budgetMs, keptS, revalidate },
+  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate },
 ) {
   let answer, readAt;
   const read = fetchJson(path, {
@@ -70,13 +71,18 @@ export function readBeside(
     },
     () => {},
   );
-  const late = new Promise((resolve) => setTimeout(resolve, waitMs));
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const late = delay(waitMs);
+  const tooLate = delay(bareMs);
   const kept = fetchJson.kept?.(path, keptS);
   return async () => {
     await Promise.race([read, late]);
     if (answer !== undefined) return answer;
+    const last = await kept;
+    if (last === undefined) await Promise.race([read, tooLate]);
+    if (answer !== undefined) return answer;
     finishAfterPage(read);
-    return kept;
+    return last;
   };
 }
 

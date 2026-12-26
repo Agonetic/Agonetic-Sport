@@ -63,6 +63,14 @@ SCORE_WARM_CADENCE = 35.0
 SCORE_COLD_CADENCE = 75.0
 SCORE_WARM_STRETCH_CAP = 90.0
 SCORE_COLD_STRETCH_CAP = 180.0
+# Faster reads of the matches in play that nobody has opened (V2_LIVE_SPARE_SHARE, 0 by default: the cadences above).
+MAX_SPARE_SHARE = 50  # percent of max_rpm
+SPARE_DAILY_CALLS = 40000  # calls of a UTC day, all reasons together: past them, the cadences above until midnight
+SPARE_RECOVERY = timedelta(hours=6)  # the cadences above, after a refusal or a low remaining quota
+SPARE_SEEN = timedelta(minutes=30)  # somebody has opened a live match this lately, or nobody is there to see a goal sooner
+SPARE_OFF_KEY = "quota#utc#spare-off"  # a row of the state table under this key: the cadences above, without a Deploy
+SPARE_COUNT_INTERVAL = timedelta(seconds=60)
+SPARE_LOG_INTERVAL = timedelta(minutes=15)
 EVENT_BURST_SECONDS = 180.0
 EVENT_BURST_CADENCE = 15.0
 HT_DEADZONE_SECONDS = 720.0
@@ -864,6 +872,7 @@ class PitchApiLiveAdapter(LiveAdapter):
         max_rpm=None,
         daily_budget=None,
         quota_reserve=None,
+        spare_share=None,
         stop=None,
         max_workers=MAX_POOL_WORKERS,
         stream_mode=None,
@@ -882,6 +891,8 @@ class PitchApiLiveAdapter(LiveAdapter):
         self.max_rpm = _strict_int(raw_rpm, "V2_LIVE_MAX_RPM", lo=1)
         self.daily_budget = _strict_int(raw_budget, "V2_LIVE_DAILY_BUDGET", lo=0)
         self.quota_reserve = _strict_int(raw_reserve, "V2_LIVE_QUOTA_RESERVE", lo=0)
+        raw_share = spare_share if spare_share is not None else os.environ.get("V2_LIVE_SPARE_SHARE") or 0
+        self.spare_share = min(MAX_SPARE_SHARE, _strict_int(raw_share, "V2_LIVE_SPARE_SHARE", lo=0))
         self._max_workers = _strict_int(max_workers, "max_workers", lo=1)
         self._client = client
         self._owns_client = client is None
@@ -899,6 +910,18 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._adaptive_mult = 1.0
         self._last_429_at = None
         self._daily_paused_until = None
+        self._spare_paused_until = None  # the last pause an earlier run left in the store
+        self._spare_low_at = None  # when the remaining quota was last seen low
+        self._spare_left = None  # that quota, as last said with the day's; None until then
+        self._spare_seen_at = None  # when a match was last seen opened
+        self._spare_off = False  # SPARE_OFF_KEY, as last read
+        self._spare_calls = None  # calls of the UTC day in the store; None until read
+        self._spare_calls_day = None
+        self._spare_calls_new = 0  # made since the store was last told
+        self._spare_calls_at = None
+        self._fetch_seconds = 0.0  # what a GET takes, on average of the last ones
+        self._spare_pace = None  # (why not or None, warm cadence, cold cadence) of the last round
+        self._spare_logged = None
         self._plan_breaker_until = None
         self._plan_403_window = {}  # stable match id -> timestamp of 403
         self._last_current_season_ok_at = None
@@ -1544,6 +1567,59 @@ class PitchApiLiveAdapter(LiveAdapter):
                 global_wait = until if (global_wait is None or until > global_wait) else global_wait
         return global_wait
 
+    def _spare_refused(self, now):
+        """Why matches nobody has opened keep their usual cadence, None when they may use the minute's spare calls."""
+        if self.daily_budget > 0:
+            return "daily_budget"  # a ceiling of its own on the day's calls: spent sooner, every match would stop
+        if self._spare_calls is None:
+            return "count_unread"
+        if self._spare_off:
+            return "switched_off"
+        if self._spare_seen_at is None or now >= self._spare_seen_at + SPARE_SEEN:
+            return "nobody_there"
+        for paused in (self._embargo_until, self._daily_paused_until, self._spare_paused_until):
+            if paused is not None and now < paused + SPARE_RECOVERY:
+                return "provider_refusal"
+        if self._spare_left is None:
+            return "quota_unread"  # until the provider says what is left of the day's
+        if self._spare_low_at is not None and now < self._spare_low_at + SPARE_RECOVERY:
+            return "low_quota"
+        if self._spare_calls + self._spare_calls_new >= SPARE_DAILY_CALLS:
+            return "daily_ceiling"
+        return None
+
+    def _count_spare_calls(self, now):
+        """Once a minute, adds this run's calls to the UTC day's in the store and says which cadence is used."""
+        if not self.spare_share or not hasattr(self.store, "add_day_calls"):
+            return
+        utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        if utc_day != self._spare_calls_day:
+            self._spare_calls_day, self._spare_calls, self._spare_calls_new, self._spare_calls_at = utc_day, None, 0, None
+        if self._spare_calls_at is None or now - self._spare_calls_at >= SPARE_COUNT_INTERVAL:
+            self._spare_calls_at = now
+            try:
+                if self._spare_paused_until is None:
+                    paused = (self.store.get_quota_account() or {}).get("provider_paused_until") or 0
+                    self._spare_paused_until = datetime.fromtimestamp(float(paused), tz=timezone.utc)
+                self._spare_off = self.store.get_state(SPARE_OFF_KEY) is not None
+                self._spare_calls = self.store.add_day_calls(utc_day, self._spare_calls_new, now=now.timestamp())
+                self._spare_calls_new = 0
+            except Exception as err:
+                self.log(f"live provider=pitchapi outcome=spare_count_error error={type(err).__name__}")
+        if self._spare_pace is None:
+            return
+        refused, warm, cold = self._spare_pace
+        last = self._spare_logged
+        if last is None or last[0] != refused or now - last[1] >= SPARE_LOG_INTERVAL:
+            self._spare_logged = (refused, now)
+            self._prune_dispatch_window(now)
+            self.log(
+                f"live provider=pitchapi outcome=score_pace pace={'usual' if refused else 'faster'} reason={refused or 'none'} share={self.spare_share} "
+                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={(self._spare_calls or 0) + self._spare_calls_new} "
+                f"quota_left={'unknown' if self._spare_left is None else self._spare_left} fetch_ms={round(self._fetch_seconds * 1000)}"
+            )
+        self._spare_pace = None
+
     def _lane_rpm(self, n_norm, n_stop, n_burst, base_lane, cad):
         if (n_norm + n_stop + n_burst) == 0:
             return 0.0
@@ -1696,6 +1772,26 @@ class PitchApiLiveAdapter(LiveAdapter):
         cold_cad = cold_base
         bounded_overhead = min(float(max(0.0, probe_overhead_rpm)), self.max_rpm * 0.5)
         target_rpm = max(1.0, float(self.max_rpm) * OVERLOAD_TARGET_RATIO - bounded_overhead)
+        if self.spare_share and warm_in_play + cold_in_play > 0:
+            if any(self._is_detail_hot(s, now) for s in states):
+                self._spare_seen_at = now
+            refused = self._spare_refused(now)
+            if refused is None:
+                # The shortest cadence that keeps all calls within the share, and within half of what the fetch threads
+                # can make (an opened match would wait behind the others when the provider is slow): never under an
+                # opened match's, never over the lane's.
+                refused = "no_spare_calls"
+                threads_rpm = self._max_workers * 60.0 / max(0.01, self._fetch_seconds)
+                spare_rpm = min(self.max_rpm * self.spare_share / 100.0, threads_rpm / 2.0) - bounded_overhead - hot_in_play * (60.0 / hot_cad)
+                for cad in range(math.ceil(hot_cad), math.ceil(cold_cad)):
+                    warm_try, cold_try = min(warm_cad, float(cad)), min(cold_cad, float(cad))
+                    if (
+                        self._lane_rpm(warm_norm, warm_stop, warm_burst, warm_base, warm_try)
+                        + self._lane_rpm(cold_norm, cold_stop, cold_burst, cold_base, cold_try)
+                    ) <= spare_rpm:
+                        refused, warm_cad, cold_cad = None, warm_try, cold_try
+                        break
+            self._spare_pace = (refused, warm_cad, cold_cad)
         if eff_in_play > 0:
             hot_rpm = hot_in_play * (60.0 / hot_cad)
             warm_rpm = self._lane_rpm(warm_norm, warm_stop, warm_burst, warm_base, warm_cad)
@@ -2190,6 +2286,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 return False
         ts = now.timestamp()
         self._dispatch_times.append(ts)
+        self._spare_calls_new += 1
         if not priority:
             self._non_priority_dispatch_times.append(ts)
         if poll:
@@ -2269,6 +2366,12 @@ class PitchApiLiveAdapter(LiveAdapter):
         remaining = quota.get("remaining")
         reset_seconds = quota.get("reset_seconds")
         limit = quota.get("limit")
+        if all(isinstance(said, (int, float)) and not isinstance(said, bool) for said in (remaining, limit)):
+            self._spare_left = remaining
+            # A quarter of it, above the reserve no match is read under, is more than the busiest day takes from its first match
+            # to its last at the usual cadences, the worker's calls included: the faster ones cannot be what empties it.
+            if remaining <= self.quota_reserve + limit / 4:
+                self._spare_low_at = now
         # R5-P1-3: anchor reset_at & utc_day to response-receipt timestamp (not late drain time)!
         receipt = received_at if received_at is not None else now
         # R3-P2-3 / R5-P1-4: clamp oversized int reset_seconds BEFORE float() and accept >= 0 so explicit
@@ -2891,6 +2994,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             state, fixture, rid = entry
             done_now = self.clock()
             quota_now = (self._fetch_meta.get(fut) or {}).get("quota_received_at") or done_now
+            self._fetch_seconds += 0.1 * ((self._fetch_meta.get(fut) or {}).get("seconds", self._fetch_seconds) - self._fetch_seconds)
             is_current_round = active_round_id is not None and rid == active_round_id
             try:
                 res = fut.result()
@@ -2940,6 +3044,7 @@ class PitchApiLiveAdapter(LiveAdapter):
     def drain_inflight(self):
         """Non-blocking drain of any completed prior-round futures (processes control outcomes safely)."""
         self._flush_pending_embargo(max_attempts=1, retry_sleep=0.0)
+        self._count_spare_calls(self.clock())
         return self._drain_completed(active_round_id=None, results=None, wait_timeout=0.0)
 
     def _client_fetch_with_clock(self, client, endpoint, *, timeout=None):
@@ -3022,9 +3127,11 @@ class PitchApiLiveAdapter(LiveAdapter):
         started = time.monotonic()
 
         def _fetch_one(key, req_timeout, meta):
+            began = time.monotonic()
             try:
                 return self._client_fetch_with_clock(client, f"/matches/{key}/live", timeout=req_timeout)
             finally:
+                meta["seconds"] = time.monotonic() - began
                 meta["received_at"] = datetime.now(timezone.utc)
                 meta["quota_received_at"] = self.clock()
 

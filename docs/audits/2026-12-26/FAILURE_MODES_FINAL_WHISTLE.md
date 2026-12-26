@@ -1,6 +1,6 @@
 # Failure modes: the end of a match on its open page
 
-Written before the tests and the code (26 December 2026). Tests: `backend/api/test/matches.test.mjs`, `tests/match-final.test.mjs` and `tests/match-final-page.test.mjs` (the numbers in the names).
+Written before the tests and the code (26 December 2026). Tests: `backend/api/test/matches.test.mjs`, `backend/api/test/rankings.test.mjs`, `tests/match-final.test.mjs` and `tests/match-final-page.test.mjs` (the numbers in the names).
 
 What happens at the end of a match: the live feed says "finished"; one to several minutes later the base has the score, then the events and the statistics, each in its own transaction (statistics after the score: half within 20 s, 9 in 10 within 3.5 min, 95 in 100 within 7.5 min). The page read the summary again as soon as the base had the score, saw a finished match, closed its live subscription and drew the final page: no statistics, no timeline, and nothing left to ask for them.
 
@@ -24,3 +24,4 @@ What happens at the end of a match: the live feed says "finished"; one to severa
 | FW14 | The base corrects the score while the live blocks stay; the feed, told of the first one, learns it up to ten minutes later | the base's score, at the next read; a feed told of another score has the base asked at once |
 | FW15 | The final page takes over from the live one while the visitor has a dialog open, types in a field, reads a tab or plays a video | nothing closes: the page is not drawn afresh, what it asked too early (a 404, an empty list, the short list of statistics) is read again on screen and forgotten elsewhere; once more after 75 s, when the edge has forgotten its 404s and the last families (heat maps, pass networks) are there |
 | FW16 | A match over, its result read, is played again (a whistle taken back, a match resumed) | live again as soon as the feed says so, once; the result read before is dropped, the next one is awaited; a base that repeats its result wins over the feed (FW7) |
+| FW17 | During play `/api/forecasts/live` answers with the kick-off's point (the base says "not_started"); the edge and the browser keep it 60 s, then up to 300 s, past both of FW15's reads: no win-probability curve and no shoot-out score on the final page | kept 15 s, then 30 s, as long as the base has no result |

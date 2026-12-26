@@ -11,7 +11,7 @@ import {
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
-import { clubPowerKey } from "../services/club-resources.js";
+import { clubFiguresKey, clubPowerKey } from "../services/club-resources.js";
 import {
   clubSeason,
   mayPlayAhead,
@@ -19,11 +19,13 @@ import {
 } from "../services/club-season.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
+import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
 import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
+import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1800;
@@ -442,6 +444,13 @@ export async function prepareEntityBootstrap(
                   `/api/players/${encodeURIComponent(id)}`,
                 ),
                 readLevel(optimisticSeason),
+                // His seasons and their competitions: whether his nation's pill is to come (PlayerScoutRail).
+                quiet(
+                  readJson(
+                    `/api/scouting/routes?${compactQuery({ player: id })}`,
+                    { revalidate: 300, signal: budget },
+                  ),
+                ),
               ]
             : [
                 quiet(
@@ -559,7 +568,7 @@ export async function prepareEntityBootstrap(
         }
 
         if (kind === "player") {
-          const [profile, optimisticPower] = extras;
+          const [profile, optimisticPower, seasons] = extras;
           const power =
             season === optimisticSeason
               ? optimisticPower
@@ -595,7 +604,15 @@ export async function prepareEntityBootstrap(
               ...(findsSeason && { player: id }),
             },
             now,
-            entityReady: { kind: "player", id, season, seo },
+            entityReady: {
+              kind: "player",
+              id,
+              season,
+              seo,
+              ...(Object.values(seasons?.routes?.[id] || {})
+                .flat()
+                .some(isNationalTeamCompetition) && { nation: true }),
+            },
             media: mergedMedia,
           };
         }
@@ -630,6 +647,9 @@ export async function prepareEntityBootstrap(
         if (!seo) return null;
         return {
           resources,
+          resourceUntil: {
+            [clubFiguresKey(id)]: shownUntil(summarySource.fixtures, now),
+          },
           state: { page: ENTITY_PAGE.club, season },
           now,
           entityReady: { kind: "club", id, season, seo },

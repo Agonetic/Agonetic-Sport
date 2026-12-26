@@ -9,16 +9,18 @@ import detailsFr from "./details-fr.js";
 const cache = new Map([["fr", detailsFr]]);
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-async function readDetailJson(code) {
+/** A language's file of `public/i18n/<folder>`, or null. */
+export async function readTextsJson(folder, code) {
   const candidates = [
-    path.join(process.cwd(), "public/i18n/details", `${code}.json`),
-    path.join(process.cwd(), "frontend/public/i18n/details", `${code}.json`),
+    path.join(process.cwd(), "public/i18n", folder, `${code}.json`),
+    path.join(process.cwd(), "frontend/public/i18n", folder, `${code}.json`),
     path.join(
       process.cwd(),
-      "dashboard/frontend/public/i18n/details",
+      "dashboard/frontend/public/i18n",
+      folder,
       `${code}.json`,
     ),
-    path.resolve(MODULE_DIR, "../../public/i18n/details", `${code}.json`),
+    path.resolve(MODULE_DIR, "../../public/i18n", folder, `${code}.json`),
   ];
   for (const candidate of candidates) {
     try {
@@ -34,7 +36,7 @@ export async function loadServerDetails(lang) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   if (code === DEFAULT_LANGUAGE) return detailsFr;
   if (cache.has(code)) return cache.get(code);
-  const loaded = await readDetailJson(code);
+  const loaded = await readTextsJson("details", code);
   if (loaded) {
     cache.set(code, loaded);
     return loaded;

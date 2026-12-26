@@ -34,7 +34,7 @@ const MATCHES = [
 const page = (matches) => ({ pages: [{ matches, fixtures: [], appearances: [], teams: [], competitions: [] }] });
 
 /** club-scout.js with its real code; React, the football context and the reads stubbed. */
-function loadClubScout(reads, params_seen, standings = async () => ({ ok: false })) {
+function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait) {
   const stubs = {
     react: React,
     "../hooks/FootballContext.jsx": { useFootball: () => null },
@@ -52,6 +52,7 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
       readCompactPages: async (kind, params) => {
         reads.push([kind, params.team || params.league || params.leagues, params.detail || ""]);
         params_seen?.push([kind, params]);
+        await wait?.(kind, params);
         // The league's clubs are read by name and crest alone: no analysis.
         if (kind === "clubs") return assert.equal(params.analysis, undefined), { pages: [{ clubs: CLUBS }] };
         if (kind === "league")
@@ -131,6 +132,55 @@ test("the same publication is read once, whoever asks", async () => {
   const [a, b] = await Promise.all([scout.leagueCohort(LIGUE_1, publication).promise, scout.leagueCohort(LIGUE_1, publication).promise]);
   assert.equal(a, b);
   assert.equal(reads.length, 2);
+});
+
+test("a page left open keeps the last two publications' cohorts, not every one since it was opened", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const cohort = (generation) => scout.leagueCohort(LIGUE_1, { season: "2025/2026", generation: String(generation), whole: true }).promise;
+  for (let generation = 30; generation < 50; generation++) await cohort(generation);
+  assert.equal(reads.length, 40);
+  // The publication shown and the one before it are not read again.
+  const [shown, before] = [await cohort(49), await cohort(48)];
+  assert.equal(await cohort(49), shown);
+  assert.equal(await cohort(48), before);
+  assert.equal(reads.length, 40);
+  // The older ones were let go: asked for, they are read again.
+  await cohort(30);
+  assert.equal(reads.length, 42);
+});
+
+test("two seasons and several leagues of one publication are all kept", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const asked = [];
+  for (const season of ["2024/2025", "2025/2026"])
+    for (const id of ["l_3FJFUl", "l_aaaaa1", "l_aaaaa2"]) asked.push([{ ...LIGUE_1, id }, { season, generation: "60", whole: true }]);
+  const first = await Promise.all(asked.map(([league, publication]) => scout.leagueCohort(league, publication).promise));
+  const count = reads.length;
+  const again = await Promise.all(asked.map(([league, publication]) => scout.leagueCohort(league, publication).promise));
+  again.forEach((value, i) => assert.equal(value, first[i]));
+  assert.equal(reads.length, count);
+});
+
+test("a read let go that fails later does not take away the one that replaced it", async () => {
+  const reads = [];
+  const held = [];
+  // The first read of the league at publication 70 waits, then fails.
+  const scout = loadClubScout(reads, undefined, undefined, (kind, { generation }) =>
+    kind === "league" && generation === "70" && !held.length ? new Promise((_, reject) => held.push(reject)) : null);
+  const at = (generation) => scout.leagueCohort(LIGUE_1, { season: "2025/2026", generation, whole: true }).promise;
+  const failing = assert.rejects(at("70"), /network/);
+  await at("71");
+  await at("72");
+  const again = at("70");
+  assert.equal(reads.length, 8, "publication 70, let go, is read again");
+  const replaced = await again;
+  held[0](new Error("network"));
+  await failing;
+  const count = reads.length;
+  assert.equal(await at("70"), replaced);
+  assert.equal(reads.length, count);
 });
 
 test("the finished matches alone give the same cohort", async () => {

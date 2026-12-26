@@ -729,7 +729,15 @@ export default function MatchLineups({
     [view, probable.data],
   );
   if (!settled.current || (wanted && probable.loading && !probable.data))
-    return <Skeleton label={td("match.loadingLineups")} lines={4} />;
+    return (
+      <Skeleton
+        {...(before
+          ? null
+          : { "data-page-loading": "", className: "skeleton-screen" })}
+        label={td("match.loadingLineups")}
+        lines={4}
+      />
+    );
   if (!sides.home && !sides.away)
     return <Empty>{td("match.lineupsEmpty")}</Empty>;
   const open = (id) => f.setPlayer(`${match.id}:${id}`);
@@ -744,20 +752,24 @@ export default function MatchLineups({
           asOf: probable.data?.computedAt?.slice(0, 10) || null,
         };
   };
+  const everyField = [
+    ["grade", td("match.review.grade")],
+    ["xg", "xG"],
+    ["xa", "xA"],
+    ["passes", t("metrics.passesAccurate")],
+  ];
   const fields = !metrics
     ? []
-    : [
-        ["grade", td("match.review.grade")],
-        ["xg", "xG"],
-        ["xa", "xA"],
-        ["passes", t("metrics.passesAccurate")],
-      ].filter(([key]) =>
+    : everyField.filter(([key]) =>
         Object.values(sides).some((side) =>
           side?.starters?.some((p) =>
             Number.isFinite(key === "grade" ? p.grade : byId.get(p.id)?.[key]),
           ),
         ),
       );
+  // The players' figures come after the pitch: the row that chooses among them keeps its place above it.
+  const fieldsAwaited =
+    metrics && fields.length < 2 && readCorePlayerPost && players.loading;
   const metric = fields.some(([key]) => key === choice)
     ? choice
     : fields[0]?.[0] || "grade";
@@ -806,6 +818,19 @@ export default function MatchLineups({
                   </span>
                 )}
               </div>
+            </div>
+          )}
+          {fieldsAwaited && (
+            <div
+              className="ms-lineup-metrics"
+              aria-hidden="true"
+              style={{ visibility: "hidden" }}
+            >
+              {everyField.map(([key, label]) => (
+                <button key={key} type="button" disabled>
+                  {label}
+                </button>
+              ))}
             </div>
           )}
           {metrics && fields.length > 1 && (

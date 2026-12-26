@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   auditBroadcastRights,
   BROADCAST_COUNTRIES,
@@ -16,6 +17,7 @@ import {
   buildBroadcastAuditReport,
   detectReviewWindow,
 } from "../dashboard/scripts/broadcast-rights-audit.mjs";
+import { hasBroadcastRow } from "../dashboard/frontend/src/services/broadcaster-helpers.js";
 import { localizeCountry } from "../dashboard/frontend/src/i18n/countries.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 
@@ -333,4 +335,14 @@ test("semi-annual broadcast rights audit flags upcoming expiries and staleness",
   assert.equal(detectReviewWindow("2026-04-15"), "manual");
   const auditDirect = auditBroadcastRights("2026-12-26");
   assert.equal(auditDirect.stats.countriesCount, BROADCAST_COUNTRIES.length);
+});
+
+test("the match page knows without the rights table which competitions have a channels' row", async () => {
+  const table = await readFile(new URL("../dashboard/frontend/src/services/broadcasters.js", import.meta.url), "utf8");
+  const ids = new Set(table.slice(table.indexOf("const COMPETITION_RIGHTS"), table.indexOf("/** Resolve a match object to a key")).match(/\bl_\w+/g));
+  assert.ok(ids.size >= 59, `${ids.size} competitions read in the table`);
+  for (const leagueId of [...ids, "l_nobody1", undefined])
+    assert.equal(hasBroadcastRow({ leagueId }), Boolean(resolveMatchBroadcasters({ leagueId }, "FRA")), String(leagueId));
+  assert.equal(hasBroadcastRow({ leagueId: "l_nobody1", broadcasts: { FRA: ["canal_plus"] } }), true);
+  assert.equal(hasBroadcastRow(null), false);
 });

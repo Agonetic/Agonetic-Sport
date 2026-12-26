@@ -586,7 +586,7 @@ function SignInFrame({ next, label, mode, club, onClub, children }) {
           <AgoneticLogo width={150} height={33} />
         </Link>
         {ready && (
-          <Boundary>
+          <Boundary fallback={<i className="scene-none" hidden />}>
             <Suspense fallback={null}>
               <style href="vega-signin-scene" precedence="signin">
                 {sceneStyles}

@@ -78,6 +78,7 @@
  */
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";
 
@@ -144,7 +145,7 @@ const LONG_RANKING_PATHS = new Set([
 export const RANKING_SPECS = Object.fromEntries(
   Object.entries(READS).map(([path, reads]) => [
     path,
-    { family: "catalog", reads, ttl: path === "/api/forecasts/live" ? 60 : LONG_RANKING_PATHS.has(path) ? 600 : 120 },
+    { family: "catalog", reads, ttl: path === "/api/forecasts/live" ? [60, SETTLING_TTL] : LONG_RANKING_PATHS.has(path) ? 600 : 120 },
   ]),
 );
 
@@ -1765,7 +1766,12 @@ export function createRankingRoute(read, { versioned = createDataVersions(read) 
     if (path === "/api/forecasts/match") return serve(matchForecast);
     if (path === "/api/forecasts/odds") return serve(matchOdds);
     if (path === "/api/forecasts/season") return serve(seasonProjection);
-    if (path === "/api/forecasts/live") return serve(liveProbability);
+    // Without a result (the base says "not_started" until the final whistle) it is soon out of date.
+    if (path === "/api/forecasts/live")
+      return serve(async (guarded) => {
+        const value = await liveProbability(guarded, params);
+        return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
+      });
     if (path === "/api/forecasts/swap") return serve(swap);
     if (path === "/api/rankings/index") return serve(rankingIndex);
     if (path === "/api/rankings/edition") return serve(edition);

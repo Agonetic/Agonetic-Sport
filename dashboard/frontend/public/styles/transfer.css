@@ -327,6 +327,23 @@
   cursor: pointer;
   transition: transform 0.45s cubic-bezier(0.3, 0.8, 0.3, 1);
 }
+/* As the server draws it, for a phone, in hundredths of its width: a larger screen waits for its own map. */
+:root .tr-plot[data-served] {
+  container-type: inline-size;
+}
+:root .tr-plot[data-served] button {
+  transform: translate(calc(var(--x) * 1cqw), var(--y));
+}
+@media (min-width: 480px) {
+  :root .tr-plot[data-served] > * {
+    display: none;
+  }
+}
+@supports not (width: 1cqw) {
+  :root .tr-plot[data-served] > * {
+    display: none;
+  }
+}
 :root .tr-plot button .crest {
   width: 28px;
   height: 28px;

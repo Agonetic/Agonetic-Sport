@@ -35,6 +35,7 @@ export function MatchLink({
   nationalTeams = false,
   liveTick = null,
   liveOdds = null,
+  imagesAfterCode = false,
 }) {
   const f = useFootballData(),
     { t, td, lang, locale } = useI18n(),
@@ -87,7 +88,11 @@ export function MatchLink({
     nationalTeams && nationalFlagCode(team?.name, m.season) ? (
       <NationalFlag name={team.name} season={m.season} />
     ) : (
-      <Media name={team?.name} url={team?.imageUrl} />
+      <Media
+        name={team?.name}
+        url={team?.imageUrl}
+        afterCode={imagesAfterCode}
+      />
     );
   const livePenSuffix = liveTick?.penalties
     ? ` (${number(liveTick.penalties[0])}–${number(liveTick.penalties[1])} ${t("common.penaltiesShort")})`

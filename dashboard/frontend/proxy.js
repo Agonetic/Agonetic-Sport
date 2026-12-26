@@ -12,6 +12,10 @@ import {
   HOME_STATE_COOKIE,
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
+import {
+  playerMatchesQuery,
+  playerMatchesSegment,
+} from "./src/services/player-matches-page.js";
 import { viewPage, viewQuery } from "./src/services/view-pages.js";
 
 const INTERNAL_PREFIX = "/loc";
@@ -156,6 +160,10 @@ function resolveInternalTarget(
     if (listingPattern.test(rawId) && !asksMore)
       return `${INTERNAL_PREFIX}/${lang}${cleanPath}/e/${rawId}`;
   }
+  if (cleanPath === "/joueurs/matchs" && !isRsc) {
+    const segment = playerMatchesSegment(searchParams);
+    if (segment) return `${INTERNAL_PREFIX}/${lang}${cleanPath}/e/${segment}`;
+  }
   return `${INTERNAL_PREFIX}/${lang}${cleanPath}`;
 }
 
@@ -201,6 +209,11 @@ export function proxy(request) {
       stripped = `/${section}`;
       const id = decodeSegment(rawId);
       if (id) redirectUrl.searchParams.set("id", id);
+    } else if (/^\/joueurs\/matchs\/e\/[^/]+$/.test(stripped)) {
+      const query = playerMatchesQuery(stripped.split("/").pop());
+      stripped = "/joueurs/matchs";
+      for (const [name, value] of query || [])
+        redirectUrl.searchParams.set(name, value);
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {
       stripped = stripped.slice(0, -2);
     } else if (/^\/(?:joueurs|clubs|matchs)\/v\/[^/]+$/.test(stripped)) {

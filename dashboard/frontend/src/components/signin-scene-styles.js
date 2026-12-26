@@ -87,6 +87,7 @@ export const sceneStyles = `
 .scene-clubs{padding:62px 0 14px}
 .scene-clubs h2{padding:0 20px;font-size:22px}
 .scene-grid{display:flex;margin:0;padding:14px 20px 4px}
+.scene-grid:empty{min-height:102px}
 .scene-grid button{flex:none;width:78px;height:84px;gap:8px;padding:0 4px;font-size:11.5px}
 .scene-grid .crest{width:34px;height:34px}
 .scene-club{gap:12px;padding:62px 20px 14px}

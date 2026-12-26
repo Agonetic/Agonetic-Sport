@@ -115,6 +115,7 @@ export default function SeasonSelect({
   disabled,
   controlId,
   bare = false,
+  onOpen,
 }) {
   const { t } = useI18n();
   const resolvedLabel = label ?? t("home.seasonLabel");
@@ -132,6 +133,7 @@ export default function SeasonSelect({
       controlId={controlId}
       value={value}
       bare={bare}
+      onOpen={onOpen}
     >
       {(close) => (
         <SeasonChoices

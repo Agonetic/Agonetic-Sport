@@ -138,6 +138,21 @@ async function pool(items, size, task) {
   return out;
 }
 
+// Every key starts with its publication.
+const publicationOfKey = (key) => key.slice(0, key.indexOf("|"));
+/**
+ * Keeps the reads of the last two publications: a page left open reads its league again at
+ * each one (about 1 MB a league), and nothing asks for an old one. The one before the last
+ * stays: a part of the page may still show it.
+ */
+function releaseOldPublications() {
+  const kept = new Set();
+  for (const key of [...cache.keys()].reverse()) {
+    if (kept.size < 2) kept.add(publicationOfKey(key));
+    if (!kept.has(publicationOfKey(key))) cache.delete(key);
+  }
+}
+
 /** Cached read shared by every mount: a remount joins it, never restarts it. */
 function cachedLoad(key, loader) {
   let entry = cache.get(key);
@@ -152,11 +167,12 @@ function cachedLoad(key, loader) {
         return value;
       },
       (error) => {
-        cache.delete(key);
+        if (cache.get(key) === entry) cache.delete(key);
         throw error;
       },
     );
     cache.set(key, entry);
+    releaseOldPublications();
   }
   return entry;
 }
@@ -565,9 +581,33 @@ function useComparisonStart(clubId, key, publication) {
 }
 
 /**
+ * The club's own line (record, points, xPts) by the rules of its league's cohort, from its own read, which holds all
+ * its matches. Null for a part of its season. Its place among the others is not known.
+ */
+function clubLine(data, clubId, season, league) {
+  if (!isClubSummaryFor(data, clubId, season)) return null;
+  const read = (leaguePhaseOnly) =>
+    buildCohort({
+      league,
+      cohortClubs: [{ id: clubId }],
+      summaries: new Map([[clubId, data]]),
+      leaguePhaseOnly,
+    }).clubs[0];
+  // As buildDossier: without a match of the cohort, all those of the competition.
+  const line = read(true) || read(false);
+  return line
+    ? {
+        record: line.record,
+        ...Object.fromEntries(PAIRED_KEYS.map((key) => [key, line[key]])),
+      }
+    : null;
+}
+
+/**
  * What the page's read of the club (its summary, already in memory) shows before the club's
- * dossier: its name, crest, league, coach, stadium and matches. No rank, centile or index:
- * those need the league's cohort. null when `data` is not this club's read.
+ * dossier: its name, crest, league, coach, stadium, matches and own figures (`self`, or null).
+ * No rank, centile or index: those need the league's cohort. null when `data` is not this
+ * club's read.
  */
 export function clubEarly(data, clubId, season) {
   if (!isClubRead(data, clubId)) return null;
@@ -584,6 +624,7 @@ export function clubEarly(data, clubId, season) {
     stadium: clubGround(allRows, league),
     league,
     allRows,
+    self: clubLine(data, clubId, season, league),
   };
 }
 
@@ -902,6 +943,12 @@ function levelsLoad(publication) {
     }
     return buildEuropeLevels(head);
   });
+}
+
+/** Starts what useEuropeLevels reads for the season of `f`, before the page asks (player-season-ahead.js). */
+export function startEuropeLevels(f) {
+  const publication = publicationOf(f);
+  if (europeKey(publication)) levelsLoad(publication).promise.catch(() => {});
 }
 
 /** The pool's clubs and levels alone (buildEuropeLevels): one read, or reused from europeLoad. */

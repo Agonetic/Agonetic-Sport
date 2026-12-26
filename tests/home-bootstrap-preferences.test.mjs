@@ -381,6 +381,7 @@ test("RH-8 the guard comes just before the server's home, and only with one", as
       "next/headers": { cookies: async () => new Map(), headers: async () => new Map() },
       [`${up}src/views/OverviewPage.jsx`]: { __esModule: true, default: () => React.createElement("main", { "data-server-home": true }) },
       [`${up.slice(3)}providers.jsx`]: { __esModule: true, default: ({ children }) => children },
+      [`${up}src/server/home-ahead.js`]: { homesAhead: () => () => [], homeBudget: () => undefined },
       [`${up}src/server/home-bootstrap.js`]: { prepareHomeBootstrap: async () => bootstrap },
       [`${up}src/services/home-bootstrap-preferences.js`]: { HOME_STATE_COOKIE: "vega.home.v1", decodeHomeState, homeBootstrapGuardScript },
       [`${up}src/server/seo.js`]: { safeJsonLd: JSON.stringify, websiteJsonLd: () => ({}) },

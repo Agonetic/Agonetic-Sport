@@ -91,6 +91,8 @@ const quiet = (promise) => promise.catch(() => null);
 /* What the page of one nation (/nations?id=) or of one league (/competitions?id=) opens on. */
 // What a page made for the first time waits for it, from the start of its reads; the API gives up a read after 8 s.
 const OWN_READ = Object.freeze({ waitMs: 200, budgetMs: 8000, keptS: 86_400 });
+// With nothing kept, a nation takes the API 0.15 to 1.1 s (docs/audits/2026-12-26/FAILURE_MODES_NATION_FIRST_VISIT.md).
+const NATION_READ = Object.freeze({ ...OWN_READ, bareMs: 1200 });
 // Which columns a league's table has, and when its next match ends: neither changes within the hour.
 const SEASON_READ = Object.freeze({ ...OWN_READ, revalidate: 3600 });
 // Twice the largest nation of December 2026 (France, 200,000 characters).
@@ -222,7 +224,13 @@ export async function prepareDirectoryBootstrap(
           signal,
         });
         const path = id && ownPath(kind, id, optimisticSeason);
-        const own = path && readBeside(fetchJson, path, OWN_READ);
+        const own =
+          path &&
+          readBeside(
+            fetchJson,
+            path,
+            kind === "nations" ? NATION_READ : OWN_READ,
+          );
         let speculative = null;
         if (canSpeculate) {
           if (kind === "power-ranking") {

@@ -2,6 +2,15 @@
 
 Written before the code. Measures: production builds of the site before and after, on one machine, with recorded answers of the API.
 
+## The homes made at build (HA)
+
+A publication starts with no page kept: the first visitor of a language and country waited for their home to be made. 24 are made with the site (`src/server/home-ahead.js`, the one place for the list). Test: `tests/home-ahead.test.mjs`.
+
+- **HA-1. The API down or slow during a build.** It is asked for the home once, for 9 s at most. Without an answer no home is made ahead, and the build goes on: the first visitor's home is made at their visit, as before.
+- **HA-2. A home made hours before it is read.** The browser reads it again at once (KP-5). Its clock is corrected as soon as the page starts: it stayed for a minute at the time the page was made, and a match in play was still announced as to come.
+- **HA-3. A list the proxy does not follow.** The test asks the real proxy for each home, on a first visit and on the next ones.
+- **HA-4. Previews.** They make none, and ask the API nothing more. `VEGA_HOMES_AHEAD` set to `1` or `0` decides everywhere.
+
 ## Pages kept through a failure (KP)
 
 The pages the server draws (the home, the lists, a match, a club, a player, a competition, a nation) are kept and made again every one to five minutes. An API that answered 503, or too late, used to give a page without data, kept in place of the good one and served to everyone, once more after the API was back. Code: `dashboard/frontend/src/server/page-read.js`. Tests: `tests/page-read.test.mjs`, with Next's own cache.
@@ -20,6 +29,18 @@ The pages the server draws (the home, the lists, a match, a club, a player, a co
 - **KP-12. The same key in every build.** Next puts the text of the function it keeps into the key. Once minified, that text changed from one file to another and from one build to the next: an address was kept twice, and its last answer could not be found after a deployment, just when an outage needs it. The function now gives a fixed text; only the format's number and the address tell two answers apart.
 
 **Not covered:** an answer the hosting's cache has dropped while the page itself is still kept.
+
+## What a club's page shows first (CF)
+
+`/clubs?id=` had the club's name and last matches in its HTML, and its six figures in grey until the code, then the matches of its whole league and the clubs of Europe, had arrived. Five of the six need none of that: the club's own read, already in the HTML, gives the record, the goals, the xPts and the form, and the ranking read with it the index. They are written at once, on the page and when a club is opened from another one.
+
+- **CF-1. The league's rank.** It needs the league's matches: its place stays grey, as does all that is ranked. The points stay with it, since the league may have taken some.
+- **CF-2. Other figures than the page ends on.** The club's line is made by the function that makes its league's (`buildCohort`): the same competition, the same finished matches, the same xPts.
+- **CF-3. A part of a season.** Without the club's whole season, or with another season's read, the figures stay grey.
+- **CF-4. An index not read.** Its place stays grey instead of « — », which would say that the club has none.
+- **CF-5. A page kept too long.** The hosting can serve a page hours or days after it was made. Past the end of the club's next match, or after a day, a small script in the HTML puts the grey places back before anything is drawn (`server/shown-until.js`, `IfOld.jsx`), and the page goes on as before. Not covered: a phone whose clock is wrong, and a result corrected between two matches.
+
+On a phone the grey head kept a row for « Favoris » and « Rapport », which are in the top bar there: it is gone, and the figures no longer move up when the page is complete. Test: `tests/club-page-figures.test.mjs`.
 
 ## Reads a page makes (SL)
 
@@ -60,11 +81,21 @@ A visitor whose saved season is another one sees the season in progress until th
 
 - **RD-1. A tab that waits for its view.** On the club's and the competition's pages, a click on a tab drew the bar and the whole view in one go. The bar now answers first, the view follows. Risks: a view and its data that do not match (everything but the bar reads the view drawn, never the tab chosen); a choice undone by an older one (a view that gives way to the table, for a league without a bracket, a race or a projection, does so only when it is still the one chosen); a place lost on the way back (from a match to a club's « Matchs et tendances », the first tab was drawn for a moment, too short, and the browser stopped at 563 px instead of 1,100). Only a click separates the bar from the view: the address, and a view that gives way, draw both at once. Test: `tests/drawn-view.test.mjs`.
 - **RD-2. A competition's page that moves.** On a wide screen the next matches and the projected places arrived one after the other, each with columns that pushed the table aside. Their places are kept, empty, while their reads run, in a season in progress. A league without a projection gives the place back, as the columns used to come. Under the phone's bar, a competition's and a nation's own page was drawn with the lists' tabs, then without: 48 px. They now read their id where the page keeps it, the same on the server and in the browser's first render (no React error #418). Test: `tests/competition-page-steady.test.mjs`.
+- **RD-8. Pages that jump while they load.** The footer came into view under a short wait and left again, and blocks drawn late pushed what was there. While a block of the page waits (`data-page-loading`, `.skeleton-block`, `.skeleton-table`), the page keeps the height of the screen. The nation's pill of a player, the scene of the sign-in page, the texts of a locked tab, a match's channels, a coming match's figures and the line-ups' choice of figures have their place from the start. Risks: a place held for a block that never comes (each hold ends with its read, its failure included, or is asked only where the block is known to come); a page shorter than the screen, whose footer comes up once at the end instead of going down. Not covered: a live match's scorers, whose number is not known. Tests: `tests/steady-pages.test.mjs`, `tests/match-broadcasters.test.mjs`.
 - **RD-3. A hidden tab.** With the live off, a tab in the background asked for the live's settings every 30 s. It waits, and asks at once when it is seen again if it missed a turn. Test: `tests/use-live-match.test.mjs`.
 - **RD-4. One match, two subscriptions.** On a live match's page, the page and its strip of matches each had their own subscription to the same match, and each message came twice. A match has one subscription per connection, shared by its readers. It ends with its last reader; a refusal, a reconnection and a message reach all of them. Test: `tests/live-client.test.mjs`.
 - **RD-5. A live dot that keeps the phone busy.** The red halo of a match in play was a growing `box-shadow`: the browser redrew it on the page's thread at every frame, for as long as the page was open, even scrolled away. It is now a disc of its own that grows by `transform` and fades by `opacity`, which the graphics chip moves alone. Anything that moves without end follows the same rule; a move given in % of the element's own size does not leave the page's thread either (the drawing of the legal pages, left as it is). Risks: a halo left drawn without motion (it is invisible at rest); a copy of all that the halo may cover (on the match page it is painted last). Test: `tests/endless-animations.test.mjs`.
 - **RD-6. One message, every row.** Each live message drew every row of the calendar again. Each row now reads its own match, and only its row changes. Risk: a row left as it was when something else changes. All that a row shows is one of its props or comes from the site's contexts (data, language), and the clock turns every 30 s for all of them. Test: `tests/calendar-live-rows.test.mjs`.
 - **RD-7. The 41st match in play.** A list of matches followed 40 of them by the socket, taken in the alphabetical order of their ids; a goal in the others waited for the read made every 30 s. On « All competitions », 71 matches had begun within two hours on 31 October 2026, and 108 were in their live window. A list follows 150, the first its page gives: the calendar gives the day shown, then the last matches to begin. AppSync takes 200 subscriptions per connection. Risks: a subscription refused (that match waits for the 30 s read, the others go on), more messages on a phone (RD-6 makes each cost less), and a page that adds readers to a full list (under 50). Test: `tests/use-live-match.test.mjs`.
+
+## The calendar's own links (CD)
+
+A tap on another day of the calendar, on another week, « Analyse », « Précision » or « Mes matchs » first asked the server for the calendar's page again: 26 KB, the same for every address since the page is made without looking at it. Nothing moved until it had come, though the browser had the week in memory. These links now change the address and the page draws from it (`components/SamePageLink.jsx`), as the tabs of a match, a player or a club do.
+
+- **CD-1. The history.** One entry for each tap, as before: back and forward go through the days. A tap on what is already shown adds nothing.
+- **CD-2. A link that is no longer one.** Opened in a new tab, copied, or tapped before the page's code is there, it goes by its address, as before.
+- **CD-3. Another page.** A link to another page than the one shown is left to Next: a match still opens its own page.
+- **CD-4. Data that stays old.** The page asked again could bring a newer publication with it. The site keeps asking for one every four minutes, when the tab comes back, and when an answer names another one (`hooks/usePublishedDataRefresh.js`). Test: `tests/calendar-links.test.mjs`.
 
 ## Files served as they are (ST)
 

@@ -91,7 +91,8 @@ function DeferredProfile(props) {
   );
 }
 
-export default function PlayersPage({ Profile = DeferredProfile }) {
+/** `Transfer`: the tool « S'il signe là », from the page whose HTML already shows it. */
+export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const { t } = useI18n();
   const params = useStaticQuery(useSearchParams());
   const profileView = params.get("playerView") || "overview";
@@ -560,7 +561,10 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
-              <Skeleton label={t("players.loadingComparisons")} lines={2} />
+              // Said, not drawn: the tab shows its own wait, and two grey lines here pushed the whole page down and up again.
+              <p className="sr-only" role="status">
+                {t("players.loadingComparisons")}
+              </p>
             )}
             {id && !overview && needsCohort && cohort.error && (
               <p role="alert" className="notice notice-warning">
@@ -591,6 +595,7 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             {!id && (
               <PlayerWorkspace
                 view={directoryView}
+                Transfer={Transfer}
                 duel={duel}
                 summaryRows={summaryRows}
                 minimum={minimum}

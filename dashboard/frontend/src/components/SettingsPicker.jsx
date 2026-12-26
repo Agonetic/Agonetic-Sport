@@ -18,6 +18,7 @@ export default function SettingsPicker({
   optionCount,
   className = "",
   bare = false,
+  onOpen,
   children,
 }) {
   const id = useId();
@@ -67,7 +68,10 @@ export default function SettingsPicker({
       aria-expanded={open}
       aria-controls={open ? id : undefined}
       disabled={disabled}
-      onClick={() => setOpen(true)}
+      onClick={() => {
+        setOpen(true);
+        onOpen?.();
+      }}
     >
       {!triggerClassName && icon && <Icon name={icon} />}
       <span>{display ?? text}</span>

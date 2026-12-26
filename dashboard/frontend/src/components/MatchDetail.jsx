@@ -88,7 +88,7 @@ import {
 import MatchKpis from "./MatchKpis.jsx";
 const MatchLineups = lazy(() => import("./MatchLineups.jsx"));
 import MatchPlayersBoard from "./MatchPlayersBoard.jsx";
-import { PreviewStripPlaceholder } from "./MatchReserved.jsx";
+import { BroadcastPlace, PreviewStripPlaceholder } from "./MatchReserved.jsx";
 import {
   holdsOverviewRest,
   useHoldWindow,
@@ -104,7 +104,12 @@ const MatchBroadcastStrip = lazy(() =>
     default: m.MatchBroadcastStrip,
   })),
 );
-import { isBroadcastEligibleMatch } from "../services/broadcaster-helpers.js";
+// The server draws this row before its code is there: without its style in the page it stood as bare links.
+import "./MatchBroadcast.module.css";
+import {
+  hasBroadcastRow,
+  isBroadcastEligibleMatch,
+} from "../services/broadcaster-helpers.js";
 import {
   cleanLivePlayerName,
   effectiveLiveMinute,
@@ -1424,10 +1429,12 @@ export default function MatchDetail({ match: initialMatch }) {
               </div>
             </Link>
           </div>
-          {showBroadcast && (
-            <Suspense fallback={null}>
+          {showBroadcast ? (
+            <Suspense fallback={hasBroadcastRow(match) && <BroadcastPlace />}>
               <MatchBroadcastStrip match={match} />
             </Suspense>
+          ) : (
+            liveProbePending && hasBroadcastRow(match) && <BroadcastPlace />
           )}
           <LiveTimeline events={liveEvents} match={match} />
           {view === "live" ? null : liveStats ? (

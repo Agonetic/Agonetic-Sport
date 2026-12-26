@@ -7,7 +7,8 @@ export const MIN_SIDE = 4;
 const MIN_MATCHES = 10,
   MIN_CLUBS = 6,
   PENALTY = 3,
-  RUNS = 4000;
+  RUNS = 4000,
+  SEED = 11;
 
 /**
  * What became of such changes: five leagues, 2023/2024 to 2025/2026, 2,298 cases. `kept`: the
@@ -105,6 +106,12 @@ function rate(row, { level, home }) {
   };
 }
 
+const splitScale = (n, k) => Math.sqrt(1 / k + 1 / (n - k));
+const score = (total, left, n, k, scale, sd) =>
+  ((total - left) / (n - k) - left / k) / scale / sd;
+const bestSplit = (own) => own.indexOf(Math.max(...own)) + MIN_SIDE;
+const cutoff = (value) => value - 1e-9;
+
 /** How sharp each split of a series is, from MIN_SIDE matches on. */
 function sharpness(values) {
   const n = values.length,
@@ -114,12 +121,7 @@ function sharpness(values) {
   let left = 0;
   for (let k = 1; k <= n - MIN_SIDE; k++) {
     left += values[k - 1];
-    if (k >= MIN_SIDE)
-      out.push(
-        ((total - left) / (n - k) - left / k) /
-          Math.sqrt(1 / k + 1 / (n - k)) /
-          sd,
-      );
+    if (k >= MIN_SIDE) out.push(score(total, left, n, k, splitScale(n, k), sd));
   }
   return out;
 }
@@ -137,7 +139,7 @@ function shuffle(list, random) {
  * sharpest split of each shuffle, in order; `at(k)`: this split's own; `needs(k)`: the gap this
  * split would need to fall under 5 %.
  */
-export function splitTest(values, { runs = RUNS, seed = 11 } = {}) {
+export function splitTest(values, { runs = RUNS, seed = SEED } = {}) {
   const own = sharpness(values).map(Math.abs),
     random = generator(seed),
     order = [...values],
@@ -149,7 +151,7 @@ export function splitTest(values, { runs = RUNS, seed = 11 } = {}) {
   draws.sort();
   const at = (k) => own[k - MIN_SIDE];
   return {
-    best: own.indexOf(Math.max(...own)) + MIN_SIDE,
+    best: bestSplit(own),
     draws,
     at,
     needs: (k) =>
@@ -158,7 +160,7 @@ export function splitTest(values, { runs = RUNS, seed = 11 } = {}) {
       Math.sqrt(1 / k + 1 / (values.length - k)),
     clamp: (k) => Math.max(MIN_SIDE, Math.min(values.length - MIN_SIDE, k)),
     chance(k) {
-      const from = at(k) - 1e-9;
+      const from = cutoff(at(k));
       let low = 0,
         high = runs;
       while (low < high) {
@@ -200,15 +202,78 @@ export function newCoach(spells) {
     : null;
 }
 
-/** A club's league season, match by match, and its test. Null when it cannot be judged. */
-export function clubEvolution(clubs, id, levels) {
+function ratedRows(clubs, id, levels) {
   const club = clubs?.find((c) => c.id === id);
   if (!club || clubs.length < MIN_CLUBS) return null;
   const read = club.rows.filter(rated);
   if (read.length < MIN_MATCHES) return null;
-  const known = levels || leagueLevels(clubs),
-    rows = read.map((row) => rate(row, known)),
-    test = splitTest(rows.map((m) => m.level)),
+  const known = levels || leagueLevels(clubs);
+  return read.map((row) => rate(row, known));
+}
+
+/** A shuffled season contributes once, as soon as any split matches the observed one.
+ * Sum and spread in shuffled order too: even rounding at a tie must match splitTest. */
+function asSharp({ values, from }, order, scale) {
+  const n = order.length;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += values[order[i]];
+  const average = total / n;
+  let squares = 0;
+  for (let i = 0; i < n; i++) squares += (values[order[i]] - average) ** 2;
+  const sd = Math.sqrt(squares / (n - 1)) || 1;
+  let left = 0;
+  for (let k = 1; k <= n - MIN_SIDE; k++) {
+    left += values[order[k - 1]];
+    if (k < MIN_SIDE) continue;
+    // Use the same strict comparison as the binary search, including non-finite scores.
+    if (!(Math.abs(score(total, left, n, k, scale[k], sd)) < from)) return true;
+  }
+  return false;
+}
+
+/** The map needs only the sharpest split and its chance. Clubs with the same match count
+ * use the same seeded sequence of orders, starting each shuffle where the last one ended. */
+export function compareEvolutions(leagues) {
+  const groups = new Map(),
+    points = [];
+  for (const { clubs } of leagues) {
+    const levels = leagueLevels(clubs);
+    for (const club of clubs) {
+      const rows = ratedRows(clubs, club.id, levels);
+      if (!rows) continue;
+      const values = rows.map((row) => row.level),
+        own = sharpness(values).map(Math.abs),
+        k = bestSplit(own),
+        { before, after } = sides(rows, k),
+        point = { club, gap: after - before, chance: 0, date: rows[k].date };
+      points.push(point);
+      if (!groups.has(values.length)) groups.set(values.length, []);
+      groups
+        .get(values.length)
+        .push({ values, point, from: cutoff(own[k - MIN_SIDE]) });
+    }
+  }
+  for (const [n, group] of groups) {
+    const random = generator(SEED),
+      order = Array.from({ length: n }, (_, i) => i),
+      scale = new Float64Array(n);
+    for (let k = MIN_SIDE; k <= n - MIN_SIDE; k++) scale[k] = splitScale(n, k);
+    for (let draw = 0; draw < RUNS; draw++) {
+      shuffle(order, random);
+      for (const item of group)
+        if (asSharp(item, order, scale)) item.point.chance++;
+    }
+    for (const { point } of group)
+      point.chance = (point.chance + 1) / (RUNS + 1);
+  }
+  return points;
+}
+
+/** A club's league season, match by match, and its test. Null when it cannot be judged. */
+export function clubEvolution(clubs, id, levels) {
+  const rows = ratedRows(clubs, id, levels);
+  if (!rows) return null;
+  const test = splitTest(rows.map((m) => m.level)),
     spells = coachSpells(rows),
     coach = newCoach(spells);
   return {

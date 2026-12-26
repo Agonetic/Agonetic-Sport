@@ -21,9 +21,9 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { outlook } from "../services/analysis-models.js";
 import {
   clubEvolution,
+  compareEvolutions,
   gapParts,
   HISTORY,
-  leagueLevels,
   MIN_SIDE,
   moved,
   onPublished,
@@ -891,24 +891,6 @@ function Scenario({ future }) {
   );
 }
 
-const judge = (clubs) => {
-  const levels = leagueLevels(clubs);
-  return clubs.flatMap((club) => {
-    const e = clubEvolution(clubs, club.id, levels);
-    if (!e) return [];
-    const k = e.test.best,
-      s = sides(e.rows, k);
-    return [
-      {
-        club,
-        gap: s.after - s.before,
-        chance: e.test.chance(k),
-        date: e.rows[k].date,
-      },
-    ];
-  });
-};
-
 function Everyone({ dossier }) {
   const f = useFootballData();
   const { t, td } = useI18n();
@@ -924,14 +906,12 @@ function Everyone({ dossier }) {
     return () => window.clearTimeout(timer);
   }, []);
   const near = useMemo(
-    () => (ready ? judge(dossier.clubs) : null),
+    () => (ready ? compareEvolutions([{ clubs: dossier.clubs }]) : null),
     [ready, dossier.clubs],
   );
   const far = useMemo(
     () =>
-      wide && five.status === "ready"
-        ? five.value.flatMap((read) => judge(read.clubs))
-        : null,
+      wide && five.status === "ready" ? compareEvolutions(five.value) : null,
     [wide, five.status, five.value],
   );
   const list = wide ? far : near,

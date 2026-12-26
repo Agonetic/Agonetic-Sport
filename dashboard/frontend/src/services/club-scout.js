@@ -154,6 +154,78 @@ function releaseOldPublications() {
     if (kept.size < 2) kept.add(publicationOfKey(key));
     if (!kept.has(publicationOfKey(key))) cache.delete(key);
   }
+  for (const key of savedInputs.keys())
+    if (!kept.has(publicationOfKey(key))) savedInputs.delete(key);
+}
+
+// Across both publications, 1.5 MiB fits a full season with all team stats
+// or about twelve such seasons after gzip. A Uint8Array stays readable
+// during compression. Only a smaller gzip ArrayBuffer can replace it.
+const savedInputs = new Map();
+const MIB = 1024 * 1024;
+let compressing = null;
+let nextLarge = null;
+function trimInputs() {
+  let room = 1.5 * MIB;
+  for (const [key, data] of [...savedInputs].reverse()) {
+    if (data === compressing || key === nextLarge) continue;
+    if (data.byteLength > room) savedInputs.delete(key);
+    else room -= data.byteLength;
+  }
+}
+
+async function saveInputs(key, inputs) {
+  const raw = new TextEncoder().encode(JSON.stringify(inputs));
+  // A full season with every team statistic may exceed 1 MiB before gzip.
+  if (raw.byteLength > 2 * MIB) return;
+  savedInputs.set(key, raw);
+  // During a rapid revisit the next season can be displaced before the
+  // previous gzip finishes. Stage at most one such season behind it.
+  if (compressing && raw.byteLength > MIB) nextLarge = key;
+  if (
+    compressing ||
+    typeof CompressionStream !== "function" ||
+    typeof DecompressionStream !== "function"
+  )
+    return trimInputs();
+  return compressInputs(key, raw);
+}
+
+// Keep only the bytes across the await, even if the compressor stalls.
+async function compressInputs(key, raw) {
+  while (raw) {
+    compressing = raw;
+    try {
+      const gzip = new CompressionStream("gzip");
+      const writer = gzip.writable.getWriter();
+      const [packed] = await Promise.all([
+        new Response(gzip.readable).arrayBuffer(),
+        writer.write(raw),
+        writer.close(),
+      ]);
+      if (packed.byteLength < raw.byteLength && savedInputs.get(key) === raw)
+        savedInputs.set(key, packed);
+    } catch {
+      // The uncompressed bytes can still be reused if they fit.
+    }
+    compressing = null;
+    trimInputs();
+    key = nextLarge;
+    nextLarge = null;
+    raw = savedInputs.get(key);
+  }
+}
+
+async function restoreInputs(key) {
+  const bytes = savedInputs.get(key);
+  if (key === nextLarge) nextLarge = null;
+  savedInputs.delete(key);
+  if (bytes instanceof Uint8Array)
+    return JSON.parse(new TextDecoder().decode(bytes));
+  const body = new Response(bytes).body.pipeThrough(
+    new DecompressionStream("gzip"),
+  );
+  return new Response(body).json();
 }
 
 // The seven top flights plus another comparison. Track use separately because
@@ -189,6 +261,7 @@ function finishComparison(completedKey, completed) {
     for (const cohort of Array.isArray(value) ? value : [value]) {
       if (kept.size < COMPARISON_LIMIT) kept.add(cohort);
       else if (!kept.has(cohort)) {
+        if (entry.inputs) saveInputs(key, entry.inputs).catch(() => {});
         cache.delete(key);
         break;
       }
@@ -233,16 +306,33 @@ function cachedLoad(key, loader) {
  */
 export function leagueCohort(league, publication) {
   const { generation, season } = publication;
-  return cachedComparison(
-    `${generation}|${season}|league:${league.id}`,
-    async (progress) => {
-      const [cohort, taken] = await Promise.all([
-        readLeagueCohort(league, publication, progress),
-        readDeductions(league.id, season),
-      ]);
-      return officialCohort(cohort, taken);
-    },
-  );
+  const key = `${generation}|${season}|league:${league.id}`;
+  return cachedComparison(key, async (progress, entry) => {
+    const saved = savedInputs.has(key)
+      ? await restoreInputs(key).catch(() => null)
+      : null;
+    // Rank as soon as the matches arrive, while the official table loads.
+    const rank = (inputs) => ({
+      inputs,
+      cohort: leagueFromInputs(league, inputs),
+    });
+    const [{ inputs, cohort }, taken] = saved
+      ? [rank(saved), new Map(saved.taken)]
+      : await Promise.all([
+          readLeagueInputs(league, publication, progress).then(rank),
+          readDeductions(league.id, season),
+        ]);
+    // Only the compact played matches are shared with the ranked rows.
+    // A club-by-club read also contains the clubs' other competitions.
+    if (
+      !entry.inDossier &&
+      publication.played &&
+      inputs.matches &&
+      cohort.clubs.length
+    )
+      entry.inputs = { ...inputs, taken: [...taken] };
+    return officialCohort(cohort, taken);
+  });
 }
 
 /** The points the league took from its clubs, off its official table; none where it cannot be read. */
@@ -284,8 +374,27 @@ export function officialCohort(cohort, taken) {
   return { ...cohort, ...rankCohort(cohort.clubs) };
 }
 
+function leagueFromInputs(league, { cohortClubs, matches, summaries }) {
+  const read = { matches };
+  return buildCohort({
+    league,
+    cohortClubs,
+    summaries: summaries || new Map(cohortClubs.map((club) => [club.id, read])),
+  });
+}
+
 /** The same, read now. `options`: those of readCompactPages. */
 export async function readLeagueCohort(
+  league,
+  publication,
+  progress,
+  options = {},
+) {
+  const inputs = await readLeagueInputs(league, publication, progress, options);
+  return leagueFromInputs(league, inputs);
+}
+
+async function readLeagueInputs(
   league,
   { season, generation, whole = false, played = false, versioned = {} },
   progress,
@@ -325,7 +434,6 @@ export async function readLeagueCohort(
       : null,
   ]);
   const cohortClubs = cohort.pages.flatMap((page) => page.clubs || []);
-  const summaries = new Map();
   let done = 0;
   progress({
     step: "league",
@@ -334,15 +442,15 @@ export async function readLeagueCohort(
     total: cohortClubs.length,
   });
   if (matches) {
-    for (const club of cohortClubs) summaries.set(club.id, matches);
     progress({
       step: "league",
       league: league.name,
       done: cohortClubs.length,
       total: cohortClubs.length,
     });
-    return buildCohort({ league, cohortClubs, summaries });
+    return { cohortClubs, matches: matches.matches };
   }
+  const summaries = new Map();
   await pool(cohortClubs, 6, async (club) => {
     const read = await readActor({
       season,
@@ -360,7 +468,7 @@ export async function readLeagueCohort(
       total: cohortClubs.length,
     });
   });
-  return buildCohort({ league, cohortClubs, summaries });
+  return { cohortClubs, summaries };
 }
 
 /**
@@ -413,6 +521,7 @@ async function loadClubLeagueCohort(
     // The dossier already holds the league's rows. Keep them shared when
     // upgrading to detail, even after comparing many other competitions.
     entry.inDossier = true;
+    entry.inputs = null;
     const relay = (progress) => onProgress(progress);
     entry.listeners.add(relay);
     if (entry.progress) onProgress(entry.progress);

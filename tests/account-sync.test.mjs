@@ -35,9 +35,11 @@ import {
   hasMerged,
 } from "../dashboard/frontend/src/services/account-sync.js";
 import { NOT_CHOSEN } from "../dashboard/frontend/src/services/account-merge.js";
+import { unfollow } from "../dashboard/frontend/src/services/followed.js";
 import {
   connectPreferences,
   createPreferencesSync,
+  fromContract,
   setPreferencesSync,
   validateContract,
 } from "../dashboard/frontend/src/services/user-preferences.js";
@@ -462,6 +464,153 @@ test("A13 a star added then taken off before the page goes leaves nothing to sen
   page.star("t_a"), assert.equal(b.waits(), false);
 });
 
+function largeAccount(n) {
+  const size = 10000 / n;
+  return contract({
+    lists: Array.from({ length: n }, (_, i) => ({
+      id: i ? "more" + i : "main", name: "Sélection " + i,
+      entries: Array.from({ length: size }, (_, j) => ({
+        id: "p_" + String(i * size + j).padStart(6, "0"), kind: "players", name: "Joueur " + j,
+      })),
+    })),
+  });
+}
+
+function limitedStorage() {
+  const storage = memoryStorage(), write = storage.setItem;
+  storage.setItem = (key, value) => {
+    let size = key.length + value.length;
+    for (const [k, v] of storage.map) if (k !== key) size += k.length + v.length;
+    if (size > 5 * 1024 * 1024) throw new Error("QuotaExceededError");
+    write(key, value);
+  };
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  return storage;
+}
+
+test("A13 two removals on a large account survive a lost save within the browser quota", async (t) => {
+  const base = largeAccount(2);
+  assert.equal(clubsOf(base).length, 10000);
+  assert.ok(Buffer.byteLength(JSON.stringify(base)) < 2 * 1024 * 1024);
+  // The account tab takes a star off every list holding it, here at opposite ends.
+  const firstStar = base.lists[0].entries[0];
+  base.lists[1].entries[4999] = firstStar;
+  const sent = unfollow(base, "players", firstStar.id);
+  const mine = unfollow(sent, "players", sent.lists[1].entries[2500].id);
+  for (const arrived of [false, true]) await t.test(arrived ? "reply lost" : "request lost", async () => {
+    const storage = limitedStorage();
+    const server = fakeServer(base);
+    const first = adapterFor(server, { local: base, storage });
+    first.adapter.rebase(await first.adapter.load());
+    const edit = (local) => {
+      storage.setItem("statarena.research.v1", JSON.stringify(fromContract(local).research));
+      first.setLocal(local);
+      first.adapter.keep();
+    };
+    edit(sent);
+    const pending = Promise.withResolvers();
+    server.gate = pending.promise;
+    if (arrived) server.mute = true;
+    else server.fail = unreachable;
+    const saving = first.adapter.save(sent);
+    await tick();
+    assert.equal(server.active, 1);
+    edit(mine);
+    pending.resolve();
+    await assert.rejects(saving, AccountApiError);
+    server.fail = null;
+    server.mute = false;
+    const next = adapterFor(server, { local: mine, storage }).adapter;
+    const recovered = next.rebase(await next.load());
+    assert.equal(clubsOf(recovered).length, 9997);
+    assert.deepEqual(recovered, mine);
+    await next.save(recovered);
+    assert.deepEqual(server.document, mine);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+  });
+});
+
+test("A13 removing a list keeps the others even though their positions change", async () => {
+  const base = largeAccount(4), server = fakeServer(base), storage = limitedStorage();
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const local = { ...base, activeList: "more1", lists: base.lists.slice(1) };
+  storage.setItem("statarena.research.v1", JSON.stringify(fromContract(local).research));
+  server.fail = unreachable;
+  await assert.rejects(first.adapter.save(local), AccountApiError);
+  server.fail = null;
+  const next = adapterFor(server, { local, storage }).adapter;
+  const recovered = next.rebase(await next.load());
+  assert.equal(recovered.lists.length, 3);
+  assert.deepEqual(recovered, local);
+});
+
+test("A13 full records remain readable in both directions when there is space", async () => {
+  const base = withClubs("t_a"), mine = withClubs("t_b");
+  const server = fakeServer(base), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, mine, sent: mine }));
+  const { adapter } = adapterFor(server, { local: mine, storage });
+  assert.deepEqual(adapter.rebase(await adapter.load()), mine);
+  const record = JSON.parse(storage.getItem(UNSENT_KEY));
+  assert.deepEqual([record.base, record.mine, record.sent], [base, mine, mine]);
+});
+
+test("A13 invalid references discard the entire pending change", async () => {
+  const base = withClubs("t_a"), mine = withClubs("t_new");
+  const server = fakeServer(base), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  for (const bad of [[0.5], [-1], [1], [0, 0], [Number.MAX_SAFE_INTEGER], Array(5001).fill(club("t_x"))]) {
+    const sent = withClubs();
+    sent.lists[0].entries = bad;
+    storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, packed: { mine, sent } }));
+    const { adapter } = adapterFor(server, { local: base, storage });
+    assert.deepEqual(adapter.rebase(await adapter.load()), base);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+  }
+  for (const n of [2, 51]) {
+    const sent = withClubs();
+    sent.lists = Array(n).fill(sent.lists[0]);
+    storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, packed: { mine, sent } }));
+    const { adapter } = adapterFor(server, { local: base, storage });
+    assert.deepEqual(adapter.rebase(await adapter.load()), base);
+  }
+});
+
+// Exercise the quota fallback on small fixtures, independently of their JSON length.
+function compactStorage() {
+  const storage = memoryStorage(), write = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (key === UNSENT_KEY && !JSON.parse(value).packed) throw new Error("QuotaExceededError");
+    write(key, value);
+  };
+  return storage;
+}
+
+test("A14 a compact save remembers which of two unanswered writes arrived", async () => {
+  const base = withClubs("t_a", "t_b"), server = fakeServer(base), storage = compactStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  server.mute = true;
+  await assert.rejects(first.adapter.save(withClubs("t_a", "t_b", "t_x")), AccountApiError);
+  server.fail = unreachable;
+  await assert.rejects(first.adapter.save(withClubs("t_a", "t_b", "t_x", "t_y")), AccountApiError);
+  const local = withClubs("t_a", "t_b", "t_y");
+  local.lists[0].entries[0].name = "Équipe 🏆";
+  first.setLocal(local);
+  first.adapter.keep();
+  server.mute = false;
+  server.fail = null;
+  const next = adapterFor(server, { local, storage }).adapter;
+  const recovered = next.rebase(await next.load());
+  assert.deepEqual(recovered, local);
+  elsewhere(server, "t_a", "t_b", "t_x", "t_pc");
+  await next.save(recovered);
+  assert.deepEqual(clubsOf(server.document), ["t_a", "t_b", "t_pc", "t_y"]);
+  assert.equal(storage.getItem(UNSENT_KEY), null);
+});
+
 test("A14 the page went while its save was on the way", async (t) => {
   const start = async () => {
     const server = fakeServer(withClubs("t_a")), b = browser(server), page = await b.visit();
@@ -575,6 +724,25 @@ test("A15 a storage that is full keeps no older change, and another account's is
   b.kept.setItem(UNSENT_KEY, b.kept.getItem(UNSENT_KEY).replace("acc-1", "acc-2"));
   await (await b.visit()).second();
   assert.deepEqual(clubsOf(server.document), ["t_a"]);
+});
+
+test("A15 compact records are replayed and cleared only for their owner", async () => {
+  const base = withClubs("t_a"), mine = withClubs("t_mine");
+  const server = fakeServer(base), storage = compactStorage();
+  storage.setItem(MERGED_KEY, '["acc-1","acc-2"]');
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  first.setLocal(mine);
+  first.adapter.keep();
+  const pending = storage.getItem(UNSENT_KEY);
+  assert.ok(JSON.parse(pending).packed);
+  const other = adapterFor(server, { local: base, storage, accountId: "acc-2" }).adapter;
+  assert.deepEqual(other.rebase(await other.load()), base);
+  assert.equal(storage.getItem(UNSENT_KEY), pending);
+  storage.setItem = () => { throw new Error("full"); };
+  first.setLocal(withClubs("t_next"));
+  first.adapter.keep();
+  assert.equal(storage.getItem(UNSENT_KEY), null);
 });
 
 test("A15 the late answer of a person who left does not erase the next one's change", async () => {

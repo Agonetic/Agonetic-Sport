@@ -174,6 +174,9 @@ def _lineups(conn, now):
              AND w.kickoff_at > %(now)s - %(first)s AND w.kickoff_at <= %(now)s + %(forecast)s
              AND NOT EXISTS (SELECT FROM ops.family_provenance p WHERE p.match_id=w.match_id
                              AND p.family='lineups' AND p.provider='opta')
+             -- A failed lineup still needs enqueue_or_revive at the next due slot.
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family='lineups'
+               AND j.entity_type='match' AND j.entity_id=w.match_id AND j.state<>'done' AND j.state<>'failed')
              AND (f.last_attempt_at IS NULL OR f.last_attempt_at <
                   CASE WHEN w.kickoff_at <= %(now)s THEN w.kickoff_at
                        WHEN w.kickoff_at - %(last)s <= %(now)s AND (
@@ -212,6 +215,8 @@ def _h2h(conn, now):
         """SELECT w.match_id FROM ops.match_watch w
            WHERE w.state = 'scheduled' AND w.kickoff_at > %s AND w.kickoff_at <= %s
              AND NOT EXISTS (SELECT 1 FROM ops.family_state f WHERE f.match_id = w.match_id AND f.family = 'h2h')
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family='h2h'
+               AND j.entity_type='match' AND j.entity_id=w.match_id AND j.state<>'done')
            ORDER BY w.kickoff_at, w.match_id""",
         (now, now + H2H_HORIZON),
     ).fetchall()

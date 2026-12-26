@@ -639,6 +639,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("if: startsWith(matrix.part, 'panna-')", CI)
         for zone in ("site", "infra", "image", "package"):
             self.assertIn(f"if: needs.changes.outputs.{zone} == 'true'", CI)
+        site = re.split(r"^  [\w-]+:", CI.split("\n  site:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+        self.assertLess(site.index("run: bun run build\n"), site.index("run: python3 tests/support/bundle_budget.py dashboard/frontend/.next\n"))
         self.assertIn("run: python backend/ci/lanes.py ${{ matrix.part }}", CI)
         self.assertEqual(set(json.loads(re.search(r'suites=(\[.*\])', changed_suites.outputs(set(changed_suites.ZONES))).group(1))),
                          set(changed_suites.SUITES))

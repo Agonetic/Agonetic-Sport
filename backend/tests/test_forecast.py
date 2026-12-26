@@ -813,7 +813,10 @@ class ProjectionReplays248Test(unittest.TestCase):
     def test_p248_numpy_is_pinned_once_beside_the_worker_s_pins(self):
         pins = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8").split()
         self.assertEqual(len([pin for pin in pins if pin.startswith("numpy==")]), 1)
-        self.assertLessEqual({"psycopg[binary]", "boto3", "urllib3", "pyarrow"}, {pin.split("==")[0] for pin in pins if "==" in pin})
+        self.assertLessEqual({"psycopg[binary]", "boto3", "pyarrow"}, {pin.split("==")[0] for pin in pins if "==" in pin})
+        # GH374-3. The worker used to pin 2.7.0, below the security fixes shipped in 2.8.0.
+        http, = (pin.removeprefix("urllib3==") for pin in pins if pin.startswith("urllib3=="))
+        self.assertGreaterEqual(tuple(map(int, http.split("."))), (2, 8, 0))
 
     def test_p248_vector_scores_follow_the_scalar_v3_law(self):
         import numpy as np

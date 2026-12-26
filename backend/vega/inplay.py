@@ -50,7 +50,7 @@ STATE_FROM = 60  # the minute from which the score changes the rates
 STATE_MINUTES = (60, 75, 85)  # where a match's result is read to fit AHEAD and BEHIND
 STATE_SAMPLE = 5000  # matches read for that fit
 STATE_BATCH = 1024  # columns at once, 136 KiB per 17-row score matrix
-STATE_SCALAR_MAX = 8  # avoid the cold NumPy import for a handful of distinct states
+STATE_SCALAR_MINUTES = 320  # eight states at minute 85 cost about as much as a cold NumPy import
 STATE_MIN_CASES = 500  # match-minutes with a side ahead, below which the two factors stay at 1
 STATE_TILTS = [step / 40 for step in range(17)]  # 0 to 0.4 by 0.025: the tilts tried
 STATE_REFIT = 1.1  # the base holds this many times the matches of the factors' last fit: fit them again
@@ -332,7 +332,9 @@ def fit_state(matches, model, rho=0.0):
             key = (round(rh, 2), round(ra, 2), a - b, c, d)
             states[minute].add(key)
             observations.append((minute, key, result))
-        scalar = sum(map(len, states.values())) <= STATE_SCALAR_MAX
+        # The scalar path advances to each whistle separately, even the less likely ones.
+        minutes = sum((90 + stop - minute) * len(keys) for minute, keys in states.items() for stop, _ in STOPPAGE_MIX)
+        scalar = minutes <= STATE_SCALAR_MINUTES
 
     def loss(ahead, behind):
         trial = {"profile": model["profile"], "down": model["down"], "up": model["up"], "ahead": ahead, "behind": behind}

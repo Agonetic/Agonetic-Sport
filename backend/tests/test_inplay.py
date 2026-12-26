@@ -122,6 +122,18 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(curve.call_count, len(inplay.STATE_TILTS))
         self.assertEqual(curve.call_args.args[:7], (1.37, 0.81, 85, 0, 1, 0, 0))
 
+    def test_fit_counts_remaining_minutes_across_all_states_before_batching(self):
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        # A lead lasting through minute 60, 75 or all three checkpoints, respectively.
+        for goal, equalizer, limit in ((55, 70, 2), (70, 80, 4), (55, 88, 1)):
+            events = [(goal, 0, "goal", "away"), (equalizer, 0, "goal", "home")]
+            for count in (limit, limit + 1):
+                rows = [(1.37 + 0.01 * (i % count), 0.81, events) for i in range(inplay.STATE_MIN_CASES)]
+                with self.subTest(goal=goal, equalizer=equalizer, count=count), patch.object(inplay, "STATE_TILTS", [0.]), \
+                        patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
+                    inplay.fit_state(rows, model)
+                    self.assertEqual(batch.called, count > limit)
+
     def test_fit_batches_rounded_states_but_counts_every_result(self):
         # Only the 85th minute qualifies, but some matches end in a draw.
         rows = [(1.37 + 0.01 * (i % 10), 0.81, [(80, 0, "goal", "away")] + [(90, 2, "goal", "home")] * (i % 3 == 0))

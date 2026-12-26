@@ -1049,6 +1049,98 @@ class ProbableLineupShiftRefreshTest(unittest.TestCase):
 
 
 
+class AttackDefenseFitTest(unittest.TestCase):
+    def test_rho_reuses_the_low_score_factors_across_the_grid(self):
+        from math import log
+        from unittest.mock import patch
+
+        # A 4-2 still rules out rho=-.20 (away correction) and +.05 (0-0).
+        high = (7., 3., 4, 2)
+        grid = [-.20, -.13, .03, .05]
+        feasible = [-.13, .03, 0.]
+        for goals in ((0, 0), (0, 1), (1, 0), (1, 1), (-1, 0), (0.5, 1)):
+            with self.subTest(goals=goals):
+                pairs = [high, (1.45, .68, *goals), (.2, .4, 1, 1)]
+
+                def likelihood(rho):
+                    return sum(log(forecast.tau(i, j, h, a, rho)) for h, a, i, j in pairs)
+
+                with patch.object(forecast, "tau", wraps=forecast.tau) as scalar_tau, patch.object(forecast, "log", wraps=log) as logged:
+                    rho = forecast.fit_dixon_coles_rho(pairs, grid)
+                self.assertEqual([call.args[0] for call in logged.call_args_list],
+                                 [forecast.tau(i, j, h, a, r) for r in feasible for h, a, i, j in pairs[1:]])
+                self.assertEqual(rho, max(feasible, key=likelihood))
+                self.assertLessEqual(scalar_tau.call_count, len(pairs))
+
+    def test_log_rates_keep_the_scalar_rounding_that_decides_score_ties(self):
+        from math import exp
+        import numpy as np
+
+        # A one-ulp difference can swap 1-0 and 0-1 on neutral ground.
+        logs = np.linspace(-6.0, 6.0, 1025)
+        expected = [exp(max(-5., min(5., x))) for x in logs]
+        self.assertEqual(forecast._ad_exp(logs).tolist(), expected)
+
+    def test_newton_updates_batch_matches_and_keep_the_scalar_fit(self):
+        from datetime import date, timedelta
+        from unittest.mock import patch
+
+        today = date(2027, 1, 21)
+        # Two competitions share clubs, with a neutral venue, a future date, xG at both
+        # bounds, missing one or both values, non-finite and out-of-range values.
+        matches = [
+            (1007, 99, 123, False, 1, 0, today, 0., 10.),
+            (-3, 5, 99, True, 3, 2, today - timedelta(days=365)),
+            (1007, 123, 99, False, 2, 0, today, 1.8),
+            (-3, 123, 5, False, 0, 0, today + timedelta(days=1), float("nan"), 1.),
+            (1007, 5, 123, True, 0, 1, today, 1.1, 0.3),
+            (1007, 99, 5, False, 0, 0, today - timedelta(days=735), 10.01, 0.2),
+            (1007, 99, 123, True, 3, 0, today - timedelta(days=79)),
+            (1007, 99, 123, False, 2, 1, today - timedelta(days=32), 0.4, 1.8),
+        ] * 100
+        with patch.object(forecast, "exp", wraps=forecast.exp) as scalar_exp:
+            first = forecast.fit_attack_defense(matches, as_of=today, iterations=1)
+        # Reference values from the original match-at-a-time fit, before convergence.
+        self.assertAlmostEqual(first["home_adv"], -0.19802016220382207, places=12)
+        self.assertEqual(first["rho"], 0.2)
+        for key, ids, expected in (
+            ("league_mu", [-3, 1007], [-0.04602052532810902, 0.3828409721203702]),
+            ("attack", [5, 99, 123], [-0.3147153098717088, -0.059164913066253266, 0.3738802229379621]),
+            ("defense", [5, 99, 123], [-0.46912949973894286, 0.834102440903451, -0.3649729411645082]),
+        ):
+            self.assertEqual(list(first[key]), ids)
+            for value, reference in zip(first[key].values(), expected):
+                self.assertIs(type(value), float)
+                self.assertAlmostEqual(value, reference, places=12)
+        # One decay per observation. Only the distinct fixtures need the five
+        # rates in a Newton step and the final two for the score correction.
+        self.assertLessEqual(scalar_exp.call_count, len(matches) + 7 * len({m[:4] for m in matches}))
+
+        ad = forecast.fit_attack_defense(matches, as_of=today)
+        terms = forecast.match_terms(MODEL, ad, -3, 99, 5, 1700, 1600)
+        prediction = forecast.forecast_with(MODEL, terms, 1700, 1600)
+        self.assertEqual(ad["rho"], 0.2)
+        self.assertEqual(prediction["score"], (0, 1))
+        self.assertAlmostEqual(prediction["home"], 0.3748178486510196, places=12)
+        self.assertAlmostEqual(prediction["draw"], 0.20537906413956414, places=12)
+        self.assertAlmostEqual(prediction["away"], 0.4198030872094162, places=12)
+
+    def test_no_matches_and_an_all_neutral_history_with_zero_weight(self):
+        from datetime import date
+
+        self.assertIsNone(forecast.fit_attack_defense([]))
+        old = [("cup", "B", "A", True, 2, 2, date(2000, 1, 1))]
+        ad = forecast.fit_national_model(old, as_of=date(2027, 1, 1), half_life_days=1)
+        self.assertEqual(ad["home_adv"], 0.15)
+        self.assertEqual(ad["league_mu"], {"cup": 0.2})
+        self.assertEqual(ad["attack"], {"A": 0.0, "B": 0.0})
+        self.assertEqual(ad["defense"], ad["attack"])
+        self.assertEqual(ad["rho"], 0.0)
+        # With no penalty and no weight, keep the scalar error, never publish NaNs.
+        with self.assertRaises(ZeroDivisionError):
+            forecast.fit_national_model(old, as_of=date(2027, 1, 1), half_life_days=1, ridge=0.0)
+
+
 class CupWeightTest(unittest.TestCase):
     """The attack/defence half counts less between clubs of two leagues (FAILURE_MODES.md §99)."""
 

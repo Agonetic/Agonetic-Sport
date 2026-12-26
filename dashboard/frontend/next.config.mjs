@@ -11,7 +11,10 @@ const config = {
   distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
   poweredByHeader: false,
   // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
-  env: { ...buildFlags(), NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "" },
+  env: {
+    ...buildFlags(),
+    NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "",
+  },
   // « Données & méthode » was removed (VI-41): old links land on the home page.
   // /calendrier redirects to /matchs at the edge (eliminates dynamic SSR hop).
   // When NEXT_PUBLIC_API_ORIGIN is set, also redirect public read-API routes at the CDN edge
@@ -20,14 +23,21 @@ const config = {
     const base = [
       { source: "/methode", destination: "/", permanent: false },
       { source: "/calendrier", destination: "/matchs", permanent: false },
-      { source: "/site.webmanifest", destination: "/manifest.webmanifest", permanent: true },
+      {
+        source: "/site.webmanifest",
+        destination: "/manifest.webmanifest",
+        permanent: true,
+      },
     ];
     let apiOrigin = "";
     try {
       const raw = (process.env.NEXT_PUBLIC_API_ORIGIN || "").trim();
       if (raw) {
         const parsed = new URL(raw);
-        if (parsed.protocol === "https:" && /^d[a-z0-9]+\.cloudfront\.net$/.test(parsed.hostname)) {
+        if (
+          parsed.protocol === "https:" &&
+          /^d[a-z0-9]+\.cloudfront\.net$/.test(parsed.hostname)
+        ) {
           apiOrigin = parsed.origin;
         }
       }
@@ -76,7 +86,10 @@ const config = {
       {
         source: "/fonts/:path*",
         headers: [
-          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+          {
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+          },
         ],
       },
       {
@@ -111,7 +124,8 @@ const config = {
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
+            value:
+              "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
           },
         ],
       },
@@ -120,7 +134,8 @@ const config = {
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
+            value:
+              "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
           },
         ],
       },
@@ -147,7 +162,9 @@ const config = {
     // In the browser, @neon/auth takes from two large packages four error helpers and one check of two fields: it gets
     // the package's own file for the first, auth-token-schema.js for the second (49 KB less for a signed-in visitor).
     resolveAlias: {
-      "@supabase/auth-js": { browser: "@supabase/auth-js/dist/module/lib/errors.js" },
+      "@supabase/auth-js": {
+        browser: "@supabase/auth-js/dist/module/lib/errors.js",
+      },
       zod: { browser: "./src/services/auth-token-schema.js" },
     },
   },

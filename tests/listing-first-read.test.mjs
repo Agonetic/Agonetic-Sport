@@ -1,5 +1,6 @@
 // docs/FAILURE_MODES_SITE_SPEED.md, OP-1 to OP-10: the page of one nation or one league brings what it opens on in its
 // HTML. On main the page held a skeleton, and asked for its data once all its code had started (OP-1, OP-5, OP-6, OP-7 fail).
+// NF-1 to NF-3: docs/audits/2026-12-26/FAILURE_MODES_NATION_FIRST_VISIT.md.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -222,14 +223,54 @@ test("OP-3: a cup's page, and a page without an id, ask for nothing more", async
 });
 
 test("OP-4: a slow answer is not waited for", async () => {
-  const start = performance.now();
-  const late = await page(
+  for (const [kind, id, path, most] of [
+    ["competitions", LEAGUE, tablePath(), 700],
+    ["nations", NATION, nationPath, 1800],
+  ]) {
+    const start = performance.now();
+    const late = await page(
+      kind,
+      api({ [path]: () => new Promise(() => {}) }),
+      id,
+    );
+    assert.ok(performance.now() - start < most, kind);
+    assert.deepEqual(made(late), made(await page(kind, api(), "")));
+  }
+});
+
+const after = (ms, value) => () =>
+  new Promise((resolve) => setTimeout(resolve, ms, value));
+
+test("NF-1: a nation nobody opened yet is waited for, and its first page holds it", async () => {
+  const first = await page(
     "nations",
-    api({ [nationPath]: () => new Promise(() => {}) }),
+    api({ [nationPath]: after(450, nation()) }),
     NATION,
   );
-  assert.ok(performance.now() - start < 1000);
-  assert.deepEqual(made(late), made(await page("nations", api(), "")));
+  assert.deepEqual(
+    first.resources[`nation:${NATION}:${SEASON}`],
+    nation().data,
+  );
+});
+
+test("NF-2: with an answer kept, a slow nation is waited for no longer than before", async () => {
+  const read = api({ [nationPath]: after(3000, nation({ name: "New" })) });
+  read.kept = async () => nation({ name: "Kept" });
+  const start = performance.now();
+  const { resources } = await page("nations", read, NATION);
+  assert.ok(performance.now() - start < 700);
+  assert.equal(resources[`nation:${NATION}:${SEASON}`].name, "Kept");
+});
+
+test("NF-3: a nation refused at once is not waited for", async () => {
+  const start = performance.now();
+  const refused = await page(
+    "nations",
+    api({ [nationPath]: () => Promise.reject(new Error("HTTP 503")) }),
+    NATION,
+  );
+  assert.ok(performance.now() - start < 700);
+  assert.deepEqual(made(refused), made(await page("nations", api(), "")));
 });
 
 test("OP-5: the last answer stands in for a slow one, for a day", async () => {

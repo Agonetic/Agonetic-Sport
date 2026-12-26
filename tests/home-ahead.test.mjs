@@ -1,6 +1,7 @@
 // The homes made while the site is built: the page's own list, and the proxy's real answers for the same visitors.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { openPage } from "./support/drive-component.mjs";
 import {
   React,
@@ -11,7 +12,6 @@ import * as ahead from "../dashboard/frontend/src/server/home-ahead.js";
 import * as config from "../dashboard/frontend/src/i18n/config.js";
 import * as engine from "../dashboard/frontend/src/i18n/engine.js";
 import * as state from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
-import * as views from "../dashboard/frontend/src/services/view-pages.js";
 
 const { HOMES_AHEAD, homeBudget, homesAhead } = ahead;
 const ready = async () => ({ homeReady: true, state: { season: "2027/2028" } });
@@ -51,6 +51,13 @@ async function page({ prepare, env = {} }) {
   return { route, made, asked };
 }
 
+/** The site's own modules that `file` imports, as they are: the proxy gains one now and then. */
+async function siteModules(file) {
+  const from = new URL(`../${file}`, import.meta.url);
+  const names = [...(await readFile(from, "utf8")).matchAll(/ from "(\.\/src\/[^"]+)";/g)].map((found) => found[1]);
+  return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await import(new URL(name, from))])));
+}
+
 test("the homes made at build are the pages the proxy serves, on a first visit and on the next ones", async () => {
   const { proxy } = await compile("../proxy.js", {
     "next/server": {
@@ -58,9 +65,7 @@ test("the homes made at build are the pages the proxy serves, on a first visit a
         rewrite: (url) => ({ url: String(url), cookies: { set() {} } }),
       },
     },
-    "./src/i18n/config.js": config,
-    "./src/services/home-bootstrap-preferences.js": state,
-    "./src/services/view-pages.js": views,
+    ...(await siteModules("dashboard/frontend/proxy.js")),
   });
   const visit = (lang, country, cookies = {}) => {
     const url = "https://site.test/";

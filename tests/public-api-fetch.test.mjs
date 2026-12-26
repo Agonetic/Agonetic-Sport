@@ -523,38 +523,121 @@ test("LC-12 leaving a shared probe settles that read while the other recovers", 
   assert.deepEqual(sent, ["GET /api/a", "HEAD /api/a", "GET /api/b", "GET /api/b"]);
 });
 
-test("LC-12 the last reader cancels even a hanging probe, its late failure cannot break the next group", async () => {
-  const transport = createPublicApiTransport({ patient: true, sleep: async () => {} });
-  const old = Promise.withResolvers(), next = Promise.withResolvers(), probes = [];
-  const gone = new AbortController();
-  let reason, back = false;
-  const fetcher = async (url, { method, signal }) => {
-    if (method !== "HEAD") return back ? new Response(url) : cut();
-    probes.push(signal);
-    if (probes.length < 5) cut();
-    return probes.length === 5 ? old.promise : next.promise;
+for (const outcome of ["success", "failure"]) {
+  test(`LC-12 an abandoned probe's late ${outcome} leaves the next group's probe and cooldown alone`, async (t) => {
+    const events = browserEvents(t);
+    const transport = createPublicApiTransport({ patient: true, sleep: async () => {} });
+    const old = Promise.withResolvers(), next = Promise.withResolvers();
+    const probes = [], gets = [], gone = new AbortController();
+    let reason, back = false;
+    const fetcher = async (url, { method, signal }) => {
+      if (method !== "HEAD") {
+        gets.push(url);
+        return back ? new Response(url) : cut();
+      }
+      probes.push(signal);
+      if (probes.length < 5) cut();
+      return probes.length === 5 ? old.promise : next.promise;
+    };
+    transport.read("/api/a", { signal: gone.signal }, fetcher).catch((error) => { reason = error; });
+    await turn();
+    assert.equal(probes.length, 5);
+    gone.abort();
+    const b = transport.read("/api/b", {}, fetcher);
+    await turn();
+    assert.equal(reason, gone.signal.reason);
+    assert.equal(probes[4].aborted, true);
+    assert.equal(probes.length, 6);
+
+    // A fetcher can complete the old HEAD even after its owner has canceled it.
+    if (outcome === "success") old.resolve(new Response(null));
+    else old.reject(new TypeError("late rejection"));
+    await turn();
+    const c = transport.read("/api/c", {}, fetcher);
+    const both = Promise.allSettled([b, c]);
+    await turn();
+    assert.deepEqual(gets, ["/api/a", "/api/b", "/api/c"], "no premature retry");
+    assert.equal(probes[5].aborted, false);
+    back = true;
+    next.resolve(new Response(null));
+    for (const [i, response] of (await both).entries()) {
+      assert.equal(response.status, "fulfilled");
+      assert.equal(await response.value.text(), ["/api/b", "/api/c"][i]);
+    }
+    assert.equal(probes.length, 6, "only the new group's shared probe");
+    assert.equal(getEventListeners(events, "online").length, 0);
+  });
+}
+
+test("LC-12 a page leaves as online fires and the next page gets its own wait", async (t) => {
+  const events = browserEvents(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const transport = createPublicApiTransport({ patient: true });
+  const gone = new AbortController(), sent = [];
+  let back = false;
+  const fetcher = async (url, { method = "GET" }) => {
+    sent.push(`${method} ${url}`);
+    return back ? new Response("ok") : cut();
   };
-  transport.read("/api/a", { signal: gone.signal }, fetcher).catch((error) => { reason = error; });
+  const first = transport.read("/old", { signal: gone.signal }, fetcher);
+  const canceled = assert.rejects(first, { name: "AbortError" });
   await turn();
-  assert.equal(probes.length, 5);
+  events.dispatchEvent(new Event("online"));
   gone.abort();
-  const b = transport.read("/api/b", {}, fetcher);
+  const next = transport.read("/next", {}, fetcher);
   await turn();
-  assert.equal(reason, gone.signal.reason);
-  assert.equal(probes[4].aborted, true);
-  assert.equal(probes.length, 6);
-  old.reject(new TypeError("late rejection"));
-  await turn();
-  const c = transport.read("/api/c", {}, fetcher);
-  const both = Promise.allSettled([b, c]);
-  await turn();
+  assert.deepEqual(sent, ["GET /old", "GET /next"]);
+  assert.equal(getEventListeners(events, "online").length, 1);
   back = true;
-  next.resolve(new Response(null));
-  for (const [i, response] of (await both).entries()) {
-    assert.equal(response.status, "fulfilled");
-    assert.equal(await response.value.text(), ["/api/b", "/api/c"][i]);
-  }
-  assert.equal(probes.length, 6, "only the new group's shared probe");
+  events.dispatchEvent(new Event("online"));
+  await canceled;
+  assert.equal(await (await next).text(), "ok");
+  t.mock.timers.runAll();
+  await turn();
+  assert.deepEqual(sent, ["GET /old", "GET /next", "HEAD /next", "GET /next"]);
+  assert.equal(getEventListeners(events, "online").length, 0);
+});
+
+test("LC-12 shared signals can leave before and during a failed probe while one reader stays", async (t) => {
+  const events = browserEvents(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const transport = createPublicApiTransport({ patient: true });
+  const page = new AbortController(), block = new AbortController(), kept = new AbortController();
+  const first = Promise.withResolvers(), probes = [], gets = [];
+  const fetcher = async (url, { method, signal }) => {
+    if (method === "HEAD") {
+      probes.push(signal);
+      return probes.length === 1 ? first.promise : new Response(null);
+    }
+    gets.push(url);
+    return probes.length < 2 ? cut() : new Response(url);
+  };
+  const owners = [page, page, block, block, kept];
+  const reads = owners.map(({ signal }, i) => transport.read(`/api/${i}`, { signal }, fetcher));
+  const settled = Promise.allSettled(reads);
+  await turn();
+  assert.equal(getEventListeners(events, "online").length, 1);
+  page.abort(new Error("left page"));
+  events.dispatchEvent(new Event("online"));
+  events.dispatchEvent(new Event("online"));
+  await turn();
+  assert.equal(probes.length, 1);
+  assert.equal(getEventListeners(events, "online").length, 0);
+  block.abort(new Error("closed block"));
+  assert.equal(probes[0].aborted, false);
+  first.reject(new TypeError("still offline"));
+  await turn();
+  assert.equal(getEventListeners(events, "online").length, 1);
+  t.mock.timers.runAll();
+  events.dispatchEvent(new Event("online"));
+  const results = await settled;
+  for (let i = 0; i < 4; i++) assert.equal(results[i].reason, owners[i].signal.reason);
+  assert.equal(await results[4].value.text(), "/api/4");
+  assert.equal(probes.length, 2);
+  assert.deepEqual(gets, ["/api/0", "/api/1", "/api/2", "/api/3", "/api/4", "/api/4"]);
+  for (const owner of [page, block, kept]) assert.equal(getEventListeners(owner.signal, "abort").length, 0);
+  assert.equal(getEventListeners(events, "online").length, 0);
+  assert.deepEqual(transport.pending(), { active: 0, images: 0, queued: 0 });
 });
 
 test("LC-13 a timer that wins removes its online listener after both success and failure", async (t) => {

@@ -183,9 +183,10 @@ test("playing time: the statement makes no row for the matches a player missed, 
   walk(row["QUERY PLAN"][0].Plan);
   const rows = (node) => node["Actual Rows"] * node["Actual Loops"];
   const [{ read }] = await context.reader.read("SELECT count(*)::int AS read FROM api.player_form_minutes WHERE season_id=2025");
-  // His ten matches for each of the players who played: more rows than the season has.
-  const joins = nodes.filter((node) => /Join|Nested Loop/.test(node["Node Type"])).map(rows);
-  assert.ok(joins.length && Math.max(...joins) <= read, `${Math.max(...joins)} rows joined for ${read} appearances`);
+  // His ten matches for each of the players who played: more rows than the season has. Counted where they are sorted and added up,
+  // the same whatever the plan: a join's own rows depend on its order, and a base without statistics multiplies them.
+  const taken = nodes.filter((node) => /Sort|Aggregate/.test(node["Node Type"])).flatMap((node) => node.Plans.map(rows));
+  assert.ok(taken.length && Math.max(...taken) <= read, `${Math.max(...taken)} rows sorted or added up for ${read} appearances`);
 });
 
 test("malformed parameters are refused", { skip }, async () => {

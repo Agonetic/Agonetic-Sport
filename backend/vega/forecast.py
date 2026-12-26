@@ -58,8 +58,9 @@ agg.season_projection_places). The worker runs it with the season's daily models
 the Elo.
 """
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
+from functools import cache
 from math import exp, isfinite, log, sqrt
 import random
 
@@ -1851,37 +1852,33 @@ def refresh(conn, season, *, editions=None):
     strengths = with_merges(strengths, {team: club for team, club, *_ in identity.pairs(conn)[0]})
     # The leagues' matches alone fit the coefficients (§97); row[9] is the match's competition.
     model = fit([row[:5] for row in observed if row[9] not in cups])
-    ad_club, ad_club_counts = None, defaultdict(int)
-    if model and len(observed) >= MIN_FIT:
-        ad_rows = [
-            (row[9], row[5], row[6], row[2], row[3], row[4], row[10], row[7], row[8])
-            for row in observed
-            if row[10] is not None
-        ]
-        for _, h, a, *_ in ad_rows:
-            ad_club_counts[h] += 1
-            ad_club_counts[a] += 1
-        if len(ad_rows) >= MIN_FIT:
-            ad_club = fit_attack_defense(
-                ad_rows,
-                as_of=now.date(),
-                ridge=AD_CLUB_RIDGE,
-                scope="clubs",
-                xg_weight=AD_XG_WEIGHT,
-            )
-    ad_nations, ad_nation_counts = None, defaultdict(int)
-    if model and len(nat_observed) >= 50:
-        for _, h, a, *_ in nat_observed:
-            ad_nation_counts[h] += 1
-            ad_nation_counts[a] += 1
-        ad_nations = fit_national_model(nat_observed, as_of=now.date())
-    weights, cases, present = (0.0, 0.0), [], {}
+    weights, form_matches, present = (0.0, 0.0), 0, {}
     if model:
         # Each club's form before each match, then what the gap between two forms adds to the forecast.
         before, present = with_forms([row[5:7] + row[3:5] + row[7:9] for row in observed])
         cases = [(delta(row[0], row[1], row[2]), home[0] - away[0], home[1] - away[1], row[3], row[4])
                  for row, (home, away) in zip(observed, before) if home and away and row[9] not in cups]
-        weights = fit_form(cases, model)
+        weights, form_matches = fit_form(cases, model), len(cases)
+        del before, cases  # Release the histories before allocating the attack and defence arrays.
+
+    ad_rows = [
+        (row[9], row[5], row[6], row[2], row[3], row[4], row[10], row[7], row[8])
+        for row in observed
+        if row[10] is not None
+    ] if model else []
+    ad_club_counts = Counter(team for row in ad_rows for team in row[1:3])
+    ad_nation_counts = Counter(team for row in nat_observed for team in row[1:3])
+
+    @cache
+    def ratings(national):
+        # Fit each scope only when this refresh needs it. A replay can still need
+        # the club model's rho even when no individual match uses hybrid rates.
+        if national:
+            return fit_national_model(nat_observed, as_of=now.date()) if len(nat_observed) >= 50 else None
+        if len(ad_rows) < MIN_FIT:
+            return None
+        return fit_attack_defense(ad_rows, as_of=now.date(), ridge=AD_CLUB_RIDGE, scope="clubs", xg_weight=AD_XG_WEIGHT)
+
     upcoming = [r for r in rows if (edition_set is None or r[1] in edition_set)
                 and r[5] == "not_started" and r[2] in strengths and r[3] in strengths
                 and not (r[11] and r[10] is not None and r[10] < now - STALE_AFTER)]
@@ -1901,15 +1898,14 @@ def refresh(conn, season, *, editions=None):
                     shifts[idx] += prematch_lineup_shift(starters, usual_sum, prob_rates, elo_per_unit, confirmed=False)
                     eleven = True  # said with the forecast's terms (273): the match page tells its reader
         comp_id, is_nat = r[12], bool(r[13])
-        ad_src = ad_nations if is_nat else ad_club
         ad_cnt = ad_nation_counts if is_nat else ad_club_counts
-        hybrid = ad_src is not None and ad_cnt[r[2]] >= AD_MIN_MATCHES and ad_cnt[r[3]] >= AD_MIN_MATCHES
+        hybrid = ad_cnt[r[2]] >= AD_MIN_MATCHES and ad_cnt[r[3]] >= AD_MIN_MATCHES
         # What the forecast is published with (§92.1): the Elo's expected goals at the two strengths alone times the
         # hybrid's scales, and the rho of its grid. Every reader after this pass starts from them (the confirmed
         # line-ups, the kept forecast, the reads), so none rebuilds the Elo's forecast in the hybrid's place.
         # A cup source's edition is told by its key: « FA Trophy » has no kind, and the names' guard does not know it.
         cup = comp_id in cups or (r[11] and not r[9])
-        terms = match_terms(model, ad_src if hybrid else None, comp_id, r[2], r[3], strengths[r[2]], strengths[r[3]], bool(r[4]),
+        terms = match_terms(model, ratings(is_nat) if hybrid else None, comp_id, r[2], r[3], strengths[r[2]], strengths[r[3]], bool(r[4]),
                             weight=cup_weight(own, r[2], r[3]) if cup else AD_HYBRID_WEIGHT)
         pred = forecast_with(model, terms, strengths[r[2]] + shifts[0], strengths[r[3]] + shifts[1], bool(r[4]))
         # Keep pure form shifts in agg.match_forecasts.(home_form, away_form) so confirmed lineups
@@ -1950,7 +1946,7 @@ def refresh(conn, season, *, editions=None):
                 table,
                 simulate_cup(
                     table, games, model, strengths, brackets.get(edition, {}), seed=edition, lean=lean,
-                    ad_model=ad_club, comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
+                    ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
                 ),
             )
         elif all(home in strengths and away in strengths for home, away, *_ in games):
@@ -1960,7 +1956,7 @@ def refresh(conn, season, *, editions=None):
                 table,
                 simulate(
                     table, games, model, strengths, seed=edition, lean=lean,
-                    ad_model=ad_club, comp_id=ed_comp, ad_counts=ad_club_counts,
+                    ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts,
                 ),
             )
     # The domestic knockout cups whose next round is drawn (VI-19, 124): their rounds, from the one in play.
@@ -2011,7 +2007,7 @@ def refresh(conn, season, *, editions=None):
             """INSERT INTO agg.forecast_models(version, matches, home_base, home_slope, away_base, away_slope, rho, strength_spread, simulations,
                  form_xg, form_luck, form_matches)
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-            (MODEL_VERSION, model["matches"], *model["home"], *model["away"], model["rho"], STRENGTH_SPREAD, SIMULATIONS, weights[0], weights[1], len(cases)),
+            (MODEL_VERSION, model["matches"], *model["home"], *model["away"], model["rho"], STRENGTH_SPREAD, SIMULATIONS, weights[0], weights[1], form_matches),
         ).fetchone()[0]
         # P1-11: Stage forecasts into a temp table and JOIN core.matches inside the publication tx so
         # a fixture merged/deleted while forecasts computed in memory can NEVER be re-inserted as an orphan!

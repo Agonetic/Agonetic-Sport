@@ -189,6 +189,37 @@ class FitTest(unittest.TestCase):
             self.refresh(self.observed())
         self.assertEqual({r[0] for r in rated.call_args.args[0]}, {LEAGUE, CUP})
 
+    def test_only_the_ratings_used_by_this_refresh_are_fitted_once(self):
+        observed = [r for r in self.observed() if r[9] == LEAGUE][:forecast.MIN_FIT]
+        nations = [(NATIONS, 9, 10, True, 1, 0, self.now.date())] * 50
+        club = (1, 5, 1, 2, False, "not_started", None, None, True, True, self.now, False, LEAGUE, False)
+        national = (2, 6, 9, 10, True, "not_started", None, None, False, False, self.now, False, NATIONS, True)
+        done = [(*club[:5], "finished", 2, 1, *club[8:])]
+        sparse = [(NATIONS, 9, 11, *r[3:]) for r in nations]
+        strengths = [(t, 1500.) for t in range(1, 12)]
+        for season, history, expected in (
+            (done, nations, []),
+            ([club], nations, ["clubs"]),
+            ([national], nations[:-1], [None]),
+            ([national], nations[:4] + sparse[4:], [None]),
+            ([national], nations[:5] + sparse[5:], ["nations"]),
+            ([national], nations, ["nations"]),
+            ([club, national, (3, *club[1:])], nations, ["clubs", "nations", "clubs"]),
+        ):
+            with self.subTest(expected=expected, matches=len(history)), patch.object(forecast, "fit_attack_defense", wraps=forecast.fit_attack_defense) as fit, \
+                    patch.object(forecast, "match_terms", wraps=forecast.match_terms) as terms:
+                self.refresh(observed, season=season, **{"th.is_national IS TRUE": history, "FROM agg.team_power": strengths})
+                self.assertCountEqual([c.kwargs["scope"] for c in fit.call_args_list], set(expected) - {None})
+                self.assertEqual([c.args[1] and c.args[1]["scope"] for c in terms.call_args_list], expected)
+
+    def test_postponed_games_need_ratings_for_the_replay_without_any_match_forecast(self):
+        season = [(h, 5, h, h + 4, False, "postponed", None, None, True, True, self.now, False, LEAGUE, False) for h in range(1, 5)]
+        with patch.object(forecast, "simulate", return_value={}) as replay:
+            _, written, _ = self.refresh(self.observed(), season=season)
+        self.assertEqual(written, [])
+        self.assertEqual(replay.call_args.kwargs["ad_model"]["scope"], "clubs")
+        self.assertGreaterEqual(replay.call_args.kwargs["ad_counts"][1], forecast.AD_MIN_MATCHES)
+
     def test_a_base_whose_cups_alone_are_many_forecasts_nothing(self):
         cup = [r for r in self.observed() if r[9] == CUP]
         base = Base({"FROM core.matches m JOIN agg.team_elo eh": cup, "SELECT now()": [(self.now,)], **COMPETITIONS})
@@ -228,6 +259,8 @@ class FitTest(unittest.TestCase):
             args, options = seen[name]
             self.assertEqual({t: entry[0] for t, entry in args[0].items()}, {t: -taken.get(t, 0) for t in range(1, 9)}, name)
             self.assertEqual(options["lean"], lean, name)
+            self.assertEqual(options["ad_model"]["scope"], "clubs")
+        self.assertIs(seen["league"][1]["ad_model"], seen["phase"][1]["ad_model"])
         plain = {n: 1500.0 - 40 * n for n in range(1, 9)}
         self.assertEqual(seen["league"][0][3], plain)  # the strengths themselves: the hybrid's scales are read at them
         self.assertEqual(seen["cups"][0][2], {t: elo + lean[t] for t, elo in plain.items()})

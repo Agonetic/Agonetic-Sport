@@ -1081,6 +1081,19 @@ class AttackDefenseFitTest(unittest.TestCase):
         expected = [exp(max(-5., min(5., x))) for x in logs]
         self.assertEqual(forecast._ad_exp(logs).tolist(), expected)
 
+    def test_equal_teams_keep_the_same_tied_likely_score_on_neutral_ground(self):
+        from datetime import date
+
+        sides = [(1, 2), (2, 1)]
+        matches = [(3, h, a, True, 1, 0, date(2027, 1, 1), 1.111, 1.111) for h, a in sides] * 5
+        ad = forecast.fit_attack_defense(matches)
+        for home, away in sides:
+            terms = forecast.match_terms(MODEL, ad, 3, home, away, 1500, 1500, neutral=True)
+            lh, la, grid = forecast.forecast_grid_with(MODEL, terms, 1500, 1500, neutral=True)
+            self.assertEqual(lh, la)
+            self.assertEqual(grid[0][1], grid[1][0])
+            self.assertEqual(forecast.likely_score(grid), (0, 1))
+
     def test_newton_updates_batch_matches_and_keep_the_scalar_fit(self):
         from datetime import date, timedelta
         from unittest.mock import patch

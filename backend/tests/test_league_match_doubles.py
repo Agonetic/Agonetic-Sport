@@ -325,7 +325,18 @@ class KnownOnce(Base):
         held = self.once(edition, teams, date(2026, 11, 1), by="both")
         self.x("""UPDATE core.matches SET status = 'not_started', home_score = NULL, away_score = NULL, first_finished_at = NULL
                   WHERE competition_season_id = %s AND match_date > '2026-12-26'""", edition)
+        self.arrived(held.values(), 60)
+        self.published(0)
         return edition, teams, held
+
+    def arrived(self, matches, days):
+        """The provider gave these rows their key so many days ago."""
+        self.x("UPDATE core.provider_ids SET updated_at = now() - %s * interval '1 day' WHERE entity_type = 'match' AND entity_id = ANY(%s)", days, list(matches))
+
+    def published(self, days, status="ok"):
+        """Opta's calendar the import read last was published so many days ago."""
+        self.x("""INSERT INTO ops.panna_sync_state(release_tag, asset_name, asset_updated_at, status) VALUES ('opta-latest', 'opta_fixtures.parquet', now() - %s * interval '1 day', %s)
+                  ON CONFLICT (release_tag, asset_name) DO UPDATE SET asset_updated_at = EXCLUDED.asset_updated_at, status = EXCLUDED.status""", days, status)
 
     def beside(self, edition, match, days, status="postponed", **more):
         """The date the match had, or was given, in a row of its own."""
@@ -350,6 +361,28 @@ class KnownOnce(Base):
             self.assertGone(gone, stays)
         self.assertEqual(self.ids(edition), {*matches, *pairs.values()} - set(pairs))
         self.assertNothing(edition)
+
+    def test_ld6_two_dates_that_came_in_one_import(self):
+        """Saudi Arabia, 26 December: the row to leave has the higher number in 27 pairs of 27, and says nothing by it. Opta has had time to follow."""
+        edition, teams, held = self.league_of()
+        stays = list(held.values())[26]
+        gone = self.beside(edition, stays, 28, "not_started")
+        why = lambda: [(p["gone"], p["why"]) for p in self.assertNothing(edition)["unsure"]]  # noqa: E731
+        doubt = [(gone, "OPTA_MAY_NOT_HAVE_FOLLOWED")]
+        self.assertEqual(why(), doubt)  # it came today
+        for label, row, calendar, status in (("six days before Opta's last calendar", 6, 0, "ok"), ("a month ago, and Opta's calendar is as old", 30, 29, "ok"),
+                                             ("a month ago, and the import failed", 30, 0, "error")):
+            with self.subTest(label):
+                self.arrived([gone], row)
+                self.published(calendar, status)
+                self.assertEqual(why(), doubt)
+        self.x("DELETE FROM ops.panna_sync_state")
+        self.assertEqual(why(), doubt)  # no calendar was ever read
+        self.arrived([gone], 8)
+        self.published(0)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(gone, stays)
+        self.assertEqual(self.x("SELECT match_date::text FROM core.matches WHERE id = %s", stays).fetchone(), self.x("SELECT (date '2026-11-01' + 7 * 8)::text").fetchone())
 
     def test_ld7_ld8_clubs_that_meet_twice_at_home(self):
         """The A-League, Croatia: Opta has the two meetings, whatever their dates and even one of them postponed."""
@@ -379,7 +412,7 @@ class KnownOnce(Base):
                 edition, teams, held = self.league_of(label)
                 if change:
                     change(edition, held)
-                self.beside(edition, list(held.values())[index], **case)
+                self.arrived([self.beside(edition, list(held.values())[index], **case)], 0 if "came first" in label else 30)
                 self.assertEqual(len(self.assertNothing(edition)["unsure"]), unsure)
                 self.x("DELETE FROM core.provider_ids WHERE entity_type = 'match'")
 

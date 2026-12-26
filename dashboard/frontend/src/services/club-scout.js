@@ -163,40 +163,59 @@ function releaseOldPublications() {
 // compresses it. Only a smaller gzip ArrayBuffer can replace it.
 const savedInputs = new Map();
 const INPUT_BUDGET = 1024 * 1024;
-let compressing = false;
+let compressing = null;
+let nextLarge = null;
+function trimInputs() {
+  let room = INPUT_BUDGET;
+  for (const [key, data] of [...savedInputs].reverse()) {
+    if (data === compressing || key === nextLarge) continue;
+    if (data.byteLength > room) savedInputs.delete(key);
+    else room -= data.byteLength;
+  }
+}
+
 async function saveInputs(key, inputs) {
   const raw = new TextEncoder().encode(JSON.stringify(inputs));
-  if (raw.byteLength > INPUT_BUDGET) return;
+  // A full season with every team statistic may exceed 1 MiB before gzip.
+  if (raw.byteLength > 2 * INPUT_BUDGET) return;
   savedInputs.set(key, raw);
-  let room = INPUT_BUDGET;
-  for (const [k, data] of [...savedInputs].reverse())
-    if ((room -= data.byteLength) < 0) savedInputs.delete(k);
+  // During a rapid revisit the next season can be displaced before the
+  // previous gzip finishes. Stage at most one such season behind it.
+  if (compressing && raw.byteLength > INPUT_BUDGET) nextLarge = key;
   if (
     compressing ||
     typeof CompressionStream !== "function" ||
     typeof DecompressionStream !== "function"
   )
-    return;
+    return trimInputs();
   return compressInputs(key, raw);
 }
 
 // Keep only the bytes across the await, even if the compressor stalls.
 async function compressInputs(key, raw) {
-  compressing = true;
-  try {
-    const body = new Response(raw).body.pipeThrough(
-      new CompressionStream("gzip"),
-    );
-    const packed = await new Response(body).arrayBuffer();
-    if (packed.byteLength < raw.byteLength && savedInputs.get(key) === raw)
-      savedInputs.set(key, packed);
-  } finally {
-    compressing = false;
+  while (raw) {
+    compressing = raw;
+    try {
+      const body = new Response(raw).body.pipeThrough(
+        new CompressionStream("gzip"),
+      );
+      const packed = await new Response(body).arrayBuffer();
+      if (packed.byteLength < raw.byteLength && savedInputs.get(key) === raw)
+        savedInputs.set(key, packed);
+    } catch {
+      // The uncompressed bytes can still be reused if they fit.
+    }
+    compressing = null;
+    trimInputs();
+    key = nextLarge;
+    nextLarge = null;
+    raw = savedInputs.get(key);
   }
 }
 
 async function restoreInputs(key) {
   const bytes = savedInputs.get(key);
+  if (key === nextLarge) nextLarge = null;
   savedInputs.delete(key);
   if (bytes instanceof Uint8Array)
     return JSON.parse(new TextDecoder().decode(bytes));
@@ -289,13 +308,17 @@ export function leagueCohort(league, publication) {
     const saved = savedInputs.has(key)
       ? await restoreInputs(key).catch(() => null)
       : null;
-    const [inputs, taken] = saved
-      ? [saved, new Map(saved.taken)]
+    // Rank as soon as the matches arrive, while the official table loads.
+    const rank = (inputs) => ({
+      inputs,
+      cohort: leagueFromInputs(league, inputs),
+    });
+    const [{ inputs, cohort }, taken] = saved
+      ? [rank(saved), new Map(saved.taken)]
       : await Promise.all([
-          readLeagueInputs(league, publication, progress),
+          readLeagueInputs(league, publication, progress).then(rank),
           readDeductions(league.id, season),
         ]);
-    const cohort = leagueFromInputs(league, inputs);
     // Only the compact played matches are shared with the ranked rows.
     // A club-by-club read also contains the clubs' other competitions.
     if (

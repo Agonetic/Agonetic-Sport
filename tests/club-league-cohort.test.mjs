@@ -318,16 +318,74 @@ async function displaced(options) {
   return { first, reads, count: reads.length, revisit: (generation) => load(LIGUE_1, generation) };
 }
 
+test("ranking starts as soon as the matches arrive, even while the official table is pending", async () => {
+  const table = Promise.withResolvers();
+  let measured = false;
+  const matches = [{ ...MATCHES[0], get stats() { measured = true; return MATCHES[0].stats; } }];
+  const scout = loadClubScout([], undefined, () => table.promise, undefined, { matches });
+  const result = scout.leagueCohort(LIGUE_1, publication).promise;
+  await new Promise(setImmediate);
+  const early = measured;
+  table.resolve({ ok: false });
+  await result;
+  assert.equal(early, true);
+});
+
 test("the reserve skips empty, unrankable and oversized inputs", async () => {
   for (const matches of [
     [],
     [{ ...MATCHES[0], home: { ...MATCHES[0].home, score: null } }],
-    [{ ...MATCHES[0], extra: "x".repeat(1024 ** 2) }],
+    [{ ...MATCHES[0], extra: "x".repeat(2 * 1024 ** 2) }],
   ]) {
     const { revisit, reads, count } = await displaced({ matches });
     await revisit();
     assert.equal(reads.length, count + 2);
   }
+});
+
+test("a full season larger than the reserve can fit once compressed", async () => {
+  const packing = hold(CompressionStream);
+  const matches = [{ ...MATCHES[0], extra: "x".repeat(1_240_000) }];
+  const { revisit, first, reads, count } = await displaced({ matches, CompressionStream: packing.stream });
+  await packing.finish();
+  assert.deepEqual(await revisit(), first);
+  assert.equal(reads.length, count);
+});
+
+test("reopening nine full seasons keeps the next league available even while compression is busy", async () => {
+  const packing = hold(CompressionStream);
+  const matches = choices.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_240_000) }));
+  const reads = [];
+  const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
+  const load = (league) => scout.referentialLoad([league], { ...publication, played: true }).promise;
+  for (const league of choices) await load(league);
+  await packing.started;
+  const count = reads.length;
+  for (const league of choices) await load(league);
+  await packing.finish();
+  assert.equal(reads.length, count);
+});
+
+test("only one more large season can wait for gzip and it expires with the publication", async () => {
+  const packing = hold(CompressionStream);
+  const leagues = [...choices, LIGUE_1, { ...LIGUE_1, id: CUP }];
+  const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_240_000) }));
+  const reads = [];
+  const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
+  const load = (league, generation = publication.generation) =>
+    scout.leagueCohort(league, { ...publication, generation, played: true }).promise;
+  for (const league of leagues) await load(league);
+  await packing.started;
+  const count = reads.length;
+  await load(choices[2]);
+  assert.equal(reads.length, count);
+  await load(choices[1]);
+  assert.equal(reads.length, count + 2);
+  await load(choices[4], "62");
+  await load(choices[4], "63");
+  await packing.finish();
+  await load(choices[4]);
+  assert.equal(reads.length, count + 8);
 });
 
 test("the byte limit drops the oldest inputs and a third publication releases the rest", async () => {

@@ -18,7 +18,7 @@ import { SITE_URL } from "../brand-config.js";
 const Ref = legalRefs(() => saleUk.sections);
 const Name = () => <LegalPublisher lang="en" />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="contactEmail" />;
+const Email = () => <LegalField name="supportEmail" />;
 const Withdraw = () => (
   <Link prefetch={false} href="/retractation">
     Withdraw from contract here
@@ -31,7 +31,7 @@ export const saleUk = {
   title: "Terms of Sale — United Kingdom",
   description:
     "Terms of sale of Agonetic Sport subscriptions for consumers in the United Kingdom: plans and prices, free trial, renewal and reminders, cancelling, the 14-day cooling-off period and your rights.",
-  updated: "2026-12-25",
+  updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live in the United Kingdom.",
   siblings: [

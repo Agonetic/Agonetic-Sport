@@ -238,11 +238,11 @@ export default {
     "You keep access until {date}, and nothing will be charged after that.",
   "account.billing.banner.canceling.copy":
     "You keep access until the end of the period you paid for.",
-  "account.billing.banner.past_due.title": "Payment declined",
+  "account.billing.banner.past_due.title": "Payment pending",
   "account.billing.banner.past_due.copy":
-    "Update your card with “Manage my subscription” to keep your plan.",
+    "If your bank asks for confirmation, follow the instructions in the email from Stripe. Otherwise, check your card under “Manage my subscription”.",
   "account.billing.banner.past_due.copyWithDate":
-    "Update your card with “Manage my subscription” to keep your plan.",
+    "If your bank asks for confirmation, follow the instructions in the email from Stripe. Otherwise, check your card under “Manage my subscription”.",
   "account.billing.ended": "Your subscription ended on {date}.",
   "account.billing.status.free": "Free",
   "account.billing.status.active": "Active",

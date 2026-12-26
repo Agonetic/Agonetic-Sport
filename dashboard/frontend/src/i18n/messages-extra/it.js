@@ -240,11 +240,11 @@ export default {
     "Mantieni l’accesso fino al {date}, poi non ci saranno altri addebiti.",
   "account.billing.banner.canceling.copy":
     "Mantieni l’accesso fino alla fine del periodo pagato.",
-  "account.billing.banner.past_due.title": "Pagamento rifiutato",
+  "account.billing.banner.past_due.title": "Pagamento in sospeso",
   "account.billing.banner.past_due.copy":
-    "Aggiorna la carta da «Gestisci l’abbonamento» per mantenere il tuo piano.",
+    "Se la tua banca richiede una conferma, segui le istruzioni nell’email di Stripe. Altrimenti, controlla la carta in «Gestisci l’abbonamento».",
   "account.billing.banner.past_due.copyWithDate":
-    "Aggiorna la carta da «Gestisci l’abbonamento» per mantenere il tuo piano.",
+    "Se la tua banca richiede una conferma, segui le istruzioni nell’email di Stripe. Altrimenti, controlla la carta in «Gestisci l’abbonamento».",
   "account.billing.ended": "Il tuo abbonamento è terminato il {date}.",
   "account.billing.status.free": "Gratuito",
   "account.billing.status.active": "Attivo",

@@ -244,11 +244,11 @@ export default {
     "Du behältst den Zugang bis zum {date}, danach wird nichts mehr abgebucht.",
   "account.billing.banner.canceling.copy":
     "Du behältst den Zugang bis zum Ende des bezahlten Zeitraums.",
-  "account.billing.banner.past_due.title": "Zahlung abgelehnt",
+  "account.billing.banner.past_due.title": "Zahlung ausstehend",
   "account.billing.banner.past_due.copy":
-    "Aktualisiere deine Karte unter „Abo verwalten“, um deinen Tarif zu behalten.",
+    "Wenn deine Bank eine Bestätigung verlangt, folge den Anweisungen in der E-Mail von Stripe. Andernfalls prüfe deine Karte unter „Abo verwalten“.",
   "account.billing.banner.past_due.copyWithDate":
-    "Aktualisiere deine Karte unter „Abo verwalten“, um deinen Tarif zu behalten.",
+    "Wenn deine Bank eine Bestätigung verlangt, folge den Anweisungen in der E-Mail von Stripe. Andernfalls prüfe deine Karte unter „Abo verwalten“.",
   "account.billing.ended": "Dein Abo ist am {date} abgelaufen.",
   "account.billing.status.free": "Kostenlos",
   "account.billing.status.active": "Aktiv",

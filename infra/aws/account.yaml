@@ -58,7 +58,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '([^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>)?'
-    Description: 'Their sender, on a domain verified at Resend, e.g. Vega Sport <hello@agonetic.com>; SSM /vega/v2/mail-from'
+    Description: 'Their sender, on a domain verified at Resend, e.g. Agonetic Sport <support@agonetic.com>; SSM /vega/v2/mail-from'
 Conditions:
   # Payments are open: deploy.sh gives the four settings of Stripe and Resend together, or none.
   Payments: !Not [!Equals [!Ref StripeSecretKey, '']]
@@ -265,13 +265,13 @@ Resources:
       AlarmActions: [!ImportValue vega-v2-alerts-topic]
       OKActions: [!ImportValue vega-v2-alerts-topic]
   # What nobody tries again before the next morning, or ever: an e-mail not sent, a subscription the daily run could not
-  # write, a refund Stripe refuses for good (400 to 404), or its note that an e-mail left.
+  # write, a refund Stripe refuses for good (400 to 404), the note that an e-mail left, or an incident to review.
   LeftUndoneFilter:
     Type: AWS::Logs::MetricFilter
     Condition: Payments
     Properties:
       LogGroupName: !Ref FrontLogs
-      FilterPattern: '%not_sent|unwritten\W+[1-9]|POST\x20refunds\W+status\W+40[0-4]|POST\x20subscriptions\W+status\W+40[0-4]%'
+      FilterPattern: '%billing_review|not_sent|unwritten\W+[1-9]|POST\x20refunds\W+status\W+40[0-4]|POST\x20subscriptions\W+status\W+40[0-4]%'
       MetricTransformations:
         - {MetricNamespace: Vega/Account, MetricName: LeftUndone, MetricValue: '1', Unit: Count}
   # Two days in one window: the same failure every morning is one e-mail, not one a day. CloudWatch then looks once an hour.
@@ -280,7 +280,7 @@ Resources:
     Condition: Payments
     Properties:
       AlarmName: vega-v2-account-left-undone
-      AlarmDescription: An e-mail, a refund or a subscription was left undone within the last two days. It waits for the next morning, or for somebody
+      AlarmDescription: Check the account logs for unfinished mail, refunds, subscriptions or billing_review events requiring attention in Stripe
       Namespace: Vega/Account
       MetricName: LeftUndone
       Statistic: Sum

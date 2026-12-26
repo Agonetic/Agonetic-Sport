@@ -245,6 +245,57 @@ test("K9: what else the Stripe account sells is not ours; a plan nobody knows is
   assert.equal(await s.hook(s.stripe.event("invoice.paid", { id: "in_1" })), 200);
 });
 
+test("A paid invoice alone opens the plan, even if it arrives first or twice, and cannot reopen an ended plan", { skip }, async () => {
+  const s = await open();
+  assert.equal((await s.ask("POST", "/account/checkout", { ...order, plan: "pro" })).status, 200);
+  const sub = s.stripe.pay(s.session().id, { email: s.email });
+  const paid = s.stripe.event("invoice.paid", { id: "in_1", parent: { type: "subscription_details", subscription_details: { subscription: sub.id } } });
+  s.base.isDown = true;
+  assert.equal(await s.hook(paid), 503, "ask Stripe to retry while the account store is unavailable");
+  s.base.isDown = false;
+  assert.equal(await s.hook(paid), 200);
+  assert.deepEqual([await s.level(), s.sent.length], [3, 1]);
+  assert.equal(await s.hook(paid), 200);
+  assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 200);
+  assert.equal(s.sent.length, 1);
+  s.held(sub).status = "canceled";
+  assert.equal(await s.hook(paid), 200);
+  assert.equal(await s.level(), 1, "read the current subscription, not the old event");
+});
+
+test("Both kinds of outstanding invoice refresh the account and give one useful reminder, including legacy invoices", { skip }, async () => {
+  for (const type of ["invoice.payment_action_required", "invoice.payment_failed"]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    const invoice = type === "invoice.payment_failed" ? { subscription: sub.id } :
+      { parent: { type: "subscription_details", subscription_details: { subscription: { id: sub.id } } } };
+    const status = async () => (await s.ask("GET", "/account/billing")).body.subscription.status;
+    s.sent.length = 0;
+    s.held(sub).status = "past_due";
+    const event = s.stripe.event(type, invoice);
+    assert.equal(await s.hook(event), 200);
+    assert.equal(await status(), "past_due", type);
+    await s.hook(event);
+    await s.change(sub, {});
+    assert.equal(s.sent.length, 1);
+    assert.match(s.sent[0].text, /banque.*Stripe/);
+    assert.match(s.sent[0].text, /moyen de paiement/);
+    s.held(sub).status = "active";
+    await s.hook(s.stripe.event("invoice.paid", invoice));
+    await s.hook(event);
+    assert.equal(await status(), "active");
+    assert.equal(s.sent.length, 1);
+  }
+});
+
+test("One-off invoices, unlinked invoices and other invoice events leave account access alone", { skip }, async () => {
+  const s = await open();
+  for (const [type, data] of [["invoice.paid", { parent: null }], ["invoice.payment_failed", { parent: { type: "quote_details" } }],
+    ["invoice.created", { subscription: "sub_other" }], ["invoice.paid", { subscription: { id: "in_1" } }]]) {
+    assert.equal(await s.hook(s.stripe.event(type, data)), 200);
+  }
+  assert.deepEqual([s.stripe.calls.length, s.sent.length, await s.level()], [0, 0, 1]);
+});
+
 test("K10: from the test mode to the live one: the customer is made again, what the test bought is gone, and it lasted a day", { skip }, async () => {
   const trial = await open({ key: "sk_test_teststandin" });
   await trial.buy({ interval: "year", plan: "pro" });
@@ -743,13 +794,25 @@ test("M8: a subscription sold before the changes were told is noted in silence; 
   assert.equal((await s.daily()).sent, 1);
 });
 
+test("A renewal reminder in every language covers bank confirmation as well as a card change", { skip }, async () => {
+  for (const locale of LANGUAGES) {
+    const s = await open(), sub = await s.buy({ plan: "pro", locale });
+    await s.change(sub, { status: "past_due" });
+    const reminder = s.sent.at(-1);
+    assert.match(reminder.html, new RegExp(`lang="${locale}"`), locale);
+    assert.match(reminder.text, /Stripe/, locale);
+    assert.ok(reminder.text.includes(SITE_URL + "/compte#abonnement"), locale);
+  }
+});
+
 test("M9: a payment refused is told once a period, and the end that follows; not the one the person chose", { skip }, async () => {
   const s = await open();
   const sub = await s.buy({ plan: "pro" });
   s.sent.length = 0;
   await s.change(sub, { status: "past_due" });
   await s.change(sub, {});
-  assert.deepEqual([s.sent.length, s.sent[0].subject, await s.level()], [1, "Paiement refusé pour votre abonnement Agonetic Sport Pro", 3]);
+  assert.deepEqual([s.sent.length, s.sent[0].subject, await s.level()], [1, "Paiement en attente pour votre abonnement Agonetic Sport Pro", 3]);
+  assert.match(s.sent[0].text, /banque.*Stripe/);
   await s.change(sub, { status: "canceled", canceled_at: s.whole(), ended_at: s.whole(), cancellation_details: { reason: "payment_failed" } });
   assert.deepEqual([s.sent.length, s.sent[1].subject, await s.level()], [2, "Fin de votre abonnement Agonetic Sport Pro", 1]);
   const other = await open(), left = await other.buy({ plan: "pro" });
@@ -835,4 +898,40 @@ test("P1: the setup script: four prices equal to the site's, our portal, the web
   assert.deepEqual([features.subscription_cancel.mode, features.subscription_update.proration_behavior, features.subscription_update.products.map((p) => p.prices.length)], ["at_period_end", "always_invoice", [2, 2]]);
   assert.equal([...stripe.kept.endpoints.values()][0].url, "https://account.example/account/stripe");
   await assert.rejects(setUpStripe({ secretKey: "pk_live_x", accountApi: "https://a.example", fetch: stripe.fetch }), /secret key/);
+});
+
+test("Setup upgrades the existing offers in place without touching unrelated products or custom names", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  const run = () => setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
+  const { prices } = await run(), products = [...stripe.kept.products.values()];
+  stripe.kept.products.set("prod_other", { id: "prod_other", active: true, name: "Vega Sport Plus", metadata: {} });
+  for (const product of products) product.name = product.name.replace("Agonetic", "Vega");
+  assert.deepEqual((await run()).prices, prices);
+  assert.deepEqual(products.map(({ name }) => name), ["Agonetic Sport Plus", "Agonetic Sport Pro"]);
+  assert.equal(stripe.kept.products.get("prod_other").name, "Vega Sport Plus");
+  products[1].name = "Custom Pro";
+  stripe.calls.length = 0;
+  await run();
+  assert.equal(stripe.calls.some(({ method, path }) => method === "POST" && path.startsWith("products")), false);
+  assert.deepEqual([stripe.kept.products.size, stripe.kept.prices.size], [3, 4]);
+});
+
+test("Setup keeps the destination, other events and custom descriptions when adding invoice and review events", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  const run = () => setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
+  await run();
+  const [endpoint] = stripe.kept.endpoints.values();
+  const required = ["checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
+    "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed",
+    "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "charge.dispute.created",
+    "radar.early_fraud_warning.created", "refund.created", "refund.failed", "invoice.finalization_failed"];
+  const first = endpoint.enabled_events;
+  Object.assign(endpoint, { enabled_events: ["checkout.session.completed", "invoice.created"], description: "Vega Sport: subscriptions" });
+  assert.equal((await run()).webhookSecret, null);
+  assert.deepEqual([...endpoint.enabled_events].sort(), [...required, "invoice.created"].sort());
+  assert.equal(endpoint.description, "Agonetic Sport: subscriptions");
+  assert.deepEqual([...first].sort(), [...required].sort());
+  Object.assign(endpoint, { enabled_events: ["*"], description: "Operations" });
+  await run();
+  assert.deepEqual([endpoint.enabled_events, endpoint.description, stripe.kept.endpoints.size], [["*"], "Operations", 1]);
 });

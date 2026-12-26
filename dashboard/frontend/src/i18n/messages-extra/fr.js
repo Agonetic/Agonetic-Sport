@@ -243,11 +243,11 @@ export default {
     "Vous gardez l’accès jusqu’au {date}, puis plus rien ne sera prélevé.",
   "account.billing.banner.canceling.copy":
     "Vous gardez l’accès jusqu’à la fin de la période payée.",
-  "account.billing.banner.past_due.title": "Paiement refusé",
+  "account.billing.banner.past_due.title": "Paiement en attente",
   "account.billing.banner.past_due.copy":
-    "Mettez votre carte à jour avec « Gérer mon abonnement » pour garder votre offre.",
+    "Si votre banque demande une confirmation, suivez les instructions de Stripe reçues par e-mail. Sinon, vérifiez votre carte dans « Gérer mon abonnement ».",
   "account.billing.banner.past_due.copyWithDate":
-    "Mettez votre carte à jour avec « Gérer mon abonnement » pour garder votre offre.",
+    "Si votre banque demande une confirmation, suivez les instructions de Stripe reçues par e-mail. Sinon, vérifiez votre carte dans « Gérer mon abonnement ».",
   "account.billing.ended": "Votre abonnement a pris fin le {date}.",
   "account.billing.status.free": "Gratuit",
   "account.billing.status.active": "Actif",

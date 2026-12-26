@@ -11,11 +11,12 @@
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { PRICES } from "../../../dashboard/shared/plan-access.js";
-import { encodeForm, STRIPE_VERSION } from "../src/stripe.mjs";
+import { BILLING_EVENTS, encodeForm, STRIPE_VERSION } from "../src/stripe.mjs";
 import { WEBHOOK } from "../src/front.mjs";
 
 const NAMES = { plus: "Agonetic Sport Plus", pro: "Agonetic Sport Pro" };
-export const EVENTS = ["checkout.session.completed", "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed"];
+export const EVENTS = BILLING_EVENTS;
+const DESCRIPTION = "Agonetic Sport: subscriptions";
 
 /**
  * { prices, webhookSecret } ; the secret is null when the webhook existed already. `say`: one line per change.
@@ -45,6 +46,9 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
     if (!product) {
       product = await call("POST", "products", { name: NAMES[plan], metadata: { vega_plan: plan } });
       say(`product created: ${NAMES[plan]}`);
+    } else if (product.name === NAMES[plan].replace("Agonetic", "Vega")) {
+      product = await call("POST", `products/${product.id}`, { name: NAMES[plan] });
+      say(`product renamed: ${NAMES[plan]}`);
     }
     for (const [interval, amount] of Object.entries(amounts)) {
       const key = `vega_${plan}_${interval}`;
@@ -89,11 +93,17 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
   const url = origin + WEBHOOK;
   const endpoint = (await list("webhook_endpoints")).find((one) => one.url === url);
   if (endpoint) {
-    await call("POST", `webhook_endpoints/${endpoint.id}`, { enabled_events: EVENTS });
+    const current = endpoint.enabled_events;
+    const changes = {};
+    if (!current.includes("*") && EVENTS.some((type) => !current.includes(type))) {
+      changes.enabled_events = [...new Set([...current, ...EVENTS])];
+    }
+    if (endpoint.description === "Vega Sport: subscriptions") changes.description = DESCRIPTION;
+    if (Object.keys(changes).length) await call("POST", `webhook_endpoints/${endpoint.id}`, changes);
     say("webhook already there: its secret is the one saved the first time");
     return { prices, webhookSecret: null };
   }
-  const { secret } = await call("POST", "webhook_endpoints", { url, enabled_events: EVENTS, api_version: STRIPE_VERSION, description: "Agonetic Sport: subscriptions" });
+  const { secret } = await call("POST", "webhook_endpoints", { url, enabled_events: EVENTS, api_version: STRIPE_VERSION, description: DESCRIPTION });
   say(`webhook created: ${url}`);
   return { prices, webhookSecret: secret };
 }

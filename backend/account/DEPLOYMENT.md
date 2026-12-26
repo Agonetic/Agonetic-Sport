@@ -298,32 +298,36 @@ parameters below exist. Do it all in Stripe's **test mode** first, then again wi
 **0. On one machine, before any Deploy.** `tests/e2e/accounts/stripe-test-mode.mjs` runs the site with the paywall on, the
 accounts on a local PostgreSQL and the real Stripe in test mode, on `http://127.0.0.1:3100/offres` (in Chrome). Its header
 says how. Production is only read. Step 2 comes first. It leaves in Stripe the products, prices and portal of step 1, without the webhook.
-With `--live` it does the same with the live key: real cards, real money, still without a Deploy.
+Keep testing in a Stripe sandbox. The `--live` flag would use real money.
 
 **1. The offers.** From the repository, with Node 22 or later. The script creates the two products, their four prices (those of the
 grid), the customer portal and the webhook, and changes only what differs when run again. `<FrontUrl>` is the output of the stack
-`vega-v2-account`.
+`vega-v2-account`. Use a separate setup key that can manage the products, prices, portal and webhook destinations.
+Keep this key out of the service. When upgrading an existing destination, keep its signing secret in place.
 
 ```sh
-read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY   # paste sk_test_..., Enter
+read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY   # setup only
 node backend/account/scripts/stripe-setup.mjs <FrontUrl>  # leaves stripe-webhook-secret.txt, readable by you alone
+unset STRIPE_SECRET_KEY
 ```
 
 **2. The terms.** Stripe, Settings, Business, Public details: « Terms of service » =
 `https://app.agonetic.com/conditions-generales-de-vente`. Without it Stripe refuses the payment page, which has the
 box to tick.
 
-**3. The four parameters**, all or none: a Deploy stops on half of them. The sender's domain must be verified in Resend.
+**3. The four parameters.** A Deploy stops on an incomplete set. Set these in Systems Manager Parameter Store
+in us-east-2. Keep the three secrets on the server. Never include any of them in a browser build, a log or a ticket.
 
-```sh
-umask 077; printf %s "$STRIPE_SECRET_KEY" > /tmp/stripe-key; pbpaste > /tmp/resend-key   # the Resend key copied before
-put() { aws ssm put-parameter --profile statarena --region us-east-2 --overwrite "$@"; }
-put --type SecureString --name /vega/v2/stripe-secret-key --value file:///tmp/stripe-key
-put --type SecureString --name /vega/v2/stripe-webhook-secret --value file://stripe-webhook-secret.txt
-put --type SecureString --name /vega/v2/resend-api-key --value file:///tmp/resend-key
-put --type String --name /vega/v2/mail-from --value 'Agonetic Sport <hello@agonetic.com>'
-rm /tmp/stripe-key /tmp/resend-key stripe-webhook-secret.txt; unset STRIPE_SECRET_KEY
-```
+- `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
+  for the correct mode. The service creates and updates customers, Checkout sessions, billing portal sessions,
+  subscriptions and refunds. It can release a subscription schedule. It reads prices, portal configurations,
+  invoices with their payments, and refunds. Include any dependencies Stripe requires. It never needs to edit
+  products, prices, tax settings or webhook destinations. Check purchases, changes and withdrawals in the sandbox
+  with the same permissions before deploying.
+- `/vega/v2/stripe-webhook-secret` (SecureString) holds the signing secret for that destination and mode.
+  Remove the local secret file after storing it. Verify the destination still points at `<FrontUrl>/account/stripe`.
+- `/vega/v2/resend-api-key` (SecureString) holds the sending key for the domain verified at Resend.
+- `/vega/v2/mail-from` (String) is `Agonetic Sport <support@agonetic.com>`. Check that replies reach the support inbox.
 
 **4. The Deploy** (`all`). Its log shows `account: payments open in Stripe's test mode`.
 
@@ -342,12 +346,17 @@ rm /tmp/stripe-key /tmp/resend-key stripe-webhook-secret.txt; unset STRIPE_SECRE
 - Settings, Business, Business details, Public details: the legal business name, an address and an e-mail for support, and the
   privacy policy (`https://app.agonetic.com/confidentialite`). Stripe sends no receipt without them, nor in test mode.
 
+The destination listens for the events listed in `BILLING_EVENTS`. Enable additional events only after deploying
+their handler. A `billing_review` warning in the account logs includes the Stripe event type and references to look
+up in the Dashboard. Check disputes, early fraud warnings, failed invoice finalizations and refunds there.
+A partial refund or a warning alone does not remove access. Check the latest subscription before intervening.
+
 **5. The test.** `/offres` exists only while `VEGA_PAYWALL=on` (section 6): turn it on for the time of the test. With an
 account that is not a founder's, buy Plus with the card `4242 4242 4242 4242`, any date to come, any code. Then: the page says
 the plan is open, the confirmation e-mail arrives, « Gérer mon abonnement » opens the portal, `/retractation` stops it.
 A plan bought with a test card lasts a day at most, whatever Stripe says.
 
-**6. For real.** Stripe's live mode asks for a registered business. Then steps 1 to 4 with `sk_live_...`, the site's
+**6. For real.** Complete the seller's registration. Then steps 1 to 4 with separate live setup and restricted service keys, the site's
 legal fields (`dashboard/frontend/src/content/legal-identity.js`), and the switches of section 6. An account that paid
 in test mode gets a new customer by itself.
 

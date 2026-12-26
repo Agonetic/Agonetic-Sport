@@ -19,6 +19,8 @@
 //  R7 (other pages) The privacy page names Stripe, what the site keeps of a subscription, and the withdrawal
 //     declarations; the terms of use no longer say that no paid offer is proposed and link to the terms of sale.
 //  R8 (phone) At 390 px no version scrolls sideways (the switcher wraps).
+//  R9 (law) The terms of use state French law without excluding mandatory local rights or the consumer's courts.
+//  R10 (contact) Billing questions go to support in all regions. General enquiries keep their own mailbox.
 //  X1 No page error and no console error, apart from network failures of resources a local server cannot reach.
 //
 // Run against a local front (accounts off is fine; the pages are static):
@@ -104,6 +106,9 @@ try {
     check(`R2 ${v.path}`, "switcher: the four versions in order, aria-current on this one only", facts.links,
       facts.links.length === 4 && facts.links.every((l, i) => bare(l.href) === VERSIONS[i].path && (VERSIONS[i].path === v.path ? l.current === "page" : l.current === null)));
     const body = flat(facts.body);
+    const addresses = await fr.locator('[data-legal-text] a[href^="mailto:"]').evaluateAll((links) => links.map((a) => a.getAttribute("href")));
+    check(`R10 ${v.path}`, "billing and withdrawal contacts use the support inbox", [...new Set(addresses)],
+      addresses.length > 1 && addresses.every((a) => a === "mailto:support@agonetic.com"));
     const missing = WITHDRAWAL[v.lang].filter((phrase) => !body.includes(flat(phrase)));
     check(`R3 ${v.path}`, `withdrawal function described (${WITHDRAWAL[v.lang].join(", ")}) and linked to /retractation`, { missing, links: facts.retractationLinks },
       missing.length === 0 && facts.retractationLinks > 0);
@@ -131,11 +136,19 @@ try {
   await fr.goto(base + "/conditions-utilisation", { waitUntil: "networkidle", timeout: 120000 });
   const terms = await fr.evaluate(() => {
     const box = document.getElementById("offres")?.closest("section");
-    return { text: box?.innerText || "", links: [...(box?.querySelectorAll("a[href]") || [])].map((a) => a.getAttribute("href")) };
+    const law = document.getElementById("droit")?.closest("section")?.innerText || "";
+    return { law, text: box?.innerText || "", links: [...(box?.querySelectorAll("a[href]") || [])].map((a) => a.getAttribute("href")) };
   });
   check("R7 terms", "« Offres payantes » no longer says no paid offer exists, and links to the terms of sale",
     { text: flat(terms.text).slice(0, 200), links: terms.links },
     !flat(terms.text).includes("Aucune offre payante n'est proposée aujourd'hui") && terms.links.some((h) => /^\/conditions-generales-de-vente\/?$/.test(h)));
+  const law = flat(terms.law);
+  const general = await fr.locator('[data-legal-text] a[href="mailto:hello@agonetic.com"]').count();
+  check("R10 general", "terms and privacy keep the general contact address", general, general > 0 && privacy.includes("hello@agonetic.com"));
+  check("R9 terms", "French law, mandatory consumer rights and competent courts, without a placeholder", law,
+    /droit français/i.test(law) && /impératives/.test(law) && /tribunal/.test(law) && /domicile/.test(law) && !/compléter/i.test(law));
+  await fr.locator("#droit").scrollIntoViewIfNeeded();
+  await fr.screenshot({ path: path.join(out, "terms-desktop.png") });
   await fr.context().close();
 
   // R5: the European version seen in English keeps the French reference notice.
@@ -153,6 +166,13 @@ try {
     check(`R8 ${v.path}`, "390 px: no sideways scroll", overflow, overflow <= 0);
     if (v.lang === "en") await phone.screenshot({ path: path.join(out, `${v.path.split("/").pop()}-phone.png`) });
   }
+  await phone.goto(base + "/conditions-utilisation#droit", { waitUntil: "networkidle", timeout: 120000 });
+  const mobileLaw = await phone.evaluate(() => ({
+    text: document.getElementById("droit")?.closest("section")?.innerText || "",
+    overflow: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  check("R9 phone", "same consumer protections on a 390 px screen", mobileLaw.overflow, mobileLaw.overflow <= 0 && flat(mobileLaw.text) === law);
+  await phone.screenshot({ path: path.join(out, "terms-phone.png") });
   await phone.context().close();
   check("X1", "no page error and no console error", consoleLog.length ? consoleLog.slice(0, 5).join(" | ") : "none", consoleLog.length === 0);
 } catch (error) {

@@ -1,7 +1,10 @@
 "use client";
 import "../team-pages.css";
 import { useSearchParams } from "next/navigation";
-import { useStaticQuery } from "../hooks/useStaticRender.js";
+import {
+  useStaticHydration,
+  useStaticQuery,
+} from "../hooks/useStaticRender.js";
 import Link from "next/link";
 import React, {
   useDeferredValue,
@@ -149,6 +152,9 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
     id = params.get("id") || f.entityId || null,
     hasSavedClubs = useHasSaved("clubs"),
     hasFantasy = useFantasySquads().hasFantasyPlayers;
+  // Opened from its HTML, which holds the directory for everyone: the reader's own list takes its place. Shorter than the
+  // screen, it pulled the footer up into it (layout shift 0.46), which stays below instead, as while a page loads.
+  const [fromHtml] = useState(useStaticHydration());
   // The profile's code starts with the club's reads (FootballContext.jsx), not after them.
   useEffect(() => {
     if (id && Profile === DeferredProfile)
@@ -410,7 +416,13 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
       path="/clubs/"
       title={t("nav.clubs")}
       hideHeading={Boolean(selected)}
-      className={selected || fantasyView ? "team-page club-page" : ""}
+      className={
+        selected || fantasyView
+          ? "team-page club-page"
+          : savedView && fromHtml
+            ? "clubs-kept"
+            : ""
+      }
       loader={id ? <ClubSkeleton /> : undefined}
     >
       {selected ? (

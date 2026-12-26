@@ -1,7 +1,8 @@
 """Official YouTube match highlights collector and strict matcher for finished matches.
 
 Runs as a lightweight periodic step in WorkerTask (EVERY = 30 minutes, skipped entirely when
-no recent finished match lacks highlights in its covered competitions). Supports YouTube Data
+no recent finished match lacks highlights in its covered competitions), with a short look for
+the matches just played every few minutes in between (LOOK_EVERY). Supports YouTube Data
 API v3 (`V2_YOUTUBE_API_KEY`, using 1-unit `playlistItems.list` + batched 1-unit `videos.list`
 so duration, embeddability, and geo-restrictions are exact) with seamless fallback to YouTube's
 public Atom RSS feeds (`feeds/videos.xml?channel_id=...`) when no API key is configured or
@@ -43,6 +44,15 @@ MAX_PUBLISH_AFTER_KICKOFF = timedelta(days=7)
 CHANNEL_RECHECK_MIN = timedelta(minutes=25)
 CHANNEL_RECHECK_STALE = timedelta(hours=6)
 RECENT_FIXTURE_WINDOW = timedelta(hours=24)
+# Between two whole passes, a look for the matches just played alone. Half of their videos are out within the hour after the
+# final whistle, when the match is opened most, and each waited a quarter of an hour more for the next pass (26 Dec 2026).
+# At most LOOK_CHANNELS channels a look, the longest unseen first, for one request each, two when a video came out since the
+# kick-off: YouTube allows 10,000 a day, whole passes included. Once it refuses, no look for LOOK_PAUSE.
+LOOK_EVERY = timedelta(minutes=4)  # the media child comes back every five
+LOOK_WITHIN = timedelta(hours=3, minutes=30)  # after the kick-off
+LOOK_CHANNELS = 12
+LOOK_SECONDS = 30.0
+LOOK_PAUSE = timedelta(hours=24)
 DEFAULT_REFRESH_BUDGET_SECONDS = 90.0
 MIN_DURATION_SECONDS = 75
 MAX_DURATION_SECONDS = 2400
@@ -391,6 +401,10 @@ def refresh_period():
         return timedelta(minutes=minutes)
     except ValueError:
         return EVERY
+
+
+def youtube_key():
+    return (os.environ.get("V2_YOUTUBE_API_KEY") or "").strip() or None
 
 
 def normalize_text(value):
@@ -822,8 +836,9 @@ def _best_thumbnail(video_id, thumbnails):
     return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
 
-def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50):
-    """Fetch recent channel uploads using 1-unit playlistItems.list + 1-unit batched videos.list."""
+def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50, worth=None):
+    """Fetch recent channel uploads using 1-unit playlistItems.list + 1-unit batched videos.list, the second only if the
+    videos as listed, without their length, are `worth` it."""
     if not CHANNEL_ID_RE.fullmatch(channel_id or ""):
         return []
     uploads_playlist = "UU" + channel_id[2:]
@@ -833,7 +848,7 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50)
     if not items:
         return []
 
-    recent_ids = []
+    recent_ids, listed = [], []
     for item in items:
         snippet = item.get("snippet") or {}
         details = item.get("contentDetails") or {}
@@ -845,8 +860,22 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50)
             continue
         if vid not in recent_ids:
             recent_ids.append(vid)
+            listed.append(
+                VideoCandidate(
+                    video_id=vid,
+                    title=str(snippet.get("title") or "").strip(),
+                    description=str(snippet.get("description") or "").strip(),
+                    published_at=pub,
+                    duration_seconds=None,
+                    embeddable=True,
+                    thumbnail_url="",
+                    region_allowed=None,
+                    region_blocked=None,
+                    source="youtube_api",
+                )
+            )
 
-    if not recent_ids:
+    if not recent_ids or (worth is not None and not worth(listed)):
         return []
 
     videos = []
@@ -1093,15 +1122,21 @@ def sync_catalog(conn, now):
                 ),
             )
         # Read apart: RETURNING gives nothing for a channel left as it was.
-        rows = conn.execute(
-            "SELECT channel_key, youtube_channel_id, last_checked_at FROM core.highlight_channels WHERE channel_key = ANY(%s)",
-            ([ch.channel_key for ch in CATALOG],),
-        ).fetchall()
+        return held_channels(conn)
+
+
+def held_channels(conn):
+    """The catalogue's channels the base holds: {channel_key: (its YouTube ID, when a whole pass last checked it)}."""
+    rows = conn.execute(
+        "SELECT channel_key, youtube_channel_id, last_checked_at FROM core.highlight_channels WHERE channel_key = ANY(%s)",
+        ([ch.channel_key for ch in CATALOG],),
+    ).fetchall()
     return {key: (channel_id, checked_at) for key, channel_id, checked_at in rows}
 
 
-def load_recent_fixtures(conn, now):
-    """Load recent finished matches in covered competitions, their team aliases, and existing highlights."""
+def load_recent_fixtures(conn, now, whole_at=None):
+    """Load recent finished matches in covered competitions, their team aliases, and existing highlights: with `whole_at`,
+    those found by then only."""
     since = now - LOOKBACK
     cutoff = now - MIN_PUBLISH_AFTER_KICKOFF
     rows = conn.execute(
@@ -1134,8 +1169,9 @@ def load_recent_fixtures(conn, now):
 
     existing: dict[int, set[str]] = {}
     for mid, ckey, src in conn.execute(
-        "SELECT match_id, channel_key, source FROM core.match_highlights WHERE match_id = ANY(%s)",
-        (match_ids,),
+        """SELECT match_id, channel_key, source FROM core.match_highlights
+           WHERE match_id = ANY(%s) AND (%s::timestamptz IS NULL OR fetched_at <= %s)""",
+        (match_ids, whole_at, whole_at),
     ).fetchall():
         # Store channel keys that already hold a highlight (allow API mode to upgrade RSS rows).
         existing.setdefault(mid, set()).add(f"{ckey}:{src}")
@@ -1199,20 +1235,37 @@ def refresh(
     stop=None,
     max_seconds=DEFAULT_REFRESH_BUDGET_SECONDS,
     monotonic=time.monotonic,
+    whole_at=None,
+    looked=None,
 ):
-    """Poll due highlight channels (YouTube + optional VK Video / China feeds) for recent finished matches."""
+    """Poll due highlight channels (YouTube + optional VK Video / China feeds) for recent finished matches.
+
+    `whole_at`, when the whole pass before this one ran: a video found by a look since is chosen again among all those out
+    by now, so that what is kept is what whole passes alone would keep. `looked`, for a look (LOOK_EVERY): when each channel
+    was last looked at, kept by the caller. A look leaves no trace on the channels, whose whole passes keep their rhythm."""
     instant = now or datetime.now(timezone.utc)
     if api_key is None:
-        api_key = (os.environ.get("V2_YOUTUBE_API_KEY") or "").strip() or None
+        api_key = youtube_key()
     if vk_token is None:
         vk_token = (os.environ.get("V2_VK_API_TOKEN") or "").strip() or None
     if china_api_key is None:
         china_api_key = (os.environ.get("V2_CHINA_HIGHLIGHTS_API_KEY") or "").strip() or None
 
-    channel_state = sync_catalog(conn, instant)
-    fixtures, existing = load_recent_fixtures(conn, instant)
+    channel_state = sync_catalog(conn, instant) if looked is None else held_channels(conn)
+    fixtures, existing = load_recent_fixtures(conn, instant, whole_at)
     if not fixtures:
         return {"channels": 0, "fetched": 0, "written": 0, "errors": 0, "incomplete": False}
+
+    channels, wanted = CATALOG, fixtures
+    if looked is not None:
+        # First the channels of a match that has no video at all, then the longest unseen.
+        wanted = [f for f in fixtures if f.kickoff_at >= instant - LOOK_WITHIN]
+        turns = []
+        for ch in CATALOG:
+            wants = ch.platform == "youtube" and ch.channel_key in channel_state and _needs_channel(ch, wanted, existing, True)
+            if wants:
+                turns.append((all(f.match_id in existing for f in wants), looked.get(ch.channel_key, instant - LOOKBACK), len(turns), ch))
+        channels = [turn[-1] for turn in sorted(turns)[:LOOK_CHANNELS]]
 
     since = instant - LOOKBACK
     deadline = (monotonic() + max_seconds) if max_seconds is not None else None
@@ -1223,26 +1276,32 @@ def refresh(
     errors = 0
     incomplete = False
 
-    for ch in CATALOG:
+    for ch in channels:
         if ch.platform == "vkvideo" and not vk_token:
             continue
         if ch.platform in ("bilibili", "external") and not china_api_key:
             continue
-        target_fixtures = _needs_channel(ch, fixtures, existing, api_enabled=bool(api_key and not api_quota_exhausted))
+        target_fixtures = _needs_channel(ch, wanted, existing, api_enabled=bool(api_key and not api_quota_exhausted))
         if not target_fixtures:
             continue
         channel_id, last_checked = channel_state.get(ch.channel_key, (ch.youtube_channel_id, None))
         has_fresh = any(f.kickoff_at >= instant - RECENT_FIXTURE_WINDOW for f in target_fixtures)
         recheck_min = CHANNEL_RECHECK_MIN if has_fresh else CHANNEL_RECHECK_STALE
-        if last_checked is not None and last_checked > instant - recheck_min:
+        if looked is None and last_checked is not None and last_checked > instant - recheck_min:
             continue
         if (stop and stop()) or (deadline is not None and monotonic() >= deadline):
             incomplete = True
             break
+        if looked is not None:
+            looked[ch.channel_key] = instant
+            since = min(f.kickoff_at for f in target_fixtures)
 
         covered_set = set(ch.competitions)
         all_channel_fixtures = [f for f in fixtures if f.competition_key in covered_set]
         needed_ids = {f.match_id for f in target_fixtures}
+
+        def worth(listed):
+            return looked is None or needed_ids & match_videos_to_fixtures(listed, all_channel_fixtures).keys()
 
         error_code = None
         videos = []
@@ -1251,10 +1310,12 @@ def refresh(
                 channels_checked += 1
                 if api_key and not api_quota_exhausted:
                     try:
-                        videos = fetch_channel_videos_api(get, channel_id, api_key, since=since)
+                        videos = fetch_channel_videos_api(get, channel_id, api_key, since=since, worth=worth)
                     except SourceError as error:
                         if str(error) in ("HTTP_403", "HTTP_429"):
                             api_quota_exhausted = True
+                            if looked is not None:
+                                break
                             videos = fetch_channel_videos_rss(get, channel_id, since=since)
                         else:
                             raise
@@ -1276,18 +1337,25 @@ def refresh(
         # 7-day window) so back-to-back clashes cannot bypass the ambiguity guard, then write only
         # missing/upgradable fixtures.
         matched = match_videos_to_fixtures(videos, all_channel_fixtures) if videos else {}
+        if looked is not None and not matched:
+            continue
 
         with conn.transaction():
             conn.execute("SET LOCAL lock_timeout = '30s'")
-            conn.execute(
-                """UPDATE core.highlight_channels
-                   SET youtube_channel_id = COALESCE(%s, youtube_channel_id),
-                       last_checked_at = %s,
-                       last_error_code = %s,
-                       updated_at = %s
-                   WHERE channel_key = %s""",
-                (channel_id, instant, error_code, instant, ch.channel_key),
-            )
+            if looked is None:
+                conn.execute(
+                    """UPDATE core.highlight_channels
+                       SET youtube_channel_id = COALESCE(%s, youtube_channel_id),
+                           last_checked_at = %s,
+                           last_error_code = %s,
+                           updated_at = %s
+                       WHERE channel_key = %s""",
+                    (channel_id, instant, error_code, instant, ch.channel_key),
+                )
+                if whole_at is not None and videos and not api_quota_exhausted:
+                    # What a look found since is chosen again below: a longer video may have followed, or this one be gone.
+                    conn.execute("DELETE FROM core.match_highlights WHERE channel_key = %s AND match_id = ANY(%s) AND fetched_at > %s",
+                                 (ch.channel_key, sorted(needed_ids), whole_at))
             for match_id, (video, mscore) in matched.items():
                 if match_id not in needed_ids:
                     continue
@@ -1361,4 +1429,5 @@ def refresh(
                 if cur.rowcount:
                     written += 1
 
-    return {"channels": channels_checked, "fetched": videos_fetched, "written": written, "errors": errors, "incomplete": incomplete}
+    return {"channels": channels_checked, "fetched": videos_fetched, "written": written, "errors": errors, "incomplete": incomplete,
+            "refused": api_quota_exhausted}

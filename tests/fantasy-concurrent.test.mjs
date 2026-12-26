@@ -1,5 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import {
   clearFantasyCache,
   fetchFantasyLiveGameweek,
@@ -190,14 +191,16 @@ test("one shared retry recovers an interrupted public file, without retrying pri
 });
 
 test("persistent transport failure stops after one extra attempt, only for shared calls", async () => {
-  let calls = 0;
-  const fail = async () => {
-    calls++;
+  let calls = 0,
+    retry;
+  const fail = async (_, { signal }) => {
+    if (++calls === 2) retry = signal;
     throw Error("offline");
   };
   const results = await Promise.all(Array.from({ length: 20 }, () => market(fail)));
   assert.ok(results.every((r) => r.status === 502));
   assert.equal(calls, 2);
+  assert.equal(getEventListeners(retry, "abort").length, 0);
   assert.equal((await market(fail)).status, 502);
   assert.equal(calls, 3);
   assert.equal((await market(async () => bootstrap())).ok, true);
@@ -309,4 +312,98 @@ test("an outage with late arrivals still uses at most two attempts", async (t) =
     assert.equal((await later).status, 502);
     assert.equal(calls, 2);
   }
+});
+
+test("arrivals during a replacement keep their own budgets after an earlier visitor leaves", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  for (const reset of [false, true]) {
+    clearFantasyCache();
+    let calls = 0;
+    const broken = Promise.withResolvers();
+    const recovered = Promise.withResolvers();
+    const fetchImpl = async (_, { signal }) => {
+      if (++calls === 1) {
+        signal.addEventListener("abort", () => broken.reject(Error("timeout")));
+        return broken.promise;
+      }
+      signal.addEventListener("abort", () => recovered.reject(Error("timeout")));
+      return recovered.promise;
+    };
+    const first = market(fetchImpl, 300);
+    t.mock.timers.tick(20);
+    const early = market(fetchImpl, 300);
+    if (reset) {
+      t.mock.timers.tick(270);
+      broken.reject(Error("reset"));
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(10);
+    } else {
+      t.mock.timers.tick(280);
+    }
+    assert.equal((await first).status, 502);
+    assert.equal(calls, 2);
+    t.mock.timers.tick(5);
+    const later = Array.from({ length: 19 }, () => market(fetchImpl, 300));
+    t.mock.timers.tick(15);
+    assert.equal((await early).status, 502);
+    t.mock.timers.tick(260);
+    recovered.resolve(bootstrap());
+    assert.ok((await Promise.all(later)).every((r) => r.ok));
+    assert.equal((await market(fetchImpl, 300)).ok, true);
+    assert.equal(calls, 2);
+  }
+});
+
+test("an abandoned replacement cannot take a new visitor or release their request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const old = Promise.withResolvers(),
+    fresh = Promise.withResolvers();
+  let calls = 0,
+    controller;
+  const fetchImpl = async (_, { signal }) => {
+    if (++calls === 1)
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    if (calls === 2) {
+      controller = signal;
+      return old.promise;
+    }
+    return fresh.promise;
+  };
+  const leader = market(fetchImpl, 100);
+  t.mock.timers.tick(20);
+  const second = market(fetchImpl, 100);
+  t.mock.timers.tick(80);
+  assert.equal((await leader).status, 502);
+  t.mock.timers.tick(20);
+  assert.equal((await second).status, 502);
+  assert.equal(controller.aborted, true);
+  const one = market(fetchImpl, 100);
+  assert.equal(calls, 3);
+  old.resolve(bootstrap("stale"));
+  await new Promise((resolve) => setImmediate(resolve));
+  const two = market(fetchImpl, 100);
+  fresh.resolve(bootstrap("new"));
+  assert.deepEqual(
+    (await Promise.all([one, two])).map((r) => r.players[0].name),
+    ["new1", "new1"],
+  );
+  assert.equal(calls, 3);
+});
+
+test("a Retry-After response with a dropped body does not trigger a shared retry", async () => {
+  let calls = 0;
+  const provider = async () => {
+    calls++;
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "retry-after": "3" }),
+      async text() {
+        throw Error("reset");
+      },
+    };
+  };
+  const reads = await Promise.all([market(provider), market(provider)]);
+  assert.ok(reads.every((r) => !r.ok));
+  assert.equal(calls, 1);
 });

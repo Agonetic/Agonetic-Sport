@@ -172,14 +172,14 @@ async function mapConcurrent(items, limit, fn) {
 async function fetchJson(
   url,
   { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } = {},
-  retryShared,
+  controller = new AbortController(),
 ) {
-  const controller = new AbortController();
+  let interrupted = true;
   const timer = setTimeout(
     () => controller.abort(new Error("timeout")),
     timeoutMs,
   );
-  const read = async () => {
+  try {
     const res = await fetchImpl(url, {
       headers: {
         accept: "application/json",
@@ -189,7 +189,7 @@ async function fetchJson(
       signal: controller.signal,
     });
     if (res.status === 204) return { ok: false, status: 204, data: null };
-    if (!res.ok) retryShared = undefined;
+    interrupted = res.ok && !res.headers?.has("retry-after");
     const text = await res.text();
     if (!res.ok) return { ok: false, status: res.status, data: null };
     try {
@@ -197,16 +197,8 @@ async function fetchJson(
     } catch {
       return { ok: false, status: 502, data: null };
     }
-  };
-  try {
-    return await read();
   } catch {
-    const failed = { ok: false, status: 502, data: null };
-    // A single reset would otherwise fail every waiter. Retry a transport
-    // interruption once within the same timeout, never a provider error.
-    if (!retryShared?.()) return failed;
-    if (controller.signal.aborted) return { ...failed, timedOut: true };
-    return await read().catch(() => failed);
+    return { ok: false, status: 502, data: null, interrupted };
   } finally {
     clearTimeout(timer);
   }
@@ -451,17 +443,23 @@ export async function matchPlayersToVega(players, season, deps = {}) {
 
 const PULSELIVE_POS = { 1: "G", 2: "D", 3: "M", 4: "F" };
 
-// A caller that joined late can use its own remaining time after the
-// original request times out, without making earlier callers wait longer.
-async function waitUntil(promise, deadline) {
+// Everyone has their own deadline, including callers that arrive during
+// the second download. Abort that download when its last reader leaves.
+async function waitForPublicRead(request, deadline) {
+  const data = await request.promise;
+  if (!request.followup) return data;
+  const expire = () => {
+    if (deadline === request.latest) request.retry.abort();
+    return null;
+  };
   const remaining = deadline - Date.now();
-  if (remaining <= 0) return null;
+  if (remaining <= 0) return expire();
   let timer;
   try {
     const timeout = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(null), remaining);
+      timer = setTimeout(() => resolve(expire()), remaining);
     });
-    return await Promise.race([promise, timeout]);
+    return await Promise.race([request.followup, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -482,16 +480,15 @@ async function publicPulselive(
   if (cached) return cached;
   const { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } =
     deps;
+  const deadline = Date.now() + timeoutMs;
   const pending = active && reads.get(key);
   if (
     pending &&
     pending.fetchImpl === fetchImpl &&
     pending.timeoutMs === timeoutMs
   ) {
-    const deadline = Date.now() + timeoutMs;
     pending.latest = Math.max(pending.latest, deadline);
-    const data = await pending.promise;
-    return pending.followup ? waitUntil(pending.followup, deadline) : data;
+    return waitForPublicRead(pending, deadline);
   }
 
   // Gameweeks are caller-supplied. Keep serving requests at capacity without
@@ -499,21 +496,22 @@ async function publicPulselive(
   const track = active && !pending && reads.size < CACHE_LIMIT;
   const request = { fetchImpl, timeoutMs, latest: 0 };
   const save = (r) => {
+    if (request.retry?.signal.aborted) return null;
     const data = r.ok ? decode(r.data) : null;
     if (data && reads === publicReads) cacheSet(key, data, ttl);
     return data;
   };
   const release = () => {
-    if (track) reads.delete(key);
+    request.retry?.signal.removeEventListener("abort", release);
+    if (reads.get(key) === request) reads.delete(key);
   };
-  request.promise = fetchJson(
-    url,
-    deps,
-    () => request.latest > Date.now() && reads === publicReads,
-  ).then((r) => {
-    const remaining = request.latest - Date.now();
-    if (r.timedOut && remaining > 0 && reads === publicReads) {
-      request.followup = fetchJson(url, { fetchImpl, timeoutMs: remaining })
+  request.promise = fetchJson(url, deps).then((r) => {
+    // At most one extra transport attempt for overlapping readers. Keep
+    // the provider timeout as an upper bound even if more visitors arrive.
+    if (r.interrupted && request.latest > Date.now() && reads === publicReads) {
+      request.retry = new AbortController();
+      request.retry.signal.addEventListener("abort", release, { once: true });
+      request.followup = fetchJson(url, deps, request.retry)
         .then(save)
         .finally(release);
     }
@@ -521,7 +519,7 @@ async function publicPulselive(
   });
   if (track) reads.set(key, request);
   try {
-    return await request.promise;
+    return await waitForPublicRead(request, deadline);
   } finally {
     if (!request.followup) release();
   }

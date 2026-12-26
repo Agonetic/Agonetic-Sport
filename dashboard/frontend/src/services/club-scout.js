@@ -158,15 +158,15 @@ function releaseOldPublications() {
     if (!kept.has(publicationOfKey(key))) savedInputs.delete(key);
 }
 
-// One league's worth of bytes across both publications for reopening older
-// comparisons offline. A Uint8Array is ready to use even while the browser
-// compresses it. Only a smaller gzip ArrayBuffer can replace it.
+// Across both publications, 1.5 MiB fits a full season with all team stats
+// or about twelve such seasons after gzip. A Uint8Array stays readable
+// during compression. Only a smaller gzip ArrayBuffer can replace it.
 const savedInputs = new Map();
-const INPUT_BUDGET = 1024 * 1024;
+const MIB = 1024 * 1024;
 let compressing = null;
 let nextLarge = null;
 function trimInputs() {
-  let room = INPUT_BUDGET;
+  let room = 1.5 * MIB;
   for (const [key, data] of [...savedInputs].reverse()) {
     if (data === compressing || key === nextLarge) continue;
     if (data.byteLength > room) savedInputs.delete(key);
@@ -177,11 +177,11 @@ function trimInputs() {
 async function saveInputs(key, inputs) {
   const raw = new TextEncoder().encode(JSON.stringify(inputs));
   // A full season with every team statistic may exceed 1 MiB before gzip.
-  if (raw.byteLength > 2 * INPUT_BUDGET) return;
+  if (raw.byteLength > 2 * MIB) return;
   savedInputs.set(key, raw);
   // During a rapid revisit the next season can be displaced before the
   // previous gzip finishes. Stage at most one such season behind it.
-  if (compressing && raw.byteLength > INPUT_BUDGET) nextLarge = key;
+  if (compressing && raw.byteLength > MIB) nextLarge = key;
   if (
     compressing ||
     typeof CompressionStream !== "function" ||

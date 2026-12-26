@@ -345,9 +345,28 @@ test("the reserve skips empty, unrankable and oversized inputs", async () => {
   }
 });
 
+test("a full season with all team statistics can reopen without compression support", async () => {
+  const matches = [{ ...MATCHES[0], extra: "x".repeat(1_400_000) }];
+  const { revisit, first, reads, count } = await displaced({ matches, CompressionStream: null });
+  assert.deepEqual(await revisit(), first);
+  assert.equal(reads.length, count);
+});
+
+test("twenty comparisons in the same order avoid evicting each other when twelve smaller inputs fit", async () => {
+  const leagues = Array.from({ length: capacity + 12 }, (_, i) => ({ ...LIGUE_1, id: `l_${String(i).padStart(6, "0")}` }));
+  const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(115_000) }));
+  const reads = [];
+  const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
+  const load = (league) => scout.referentialLoad([league], { ...publication, played: true }).promise;
+  for (const league of leagues) await load(league);
+  const count = reads.length;
+  for (const league of leagues) await load(league);
+  assert.equal(reads.length, count);
+});
+
 test("a full season larger than the reserve can fit once compressed", async () => {
   const packing = hold(CompressionStream);
-  const matches = [{ ...MATCHES[0], extra: "x".repeat(1_240_000) }];
+  const matches = [{ ...MATCHES[0], extra: "x".repeat(1_750_000) }];
   let copied = 0;
   class MeasuredResponse extends Response {
     constructor(body) {
@@ -364,7 +383,7 @@ test("a full season larger than the reserve can fit once compressed", async () =
 
 test("reopening nine full seasons keeps the next league available even while compression is busy", async () => {
   const packing = hold(CompressionStream);
-  const matches = choices.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_240_000) }));
+  const matches = choices.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_750_000) }));
   const reads = [];
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
   const load = (league) => scout.referentialLoad([league], { ...publication, played: true }).promise;
@@ -379,7 +398,7 @@ test("reopening nine full seasons keeps the next league available even while com
 test("only one more large season can wait for gzip and it expires with the publication", async () => {
   const packing = hold(CompressionStream);
   const leagues = [...choices, LIGUE_1, { ...LIGUE_1, id: CUP }];
-  const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_240_000) }));
+  const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_750_000) }));
   const reads = [];
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
   const load = (league, generation = publication.generation) =>
@@ -401,7 +420,7 @@ test("only one more large season can wait for gzip and it expires with the publi
 test("the byte limit drops the oldest inputs and a third publication releases the rest", async () => {
   const reads = [];
   const matches = choices.slice(0, 3).map((league) => ({
-    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(400_000),
+    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(600_000),
   }));
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
   const load = (league, generation = publication.generation) =>

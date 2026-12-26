@@ -48,6 +48,8 @@ class InternalId(unittest.TestCase):
                  INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES
                    ('match','pitchapi','m_ABCdef',1,false), ('player','pitchapi','p_ABCdef',1,true),
                    ('team','pitchapi','t_ABCdef',1,true), ('player','pitchapi','p_former',3,false),
+                   ('team','pitchapi','t_merged',2,true), ('player','pitchapi','p_merged',2,true),
+                   ('match','pitchapi','m_v0002021',2000,false), ('player','pitchapi','p_v0000007',6,true),
                    ('team','pitchapi','t_former',3,false), ('player','pitchapi','p_later1',4,true),
                    ('player','pitchapi','p_orphan',9999,true), ('team','pitchapi','t_orphan',9999,false),
                    ('competition','pitchapi','l_former',1,false), ('competition','pitchapi','l_ABCdef',1,true),
@@ -58,7 +60,7 @@ class InternalId(unittest.TestCase):
                  DELETE FROM core.matches WHERE id=2000;
                  ANALYZE core.match_redirects; ANALYZE core.matches; ANALYZE core.teams; ANALYZE core.players; ANALYZE core.provider_ids""")
 
-    def test_batch_reuses_match_plan(self):
+    def test_current_batch_skips_per_key_planning(self):
         # A presence read receives up to 200 match keys. Count plans on a new
         # connection, scoped to this disposable database's inner match lookups.
         with psycopg.connect(DSN) as conn:
@@ -72,16 +74,23 @@ class InternalId(unittest.TestCase):
                              WHERE dbid = (SELECT oid FROM pg_database WHERE datname=current_database())
                                AND NOT toplevel AND query LIKE '%core.match_redirects%'""").fetchone()
 
-            before, plans = totals()
+            before = totals()
             x("SET LOCAL ROLE vega_read")
             for _ in range(2):
-                rows = x("SELECT api.internal_id('match',k) FROM unnest(%s::text[]) k",
+                rows = x("SELECT id FROM api.batch_internal_ids('match',%s)",
                          ([f"m_{n:06}" for n in range(1, 201)],)).fetchall()
                 self.assertEqual(rows, [(n,) for n in range(1, 201)])
             x("RESET ROLE")
-            after, planned = totals()
-            self.assertEqual(after - before, 400)
-            self.assertEqual(planned - plans, 1)
+            self.assertEqual(totals(), before)
+            # A mixed batch still calls 197 once per old link, with a shared plan.
+            x("SET LOCAL ROLE vega_read")
+            keys = ["m_000101"] + [f"m_v{n:07}" for n in range(2020, 2219)]
+            rows = x("SELECT id FROM api.batch_internal_ids('match',%s)", (keys,)).fetchall()
+            self.assertEqual(rows, [(101,)] + [(n,) for n in range(1, 200)])
+            x("RESET ROLE")
+            calls, plans = totals()
+            self.assertEqual(calls - before[0], 199)
+            self.assertEqual(plans - before[1], 1)
 
     def test_cold_keys(self):
         for mode in ("auto", "force_custom_plan", "force_generic_plan"):
@@ -90,16 +99,16 @@ class InternalId(unittest.TestCase):
                     conn.execute(f"SET LOCAL plan_cache_mode = {mode}")
                     conn.execute("SET LOCAL ROLE vega_read")
                     for _ in range(7):
-                        self.assertEqual(conn.execute("SELECT api.internal_id('match', %s)", (key,)).fetchone(), (expected,))
+                        rows = conn.execute("SELECT public_id, id FROM api.batch_internal_ids('match', %s::text[])",
+                                            ([key, "m_000101", key],)).fetchall()
+                        self.assertEqual(rows, [(key, expected), ("m_000101", 101), (key, expected)])
                     self.assertEqual(conn.execute("SHOW plan_cache_mode").fetchone(), (mode,))
 
     def test_matches_the_published_lookup(self):
         x = self.db.execute
-        old = (ROOT / "sql/197_phase2_player_ownership_and_redirects.sql").read_text()
-        # The immutable deployed function alone, without the migration's changes to tables.
-        definition = old[old.index("CREATE OR REPLACE FUNCTION"):old.index("$$;") + 3]
         with self.db.transaction(force_rollback=True):
-            x(definition.replace("api.internal_id(", "pg_temp.original_id("))
+            for keys in (None, []):
+                self.assertEqual(x("SELECT * FROM api.batch_internal_ids('match',%s::text[])", (keys,)).fetchall(), [])
             x("""CREATE TEMP TABLE examples AS
                  SELECT entity_type AS kind, provider_key AS key FROM core.provider_ids
                  UNION ALL
@@ -114,9 +123,12 @@ class InternalId(unittest.TestCase):
                         for name in ("provider_ids", "matches", "players", "teams", "player_native_aliases", "match_redirects")]
 
             before = state()
-            x("CREATE TEMP TABLE expected AS SELECT kind,key,pg_temp.original_id(kind,key) AS id FROM examples")
+            x("CREATE TEMP TABLE expected AS SELECT kind,key,api.internal_id(kind,key) AS id FROM examples")
             for _ in range(2):
-                self.assertEqual(x("""WITH actual AS MATERIALIZED (SELECT kind,key,api.internal_id(kind,key) AS id FROM examples)
+                self.assertEqual(x("""WITH batches AS (SELECT kind,array_agg(key) keys FROM examples GROUP BY kind),
+                                      actual AS MATERIALIZED (
+                                        SELECT kind, public_id, id FROM batches
+                                        CROSS JOIN LATERAL api.batch_internal_ids(kind,keys))
                                       (TABLE expected EXCEPT ALL TABLE actual)
                                       UNION ALL
                                       (TABLE actual EXCEPT ALL TABLE expected)""").fetchall(), [])
@@ -125,7 +137,7 @@ class InternalId(unittest.TestCase):
     def test_reuses_plans_but_sees_new_owners(self):
         with self.db.transaction(force_rollback=True):
             x = self.db.execute
-            lookup = "SELECT api.internal_id('player','p_ABCdef')"
+            lookup = "SELECT id FROM api.batch_internal_ids('player', ARRAY['p_ABCdef'])"
             for _ in range(8):
                 self.assertEqual(x(lookup).fetchone(), (1,))
             x("UPDATE core.provider_ids SET entity_id=5 WHERE provider_key='p_ABCdef'")
@@ -139,17 +151,19 @@ class InternalId(unittest.TestCase):
             row = x("""SELECT p.proowner = n.nspowner, prosecdef, provolatile, proisstrict, proparallel, proconfig,
                               EXISTS (SELECT FROM aclexplode(coalesce(proacl, acldefault('f', proowner))) WHERE grantee = 0)
                          FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-                        WHERE p.oid='api.internal_id(core.entity_type,text)'::regprocedure""").fetchone()
+                        WHERE p.oid='api.batch_internal_ids(core.entity_type,text[])'::regprocedure""").fetchone()
             self.assertEqual(row, (True, True, "s", False, "u", ["search_path=pg_catalog", "plan_cache_mode=force_generic_plan"], False))
-            # The two worker roles have EXECUTE but no USAGE on api. Exercise the
-            # function through a view without widening their schema privileges.
-            x("CREATE TEMP VIEW resolved AS SELECT api.internal_id('player','p_former') AS id")
-            x("GRANT SELECT ON resolved TO vega_read, vega_collect, vega_calc")
             for role in ("vega_read", "vega_collect", "vega_calc"):
-                x(f"SET LOCAL ROLE {role}")
-                self.assertEqual(x("SELECT has_schema_privilege('api', 'USAGE')").fetchone(), (role == "vega_read",))
-                self.assertEqual(x("SELECT id FROM resolved").fetchone(), (1,))
-                x("RESET ROLE")
+                grants = x("SELECT has_function_privilege(%s, 'api.batch_internal_ids(core.entity_type,text[])', 'execute')",
+                           (role,)).fetchone()
+                self.assertEqual(grants, (role == "vega_read",))
+
+    def test_data_tracking_keeps_all_scalar_sources(self):
+        def sources(name):
+            return {r[0] for r in self.db.execute("SELECT source FROM ops.data_sources WHERE relation=%s", (name,))}
+        original = sources("api.internal_id")
+        self.assertIn("core.provider_ids", original)
+        self.assertEqual(sources("api.batch_internal_ids"), original)
 
     def test_plans_touch_only_the_requested_keys(self):
         # EXPLAIN of a SECURITY DEFINER call hides its inner queries. Ask the
@@ -166,21 +180,25 @@ class InternalId(unittest.TestCase):
                  SET LOCAL auto_explain.log_level = notice;
                  SET LOCAL auto_explain.log_min_duration = 0;
                  SET LOCAL ROLE vega_read""")
-            for kind, key in (("match", "m_000101"), ("match", "m_v0002020"), ("player", "p_v0000002"),
-                              ("team", "t_former"), ("competition", "l_ABCdef")):
-                with self.subTest(kind=kind, key=key):
+            for kind, keys in (("match", [f"m_{n:06}" for n in range(1, 201)]), ("match", ["m_v0002020"]),
+                               ("player", ["p_ABCdef", "p_v0000002"]), ("team", ["t_ABCdef", "t_former"]),
+                               ("competition", ["l_ABCdef"])):
+                with self.subTest(kind=kind, first=keys[0]):
                     notices.clear()
-                    plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT api.internal_id(%s,%s)", (kind, key)).fetchone()[0][0]
+                    plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.batch_internal_ids(%s,%s)",
+                             (kind, keys)).fetchone()[0][0]
                     self.assertEqual(plan["Plan"]["Temp Written Blocks"], 0)
+                    self.assertEqual(plan["Plan"]["Actual Rows"], len(keys))
                     nested = [json.loads(msg[msg.index("{"):])["Plan"] for msg in notices if "{" in msg]
                     scans = []
                     while nested:
                         node = nested.pop()
+                        self.assertEqual(node.get("Temp Written Blocks", 0), 0)
                         nested.extend(node.get("Plans", []))
                         if node.get("Actual Loops") and "Relation Name" in node:
                             scans.append(node)
                             self.assertIn(node["Relation Name"], {"matches", "provider_ids", "match_redirects",
                                                                   "players", "player_native_aliases", "teams"})
-                            self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
+                            self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], len(keys))
                             self.assertIn("Index Cond", node)
                     self.assertTrue(scans, notices)

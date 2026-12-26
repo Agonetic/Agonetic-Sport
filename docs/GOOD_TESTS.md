@@ -1,16 +1,27 @@
 # Good tests
 
-These 263 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
+These 289 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
 Three entries are browser checks run by hand. The rest run in CI.
 
 The 26 December 2026 review followed 225 failed jobs on pull requests over the preceding 30 days, including retries
-and failures in cancelled runs. The new entries link to 22 cases from CI, 49 from saved local runs and 14 from
+and failures in cancelled runs. The new entries link to 22 cases from CI, 75 from saved local runs and 14 from
 agent reports on pull requests. Each has a link to the fix. A stale expectation or a timing failure alone does
-not qualify.
+not qualify. The saved reports include earlier versions of the work log. The review could not independently
+reopen the private session transcripts.
+
+Two build checks also caught real regressions. Keep them alongside the named tests below. The worker image
+smoke test caught missing imports for [translations](https://github.com/Agonetic/Vega-Sport/actions/runs/46486327258/job/142086886266)
+and [name matching](https://github.com/Agonetic/Vega-Sport/actions/runs/51864644863/job/160347500654). The size budget caught ten oversized builds,
+including [a duplicated route bundle](https://github.com/Agonetic/Vega-Sport/actions/runs/47515733214/job/145660784254) and
+[styles loaded on unrelated pages](https://github.com/Agonetic/Vega-Sport/actions/runs/51763367072/job/160023626278).
 
 [The previous review](https://github.com/Agonetic/Vega-Sport/pull/688) covered 25 November through 25 December, including 120 local
 Codex sessions. Its *local* labels come from that review. Of its 181 entries, 178 still run, including three under
 new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-Sport/pull/715) along with the other three tests.
+
+## `backend/api/test/data-versions.test.mjs`
+
+- **VI-27: raw match player stats revalidate after a grade-only change** — A recalculated player grade left the match revision unchanged. The API accepted the old cache validator and served stale grades. [Local report](https://github.com/Agonetic/Vega-Sport/blob/d3ba9ea1630acfc2765c2a236a34932491965c55/WORKLOG.md#L5-L7) · [fix](https://github.com/Agonetic/Vega-Sport/commit/d3ba9ea1630acfc2765c2a236a34932491965c55)
 
 ## `backend/api/test/dated-player-inputs.test.mjs`
 
@@ -46,6 +57,10 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 ## `backend/api/test/gh374-home-scale.test.mjs`
 
 - **GH374-1: /api/read/home?leagues=all EXPLAIN stays indexed with zero temp spills at multi-edition multi-season scale** — The home query missed its match-date index and timed out when many competitions were selected. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-12-04/preuves/gh374-home-dependabot-pr373/EVIDENCE.md#L42-L44) · [fix](https://github.com/Agonetic/Vega-Sport/commit/3c8d5076cfcbdb5c799fdb0f5c9155c0bb1b9a10)
+
+## `backend/api/test/match-absences.test.mjs`
+
+- **79a: an unknown match and a match not started are 404, a parameter 400** — When status was unknown, the API returned absences for a match with a future or unknown kickoff. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c01a77270fd7fd531d22a5819a9718f7af5565b2/WORKLOG.md#L11-L12) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c01a77270fd7fd531d22a5819a9718f7af5565b2)
 
 ## `backend/api/test/match-grade-precision.test.mjs`
 
@@ -83,6 +98,7 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 ## `backend/api/test/rankings.test.mjs`
 
 - **a finished match minute by minute**: backend/api/src/routes/rankings.mjs (around line 565): version was put inside the inplay object, changing the /api/forecasts/live key contract; moved to model.version ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/47588209935))
+- **the forecast of a match still to play and a league replayed to its end** — Converting the model timestamp to a JavaScript date lost microseconds. The API could no longer find the model for the score grid. [Local report](https://github.com/Agonetic/Vega-Sport/blob/8da731310cb868ee0a5b643730402045078c859b/WORKLOG.md#L20) · [fix](https://github.com/Agonetic/Vega-Sport/commit/8da731310cb868ee0a5b643730402045078c859b)
 
 ## `backend/tests/test_account_deploy.py`
 
@@ -167,6 +183,7 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 - **test_GH157_w_a_migrate_task_still_running_is_waited_for_by_the_next_deploy**: infra/aws/deploy.sh migrate_task (around line 953): the client token was time-only and collided within one second; commit 6670b9f3f6 added the MIGRATE_SEQ counter ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/46220976074))
 - **test_VI135_k_auto_component_selection_and_safe_fallback** — An automatic worker-only deploy tried to read an API-only payment setting. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51478871206) · [fix](https://github.com/Agonetic/Vega-Sport/commit/32be090cd577e4f00266ed729633f5d06c17c351)
+- **test_VI135_i_api_only_deploy_and_guards** — An API-only deployment could proceed with no record of the deployed SQL version. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c01a77270fd7fd531d22a5819a9718f7af5565b2/WORKLOG.md#L11-L12) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c01a77270fd7fd531d22a5819a9718f7af5565b2)
 
 ## `backend/tests/test_deploy_grants.py`
 
@@ -214,6 +231,11 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 - **test_generic_rate_limit_applies_to_both_live_routes**: backend/vega/live/ingestor.py: the cost PR's DETAIL_VIEWS_REFRESH_INTERVAL 15.0 -> 60.0 changed the request count the route test expects; the fix reverts the production constant to 15.0 ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/48086537249))
 - **test_pl52_pr370_codex_flush_pending_embargo_enforces_shared_deadline** — A worker that had run out of time still attempted ten writes. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-12-04/preuves/gh374-home-dependabot-pr373/EVIDENCE.md#L49-L50) · [fix](https://github.com/Agonetic/Vega-Sport/commit/3c8d5076cfcbdb5c799fdb0f5c9155c0bb1b9a10)
+
+## `backend/tests/test_live_v2_rate_limit_and_enrichment.py`
+
+- **test_astra_r1_regressions_P1_1_P1_2_P1_3_P2_3_P2_6_P2_7_P2_16** — A rolling update could leave old live workers unable to read the new detail-view keys. The handoff also needed to preserve the official score. [Local report](https://github.com/Agonetic/Vega-Sport/blob/14ab06a01e86ea65dd841cf077cd337e1a891ae1/WORKLOG.md#L10-L13) · [fix](https://github.com/Agonetic/Vega-Sport/commit/14ab06a01e86ea65dd841cf077cd337e1a891ae1)
+- **test_astra_r2_regressions_P1_1_P2_1_P2_4_P2_8_P2_9** — A tiny fractional remainder in the request quota overflowed the calculation of the next poll time. [Local report](https://github.com/Agonetic/Vega-Sport/blob/14ab06a01e86ea65dd841cf077cd337e1a891ae1/WORKLOG.md#L10-L13) · [fix](https://github.com/Agonetic/Vega-Sport/commit/14ab06a01e86ea65dd841cf077cd337e1a891ae1)
 
 ## `backend/tests/test_lot0_schema_and_league_v41.py`
 
@@ -397,6 +419,12 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 - **test_p1_10_enqueue_q5_q6_quarantine_and_low_priority_fairness_ordering** — Quarantined clubs could enter the lookup queue and already-read profiles could displace unread ones. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-12-02/preuves/track-c-reep-hardening/EVIDENCE.md#L51-L52) · [fix](https://github.com/Agonetic/Vega-Sport/commit/72a63d97f217c34624db2d991a75da379c1ed667)
 
+## `backend/tests/test_transfermarkt_absences.py`
+
+- **test_59ap_a_duration_beyond_the_column_is_unknown_and_the_rest_written** — An out-of-range suspension length stopped imports for other players. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06/WORKLOG.md#L5-L7) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06)
+- **test_59aq_a_write_the_base_refuses_fails_the_unit_and_the_reader_goes_on** — A rejected write stopped the reader instead of leaving just that player for retry. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06/WORKLOG.md#L5-L7) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06)
+- **test_59aq_an_integrity_refusal_fails_the_unit_too** — An integrity error on one player could also stop the entire reader. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06/WORKLOG.md#L5-L7) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c4a5225ec32fdecb46ae7f4950b9376a3e5d8c06)
+
 ## `backend/tests/test_transfermarkt_history.py`
 
 - **test_35w_a_refused_refresh_keeps_the_accepted_list_served**: A held tag after a refused refresh got 200 not 304; fixed in backend/api/src/data-versions.mjs answer() current-tag path (commit 6ff04f4f1a) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/45848724408))
@@ -409,6 +437,11 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 - **test_VAGUE2_4_store_caches_bloat_free_assets_single_select_and_batched_family**: backend/vega/store.py Store.entity: save_family issued 32 resolve selects against a budget of 18; the locked row and provider_ids reads were combined, a real regression caught by the guard ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/46723155847))
 - **test_VAGUE2_16_edition_wide_zero_support_expands_player_refresh**: Traceback shows psycopg 'incomplete placeholder' at preview_insights.py:345 (ATTACKING_ZONES_SQL); the fix doubles the bare '%' in backend/vega/preview_insights.py ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/47830639609))
 - **test_VAGUE2_2_calc_process_selective_dirty_and_skip_locked** — The preview calculation passed a bare % to psycopg. A refresh raised an error before publishing the new data. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/47830639609) · [fix](https://github.com/Agonetic/Vega-Sport/commit/d7b56881c6ee4abebc74c3c9411b4a09dd0f6b28)
+- **test_VAGUE2_13_stopped_shutdown_releases_job_and_preserves_watch** — Stopping a worker could lose a reserved job or discard the live match watch. [Local report](https://github.com/Agonetic/Vega-Sport/blob/4118b67b0d94bfa2110198abc10e24219f70be5f/WORKLOG.md#L15-L16) · [fix](https://github.com/Agonetic/Vega-Sport/commit/4118b67b0d94bfa2110198abc10e24219f70be5f)
+- **test_VAGUE2_14_concurrent_asset_insert_retries_lookup** — When two writers added the same asset, the second writer could miss the newly inserted row. [Local report](https://github.com/Agonetic/Vega-Sport/blob/4118b67b0d94bfa2110198abc10e24219f70be5f/WORKLOG.md#L15-L16) · [fix](https://github.com/Agonetic/Vega-Sport/commit/4118b67b0d94bfa2110198abc10e24219f70be5f)
+- **test_VAGUE2_15_award_watermark_deferred_until_due_years_complete** — The worker marked the awards pass complete while some years still needed recalculation. [Local report](https://github.com/Agonetic/Vega-Sport/blob/4118b67b0d94bfa2110198abc10e24219f70be5f/WORKLOG.md#L15-L16) · [fix](https://github.com/Agonetic/Vega-Sport/commit/4118b67b0d94bfa2110198abc10e24219f70be5f)
+- **test_VAGUE2_17_wikidata_chunks_preserve_partial_progress_on_timeout** — One slow Wikidata request discarded progress on the other clubs or stadiums. [Local report](https://github.com/Agonetic/Vega-Sport/blob/4118b67b0d94bfa2110198abc10e24219f70be5f/WORKLOG.md#L15-L16) · [fix](https://github.com/Agonetic/Vega-Sport/commit/4118b67b0d94bfa2110198abc10e24219f70be5f)
+- **test_VAGUE2_18_keepalive_pool_closes_unread_redirect_and_error_bodies** — The downloader returned unread responses to the connection pool and could reuse the wrong response. [Local report](https://github.com/Agonetic/Vega-Sport/blob/4118b67b0d94bfa2110198abc10e24219f70be5f/WORKLOG.md#L15-L16) · [fix](https://github.com/Agonetic/Vega-Sport/commit/4118b67b0d94bfa2110198abc10e24219f70be5f)
 
 ## `backend/tests/test_worker.py`
 
@@ -490,6 +523,18 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 
 - **SP-6: summarizeEuropeMatches + buildEuropePoolFromSummary produce consistent club ranks, xPts and metrics**: dashboard/frontend/src/i18n/engine.js line 5: '#i18n-loader' unresolvable in Node; changed to './messages-loader.js' ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/47888300278))
 
+## `tests/gh409-live-schedule-brackets.test.mjs`
+
+- **BH-02: Home ahead() excludes postponed/canceled/abandoned/awarded** — The home page listed postponed, cancelled, abandoned or awarded matches as upcoming. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **BH-03 & BH-01b: liveFeed omits kickoff on unplayed abandoned** — A match abandoned before kickoff still showed a kickoff event. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **BH-05: inferRounds infers UEFA League Phase J6..J8 alongside Qualifying, blocks postponed/reverse swap, and localizes Qualifying** — Qualifying matches interfered with assigning league-phase matchdays in European competitions. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **BH-06: defaultMatchday picks in-progress J15 over sparse advance J23, and matchdayGroups falls back to match.round_name** — A single future fixture could pull the schedule away from the round being played. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **BH-07: completeFixtures normalizes hyphenated native seasons 2026-2027 -> 2026/2027 before calling /api/fixtures/season** — Fixtures for seasons written with a hyphen were requested with an invalid season identifier. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **BH-08: Knockout brackets resolve Copa Libertadores prefixed stages and native penalty shootout winners/champions** — The knockout bracket missed prefixed rounds and could lose the winner of a penalty shootout. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **GH409-R2-1: inferRounds handles Astra #1 (12-day gap) and Fable #7 (2-day gap) before J4, plus UEFA league-phase label inheritance** — A gap of two or twelve days could cause the next group of European fixtures to be assigned the wrong round. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **GH409-R2-2: defaultMatchday resists sparse J23 when J14 is complete (J15 not started) and ignores canceled/postponed old rounds** — A sparse later round displaced the next full round even after the previous one had ended. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+- **GH409-R2-3: lineupsBeforeKickoff returns false for awarded, and normalizeOpenCup -> combineCupLegs restores full Libertadores bracket** — An awarded match could show pre-match lineups, and a cup draw could lose part of its bracket. [Local report](https://github.com/Agonetic/Vega-Sport/blob/e53358b4f4dbfd8270a66f17f65616f3463c9b5b/WORKLOG.md#L6-L22) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e53358b4f4dbfd8270a66f17f65616f3463c9b5b)
+
 ## `tests/home-first-image.test.mjs`
 
 - **in the page's HTML they do not wait to be seen, nor pass in front of the styles** — The home page fetched two crests ahead of styles and delayed the first paint. [Reported in #756](https://github.com/Agonetic/Vega-Sport/pull/756) · [fix](https://github.com/Agonetic/Vega-Sport/commit/f2d5efc56438cc55472151ea5fe5a521b9bc132a)
@@ -511,6 +556,9 @@ new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-S
 ## `tests/match-layout-reserve.test.mjs`
 
 - **a held place outlasts the wait's limit while its reads are still out** — While a request was outstanding, its reserved space collapsed and the match page jumped. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/WORKLOG.md#L145-L147) · [fix](https://github.com/Agonetic/Vega-Sport/commit/26e39478aa7c63c526990c0ab393384893a03837)
+- **the preview waits for its insights, which decide how its style card opens; the strip does not** — The upcoming-match style card opened on the wrong tab when the preview arrived before the insights. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
+- **the finished match's figures hold their fifth tile's place while the events load** — When the fifth statistics tile arrived late, it moved the four tiles already on the match page. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
+- **what both the page and the on-demand preview load brings no component and no CSS module** — A shared component changed stylesheet order and made the leaders’ cards lose their side borders. [Local report](https://github.com/Agonetic/Vega-Sport/blob/231dc0316adb360d22ea20330a8eacf7a5a64af9/WORKLOG.md#L102-L107) · [fix](https://github.com/Agonetic/Vega-Sport/commit/231dc0316adb360d22ea20330a8eacf7a5a64af9)
 
 ## `tests/remote-match.test.mjs`
 

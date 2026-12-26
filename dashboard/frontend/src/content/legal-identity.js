@@ -9,9 +9,9 @@ export const legalIdentity = {
   publisherName: "Agonetic",
   publisherOperator: null,
   publisherAddress: null,
-  // Accepted by hugo on 24 December 2026, once the address receives mail.
   contactEmail: "hello@agonetic.com",
-  applicableLaw: null,
+  applicableLaw:
+    "Ces conditions sont soumises au droit français. Si vous êtes consommateur, vous conservez la protection des règles impératives qui s’appliquent dans votre pays de résidence habituelle. En cas de litige, vous pouvez saisir tout tribunal compétent, notamment celui de votre domicile lorsque la loi le prévoit.",
 };
 
 /** What each field shows while it is empty: « [À compléter : <label>] ». */
@@ -27,7 +27,7 @@ export const legalFieldLabels = {
 export const legalOptionalFields = new Set(["publisherAddress"]);
 
 /** Fields rendered as a link once filled. */
-export const legalFieldKinds = { contactEmail: "email" };
+export const legalFieldKinds = { contactEmail: "email", supportEmail: "email" };
 
 /** The fields still empty (null), in the order above; false is a decision, not a missing fact. */
 export function missingLegalFields(identity = legalIdentity) {
@@ -43,6 +43,7 @@ export function missingLegalFields(identity = legalIdentity) {
 // Prices accepted by hugo on 24 December 2026 (Plus 6,99 € / 69 €, Pro 19,99 € / 199 €); the English versions
 // show them as « €6.99 » (LegalField lang="en").
 export const legalSale = {
+  supportEmail: "support@agonetic.com",
   companyId: null,
   vatStatus: null,
   mediator: null,
@@ -53,6 +54,7 @@ export const legalSale = {
 };
 
 export const legalSaleLabels = {
+  supportEmail: "adresse e-mail du service client",
   companyId: "numéro SIRET de l’éditeur",
   vatStatus: "régime de TVA de l’éditeur",
   mediator: "nom et site du médiateur de la consommation",

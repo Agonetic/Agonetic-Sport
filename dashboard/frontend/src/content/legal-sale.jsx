@@ -21,14 +21,14 @@ import { SITE_URL } from "../brand-config.js";
 const Ref = legalRefs(() => sale.sections);
 const Name = () => <LegalPublisher />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="contactEmail" />;
+const Email = () => <LegalField name="supportEmail" />;
 
 export const sale = {
   path: "/conditions-generales-de-vente",
   title: "Conditions générales de vente",
   description:
     "Les conditions de vente des abonnements Agonetic Sport : offres et prix, souscription, paiement avec Stripe, essai, renouvellement, résiliation, droit de rétractation en ligne, garanties et médiation.",
-  updated: "2026-12-25",
+  updated: "2026-12-26",
   intro:
     "Ces conditions régissent la vente des abonnements payants d'Agonetic Sport, au mois ou à l'année.",
   // The other legal pages, linked in the banner.

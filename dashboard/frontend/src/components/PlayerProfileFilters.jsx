@@ -5,17 +5,23 @@ import SeasonSelect from "./SeasonSelect.jsx";
 import Icon from "./Icon.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatShortIsoDate } from "../i18n/formatters.js";
+import {
+  readSeasonAhead,
+  readSeasonBefore,
+} from "../services/player-season-ahead.js";
 import styles from "./PlayerProfileFilters.module.css";
 
 /** The player's one bar of choices: season, period (a button that opens the two
  *  dates), then what the tab adds (`after`: competitions, comparison groups), with
  *  the comparison's status line under it. `period={false}`: a tab that ignores
- *  season and dates shows only its groups. `children` replaces the season. */
+ *  season and dates shows only its groups. `children` replaces the season. `levels`:
+ *  the tab compares him with the clubs of his level (player-season-ahead.js). */
 export default function PlayerProfileFilters({
   children,
   period = true,
   after,
   status,
+  levels = false,
 }) {
   const f = useFootball();
   const { td, locale } = useI18n();
@@ -66,6 +72,7 @@ export default function PlayerProfileFilters({
     setOpen((value) => !value);
   };
   if (!period && !after) return null;
+  const seasons = (f.manifest?.seasons || []).map((season) => season.id);
   // § 87: the bar on the title's line is one track of the home (Saison · Période · Compétitions · Comparer à). A
   // caller that brings its own choices (`children`, the history's statistics) keeps them as they are.
   const track = children === undefined;
@@ -86,8 +93,14 @@ export default function PlayerProfileFilters({
             <SeasonSelect
               bare
               value={f.season}
-              seasons={(f.manifest?.seasons || []).map((season) => season.id)}
-              onChange={f.changeSeason}
+              seasons={seasons}
+              onOpen={() =>
+                readSeasonBefore(f, f.entityId, seasons, { levels })
+              }
+              onChange={(season) => {
+                readSeasonAhead(f, f.entityId, season, { levels });
+                f.changeSeason(season);
+              }}
             />
           ))}
         {period && (

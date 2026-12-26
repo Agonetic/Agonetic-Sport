@@ -945,6 +945,12 @@ function levelsLoad(publication) {
   });
 }
 
+/** Starts what useEuropeLevels reads for the season of `f`, before the page asks (player-season-ahead.js). */
+export function startEuropeLevels(f) {
+  const publication = publicationOf(f);
+  if (europeKey(publication)) levelsLoad(publication).promise.catch(() => {});
+}
+
 /** The pool's clubs and levels alone (buildEuropeLevels): one read, or reused from europeLoad. */
 export function useEuropeLevels(enabled = true) {
   const publication = usePublication();

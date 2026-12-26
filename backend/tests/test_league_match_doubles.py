@@ -432,6 +432,25 @@ class Nightly(Base):
             code, _, result = self.run_cli("--mode", "sync")
         self.assertEqual((code, result["errors"], result["fixture_doubles"], self.state()), (0, 0, {"status": "no_calculator_access"}, before))
 
+    def test_ld17_too_many_rows_to_leave(self):
+        """More than a night has ever had to take out: a wrong reading, not doubles. Nothing goes, and the alarm rings."""
+        before = self.state()
+        with patch("vega.panna.fixture_doubles.AT_MOST", 0):
+            code, out, result = self.run_cli("--mode", "sync")
+            self.assertEqual((code, result["errors"], result["status"], result["fixture_doubles"]), (1, 1, "partial", {"status": "too_many", "found": 1, "merged": 0, "held": 0, "unsure": 0}), out)
+            self.assertIn('"event": "fixture_doubles", "status": "too_many", "found": 1', out)
+            self.assertEqual(self.run_cli("--mode", "repair-fixture-doubles")[0], 1)
+            self.assertEqual(self.state(), before)
+            # The owner has read the list and says how many.
+            self.assertEqual(self.run_cli("--mode", "repair-fixture-doubles", "--at-most", "1")[0], 0)
+        self.assertGone(self.theirs, self.ours)
+
+    def test_ld18_the_switch(self):
+        before = self.state()
+        with patch.dict(os.environ, {"V2_FIXTURE_DOUBLES": "off"}):
+            code, _, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["fixture_doubles"], self.state()), (0, 0, {"status": "off"}, before))
+
     def test_ld15_an_error_is_counted_and_the_import_stands(self):
         with patch("vega.panna.fixture_doubles.settle_fixture_doubles", side_effect=psycopg.OperationalError("lost")):
             code, out, result = self.run_cli("--mode", "sync")

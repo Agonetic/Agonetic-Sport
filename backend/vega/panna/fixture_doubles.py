@@ -7,6 +7,7 @@ address and its keys lead there. `reconcile._execute_match_merges` writes; this 
 from collections import Counter, defaultdict
 from datetime import timedelta
 import json
+import os
 
 import psycopg
 
@@ -16,6 +17,7 @@ from .reconcile import _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _drain_fixt
 NEAR = 2  # days between the two sources' dates of one match
 MOVED = 45  # days a match moves at most, while nothing but Opta says it is the same
 AROUND = 14  # days before the two dates in which Opta must have the clubs' other matches; days a match is brought forward at most
+AT_MOST = 120  # rows to leave in one run (LD-17): 88 the first time, and a league that moves nine rounds makes 81
 UNPLAYED = {"not_started", "postponed"}
 TWO_SOURCES, SAME_ROUND, KNOWN_ONCE = "one_match_two_sources", "moved_same_round", "moved_known_once"
 _SCORES = ((6, 7), (11, 12), (14, 15), (16, 17), (18, 19))  # _MATCH_REC_SELECT: final, half-time, 90 minutes, extra time, shoot-out
@@ -162,9 +164,9 @@ def _merge(conn, calc, pairs):
     return left
 
 
-def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False):
+def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     """Make one match of the rows that are one. `held`: the pairs refused, and why; `unsure`: those that look alike without
-    proof, left as they are. A second run writes nothing."""
+    proof, left as they are. More than `at_most` rows to leave: `too_many`, nothing is written. A second run writes nothing."""
     calc = calc_conn or conn
     if not dry_run:
         if not _can_delete_agg(calc, require_grade_write=True):
@@ -180,8 +182,8 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False):
             by_league[pair[1].edition].append(pair)
         names = dict(conn.execute("""SELECT cs.id, c.name || ' ' || cs.native_label FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
                                      WHERE cs.id = ANY(%s)""", (sorted({*by_league, *(gone.edition for _, gone, _ in unsure)}),)).fetchall())
-        held = []
-        for edition in () if dry_run else sorted(by_league):
+        held, too_many = [], len(plan) > (AT_MOST if at_most is None else at_most)
+        for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
             try:
                 left = _merge(conn, calc, pairs)
@@ -189,7 +191,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False):
                 left, why = {gone.id for _, gone, _ in pairs}, type(error).__name__
             held += [_said(names, pair) | {"why": why or _why(conn, pair[1].id, pair[2].id)} for pair in pairs if pair[1].id in left]
         return {
-            "status": "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run else len(plan) - len(held), "held": held,
+            "status": "too_many" if too_many else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,
             "leagues": dict(sorted(Counter(names.get(gone.edition) for _, gone, _ in plan).items())),
             "pairs": [_said(names, pair) for pair in plan], "unsure": [_said(names, pair) for pair in unsure],
         }
@@ -211,7 +213,11 @@ def _why(conn, gone, stays):
 
 def after_import(conn, calc_conn, result):
     """LD-15: the import is over and its session may move keys again. What fails here is counted; what it wrote stays. An
-    import may run without the calculator's access: nothing is merged then, and the result says so."""
+    import may run without the calculator's access: nothing is merged then, and the result says so. V2_FIXTURE_DOUBLES=off
+    in the task's environment leaves this step out and keeps the import."""
+    if os.environ.get("V2_FIXTURE_DOUBLES", "").strip().lower() == "off":
+        result["fixture_doubles"] = {"status": "off"}
+        return
     try:
         if not _can_delete_agg(calc_conn or conn, require_grade_write=True):
             result["fixture_doubles"] = {"status": "no_calculator_access"}
@@ -219,6 +225,8 @@ def after_import(conn, calc_conn, result):
         done = settle_fixture_doubles(conn, calc_conn)
         print(json.dumps({"event": "fixture_doubles", **{k: done[k] for k in ("status", "found", "merged", "leagues", "held", "unsure")}}, default=str), flush=True)
         result["fixture_doubles"] = {k: done[k] for k in ("status", "found", "merged")} | {k: len(done[k]) for k in ("held", "unsure")}
+        if done["status"] == "too_many":
+            result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
     except Exception as error:
         print(json.dumps({"event": "fixture_doubles_error", "error_code": type(error).__name__.upper()[:60], "detail": str(error)[:300]}), flush=True)
         result["errors"] = result.get("errors", 0) + 1

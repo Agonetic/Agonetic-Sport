@@ -323,6 +323,7 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<dup_mid>:<canon_mid>' match pair for --mode repair-match-pairs (repeatable)")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out; above, it writes nothing (default 120)")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
@@ -614,7 +615,7 @@ def main(argv=None) -> int:
             if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
                 return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
-                summary = fixture_doubles.settle_fixture_doubles(conn, calc_conn, dry_run=args.dry_run)
+                summary = fixture_doubles.settle_fixture_doubles(conn, calc_conn, dry_run=args.dry_run, at_most=args.at_most)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary["status"] == "ok" and not summary["held"] else 1
 

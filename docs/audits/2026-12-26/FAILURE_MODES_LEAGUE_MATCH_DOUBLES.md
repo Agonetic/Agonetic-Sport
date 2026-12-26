@@ -60,6 +60,15 @@ so), a league where each club receives the other twice, a friendly played twice 
 - **LD-16** Cups read from public files (`cup_key`) and archives are not touched: they have their own rules (section E of
   `docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md`).
 
+- **LD-17** More than 120 rows to leave in one run (88 the first time): the reading is wrong, or a provider changed its keys.
+  Nothing goes, the import counts an error and its alarm rings. The owner reads the list, then `--at-most` says how many.
+- **LD-18** `V2_FIXTURE_DOUBLES=off` in the task's environment leaves the step out and keeps the import.
+
+## In service
+
+`vega-v2-panna-daily` starts the import at 22:00 UTC (`vega-v2-panna-sync`); this step is its last. Its line, in the stream
+`panna-sync`: `{"event": "fixture_doubles", "status": …, "found": …, "merged": …, "leagues": {…}, "held": […], "unsure": […]}`.
+
 ## Not a match held twice
 
 - **Slovenian Cup, 26 August.** Zarica Kranj – Tržič (not played) and Sava Kranj – Tržič (9–1); Gorica – Tolmin (cancelled) and

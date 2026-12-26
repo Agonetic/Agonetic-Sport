@@ -1,7 +1,7 @@
 // Contract tests of /api/read/presence (relational-player-presence.js on main).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { get, skip } from "./context.mjs";
+import { counting, get, skip } from "./context.mjs";
 
 const base = "/api/read/presence?season=2025/2026&leagues=all&player=p_aaaab1";
 
@@ -17,6 +17,16 @@ test("activity maps added up over the requested matches", { skip }, async () => 
   assert.deepEqual(none.body.data, { requested: 0, covered: 0, actions: 0, length: 16, width: 12, cells: [] });
   const again = await get(base + "&matches=m_aaaaa1", { "if-none-match": one.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
+});
+
+test("only distinct batches of matches use the batch lookup", { skip }, async () => {
+  const ask = counting();
+  for (const matches of ["", "m_aaaaa1", "m_aaaaa1,m_aaaaa1", "m_aaaaa1,m_aaaaa3"]) {
+    const { status, statements } = await ask(base + "&matches=" + matches);
+    assert.equal(status, 200);
+    assert.equal(statements.some((sql) => sql.includes("api.batch_internal_ids('match'")), matches.includes("m_aaaaa3"));
+    assert.ok(statements.some((sql) => sql.includes("api.internal_id('player'")));
+  }
 });
 
 test("a map counts only for a player who took part", { skip }, async () => {

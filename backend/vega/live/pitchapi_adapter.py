@@ -67,6 +67,8 @@ SCORE_COLD_STRETCH_CAP = 180.0
 MAX_SPARE_SHARE = 50  # percent of max_rpm
 SPARE_DAILY_CALLS = 40000  # calls of a UTC day, all reasons together: past them, the cadences above until midnight
 SPARE_RECOVERY = timedelta(hours=6)  # the cadences above, after a refusal or a low remaining quota
+SPARE_SEEN = timedelta(minutes=30)  # somebody has opened a live match this lately, or nobody is there to see a goal sooner
+SPARE_OFF_KEY = "quota#utc#spare-off"  # a row of the state table under this key: the cadences above, without a Deploy
 SPARE_COUNT_INTERVAL = timedelta(seconds=60)
 SPARE_LOG_INTERVAL = timedelta(minutes=15)
 EVENT_BURST_SECONDS = 180.0
@@ -906,6 +908,9 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._daily_paused_until = None
         self._spare_paused_until = None  # the last pause an earlier run left in the store
         self._spare_low_at = None  # when the remaining quota was last seen low
+        self._spare_left = None  # that quota, as last said
+        self._spare_seen_at = None  # when a match was last seen opened
+        self._spare_off = False  # SPARE_OFF_KEY, as last read
         self._spare_calls = None  # calls of the UTC day in the store; None until read
         self._spare_calls_day = None
         self._spare_calls_new = 0  # made since the store was last told
@@ -1563,6 +1568,10 @@ class PitchApiLiveAdapter(LiveAdapter):
             return "daily_budget"  # a ceiling of its own on the day's calls: spent sooner, every match would stop
         if self._spare_calls is None:
             return "count_unread"
+        if self._spare_off:
+            return "switched_off"
+        if self._spare_seen_at is None or now >= self._spare_seen_at + SPARE_SEEN:
+            return "nobody_there"
         for paused in (self._embargo_until, self._daily_paused_until, self._spare_paused_until):
             if paused is not None and now < paused + SPARE_RECOVERY:
                 return "provider_refusal"
@@ -1585,6 +1594,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 if self._spare_paused_until is None:
                     paused = (self.store.get_quota_account() or {}).get("provider_paused_until") or 0
                     self._spare_paused_until = datetime.fromtimestamp(float(paused), tz=timezone.utc)
+                self._spare_off = self.store.get_state(SPARE_OFF_KEY) is not None
                 self._spare_calls = self.store.add_day_calls(utc_day, self._spare_calls_new, now=now.timestamp())
                 self._spare_calls_new = 0
             except Exception as err:
@@ -1598,7 +1608,8 @@ class PitchApiLiveAdapter(LiveAdapter):
             self._prune_dispatch_window(now)
             self.log(
                 f"live provider=pitchapi outcome=score_pace pace={'usual' if refused else 'faster'} reason={refused or 'none'} share={self.spare_share} "
-                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={(self._spare_calls or 0) + self._spare_calls_new} fetch_ms={round(self._fetch_seconds * 1000)}"
+                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={(self._spare_calls or 0) + self._spare_calls_new} "
+                f"quota_left={'unknown' if self._spare_left is None else self._spare_left} fetch_ms={round(self._fetch_seconds * 1000)}"
             )
         self._spare_pace = None
 
@@ -1755,6 +1766,8 @@ class PitchApiLiveAdapter(LiveAdapter):
         bounded_overhead = min(float(max(0.0, probe_overhead_rpm)), self.max_rpm * 0.5)
         target_rpm = max(1.0, float(self.max_rpm) * OVERLOAD_TARGET_RATIO - bounded_overhead)
         if self.spare_share and warm_in_play + cold_in_play > 0:
+            if any(self._is_detail_hot(s, now) for s in states):
+                self._spare_seen_at = now
             refused = self._spare_refused(now)
             if refused is None:
                 # The shortest cadence that keeps all calls within the share, and within half of what the fetch threads
@@ -2346,8 +2359,12 @@ class PitchApiLiveAdapter(LiveAdapter):
         remaining = quota.get("remaining")
         reset_seconds = quota.get("reset_seconds")
         limit = quota.get("limit")
-        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and remaining <= 2 * self.quota_reserve:
-            self._spare_low_at = now
+        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+            self._spare_left = remaining
+            # A fifth of it stays for the data of the matches that end (the worker spends the same quota).
+            fifth = limit / 5 if isinstance(limit, (int, float)) else 0
+            if remaining <= max(2 * self.quota_reserve, fifth):
+                self._spare_low_at = now
         # R5-P1-3: anchor reset_at & utc_day to response-receipt timestamp (not late drain time)!
         receipt = received_at if received_at is not None else now
         # R3-P2-3 / R5-P1-4: clamp oversized int reset_seconds BEFORE float() and accept >= 0 so explicit

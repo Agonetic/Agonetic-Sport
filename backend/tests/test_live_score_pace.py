@@ -118,9 +118,9 @@ class ScorePaceTest(unittest.TestCase):
         self.assertLessEqual(self.round(self.adapter(50), busy)["projected_rpm"], 250)
 
     def test_a_match_is_never_read_more_often_than_an_opened_one(self):
-        profile = self.round(self.adapter(50), self.afternoon(unopened=2, opened=0))
+        profile = self.round(self.adapter(50), self.afternoon(unopened=2, opened=1))
         self.assertEqual((profile["warm_cadence"], profile["cold_cadence"]), (10.0, 10.0))
-        slower = self.round(self.adapter(50, poll_interval=20), self.afternoon(unopened=2, opened=0))
+        slower = self.round(self.adapter(50, poll_interval=20), self.afternoon(unopened=2, opened=1))
         self.assertEqual((slower["warm_cadence"], slower["cold_cadence"]), (20.0, 20.0))
 
     def test_a_share_already_used_leaves_the_usual_cadences(self):
@@ -147,11 +147,14 @@ class ScorePaceTest(unittest.TestCase):
         self.assertFaster(self.round(ad))
 
     def test_a_low_remaining_quota_brings_back_the_usual_cadences_for_hours(self):
-        ad = self.adapter(50)
-        ad._sync_quota_headers({"remaining": 6001, "limit": 50000, "reset_seconds": 3600}, self.now)
-        self.assertFaster(self.round(ad))
-        ad._sync_quota_headers({"remaining": 6000, "limit": 50000, "reset_seconds": 3600}, self.now)
-        self.assertUsual(self.round(ad), "low_quota")
+        # A fifth of the day's quota, for the finished matches' data; twice the reserve when that is more, or no limit is said.
+        for limit, left in ((None, 6001), (20000, 6001), (75000, 15001)):
+            ad = self.adapter(50, store=MemoryStore())
+            ad._sync_quota_headers({"remaining": left, "limit": limit, "reset_seconds": 3600}, self.now)
+            self.assertFaster(self.round(ad))
+            self.assertIn(f" quota_left={left} ", self.pace_lines()[-1])
+            ad._sync_quota_headers({"remaining": left - 1, "limit": limit, "reset_seconds": 3600}, self.now)
+            self.assertUsual(self.round(ad), "low_quota")
         self.now += timedelta(hours=5, minutes=59)
         self.assertUsual(self.round(ad), "low_quota")
         self.now += timedelta(minutes=2)
@@ -168,6 +171,27 @@ class ScorePaceTest(unittest.TestCase):
         self.assertEqual(self.store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
         self.assertUsual(self.round(self.adapter(50)), "daily_ceiling")
         self.now = datetime(2026, 12, 27, 0, 0, 5, tzinfo=timezone.utc)
+        self.assertFaster(self.round(ad))
+
+    def test_nobody_has_opened_a_live_match_for_half_an_hour(self):
+        ad, empty = self.adapter(50), self.afternoon(opened=0)
+        self.assertUsual(self.round(ad, empty), "nobody_there")
+        self.assertFaster(self.round(ad, empty + [{**in_play("m_open00", opened=self.now), "status": "finished"}]))  # any of them
+        self.now += timedelta(minutes=29)
+        self.assertFaster(self.round(ad, empty))
+        self.now += timedelta(minutes=2)
+        self.assertUsual(self.round(ad, empty), "nobody_there")
+
+    def test_it_is_switched_off_and_on_without_a_deploy(self):
+        ad = self.adapter(50)
+        self.assertFaster(self.round(ad))
+        self.store.tables["state"][adapter_mod.SPARE_OFF_KEY] = {"match": adapter_mod.SPARE_OFF_KEY}
+        self.now += timedelta(minutes=1)
+        self.assertUsual(self.round(ad), "switched_off")
+        self.assertUsual(self.round(self.adapter(50)), "switched_off")
+        self.assertNotIn(adapter_mod.SPARE_OFF_KEY, [s.get("match") for s in self.store.states()], "it is not a match")
+        del self.store.tables["state"][adapter_mod.SPARE_OFF_KEY]
+        self.now += timedelta(minutes=1)
         self.assertFaster(self.round(ad))
 
     def test_a_daily_budget_keeps_the_usual_cadences(self):
@@ -225,7 +249,7 @@ class ScorePaceTest(unittest.TestCase):
         self.assertEqual(len(self.pace_lines()), 1)
         self.assertRegex(
             self.pace_lines()[0],
-            r"^live provider=pitchapi outcome=score_pace pace=faster reason=none share=25 warm_s=\d+ cold_s=\d+ calls_minute=0 calls_day=0 fetch_ms=0$",
+            r"^live provider=pitchapi outcome=score_pace pace=faster reason=none share=25 warm_s=\d+ cold_s=\d+ calls_minute=0 calls_day=0 quota_left=unknown fetch_ms=0$",
         )
         ad._admit_call("m_000001", self.now)
         self.now += timedelta(minutes=6)

@@ -419,7 +419,7 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
       className={
         selected || fantasyView
           ? "team-page club-page"
-          : savedView && fromHtml
+          : savedView && fromHtml && !fromStandings
             ? "clubs-kept"
             : ""
       }

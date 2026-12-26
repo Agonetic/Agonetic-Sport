@@ -58,8 +58,8 @@ const styles = `
 .club-expected tr>*:not(:first-child){white-space:nowrap}
 .club-expected td{width:18%}.club-expected th:nth-child(3){padding-inline:5px}
 .club-expected small,.club-expected td:nth-child(3){color:var(--muted)}
+@media(max-width:600px){.clubs-kept{min-height:100vh}}
 @media(max-width:930px){
- .clubs-kept{min-height:100vh}
  :root .club-directory-toolbar{grid-template-columns:minmax(0,1fr)}
  :root .club-directory-toolbar .filter-rail{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) auto;gap:6px;padding:0;margin:0;overflow:visible}
  :root .club-directory-toolbar .settings-picker,:root .club-directory-toolbar .home-settings,:root .club-directory-toolbar .home-settings-segment{min-width:0;width:100%;max-width:none}

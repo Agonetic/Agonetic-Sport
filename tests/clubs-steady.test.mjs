@@ -11,10 +11,10 @@ const nothing = () => null;
 const partly = (own = {}) => new Proxy(own, { get: (known, name) => (name in known ? known[name] : name === "__esModule" ? true : nothing) });
 
 /** The page's column, as the page draws it: opened from its HTML or from another page, with a saved club or none, on a view. */
-async function column({ fromHtml, saved, view = "" }) {
+async function column({ fromHtml, saved, view = "", club = null }) {
   const f = { manifest: { seasons: [{ id: "2026/2027" }], competitions: [] }, data: { matches: [], competitions: [], fixtures: [] }, season: "2026/2027", href: () => "/clubs", preferences: {} };
   const parts = {
-    "next/navigation": { useSearchParams: () => new URLSearchParams(view && { clubsView: view }) },
+    "next/navigation": { useSearchParams: () => new URLSearchParams(club || (view && { clubsView: view })) },
     "next/link": { __esModule: true, default: ({ children }) => h("a", null, children) },
     "../hooks/useStaticRender.js": { useStaticHydration: () => fromHtml, useStaticQuery: (query) => query },
     "../hooks/FootballContext.jsx": partly({ useFootball: () => f, useFootballData: () => f }),
@@ -24,6 +24,7 @@ async function column({ fromHtml, saved, view = "" }) {
     "../hooks/useCompactRead.js": partly({ default: () => ({}) }),
     "../hooks/useDebouncedValue.js": partly({ default: (value) => value }),
     "../components/ClubDirectoryBoard.jsx": partly({ default: () => h("div", { id: "directory" }) }),
+    "../components/StandingsClubProfile.jsx": partly({ default: () => h("div", { id: "club" }) }),
   };
   const known = new Proxy(parts, { has: (own, name) => name in own || (name !== "react" && !name.startsWith("../i18n/")), get: (own, name) => own[name] ?? partly({ useResource: () => ({}), normalizeText: String, orderedCompetitions: (list) => list }) });
   const page = await compile("views/ClubsPage.jsx", known);
@@ -35,7 +36,7 @@ test("CS-1 the footer is held below the screen when the reader's own list takes 
   assert.match(own, /^<main class="clubs-kept">.*own-list/);
   assert.match(await column({ fromHtml: true, saved: false, view: "saved" }), /^<main class="clubs-kept">.*own-list/);
   const page = await compile("server/ClubDirectoryPage.jsx", new Proxy({}, { has: (_, name) => name !== "react", get: () => partly({ default: nothing }) }));
-  assert.match(renderToStaticMarkup(h(page.default)), /@media\(max-width:930px\)\{\s*\.clubs-kept\{min-height:100vh\}/);
+  assert.match(renderToStaticMarkup(h(page.default)), /@media\(max-width:600px\)\{\.clubs-kept\{min-height:100vh\}\}/);
 });
 
 test("CS-2 nothing else is held: the directory, another view, a list reached from another page", async () => {
@@ -43,6 +44,7 @@ test("CS-2 nothing else is held: the directory, another view, a list reached fro
     [{ fromHtml: true, saved: false }, "directory"],
     [{ fromHtml: true, saved: true, view: "explore" }, "directory"],
     [{ fromHtml: false, saved: true }, "own-list"],
+    [{ fromHtml: true, saved: true, club: { clubLeague: "l_v0000001", clubSeason: "2026/2027", clubTeam: "Un" } }, "club"],
   ]) {
     const html = await column(visit);
     assert.doesNotMatch(html, /clubs-kept/, JSON.stringify(visit));

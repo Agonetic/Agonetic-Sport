@@ -805,8 +805,15 @@ class Launch(RuntimeFixture):
         # In the last four minutes before midnight the J2 history ends today.
         # Its quarter-hour export cannot be reconstructed from a daily pin.
         through = ko.date() - 3 * DAY
-        self.pin(self.now())
-        pin = export.seal(self.inference, self.archive, self.exp, self.config, through=through)
+        published = self.now()
+        self.pin(published)
+        exported = self.now()
+        if exported.date() != published.date():
+            # Midnight during the write. Only a new calendar can close yesterday.
+            self.pin(exported)
+            exported = self.now()
+        with patch.object(export, "_now", return_value=exported):
+            export.seal(self.inference, self.archive, self.exp, self.config, through=through)
 
         def cold():
             return export.LiveSources(self.archive, self.exp, self.config)
@@ -843,7 +850,7 @@ class Launch(RuntimeFixture):
                 self.exp,
                 self.config,
             )
-            if "slot" in pin:
+            if through == exported.date():
                 with self.assertRaisesRegex(prep.Unavailable, "Missing original intraday preparation"):
                     prep.ready(self.inference, oid, sources=previous, cutoff=cutoff)
             else:

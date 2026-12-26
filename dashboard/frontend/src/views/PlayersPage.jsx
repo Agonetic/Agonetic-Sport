@@ -2,6 +2,7 @@
 import "../players-pills.css";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { useEntryState } from "../hooks/useEntryState.js";
 import { useAccess } from "../hooks/useAccess.js";
 import React, {
   lazy,
@@ -62,6 +63,7 @@ import { playersLeague } from "../services/preference-effects.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
+const FIRST_PAGE = Object.freeze({ key: "", page: 1 });
 const OTHER_PROFILE_VIEWS = [
   "stats",
   "advanced",
@@ -94,11 +96,15 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const f = useFootball(),
     fData = useFootballData(),
     fFilters = useFootballFilters(),
-    [manualSort, setManualSort] = useState(null),
+    [manualSort, setManualSort] = useEntryState("players:sort", null),
     [fantasyOnly, setFantasyOnly] = useState(false),
     fantasy = useFantasySquads() || {},
     activeFantasyFilter = Boolean(fantasyOnly && fantasy.hasFantasyPlayers),
-    [directoryPage, setDirectoryPage] = useState({ key: "", page: 1 }),
+    // Its page, with the publication it was read in: « back » finds the same rows, without a new read.
+    [directoryPage, setDirectoryPage] = useEntryState(
+      "players:page",
+      FIRST_PAGE,
+    ),
     [directoryFence, setDirectoryFence] = useState({ key: "", version: "" }),
     [comparisonIntent, setComparisonIntent] = useState(""),
     [cohortHints, setCohortHints] = useState({
@@ -228,10 +234,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
       generation: undefined,
     }),
     requestedPage = directoryPage.key === queryKey ? directoryPage.page : 1,
+    fence =
+      directoryFence.key === queryKey ? directoryFence : directoryPage.fence,
     activeFence =
-      directoryFence.key === queryKey &&
-      requestedPage !== directoryFence.sourcePage
-        ? directoryFence.version
+      fence?.key === queryKey && requestedPage !== fence.sourcePage
+        ? fence.version
         : "",
     baseDirectoryParams = { ...pageFilters, page: requestedPage },
     directoryParams =
@@ -622,7 +629,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                 onPage={
                   f.compactMode && !activeFantasyFilter
                     ? (value) =>
-                        setDirectoryPage({ key: queryKey, page: value })
+                        setDirectoryPage({ key: queryKey, page: value, fence })
                     : undefined
                 }
                 resource={

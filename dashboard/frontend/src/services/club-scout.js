@@ -138,6 +138,21 @@ async function pool(items, size, task) {
   return out;
 }
 
+// Every key starts with its publication.
+const publicationOfKey = (key) => key.slice(0, key.indexOf("|"));
+/**
+ * Keeps the reads of the last two publications: a page left open reads its league again at
+ * each one (about 1 MB a league), and nothing asks for an old one. The one before the last
+ * stays: a part of the page may still show it.
+ */
+function releaseOldPublications() {
+  const kept = new Set();
+  for (const key of [...cache.keys()].reverse()) {
+    if (kept.size < 2) kept.add(publicationOfKey(key));
+    if (!kept.has(publicationOfKey(key))) cache.delete(key);
+  }
+}
+
 /** Cached read shared by every mount: a remount joins it, never restarts it. */
 function cachedLoad(key, loader) {
   let entry = cache.get(key);
@@ -152,11 +167,12 @@ function cachedLoad(key, loader) {
         return value;
       },
       (error) => {
-        cache.delete(key);
+        if (cache.get(key) === entry) cache.delete(key);
         throw error;
       },
     );
     cache.set(key, entry);
+    releaseOldPublications();
   }
   return entry;
 }

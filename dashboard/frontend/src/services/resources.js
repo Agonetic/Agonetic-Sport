@@ -1,12 +1,6 @@
 import { publicApiFetch } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
 import { acceptMediaPayload } from "./media-registry.js";
@@ -129,14 +123,48 @@ export function useResourceState(key) {
   }, [key, fallback]);
   return useSyncExternalStore(subscribe, snapshot, () => fallback);
 }
+/**
+ * One key's read, as useResource hands it out. Its loader is the one the last committed render gave for that key: an
+ * old subscription or callback must never store the next route's response under its previous key.
+ *
+ * A class, not functions written in useResource: the functions of one call share all that any of them uses, and a
+ * loader holds the whole render of the component it was written in, its data included. Each `retry` held the render
+ * it was born in, which held the reads before it, and so on: a page left open kept every publication's data
+ * (tests/page-left-open.test.mjs). A helper function would not do: the build writes it back in its caller.
+ */
+class ResourceRead {
+  constructor(key, loader, enabled) {
+    this.key = key;
+    this.loader = loader;
+    this.enabled = enabled;
+    this.revalidate = this.revalidate.bind(this);
+    this.retry = this.retry.bind(this);
+  }
+  load(options) {
+    // Capture the function before the cache schedules its Promise microtask.
+    return cache.load(this.key, this.loader, {
+      ...options,
+      keepError: FAILURE_STANDS_MS,
+    });
+  }
+  revalidate() {
+    if (!this.enabled) return Promise.resolve(undefined);
+    return this.load({ force: true });
+  }
+  retry() {
+    return this.revalidate().catch(() => {});
+  }
+}
 export function useResource(key, loader, enabled = true) {
   const bootstrap = useResourceBootstrap();
-  const loaderRef = useRef({ key, loader });
-  // Only committed renders may replace a key's loader. An old subscription or
-  // callback must never store the next route's response under its previous key.
+  const read = useMemo(
+    () => new ResourceRead(key, loader, enabled),
+    [key, enabled],
+  );
+  // Only committed renders may replace a key's loader.
   useEffect(() => {
-    loaderRef.current = { key, loader };
-  }, [key, loader]);
+    read.loader = loader;
+  }, [read, loader]);
   const store = useMemo(() => {
     const seededValue = resolveBootstrapResource(bootstrap, key);
     const updatedAt = bootstrap?.resourceTimes?.[key] ?? bootstrap?.createdAt;
@@ -196,24 +224,12 @@ export function useResource(key, loader, enabled = true) {
     store.getSnapshot,
     store.getServerSnapshot,
   );
-  const revalidate = useCallback(() => {
-    if (!enabled) return Promise.resolve(undefined);
-    const read =
-      loaderRef.current.key === key ? loaderRef.current.loader : loader;
-    // Capture the function before the cache schedules its Promise microtask.
-    return cache.load(key, read, {
-      force: true,
-      keepError: FAILURE_STANDS_MS,
-    });
-  }, [key, enabled]);
-  const retry = useCallback(() => revalidate().catch(() => {}), [revalidate]);
+  const { retry, revalidate } = read;
   useEffect(() => {
     if (!enabled) return;
     const refreshIfStale = () => {
       if (document.visibilityState === "hidden") return;
-      const read =
-        loaderRef.current.key === key ? loaderRef.current.loader : loader;
-      cache.load(key, read, { keepError: FAILURE_STANDS_MS }).catch(() => {});
+      read.load().catch(() => {});
     };
     const reread = (test) => {
       if (test(key)) void retry();

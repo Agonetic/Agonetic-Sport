@@ -16,6 +16,27 @@ import { withTimeout } from "./session.mjs";
 import { StoreRefusal } from "./store-client.mjs";
 
 export const STRIPE_VERSION = "2026-12-16.endive";
+const INVOICE_EVENTS = new Set(["invoice.paid", "invoice.payment_failed", "invoice.payment_action_required"]);
+const REVIEW_EVENTS = new Set([
+  "charge.dispute.created", "radar.early_fraud_warning.created", "invoice.finalization_failed", "refund.created", "refund.failed",
+]);
+/** One list for initial setup and upgrades of the existing destination. */
+export const BILLING_EVENTS = [
+  "checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
+  "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed",
+  ...INVOICE_EVENTS, ...REVIEW_EVENTS,
+];
+
+/** Current and older invoice formats, with an expanded subscription or just its id. One-off invoices have neither. */
+function subscriptionId(type, object) {
+  let ref;
+  if (type?.startsWith("customer.subscription.")) ref = object;
+  else if (type === "checkout.session.completed") ref = object?.subscription;
+  else if (INVOICE_EVENTS.has(type)) ref = object?.parent?.subscription_details?.subscription ?? object?.subscription;
+  const id = typeof ref === "string" ? ref : ref?.id;
+  return typeof id === "string" && /^sub_\w+$/.test(id) ? id : null;
+}
+
 const API = "https://api.stripe.com/v1/";
 const DAY = 86_400;
 /** A signature older than this is refused: a captured event cannot be sent again later. */
@@ -430,10 +451,18 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     /** One event: { ok } (false: not signed by Stripe). A throw asks Stripe to send it again. */
     async webhook({ raw, signature }) {
       if (!isSigned(raw, signature, webhookSecret, now())) return { ok: false };
-      const { type, data } = JSON.parse(raw.toString("utf8"));
+      const { id: event, type, data } = JSON.parse(raw.toString("utf8"));
       const object = data?.object;
-      const id = /^customer\.subscription\./.test(type) ? object?.id : type === "checkout.session.completed" ? object?.subscription : null;
-      if (typeof id !== "string") return { ok: true };
+      // Partial refunds and warnings are not cancellations. Alert on manual refunds and on failures of any refund,
+      // including our own withdrawals. Keep only the references needed to find the incident in Stripe.
+      if (REVIEW_EVENTS.has(type)) {
+        if (type !== "refund.created" || !object?.metadata?.vega_withdrawal) {
+          log(JSON.stringify({ alert: "billing_review", event, type, object: object?.id }));
+        }
+        return { ok: true };
+      }
+      const id = subscriptionId(type, object);
+      if (!id) return { ok: true };
       let found;
       try {
         found = await refresh(id);

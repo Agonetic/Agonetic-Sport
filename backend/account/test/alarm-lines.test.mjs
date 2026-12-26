@@ -86,6 +86,35 @@ async function open(env = {}) {
 }
 const count = (metric, lines) => lines.filter((line) => patterns[metric].test(asLogged(line))).length;
 
+test("Only signed billing incidents ask for review, without customer data, duplicate refunds or access changes", async () => {
+  const s = await open();
+  const sub = await s.pay({ ...order, plan: "pro" });
+  await s.hook(s.stripe.event("customer.subscription.created", sub));
+  const ours = { vega_withdrawal: sub.id };
+  s.stripe.calls.length = 0;
+  for (const [type, id, metadata, expected] of [
+    ["charge.dispute.created", "dp_1", {}, 1],
+    ["radar.early_fraud_warning.created", "issfr_1", {}, 1],
+    ["invoice.finalization_failed", "in_1", {}, 1],
+    ["refund.created", "re_1", {}, 1],
+    ["refund.created", "re_2", ours, 0],
+    ["refund.failed", "re_2", ours, 1],
+    ["refund.updated", "re_3", {}, 0],
+  ]) {
+    const evt = s.stripe.event(type, { id, metadata, amount: 25, customer_email: "private@example.com", reason: "secret words" });
+    const lines = await s.act(() => s.hook(evt), 200);
+    assert.equal(count(UNDONE, lines), expected, type);
+    if (expected) {
+      const line = lines.find((entry) => entry.includes("billing_review"));
+      assert.ok(line.includes(type) && line.includes(id) && line.includes(JSON.parse(evt.body).id));
+    }
+    assert.doesNotMatch(lines.join(" "), /private@example|secret words/);
+    const invalid = await s.act(() => s.hook({ ...evt, signature: "" }), 400);
+    assert.equal(count(UNDONE, invalid), 0);
+  }
+  assert.deepEqual([s.stripe.calls.length, s.stripe.kept.refunds.size, s.stripe.kept.subscriptions.get(sub.id).status], [0, 0, "active"]);
+});
+
 test("the patterns use only what CloudWatch documents for an expression", () => {
   assert.deepEqual(Object.keys(patterns), [PAYS, UNDONE, RUNS]);
   for (const [metric, pattern] of Object.entries(patterns)) assert.match(pattern.source.replaceAll("\\/", "/"), /^[A-Za-z0-9:_#=@/;,\-^$?[\]{}|\\*+.]+$/, metric);

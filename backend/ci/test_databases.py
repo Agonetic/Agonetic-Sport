@@ -8,6 +8,7 @@ Every suite refuses any database but its own local one, so this never touches a 
 """
 
 import ast
+from functools import lru_cache
 import re
 import sys
 from pathlib import Path
@@ -88,15 +89,16 @@ DEPLOY_KEYS = frozenset({"VEGA_V2_DEPLOY_FLOW_TEST_DSN"})
 PYTHON_KEYS = frozenset(SUITES) - API_KEYS - DEPLOY_KEYS
 
 
-def _imported(path):
-    """The names of the modules a Python file imports, wherever the import stands."""
+@lru_cache(maxsize=256)
+def _imported(source):
+    """Parse shared helpers once per process. Key by content so edits are visible on the next plan."""
     names = set()
-    for node in ast.walk(ast.parse(path.read_text(errors="ignore"))):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names.add(node.module.split(".", 1)[0])
         elif isinstance(node, ast.Import):
             names |= {alias.name.split(".", 1)[0] for alias in node.names}
-    return names
+    return frozenset(names)
 
 
 def named(path):
@@ -108,8 +110,9 @@ def named(path):
         if file in seen or file.stem == "test_ci_zones":  # it names every base and reads none
             continue
         seen.add(file)
-        found.update(DSN_RE.findall(file.read_text(errors="ignore")))
-        for name in _imported(file):
+        source = file.read_text(errors="ignore")
+        found.update(DSN_RE.findall(source))
+        for name in _imported(source):
             left += [p for p in (file.parent / f"{name}.py", TESTS / f"{name}.py") if p.is_file()][:1]
     return found & set(SUITES)
 

@@ -207,6 +207,14 @@ class SnapshotDatabase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def api(self, path):
+        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
+const [dsn,path]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
+const res=await h(new Request('https://local'+path));console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
+        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, path], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
     # -- cups: the real bridge and projection, run_due's own transaction and status --
     @contextmanager
     def serving(self, editions):
@@ -986,13 +994,7 @@ class CupApiScoreTest(SnapshotDatabase):
         with self.db.transaction():
             cups.save(self.db, "open-cups", "euro", "2024", {"name": "Scores", "matches": matches}, NOW)
         competition = self.x("SELECT competition_id FROM api.cup_editions WHERE competition = 'euro' AND season = '2024'").fetchone()[0]
-        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
-const [dsn,id]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
-const res=await h(new Request('https://local/api/cups/edition?competition='+id+'&season=2024'));
-console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
-        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, str(competition)], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        out = json.loads(done.stdout.strip().splitlines()[-1])
+        out = self.api(f"/api/cups/edition?competition={competition}&season=2024")
         self.assertEqual(out["status"], 200)
         return {(m["team1"], m["team2"]): m.get("score") for m in out["body"]["matches"]}
 
@@ -1012,14 +1014,6 @@ console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.e
 class CupCatalogueLogoTest(SnapshotDatabase):
     """C6 (FAILURE_MODES.md §22, written before the code): a cup-only competition's verified logo reaches the catalogue
     by the edition's own competition (its FK), additively: source -> open_matchday.save -> PostgreSQL -> the real API."""
-
-    def api(self, path):
-        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
-const [dsn,path]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
-const res=await h(new Request('https://local'+path));console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
-        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, path], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
 
     def test_the_catalogue_carries_the_competition_logo(self):
         results = [{"date": "2026-08-01", "home": "Brickfield", "away": "Llanuwchllyn", "ft_home": "5", "ft_away": "1"}]
@@ -1108,11 +1102,7 @@ class CupLogoKeysTest(unittest.TestCase):
         self.assertTrue(all(key in logos for key, _ in aliases))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class CupPublishedPhasesTest(CupCatalogueLogoTest):
+class CupPublishedPhasesTest(SnapshotDatabase):
     def edition_response(self, competition, season):
         [public] = self.x("SELECT competition_id FROM api.cup_editions WHERE competition=%s AND season=%s",
                           (competition, season)).fetchone()
@@ -1155,3 +1145,7 @@ class CupPublishedPhasesTest(CupCatalogueLogoTest):
             self.assertIsNone(publish(self.db, NOW + timedelta(days=1), force=True))
             self.assertEqual(self.matches(key), old)
         self.assertEqual(count, 22)
+
+
+if __name__ == "__main__":
+    unittest.main()

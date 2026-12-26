@@ -132,10 +132,10 @@ class MatchReportsTest(OptaFilesCase):
         limit.start()
         self.addCleanup(limit.stop)
 
-    def read(self, provider, turns=20):
+    def read(self, provider, turns=20, *, clock=None):
         """The reader's own loop: plan, then a unit at a time. Its other pages (players, clubs) are not found here."""
         self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = NULL")
-        reader = tm.Reader(self.db, provider, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
+        reader = tm.Reader(self.db, provider, clock=clock, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
         said = []
         for _ in range(turns):
             said.append(reader.step())
@@ -204,14 +204,16 @@ class MatchReportsTest(OptaFilesCase):
 
     def test_only_the_matches_in_need_are_asked_for(self):
         """PN-175."""
-        self.match("om", score=(1, 0))
-        self.match("known", score=(1, 0), days=17)
-        self.match("fresh", score=(1, 0), days=1)
+        # Discovery and the reader can be on opposite sides of midnight UTC.
+        now = datetime.now(timezone.utc)
+        dates = [now.date() - timedelta(days=age) for age in (10, 17, 1)]
+        for key, day in zip(("om", "known", "fresh"), dates):
+            self.match(key, score=(1, 0), match_date=day)
         self.sync(events=[*self.EVENTS, ("known", "goal", 10, 0, H, "h1", None), ("known", "yellow_card", 80, 0, H, "h1", None),
                           ("fresh", "goal", 10, 0, H, "h1", None), ("fresh", "yellow_card", 48, 0, H, "h1", None)])
-        games = {"FR1:2026": [listed("1", self.DAY), listed("2", TODAY - timedelta(days=17)), listed("3", TODAY - timedelta(days=1))]}
+        games = {"FR1:2026": [listed(str(i), day) for i, day in enumerate(dates, 1)]}
         provider = Provider(games, {k: report(k, self.ACTIONS) for k in "123"})
-        self.read(provider)
+        self.read(provider, clock=lambda: now)
         self.assertEqual([k for k in provider.asked if k in "123"], ["1"])
         self.assertEqual(self.db.execute("SELECT count(*), count(match_id) FROM ops.provider_games").fetchone(), (3, 3))
 

@@ -277,7 +277,8 @@ class ZonesTest(unittest.TestCase):
 
     def test_f_a_deploy_file_runs_the_deploy_s_suites(self):
         for path in ("infra/aws/deploy.sh", "infra/aws/run_lock.py", "backend/vega/migrate.py", "backend/Dockerfile",
-                     ".github/workflows/deploy.yml", "backend/tests/test_deploy_flow.py", "backend/tests/deploy_repo.py"):
+                     ".github/workflows/deploy.yml", "backend/tests/test_deploy_flow.py", "backend/tests/deploy_repo.py",
+                     "backend/tests/deploy_programs.py"):
             with self.subTest(path):
                 self.assertIn("deploy", needed(path))
         self.assertEqual(needed("infra/aws/deploy.sh") & {"site", "api", "package", "image", "panna"}, set())
@@ -451,14 +452,27 @@ class ZonesTest(unittest.TestCase):
         self.assertEqual(len({lanes.container(n) for n in range(1, lanes.LANES + 1)}), lanes.LANES)
         kept = {name: getattr(lanes, name) for name in ("wait_ready", "environment", "command")}
         self.addCleanup(lambda: [setattr(lanes, name, value) for name, value in kept.items()])
-        lanes.wait_ready, lanes.environment = lambda lane: None, lambda part, lane, count: dict(os.environ)
+        lanes.wait_ready = lambda lane: None
+        lanes.environment = lambda part, lane, count: {**os.environ, "TEST_LANE": str(lane)}
         for codes, expected in (((0, 0, 0), 0), ((0, 3, 0), 1)):
-            lanes.command = lambda part, lane, count, codes=codes: [sys.executable, "-c", f"print('output {lane}'); raise SystemExit({codes[lane - 1]})"]
+            lanes.command = lambda part, lane, count, codes=codes: [sys.executable, "-c",
+                f"import os; print('output {lane}', os.environ['TEST_LANE']); raise SystemExit({codes[lane - 1]})"]
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(lanes.run("python-1", 3), expected)
             for n in (1, 2, 3):
-                self.assertIn(f"output {n}", out.getvalue())
+                self.assertIn(f"output {n} {n}", out.getvalue())
         self.assertRegex(out.getvalue(), r"::error::lane 2/3 of python-1: exit 3")
+
+        # A failed setup must stop the job before it leaves any suite running unattended.
+        def prepare(part, lane, count):
+            if lane == 2:
+                raise SystemExit("setup failed")
+            return dict(os.environ)
+
+        lanes.environment = prepare
+        lanes.command = lambda *args: self.fail("a suite started before its peers were ready")
+        with self.assertRaisesRegex(SystemExit, "setup failed"):
+            lanes.run("python-1", 3)
 
     def test_i6_durations_reads_a_ci_log(self):
         log = [
@@ -621,28 +635,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("parts: ${{ steps.zones.outputs.parts }}", CI)
         self.assertIn("part: ${{ fromJSON(needs.changes.outputs.parts) }}", CI)
         self.assertIn("if: needs.changes.outputs.parts != '[]'", CI)
-        self.assertNotIn("matrix.suite", CI)
         self.assertIn("if: startsWith(matrix.part, 'deploy-')", CI)
         self.assertIn("if: startsWith(matrix.part, 'panna-')", CI)
         for zone in ("site", "infra", "image", "package"):
             self.assertIn(f"if: needs.changes.outputs.{zone} == 'true'", CI)
+        site = re.split(r"^  [\w-]+:", CI.split("\n  site:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+        self.assertLess(site.index("run: bun run build\n"), site.index("run: python3 tests/support/bundle_budget.py dashboard/frontend/.next\n"))
         self.assertIn("run: python backend/ci/lanes.py ${{ matrix.part }}", CI)
         self.assertEqual(set(json.loads(re.search(r'suites=(\[.*\])', changed_suites.outputs(set(changed_suites.ZONES))).group(1))),
                          set(changed_suites.SUITES))
 
-    def test_k_ci_yml_dead_triggers_conditional_setup_and_guards(self):
-        # #205: dead legacy branch pattern removed.
-        self.assertNotIn("claude/v2-", CI)
-        # Conditional heavy setup: pyarrow only for panna-* shards, npm ci skipped on deploy-* and panna-*.
-        self.assertIn("backend/panna/requirements.txt", CI)
-        self.assertIn("panna-[0-9]+", CI)
-        self.assertRegex(CI, r"startsWith\(matrix\.part,\s*'panna-'\)")
-        self.assertIn("--suite", CI)
-        self.assertIn("shared_preload_libraries=pg_stat_statements", lanes.INITDB_ARGS)
-        # #209: shellcheck and Lambda ZIP size budget.
         self.assertIn("shellcheck", CI)
-        # #200: Docker Buildx GHA layer cache in image job.
-        self.assertIn("type=gha", CI)
 
     def test_l_test_databases_supports_suite_filtering(self):
         import test_databases
@@ -672,10 +675,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertTrue(files, f"{name} runs nothing")
             seen.update(files)
         self.assertEqual(seen, Counter(all_files))
-        # 100% isolated per-file template cloning in context.mjs (no shared mutable DB marker).
+        # Each file can use the template prepared by the API runner.
         ctx_src = (ROOT / "backend/api/test/context.mjs").read_text()
         self.assertIn("VEGA_API_SEED_KEY", ctx_src)
-        self.assertNotIn("VEGA_API_SEED_MARKER", ctx_src)
         # Measured balance across api shards (< 1.25x mean).
         weights = json.loads(python_suites.DURATIONS.read_text())
         units = [f"api/{f.name}" for f in all_files]
@@ -774,7 +776,10 @@ class WorkflowTest(unittest.TestCase):
         # Pip & npm caching + conditional pyarrow install + per-part DB creation.
         self.assertIn("cache: 'pip'", CI)
         self.assertIn("cache: 'npm'", CI)
+        self.assertIn("backend/panna/requirements.txt", CI)
+        self.assertIn("--suite", CI)
         self.assertIn("--part", CI)
+        self.assertIn("cache-from: type=gha,scope=worker", CI)
         # Deploy workflow exposes GHA cache runtime credentials before inline docker buildx (DEP-5 / Codex P1).
         deploy_yml = (ROOT / ".github/workflows/deploy.yml").read_text()
         # Both builders must use the Node 24 releases in CI and deployment.

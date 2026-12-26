@@ -11,6 +11,7 @@ Synthetic keys and values only: no PannaData row, no real identifier.
     PYTHONPATH=..:. python3 -m unittest -v test_panna_s1      # from backend/tests
 """
 
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -346,7 +347,7 @@ class PannaS1Test(unittest.TestCase):
         self.assertIn(("other", str(mid), "half_time", 1, None, None, None, None, "core.matches", False), [o[:10] for o in obs])
         self.assertEqual(len(obs), 3)
         issued = [o[10] for o in obs if o[0] == "opta"]
-        self.assertTrue(all(i is not None and i.isoformat().startswith("2026-11-20T10:00:00") for i in issued), issued)
+        self.assertEqual(issued, [datetime.fromisoformat(ISSUED[0])] * 2)
         self.assertEqual(self.selection(mid)[:4], ("opta", 1, 1, RULE))
         self.assertEqual(self.opta_link(), [(KEY, mid)])
         self.assertEqual(self.application(), [("published", None, mid, 1, 1, RULE,
@@ -440,7 +441,7 @@ class PannaS1Test(unittest.TestCase):
         self.store.save_matches(batch, edition)
         after = self.parent(mid)
         self.assertEqual((after["ht_home"], after["ht_away"]), (1, 1))
-        self.assertEqual(after["kickoff"].isoformat(), "2026-11-25T20:45:00+00:00")
+        self.assertEqual(after["kickoff"], datetime.fromisoformat(payload["time_utc"]))
         self.assertEqual(after["revision"], revision + 1)  # the kick-off, not the governed cells
         # The same Pitch row again: nothing changes (the governed cells are not compared).
         self.store.save_matches(batch, edition)

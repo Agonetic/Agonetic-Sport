@@ -355,6 +355,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   const Nothing = () => null;
   const h = React.createElement;
   let version = "42";
+  let stale = false;
   const answers = {
     [`sportscore-standings:${LEAGUE}:${SEASON}:42`]: table(),
   };
@@ -388,7 +389,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "./CompetitionSkeleton.jsx": {
         StandingsTableSkeleton: () => h("p", null, "waiting"),
       },
-      "./IfOld.jsx": { __esModule: true, default: Nothing },
+      "./IfOld.jsx": { __esModule: true, default: ({ children }) => stale ? children : null },
       "../hooks/useStaticRender.js": { useHydrated: () => true },
       "./PhoneFold.jsx": { PhoneFoldToggle: Nothing, usePhoneFold: Nothing },
       "./NationalFlag.jsx": { __esModule: true, default: Nothing },
@@ -424,8 +425,19 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   });
   await page.render({ ...props });
   assert.match(page.html(), /6 points/);
+  // A stale page and a pending read both reserve the full table height.
+  stale = true;
+  await page.render({ ...props });
+  assert.match(page.html(), /waiting/);
+  stale = false;
   // Another season is another table: it is waited for.
   await page.render({ ...props, season: "2025/2026" });
+  assert.match(page.html(), /waiting/);
+  // The table was unavailable. Keep its place while the fixtures are fetched.
+  answers[`sportscore-standings:${LEAGUE}:2025/2026:43`] = table({ season: "2025/2026", tables: [] });
+  await page.render({ ...props, season: "2025/2026" });
+  assert.doesNotMatch(page.html(), /waiting/);
+  await page.render({ ...props, season: "2025/2026", fixturesLoading: true });
   assert.match(page.html(), /waiting/);
 });
 

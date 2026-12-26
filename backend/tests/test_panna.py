@@ -9,7 +9,9 @@ with the real schemas; no PannaData row is in this repository.
     PYTHONPATH=backend python3 -m unittest -v test_panna      # from backend/tests, or -s backend/tests
 """
 
+from contextlib import redirect_stderr, redirect_stdout
 import datetime
+import io
 import json
 import math
 import os
@@ -237,8 +239,6 @@ class PannaTest(unittest.TestCase):
                               text=True, timeout=900)
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
-        cls.migrate_out = done.stdout + done.stderr
-        cls.outputs = []
         cls.upstream = h.Upstream()
         cls.tmp = tempfile.TemporaryDirectory()
 
@@ -263,6 +263,12 @@ class PannaTest(unittest.TestCase):
         self.scratch = Path(tempfile.mkdtemp(dir=self.tmp.name))
 
     # --- the CLI ---------------------------------------------------------------------------------------------------
+    def check_output(self, text):
+        # Check each command in its own test, even when run alone or after the status check.
+        for value in (SENTINEL, PASSWORD, "Mbappé"):
+            if value in text:
+                self.fail("a fixture value or credential reached the CLI output")
+
     def cli(self, *args, dsn=None, expect=0, timeout=300, wait=True):
         env = {k: v for k, v in os.environ.items() if not k.startswith("V2_")}
         env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
@@ -274,7 +280,7 @@ class PannaTest(unittest.TestCase):
         if not wait:
             return subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
-        self.outputs.append(done.stdout + done.stderr)
+        self.check_output(done.stdout + done.stderr)
         if expect is not None and done.returncode != expect:
             raise AssertionError(f"exit {done.returncode}, expected {expect}\n{done.stdout}\n{done.stderr}")
         return done
@@ -464,14 +470,32 @@ class PannaTest(unittest.TestCase):
             "SELECT l.load_id, l.status, l.conversions, r.schema FROM panna.loads l JOIN panna.streams s USING (stream_id) "
             "JOIN panna.receipts r USING (receipt_id) WHERE s.name = 'events_EPL.parquet' ORDER BY l.load_id").fetchall()
 
+    def probe_events(self, release, expect=0):
+        # Probe the same two files in-process. The load still runs the CLI over
+        # HTTP, and GH278-a to k exercises the probe's paging and redirects.
+        from panna import cli
+
+        assets = []
+        for name in ("opta_fixtures.parquet", "events_EPL.parquet"):
+            path = self.scratch / name
+            data = release[name]
+            path.write_bytes(data)
+            assets.append(dict(name=name, path=str(path), sha256=h.sha256(data), bytes=len(data)))
+        manifest = self.scratch / "release.json"
+        manifest.write_text(json.dumps({"assets": assets}))
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+            code = cli.main(["probe", "--as-of", AS_OF, "--manifest", str(manifest), "--scratch", str(self.scratch)])
+        self.check_output(output.getvalue() + errors.getvalue())
+        self.assertEqual(code, expect, output.getvalue())
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
     def test_GH278_am_integers_stored_as_doubles_load_exactly_and_keep_their_source_type(self):
         rows = epl_double_rows()
         release = release_g1()
         release["events_EPL.parquet"] = h.parquet_bytes(rows, DOUBLE_SCHEMA, row_group_size=7)
         self.upstream.serve(RELEASE, release)
-        probe = self.cli("probe", "--as-of", AS_OF, "--release", RELEASE, "--asset", "opta_fixtures.parquet",
-                         "--asset", "events_EPL.parquet")
-        reported = {line["name"]: line for line in self.lines(probe) if line.get("event") == "object"}["events_EPL.parquet"]
+        probe = self.probe_events(release)
+        reported = {line["name"]: line for line in probe if line.get("event") == "object"}["events_EPL.parquet"]
         self.assertEqual(reported["outcomes"], {"eligible": 15, "historical": 12})
         self.assertEqual(sorted(reported["conversions"]), sorted(DOUBLE_COLUMNS))
         done = self.run_load("opta_fixtures.parquet", "events_EPL.parquet")
@@ -511,9 +535,8 @@ class PannaTest(unittest.TestCase):
         self.assertEqual(self.count("SELECT count(*) FROM panna_data.opta_events"), 0)
         self.assertEqual(set(error), {"event", "code", "name", "columns"})  # names and counts only, never a value
         self.assertFalse([line for line in self.lines(done) if line.get("event") != "chunk" and "1.5" in json.dumps(line)])
-        probe = self.cli("probe", "--as-of", AS_OF, "--release", RELEASE, "--asset", "opta_fixtures.parquet",
-                         "--asset", "events_EPL.parquet", expect=1)
-        self.assertIn("LOSSY_CONVERSION", probe.stdout)
+        probe = self.probe_events(release, expect=1)
+        self.assertEqual(probe[-1]["refused"], {"events_EPL.parquet": "LOSSY_CONVERSION"})
 
     # --- GH278-x to ac: transport and resumption -------------------------------------------------------------------------
     def relay(self):
@@ -554,7 +577,8 @@ class PannaTest(unittest.TestCase):
         while self.count(events_chunks) < 1 and time.monotonic() < deadline:
             time.sleep(0.05)
         proc.send_signal(signal.SIGKILL)
-        proc.wait()
+        out, err = proc.communicate(timeout=10)
+        self.check_output(out + err)
         written = self.count("SELECT count(*) FROM panna_data.opta_events")
         self.assertGreaterEqual(self.count(events_chunks), 1)
         self.assertLess(written, 69)
@@ -635,10 +659,6 @@ class PannaTest(unittest.TestCase):
         status = self.last(self.cli("status"))
         self.assertEqual(status["datasets"]["opta_events"]["rows"], self.count("SELECT count(*) FROM panna_data.opta_events"))
         self.assertIn("deferred", status["scope"]["opta_fixtures"])
-        for text in self.outputs:
-            self.assertNotIn(SENTINEL, text)
-            self.assertNotIn(PASSWORD, text)
-            self.assertNotIn("Mbappé", text)
 
     # --- GH278.F-a to j: the fixtures' 14 added columns (FAILURE_MODES.md section 9) -------------------------------
     def serve_fixtures(self, rows, schema):

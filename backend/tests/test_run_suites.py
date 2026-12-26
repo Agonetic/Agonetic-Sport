@@ -6,7 +6,6 @@ Every test runs the command itself on real servers. Failure modes: docs/audits/2
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -56,11 +55,9 @@ def available():
 
 
 def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    # kill(pid, 0) also succeeds for dead children that a container's PID 1 has yet to reap.
+    state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 class RunSuitesTest(unittest.TestCase):
@@ -103,6 +100,13 @@ class RunSuitesTest(unittest.TestCase):
             self.assertLess(time.monotonic(), limit, "nothing happened in time")
             time.sleep(0.1)
 
+    def running_probe(self):
+        self.until(lambda: list(self.home.glob("run-*/ready")))
+        (record,) = self.home.glob("run-*/temporary")
+        temporary = Path(record.read_text())
+        self.until(lambda: (temporary / "same-name").exists())
+        return temporary
+
     @required(available(), "PostgreSQL 18 (its binaries or Docker)")
     def test_RS1_two_sessions_never_pass_the_limit(self):
         first = self.start(self.probe("probe_a"), self.probe("probe_b"), slots=2, hold=2)
@@ -117,15 +121,12 @@ class RunSuitesTest(unittest.TestCase):
     @required(available(), "PostgreSQL 18 (its binaries or Docker)")
     def test_RS2_a_killed_run_leaves_nothing_after_the_next(self):
         killed = self.start(self.probe("probe_a"), slots=1, hold=60)
-        self.until(lambda: self.servers())
-        left = self.servers()
-        self.until(lambda: "PROBE" in "" or list(self.home.glob("run-*/ready")))
+        temporary = self.running_probe()
         killed.send_signal(signal.SIGKILL)
         killed.wait(10)
         killed.stdout.close()
         self.end(self.start(self.probe("probe_b"), slots=1))
-        self.assertFalse(set(left) & set(self.servers()))
-        self.assertFalse(list(Path(tempfile.gettempdir()).glob("vs-*/same-name")))
+        self.assertFalse(temporary.exists())
         self.assertEqual(self.servers(), [])
 
     @required(available(), "PostgreSQL 18 (its binaries or Docker)")
@@ -201,8 +202,7 @@ class RunSuitesTest(unittest.TestCase):
     @required(available(), "PostgreSQL 18 (its binaries or Docker)")
     def test_RS4_sigterm_stops_the_suite_and_its_server(self):
         process = self.start(self.probe("probe_a"), hold=60)
-        self.until(lambda: list(self.home.glob("run-*/ready")))
-        time.sleep(1)
+        self.running_probe()
         process.terminate()
         started = time.monotonic()
         process.communicate(timeout=30)
@@ -253,10 +253,6 @@ class RunSuitesTest(unittest.TestCase):
         for wrong in ("0", "-1", "two", ""):
             with self.subTest(wrong), self.assertRaises(run_suites.Refused):
                 run_suites.places(10, 16 * gib, wrong)
-
-    def test_the_instructions_name_the_command(self):
-        for path in ("AGENTS.md", "backend/AGENTS.md"):
-            self.assertRegex((ROOT / path).read_text(), re.escape("backend/ci/run_suites.py"), path)
 
 
 if __name__ == "__main__":

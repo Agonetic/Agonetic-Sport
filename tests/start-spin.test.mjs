@@ -1,5 +1,5 @@
-// A page whose files are late (docs/audits/2026-12-26/FAILURE_MODES_START_SPIN.md, SP-1 to SP-5): the layout under every
-// page, with React's real server and React's real hydration on a page of a few tags.
+// A late layout file (docs/audits/2026-12-26/FAILURE_MODES_START_SPIN.md, SP-1 to SP-5) or router file (SP-6).
+// Exercise the real React server and hydration on a page of a few tags.
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -143,3 +143,48 @@ for (const late of ["Consent", "ThemeRecovery", "Providers", "PlanPreview", "I18
       if (before.document === undefined) delete globalThis.document;
     }
   });
+
+test("SP-6: a late router file above the layout does not keep restarting hydration", async () => {
+  // The App Router ships Next's copy of React. No boundary in our layout can catch a wait above it.
+  const next = local("next/dist/compiled/react");
+  const h = next.createElement;
+  const { renderToString } = local("next/dist/compiled/react-dom/server.edge");
+  let starts = 0, live = 0, release;
+  const file = new Promise((done) => { release = done; });
+  const LayoutRouter = next.lazy(() => file);
+  const Router = ({ children }) => {
+    starts++;
+    return next.useDeferredValue(children, children);
+  };
+  const Layout = () => {
+    next.useEffect(() => { live++; }, []);
+    return h("html", null, h(next.Suspense, null, h("body", null, h("main", null, "page"))));
+  };
+  const { document, window } = dom(renderToString(h(Router, null, h(Layout))));
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { document, window });
+  let drawing;
+  try {
+    const { hydrateRoot } = local("next/dist/compiled/react-dom/client");
+    const errors = [];
+    starts = 0;
+    drawing = hydrateRoot(document, h(Router, null, h(LayoutRouter)), {
+      onRecoverableError: (error) => errors.push(error.message),
+    });
+    for (let i = 0; i < 100 && !starts; i++) await pause(10);
+    await pause(150);
+    assert.ok(starts > 0 && starts < 12, `the router started ${starts} times in 150 ms`);
+    assert.equal(live, 0);
+    release({ default: Layout });
+    for (let i = 0; i < 100 && !live; i++) await pause(10);
+    assert.equal(live, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    release({ default: Layout });
+    drawing?.unmount();
+    await pause(20);
+    Object.assign(globalThis, before);
+    if (before.window === undefined) delete globalThis.window;
+    if (before.document === undefined) delete globalThis.document;
+  }
+});

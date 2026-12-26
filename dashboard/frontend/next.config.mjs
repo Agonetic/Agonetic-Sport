@@ -150,9 +150,9 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Let smaller shared modules stay in their own chunks across lazy-loaded pages. With the match and club pages
-    // bringing their profile's code (MatchPage.jsx, ClubPage.jsx), 9,000 made copies that passed CI's JavaScript budget
-    // by 14 KB; 7,000 leaves 15 KB, for seven to nine more small files a page.
+    // Next 16.5 measures chunks after minification by default. Keep the 7 KB threshold in unminified
+    // bytes as in 16.4 so shared modules stay in their own chunks across lazy pages.
+    turbopackMinifyBeforeChunking: false,
     turbopackChunking: { minChunkSize: 7_000 },
   },
   devIndicators: false,

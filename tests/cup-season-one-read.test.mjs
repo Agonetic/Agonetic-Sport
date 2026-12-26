@@ -1,4 +1,4 @@
-// A cup's season in one read (docs/audits/2026-12-26/FAILURE_MODES_WHOLE_SEASON.md, WS-1 to WS-6): its reader
+// A cup's season in one read (docs/audits/2026-12-26/FAILURE_MODES_WHOLE_SEASON.md: the numbers in the names): its reader
 // (cup-worker-client.js) names no manifest, and its fixtures came fifty at a time, each page waiting for the one before.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ const ROWS = Array.from({ length: 281 }, (_, i) => ({
 const refused = (status) => Response.json({ ok: false, error: { code: "X", retry: false } }, { status });
 
 /** The API as it is in production: the season in one answer (or `season`, a status), its pages, and the saved edition. */
-function api(t, { season = 200, saved = null, pages = true } = {}) {
+function api(t, { season = 200, saved = null, pages = true, down = 500 } = {}) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
     const u = new URL(String(url), "https://api.test");
@@ -22,7 +22,7 @@ function api(t, { season = 200, saved = null, pages = true } = {}) {
     if (u.pathname === "/api/fixtures/season")
       return season === 200 ? Response.json({ data: { matches: ROWS }, meta: { generation: "7", count: ROWS.length } })
         : typeof season === "number" ? refused(season) : season();
-    if (u.pathname !== "/api/fixtures" || !pages) return refused(500);
+    if (u.pathname !== "/api/fixtures" || !pages) return refused(down);
     const limit = Number(u.searchParams.get("limit")), start = Number(u.searchParams.get("cursor") || 0);
     return Response.json({ data: { matches: ROWS.slice(start, start + limit) }, pagination: { limit, generation: "7", nextCursor: start + limit < ROWS.length ? String(start + limit) : null } });
   });
@@ -52,7 +52,9 @@ test("WS-3 a base that could not give the season whole is asked for its pages", 
   for (const status of [500, 503]) {
     const server = api(t, { season: status });
     assert.equal((await read()).matches.length, 281, String(status));
-    assert.equal(server.asked("/api/fixtures?").length, 6);
+    // The small pages at once: twelve of twenty-five.
+    assert.equal(server.asked("/api/fixtures?").length, 12);
+    assert.ok(server.asked("/api/fixtures?").every((url) => /limit=25/.test(url)));
     t.mock.restoreAll();
   }
 });
@@ -60,6 +62,18 @@ test("WS-3 a base that could not give the season whole is asked for its pages", 
 test("WS-4 nothing answers: the saved edition stands, as before", async (t) => {
   api(t, { season: 503, pages: false, saved: { matches: ROWS.slice(0, 3), rounds: {} } });
   assert.equal((await read()).matches.length, 3);
+});
+
+test("WS-9 an API that is down is not asked more than before: two reads of the fixtures, not three", async (t) => {
+  const server = api(t, { season: 503, pages: false, down: 503 });
+  await assert.rejects(read(), /HTTP 503/);
+  assert.deepEqual(server.asked("/api/fixtures").map((url) => url.replace(/\?.*limit=/, " ").replace(/\?.*/, "")), ["/api/fixtures/season", "/api/fixtures 25"]);
+});
+
+test("WS-10 the edge has no room (429): nothing is asked another way", async (t) => {
+  const server = api(t, { season: () => Response.json({}, { status: 503, headers: { "retry-after": "60" } }), saved: { matches: ROWS.slice(0, 3), rounds: {} } });
+  assert.equal((await read()).matches.length, 3);
+  assert.equal(server.asked("/api/fixtures").length, 1);
 });
 
 test("WS-5 an answer that is not a season is not shown as one", async (t) => {

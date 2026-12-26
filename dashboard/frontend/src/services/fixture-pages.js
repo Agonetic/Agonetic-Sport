@@ -80,6 +80,7 @@ export async function competitionFixturePreview(
 // leaving cancels it.
 const seasons = createResourceCache({ maxEntries: 24 });
 const SEASON_UNSERVED = Symbol("season read unserved");
+const SEASON_UNAVAILABLE = Symbol("season read unavailable");
 const otherPublication = () =>
   Object.assign(new Error(PUBLICATION_UNAVAILABLE), {
     code: "PUBLICATION_CHANGED",
@@ -126,7 +127,7 @@ async function readSeason(league, season, generation, signal) {
     return SEASON_UNSERVED;
   // Read for no manifest, a base that could not give the whole season is asked for its pages, as it always was.
   if (!generation && response.status >= 500 && !wasPublicApiThrottle(response))
-    return SEASON_UNSERVED;
+    return SEASON_UNAVAILABLE;
   if (response.status === 409) throw otherPublication();
   if (!response.ok)
     throw new Error("Données indisponibles (HTTP " + response.status + ").");
@@ -213,14 +214,18 @@ export async function completeFixtures(
   }
   // A cup's reader names no manifest (cup-worker-client.js): its season came fifty matches at a time, each page waiting
   // for the one before it (five for the Champions League, nine for the Conference League).
+  let unavailable = false;
   if (!pages && !manifest && !day && league && season) {
     const read = await readSeason(league, season, null, signal);
-    if (read !== SEASON_UNSERVED) pages = read;
+    unavailable = read === SEASON_UNAVAILABLE;
+    if (!unavailable && read !== SEASON_UNSERVED) pages = read;
   }
   if (!pages) {
     try {
       pages = await readPages("/api/fixtures", filters, fetch, {
         signal,
+        // An API in trouble is not asked more than before: its second read is the small page the pages would try next.
+        unavailable,
         ...(held && { expectedGeneration: held }),
       });
     } catch (error) {

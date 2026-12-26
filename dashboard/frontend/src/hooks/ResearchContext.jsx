@@ -134,11 +134,15 @@ export function ResearchProvider({ children, initialState }) {
       })),
     [update],
   );
-  const isFavorite = useCallback(
-    (kind, id) =>
-      currentList.entries.some((item) => item.kind === kind && item.id === id),
-    [currentList],
-  );
+  // Every bookmark checks the same list. Clubs and nations can share a team id.
+  const isFavorite = useMemo(() => {
+    const byKind = new Map();
+    for (const { kind, id } of currentList.entries) {
+      if (!byKind.has(kind)) byKind.set(kind, new Set());
+      byKind.get(kind).add(id);
+    }
+    return (kind, id) => byKind.get(kind)?.has(id) ?? false;
+  }, [currentList.entries]);
   const isComparing = useCallback(
     (entry) =>
       data.comparison.some(

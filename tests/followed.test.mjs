@@ -186,6 +186,26 @@ test("F14: rows with no grades leave the top alone, but a cleared grade leaves t
   assert.equal(best(), null);
 });
 
+test("F3: missing club figures skip the first update but clear an earlier title chance", async (t) => {
+  const clubs = Array.from({ length: 100 }, (_, i) => club(`t_${i}`));
+  const { tab, stats } = await mountFollow(t, research(clubs));
+  await tab.fire((e) => e.props.className?.includes("follow-more"));
+  const { onKnown } = tab.find((e) => e.props.entry?.id === "t_99").props;
+  const before = stats.commits;
+  await React.act(() => {
+    for (const { id } of clubs) onKnown(id, null);
+  });
+  assert.equal(stats.commits, before);
+
+  const top = () => tab.find((e) => e.props.className === "follow-top");
+  await React.act(() => onKnown("t_99", { title: 0.62 }));
+  assert.ok(says("0.62")(top()));
+  await React.act(() => onKnown("t_99", null));
+  assert.equal(top(), null);
+  await React.act(() => onKnown("t_99", { title: 0.37 }));
+  assert.ok(says("0.37")(top()));
+});
+
 test("F14: a grade does not rebuild every player link, new navigation still does", async (t) => {
   const players = Array.from({ length: 100 }, (_, i) => player(`p_${i}`));
   let links = 0;

@@ -353,9 +353,12 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   // What each row learns, for the three figures of the top.
   const [known, setKnown] = useState({});
   const onKnown = useCallback((id, value) => {
-    // A row outside the screen first reports no grades (F14). Only a row
-    // with an earlier result needs to clear it, e.g. after a season change.
-    const next = Array.isArray(value) && !value.length ? undefined : value;
+    // Missing club figures (F3) and offscreen grades (F14) are already
+    // unknown. A later empty report still clears any earlier result.
+    const next =
+      value == null || (Array.isArray(value) && !value.length)
+        ? undefined
+        : value;
     setKnown((now) => (now[id] === next ? now : { ...now, [id]: next }));
   }, []);
   const top = highlights({

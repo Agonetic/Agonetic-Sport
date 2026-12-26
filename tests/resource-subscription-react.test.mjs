@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import v8 from "node:v8";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -527,3 +528,32 @@ test("a failed read is not asked again by the block its end mounts (§ 95)", () 
     await act(() => view.emit("focus"));
     assert.equal(asked, 3, "later, the page's return reads again");
   }));
+
+test("a page left open lets go of its past renders: a read's retry holds none of them", async () => {
+  v8.setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  await withHook(async (f) => {
+    const past = [];
+    let step = 0;
+    // As the site's provider (FootballContext): two reads whose keys change in turn, at each publication and each
+    // page, loaders that use the render's data, and a function that uses both reads.
+    const Page = () => {
+      const data = { step };
+      past.push(new WeakRef(data));
+      const season = f.useResource(`season:${step >> 1}`, async () => data.step);
+      const player = f.useResource(`player:${(step + 1) >> 1}`, async () => data.step);
+      React.useEffect(() => {
+        const again = () => Promise.all([season.retry(), player.retry()]);
+        f.view.addEventListener("again", again);
+        return () => f.view.removeEventListener("again", again);
+      });
+      return null;
+    };
+    for (; step < 40; step++) await f.mount(Page);
+    await new Promise((resolve) => setImmediate(resolve));
+    collect();
+    const held = past.filter((ref) => ref.deref()).length;
+    assert.ok(past.length >= 40);
+    assert.ok(held <= 8, `${held} of ${past.length} renders are still held`);
+  });
+});

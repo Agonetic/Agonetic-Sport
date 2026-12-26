@@ -211,8 +211,95 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     }
   }
 
-  /** The refunds already made on a payment, by us or by hand. */
-  const refundsOf = async (payment) => (await list("refunds", { payment_intent: payment })).filter(({ status }) => status !== "failed" && status !== "canceled");
+  function refundProblem(refund, subscription) {
+    if (refund.status === "succeeded" || refund.status === "pending") return null;
+    log(JSON.stringify({ alert: "billing_review", type: "withdrawal_refund", object: refund.id, subscription }));
+    return new BillingError("PAYMENTS_FAILED");
+  }
+
+  /** A refund can fail after acceptance. A repeat must not promise it again, or pay it out twice. */
+  async function refundsOf(payment, subscription) {
+    const refunds = await list("refunds", { payment_intent: payment });
+    for (const refund of refunds) {
+      if (refund.metadata?.vega_withdrawal !== subscription) continue;
+      const problem = refundProblem(refund, subscription);
+      if (problem) throw problem;
+    }
+    return refunds.filter(({ status }) => status !== "failed" && status !== "canceled");
+  }
+
+  /**
+   * Annual Plus to monthly Pro can leave a negative invoice. Stripe carries that difference forward
+   * on the customer, separate from the payment. Only convert credit traced to this subscription's
+   * prorations. A later debit consumes it first, even if an unrelated credit has since arrived.
+   */
+  function changeCredit(sub, invoices) {
+    const customer = sub.customer.id, currency = sub.currency;
+    const eligible = invoices.filter((i) => i.customer === customer && i.currency === currency &&
+      i.billing_reason === "subscription_update" && i.total < 0 && i.ending_balance < i.starting_balance &&
+      i.lines.data.some((line) => line.amount < 0 && (line.parent?.subscription_item_details?.proration ?? line.proration)));
+    if (!eligible.length) return null;
+    const path = `customers/${customer}/balance_transactions`;
+    const review = () => log(JSON.stringify({ alert: "billing_review", type: "withdrawal_credit", object: sub.id }));
+    async function read() {
+      const expected = new Map(eligible.map((i) => [i.id, Math.min(-i.total, i.starting_balance - i.ending_balance)]));
+      const rows = await list(path);
+      let available = 0, converted = 0, balance = 0, unexpectedDebit = false;
+      for (const row of rows.reverse()) {
+        if (row.currency !== currency || row.customer !== customer) continue;
+        balance = row.ending_balance;
+        if (row.type === "adjustment" && row.metadata?.vega_withdrawal === sub.id) {
+          converted += row.amount;
+          if (row.amount > 0 && balance > 0) unexpectedDebit = true;
+        }
+        if (row.type === "applied_to_invoice" && row.amount < 0 && expected.has(row.invoice)) {
+          available += Math.min(-row.amount, expected.get(row.invoice));
+          expected.delete(row.invoice);
+        } else if (row.amount > 0) available -= row.amount;
+        available = Math.max(0, Math.min(available, -balance));
+      }
+      // Incomplete or ambiguous history must be checked before promising a refund.
+      if (expected.size || !Number.isSafeInteger(available)) throw new BillingError("PAYMENTS_FAILED");
+      return { available, converted, balance, unexpectedDebit };
+    }
+    const adjust = (amount, suffix) => call("POST", path, { amount, currency, metadata: { vega_withdrawal: sub.id } }, `vega-credit-${sub.id}-${suffix}`);
+    return {
+      review,
+      async remaining() {
+        try {
+          return (await read()).available;
+        } catch (error) {
+          review();
+          throw error;
+        }
+      },
+      // Offset the credit only after returning it to the original payment. A lost reply can
+      // be recovered from the ledger even after the Stripe idempotency key has expired.
+      async offset(amount) {
+        try {
+          const current = await read();
+          if (current.converted === amount) {
+            if (current.unexpectedDebit) {
+              await adjust(-amount, "reverse");
+              review();
+            }
+            return;
+          }
+          if (current.converted !== 0 || current.available < amount) return review();
+          const change = await adjust(amount, "refund");
+          // A different invoice may have used credit between the read and the write. Never leave
+          // the customer with a debit in that case. Undo this adjustment only.
+          if (change.ending_balance !== current.balance + amount) {
+            await adjust(-amount, "reverse");
+            review();
+          }
+        } catch (error) {
+          review();
+          throw error;
+        }
+      },
+    };
+  }
 
   /** Stops a subscription at once, for good. The answer may be all that was lost: read again before it is a failure. */
   async function stop({ id, schedule }, reason) {
@@ -234,19 +321,28 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     const payments = [];
     for (const { id, amount_paid, payments: made } of invoices) {
       const payment = made?.data.find(({ status, payment }) => status === "paid" && payment.type === "payment_intent")?.payment.payment_intent;
-      if (payment && amount_paid > 0) payments.push({ invoice: id, payment, left: amount_paid, refunds: await refundsOf(payment) });
+      if (payment && amount_paid > 0) payments.push({ invoice: id, payment, left: amount_paid, refunds: await refundsOf(payment, sub.id) });
     }
     const paid = payments.reduce((sum, { left }) => sum + left, 0);
     const before = payments.flatMap(({ refunds }) => refunds), ours = before.filter(({ metadata }) => metadata?.vega_withdrawal === sub.id);
     const total = (refunds) => refunds.reduce((sum, { amount }) => sum + amount, 0);
     const unused = invoices.reduce((sum, invoice) => sum + unusedPart(invoice, now()), 0);
-    const due = ours.length ? Number(ours[0].metadata.vega_due ?? total(before)) : Math.min(paid, Math.max(0, Math.ceil(unused - 1e-9)));
+    const ordinary = Math.min(paid, Math.max(0, Math.ceil(unused - 1e-9)));
+    const ledger = changeCredit(sub, invoices);
+    const credit = ours.length ? Number(ours[0].metadata.vega_credit ?? 0)
+      : Math.min(paid - ordinary, (await ledger?.remaining()) ?? 0);
+    const due = ours.length ? Number(ours[0].metadata.vega_due ?? total(before)) : ordinary + credit;
     let owed = Math.max(0, due - total(before)), refunded = total(before), refusal = null;
+    let pending = before.some((refund) => refund.status !== "succeeded");
     for (const { invoice, payment, left, refunds } of payments) {
       const amount = Math.min(owed, left - total(refunds));
       if (amount <= 0) continue;
       try {
-        await call("POST", "refunds", { payment_intent: payment, amount, metadata: { vega_withdrawal: sub.id, vega_due: due } }, `vega-withdrawal-${invoice}-${due}`);
+        const metadata = { vega_withdrawal: sub.id, vega_due: due, ...(credit > 0 && { vega_credit: credit }) };
+        const refund = await call("POST", "refunds", { payment_intent: payment, amount, metadata }, `vega-withdrawal-${invoice}-${due}`);
+        refusal = refundProblem(refund, sub.id);
+        if (refusal) break;
+        if (refund.status === "pending") pending = true;
       } catch (error) {
         if (!isRefusal(error)) throw error;
         refusal = error;
@@ -254,6 +350,18 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       }
       owed -= amount;
       refunded += amount;
+    }
+    if (credit > 0 && !refusal && !owed && ledger) {
+      if (pending) ledger.review();
+      else {
+        try {
+          await ledger.offset(credit);
+        } catch (error) {
+          // The card refund has succeeded. An adjustment refused for good needs manual review,
+          // but must not keep the subscription renewing. For a transient error a retry resumes it.
+          if (!isRefusal(error)) throw error;
+        }
+      }
     }
     // The note is read again by a second statement (`withdraw`): what was refused is never said to be done.
     await stop(sub, refusal ? `refund refused, ${reason}` : reason);
@@ -490,7 +598,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         if (!/^withdrawal /.test(last?.cancellation_details?.comment ?? "")) return { outcome: "none" };
         // Sent twice (a second click, an answer lost on the way): the same answer, not « no subscription ».
         const paid = (await list("invoices", { subscription: last.id, status: "paid", expand: ["data.payments"] })).filter(({ amount_paid }) => amount_paid > 0);
-        const refunds = await Promise.all(paid.flatMap(({ payments }) => payments?.data ?? []).filter(({ payment }) => payment.type === "payment_intent").map(({ payment }) => refundsOf(payment.payment_intent)));
+        const refunds = await Promise.all(paid.flatMap(({ payments }) => payments?.data ?? []).filter(({ payment }) => payment.type === "payment_intent").map(({ payment }) => refundsOf(payment.payment_intent, last.id)));
         const refunded = refunds.flat().reduce((sum, { amount }) => sum + amount, 0);
         return { outcome: "done", refunded, paid: paid.reduce((sum, { amount_paid }) => sum + amount_paid, 0), currency: last.currency, again: true };
       }

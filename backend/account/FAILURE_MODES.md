@@ -375,6 +375,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | R3 | A withdrawal after 14 days. | Nothing stopped, nothing refunded, « late »: a person answers. 3 days of margin (weekends, holidays). |
 | R4 | The unused part after a change of plan. | Line by line, never more than was paid. |
 | R5 | A withdrawal after a change of plan, planned or made, or after a refund made by hand in Stripe. | The planned change is dropped, the unused days are given back once, less what was already refunded. |
+| R5 | Switching from annual Plus to monthly Pro leaves money on the next invoice. | Refund the unused time and the remaining credit from that subscription to the card, capped at the original payments. Offset the matching credit once after success. Keep unrelated credit intact. Flag uncertain adjustments and unsuccessful refunds for review. |
 | R6 | A contract of the United Kingdom, from 1 January 2027. | The 14 days run again after a trial and at each yearly renewal (DMCC Act 2024). |
 | R7 | A person holds two subscriptions by accident, and withdraws. | Both are left: the statement does not say which one. When one is past its 14 days, that one goes on and the answer is « late », with what the other gave back: a person answers. |
 | R8 | The money is given back and the subscription stopped, then Stripe, the base or the last answer fails. | « Done » all the same: a cancellation is read again at Stripe before it is called a failure, and the event or the daily run writes the base. |

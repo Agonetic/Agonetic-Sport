@@ -590,6 +590,177 @@ test("R5: after a change of plan, planned or made, the unused days are given bac
   assert.equal(s.stripe.kept.subscriptions.get(sub.id).status, "canceled");
 });
 
+// Paid annual Plus to monthly Pro on the day of purchase. The portal leaves €49.01 on the
+// customer's next invoice, separate from the initial €69 card payment. A real Stripe test clock
+// gives the ledger entry below, including its type and the zero paid on the change invoice.
+async function annualToMonthly(s) {
+  const sub = await s.buy({ plan: "plus", interval: "year" });
+  const held = s.held(sub), item = held.items.data[0], start = s.whole();
+  const owner = s.stripe.kept.customers.get(sub.customer);
+  const original = [...s.stripe.kept.invoices.values()].at(-1);
+  // The initial trial has ended and the annual invoice has been paid.
+  Object.assign(held, { status: "active", trial_end: start });
+  item.current_period_end = start + 365 * DAY;
+  assert.equal(original.amount_paid, 0);
+  s.stripe.bill(sub.id, [{ amount: 6900, period: { start, end: item.current_period_end } }]);
+  const prorated = (amount, end) => ({ amount, period: { start, end }, parent: { type: "subscription_item_details", subscription_item_details: { proration: true } } });
+  s.stripe.bill(sub.id, [prorated(-6900, item.current_period_end), prorated(1999, start + 30 * DAY)]);
+  const change = [...s.stripe.kept.invoices.values()].at(-1);
+  Object.assign(change, { billing_reason: "subscription_update", amount_paid: 0, customer: sub.customer, currency: "eur", total: -4901, starting_balance: 0, ending_balance: -4901, payments: { data: [] } });
+  s.stripe.balanceTransaction(sub.customer, -4901, { type: "applied_to_invoice", invoice: change.id });
+  Object.assign(item, { price: s.price("vega_pro_month"), current_period_end: start + 30 * DAY });
+  await s.change(sub, {});
+  return { sub, owner, change };
+}
+
+test("Withdrawal returns the unused change credit to the card, preserves other credit and stays final on a repeat", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.balanceTransaction(sub.customer, -500); // unrelated credit from support
+  const result = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([result.body.outcome, result.body.refunded, result.body.paid, owner.balance], ["done", 6900, 6900, -500]);
+  assert.equal(s.held(sub).status, "canceled");
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 6900);
+  assert.deepEqual(s.refunds(), [6900]);
+  assert.equal(owner.balance, -500);
+});
+
+test("The unused days of monthly Pro and only the unspent part of its upgrade credit are returned", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.at.offset += 3 * DAY;
+  s.stripe.balanceTransaction(sub.customer, 700, { type: "applied_to_invoice", invoice: "in_elsewhere" });
+  s.stripe.balanceTransaction(sub.customer, -300); // unrelated, even though it arrived last
+  const result = await s.ask("POST", "/account/withdrawal");
+  // 90% of €19.99 rounded up, plus €42.01 still on the account.
+  assert.deepEqual([result.body.refunded, owner.balance], [6001, -300]);
+});
+
+test("A credit consumed in full cannot be replaced with an unrelated credit", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_other" });
+  s.stripe.balanceTransaction(sub.customer, -5500);
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 1999);
+  assert.equal(owner.balance, -5500);
+});
+
+test("A refused card refund never removes the customer's invoice credit", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refuse = (verb, path) => verb === "POST" && path === "refunds" && 400;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.equal(owner.balance, -4901);
+  assert.equal(s.held(sub).status, "canceled");
+});
+
+test("After a lost refund, adjustment or cancellation response, a retry converts the credit once", { skip }, async () => {
+  for (const cut of ["refunds", "balance_transactions", "cancel"]) {
+    const s = await open(), { sub, owner } = await annualToMonthly(s);
+    s.stripe.travel = async (method, path, done) => {
+      if (done && (cut === "cancel" ? method === "DELETE" : method === "POST" && path.endsWith(cut))) throw new Error("lost reply");
+    };
+    await s.ask("POST", "/account/withdrawal");
+    s.stripe.travel = null;
+    s.at.offset += DAY;
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, s.refunds(), owner.balance, s.held(sub).status], ["done", 6900, [6900], 0, "canceled"], cut);
+  }
+});
+
+test("No debit on a changed balance during the refund, and the difference is flagged for review", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.travel = async (method, path, done) => {
+    if (method === "POST" && path === "refunds" && done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_other" });
+  };
+  await s.ask("POST", "/account/withdrawal");
+  assert.equal(owner.balance, 0);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("If the credit is spent during the adjustment itself, undo only this adjustment and flag the difference", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  let spent = false;
+  s.stripe.travel = async (method, path, done) => {
+    if (!spent && method === "POST" && path.endsWith("balance_transactions") && !done) {
+      spent = true;
+      s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
+    }
+  };
+  await s.ask("POST", "/account/withdrawal");
+  assert.equal(spent, true);
+  assert.equal(owner.balance, 0);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
+});
+
+test("Without evidence of a matching credit, leave other credits alone and ask for review", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  [...s.stripe.kept.balanceTransactions.values()][0].invoice = "in_unrelated";
+  const reply = await s.ask("POST", "/account/withdrawal");
+  assert.equal(reply.code, "PAYMENTS_FAILED");
+  assert.deepEqual([s.refunds(), owner.balance], [[], -4901]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("Two concurrent withdrawals of a changed subscription refund and offset its credit only once", { skip }, async () => {
+  const s = await open(), { owner } = await annualToMonthly(s);
+  await Promise.all([s.ask("POST", "/account/withdrawal"), s.ask("POST", "/account/withdrawal")]);
+  const reply = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([reply.body.refunded, s.refunds(), owner.balance], [6900, [6900], 0]);
+});
+
+test("A refund that returns an unsuccessful status does not consume any change credit or claim success", { skip }, async () => {
+  for (const status of ["failed", "canceled", "requires_action"]) {
+    const s = await open(), { sub, owner } = await annualToMonthly(s);
+    s.stripe.refundStatus = status;
+    const reply = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([reply.code, owner.balance, s.held(sub).status], ["PAYMENTS_FAILED", -4901, "canceled"]);
+    assert.match(s.logs.join("\n"), /billing_review.*refund/);
+  }
+});
+
+test("A pending refund is flagged for review before any credit is removed", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refundStatus = "pending";
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([owner.balance, s.held(sub).status, s.refunds()], [-4901, "canceled", [6900]]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("A repeat after Stripe later rejects a withdrawal refund is left to support", { skip }, async () => {
+  for (const status of ["failed", "canceled", "requires_action"]) {
+    const s = await open();
+    await s.buy({ plan: "pro" });
+    const first = await s.ask("POST", "/account/withdrawal");
+    assert.equal(first.body.refunded, 1999);
+    [...s.stripe.kept.refunds.values()][0].status = status;
+    const next = await s.ask("POST", "/account/withdrawal");
+    assert.equal(next.code, "PAYMENTS_FAILED");
+    assert.equal(s.stripe.kept.refunds.size, 1);
+    assert.match(s.logs.join("\n"), /billing_review.*refund/);
+  }
+});
+
+test("A permanent adjustment error after a card refund cannot leave renewal active", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refuse = (method, path) => method === "POST" && path.endsWith("/balance_transactions") && 403;
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], -4901, "canceled"]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("A lost answer to a concurrent adjustment still unwinds any debit on retry", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.travel = async (method, path, done) => {
+    if (method !== "POST" || !path.endsWith("balance_transactions")) return;
+    if (!done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
+    else throw new Error("reply lost");
+  };
+  await s.ask("POST", "/account/withdrawal");
+  s.stripe.travel = null;
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
 test("R6: in the United Kingdom, from 2027, the 14 days run again after a trial and at each yearly renewal", () => {
   const at = Date.UTC(2027, 1, 1) / 1000;
   const sub = (terms, interval, more) => ({ start_date: at, trial_end: null, metadata: { vega_terms: terms }, items: { data: [{ price: { recurring: { interval } }, current_period_start: at + 365 * DAY }] }, ...more });

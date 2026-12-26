@@ -320,7 +320,9 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 
 - `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
   for the correct mode. The service creates and updates customers, Checkout sessions, billing portal sessions,
-  subscriptions and refunds. It can release a subscription schedule. It reads prices, portal configurations,
+  subscriptions and refunds. It can release a subscription schedule. A withdrawal after a change of plan can
+  read and offset customer invoice credit through `/v1/customers/{id}/balance_transactions`. This is a customer
+  adjustment and needs no access to bank transfers or payouts. It reads prices, portal configurations,
   invoices with their payments, and refunds. Include any dependencies Stripe requires. It never needs to edit
   products, prices, tax settings or webhook destinations. Check purchases, changes and withdrawals in the sandbox
   with the same permissions before deploying.
@@ -350,6 +352,12 @@ The destination listens for the events listed in `BILLING_EVENTS`. Enable additi
 their handler. A `billing_review` warning in the account logs includes the Stripe event type and references to look
 up in the Dashboard. Check disputes, early fraud warnings, failed invoice finalizations and refunds there.
 A partial refund or a warning alone does not remove access. Check the latest subscription before intervening.
+
+On a `withdrawal_credit` alert, compare the subscription's negative change invoice, the customer's invoice balance
+transactions and the original card refund in Stripe. The customer may have been refunded already. Check whether
+the refund succeeded and how much of that specific credit is still available before reconciling it. Preserve
+unrelated credits. For a `withdrawal_refund` alert, check the refund status and any action Stripe requests before
+answering the customer. A reply to a withdrawal receipt goes to the same support address as the terms of sale.
 
 **5. The test.** `/offres` exists only while `VEGA_PAYWALL=on` (section 6): turn it on for the time of the test. With an
 account that is not a founder's, buy Plus with the card `4242 4242 4242 4242`, any date to come, any code. Then: the page says

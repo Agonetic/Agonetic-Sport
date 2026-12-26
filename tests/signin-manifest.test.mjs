@@ -20,7 +20,9 @@ async function visit(t, accounts = true) {
     pending = [];
   t.mock.method(globalThis, "fetch", async (input, options) => {
     const url = new URL(input, "https://site.test");
-    calls.push([options?.method || "GET", url.pathname, url.searchParams.get("season")]);
+    const requestedSeason = options?.body ? JSON.parse(options.body).season : url.searchParams.get("season");
+    calls.push([options?.method || "GET", url.pathname, requestedSeason]);
+    if (url.pathname === "/api/fantasy/sync") return Response.json({ ok: false });
     if (url.pathname === "/api/rankings/power") return Response.json({ rows: [{ id: "t_abcdef", name: "Test Club" }] });
     return new Promise((resolve) => pending.push(resolve));
   });
@@ -119,4 +121,23 @@ test("accounts off leaves the not-found page outside the stores", async (t) => {
   });
   assert.equal(drawn, true);
   assert.deepEqual(page.calls, []);
+});
+
+test("a stale linked squad waits for the season, even when the form opened first", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await visit(t);
+  window.localStorage = { getItem: (key) => (key === "vega.fantasy.v1" ? JSON.stringify({ fpl: "42" }) : null) };
+  await page.go("/connexion", "connexion");
+  const tick = async () => {
+    await page.act(() => t.mock.timers.tick(2000));
+    await page.act(() => setImmediate());
+  };
+  await tick();
+  assert.deepEqual(page.calls, [["GET", "/api/dashboard/manifest", null]]);
+  await page.answer(Response.json(catalogue));
+  await tick();
+  assert.deepEqual(
+    page.calls.filter(([method]) => method === "POST"),
+    [["POST", "/api/fantasy/sync", season]],
+  );
 });

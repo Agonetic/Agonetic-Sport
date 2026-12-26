@@ -17,8 +17,10 @@
 //  H1 The home's strip has its places, its script in the server's HTML only, and still opens on its anchor: the anchor
 //     script looks for the strip right before itself.
 //  M1 The match page leaves its places as soon as the kick-off has passed, whatever the base says: it says « not started »
-//     until the result (seen on 26 December 2026), and the page then showed the hour until its code ran. Before the
-//     kick-off, and once the match is over, it has neither places nor script.
+//     until the result (seen on 26 December 2026), and the page then showed the hour until its code ran. Once the match
+//     is over, it has neither places nor script.
+//  M2 A page drawn before the kick-off is kept, and given once more to whoever opens it during the match: it has its
+//     places and its script too. They take no room and change nothing on screen until the script writes a score.
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -240,9 +242,25 @@ test("M1 the match page has its places from the kick-off, also while the base sa
     assert.match(html, /__vegaLiveFirst/, status);
     assert.match(html, status === "in_play" ? /scoreboard-upcoming">—</ : /scoreboard-upcoming">\d\d:\d\d</, "what shows until the score comes");
   }
-  const before = await matchHeader({ ...match, status: "not_started" }, NOW - 41 * MIN);
-  assert.match(before, /scoreboard-upcoming">\d\d:\d\d</);
-  assert.doesNotMatch(before, /live-first|__vegaLiveFirst/);
   const over = await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 2 }, away: { ...match.away, score: 0 } }, NOW + 120 * MIN);
   assert.doesNotMatch(over, /live-first|__vegaLiveFirst/);
+});
+
+test("M2 the match page drawn before the kick-off: places that take no room, the script, the hour and « upcoming »", async () => {
+  const side = (id) => ({ id, name: id, score: null });
+  const match = { id: "m_live01", season: "2026/2027", leagueId: "l_live01", date: "2026-12-26", timeUtc: new Date(NOW + MIN).toISOString(), home: side("t_home01"), away: side("t_away01"), shots: [], stats: [], status: "not_started" };
+  const html = await matchHeader(match, NOW);
+  assert.match(html, /scoreboard-upcoming">\d\d:\d\d</);
+  assert.match(html, /<em>À venir<\/em>/);
+  const places = [...html.matchAll(/<(?:em|span|strong)[^>]*data-live-first="m_live01"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(places.length, 4);
+  assert.ok(places.every((place) => place.includes("hidden") && place.includes("data-ahead")), "hidden, and marked as ahead of the match");
+  assert.match(html, new RegExp(`\\(.*__vegaLiveFirst[^]*\\[${NOW + MIN}\\]`));
+  // No kick-off known: as before.
+  assert.doesNotMatch(await matchHeader({ ...match, timeUtc: null }, NOW), /live-first|__vegaLiveFirst/);
+  const css = await fs.readFile(path.join(root, "dashboard/frontend/src/match-analysis.css"), "utf8");
+  const reserve = [...css.matchAll(/:has\((?:> )?\[data-live-first\][^{~]*\{/g)].map((m) => m[0]);
+  assert.equal(reserve.length, 5);
+  assert.ok(reserve.every((rule) => rule.includes(":not([data-ahead][hidden])")), "no room kept before the match");
+  assert.match(css, /~ \.scoreboard-countdown,\s*\.match-status > \[data-live-first\]:not\(\[hidden\]\) ~ em \{\s*display: none;/);
 });

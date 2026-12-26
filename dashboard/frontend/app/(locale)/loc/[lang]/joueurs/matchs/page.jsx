@@ -1,5 +1,6 @@
 import "../../../../../../src/research.css";
 import Page from "../../../../../../src/views/PlayerMatchesPage.jsx";
+import Providers from "../../../../../providers.jsx";
 import {
   DEFAULT_LANGUAGE,
   normalizeLanguage,
@@ -26,4 +27,11 @@ export async function generateMetadata({ params }) {
   };
 }
 
-export default Page;
+// Without data of its own, it waits for the layout's manifest; a season's list has its page with it (./e/[id]).
+export default function PlayerMatchesShell() {
+  return (
+    <Providers scoped>
+      <Page />
+    </Providers>
+  );
+}

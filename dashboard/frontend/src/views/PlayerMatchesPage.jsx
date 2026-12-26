@@ -1,29 +1,39 @@
 "use client";
 import "../player-profile-redesign.css";
 
-import React from "react";
+import React, { useMemo } from "react";
 import BackLink from "../components/BackLink.jsx";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import Layout from "../components/Layout.jsx";
 import { MatchLink } from "../components/MatchLink.jsx";
-import { AsyncState, Empty } from "../components/UI.jsx";
+import IfOld from "../components/IfOld.jsx";
+import { AsyncState, Empty, Skeleton } from "../components/UI.jsx";
 import PageFeedback from "../components/PageFeedback.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { useHydrated, useStaticQuery } from "../hooks/useStaticRender.js";
+import { currentPlayerSeason } from "../services/actor-reads.js";
 import { nationalTeamName } from "../services/national-flags.js";
 import { playerCareerGroups } from "../services/player-career.js";
 import { matchExternalUrl } from "../services/player-competition-matches.js";
+import { playerMatchesKey } from "../services/player-matches-page.js";
 import {
   playerHistoryInPeriod,
   playerSeasonGroups,
   playerSeasonLog,
 } from "../services/player-season-history.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
-import { useResource } from "../services/resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
+import { cachedResource, useResource } from "../services/resources.js";
 import {
   loadPlayerHistory,
   playerHistoryKey,
 } from "../services/scouting-history.js";
+import {
+  aggregateSeason,
+  finishedAppearances,
+} from "../services/season-player.js";
+import { addUefaNationsSnapshot } from "../services/uefa-nations-snapshot.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 // Its import registers the page's French texts (opened directly, nothing else does).
@@ -81,6 +91,7 @@ function MatchResults({ rows, matches, label, season }) {
               {match ? (
                 <MatchLink
                   match={match}
+                  imagesAfterCode
                   externalHref={matchExternalUrl(match)}
                   nationalTeams={isNationalTeamCompetition(
                     match.leagueId || row.leagueId,
@@ -169,8 +180,26 @@ function CareerMatches({ seasons, id, group, matchKey }) {
   );
 }
 
+/** The season the page's HTML was made with (server/player-matches-bootstrap.js), shown until the list is read. */
+function useSentSeason(id, season) {
+  const bootstrap = useResourceBootstrap();
+  const key = playerMatchesKey(id, season);
+  const read = bootstrap?.resources?.[key];
+  const old = useHydrated() && Date.now() > bootstrap?.resourceUntil?.[key];
+  const entry = useMemo(() => {
+    if (!read) return null;
+    const data = addUefaNationsSnapshot(read, id, season);
+    return {
+      season,
+      data,
+      profile: aggregateSeason(finishedAppearances(data), id),
+    };
+  }, [read, id, season]);
+  return old ? null : entry;
+}
+
 export default function PlayerMatchesPage({ currentRows } = {}) {
-  const params = useSearchParams();
+  const params = useStaticQuery(useSearchParams());
   const f = useFootball();
   const { td } = useI18n();
   const id = params.get("id") || "";
@@ -189,15 +218,31 @@ export default function PlayerMatchesPage({ currentRows } = {}) {
   const selectedSeason = groupSeason(groupKey);
   const season = selectedSeason || params.get("season") || f.season;
   const valid = /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id);
-  const history = useResource(
+  const sent = useSentSeason(id, season);
+  const read = useResource(
     playerHistoryKey(f.manifest, id, career ? undefined : season),
     ({ signal }) =>
       loadPlayerHistory(f.manifest, id, {
         signal,
         season: career ? undefined : season,
+        // The one the page just brought is not asked again.
+        cachedSeason: (value) =>
+          currentPlayerSeason(
+            {
+              manifest: f.manifest,
+              season,
+              data: cachedResource(playerMatchesKey(id, season)),
+            },
+            id,
+            value,
+          ),
       }),
     valid && currentRows === undefined && (!career || validCareer),
   );
+  const history =
+    !career && !read.value && sent
+      ? { ...read, loading: false, error: null, value: [sent] }
+      : read;
   const back = new URLSearchParams(params.toString());
   back.delete("matchGroup");
   back.delete("matchCompetition");
@@ -254,17 +299,22 @@ export default function PlayerMatchesPage({ currentRows } = {}) {
                 matchKey={careerKey}
               />
             ) : (
-              <HistoryMatches
-                seasons={playerHistoryInPeriod(
-                  seasons,
-                  id,
-                  f.filters?.advanced,
-                )}
-                id={id}
-                groupKey={groupKey}
-                competitionKey={competitionKey}
-                season={season}
-              />
+              <>
+                <IfOld resource={playerMatchesKey(id, season)}>
+                  <Skeleton />
+                </IfOld>
+                <HistoryMatches
+                  seasons={playerHistoryInPeriod(
+                    seasons,
+                    id,
+                    f.filters?.advanced,
+                  )}
+                  id={id}
+                  groupKey={groupKey}
+                  competitionKey={competitionKey}
+                  season={season}
+                />
+              </>
             )
           }
         </AsyncState>

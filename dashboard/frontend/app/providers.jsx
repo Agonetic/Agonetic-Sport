@@ -38,6 +38,7 @@ const DIRECTORY_BOOTSTRAPPED_PATHS = new Set([
   "/archives",
   "/clubs",
   "/joueurs",
+  "/joueurs/matchs",
 ]);
 
 function routeHasServerBootstrap(rawPathname) {

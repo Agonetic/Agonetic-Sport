@@ -136,11 +136,12 @@ def find(matches, others, taken=(), strangers=None):
         if len(keys) < 2:
             return keys
         if day not in indexes:
-            index = indexes[day] = defaultdict(list)
+            # Separate home and away so the index needn't retain a (side, hint) tuple for every entry.
+            index = indexes[day] = defaultdict(list), defaultdict(list)
             for key in keys:
-                for hint in _hints(others[key], prefixes):
-                    index[hint].append(key)
-        return {key for hint in _hints(one, prefixes) for key in indexes[day].get(hint, ())}
+                for side, hint in _hints(others[key], prefixes):
+                    index[side][hint].append(key)
+        return {key for side, hint in _hints(one, prefixes) for key in indexes[day][side].get(hint, ())}
 
     found, names = {}, {}
     for key, one in matches.items():

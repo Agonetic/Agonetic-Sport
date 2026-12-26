@@ -117,6 +117,34 @@ class Finding(unittest.TestCase):
         stored[6] = self.game("Czech Republic", "Bristol United", -1)
         self.assertEqual(same_match.find({1: file}, stored), {})
 
+    def test_shortlist_keeps_every_ranked_pair_even_the_runners_up(self):
+        labels = ("", "東京", "FC", "FC FC", "123", "123 FC", "Bodø", "Bodo", "ACV", "ACV Assen",
+                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2")
+        # Repeat the label on both sides so an unrelated opponent can't mask a missing hint.
+        games = [self.game(label, label) for label in labels]
+        games.extend([self.game("ACV", "Czechia", -1), self.game("ACV", "Czech Republic"),
+                      self.game((), "Away", ids=(0, None)), self.game("Home", (), 1, ids=(0, None)),
+                      self.game("Czechia", "東京", -1), dict(self.game("Czech Republic", "東京"), score=None),
+                      dict(self.game("Zwal", "ACV", 1), score=(2, 1)), dict(self.game("Zwaluw", "ACV Assen"), score=(1, 1)),
+                      self.game("", "Spare", 1)])
+        rows = {i: dict(game, key=i) for i, game in enumerate(games)}
+        rank = same_match._rank
+
+        def record(one, other, strangers):
+            value = rank(one, other, strangers)
+            if value is not None:
+                seen.append((one["key"], other["key"], value))
+            return value
+
+        for strangers in (None, set(), {"Czech Republic"}):
+            expected = [(i, j, value) for i, a in rows.items() for j, b in rows.items()
+                        if i != j and abs((a["day"] - b["day"]).days) <= 1 and (value := rank(a, b, strangers)) is not None]
+            self.assertEqual({value for _, _, value in expected}, set(range(5)))
+            seen = []
+            with patch.object(same_match, "_rank", record):
+                same_match.find(rows, rows, set(rows), strangers)
+            self.assertCountEqual(seen, expected)
+
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class Base(unittest.TestCase):

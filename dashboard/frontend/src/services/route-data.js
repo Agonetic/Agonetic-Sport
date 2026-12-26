@@ -19,6 +19,8 @@ export function publicPathname(pathname) {
     // A competition's and a nation's own static page (proxy.js): still the directory's address, never an entity.
     const listingMatch = /^(\/(?:competitions|nations))\/e\/[^/]+$/.exec(clean);
     if (listingMatch) return listingMatch[1];
+    // A season of a player's matches (services/player-matches-page.js).
+    if (/^\/joueurs\/matchs\/e\/[^/]+$/.test(clean)) return "/joueurs/matchs";
   }
   return clean;
 }

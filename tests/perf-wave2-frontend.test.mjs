@@ -672,6 +672,7 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "next/server": { NextResponse: NextResponseMock },
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
+    "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
     "./src/services/view-pages.js": await import("../dashboard/frontend/src/services/view-pages.js"),
   });
 

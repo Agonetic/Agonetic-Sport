@@ -21,10 +21,8 @@ const pageRoutes = [
         if (rel[0] === "home" || rel[0] === "home-dynamic" || rel[0] === "home-shell") return "/";
         // Entity ISR (`/e/[id]`), a tool's view (`/v/[view]`), soft-nav shell (`/s`), and dynamic override (`/d`) map to
         // their public directory route.
-        const pub =
-          rel.length >= 2 && ["e", "v", "d", "s"].includes(rel[1])
-            ? [rel[0]]
-            : rel;
+        const own = rel.findIndex((part, i) => i > 0 && ["e", "v", "d", "s"].includes(part));
+        const pub = own > 0 ? rel.slice(0, own) : rel;
         return "/" + pub.join("/");
       })
       .filter(Boolean),

@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { compile } from "./support/render-component.mjs";
+import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
 import * as config from "../dashboard/frontend/src/i18n/config.js";
 import * as details from "../dashboard/frontend/src/i18n/details-server.js";
 import * as transfer from "../dashboard/frontend/src/services/transfer.js";
@@ -97,4 +98,43 @@ test("SF-5 an answer kept through an outage is dated when it was read, and not s
 test("SF-6 every language of the site has its file of texts on the server", async () => {
   for (const file of readdirSync(new URL("../dashboard/frontend/public/i18n/tools", import.meta.url)))
     assert.ok((await details.readTextsJson("tools", file.slice(0, -5)))["ask.transfer"], file);
+});
+
+/** The tool as it is drawn for a reader whose plan is `access`, before or after the page's code. */
+function tool(access, code = true) {
+  const figure = [[0.6, 0.4]];
+  const data = {
+    player: { id: "p_0pG7uM", name: "Victor", role: "O", price: 65, team: club("t_aaaaaa", "Galatasaray") },
+    clubs: [{ ...club("t_bbbbbb", "Everton"), league: "l_1", z: 0, to: figure }], best: "t_bbbbbb", fee: [0, 0, 0],
+    leagues: [{ id: "l_1", name: "Premier League" }], stats: ["goals"], now: [0.5], ideas: [], past: [], dots: {},
+  };
+  const load = tree({
+    "next/link": { __esModule: true, default: ({ prefetch, ...rest }) => React.createElement("a", rest) },
+    "hooks/useAccess.js": { useAccess: () => access, useLevel: () => null },
+    "hooks/useStaticRender.js": { useHydrated: () => code },
+    "hooks/useToolState.js": { __esModule: true, default: () => [{ joueur: "", club: "", prix: -1, vue: "" }, () => {}] },
+    "hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
+    "i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key, lang: "fr" }) },
+    "i18n/tools.js": { useTools: () => ({ tl: (key) => key, ready: true }) },
+    "services/resources.js": { useResource: () => ({ value: data }), json: () => {} },
+    "components/ClubPicker.jsx": { PlayerPicker: () => React.createElement("search") },
+    "components/IfOld.jsx": { __esModule: true, default: () => null },
+    "components/SelectPill.jsx": { __esModule: true, default: () => null },
+  });
+  return renderToStaticMarkup(React.createElement(load("components/tools/Transfer.jsx").default));
+}
+
+test("SF-7 only a reader without the plan is sent to the plans: not one whose plan is on its way, or whose account did not answer", () => {
+  assert.match(tool("locked"), /href="\/offres\?offre=pro"/);
+  assert.match(tool("open"), /<search>/);
+  for (const access of ["pending", "error"]) {
+    const html = tool(access);
+    assert.match(html, /Victor/);
+    assert.doesNotMatch(html, /offres|<search>/, access);
+  }
+});
+
+test("SF-8 the price does not move before the page's code can follow it", () => {
+  assert.match(tool("pending", false), /<label class="tool-range" inert="">/);
+  assert.match(tool("pending", true), /<label class="tool-range">/);
 });

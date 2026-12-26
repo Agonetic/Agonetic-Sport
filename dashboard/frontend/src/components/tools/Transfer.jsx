@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useAccess } from "../../hooks/useAccess.js";
 import useBoxWidth from "../../hooks/useBoxWidth.js";
 import useCrestColours from "../../hooks/useCrestColours.js";
+import { useHydrated } from "../../hooks/useStaticRender.js";
 import useToolState from "../../hooks/useToolState.js";
 import "../../i18n/details-client.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
@@ -501,6 +502,7 @@ function Poster({
 function Tool() {
   const { t } = useI18n();
   const { tl } = useTools();
+  const awake = useHydrated();
   const access = useAccess("transfer"),
     open = access === "pending" ? null : access === "open";
   const [state, patch] = useToolState(SHAPE),
@@ -552,18 +554,18 @@ function Tool() {
             suggestions={data.ideas.map((p) => ({ ...p, meta: p.team }))}
             onSelect={(p) => patch({ joueur: p.id, club: "", prix: -1 })}
           />
-        ) : open === null ? (
-          // The plan is not known yet: his name, that opens nothing.
-          <a>
-            <Portrait player={player} />
-            {player.name}
-          </a>
-        ) : (
+        ) : access === "locked" ? (
           <PlansLink plan="pro" data-plan-lock="transfer">
             <Portrait player={player} />
             {player.name}
             <LockMark feature="transfer" />
           </PlansLink>
+        ) : (
+          // The plan is not known yet, or the accounts do not answer: his name, that opens nothing and sells nothing.
+          <a>
+            <Portrait player={player} />
+            {player.name}
+          </a>
         )}
         {club && (
           <>
@@ -581,7 +583,8 @@ function Tool() {
               }))}
               onChange={pick}
             />
-            <label className="tool-range">
+            {/* A slider moves by itself: before the page's code, without the figures, and it jumped back. */}
+            <label className="tool-range" inert={!awake}>
               <span>
                 {tl("transfer.price")}
                 <b>{price ? `${price} M€` : tl("transfer.free")}</b>

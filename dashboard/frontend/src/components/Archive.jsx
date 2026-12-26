@@ -15,6 +15,7 @@ import {
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useDebouncedValue from "../hooks/useDebouncedValue.js";
 import {
+  useHydrated,
   useStaticHydration,
   useStaticQuery,
 } from "../hooks/useStaticRender.js";
@@ -252,10 +253,13 @@ function SeasonArchive({
   );
   // A new publication can refresh the same page without erasing its last
   // complete result. Different filters/pages never inherit each other's rows.
+  // Nor is it the list of an HTML too old to be shown: only its hydration sees that one.
   const previous = useRef(null);
+  const hydrated = useHydrated();
   useEffect(() => {
-    if (resource.value) previous.current = { scope, value: resource.value };
-  }, [resource.value, scope]);
+    if (hydrated && resource.value)
+      previous.current = { scope, value: resource.value };
+  }, [hydrated, resource.value, scope]);
   const displayed =
     !resource.value && previous.current?.scope === scope
       ? {

@@ -9,6 +9,7 @@ import {
   renderToStaticMarkup,
   src,
 } from "./support/render-component.mjs";
+import { openPage } from "./support/drive-component.mjs";
 
 const { prepareDirectoryBootstrap } =
   await import("../dashboard/frontend/src/server/directory-bootstrap.js");
@@ -172,4 +173,86 @@ test("AF6: the list the HTML brought is not the starting point of the address's 
     [SEASON, null],
     [SEASON, null],
   ]);
+});
+
+/** The season's component, as the page draws it. */
+function seasonOf(Archive) {
+  let found = null;
+  const find = (node) => {
+    if (Array.isArray(node)) return node.forEach(find);
+    if (!React.isValidElement(node)) return;
+    if (node.type?.name === "SeasonArchive") found = node;
+    else if (typeof node.props.children === "function") find(node.props.children([{ id: SEASON }]));
+    else find(node.props.children);
+  };
+  renderToStaticMarkup(React.createElement(() => (find(Archive()), null)));
+  return found;
+}
+
+/** The season's list on a real React root: `page.hydrated` once the code runs, `page.list` what the read holds. */
+async function seasonList(browser) {
+  const page = { hydrated: false, list: LIST };
+  const none = () => null;
+  const { default: Archive } = await compile("components/Archive.jsx", {
+    "next/link": {},
+    "next/navigation": {
+      usePathname: () => "/archives",
+      useSearchParams: () => new URLSearchParams(),
+      useRouter: () => ({}),
+    },
+    "./BackLink.jsx": {},
+    "./IfOld.jsx": { __esModule: true, default: none },
+    "./CompetitionPicker.jsx": { CompetitionPicker: none },
+    "./SeasonSelect.jsx": { __esModule: true, default: none },
+    "./Icon.jsx": { __esModule: true, default: none },
+    "./UI.jsx": {
+      AsyncState: ({ resource, children }) =>
+        resource.value ? children(resource.value) : "waits",
+      Pager: none,
+      Skeleton: none,
+    },
+    "../services/catalog-client.js": {},
+    "../services/archive-read.js": await src("services/archive-read.js"),
+    "../services/archive.js": await src("services/archive.js"),
+    "../services/format.js": { date: (day) => day },
+    "../services/competition-selector.js": { orderedCompetitions: () => [] },
+    "../services/route-data.js": { publicPathname: (path) => path },
+    "../services/resources.js": {
+      useResource: (key) =>
+        key.startsWith("archive:indexes:")
+          ? { value: [{ id: SEASON }] }
+          : { value: page.list, loading: !page.list },
+    },
+    "../hooks/FootballContext.jsx": {
+      useFootballData: () => ({ manifest: { publicationVersion: "42" } }),
+    },
+    "../hooks/useDebouncedValue.js": { __esModule: true, default: (value) => value },
+    "../hooks/useStaticRender.js": {
+      useHydrated: () => page.hydrated,
+      useStaticHydration: () => !page.hydrated,
+      useStaticQuery: (query) => query,
+    },
+  });
+  const season = seasonOf(Archive);
+  const view = await browser.mount(season.type, season.props);
+  return Object.assign(page, {
+    async shows(change) {
+      Object.assign(page, change);
+      await view.render(season.props);
+      const html = view.html();
+      return html.includes("waits") ? "waits" : /data-archive-match="(\w+)"/.exec(html)?.[1];
+    },
+  });
+}
+
+test("AF2: the list of a page too old does not come back when the code runs; a younger one stays while it is read again", async (t) => {
+  const list = { ...LIST, data: { ...LIST.data, matches: [{ key: "m1", date: "2024-11-08", notes: [], score: [1, 0] }] } };
+  const browser = openPage(t), old = await seasonList(browser);
+  assert.equal(await old.shows({ list }), "m1", "the hydration draws what the HTML has, hidden");
+  assert.equal(await old.shows({ hydrated: true, list: undefined }), "waits");
+  assert.equal(await old.shows({ list }), "m1");
+  const young = await seasonList(browser);
+  await young.shows({ list });
+  assert.equal(await young.shows({ hydrated: true }), "m1");
+  assert.equal(await young.shows({ list: undefined }), "m1", "a new publication, not answered yet");
 });

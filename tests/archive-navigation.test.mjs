@@ -274,6 +274,7 @@ async function archiveFixture({
     },
     "../services/archive-read.js": archiveRead,
     "../hooks/useStaticRender.js": {
+      useHydrated: () => true,
       useStaticHydration: () => false,
       useStaticQuery: (query) => query,
     },

@@ -39,8 +39,14 @@ so), a league where each club receives the other twice, a friendly played twice 
   leagues, play-offs, best-of-three.
 - **LD-6** Opta proves it: a PitchAPI row with a date and nothing else, beside the one row of that meeting Opta has, when Opta
   also has every other match of the two clubs from two weeks before the first date to the second. 45 days between the two at
-  most; a match already played takes a postponed date only, 14 days after it at most. Of two dates to come, the row Opta has
-  must be the last to arrive too: Opta may not have moved the match yet, and a wrong day is worse than two rows.
+  most; a match already played takes a postponed date only, 14 days after it at most. Of two dates to come, Opta may not have moved the match
+  yet, and a wrong day is worse than two rows: the row to leave must have arrived a week before Opta's last calendar at least
+  (`core.provider_ids.updated_at`, `ops.panna_sync_state.asset_updated_at`). Every import writes Opta's day on the row both
+  sources share, so the day that stays is Opta's own.
+  - Not the number of the rows: a first version asked for the row that stays to be the last to arrive. One calendar can bring
+    both dates, and in Saudi Arabia the row to leave has the higher number in all 27 pairs.
+  - Not a shared kick-off: the 27 former dates share theirs with the whole round, and the others have one of their own. A round
+    just put off « time to be confirmed » looks the same.
 - **LD-7** A postponed match with no new date yet, in a league where clubs meet twice at home (Croatia, 5 December): the second
   meeting, in May, is another match. Opta has both. Nothing moves.
 - **LD-8** A league that splits (A-League: 24 pairs meet twice at home), or a play-off PitchAPI enters before Opta: nothing. A

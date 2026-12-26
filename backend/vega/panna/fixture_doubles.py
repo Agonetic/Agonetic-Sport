@@ -17,6 +17,7 @@ from .reconcile import _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _drain_fixt
 NEAR = 2  # days between the two sources' dates of one match
 MOVED = 45  # days a match moves at most, while nothing but Opta says it is the same
 AROUND = 14  # days before the two dates in which Opta must have the clubs' other matches; days a match is brought forward at most
+FOLLOWED = timedelta(days=7)  # between the arrival of a row to leave and Opta's last calendar: Opta had time to move the match
 AT_MOST = 120  # rows to leave in one run (LD-17): 88 the first time, and a league that moves nine rounds makes 81
 UNPLAYED = {"not_started", "postponed"}
 TWO_SOURCES, SAME_ROUND, KNOWN_ONCE = "one_match_two_sources", "moved_same_round", "moved_known_once"
@@ -105,11 +106,19 @@ def _known_once(conn, meetings, plan):
         if match not in moving:
             for club in (home, away):
                 calendar[edition, club].append((day, has or match in told))
+    # Every import writes Opta's day on the row both sources share. The number of a row says nothing: one calendar brings both.
+    read = conn.execute("""SELECT max(asset_updated_at) FROM ops.panna_sync_state
+                           WHERE release_tag = 'opta-latest' AND asset_name = 'opta_fixtures.parquet' AND status = 'ok'""").fetchone()[0]
+    arrived = dict(conn.execute("SELECT entity_id, updated_at FROM core.provider_ids WHERE entity_type = 'match' AND provider = 'pitchapi' AND is_current AND entity_id = ANY(%s)",
+                                ([gone.id for gone, _ in pairs],)).fetchall())
     for gone, stays in pairs:
         first, last = min(gone.day, stays.day) - timedelta(days=AROUND), max(gone.day, stays.day)
-        # Of two dates to come, the provider's last word is the row that came last: Opta may not have moved the match yet.
-        last_word = gone.status == "postponed" or stays.id > gone.id
-        yield gone, stays, last_word and all(has for club in stays.rec[4:6] for day, has in calendar[stays.edition, club] if first <= day <= last)
+        if not all(has for club in stays.rec[4:6] for day, has in calendar[stays.edition, club] if first <= day <= last):
+            yield gone, stays, "OPTA_HAS_NOT_THEIR_OTHER_MATCHES"
+        elif gone.status != "postponed" and not (read and read - arrived[gone.id] >= FOLLOWED):
+            yield gone, stays, "OPTA_MAY_NOT_HAVE_FOLLOWED"
+        else:
+            yield gone, stays, None
 
 
 def _may_have_moved(gone, stays):
@@ -121,7 +130,8 @@ def _may_have_moved(gone, stays):
 
 
 def _plan(conn):
-    """([(rule, row to leave, row that stays)], the pairs that look alike without proof). Each row leaves once."""
+    """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
+    leaves once."""
     meetings, plan = _meetings(conn), {}
     for rows in meetings.values():
         for rule, found in ((TWO_SOURCES, _two_sources(rows)), (SAME_ROUND, _same_round(rows))):
@@ -129,11 +139,11 @@ def _plan(conn):
                 if gone.id not in plan and stays.id not in plan:
                     plan[gone.id] = rule, gone, stays
     unsure = []
-    for gone, stays, proven in list(_known_once(conn, meetings, plan)):
-        if proven:
-            plan[gone.id] = KNOWN_ONCE, gone, stays
+    for gone, stays, doubt in list(_known_once(conn, meetings, plan)):
+        if doubt:
+            unsure.append(((KNOWN_ONCE, gone, stays), doubt))
         else:
-            unsure.append((KNOWN_ONCE, gone, stays))
+            plan[gone.id] = KNOWN_ONCE, gone, stays
     return list(plan.values()), unsure
 
 
@@ -181,7 +191,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
         for pair in plan:
             by_league[pair[1].edition].append(pair)
         names = dict(conn.execute("""SELECT cs.id, c.name || ' ' || cs.native_label FROM core.competition_seasons cs JOIN core.competitions c ON c.id = cs.competition_id
-                                     WHERE cs.id = ANY(%s)""", (sorted({*by_league, *(gone.edition for _, gone, _ in unsure)}),)).fetchall())
+                                     WHERE cs.id = ANY(%s)""", (sorted({*by_league, *(gone.edition for (_, gone, _), _ in unsure)}),)).fetchall())
         held, too_many = [], len(plan) > (AT_MOST if at_most is None else at_most)
         for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
@@ -193,7 +203,7 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
         return {
             "status": "too_many" if too_many else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,
             "leagues": dict(sorted(Counter(names.get(gone.edition) for _, gone, _ in plan).items())),
-            "pairs": [_said(names, pair) for pair in plan], "unsure": [_said(names, pair) for pair in unsure],
+            "pairs": [_said(names, pair) for pair in plan], "unsure": [_said(names, pair) | {"why": doubt} for pair, doubt in unsure],
         }
     finally:
         if not dry_run:

@@ -55,7 +55,9 @@ import {
   ordinal,
 } from "./ClubScoutUI.jsx";
 import { RankingDialog, RankingProvider } from "./RankingDialog.jsx";
-import ClubSkeleton from "./ClubSkeleton.jsx";
+import ClubSkeleton, { TeamFiguresSkeleton } from "./ClubSkeleton.jsx";
+import IfOld from "./IfOld.jsx";
+import { TeamFigures } from "./TeamHero.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { ToolLink } from "./ToolLink.jsx";
@@ -73,6 +75,7 @@ import {
   Squad,
   Statistics,
   Style,
+  useHeroFigures,
 } from "./ClubScoutTabs.jsx";
 import {
   Finishing,
@@ -101,6 +104,9 @@ import {
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 import { useDrawnView } from "../hooks/useDrawnView.js";
+import { useHydrated } from "../hooks/useStaticRender.js";
+import { clubFiguresKey } from "../services/club-resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 
 const ClubAnalysis = lazy(() => import("./ClubAnalysis.jsx"));
 
@@ -194,9 +200,9 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
 
 /**
  * While the dossier is read (the club's shots and appearances, its league's matches): the
- * identity column's head and the last matches from the page's read of the club, already in
- * memory, the rest in grey. The page is revealed then; nothing ranked is shown before the
- * league's cohort. Without that read (another club's, or none), the whole skeleton.
+ * head with the club's own figures and the last matches from the page's read of the club,
+ * already in memory, the rest in grey. The page is revealed then; nothing ranked is shown
+ * before the league's cohort. Without that read (another club's, or none), the whole skeleton.
  */
 function ClubEarly({ clubId, state, backHref }) {
   const f = useFootballData();
@@ -212,6 +218,7 @@ function ClubEarly({ clubId, state, backHref }) {
       live
       label={label}
       head={<ClubHeroWho club={club} />}
+      figures={club.self && <EarlyFigures club={club} />}
       after={
         <Card
           title={td("club.lastMatches.title")}
@@ -222,6 +229,22 @@ function ClubEarly({ clubId, state, backHref }) {
         </Card>
       }
     />
+  );
+}
+
+/** The club's own figures; in grey in a page kept past the end of its next match (server/shown-until.js). */
+function EarlyFigures({ club }) {
+  const resource = clubFiguresKey(club.id);
+  const until = useResourceBootstrap()?.resourceUntil?.[resource];
+  const figures = useHeroFigures(club, true);
+  if (useHydrated() && Date.now() > until) return <TeamFiguresSkeleton />;
+  return (
+    <>
+      <IfOld resource={resource}>
+        <TeamFiguresSkeleton />
+      </IfOld>
+      <TeamFigures figures={figures} />
+    </>
   );
 }
 

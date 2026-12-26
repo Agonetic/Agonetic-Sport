@@ -419,6 +419,18 @@ test("extra time known by its events alone", { skip }, async () => {
   assert.deepEqual(three(stoppage.points[90]), [1, 0, 0]);
 });
 
+// FW17 (docs/audits/2026-12-26/FAILURE_MODES_FINAL_WHISTLE.md): during play the base says "not_started" and the answer is the kick-off's point.
+test("a match minute by minute: the answer before its result is not kept past the final whistle", { skip }, async () => {
+  const kept = async (id) => {
+    const { response, body } = await get(`/api/forecasts/live?match=${id}`);
+    return [body.status, response.headers.get("cache-control")];
+  };
+  const short = "public, max-age=0, s-maxage=15, stale-while-revalidate=30, must-revalidate";
+  assert.deepEqual(await kept("m_aaaaa6"), ["not_started", short]);
+  assert.deepEqual(await kept("m_live91"), ["in_play", short]);
+  assert.deepEqual(await kept("m_aaaaa1"), ["finished", "public, max-age=30, s-maxage=60, stale-while-revalidate=300, must-revalidate"]);
+});
+
 test("a match that went to extra time, minute by minute", { skip }, async () => {
   const live = async (id) => (await get(`/api/forecasts/live?match=${id}`)).body;
   const three = (p) => [p.home, p.draw, p.away];

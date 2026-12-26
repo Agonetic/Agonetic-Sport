@@ -32,6 +32,7 @@ MIN_PLAYERS = 200  # below, no axes are learnt
 MIN_COVERAGE = 0.6  # a statistic measured for fewer of the players is left out
 MIN_KNOWN = (9, 10)  # a player measured on fewer of the statistics kept than 9 in 10 is not placed
 CLIP = 3.0  # standard deviations: one extreme statistic does not place a player alone
+BLOCK = 256  # rows added up at a time (_sums): any number gives the same digits
 # Not a way of playing: discipline, own goals, penalties and what only a few matches carry.
 EXCLUDED = frozenset({
     "own_goals", "yellow_cards", "red_cards", "penalties_won", "penalties_missed", "penalties_scored",
@@ -42,14 +43,64 @@ EXCLUDED = frozenset({
 WOMEN = r"\mwomen"
 
 
-def known(value):
-    """A measured value: a finite number (None, NaN and infinities are not)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
-
-
 def per90(total, minutes):
     """A season total per 90 minutes of the time it was measured on; None when unmeasured."""
     return 90.0 * total / minutes if total is not None and minutes else None
+
+
+def _columns(rows):
+    """The rows as a numpy table: (values, measured), a value not measured (None, NaN or an infinity) being 0 in the first."""
+    import numpy as np
+
+    values = np.array(rows, dtype=float).reshape(len(rows), len(rows[0]) if rows else 0)  # None becomes NaN
+    measured = np.isfinite(values)
+    return np.where(measured, values, 0.0), measured
+
+
+def _sums(table, times=None):
+    """The sum of each column of a numpy table (each row first multiplied by its number of `times`), to the last digit
+    what Python's sum() gives of it from the first row down.
+
+    sum() keeps, beside the running total, what each addition of two floats lost, and adds it back at the end (Neumaier,
+    since Python 3.12). Here the same additions are made in the same order, on every column at once; numpy's own sum()
+    adds in another order, and its last digits change with the processor. BLOCK rows at a time: they stay in the
+    processor's memory."""
+    import numpy as np
+
+    total, lost = np.zeros((2, 1, table.shape[1]))
+    for start in range(0, len(table), BLOCK):
+        part = table[start:start + BLOCK]
+        if times is not None:
+            part = part * times[start:start + BLOCK, None]
+        run = np.add.accumulate(np.concatenate((total, part)), axis=0)
+        before, after = run[:-1], run[1:]
+        added = after - before
+        lost = np.add.accumulate(np.concatenate((lost, (before - (after - added)) + (part - added))), axis=0)[-1:]
+        total = run[-1:]
+    return np.where(np.isfinite(lost), total + lost, total)[0]
+
+
+def _scales(values, measured):
+    """The columns used, and each column's mean and spread over its known values. Left out: measured for fewer than
+    MIN_COVERAGE of the rows (or two of them), not varying, or with moments that are not finite (a value so large that its
+    square overflows)."""
+    import numpy as np
+
+    count = measured.sum(axis=0)
+    with np.errstate(all="ignore"):  # a column left out may divide by zero or overflow
+        mean = _sums(values) / count
+        gap = np.where(measured, values - mean, 0.0)
+        spread = np.sqrt(_sums(gap * gap) / count)
+    used = (count >= MIN_COVERAGE * len(values)) & (count >= 2) & np.isfinite(mean) & np.isfinite(spread) & (spread > 1e-12)
+    return np.flatnonzero(used), mean, spread
+
+
+def _standardised(values, measured):
+    import numpy as np
+
+    kept, mean, spread = _scales(values, measured)
+    scores = np.clip((values[:, kept] - mean[kept]) / spread[kept], -CLIP, CLIP)
+    return np.where(measured[:, kept], scores, 0.0), kept
 
 
 def standardise(rows):
@@ -59,29 +110,24 @@ def standardise(rows):
     at least MIN_COVERAGE of the rows and that vary. A value not measured (not a finite
     number) takes the column's mean (0 once standardised): it says nothing either way.
     """
-    width = len(rows[0]) if rows else 0
-    columns, kept = [], []
-    for j in range(width):
-        values = [row[j] for row in rows]
-        scale = _scale(values)
-        if scale is None:
-            continue
-        mean, spread = scale
-        columns.append([max(-CLIP, min(CLIP, (v - mean) / spread)) if known(v) else 0.0 for v in values])
-        kept.append(j)
-    return [list(row) for row in zip(*columns)] if columns else [], kept
+    if not rows or not rows[0]:
+        return [], []
+    table, kept = _standardised(*_columns(rows))
+    return table.tolist() if len(kept) else [], kept.tolist()
 
 
-def _scale(values):
-    """A column's (mean, spread) over its known values, or None when it is measured for fewer
-    than MIN_COVERAGE of the rows (or two of them), does not vary, or has moments that are not
-    finite (a value so large that its square overflows)."""
-    measured = [v for v in values if known(v)]
-    if len(measured) < MIN_COVERAGE * len(values) or len(measured) < 2:
-        return None
-    mean = sum(measured) / len(measured)
-    spread = sqrt(sum((v - mean) * (v - mean) for v in measured) / len(measured)) if isfinite(mean) else mean
-    return (mean, spread) if isfinite(mean) and isfinite(spread) and spread > 1e-12 else None
+def _eligible(values, measured):
+    import numpy as np
+
+    members = np.arange(len(values))
+    need, of = MIN_KNOWN
+    while len(members):
+        kept = _scales(values[members], measured[members])[0]
+        left = members[of * measured[np.ix_(members, kept)].sum(axis=1) >= need * len(kept)]
+        if len(left) == len(members):
+            return members, kept
+        members = left
+    return members, members
 
 
 def eligible(rows):
@@ -93,28 +139,21 @@ def eligible(rows):
     know: the two steps are repeated until no row leaves. The rows only ever leave, so the
     result is reached in a few rounds and depends on the table alone. With 9 of 10 columns
     known each, two members share at least 8 of 10 as observations."""
-    width = len(rows[0]) if rows else 0
-    members = list(range(len(rows)))
-    need, of = MIN_KNOWN
-    while True:
-        kept = [j for j in range(width) if _scale([rows[i][j] for i in members]) is not None]
-        left = [i for i in members if of * sum(known(rows[i][j]) for j in kept) >= need * len(kept)]
-        if len(left) == len(members):
-            return members, kept
-        members = left
+    members, kept = _eligible(*_columns(rows))
+    return members.tolist(), kept.tolist()
 
 
 def covariance(table):
-    """The columns' covariance matrix (the columns are centred near 0 already)."""
-    count = len(table)
-    columns = list(zip(*table))
-    means = [sum(column) / count for column in columns]
-    centred = [[v - mean for v in column] for column, mean in zip(columns, means)]
-    size = len(centred)
-    matrix = [[0.0] * size for _ in range(size)]
+    """The columns' covariance matrix (the columns are centred near 0 already), and their means."""
+    import numpy as np
+
+    table = np.asarray(table, dtype=float)
+    count, size = table.shape
+    means = _sums(table) / count
+    centred = table - means
+    matrix = np.empty((size, size))
     for i in range(size):
-        for j in range(i, size):
-            matrix[i][j] = matrix[j][i] = sum(a * b for a, b in zip(centred[i], centred[j])) / count
+        matrix[i, i:] = matrix[i:, i] = _sums(centred[:, i:], centred[:, i]) / count
     return matrix, means
 
 
@@ -140,34 +179,33 @@ def orthonormalise(axes, tol=1e-12):
 def principal_axes(matrix, dimensions):
     """The `dimensions` leading eigenvectors of a symmetric matrix (cyclic Jacobi +
     Modified Gram-Schmidt orthonormalization), each with its eigenvalue, the largest first."""
+    import numpy as np
+
     size = len(matrix)
-    a = [row[:] for row in matrix]
-    v = [[1.0 if i == j else 0.0 for j in range(size)] for i in range(size)]
+    # A row holds a column of the matrix, then the axis it is turning into.
+    both = np.hstack((np.array(matrix, dtype=float).T, np.eye(size)))
+    a = both[:, :size].T
+    columns, rows = list(both), list(a)
     for _ in range(100):
-        off = sum(a[i][j] ** 2 for i in range(size) for j in range(i + 1, size))
+        off = sum(x ** 2 for x in a[np.triu_indices(size, 1)].tolist())
         if off < 1e-18:
             break
         for p in range(size):
             for q in range(p + 1, size):
-                if abs(a[p][q]) < 1e-15:
+                apq = a.item(p, q)
+                if abs(apq) < 1e-15:
                     continue
-                theta = (a[q][q] - a[p][p]) / (2 * a[p][q])
+                theta = (a.item(q, q) - a.item(p, p)) / (2 * apq)
                 t = (1 if theta >= 0 else -1) / (abs(theta) + sqrt(theta * theta + 1))
                 c = 1 / sqrt(t * t + 1)
                 s = t * c
-                for k in range(size):
-                    akp, akq = a[k][p], a[k][q]
-                    a[k][p], a[k][q] = c * akp - s * akq, s * akp + c * akq
-                for k in range(size):
-                    apk, aqk = a[p][k], a[q][k]
-                    a[p][k], a[q][k] = c * apk - s * aqk, s * apk + c * aqk
-                for k in range(size):
-                    vkp, vkq = v[k][p], v[k][q]
-                    v[k][p], v[k][q] = c * vkp - s * vkq, s * vkp + c * vkq
-    order = sorted(range(size), key=lambda i: -a[i][i])[:dimensions]
-    raw = [[v[k][i] for k in range(size)] for i in order]
+                # The columns p and q turned, with their axes, then the rows.
+                for x, y in ((columns[p], columns[q]), (rows[p], rows[q])):
+                    x[:], y[:] = c * x - s * y, s * x + c * y
+    order = sorted(range(size), key=lambda i: -a[i, i])[:dimensions]
+    raw = [columns[i][size:].tolist() for i in order]
     ortho = orthonormalise(raw)
-    return [(a[order[idx]][order[idx]], axis) for idx, axis in enumerate(ortho)]
+    return [(a.item(order[idx], order[idx]), axis) for idx, axis in enumerate(ortho)]
 
 
 def embed_by_subspace(rows, subspaces, dimensions=DIMENSIONS):
@@ -193,21 +231,23 @@ def embed(rows, dimensions=DIMENSIONS):
     that is not finite."""
     if len(rows) < MIN_PLAYERS:
         return None
-    members, kept = eligible(rows)
+    values, measured = _columns(rows)
+    members, kept = _eligible(values, measured)
     if len(members) < MIN_PLAYERS or len(kept) < dimensions:
         return None
-    # The same columns as eligible's: standardise keeps them on the same rows.
-    table, kept = standardise([rows[i] for i in members])
+    # The same columns as _eligible's: _standardised keeps them on the same rows.
+    table, kept = _standardised(values[members], measured[members])
     matrix, means = covariance(table)
     axes = principal_axes(matrix, dimensions)
-    total = sum(matrix[i][i] for i in range(len(matrix)))
+    total = sum(matrix.diagonal().tolist())
+    places = [_sums(((table - means) * axis).T).tolist() for _, axis in axes]
     vectors = [None] * len(rows)
-    for i, row in zip(members, table):
-        vectors[i] = [sum((value - mean) * weight for value, mean, weight in zip(row, means, axis)) for _, axis in axes]
+    for i, vector in zip(members.tolist(), zip(*places)):
+        vectors[i] = list(vector)
     share = sum(value for value, _ in axes) / total if total else 0.0
-    if not isfinite(share) or not all(isfinite(x) for i in members for x in vectors[i]):
+    if not isfinite(share) or not all(isfinite(x) for place in places for x in place):
         return None
-    return vectors, share, kept
+    return vectors, share, kept.tolist()
 
 
 def statistics():

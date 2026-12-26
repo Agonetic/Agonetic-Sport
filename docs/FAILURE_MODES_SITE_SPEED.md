@@ -30,6 +30,18 @@ The pages the server draws (the home, the lists, a match, a club, a player, a co
 
 **Not covered:** an answer the hosting's cache has dropped while the page itself is still kept.
 
+## What a club's page shows first (CF)
+
+`/clubs?id=` had the club's name and last matches in its HTML, and its six figures in grey until the code, then the matches of its whole league and the clubs of Europe, had arrived. Five of the six need none of that: the club's own read, already in the HTML, gives the record, the goals, the xPts and the form, and the ranking read with it the index. They are written at once, on the page and when a club is opened from another one.
+
+- **CF-1. The league's rank.** It needs the league's matches: its place stays grey, as does all that is ranked. The points stay with it, since the league may have taken some.
+- **CF-2. Other figures than the page ends on.** The club's line is made by the function that makes its league's (`buildCohort`): the same competition, the same finished matches, the same xPts.
+- **CF-3. A part of a season.** Without the club's whole season, or with another season's read, the figures stay grey.
+- **CF-4. An index not read.** Its place stays grey instead of « — », which would say that the club has none.
+- **CF-5. A page kept too long.** The hosting can serve a page hours or days after it was made. Past the end of the club's next match, or after a day, a small script in the HTML puts the grey places back before anything is drawn (`server/shown-until.js`, `IfOld.jsx`), and the page goes on as before. Not covered: a phone whose clock is wrong, and a result corrected between two matches.
+
+On a phone the grey head kept a row for « Favoris » and « Rapport », which are in the top bar there: it is gone, and the figures no longer move up when the page is complete. Test: `tests/club-page-figures.test.mjs`.
+
 ## Reads a page makes (SL)
 
 - **SL-1. The meetings of two clubs.** A match to come asked for the leagues of the two clubs, waited, then asked for their meetings in the leagues they share, and its odds and probabilities came after that. Any meeting is in a league the two clubs share, so the meetings are asked for without them, at once, with the odds and the probabilities. Risk: a meeting more, or less, than before. Checked through the API on 233 pairs of clubs and 776 meetings: the same lists. The clubs' leagues are still read when the page already holds a whole season, to know if it holds enough. Tests: `tests/match-context-reads.test.mjs`, `tests/match-layout-reserve.test.mjs`.

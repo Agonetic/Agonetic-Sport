@@ -565,9 +565,33 @@ function useComparisonStart(clubId, key, publication) {
 }
 
 /**
+ * The club's own line (record, points, xPts) by the rules of its league's cohort, from its own read, which holds all
+ * its matches. Null for a part of its season. Its place among the others is not known.
+ */
+function clubLine(data, clubId, season, league) {
+  if (!isClubSummaryFor(data, clubId, season)) return null;
+  const read = (leaguePhaseOnly) =>
+    buildCohort({
+      league,
+      cohortClubs: [{ id: clubId }],
+      summaries: new Map([[clubId, data]]),
+      leaguePhaseOnly,
+    }).clubs[0];
+  // As buildDossier: without a match of the cohort, all those of the competition.
+  const line = read(true) || read(false);
+  return line
+    ? {
+        record: line.record,
+        ...Object.fromEntries(PAIRED_KEYS.map((key) => [key, line[key]])),
+      }
+    : null;
+}
+
+/**
  * What the page's read of the club (its summary, already in memory) shows before the club's
- * dossier: its name, crest, league, coach, stadium and matches. No rank, centile or index:
- * those need the league's cohort. null when `data` is not this club's read.
+ * dossier: its name, crest, league, coach, stadium, matches and own figures (`self`, or null).
+ * No rank, centile or index: those need the league's cohort. null when `data` is not this
+ * club's read.
  */
 export function clubEarly(data, clubId, season) {
   if (!isClubRead(data, clubId)) return null;
@@ -584,6 +608,7 @@ export function clubEarly(data, clubId, season) {
     stadium: clubGround(allRows, league),
     league,
     allRows,
+    self: clubLine(data, clubId, season, league),
   };
 }
 

@@ -152,12 +152,11 @@ export function ClubHeroWho({ club }) {
 }
 
 /**
- * The club's head (FAILURE_MODES § 86, piste B): what the identity column said first, across the page. `segments`:
- * the bar's season and referential; then « Favoris » and « Rapport »; under them the league's rank, the Agonetic index,
- * the record, the goals, the xPts and the form.
+ * The head's six figures: the league's rank, the Agonetic index, the record, the goals, the xPts and the form. `early`:
+ * `dossier` is what the club's own read gives before its league's cohort (clubEarly); the rank, and an index not read
+ * yet, keep their place in grey.
  */
-export function ClubHero({ dossier, segments }) {
-  const f = useFootball();
+export function useHeroFigures(dossier, early = false) {
   const { td, lang, locale } = useI18n();
   const self = dossier.self,
     r = self.record;
@@ -172,6 +171,87 @@ export function ClubHero({ dossier, segments }) {
           count: paired.matches,
         })
       : "";
+  return [
+    {
+      key: "rank",
+      label: dossier.league?.name || td("club.hero.standingsFallback"),
+      pending: early,
+      value: early ? null : ordinal(self.position, lang),
+      note: [
+        td("club.hero.ptsMatches", {
+          pts: r.points,
+          matches: r.matches,
+        }),
+        r.deducted &&
+          td(pluralKey("comp.hist.pointsDeducted", r.deducted), {
+            count: r.deducted,
+          }),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      lead: true,
+    },
+    {
+      key: "index",
+      label: td("club.hero.vegaIndex"),
+      pending: early && powerClub?.score == null,
+      value:
+        powerClub?.score != null
+          ? fmtNum(powerClub.score, 0, false, locale)
+          : "—",
+      note:
+        powerClub?.elo != null
+          ? `Elo ${fmtNum(Math.round(powerClub.elo), 0, false, locale)}${
+              powerClub.rank ? ` · ${ordinal(powerClub.rank, lang)}` : ""
+            }`
+          : null,
+      lead: true,
+    },
+    {
+      key: "record",
+      label: td("club.hero.record"),
+      value: `${r.w}-${r.d}-${r.l}`,
+      note: td("club.hero.wdlLegend"),
+    },
+    {
+      key: "goals",
+      label: td("club.shots.fig.goals"),
+      value: `${r.gf}–${r.ga}`,
+      note: td("club.hero.forAgainst"),
+    },
+    {
+      key: "xpts",
+      label: "xPts",
+      value: fmtNum(paired.expected, 1, false, locale),
+      note: Number.isFinite(gap)
+        ? td("club.hero.ptsVsExpected", {
+            delta: fmtNum(gap, 1, true, locale),
+            on,
+          })
+        : null,
+      tone: Number.isFinite(gap) ? (gap >= 0 ? "up" : "down") : undefined,
+    },
+    {
+      key: "form",
+      label: td("club.hero.form"),
+      value: <FormStrip rows={dossier.allRows} />,
+      note: form
+        ? td(pluralKey("club.hero.lastMatches", form), { count: form })
+        : null,
+      form: true,
+    },
+  ];
+}
+
+/**
+ * The club's head (FAILURE_MODES § 86, piste B): what the identity column said first, across the page. `segments`:
+ * the bar's season and referential; then « Favoris » and « Rapport »; under them the league's rank, the Agonetic index,
+ * the record, the goals, the xPts and the form.
+ */
+export function ClubHero({ dossier, segments }) {
+  const f = useFootball();
+  const { td } = useI18n();
+  const figures = useHeroFigures(dossier);
   return (
     <>
       <TopBarDetailActions
@@ -219,74 +299,7 @@ export function ClubHero({ dossier, segments }) {
             </Link>
           </>
         }
-        figures={[
-          {
-            key: "rank",
-            label: dossier.league?.name || td("club.hero.standingsFallback"),
-            value: ordinal(self.position, lang),
-            note: [
-              td("club.hero.ptsMatches", {
-                pts: r.points,
-                matches: r.matches,
-              }),
-              r.deducted &&
-                td(pluralKey("comp.hist.pointsDeducted", r.deducted), {
-                  count: r.deducted,
-                }),
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            lead: true,
-          },
-          {
-            key: "index",
-            label: td("club.hero.vegaIndex"),
-            value:
-              powerClub?.score != null
-                ? fmtNum(powerClub.score, 0, false, locale)
-                : "—",
-            note:
-              powerClub?.elo != null
-                ? `Elo ${fmtNum(Math.round(powerClub.elo), 0, false, locale)}${
-                    powerClub.rank ? ` · ${ordinal(powerClub.rank, lang)}` : ""
-                  }`
-                : null,
-            lead: true,
-          },
-          {
-            key: "record",
-            label: td("club.hero.record"),
-            value: `${r.w}-${r.d}-${r.l}`,
-            note: td("club.hero.wdlLegend"),
-          },
-          {
-            key: "goals",
-            label: td("club.shots.fig.goals"),
-            value: `${r.gf}–${r.ga}`,
-            note: td("club.hero.forAgainst"),
-          },
-          {
-            key: "xpts",
-            label: "xPts",
-            value: fmtNum(paired.expected, 1, false, locale),
-            note: Number.isFinite(gap)
-              ? td("club.hero.ptsVsExpected", {
-                  delta: fmtNum(gap, 1, true, locale),
-                  on,
-                })
-              : null,
-            tone: Number.isFinite(gap) ? (gap >= 0 ? "up" : "down") : undefined,
-          },
-          {
-            key: "form",
-            label: td("club.hero.form"),
-            value: <FormStrip rows={dossier.allRows} />,
-            note: form
-              ? td(pluralKey("club.hero.lastMatches", form), { count: form })
-              : null,
-            form: true,
-          },
-        ]}
+        figures={figures}
       />
     </>
   );

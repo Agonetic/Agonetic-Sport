@@ -6,7 +6,42 @@
 import React from "react";
 import useCrestColours from "../hooks/useCrestColours.js";
 
-/** `figures`: [{ key, label, value, note, tone, lead }]; `value` may be a node (the form's marks). */
+const grey = (width, height) => (
+  <span
+    className="skeleton-line"
+    aria-hidden="true"
+    style={{ width, height }}
+  />
+);
+
+/**
+ * `figures`: [{ key, label, value, note, tone, lead, pending }]; `value` may be a node (the form's marks), and
+ * `pending` keeps the place of one still read.
+ */
+export const TeamFigures = ({ figures }) => (
+  <dl className="team-hero-figs">
+    {figures.map((fig) => (
+      <div
+        key={fig.key || fig.label}
+        className={`team-fig${fig.lead ? " team-fig-lead" : ""}${fig.form ? " team-fig-form" : ""}`}
+      >
+        <dt>{fig.label}</dt>
+        <dd>{fig.pending ? grey(64, 26) : fig.value}</dd>
+        {fig.pending ? (
+          <small>{grey(90)}</small>
+        ) : (
+          fig.note && (
+            <small className={fig.tone ? `team-fig-${fig.tone}` : undefined}>
+              {fig.note}
+            </small>
+          )
+        )}
+      </div>
+    ))}
+  </dl>
+);
+
+/** `figures`: as TeamFigures. */
 export default function TeamHero({
   mark,
   name,
@@ -50,26 +85,7 @@ export default function TeamHero({
           {actions && <div className="team-hero-actions">{actions}</div>}
         </div>
       </div>
-      {figures.length > 0 && (
-        <dl className="team-hero-figs">
-          {figures.map((fig) => (
-            <div
-              key={fig.key || fig.label}
-              className={`team-fig${fig.lead ? " team-fig-lead" : ""}${fig.form ? " team-fig-form" : ""}`}
-            >
-              <dt>{fig.label}</dt>
-              <dd>{fig.value}</dd>
-              {fig.note && (
-                <small
-                  className={fig.tone ? `team-fig-${fig.tone}` : undefined}
-                >
-                  {fig.note}
-                </small>
-              )}
-            </div>
-          ))}
-        </dl>
-      )}
+      {figures.length > 0 && <TeamFigures figures={figures} />}
     </header>
   );
 }

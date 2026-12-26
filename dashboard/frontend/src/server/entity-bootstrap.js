@@ -11,7 +11,7 @@ import {
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
-import { clubPowerKey } from "../services/club-resources.js";
+import { clubFiguresKey, clubPowerKey } from "../services/club-resources.js";
 import { clubSeason } from "../services/club-season.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
@@ -21,6 +21,7 @@ import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
 import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
+import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1800;
@@ -614,6 +615,9 @@ export async function prepareEntityBootstrap(
         if (!seo) return null;
         return {
           resources,
+          resourceUntil: {
+            [clubFiguresKey(id)]: shownUntil(summarySource.fixtures, now),
+          },
           state: { page: ENTITY_PAGE.club, season },
           now,
           entityReady: { kind: "club", id, season, seo },

@@ -204,9 +204,9 @@ async function fetchJson(
     const failed = { ok: false, status: 502, data: null };
     // A single reset would otherwise fail every waiter. Retry a transport
     // interruption once within the same timeout, never a provider error.
-    if (!controller.signal.aborted && retryShared?.())
-      return await read().catch(() => failed);
-    return failed;
+    if (!retryShared?.()) return failed;
+    if (controller.signal.aborted) return { ...failed, timedOut: true };
+    return await read().catch(() => failed);
   } finally {
     clearTimeout(timer);
   }
@@ -451,6 +451,22 @@ export async function matchPlayersToVega(players, season, deps = {}) {
 
 const PULSELIVE_POS = { 1: "G", 2: "D", 3: "M", 4: "F" };
 
+// A caller that joined late can use its own remaining time after the
+// original request times out, without making earlier callers wait longer.
+async function waitUntil(promise, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return null;
+  let timer;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), remaining);
+    });
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Only public files share a download. Replacing the map on clear keeps
 // old responses from populating the new cache or deleting newer requests.
 async function publicPulselive(
@@ -472,26 +488,42 @@ async function publicPulselive(
     pending.fetchImpl === fetchImpl &&
     pending.timeoutMs === timeoutMs
   ) {
-    pending.shared = true;
-    return pending.promise;
+    const deadline = Date.now() + timeoutMs;
+    pending.latest = Math.max(pending.latest, deadline);
+    const data = await pending.promise;
+    return pending.followup ? waitUntil(pending.followup, deadline) : data;
   }
 
   // Gameweeks are caller-supplied. Keep serving requests at capacity without
   // tracking additional keys, and never replace a different client's read.
   const track = active && !pending && reads.size < CACHE_LIMIT;
-  const request = { fetchImpl, timeoutMs, shared: false };
+  const request = { fetchImpl, timeoutMs, latest: 0 };
+  const save = (r) => {
+    const data = r.ok ? decode(r.data) : null;
+    if (data && reads === publicReads) cacheSet(key, data, ttl);
+    return data;
+  };
+  const release = () => {
+    if (track) reads.delete(key);
+  };
   request.promise = fetchJson(
     url,
     deps,
-    () => request.shared && reads === publicReads,
-  ).then((r) => (r.ok ? decode(r.data) : null));
+    () => request.latest > Date.now() && reads === publicReads,
+  ).then((r) => {
+    const remaining = request.latest - Date.now();
+    if (r.timedOut && remaining > 0 && reads === publicReads) {
+      request.followup = fetchJson(url, { fetchImpl, timeoutMs: remaining })
+        .then(save)
+        .finally(release);
+    }
+    return save(r);
+  });
   if (track) reads.set(key, request);
   try {
-    const data = await request.promise;
-    if (data && reads === publicReads) cacheSet(key, data, ttl);
-    return data;
+    return await request.promise;
   } finally {
-    if (track) reads.delete(key);
+    if (!request.followup) release();
   }
 }
 

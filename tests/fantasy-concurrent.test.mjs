@@ -92,7 +92,8 @@ test("after expiry, one fresh read replaces each expired public file", async (t)
   assert.deepEqual(calls, { boot: 2, live: 3, fixtures: 3, picks: 4 });
 });
 
-test("timeouts, HTTP errors and invalid JSON are not retried or cached", async () => {
+test("expired waiters, HTTP errors and invalid JSON cause no retry or cached failure", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   for (const fail of [
     () => new Response("", { status: 503 }),
     () => new Response("{"),
@@ -105,9 +106,11 @@ test("timeouts, HTTP errors and invalid JSON are not retried or cached", async (
       attempts++;
       return broken ? fail(signal) : bootstrap();
     };
-    const results = await Promise.all([market(fetchImpl, 20), market(fetchImpl, 20)]);
+    const results = Promise.all([market(fetchImpl, 20), market(fetchImpl, 20)]);
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(20);
     assert.deepEqual(
-      results.map((r) => r.status),
+      (await results).map((r) => r.status),
       [502, 502],
     );
     broken = false;
@@ -201,7 +204,7 @@ test("persistent transport failure stops after one extra attempt, only for share
 });
 
 test("a second attempt shares the first attempt's timeout budget", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   const first = Promise.withResolvers(),
     second = Promise.withResolvers();
   let calls = 0;
@@ -254,5 +257,56 @@ test("malformed rows in a public file cannot poison later reads", async () => {
     assert.ok(!first.ok || !first.isLive);
     assert.equal((await live(fetchImpl, 1)).isLive, true);
     assert.equal(attempts, 2);
+  }
+});
+
+test("late visitors can share one follow-up, each within their own remaining time", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
+  const reply = Promise.withResolvers();
+  let calls = 0;
+  const fetchImpl = async (_url, { signal }) => {
+    if (++calls === 1)
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    return reply.promise;
+  };
+  const leader = market(fetchImpl, 300);
+  t.mock.timers.tick(60);
+  const early = market(fetchImpl, 300);
+  t.mock.timers.tick(180);
+  const late = Array.from({ length: 19 }, () => market(fetchImpl, 300));
+  t.mock.timers.tick(60);
+  assert.equal((await leader).status, 502);
+  assert.equal(calls, 2);
+  t.mock.timers.tick(60);
+  assert.equal((await early).status, 502);
+  const last = market(fetchImpl, 300);
+  reply.resolve(bootstrap());
+  for (const r of await Promise.all([...late, last])) assert.equal(r.ok, true);
+  assert.equal((await market(fetchImpl, 300)).ok, true);
+  assert.equal(calls, 2);
+});
+
+test("an outage with late arrivals still uses at most two attempts", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
+  for (const resetFirst of [true, false]) {
+    clearFantasyCache();
+    let calls = 0;
+    const reset = Promise.withResolvers();
+    const fetchImpl = async (_url, { signal }) => {
+      if (++calls === 1 && resetFirst) return reset.promise;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    };
+    const leader = market(fetchImpl, 100);
+    t.mock.timers.tick(60);
+    const later = market(fetchImpl, 100);
+    if (resetFirst) {
+      reset.reject(Error("reset"));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    t.mock.timers.tick(40);
+    assert.equal((await leader).status, 502);
+    t.mock.timers.tick(60);
+    assert.equal((await later).status, 502);
+    assert.equal(calls, 2);
   }
 });

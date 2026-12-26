@@ -30,10 +30,13 @@ const UPSTREAM_TIMEOUT_MS = 10000;
 const MAX_ROSTER_ITEMS = 30;
 const SEASON_RE = /^\d{4}\/\d{4}$/;
 
+const CACHE_LIMIT = 400;
 const cache = new Map();
+let publicReads = new Map();
 
 export function clearFantasyCache() {
   cache.clear();
+  publicReads = new Map();
 }
 
 function cacheGet(key, now = Date.now()) {
@@ -47,7 +50,7 @@ function cacheGet(key, now = Date.now()) {
 }
 
 function cacheSet(key, value, ttl = CACHE_TTL_MS, now = Date.now()) {
-  if (cache.size > 400) cache.delete(cache.keys().next().value);
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
   cache.set(key, { value, expires: now + ttl });
 }
 
@@ -169,13 +172,14 @@ async function mapConcurrent(items, limit, fn) {
 async function fetchJson(
   url,
   { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } = {},
+  retryShared,
 ) {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error("timeout")),
     timeoutMs,
   );
-  try {
+  const read = async () => {
     const res = await fetchImpl(url, {
       headers: {
         accept: "application/json",
@@ -185,6 +189,7 @@ async function fetchJson(
       signal: controller.signal,
     });
     if (res.status === 204) return { ok: false, status: 204, data: null };
+    if (!res.ok) retryShared = undefined;
     const text = await res.text();
     if (!res.ok) return { ok: false, status: res.status, data: null };
     try {
@@ -192,8 +197,16 @@ async function fetchJson(
     } catch {
       return { ok: false, status: 502, data: null };
     }
+  };
+  try {
+    return await read();
   } catch {
-    return { ok: false, status: 502, data: null };
+    const failed = { ok: false, status: 502, data: null };
+    // A single reset would otherwise fail every waiter. Retry a transport
+    // interruption once within the same timeout, never a provider error.
+    if (!controller.signal.aborted && retryShared?.())
+      return await read().catch(() => failed);
+    return failed;
   } finally {
     clearTimeout(timer);
   }
@@ -438,18 +451,74 @@ export async function matchPlayersToVega(players, season, deps = {}) {
 
 const PULSELIVE_POS = { 1: "G", 2: "D", 3: "M", 4: "F" };
 
-async function getPulseliveBootstrap(provider, deps) {
-  const key = `pulselive:boot:${provider.id}`;
-  const cached = cacheGet(key);
+// Only public files share a download. Replacing the map on clear keeps
+// old responses from populating the new cache or deleting newer requests.
+async function publicPulselive(
+  key,
+  url,
+  deps,
+  ttl,
+  decode,
+  reads = publicReads,
+) {
+  const active = reads === publicReads;
+  const cached = active && cacheGet(key);
   if (cached) return cached;
-  const res = await fetchJson(
+  const { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } =
+    deps;
+  const pending = active && reads.get(key);
+  if (
+    pending &&
+    pending.fetchImpl === fetchImpl &&
+    pending.timeoutMs === timeoutMs
+  ) {
+    pending.shared = true;
+    return pending.promise;
+  }
+
+  // Gameweeks are caller-supplied. Keep serving requests at capacity without
+  // tracking additional keys, and never replace a different client's read.
+  const track = active && !pending && reads.size < CACHE_LIMIT;
+  const request = { fetchImpl, timeoutMs, shared: false };
+  request.promise = fetchJson(
+    url,
+    deps,
+    () => request.shared && reads === publicReads,
+  ).then((r) => (r.ok ? decode(r.data) : null));
+  if (track) reads.set(key, request);
+  try {
+    const data = await request.promise;
+    if (data && reads === publicReads) cacheSet(key, data, ttl);
+    return data;
+  } finally {
+    if (track) reads.delete(key);
+  }
+}
+
+function getPulseliveBootstrap(provider, deps) {
+  return publicPulselive(
+    `pulselive:boot:${provider.id}`,
     `${provider.apiBase}/api/bootstrap-static/`,
     deps,
+    CACHE_TTL_MS,
+    normalizePulseliveBootstrap,
   );
-  if (!res.ok || !res.data || !Array.isArray(res.data.elements)) return null;
-  const elements = new Map(res.data.elements.map((el) => [el.id, el]));
-  const teams = new Map((res.data.teams || []).map((tm) => [tm.id, tm]));
-  const events = Array.isArray(res.data.events) ? res.data.events : [];
+}
+
+const validRows = (rows) =>
+  Array.isArray(rows) &&
+  rows.every((row) => row && typeof row === "object" && !Array.isArray(row));
+
+function normalizePulseliveBootstrap(data) {
+  if (
+    !validRows(data?.elements) ||
+    !validRows(data.teams ?? []) ||
+    !validRows(data.events ?? [])
+  )
+    return null;
+  const elements = new Map(data.elements.map((el) => [el.id, el]));
+  const teams = new Map((data.teams || []).map((tm) => [tm.id, tm]));
+  const events = Array.isArray(data.events) ? data.events : [];
   const currentEventObj =
     events.find((e) => e.is_current) ||
     events.filter((e) => e.finished).slice(-1)[0] ||
@@ -463,7 +532,7 @@ async function getPulseliveBootstrap(provider, deps) {
         Date.parse(e.deadline_time) > Date.now(),
     ) ||
     null;
-  const slim = {
+  return {
     elements,
     teams,
     currentEvent: currentEventObj?.id || 1,
@@ -477,10 +546,8 @@ async function getPulseliveBootstrap(provider, deps) {
               : "",
         }
       : null,
-    totalPlayers: Number(res.data.total_players) || null,
+    totalPlayers: Number(data.total_players) || null,
   };
-  cacheSet(key, slim, CACHE_TTL_MS);
-  return slim;
 }
 
 function normalizePulseliveLeagues(entry) {
@@ -1344,6 +1411,7 @@ export async function fetchFantasyLiveGameweek(
       message: "Invalid team identifier.",
     };
   }
+  const reads = publicReads;
   const boot = await getPulseliveBootstrap(provider, deps);
   if (!boot) {
     return {
@@ -1361,47 +1429,35 @@ export async function fetchFantasyLiveGameweek(
   const fixCacheKey = `pulselive:live-fx:${providerId}:${gw}`;
   const picksCacheKey = `pulselive:live-pk:${providerId}:${cleanId}:${gw}`;
 
-  let liveData = cacheGet(liveCacheKey);
-  let fixData = cacheGet(fixCacheKey);
-  let picksData = cacheGet(picksCacheKey);
-
-  const tasks = [];
-  if (!liveData) {
-    tasks.push(
-      fetchJson(`${provider.apiBase}/api/event/${gw}/live/`, deps).then((r) => {
-        if (r.ok && r.data) {
-          liveData = r.data;
-          cacheSet(liveCacheKey, liveData, 45 * 1000);
-        }
-      }),
-    );
-  }
-  if (!fixData) {
-    tasks.push(
-      fetchJson(`${provider.apiBase}/api/fixtures/?event=${gw}`, deps).then(
-        (r) => {
-          if (r.ok && Array.isArray(r.data)) {
-            fixData = r.data;
-            cacheSet(fixCacheKey, fixData, 45 * 1000);
-          }
-        },
-      ),
-    );
-  }
-  if (!picksData) {
-    tasks.push(
+  const picks = reads === publicReads ? cacheGet(picksCacheKey) : null;
+  const [liveData, fixData, picksData] = await Promise.all([
+    publicPulselive(
+      liveCacheKey,
+      `${provider.apiBase}/api/event/${gw}/live/`,
+      deps,
+      45 * 1000,
+      (data) => (validRows(data?.elements) ? data : null),
+      reads,
+    ),
+    publicPulselive(
+      fixCacheKey,
+      `${provider.apiBase}/api/fixtures/?event=${gw}`,
+      deps,
+      45 * 1000,
+      (data) => (validRows(data) ? data : null),
+      reads,
+    ),
+    picks ||
       fetchJson(
         `${provider.apiBase}/api/entry/${encodeURIComponent(cleanId)}/event/${gw}/picks/`,
         deps,
       ).then((r) => {
-        if (r.ok && r.data && Array.isArray(r.data.picks)) {
-          picksData = r.data;
-          cacheSet(picksCacheKey, picksData, 2 * 60 * 1000);
-        }
+        if (!r.ok || !Array.isArray(r.data?.picks)) return null;
+        if (reads === publicReads)
+          cacheSet(picksCacheKey, r.data, 2 * 60 * 1000);
+        return r.data;
       }),
-    );
-  }
-  await Promise.all(tasks);
+  ]);
 
   if (
     !liveData ||
@@ -1564,6 +1620,7 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
+  const reads = publicReads;
   const boot = await getPulseliveBootstrap(provider, deps);
   if (!boot) {
     return {
@@ -1624,7 +1681,7 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
     providerId,
     players,
   };
-  cacheSet(cacheKey, payload, CACHE_TTL_MS);
+  if (reads === publicReads) cacheSet(cacheKey, payload, CACHE_TTL_MS);
   return payload;
 }
 

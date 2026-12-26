@@ -428,8 +428,10 @@ export function FootballProvider({
   useEffect(() => {
     const raw = currentManifest.value;
     if (requestedVersion || slimHydratedRef.current === raw) return;
+    // A club's own page names no country (views/ClubsPage.jsx).
     const clubs =
-      pathname.startsWith("/clubs") || pathname.startsWith("/competitions");
+      (pathname.startsWith("/clubs") && !openClub) ||
+      pathname.startsWith("/competitions");
     if (!slimManifestLacks(raw, { season: chosen, clubs })) return;
     slimHydratedRef.current = raw;
     manifestRead.hold(raw);
@@ -440,6 +442,7 @@ export function FootballProvider({
     currentManifest.value,
     chosen,
     pathname,
+    openClub,
     requestedVersion,
     refreshCurrentManifest,
   ]);

@@ -556,6 +556,55 @@ test("A13 full records remain readable in both directions when there is space", 
   assert.deepEqual([record.base, record.mine, record.sent], [base, mine, mine]);
 });
 
+test("A13 an entry the current site drops cannot shift the other saved references", async () => {
+  const account = withClubs("t_a", "t_b"), server = fakeServer(account);
+  const base = structuredClone(account), mine = withClubs("t_a"), storage = memoryStorage();
+  // A retired kind occupied position zero when this page saved the removal of t_b.
+  base.lists[0].entries.unshift({ id: "x_old", kind: "retired" });
+  const packed = structuredClone(mine);
+  packed.lists[0].entries = [1];
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, packed: { mine: packed } }));
+  const { adapter } = adapterFor(server, { local: mine, storage });
+  assert.deepEqual(clubsOf(adapter.rebase(await adapter.load())), ["t_a"]);
+});
+
+test("A13 a full record takes precedence over an unrelated packed property", async () => {
+  const base = withClubs("t_a"), mine = withClubs("t_b"), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, mine, packed: { mine: withClubs("t_other") } }));
+  const { adapter } = adapterFor(fakeServer(base), { local: mine, storage });
+  assert.deepEqual(clubsOf(adapter.rebase(await adapter.load())), ["t_b"]);
+  assert.equal(JSON.parse(storage.getItem(UNSENT_KEY)).packed, undefined);
+});
+
+test("A13 a reference to a broken base entry cannot silently remove a different star", async () => {
+  const account = withClubs("t_a", "t_b"), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const base = structuredClone(account), mine = withClubs();
+  base.lists[0].entries[0] = 1;
+  mine.lists[0].entries = [0];
+  storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, packed: { mine } }));
+  const { adapter } = adapterFor(fakeServer(account), { local: account, storage });
+  assert.deepEqual(clubsOf(adapter.rebase(await adapter.load())), ["t_a", "t_b"]);
+});
+
+test("A13 duplicate base list ids and empty compact lists cannot erase a star", async () => {
+  const account = withClubs("t_a", "t_b"), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  for (const duplicate of [true, false]) {
+    const base = structuredClone(account), mine = withClubs();
+    if (duplicate) {
+      base.lists.push({ ...base.lists[0], entries: [club("t_other")] });
+      mine.lists[0].entries = [0];
+    } else mine.lists = [];
+    storage.setItem(UNSENT_KEY, JSON.stringify({ id: "acc-1", base, revision: 1, packed: { mine } }));
+    const { adapter } = adapterFor(fakeServer(account), { local: account, storage });
+    assert.deepEqual(adapter.rebase(await adapter.load()), account);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+  }
+});
+
 test("A13 invalid references discard the entire pending change", async () => {
   const base = withClubs("t_a"), mine = withClubs("t_new");
   const server = fakeServer(base), storage = memoryStorage();
@@ -586,6 +635,40 @@ function compactStorage() {
   };
   return storage;
 }
+
+test("A13 quota fallback references unchanged objects without serializing them individually", async (t) => {
+  const base = withClubs("t_a", "t_b"), storage = compactStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const first = adapterFor(fakeServer(base), { local: base, storage });
+  const opened = first.adapter.rebase(await first.adapter.load());
+  first.setLocal(unfollow(opened, "clubs", "t_b"));
+  const stringify = t.mock.method(JSON, "stringify");
+  first.adapter.keep();
+  const record = JSON.parse(storage.getItem(UNSENT_KEY));
+  assert.deepEqual(record.packed.mine.lists[0].entries, [0]);
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind === "clubs").length, 0);
+});
+
+test("A13 a fresh list snapshot keeps both kinds of a team and the latest nested player edit", async () => {
+  const base = contract({ lists: [{ id: "main", name: "Mix", entries: [
+    club("t_a"), { ...club("t_a"), kind: "nations" },
+    { id: "p_a", kind: "players", name: "Alex", scope: { leagues: ["l_abc123"] } },
+  ] }] });
+  const storage = compactStorage(), server = fakeServer(base);
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const local = structuredClone(base);
+  local.lists[0].entries[2].scope.leagues.push("l_def456");
+  first.setLocal(local);
+  first.adapter.keep();
+  local.lists[0].entries[2].scope.leagues[1] = "l_ghi789";
+  first.adapter.keep();
+  const packed = JSON.parse(storage.getItem(UNSENT_KEY)).packed;
+  assert.deepEqual(packed.mine.lists[0].entries, [0, 1, local.lists[0].entries[2]]);
+  const next = adapterFor(server, { local, storage }).adapter;
+  assert.deepEqual(next.rebase(await next.load()), local);
+});
 
 test("A14 a compact save remembers which of two unanswered writes arrived", async () => {
   const base = withClubs("t_a", "t_b"), server = fakeServer(base), storage = compactStorage();
@@ -743,6 +826,29 @@ test("A15 compact records are replayed and cleared only for their owner", async 
   first.setLocal(withClubs("t_next"));
   first.adapter.keep();
   assert.equal(storage.getItem(UNSENT_KEY), null);
+});
+
+test("A15 a quota retry respects a sign-out or another account's pending edit", async (t) => {
+  for (const changedUser of [false, true]) await t.test(changedUser ? "new account" : "signed out", async () => {
+    const base = withClubs("t_a"), storage = memoryStorage(), write = storage.setItem;
+    storage.setItem(MERGED_KEY, '["acc-1"]');
+    const first = adapterFor(fakeServer(base), { local: base, storage });
+    first.adapter.rebase(await first.adapter.load());
+    const other = changedUser ? JSON.stringify({ id: "acc-2", base, mine: withClubs("t_other") }) : null;
+    storage.setItem = (key, value) => {
+      if (key === UNSENT_KEY && !JSON.parse(value).packed) {
+        if (changedUser) {
+          write(MERGED_KEY, '["acc-1","acc-2"]');
+          write(UNSENT_KEY, other);
+        } else forgetMerged(storage, "acc-1");
+        throw new Error("QuotaExceededError");
+      }
+      write(key, value);
+    };
+    first.setLocal(withClubs("t_mine"));
+    first.adapter.keep();
+    assert.equal(storage.getItem(UNSENT_KEY), other);
+  });
 });
 
 test("A15 the late answer of a person who left does not erase the next one's change", async () => {

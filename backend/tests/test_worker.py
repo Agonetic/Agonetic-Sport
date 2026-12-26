@@ -20,11 +20,11 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vega import calculator, models, planner, scope
+from vega import calculator, models, planner, scope, webhooks
 from vega.jobs import DETAIL_FAMILIES, claim, enqueue, enqueue_or_revive
 from vega.pitchapi import PitchClient
 from vega.store import Store, StoreError, connect_local
-from vega.worker import (ENDED_FOR, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
+from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
 from template_base import fresh
 
@@ -114,6 +114,8 @@ class FakeApi:
         path = urlparse(request.full_url).path.removeprefix("/v1")
         self.calls.append(path)
         if path in self.errors:
+            if isinstance(self.errors[path], Exception):
+                raise self.errors[path]
             status, code = self.errors[path]
             return status, {}, json.dumps({"error": {"code": code}}).encode()
         if path.startswith("/date/") and path not in self.routes:
@@ -546,6 +548,67 @@ class WorkerTest(unittest.TestCase):
             for worker in pair:
                 worker.publish()
         self.assertEqual(out.getvalue().count("publication generation="), 1, out.getvalue())
+
+    def test_a_whistle_taken_back_again_and_again_ends_on_the_rhythm(self):
+        # The provider says a match has ended, that it is played again, that it has ended, every two minutes: the match
+        # goes ahead of the rhythm as often as a cup tie can end, then waits its turn like the rest.
+        kick, hurried = self.now - timedelta(hours=2), []
+        self.calendar(match("m_aaaaaa", kick, "in_play", (1, 0)), day=kick.date())
+        self.at(self.now)
+        self.api.routes.update(details("m_aaaaaa"))
+        self.drain()
+        for n in range(2 * (ENDED_TIMES + 3)):
+            self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", kick, "in_play" if n % 2 else "finished", (1, 0))
+            self.assertEqual(webhooks.process_event(self.db, {"event_type": "match.status", "match_key": "m_aaaaaa"}, now=self.now), "woke_summary")
+            self.drain()
+            self.assertEqual(self.watch("m_aaaaaa")[0], "waiting_final" if n % 2 else "final")
+            self.db.execute("DELETE FROM ops.dirty_scopes")  # the calculator has taken its teams
+            if self.worker.ended():
+                hurried.append(n)
+            self.worker.publish()
+            self.now += timedelta(minutes=2)
+        self.assertEqual(hurried, [2 * n for n in range(ENDED_TIMES)])
+
+    def test_a_publication_that_fails_in_its_middle_leaves_nothing_behind(self):
+        # The editions are refreshed, then the generation is refused: neither is seen, no mark is lost, and the next turn
+        # publishes both. The match does not ask again every second meanwhile.
+        x, now = self.db.execute, self.now
+        x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
+        with self.db.transaction():
+            season = Store(self.db).season("2025/2026")
+        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'x')", (season,))
+        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, now.date(), now - timedelta(hours=2)))
+        x("DELETE FROM ops.dirty_scopes")
+        x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('team', 990, 3)")
+        self.assertIsNotNone(publish(self.db, now, force=True))
+        x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('competition_season', 900, 7) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 7")
+        x("INSERT INTO ops.dirty_editions(competition_season_id) VALUES (900)")
+
+        def state():
+            return (x("SELECT generation, published_at FROM ops.publication").fetchone(), x("SELECT count(*) FROM ops.dirty_editions").fetchone(),
+                    x("SELECT ops.version_total()").fetchone(), x("SELECT to_jsonb(e) FROM agg.editions e WHERE e.competition_season_id = 900").fetchall())
+
+        before = state()
+        x("CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'refused'; END$$")
+        x("CREATE TRIGGER refuse BEFORE UPDATE ON ops.publication FOR EACH ROW EXECUTE FUNCTION public.refuse()")
+        self.worker._ended = {900: now}
+        self.worker.calc_enabled = False
+        self.now += PUBLISH_ENDED_AFTER
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.worker.publish()
+        self.assertIn("publication error=DATABASE_P0001", out.getvalue())
+        self.assertEqual((state(), self.worker._ended), (before, {}))
+        x("DROP TRIGGER refuse ON ops.publication")
+        with contextlib.redirect_stdout(out):
+            self.worker.publish()  # a minute after the last one: the match had its try
+            self.assertEqual(state(), before)
+            self.now = now + PUBLISH_EVERY
+            self.worker.publish()
+        after = state()
+        self.assertEqual((after[0][0] > before[0][0], after[1]), (True, (0,)))
 
     def test_only_a_match_that_ends_now_is_published_ahead_of_the_rhythm(self):
         # A match stopped before its end, one called off, one of the day before read late, a correction a day later: none
@@ -1568,6 +1631,164 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual((seen, self.jobs("m_ffffff", "summary")[-1][1]), (tries, "failed"), error.__name__)
             self.now += timedelta(hours=25)
             self.assertEqual(planner._revive_failed(self.db, self.now), 1, error.__name__)
+
+    def outage(self, error, until, *paths):
+        """The score and details lanes while those paths answer `error`, up to `until`, then until nothing is due: each try as
+        the minutes since now, by path."""
+        start, tries = self.now, {path: [] for path in paths}
+        self.worker.lanes = ("score", "details")
+        self.api.errors = dict.fromkeys(paths, error)
+        while True:
+            before = len(self.api.calls)
+            self.drain()
+            for path in self.api.calls[before:]:
+                if path in tries:
+                    tries[path].append((self.now - start).total_seconds() / 60)
+            waiting = self.db.execute(
+                """SELECT min(run_after) FROM ops.fetch_jobs WHERE lane IN ('score','details') AND state='pending'
+                     AND last_error_code IS NOT NULL""").fetchone()[0]
+            if waiting is None:
+                return tries
+            self.now = max(self.now, waiting)
+            if self.now >= until:
+                self.api.errors = {}
+
+    def ended(self, key="m_ffffff"):
+        """A match in play in its day's calendar, whose last whistle has just blown."""
+        kick = self.now - timedelta(hours=2)
+        self.calendar(match(key, kick, "in_play", (0, 0)))
+        self.at(self.now)
+        self.drain()
+        self.api.routes["/matches/" + key] = match(key, kick, "finished", (2, 1))
+        self.api.routes.update(details(key))
+        self.at(self.now)
+        self.now = self.watch(key)[1]
+        return "/matches/" + key
+
+    def families(self, key="m_ffffff"):
+        return {f for f, in self.db.execute("SELECT family::text FROM ops.family_state WHERE match_id=%s AND status='ok'", (self.mid(key),))}
+
+    def test_an_outage_at_the_whistle_loses_no_match(self):
+        """docs/audits/2026-12-26/FAILURE_MODES_PROVIDER_OUTAGE.md, A1-A3."""
+        for error, minutes in (((503, "INTERNAL_SERVER_ERROR"), 12), (TimeoutError("synthetic"), 45), ((429, "RATE_LIMIT_EXCEEDED"), 180), ((502, None), 8)):
+            with self.subTest(error=error, minutes=minutes):
+                self.setUp()
+                path, start = self.ended(), self.now
+                tries = self.outage(error, start + timedelta(minutes=minutes), path)[path]
+                self.assertLess(tries[-1] - minutes, 10)
+                self.assertLess(len(tries), 6 + minutes / 9)
+                self.assertEqual(self.watch("m_ffffff")[0], "final")
+                self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+                self.assertEqual(self.db.execute("SELECT home_score,away_score FROM core.matches WHERE id=%s", (self.mid("m_ffffff"),)).fetchone(), (2, 1))
+
+    def test_an_outage_after_the_whistle_loses_no_detail(self):
+        """A4: the result is in, the twelve details meet the outage; two minutes or two hours, all of them are read."""
+        for minutes in (2, 45, 120):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                path, start = self.ended(), self.now
+                self.worker.lanes = ("score",)
+                self.drain()
+                self.assertEqual(self.families(), {"summary"})
+                paths = [other for other in self.api.routes if other.startswith(path + "/")]
+                tries = self.outage((503, "INTERNAL_SERVER_ERROR"), start + timedelta(minutes=minutes), *paths)
+                self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+                self.assertEqual(len(tries), 12)
+                self.assertLessEqual(max(at[-1] for at in tries.values()), minutes + 61)
+
+    def test_a_stumble_as_the_provider_comes_back_loses_no_match(self):
+        """A7: after four tries refused or eleven, one more goes wrong otherwise: a page instead of an answer, a deadlock."""
+        def page(*_args, **_kwargs):
+            return 200, {}, b"<html>back soon</html>"
+
+        for tries in (4, 11):
+            for stumble in ("page", psycopg.errors.DeadlockDetected("synthetic")):
+                with self.subTest(tries=tries, stumble=stumble):
+                    self.setUp()
+                    path = self.ended()
+                    self.worker.lanes, self.api.errors = ("score", "details"), {path: (503, "INTERNAL_SERVER_ERROR")}
+                    for _ in range(tries):
+                        self.assertTrue(self.worker.step())
+                        self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+                    self.api.errors = {}
+                    with (unittest.mock.patch.object(self.worker.client, "_transport", page) if stumble == "page"
+                          else unittest.mock.patch.object(self.worker.store, "save_matches", side_effect=stumble)):
+                        self.assertTrue(self.worker.step())
+                    self.assertEqual((self.watch("m_ffffff")[0], self.jobs("m_ffffff", "summary")[-1][1]), ("scheduled", "pending"))
+                    self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+                    self.drain()
+                    self.assertEqual(self.watch("m_ffffff")[0], "final")
+                    self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+
+    def test_a_match_the_provider_hangs_on_costs_the_others_ten_seconds_a_try(self):
+        """A8: five tries as before, up to two minutes each; past them one short request, and the client is itself again."""
+        self.ended()
+        self.worker.lanes, client, asked = ("score", "details"), self.worker.client, []
+        client.retries = 3
+
+        def hangs(_request, timeout):
+            asked.append(timeout)
+            raise TimeoutError("synthetic")
+
+        with unittest.mock.patch.object(client, "_transport", hangs):
+            for tries in range(1, 9):
+                del asked[:]
+                self.assertTrue(self.worker.step())
+                self.assertEqual(asked, [30] * 4 if tries <= 5 else [10], tries)
+                self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+        self.assertEqual((client.retries, client.timeout), (3, 30))
+        self.drain()
+        self.assertEqual((self.watch("m_ffffff")[0], self.families()), ("final", {"summary", *DETAIL_FAMILIES}))
+
+    def test_an_outage_while_the_calendar_is_read_loses_no_day(self):
+        """A5: the day's calendar is asked for once a day."""
+        start = self.now
+        self.calendar(match("m_ffffff", start + timedelta(hours=5), "not_started"))
+        self.at(start)
+        path = "/date/" + start.date().isoformat()
+        tries = self.outage((503, "INTERNAL_SERVER_ERROR"), start + timedelta(minutes=12), path)[path]
+        self.assertLess(tries[-1], 16)
+        self.assertEqual(self.watch("m_ffffff")[0], "scheduled")
+
+    def test_a_match_always_in_error_is_asked_for_less_and_less_then_given_up(self):
+        """B1, B2: 45 tries in a day, never closer than the ones before; then its watch stops, as before."""
+        path, start = self.ended(), self.now
+        tries = self.outage((500, "INTERNAL_SERVER_ERROR"), start + timedelta(days=30), path)[path]
+        self.assertEqual(len(tries), 45)
+        waits = [b - a for a, b in zip(tries, tries[1:])]
+        self.assertEqual(waits, sorted(waits))
+        self.assertEqual((max(waits[:22]), max(waits)), (10, 60))
+        self.assertTrue(24 < tries[-1] / 60 < 25, tries[-1])
+        self.assertEqual(self.jobs("m_ffffff", "summary")[-1][1], "failed")
+        self.assertEqual(self.watch("m_ffffff")[:2], ("stopped", None))
+        # The day after, the plan gives it a new try, as before; the match is two days old, and has five.
+        self.now += timedelta(hours=25)
+        self.assertGreater(self.at(self.now)["revived"], 0)
+        self.assertEqual(len(self.outage((500, "INTERNAL_SERVER_ERROR"), self.now + timedelta(days=30), path)[path]), 5)
+
+    def test_what_is_no_outage_keeps_its_five_tries(self):
+        """B3, B4: an answer that cannot be read, the line-ups of a match to come (the plan asks for them at its own times,
+        which only takes a job given up), the backfill."""
+        path = self.ended()
+        self.assertEqual(len(self.outage((418, None), self.now + timedelta(days=2), path)[path]), 5)
+        self.assertEqual(self.watch("m_ffffff")[0], "stopped")
+        outage = (503, "INTERNAL_SERVER_ERROR")
+        self.now += timedelta(days=1)
+        self.calendar(match("m_eeeeee", self.now + timedelta(hours=4), "not_started", home=AWAY, away=HOME))
+        self.at(self.now)
+        self.worker.lanes = ("score",)
+        self.drain()
+        lineups = "/matches/m_eeeeee/lineups"
+        enqueue(self.db, "details", "lineups", entity_type="match", entity_id=self.mid("m_eeeeee"), run_after=self.now)
+        self.assertEqual(len(self.outage(outage, self.now + timedelta(days=2), lineups)[lineups]), 5)
+        self.assertEqual(self.jobs("m_eeeeee", "lineups")[-1][1], "failed")
+        self.db.execute("DELETE FROM ops.fetch_jobs")
+        enqueue(self.db, "backfill", "summary", entity_type="match", entity_id=self.mid("m_ffffff"), run_after=self.now)
+        self.worker.lanes, self.api.errors, tries = ("backfill",), {path: outage}, 0
+        while self.jobs("m_ffffff", "summary", "pending"):
+            self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+            tries += self.worker.step()
+        self.assertEqual(tries, 5)
 
     # A provider key can move while a profile is queued or being read. A second
     # failed lookup must not strand the lease, write to the survivor or hide

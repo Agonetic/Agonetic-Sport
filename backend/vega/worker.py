@@ -521,6 +521,10 @@ class Worker:
         self._probable = None  # when our probable elevens were last computed (probable.refresh, §61)
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
+        self._highlights_look = None  # when the matches just played may next be looked at in between
+        self._highlights_looked = {}  # when each channel last was
+        self._highlights_room = 0  # requests the day's whole passes have spared, that these looks may make
+        self._highlights_day = None  # of YouTube's daily allowance
         self._retry_at = {}  # step of the daily pass that failed -> when it is tried again
         self._persisted_retry_at = {}  # persisted step name -> retry_at loaded from ops.daily_steps (#164)
         self._last_daily_errors = []  # step names that failed during the current/last daily() pass (OP-01)
@@ -1197,7 +1201,8 @@ class Worker:
             return False
 
     def match_highlights(self, now=None, *, stop=None):
-        """Lightweight YouTube highlight poll (highlights.EVERY = 30m): runs inside the isolated
+        """Lightweight YouTube highlight poll (highlights.EVERY = 30m, and a look for the matches just
+        played in between, highlights.LOOK_EVERY): runs inside the isolated
         --side-work media child process under --side-work ecs so network stalls never block score
         collection, publish(), or wake DailyTask."""
         if self.source_get is None:
@@ -1206,15 +1211,20 @@ class Worker:
 
         instant = now or self.clock()
         period = highlights.refresh_period()
+        if self._highlights_day != highlights.allowance_day(instant):
+            self._highlights_day, self._highlights_room = highlights.allowance_day(instant), 0
         if self._highlights is None or instant >= self._highlights + period:
             started = time.monotonic()
             ok, counts = self._daily_step(
                 ("match highlights",),
                 instant,
-                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop),
+                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, whole_at=self._highlights),
                 persist_success=True,
             )
             if ok:
+                self._highlights_room += (counts or {}).get("saved", 0)
+                if counts and counts.get("refused"):
+                    self._highlights_look = instant + highlights.LOOK_PAUSE
                 if counts and counts.get("incomplete"):
                     # Budget reached: yield to other work (e.g. mirror()) and resume unchecked channels soon.
                     self._highlights = instant - period + timedelta(minutes=2)
@@ -1231,6 +1241,19 @@ class Worker:
                         flush=True,
                     )
                 return counts
+        elif self._highlights_room >= highlights.LOOK_COST and highlights.youtube_key() and (self._highlights_look is None or instant >= self._highlights_look):
+            ok, counts = self._daily_step(
+                ("highlights look",),
+                instant,
+                lambda: highlights.refresh(self.conn, self.source_get, instant, stop=stop, looked=self._highlights_looked,
+                                           room=self._highlights_room, max_seconds=highlights.LOOK_SECONDS),
+            )
+            # What a failed one asked is not known: none left, then.
+            self._highlights_room = self._highlights_room - (counts or {}).get("asked", 0) if ok else 0
+            refused = ok and counts and counts.get("refused")
+            self._highlights_look = instant + (highlights.LOOK_PAUSE if refused else highlights.LOOK_EVERY)
+            if ok and counts and counts.get("written"):
+                print(f"highlights look channels={counts['channels']} written={counts['written']}", flush=True)
         return None
 
     def official_standings(self, now=None, *, stop=None):

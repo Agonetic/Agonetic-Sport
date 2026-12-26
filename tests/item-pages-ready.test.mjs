@@ -18,9 +18,9 @@ const read = (file) => fs.readFile(path.join(root, "dashboard/frontend", file), 
 
 test("a match's and a club's own page bring their profile's code; the other pages leave it for later", async () => {
   for (const [folder, view, profile, list, loader] of [
-    // A match's code has its one loader in page-code.js, shared with what is read ahead of a tap.
+    // Their code has its one loader in page-code.js, shared with what is read ahead of a tap.
     ["matchs", "MatchPage", "MatchDetail", "MatchesPage", "services/page-code.js"],
-    ["clubs", "ClubPage", "ClubScoutProfile", "ClubsPage", "views/ClubsPage.jsx"],
+    ["clubs", "ClubPage", "ClubScoutProfile", "ClubsPage", "services/page-code.js"],
   ]) {
     const page = (name) => read(`app/(locale)/loc/[lang]/${folder}/${name}/page.jsx`);
     for (const own of ["e/[id]", "d"])

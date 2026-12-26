@@ -28,7 +28,6 @@ import {
 } from "../hooks/FootballContext.jsx";
 import { Skeleton } from "../components/UI.jsx";
 import ClubDirectoryBoard from "../components/ClubDirectoryBoard.jsx";
-const loadClubProfile = () => import("../components/ClubScoutProfile.jsx");
 const LazyProfile = lazy(loadClubProfile);
 const ClubOpposition = lazy(() => import("../components/ClubOpposition.jsx"));
 const StyleAtlas = lazy(() => import("../components/tools/StyleAtlas.jsx"));
@@ -61,6 +60,7 @@ import {
 } from "../services/competition-selector.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
+import { loadClubProfile } from "../services/page-code.js";
 const EMPTY_FIXTURES = [];
 
 function ClubsViewSwitch({

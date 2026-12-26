@@ -11,12 +11,19 @@ import "../../i18n/details-client.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
 import { again } from "../../services/again.js";
-import { clubLabel } from "../../services/club-names.js";
 import { json, useResource } from "../../services/resources.js";
 import { readState } from "../../services/tool-state.js";
-import { chanceAt, spread, stack } from "../../services/transfer.js";
+import {
+  chanceAt,
+  exampleAddress,
+  named,
+  signingKey,
+  spread,
+  stack,
+} from "../../services/transfer.js";
 import { PlayerPicker } from "../ClubPicker.jsx";
 import { PlansLink, LockMark } from "../PlanGate.jsx";
+import IfOld from "../IfOld.jsx";
 import SelectPill from "../SelectPill.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
 import { Empty, Media, Segments, Skeleton } from "../UI.jsx";
@@ -36,28 +43,17 @@ const Portrait = ({ player }) => (
   />
 );
 
-/** The clubs of an answer, named as the site names them. */
-function named(body) {
-  const { player, clubs = [], near = [], past = [] } = body;
-  for (const team of [
-    ...(player ? [player.team] : []),
-    ...clubs,
-    ...[...near, ...past].flatMap((p) => [p.from, p.to]),
-  ])
-    team.name = clubLabel(team.name);
-  return body;
-}
-
-/** One read of the API: the player's own with the plan, else the open example. */
+/** One read of the API: the player's own with the plan, else the open example, which waits for no plan when the
+ * address names nobody. */
 function useSigning(open, player, club) {
   const address =
     open && player
       ? `signing?player=${player}${club && `&club=${club}`}`
-      : `signing-example${club && `?club=${club}`}`;
+      : exampleAddress(club);
   return useResource(
-    `transfer:${address}`,
+    signingKey(address),
     () => again(() => json(`/api/forecasts/${address}`)).then(named),
-    open !== null && club !== null,
+    (open !== null || !player) && club !== null,
   );
 }
 
@@ -174,12 +170,16 @@ function Stats({ data, club, keys = data.stats }) {
   );
 }
 
+/** The map of an iPhone, which the server draws: stretched to other phones until it is measured, hidden on a larger
+ * screen (transfer.css). */
+const SERVED = { width: 338, height: 470 };
+
 function Map({ data, clubs, club, league, axis, onPick }) {
   const { tl } = useTools();
-  const [box, W, H] = useBoxWidth(900);
+  const [box, W, H] = useBoxWidth(SERVED.width);
   const phone = W < 560,
     P = { l: phone ? 36 : 46, r: 14, t: 16, b: 44 },
-    height = H || 640;
+    height = H || SERVED.height;
   const { marks, x, y, tx, ty, d } = useMemo(() => {
     const goals = clubs.map((c) => c.to[0][0]),
       low = Math.min(...goals),
@@ -216,8 +216,14 @@ function Map({ data, clubs, club, league, axis, onPick }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, clubs, club, league, W, height]);
   return (
-    <div className="tr-plot" ref={box}>
-      <svg aria-hidden="true">
+    <div className="tr-plot" ref={box} data-served={!H || undefined}>
+      <svg
+        aria-hidden="true"
+        {...(!H && {
+          viewBox: `0 0 ${W} ${height}`,
+          preserveAspectRatio: "none",
+        })}
+      >
         {ty.map((v) => (
           <g key={v}>
             <path d={`M${P.l} ${y(v)}H${W}`} />
@@ -246,7 +252,11 @@ function Map({ data, clubs, club, league, axis, onPick }) {
           aria-label={`${c.name}, ${c.chance} %`}
           aria-pressed={c.id === club.id}
           data-tip={`${c.name}\n${c.chance} % ${tl("transfer.chance")}\n${axis} : ${fmt(c.to[0][0], digits(c.to[0][0]))}`}
-          style={{ transform: `translate(${x}px,${y}px)` }}
+          style={
+            H
+              ? { transform: `translate(${x}px,${y}px)` }
+              : { "--x": (100 * x) / W, "--y": `${y}px` }
+          }
           onClick={() => onPick(c.id)}
         >
           <Crest team={c} />
@@ -532,6 +542,9 @@ function Tool() {
     axis = player && tl(`transfer.stat.${data.stats[0]}`);
   return (
     <>
+      <IfOld resource={signingKey(exampleAddress(""))}>
+        <Skeleton label={t("ui.loading")} lines={12} />
+      </IfOld>
       <div className="tr-bar">
         {open ? (
           <PlayerPicker
@@ -539,6 +552,12 @@ function Tool() {
             suggestions={data.ideas.map((p) => ({ ...p, meta: p.team }))}
             onSelect={(p) => patch({ joueur: p.id, club: "", prix: -1 })}
           />
+        ) : open === null ? (
+          // The plan is not known yet: his name, that opens nothing.
+          <a>
+            <Portrait player={player} />
+            {player.name}
+          </a>
         ) : (
           <PlansLink plan="pro" data-plan-lock="transfer">
             <Portrait player={player} />

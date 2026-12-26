@@ -1,4 +1,23 @@
 // « S'il signe là »: what the page works out from the API's answer (backend/api/src/routes/signing.mjs), at the price chosen.
+import { clubLabel } from "./club-names.js";
+
+/** Where the site's own example is read, and one club's part of it: open to all, whoever asks. */
+export const exampleAddress = (club) =>
+  `signing-example${club && `?club=${club}`}`;
+/** The name of a read, in the browser and in the page's HTML (server/transfer-example.js). */
+export const signingKey = (address) => `transfer:${address}`;
+
+/** The clubs of an answer, named as the site names them. */
+export function named(body) {
+  const { player, clubs = [], near = [], past = [] } = body;
+  for (const team of [
+    ...(player ? [player.team] : []),
+    ...clubs,
+    ...[...near, ...past].flatMap((p) => [p.from, p.to]),
+  ])
+    team.name = clubLabel(team.name);
+  return body;
+}
 
 /** The chance, in %, at a price in millions of euros (0: free or on loan): backend/api/src/signing.mjs, `price` and `percent`. */
 export function chanceAt([base, ln, hinge], z, millions) {

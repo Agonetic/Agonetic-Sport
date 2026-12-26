@@ -24,7 +24,7 @@ import PlanGate, { LockMark } from "./PlanGate.jsx";
 const PlayerReplacements = lazy(() => import("./PlayerReplacements.jsx"));
 const Finds = lazy(() => import("./tools/Finds.jsx"));
 const PlayerCompare = lazy(() => import("./tools/PlayerCompare.jsx"));
-const Transfer = lazy(() => import("./tools/Transfer.jsx"));
+const DeferredTransfer = lazy(() => import("./tools/Transfer.jsx"));
 const phoneQuery = "(max-width: 640px)";
 function listenForPhoneChange(notify) {
   const query = window.matchMedia(phoneQuery);
@@ -32,7 +32,14 @@ function listenForPhoneChange(notify) {
   return () => query.removeEventListener("change", notify);
 }
 
-export default function PlayerWorkspace({ resource, view, duel, ...props }) {
+export default function PlayerWorkspace({
+  resource,
+  view,
+  duel,
+  // Drawn in the page's HTML, its code comes with the page's: a lazy one took the tool away for half a second.
+  Transfer = DeferredTransfer,
+  ...props
+}) {
   const { t } = useI18n();
   const params = useStaticQuery(useSearchParams()),
     hasSaved = useHasSaved("players");

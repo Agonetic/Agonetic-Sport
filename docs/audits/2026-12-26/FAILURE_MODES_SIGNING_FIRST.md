@@ -1,0 +1,10 @@
+# « S'il signe là » opens on its example, in the page's HTML
+
+On a slow phone the tool showed nothing for 5.5 s: the page's code, then the tool's texts, then the example, then his best club, each after the other. An address that names nobody (`/joueurs?playersView=transfer`) now has a page of its own, `joueurs/v/transfer-example`, made in advance with the four of them (`src/server/transfer-example.js`). Tests: `tests/signing-first.test.mjs`.
+
+- **SF-1. The example in the place of the one asked for.** A link that names a player, a club, a price or the poster (`joueur`, `club`, `prix`, `vue`) keeps the page of before, without any figure in its HTML: the example must never show first there (`services/view-pages.js`).
+- **SF-2. The tool that goes away as the page wakes up.** Its code was asked for once the page's had started: the site's first update found the block without its code and put the grey lines back for half a second. The example's page carries the tool's code with its own.
+- **SF-3. A map drawn for another screen.** The server does not know the width. It draws the map of a 390 px phone, placed in hundredths of the box, so that other phones see it whole; from 480 px on, the map's place stays empty until it is measured, and the card beside it is there. The crests move by `transform` only: no layout shift.
+- **SF-4. No answer when the page is made.** API down, refused or slower than 2.5 s per read, no player, a best club out of the list, no file of texts: the page is the one of before, the browser reads. His club alone missing: the map shows, the browser asks for the rest.
+- **SF-5. An old page.** The figures change once a day. Past five minutes the browser reads them again behind what is shown; past twelve hours the skeleton stands in their place until they are read (`IfOld.jsx`). An answer kept through an outage counts from the time it was read.
+- **SF-6. The plan not known yet.** The example is open to all: it no longer waits for the account. Until the plan is known his name opens nothing; then comes the search, or the lock, in the same place.

@@ -366,6 +366,7 @@ class KnownOnce(Base):
         cases = {
             "Opta has the date that came first": (25, dict(days=-20, status="not_started"), None, 1),
             "a play-off entered after the season": (4, dict(days=40, status="not_started"), None, 0),
+            "a play-off entered days after the match": (4, dict(days=10, status="not_started"), None, 0),
             "a play-off postponed": (4, dict(days=30), None, 0),
             "two months away": (25, dict(days=-46), None, 0),
             "both postponed": (25, dict(days=-20), lambda e, held: self.x("UPDATE core.matches SET status = 'postponed' WHERE id = %s", list(held.values())[25]), 0),

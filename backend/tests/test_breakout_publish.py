@@ -137,9 +137,14 @@ class BreakoutPublish(unittest.TestCase):
             self.assertEqual(plan["Temp Written Blocks"], 0)
             scans = [n for n in nodes(plan) if "Scan" in n["Node Type"]]
             self.assertTrue(all(n.get("Relation Name", "player_breakouts") == "player_breakouts" for n in scans))
-            visits = sum((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"] for n in scans)
-            # With only four flags, scanning the 8,300 rows of the other season fails here.
-            self.assertLessEqual(visits, 3 * len(before))
+            # For four flags PG probes the four-element ID array 1+2+3+4 times but reads
+            # just four table rows. Bound both costs separately, including rejected rows.
+            visits = {"array": 0, "table": 0}
+            for scan in scans:
+                kind = "array" if scan["Node Type"] == "Function Scan" else "table"
+                visits[kind] += (scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0)) * scan["Actual Loops"]
+            self.assertLessEqual(visits["table"], 3 * len(before))
+            self.assertLessEqual(visits["array"], 3 * len(before))
 
     def test_failed_or_duplicate_publication_keeps_previous_run(self):
         from psycopg import errors

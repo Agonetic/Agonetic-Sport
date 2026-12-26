@@ -32,7 +32,7 @@ if __name__ == "__main__" and os.getpid() == 1:
 import psycopg
 
 from . import calculator, fixture_results, media, models, planner, profiles, schedule, scope, webhooks
-from .jobs import LeaseLost, ack, claim, fail, release
+from .jobs import FIRST_FAMILIES, LeaseLost, ack, claim, fail, release
 from .normalize import NormalizedFamily, NormalizationError, normalize_family, normalize_result, response_receipt
 from .pilot import DETAILS, safe_code
 from .pitchapi import DbPacer, PitchClient, PitchError
@@ -58,6 +58,17 @@ TRANSIENT = frozenset(
     )
 )
 MAX_ATTEMPTS = 5
+# The provider did not answer: this says nothing of the match or the day that was asked for. They are not given up after
+# MAX_ATTEMPTS (seven minutes and a half), which left a match without a result, a table and statistics until the next day.
+OUTAGE = frozenset(("HTTP_SERVER_ERROR", "TRANSPORT_ERROR", "RATE_LIMIT_EXCEEDED"))
+OUTAGE_FOR = timedelta(days=2)  # of the kick-off: nobody waits for an older match, which keeps its five tries a day
+# The wait keeps doubling, to an hour. A final whistle is asked for every ten minutes at most until its 24th try (3 h 15),
+# then every hour. After the last one (a day later for a whistle) the target is given up as before.
+OUTAGE_ATTEMPTS = 45
+WHISTLE_WAIT, WHISTLE_ATTEMPTS = 600, 24
+# Past MAX_ATTEMPTS a try is one request of this many seconds, not four of thirty: every other match waits while it runs, and
+# the provider can hang for a few matches alone.
+LATE_TIMEOUT = 10
 SUMMARY_FIELDS = ("status", "home_score", "away_score", "home_penalty_score", "away_penalty_score")
 LEASE_SECONDS = 300
 # A lost database (worker.keep_running): first and longest wait between two
@@ -405,6 +416,7 @@ PUBLISH_EVERY = timedelta(minutes=5)
 PUBLISH_ENDED_AFTER = timedelta(minutes=1)
 ENDED_WITHIN = timedelta(hours=6)  # of the kick-off: an older match read late changes nothing people are waiting for
 ENDED_FOR = timedelta(minutes=30)  # past it, a match whose data never all came waits for the rhythm
+ENDED_TIMES = 3  # a cup tie can end three times (90 minutes, extra time, shoot-out); a whistle taken back more waits for the rhythm
 
 
 def publish(conn, now, *, force=False, every=None):
@@ -482,6 +494,7 @@ class Worker:
         self._last_publish_error = None  # error_code from the last publish() call if it failed (OP-01)
         self._provider_paused_until = None  # process-wide pause after DAILY_QUOTA_EXCEEDED / SUBSCRIPTION_SUSPENDED
         self._ended = {}  # matches this process saw end and has not published since -> when (ended)
+        self._ahead = Counter()  # matches published ahead of the rhythm -> how many times (ENDED_TIMES)
         self._deferred_rollups = deferred_rollups if deferred_rollups is not None else {}  # competition_season_id -> (first_seen, last_seen) monotonic timestamps (PERF-WRK-4)
         # SideProcess when the daily pass and the image copies run in a process of their own.
         self.side_process = None
@@ -594,10 +607,16 @@ class Worker:
 
     def fetch(self, family, endpoint, params=None, *, job=None):
         """One provider call; every attempt lands in ops.fetch_log with the job target."""
+        late = bool(job) and job.get("attempts", 1) > MAX_ATTEMPTS
+        if late:
+            kept = self.client.retries, self.client.timeout
+            self.client.retries, self.client.timeout = 0, LATE_TIMEOUT
         self._events.clear()
         try:
             return self.client.fetch(endpoint, params)
         finally:
+            if late:
+                self.client.retries, self.client.timeout = kept
             target = job or {}
             for event in self._events:
                 self.store.log_attempt(
@@ -765,7 +784,7 @@ class Worker:
         return True
 
     def failed(self, job, code):
-        retry = code in TRANSIENT and job["attempts"] < MAX_ATTEMPTS
+        retry = code in TRANSIENT and job["attempts"] < (OUTAGE_ATTEMPTS if self._outlasts(job, code) else MAX_ATTEMPTS)
         lease = (job["id"], job["lease_token"])
         family = job["family"]
         try:
@@ -797,9 +816,24 @@ class Worker:
                             code,
                         ),
                     )
-                fail(self.conn, *lease, code, retry=retry, now=self.clock())
+                longest = WHISTLE_WAIT if family == "summary" and job["attempts"] < WHISTLE_ATTEMPTS else 3600
+                fail(self.conn, *lease, code, retry=retry, now=self.clock(), max_seconds=longest)
         except (LeaseLost, StoreError):
             self.results[(family, "LEASE_LOST")] += 1
+
+    def _outlasts(self, job, code):
+        """Whether a job waits for the end of an outage: a day's calendar, a recent match's summary, and what is read of it once
+        it is over, which nothing asks for again. The line-ups of a match to come have their own next times (planner._lineups),
+        which only a job given up takes; the backfill's and the profiles' have the next day. An answer that cannot be read or a
+        database conflict, met as the provider comes back, does not end the wait: the outage had taken the job's five tries."""
+        if job["lane"] not in ("score", "details"):
+            return False
+        if code not in OUTAGE and job["attempts"] <= MAX_ATTEMPTS and not self.conn.execute(
+                "SELECT 1 FROM ops.fetch_jobs WHERE id=%s AND last_error_code = ANY(%s)", (job["id"], list(OUTAGE))).fetchone():
+            return False
+        return job["family"] == "calendar" or bool(self.conn.execute(
+            "SELECT 1 FROM core.matches WHERE id=%s AND kickoff_at > %s AND (status='finished' OR %s)",
+            (job["entity_id"], self.clock() - OUTAGE_FOR, job["family"] == "summary")).fetchone())
 
     # The calculations, the daily pass, the image copies and the planner run in the
     # collection's own process: whatever fails in them is logged and the loop goes on. An
@@ -818,12 +852,15 @@ class Worker:
                 drained = int(row[0] or 0) if row else 0
             except psycopg.errors.UndefinedFunction:
                 drained = 0
-            done = calculator.process_dirty(
-                self.calc_conn,
-                limit=limit,
-                deferred_rollups=self._deferred_rollups if defer_rollups else None,
-                now=now,
-            )
+            # One edition that fails at each call keeps neither the lists of the others nor the cohorts waiting.
+            done, flushed, failures = 0, 0, []
+            with calculator.apart(failures):
+                done = calculator.process_dirty(
+                    self.calc_conn,
+                    limit=limit,
+                    deferred_rollups=self._deferred_rollups if defer_rollups else None,
+                    now=now,
+                )
             if done:
                 # Drain dirty_editions triggered by process_dirty's own resource_versions bumps so
                 # /api/read/home stays on precomputed api.edition_table_form instead of dirty fallback.
@@ -832,10 +869,12 @@ class Worker:
                     drained += int(row[0] or 0) if row else 0
                 except psycopg.errors.UndefinedFunction:
                     pass
-            flushed = 0
             if defer_rollups:
-                flushed = calculator.flush_deferred_rollups(self.calc_conn, self._deferred_rollups, now=clock())
+                with calculator.apart(failures):
+                    flushed = calculator.flush_deferred_rollups(self.calc_conn, self._deferred_rollups, now=clock())
             total = done + drained + flushed + models.process_cohorts(self.calc_conn, min_age_seconds=self.cohort_delay)
+            if failures:
+                raise failures[0]
             if total:
                 emit_metric("calculate", (time.monotonic() - started) * 1000, outcome="ok")
             return total
@@ -1459,7 +1498,7 @@ class Worker:
         return done
 
     def ended(self):
-        """The matches that have just ended and need not wait for PUBLISH_EVERY: no read of the match is due any more, and
+        """The matches that have just ended and need not wait for PUBLISH_EVERY: what its grades are made from is read, and
         the calculator has taken its two teams (the table, their sums). Those that end together go together: one that is
         ready waits for the others, PUBLISH_ENDED_AFTER at most. Whatever fails here leaves them to the rhythm."""
         now = self.clock()
@@ -1472,10 +1511,11 @@ class Worker:
                    WHERE m.id = ANY(%(matches)s)
                      AND EXISTS (SELECT 1 FROM ops.publication p WHERE p.published_at <= %(now)s - %(after)s)
                      AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.entity_type = 'match' AND j.entity_id = m.id
+                                     AND j.family = ANY(%(families)s::ops.fetch_family[])
                                      AND j.state IN ('pending', 'leased') AND j.run_after <= %(now)s)
                      AND NOT EXISTS (SELECT 1 FROM ops.dirty_scopes d WHERE d.competition_season_id = m.competition_season_id
                                      AND d.team_id IN (m.home_team_id, m.away_team_id))""",
-                {"matches": list(self._ended), "now": now, "after": PUBLISH_ENDED_AFTER},
+                {"matches": list(self._ended), "families": ["summary", *FIRST_FAMILIES], "now": now, "after": PUBLISH_ENDED_AFTER},
             ).fetchall()]
         except psycopg.Error as error:
             print(f"ended matches error={error_code(error)}", flush=True)
@@ -1487,8 +1527,9 @@ class Worker:
     def publish(self, *, force=False):
         ended = self.ended()
         for match in ended:
-            # One publication a match at most, however late or in however many pieces the rest of its data comes.
+            # One publication a whistle at most, however late or in however many pieces the rest of its data comes.
             self._ended.pop(match, None)
+            self._ahead[match] += 1
         if ended and self.calc_enabled:
             self.match_grades()  # in this publication, not after the next planning round
         started = time.monotonic()
@@ -1816,7 +1857,7 @@ class Worker:
                 now=now,
                 summary_changed=before is not None and bytes(before) != bytes(after),
             )
-        if watch == "final" and kickoff is not None and now - kickoff < ENDED_WITHIN:
+        if watch == "final" and kickoff is not None and now - kickoff < ENDED_WITHIN and self._ahead[mid] < ENDED_TIMES:
             self._ended[mid] = now
 
     def details(self, job):

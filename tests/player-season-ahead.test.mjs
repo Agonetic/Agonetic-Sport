@@ -4,14 +4,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { actorReadKey } from "../dashboard/frontend/src/services/actor-reads.js";
-import { heldManifestDetails } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
+import { heldManifestDetails, manifestReads } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
+import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
 import { cachedResource } from "../dashboard/frontend/src/services/resources.js";
 import * as navigation from "../dashboard/frontend/src/services/navigation-prefetch.js";
 import { compile } from "./support/render-component.mjs";
 
 const { actorIntent } = navigation;
 const levels = [];
-const { readSeasonAhead, seasonBefore } = await compile("services/player-season-ahead.js", {
+const { readSeasonAhead, readSeasonBefore, seasonBefore } = await compile("services/player-season-ahead.js", {
   "./club-scout.js": { startEuropeLevels: (asked) => levels.push(asked.season) },
   "./navigation-prefetch.js": navigation,
 });
@@ -114,10 +115,63 @@ test("PS5 the page keeps its publication while it reads the manifest's details",
   assert.equal(heldManifestDetails(undefined, slim), undefined);
 });
 
+/** The page's manifest as FootballContext reads it: one request for all who ask, `answer()` ends it at publication 8. */
+function pageManifest() {
+  const cache = createResourceCache(), reads = manifestReads();
+  let answer;
+  const load = () => cache.load("manifest", () => reads.read(() => new Promise((resolve) => (answer = () => resolve({ publicationVersion: "8", seasons })))), { force: true });
+  return {
+    details: () => (reads.hold({ publicationVersion: "7", slim: true }), load().finally(reads.release)),
+    refresh: () => (reads.release(), load()),
+    answer: () => answer(),
+    publication: () => cache.value("manifest")?.publicationVersion,
+  };
+}
+
+test("PS7 a read refused for its old publication while the details come: the page takes the new one", async () => {
+  const alone = pageManifest(), details = alone.details();
+  await tick();
+  alone.answer();
+  await details;
+  assert.equal(alone.publication(), "7");
+  // Every later request takes the publication as it comes: the hold ends with the details.
+  const check = alone.refresh();
+  await tick();
+  alone.answer();
+  await check;
+  assert.equal(alone.publication(), "8");
+  // Refused in the middle, or the regular check on its way when the details are asked: one request, the new publication.
+  for (const order of [["details", "refresh"], ["refresh", "details"]]) {
+    const page = pageManifest(), both = [];
+    for (const ask of order) {
+      both.push(page[ask]());
+      await tick();
+    }
+    page.answer();
+    await Promise.all(both);
+    assert.equal(page.publication(), "8", order.join(" then "));
+  }
+});
+
+test("PS8 the menu's guess is not made for a reader who saves data or on a very slow line; the tap is", async (t) => {
+  const line = (connection) => Object.defineProperty(globalThis, "navigator", { value: { connection }, configurable: true, writable: true });
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => before && Object.defineProperty(globalThis, "navigator", before));
+  for (const [i, [connection, reads]] of [[undefined, 1], [{ effectiveType: "3g" }, 1], [{ saveData: true, effectiveType: "4g" }, 0], [{ effectiveType: "2g" }, 0], [{ effectiveType: "slow-2g" }, 0]].entries()) {
+    const id = `p_Ab12D${i}`;
+    line(connection);
+    assert.equal((await asked(page(id), () => readSeasonBefore(f, id, seasons))).length, reads, JSON.stringify(connection));
+    assert.equal((await asked(page(id), () => readSeasonAhead(f, id, "2024/2025"))).length, 1);
+  }
+});
+
 test("PS6 the filters ask at the tap and at the menu's opening, and the manifest's own read is the held one", async () => {
   const read = (path) => readFile(new URL(`../dashboard/frontend/src/${path}`, import.meta.url), "utf8");
   const filters = await read("components/PlayerProfileFilters.jsx");
-  assert.match(filters, /onOpen=\{\(\) => ahead\(seasonBefore\(seasons, f\.season\)\)\}/);
-  assert.match(filters, /ahead\(season\);\s*f\.changeSeason\(season\);/);
-  assert.match(await read("hooks/FootballContext.jsx"), /heldManifestDetails\(\s*await json\("\/api\/dashboard\/manifest"/);
+  assert.match(filters, /onOpen=\{\(\) =>\s*readSeasonBefore\(f, f\.entityId, seasons, \{ levels \}\)\s*\}/);
+  assert.match(filters, /readSeasonAhead\(f, f\.entityId, season, \{ levels \}\);\s*f\.changeSeason\(season\);/);
+  const context = await read("hooks/FootballContext.jsx");
+  assert.match(context, /manifestRead\.read\(\(\) => json\("\/api\/dashboard\/manifest"/);
+  assert.match(context, /manifestRead\.release\(\);\s*return refreshCurrentManifest\(\);/);
+  assert.match(context, /manifestRead\.hold\(raw\);\s*void Promise\.resolve\(refreshCurrentManifest\(\)\)/);
 });

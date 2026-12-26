@@ -53,7 +53,7 @@ import {
   selectSeasonSnapshot,
 } from "../services/season-version.js";
 import {
-  heldManifestDetails,
+  manifestReads,
   slimManifestLacks,
 } from "../services/bootstrap-manifest.js";
 import usePublishedDataRefresh from "./usePublishedDataRefresh.js";
@@ -91,6 +91,9 @@ export const FootballDataContext = createContext(null);
 export const FootballFilterContext = createContext(null);
 export const FootballUIContext = createContext(null);
 const manifestTime = () => resourceTime("manifest");
+// One manifest for the page, whatever its providers: a slim one's details come under its publication (below), unless
+// another request for the manifest joins them.
+const manifestRead = manifestReads();
 const PAGE_SEASONS_KEY = "statarena:page-seasons:v1";
 const EMPTY_PREFERENCES = {
   focus: "europe",
@@ -345,17 +348,10 @@ export function FootballProvider({
   const [player, setPlayer] = useState(null),
     [comparing, setComparing] = useState(false),
     [notice, setNotice] = useState("");
-  // The slim manifest whose details are being read (below).
-  const slimRef = useRef(null);
   const currentManifest = useResource(
     "manifest",
-    async ({ signal } = {}) => {
-      const slim = slimRef.current;
-      return heldManifestDetails(
-        await json("/api/dashboard/manifest", { signal }),
-        slim,
-      );
-    },
+    ({ signal } = {}) =>
+      manifestRead.read(() => json("/api/dashboard/manifest", { signal })),
     allowOuterManifest,
   );
   const requestedVersion = initial.get("v");
@@ -380,10 +376,10 @@ export function FootballProvider({
   const catalogueManifest = manifest.value;
   // Background refresh never unpins an explicitly requested representation.
   const refreshCurrentManifest = currentManifest.revalidate;
-  const refreshManifest = useCallback(
-    () => refreshCurrentManifest(),
-    [refreshCurrentManifest],
-  );
+  const refreshManifest = useCallback(() => {
+    manifestRead.release();
+    return refreshCurrentManifest();
+  }, [refreshCurrentManifest]);
   usePublishedDataRefresh(
     refreshManifest,
     Boolean(currentManifest.value),
@@ -424,18 +420,17 @@ export function FootballProvider({
     const clubs =
       pathname.startsWith("/clubs") || pathname.startsWith("/competitions");
     if (!slimManifestLacks(raw, { season: chosen, clubs })) return;
-    slimHydratedRef.current = slimRef.current = raw;
-    void Promise.resolve(refreshManifest())
+    slimHydratedRef.current = raw;
+    manifestRead.hold(raw);
+    void Promise.resolve(refreshCurrentManifest())
       .catch(() => {})
-      .finally(() => {
-        slimRef.current = null;
-      });
+      .finally(manifestRead.release);
   }, [
     currentManifest.value,
     chosen,
     pathname,
     requestedVersion,
-    refreshManifest,
+    refreshCurrentManifest,
   ]);
   const actorId = urlId;
   const clubDetail = pathname.startsWith("/clubs") && Boolean(actorId);

@@ -123,6 +123,28 @@ export const heldManifestDetails = (full, slim) =>
     ? { ...full, publicationVersion: slim.publicationVersion }
     : full;
 
+/**
+ * The page's reads of its manifest, which share one request: `hold(slim)` before the read of a slim one's details, and
+ * `release()` before any other. A read refused for its old publication, or the regular check, that joins the details' read
+ * needs the new publication: the answer is then taken as it came, whoever asked first.
+ */
+export function manifestReads() {
+  let held = null;
+  return {
+    hold(slim) {
+      held = slim;
+    },
+    release() {
+      held = null;
+    },
+    async read(load) {
+      const slim = held;
+      const full = await load();
+      return heldManifestDetails(full, slim === held ? slim : null);
+    },
+  };
+}
+
 /** Returns the resource key for a compactCatalogueSeed descriptor, or null. */
 export function compactCatalogueSeedKey(seed) {
   if (!seed?.season || !seed?.kind) return null;

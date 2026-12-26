@@ -7,7 +7,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatShortIsoDate } from "../i18n/formatters.js";
 import {
   readSeasonAhead,
-  seasonBefore,
+  readSeasonBefore,
 } from "../services/player-season-ahead.js";
 import styles from "./PlayerProfileFilters.module.css";
 
@@ -73,7 +73,6 @@ export default function PlayerProfileFilters({
   };
   if (!period && !after) return null;
   const seasons = (f.manifest?.seasons || []).map((season) => season.id);
-  const ahead = (season) => readSeasonAhead(f, f.entityId, season, { levels });
   // § 87: the bar on the title's line is one track of the home (Saison · Période · Compétitions · Comparer à). A
   // caller that brings its own choices (`children`, the history's statistics) keeps them as they are.
   const track = children === undefined;
@@ -95,9 +94,11 @@ export default function PlayerProfileFilters({
               bare
               value={f.season}
               seasons={seasons}
-              onOpen={() => ahead(seasonBefore(seasons, f.season))}
+              onOpen={() =>
+                readSeasonBefore(f, f.entityId, seasons, { levels })
+              }
               onChange={(season) => {
-                ahead(season);
+                readSeasonAhead(f, f.entityId, season, { levels });
                 f.changeSeason(season);
               }}
             />

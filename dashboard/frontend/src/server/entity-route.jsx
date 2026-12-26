@@ -19,13 +19,16 @@ function splitEntitySegment(segment) {
   return { rawId, season };
 }
 
-const loadEntityBootstrap = cache(async (kind, id, season, v) => {
+/** `lang`: a static page's, made once for each; "" for a page made for each visitor. */
+const loadEntityBootstrap = cache(async (kind, id, season, v, lang) => {
   const params = new URLSearchParams();
   if (id) params.set("id", id);
   if (season) params.set("season", season);
   if (v) params.set("v", v);
   return prepareEntityBootstrap(kind, params, undefined, undefined, {
-    clubFirstReader,
+    // VEGA_CLUB_FIRST=off in the site's settings: a club's page is made without its first view, as it was before.
+    ...(process.env.VEGA_CLUB_FIRST !== "off" && { clubFirstReader }),
+    page: lang && `${kind}:${lang}:${id}:${season}`,
   });
 });
 
@@ -39,7 +42,9 @@ export async function buildStaticEntityMetadata(kind, params) {
   const lang = normalizeLanguage(resolved?.lang) || DEFAULT_LANGUAGE;
   const { rawId, season } = splitEntitySegment(resolved?.id);
   const id = resolveEntityId(kind, rawId);
-  const bootstrap = id ? await loadEntityBootstrap(kind, id, season, "") : null;
+  const bootstrap = id
+    ? await loadEntityBootstrap(kind, id, season, "", lang)
+    : null;
   return entityMetadata(kind, id, bootstrap?.entityReady || null, lang);
 }
 
@@ -53,6 +58,7 @@ export async function buildDynamicEntityMetadata(kind, params, searchParams) {
         id,
         first(values?.season),
         first(values?.v),
+        "",
       )
     : null;
   return entityMetadata(kind, id, bootstrap?.entityReady || null, lang);
@@ -68,7 +74,15 @@ export async function renderEntityRoute(
   const safeId = resolveEntityId(kind, parsed.rawId);
   const safeSeason = season || parsed.season;
   const [bootstrap, details] = await Promise.all([
-    safeId ? loadEntityBootstrap(kind, safeId, safeSeason, v) : null,
+    safeId
+      ? loadEntityBootstrap(
+          kind,
+          safeId,
+          safeSeason,
+          v,
+          isStatic ? safeLang : "",
+        )
+      : null,
     safeLang !== "fr" ? loadServerDetails(safeLang) : null,
   ]);
   const ld = entityJsonLd(kind, safeId, bootstrap?.entityReady || null);

@@ -152,7 +152,7 @@ const page = (name, rows) => ({
   pagination: { page: 1, pages: 1, limit: 100, total: rows.length, generation: "42" },
 });
 /** The API. `over`: another answer for the addresses that hold a text; a function is called, null refuses. */
-const api = (over = {}) => async (url) => {
+const answers = (over = {}) => async (url) => {
   const { pathname, search } = new URL(url, "https://api.test");
   for (const [part, answer] of Object.entries(over))
     if (pathname.startsWith(part)) {
@@ -179,6 +179,15 @@ const api = (over = {}) => async (url) => {
       },
     };
   throw new Error(`Unexpected ${pathname}${search}`);
+};
+/** The same, its answers kept from an earlier page: all but those a test refuses or holds back. */
+const api = (over = {}) => {
+  const read = answers(over);
+  read.kept = async (url) => {
+    const [, answer] = Object.entries(over).find(([part]) => url.startsWith(part)) || [];
+    return answer === null || typeof answer === "function" ? undefined : read(url);
+  };
+  return read;
 };
 
 /** The site's sources with the club's page open on `bootstrap`; `time` replaces a part of useStaticRender.js. */
@@ -372,4 +381,86 @@ test("CP-10: the page is not sent the country of every club, and does not ask fo
   const slim = slimBootstrapManifest(MANIFEST, { activeSeason: SEASON });
   assert.equal(slimManifestLacks(slim, { season: SEASON, clubs: true }), true);
   assert.equal(slimManifestLacks(slim, { season: SEASON, clubs: false }), false);
+});
+
+const BESIDE = /read\/(league|clubs)|europe\/summary|standings|fixtures/;
+/** The API with nothing kept, or all: the reads beside the page's own end when `free` is called. */
+function slowApi(kept) {
+  const answer = answers();
+  let free;
+  const freed = new Promise((resolve) => (free = resolve));
+  const ended = [];
+  const read = async (url) => {
+    if (BESIDE.test(url)) {
+      await freed;
+      ended.push(url);
+    }
+    return answer(url);
+  };
+  read.kept = async (url) => (kept ? answer(url) : undefined);
+  return { read, free, ended };
+}
+/** What `work` gives within `ms` of a clock that the test moves; undefined when it still waits. */
+async function within(t, ms, work) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let given;
+  work().then((value) => (given = value));
+  for (let at = 0; at <= ms && given === undefined; at++) {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1);
+  }
+  t.mock.timers.reset();
+  return given;
+}
+const visit = (read) =>
+  prepareEntityBootstrap("club", new URLSearchParams({ id: CLUB }), read, NOW, {
+    timeoutMs: 1800,
+    clubFirstReader,
+  });
+
+test("CP-16: a visitor does not wait for what nobody has read, and it is read behind the page", async (t) => {
+  const { read, free, ended } = slowApi(false);
+  const bootstrap = await within(t, 50, () => visit(read));
+  assert.equal(bootstrap?.entityReady.id, CLUB);
+  assert.equal(bootstrap.resources[FIRST], undefined);
+  assert.deepEqual(ended, []);
+  free();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(ended.some((url) => /summary/.test(url)) && ended.some((url) => /league/.test(url)));
+});
+
+test("CP-17: what is kept is used at once, however late the API", async (t) => {
+  const bootstrap = await within(t, 50, () => visit(slowApi(true).read));
+  assert.equal(bootstrap?.resources[FIRST]?.self.record.matches, 5);
+});
+
+test("CP-18: only a page made again by the same publication of the site waits for the API", async (t) => {
+  const { madeBefore } = site(null)("server/page-read.js");
+  const held = new Set();
+  const keep = (read, key) => async () => {
+    const name = JSON.stringify(key);
+    if (!held.has(name)) await read();
+    held.add(name);
+  };
+  const before = (page, on = "dpl_1") => madeBefore(page, { site: on, keep });
+  assert.equal(await before("club:fr:a:"), false);
+  assert.equal(await before("club:fr:a:"), true);
+  assert.equal(await before("club:en:a:"), false);
+  assert.equal(await before("club:fr:a:", "dpl_2"), false);
+  for (const [page, on] of [["", "dpl_1"], ["club:fr:a:", ""]])
+    for (let i = 0; i < 2; i++) assert.equal(await before(page, on), false);
+
+  const { read, free } = slowApi(false);
+  const asked = { id: CLUB, season: SEASON, manifest: MANIFEST, data: clubRead().data, now: NOW };
+  const work = clubFirstReader(read, SEASON)({ ...asked, again: true });
+  setTimeout(free, 400);
+  assert.equal((await work)?.value.self.record.matches, 5);
+});
+
+test("CP-19: a league read before the club's last match gives no place", async () => {
+  const last = PLAYED.filter((m) => [m.home.id, m.away.id].includes(CLUB)).at(-1);
+  const bootstrap = await made({
+    "/api/read/league": page("matches", PLAYED.filter((m) => m !== last)),
+  });
+  assert.equal(bootstrap.resources[FIRST], undefined);
 });

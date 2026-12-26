@@ -181,12 +181,12 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
       ? { ...read, name: club.name, imageUrl: read.imageUrl || club.imageUrl }
       : read;
   // What the page brought is drawn by the profile itself, which keeps it when the dossier comes: nothing is drawn twice.
-  // Once a dossier has been seen it is older than what was shown.
+  // Once read, it is older than what was shown: a publication that comes later draws nothing of it again.
   const first = useClubFirst(clubId);
-  const seen = useRef(false);
-  if (dossier) seen.current = true;
+  const seen = useRef({});
+  if (dossier) seen.current.club = true;
   const early =
-    dossier || seen.current || (first?.old && state.status === "error")
+    dossier || seen.current.club || (first?.old && state.status === "error")
       ? null
       : first;
   const shown = dossier && !dossier.coverage.empty ? dossier : early?.base;
@@ -207,6 +207,7 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
           key={shown.id}
           dossier={shown}
           first={first}
+          seen={seen}
           state={state}
           backHref={backHref}
         />
@@ -314,8 +315,11 @@ function ClubSeasonSelect({ season, bare = false }) {
 const countryOf = (code, lang) =>
   (code && (localizeCountry(code, lang) || countryLabel(code))) || "";
 
-/** `first`: what the page brought (useClubFirst), `dossier` its own until the reads give one; `state`: of these reads. */
-function Profile({ dossier: baseDossier, first, state, backHref }) {
+/**
+ * `first`: what the page brought (useClubFirst), `dossier` its own until the reads give one; `seen`: what they have given
+ * since the page was opened; `state`: of these reads.
+ */
+function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
   const { td, lang } = useI18n();
   // The bar answers the click at once; the panel, long to draw, follows (RD-1). All below is of the panel drawn.
   const [chosenView, tabView, setTab] = useClubTab();
@@ -349,7 +353,9 @@ function Profile({ dossier: baseDossier, first, state, backHref }) {
   );
   // Ranking dialog behind any indicator of the referential tabs.
   const [ranking, setRanking] = useState(null);
-  const cmp = useComparison(dossier, first);
+  // Asked for before the reads end, it opens with them: not over another tab, chosen meanwhile.
+  useEffect(() => setRanking(null), [chosenView]);
+  const cmp = useComparison(dossier, tab === "overview" ? first : null, seen);
   const view = cmp.view;
   // The first view's dossiers hold the first tab's figures alone.
   const whole = view.first ? dossier : view;
@@ -505,9 +511,10 @@ const REFERENTIAL_TABS = new Set(["overview", "stats", "advanced", "style"]);
  * Which clubs every centile, rank and median is computed against: Europe
  * (every club of the Top 7 leagues, or only those of a comparable level),
  * the club's league, or any competition the user picks. `first`: what the page
- * brought of the reference it opens on, kept until Europe has been read once.
+ * brought of the reference it opens on, kept until Europe has been read once;
+ * null on another tab than the first, whose figures it does not hold.
  */
-function useComparison(dossier, first) {
+function useComparison(dossier, first, seen) {
   const [chosen, setScope] = useState("europe");
   const [level, setLevel] = useState(true);
   const [competition, setCompetition] = useState(null);
@@ -515,10 +522,11 @@ function useComparison(dossier, first) {
   // Without the dossier, nothing can be ranked but what the page brought.
   const waiting =
     dossier.first || (pool.status !== "ready" && pool.status !== "error");
-  const seen = useRef(false);
-  if (!waiting) seen.current = true;
+  if (!waiting) seen.current.europe = true;
   const brought =
-    chosen === "europe" && level && !first?.old && !seen.current ? first : null;
+    chosen === "europe" && level && !first?.old && !seen.current.europe
+      ? first
+      : null;
   // Europe's pool is men's clubs: a women's club is read against its own league.
   const apart = isWomensClub(pool.value, dossier.id) || Boolean(brought?.apart);
   const scope = apart && chosen === "europe" ? "league" : chosen;
@@ -535,8 +543,9 @@ function useComparison(dossier, first) {
       return rebase(dossier, refState.value, competition.name);
     return dossier;
   }, [dossier, scope, level, competition, pool, refState, brought, apart]);
+  // Said as read where no other figure is shown: those the page brought are Europe's, and before the dossier all is grey.
   const state =
-    scope === "europe" && !brought
+    scope === "europe" && !brought && !dossier.first
       ? pool
       : scope === "competition"
         ? refState

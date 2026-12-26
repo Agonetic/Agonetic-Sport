@@ -5,6 +5,7 @@
  */
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 import {
+  clubEarly,
   clubFirst,
   clubLeagues,
   deductionsOf,
@@ -28,25 +29,42 @@ const READ = Object.freeze({
 });
 // When the league's next match ends does not change within the hour.
 const CALENDAR_READ = Object.freeze({ ...READ, revalidate: 3600 });
-// What the page waits for all of it, counted from its own read of the club: a visitor is there when the page is made for
-// the first time, none when it is made again.
+// What the page waits for all of it, counted from its own read of the club. A visitor is there when the page is made for
+// the first time (madeBefore): what is kept is used at once, and the page goes without the rest as soon as something is
+// not. None when it is made again.
 const WAIT_MS = 300,
   AGAIN_MS = 1200;
 // The clubs of its level play in other leagues: their centiles move a little without a match of its own.
 const SHOWN_MS = 12 * 3600_000;
 
-const readEurope = (fetchJson, season) =>
+const readEurope = (fetchJson, season, onBare) =>
   readBeside(
     fetchJson,
     `/api/clubs/europe/summary?${new URLSearchParams({ season })}`,
-    READ,
+    { ...READ, onBare },
   );
 
-async function made({ id, season, manifest, data, europe, fetchJson, now }) {
+/** The matches the club has played in its league, by the page's own read and by the league's: an older one lacks one. */
+const sameMatches = (own, { record }) =>
+  !own ||
+  ["matches", "gf", "ga"].every((key) => own.record[key] === record[key]);
+
+async function made({
+  id,
+  season,
+  manifest,
+  data,
+  europe,
+  fetchJson,
+  now,
+  again,
+  onBare,
+}) {
   const { league } = clubLeagues(data, id);
   if (!league || !isClubRead(data, id)) return null;
   const read = async (path, options = READ) => {
-    const body = await readBeside(fetchJson, path, options)();
+    const beside = readBeside(fetchJson, path, { ...options, onBare });
+    const body = await beside({ now: !again });
     if (body == null) throw new Error("No answer");
     return body;
   };
@@ -70,7 +88,7 @@ async function made({ id, season, manifest, data, europe, fetchJson, now }) {
           `/api/standings?${new URLSearchParams({ competition: league.id, season })}`,
         )
       : null,
-    europe().then((body) => {
+    europe({ now: !again }).then((body) => {
       if (!body?.data) throw new Error("No answer");
       return buildEuropePoolFromSummary(body.data);
     }),
@@ -83,17 +101,17 @@ async function made({ id, season, manifest, data, europe, fetchJson, now }) {
     pool,
     now,
   });
-  return (
-    value && {
-      value,
-      // Any match of the league can move the club's place.
-      until: Math.min(
-        shownUntil(calendar?.data?.matches, now),
-        shownUntil(data.fixtures, now),
-        now + SHOWN_MS,
-      ),
-    }
-  );
+  if (!value || !sameMatches(clubEarly(data, id, season)?.self, value.self))
+    return null;
+  return {
+    value,
+    // Any match of the league can move the club's place.
+    until: Math.min(
+      shownUntil(calendar?.data?.matches, now),
+      shownUntil(data.fixtures, now),
+      now + SHOWN_MS,
+    ),
+  };
 }
 
 /**
@@ -102,17 +120,25 @@ async function made({ id, season, manifest, data, europe, fetchJson, now }) {
  * ends behind the page, and the next making has it. `leftMs`: the page's own time left; `again`: it was made before.
  */
 export function clubFirstReader(fetchJson, season) {
-  const early = readEurope(fetchJson, season);
+  let onBare;
+  const bare = new Promise((resolve) => {
+    onBare = () => resolve(null);
+  });
+  const early = readEurope(fetchJson, season, onBare);
   return async ({ leftMs = Infinity, again, ...asked }) => {
     const europe =
-      asked.season === season ? early : readEurope(fetchJson, asked.season);
-    const work = made({ ...asked, europe, fetchJson }).catch(() => null);
+      asked.season === season
+        ? early
+        : readEurope(fetchJson, asked.season, onBare);
+    const work = made({ ...asked, again, europe, fetchJson, onBare }).catch(
+      () => null,
+    );
     let timer;
     const late = new Promise((resolve) => {
       const waitMs = Math.min(again ? AGAIN_MS : WAIT_MS, leftMs);
       timer = setTimeout(resolve, Math.max(0, waitMs), null);
     });
-    const first = await Promise.race([work, late]);
+    const first = await Promise.race([work, late, ...(again ? [] : [bare])]);
     clearTimeout(timer);
     if (!first) finishAfterPage(work);
     return first;

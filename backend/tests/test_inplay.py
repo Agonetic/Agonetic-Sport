@@ -138,8 +138,8 @@ class StepsTest(unittest.TestCase):
         # Alternate both score caps and a late comeback. Repeated states keep their original result order.
         model = {**MODEL, "version": inplay.MODEL_VERSION}
         trial = {**model, "ahead": 0.75, "behind": 1.25}
-        for count in (5, 6):
-            scores = [11, -11, 1, -2, 3, -1][:count]
+        for count in (8, 9):
+            scores = [11, -11, 1, -2, 3, -1, 5, -6, 8][:count]
             outcomes = {d: inplay.ctmc_outcome(1.37, 0.81, 85, max(d, 0), max(-d, 0), 0, 0, trial) for d in scores}
             rows, expected = [], []
             for i in range(inplay.STATE_MIN_CASES):
@@ -156,7 +156,7 @@ class StepsTest(unittest.TestCase):
                     patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
                 self.assertEqual(inplay.fit_state(rows, model), (0.75, 1.25))
             self.assertEqual([call.args[0] for call in logged.call_args_list], expected)
-            self.assertEqual(batch.call_count, int(count > 5))
+            self.assertEqual(batch.call_count, int(count > 8))
 
     def test_fit_bounds_matrix_width_and_computes_each_distinct_state_once(self):
         events = [(80, 0, "goal", "away")]

@@ -268,7 +268,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 279 redefines api.home_importance_v2 with the same columns: a club's league, whatever its kind (-- vega:online).
          "279_home_importance_league_level.sql",
          # 280 and 281: « bodo » finds Bodø. Three indexes (-- vega:brief-lock), then a column of two views (-- vega:online); no row is rewritten.
-         "280_search_letters_indexes.sql", "281_search_letters.sql"]
+         "280_search_letters_indexes.sql", "281_search_letters.sql",
+         # 282 reuses each lookup plan in api.internal_id, with 197's public links and rights (-- vega:online).
+         "282_internal_id_plans.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

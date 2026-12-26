@@ -1,6 +1,7 @@
 "use client";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useStaticQuery } from "./useStaticRender.js";
+import { keptState } from "./useEntryState.js";
 import React, {
   createContext,
   useCallback,
@@ -308,7 +309,11 @@ export function FootballProvider({
       else url.searchParams.set(key, String(value));
     }
     // The hash stays: an anchor followed to this page (/compte#preferences) still has to land.
-    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    window.history.replaceState(
+      keptState(),
+      "",
+      url.pathname + url.search + url.hash,
+    );
   }
   function setFilters(action) {
     // History updates are synchronous; Next's search-parameter render may follow

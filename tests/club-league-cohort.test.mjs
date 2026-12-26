@@ -35,7 +35,9 @@ const MATCHES = [
 const page = (matches) => ({ pages: [{ matches, fixtures: [], appearances: [], teams: [], competitions: [] }] });
 
 /** club-scout.js with its real code; React, the football context and the reads stubbed. */
-function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait) {
+function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait, {
+  matches = MATCHES, CompressionStream = globalThis.CompressionStream, DecompressionStream = globalThis.DecompressionStream,
+} = {}) {
   const stubs = {
     react: React,
     "../hooks/FootballContext.jsx": { useFootball: () => null },
@@ -57,7 +59,7 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
         // The league's clubs are read by name and crest alone: no analysis.
         if (kind === "clubs") return assert.equal(params.analysis, undefined), { pages: [{ clubs: CLUBS }] };
         if (kind === "league")
-          return page(MATCHES.filter((m) => m.leagueId === params.league && (!params.played || m.status === "finished")));
+          return page(matches.filter((m) => m.leagueId === params.league && (!params.played || m.status === "finished")));
         if (kind === "club") return page(MATCHES.filter((m) => m.home.id === params.team || m.away.id === params.team));
         return assert.fail("unexpected read " + kind);
       },
@@ -69,7 +71,7 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
     const mod = { exports: {} };
     cache.set(file, mod);
     const code = compileSource(fs.readFileSync(file, "utf8"), file);
-    vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
+    vm.runInThisContext("(function(require,module,exports,process,CompressionStream,DecompressionStream){" + code + "\n})", { filename: file })(
       (name) => {
         if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
         if (!name.startsWith(".")) return requireLocal(name);
@@ -78,6 +80,8 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
       mod,
       mod.exports,
       process,
+      CompressionStream,
+      DecompressionStream,
     );
     return mod.exports;
   };
@@ -275,6 +279,146 @@ test("browsing other leagues keeps a prepared club's cohort for its detailed dos
   await new Promise(setImmediate);
   assert.deepEqual(reads.slice(count), [["club", CLUBS[0].id, ""]]);
   assert.equal(await scout.leagueCohort(LIGUE_1, publication).promise, cohort);
+});
+
+test("reopening a displaced league offline restores its matches and official deductions within this publication", async () => {
+  const reads = [];
+  let blocked = false, calls = 0;
+  const table = async () => {
+    calls++;
+    const rows = CLUBS.map(({ id }, index) => ({ id, wins: index ? 0 : 2, draws: 0, losses: 0, played: index ? 0 : 2, points: 0 }));
+    return { ok: true, json: async () => ({ source: "SportScore", tables: [{ rows }] }) };
+  };
+  const scout = loadClubScout(reads, undefined, table, () => {
+    if (blocked) throw new Error("offline");
+  });
+  const pub = { ...publication, played: true };
+  const load = (league, at = pub) => scout.referentialLoad([league], at).promise;
+  const first = await load(LIGUE_1);
+  assert.equal(first[0].clubs[2].record.deducted, 6);
+  for (const league of choices) await load(league);
+  const count = reads.length;
+  blocked = true;
+  const again = load(LIGUE_1);
+  assert.equal(load(LIGUE_1), again);
+  assert.deepEqual(await again, first);
+  assert.equal(calls, 1);
+  assert.equal(reads.length, count);
+  await assert.rejects(load(LIGUE_1, { ...pub, season: "2028/2029" }), /offline/);
+  await assert.rejects(load(LIGUE_1, { ...pub, generation: "62" }), /offline/);
+});
+
+async function displaced(options) {
+  const reads = [];
+  const scout = loadClubScout(reads, undefined, undefined, undefined, options);
+  const load = (league, generation = publication.generation) =>
+    scout.leagueCohort(league, { ...publication, generation, played: true }).promise;
+  const first = await load(LIGUE_1);
+  for (const league of choices) await load(league);
+  return { first, reads, count: reads.length, revisit: (generation) => load(LIGUE_1, generation) };
+}
+
+test("the reserve skips empty, unrankable and oversized inputs", async () => {
+  for (const matches of [
+    [],
+    [{ ...MATCHES[0], home: { ...MATCHES[0].home, score: null } }],
+    [{ ...MATCHES[0], extra: "x".repeat(1024 ** 2) }],
+  ]) {
+    const { revisit, reads, count } = await displaced({ matches });
+    await revisit();
+    assert.equal(reads.length, count + 2);
+  }
+});
+
+test("the byte limit drops the oldest inputs and a third publication releases the rest", async () => {
+  const reads = [];
+  const matches = choices.slice(0, 3).map((league) => ({
+    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(400_000),
+  }));
+  const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
+  const load = (league, generation = publication.generation) =>
+    scout.leagueCohort(league, { ...publication, generation, played: true }).promise;
+  const first = [];
+  for (const league of [...choices, LIGUE_1, { ...LIGUE_1, id: CUP }]) first.push(await load(league));
+  const count = reads.length;
+  assert.deepEqual(await load(choices[2]), first[2]);
+  assert.equal(reads.length, count);
+  await load(choices[0]);
+  assert.equal(reads.length, count + 2);
+  await load(LIGUE_1, "62");
+  await load(LIGUE_1, "63");
+  await load(choices[1]);
+  assert.equal(reads.length, count + 8);
+});
+
+// Hold the native stream's output until the page has moved to other publications.
+function hold(Stream) {
+  const started = Promise.withResolvers(), resume = Promise.withResolvers(), done = Promise.withResolvers();
+  return {
+    stream: class {
+      constructor(format) {
+        const stream = new Stream(format);
+        this.writable = stream.writable;
+        this.readable = stream.readable.pipeThrough(new TransformStream({
+          async transform(chunk, controller) {
+            started.resolve();
+            await resume.promise;
+            controller.enqueue(chunk);
+          },
+          flush() { done.resolve(); },
+        }));
+      }
+    },
+    started: started.promise,
+    async finish() {
+      resume.resolve();
+      await done.promise;
+      await new Promise(setImmediate);
+    },
+  };
+}
+
+test("a pending compression never delays a revisit or brings a discarded publication back", async () => {
+  const packing = hold(CompressionStream);
+  const { revisit, reads, count, first } = await displaced({ CompressionStream: packing.stream });
+  await packing.started;
+  assert.deepEqual(await revisit(), first);
+  assert.equal(reads.length, count);
+  await revisit("62");
+  await revisit("63");
+  await packing.finish();
+  await revisit();
+  assert.equal(reads.length, count + 6);
+});
+
+test("a restore finishing two publications late cannot replace a fresh read of the same key", async () => {
+  const packing = hold(CompressionStream), restoring = hold(DecompressionStream);
+  const { revisit, first } = await displaced({ CompressionStream: packing.stream, DecompressionStream: restoring.stream });
+  await packing.finish();
+  const pending = revisit();
+  await restoring.started;
+  await revisit("62");
+  await revisit("63");
+  const current = await revisit();
+  await restoring.finish();
+  const late = await pending;
+  assert.deepEqual(late, first);
+  assert.notEqual(current, late);
+  assert.equal(await revisit(), current);
+});
+
+test("failed or unsupported compression keeps raw inputs, a decoder error falls back to a read", async () => {
+  class Broken { constructor() { throw new Error("stream unavailable"); } }
+  for (const CompressionStream of [null, Broken]) {
+    const { revisit, first, reads, count } = await displaced({ CompressionStream });
+    assert.deepEqual(await revisit(), first);
+    assert.equal(reads.length, count);
+  }
+  const packing = hold(CompressionStream);
+  const { revisit, first, reads, count } = await displaced({ CompressionStream: packing.stream, DecompressionStream: Broken });
+  await packing.finish();
+  assert.deepEqual(await revisit(), first);
+  assert.equal(reads.length, count + 2);
 });
 
 test("a read let go that fails later does not take away the one that replaced it", async () => {

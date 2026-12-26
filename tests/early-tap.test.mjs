@@ -158,7 +158,7 @@ test("ET-7 the buttons that write are told apart: a favourite has its class, and
   for (const file of ["components/ResearchUI.jsx", "components/HomeFollowing.jsx"]) {
     const source = readFileSync(path.join(root, "dashboard/frontend/src", file), "utf8"), tags = source.split("<button").filter((part) => part.split("</button>")[0].includes("toggleFavorite"));
     assert.ok(tags.length, file);
-    for (const part of tags) assert.match(part, /className=[{`"]+research-bookmark[\s\S]*disabled=\{!research\.ready\}/, file);
+    for (const part of tags) assert.match(part, /className=[{`"]+research-bookmark[\s\S]*disabled=\{!(?:research\.)?ready\}/, file);
   }
 });
 

@@ -142,7 +142,7 @@ test("P5 a locked tab's card keeps two lines for a sentence that takes two", asy
 async function matchHeader(match, now) {
   const file = "components/MatchDetail.jsx", stubs = {};
   for (const [, name] of (await read(file)).matchAll(/from "(\.\.?\/[^"]+)"/g))
-    if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? partly({}, {}) : name.endsWith(".jsx") ? partly() : await src(path.join("components", name));
+    if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? partly({ FINAL_READS: { first: [0] } }, {}) : name.endsWith(".jsx") ? partly() : await src(path.join("components", name));
   const { default: MatchDetail } = await compile(file, {
     ...stubs,
     "next/link": { __esModule: true, default: ({ prefetch, ...props }) => h("a", props) },

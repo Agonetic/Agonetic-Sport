@@ -5,9 +5,11 @@ reflected exactly. A dirty row is cleared only if its revision did not move whil
 scope was being computed; a newer correction therefore always triggers another pass.
 """
 
+import contextlib
 import re
 import time
 
+import psycopg
 from psycopg import pq
 
 from .club_indicators import PAIRED, paired_columns
@@ -63,13 +65,13 @@ def _metric_aggregates(metric, alias, minutes, *, prefix=""):
         weight = f"{alias}.{metric.weight}"
         both = f"{filled} AND {weight} IS NOT NULL"
         items += [
-            f"sum({col}*{weight}) FILTER (WHERE {both})",
+            f"sum(({col}*{weight})::double precision) FILTER (WHERE {both})",
             f"sum({weight}) FILTER (WHERE {both})",
         ]
     elif metric.rule == "max":
         items.append(f"max({col}) FILTER (WHERE {filled})" if metric.real else f"max({col})")
     else:  # sum and match_mean keep the plain sum; a mean divides it by _n.
-        items.append(f"sum({col}) FILTER (WHERE {filled})" if metric.real else f"sum({col})")
+        items.append(f"sum({col}::double precision) FILTER (WHERE {filled})" if metric.real else f"sum({col})")
     items.append(f"count(*) FILTER (WHERE {filled})" if metric.real else f"count({col})")
     if minutes is not None:
         items.append(f"sum({minutes}) FILTER (WHERE {filled})")
@@ -82,8 +84,8 @@ def _ratio_aggregates(ratio, alias, *, prefix=""):
     den = " ".join(f"{alias}.{t}" if t.isidentifier() else t for t in _tokens(ratio.denominator))
     names = [name for name, _ in ratio_columns(ratio, prefix=prefix)]
     return [
-        f"(sum({num}) FILTER (WHERE {present}))::real AS {names[0]}",
-        f"(sum({den}) FILTER (WHERE {present}))::real AS {names[1]}",
+        f"(sum(({num})::double precision) FILTER (WHERE {present}))::real AS {names[0]}",
+        f"(sum(({den})::double precision) FILTER (WHERE {present}))::real AS {names[1]}",
         f"(count(*) FILTER (WHERE {present}))::integer AS {names[2]}",
     ]
 
@@ -305,8 +307,8 @@ picked_action_match_passes AS MATERIALIZED (
 ),
 picked_shots_agg AS MATERIALIZED (
   SELECT sh.match_id, sh.team_id,
-    sum(sh.xg) FILTER (WHERE coalesce(sh.situation::text, 'regular_play') IN ('regular_play', 'fast_break', 'individual_play')) AS shot_xg_open,
-    sum(sh.xg) FILTER (WHERE sh.situation::text IN ('from_corner', 'set_piece', 'free_kick', 'throw_in_set_piece')) AS shot_xg_set,
+    sum(sh.xg::double precision) FILTER (WHERE coalesce(sh.situation::text, 'regular_play') IN ('regular_play', 'fast_break', 'individual_play')) AS shot_xg_open,
+    sum(sh.xg::double precision) FILTER (WHERE sh.situation::text IN ('from_corner', 'set_piece', 'free_kick', 'throw_in_set_piece')) AS shot_xg_set,
     count(*) FILTER (WHERE sh.xg >= 0.30 AND sh.is_own_goal IS NOT TRUE)::smallint AS shot_big_chances
   FROM core.shots sh
   WHERE sh.season_id = %(sid)s
@@ -362,16 +364,16 @@ SELECT side.team_id, %(cs)s, %(sid)s,
   (3 * count(*) FILTER (WHERE side.gf > side.ga) + count(*) FILTER (WHERE side.gf = side.ga))::integer,
   count(*) FILTER (WHERE side.ga = 0)::integer,
   -- Expected points (209, agg.match_xpts_v3: shot-by-shot Poisson-Binomial with rebound collapse + agg.xpts_v3 fallback).
-  (sum(xl.xpts))::real,
+  (sum(xl.xpts::double precision))::real,
   count(xl.xpts)::integer,
   (sum(side.gf) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer, (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer,
-  (sum(o.xg) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
-  (sum(p.xgot) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,
+  (sum(o.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
+  (sum(p.xgot::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,
   (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::integer,
   count(*) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL)::integer,
   -- Placement (own xGOT − own xG) on the matches that know its two own inputs: the opponent's xG
   -- is no input of it (VI-23 stage 5, FAILURE_MODES §14.3).
-  (sum(o.xgot - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL))::real,
+  (sum(o.xgot::double precision - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL))::real,
   count(*) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL)::integer,
   {", ".join(items)}
 FROM side
@@ -408,7 +410,7 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
 
-STANDINGS_SQL = """
+_TABLE = """
 WITH played AS (
   SELECT CASE WHEN r.stage = 'group' THEN 'group' END AS stage, m.group_name, x.team_id, x.gf, x.ga
   FROM core.matches m
@@ -425,6 +427,9 @@ WITH played AS (
     3 * count(*) FILTER (WHERE gf > ga) + count(*) FILTER (WHERE gf = ga) AS points
   FROM played GROUP BY stage, group_name, team_id
 )
+"""
+
+STANDINGS_SQL = _TABLE + """
 INSERT INTO agg.standings AS target (competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points)
 SELECT %(cs)s, t.stage, t.group_name, t.team_id,
   row_number() OVER (PARTITION BY t.stage, t.group_name
@@ -456,11 +461,63 @@ WHERE s.competition_season_id = %(cs)s
   )
 """
 
+# What a pass by club finds wrong in the stored table of an edition of our own where a match of these clubs has just ended:
+# the rows a result moved, and among them those no queued club explains (another club's result, a row left without a match).
+# An older edition's table is never touched here: it can hold clubs whose matches the base no longer has.
+TABLE_BEHIND_SQL = _TABLE + """, live AS (
+  SELECT 1 FROM core.competition_seasons cs
+  WHERE cs.id = %(cs)s AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+    AND EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id
+                  AND m.first_finished_at > now() - interval '7 days'
+                  AND (m.home_team_id = ANY(%(teams)s::integer[]) OR m.away_team_id = ANY(%(teams)s::integer[])))
+)
+SELECT count(*), count(*) FILTER (WHERE t.team_id IS NULL OR NOT (
+    t.team_id = ANY(%(teams)s::integer[])
+    OR EXISTS (SELECT 1 FROM ops.dirty_scopes d WHERE d.scope_kind = 'team_season' AND d.competition_season_id = %(cs)s
+                 AND d.team_id = t.team_id)))
+FROM totals t
+FULL JOIN (SELECT * FROM agg.standings WHERE competition_season_id = %(cs)s) s
+  ON s.team_id = t.team_id AND coalesce(s.stage, '') = coalesce(t.stage, '') AND coalesce(s.group_name, '') = coalesce(t.group_name, '')
+WHERE EXISTS (SELECT 1 FROM live)
+  AND (t.played, t.won, t.drawn, t.lost, t.goals_for, t.goals_against)
+      IS DISTINCT FROM (s.played, s.won, s.drawn, s.lost, s.goals_for, s.goals_against)
+"""
+
 # Whole-edition rollups (performance_distribution, player_list) are debounced during rapid
 # incremental match updates (PERF-WRK-4): flush once an edition has been quiet for
 # ROLLUP_QUIET_SECONDS or has waited ROLLUP_MAX_AGE_SECONDS since its first dirty pass.
 ROLLUP_QUIET_SECONDS = 30.0
 ROLLUP_MAX_AGE_SECONDS = 120.0
+WHOLE_PASSES_FOR = 60.0  # seconds of one call after which the editions still to take whole wait for the next one
+
+
+def queue_edition(conn, cs):
+    """Ask for the edition's whole pass, after the present one."""
+    conn.execute(
+        """INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id) VALUES ('competition_season', %s)
+           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id)
+           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+        (cs,),
+    )
+
+
+def queue_played_editions(conn, season):
+    """Once a day (models.refresh_daily), the whole pass of each edition of our own where a match ended since the last
+    daily pass: a final whistle recalculates its clubs, its players and the table only (store.save_matches), and whatever
+    that would miss does not outlive the day. Six hours more: the pass asks at its start and is dated at its end."""
+    return conn.execute(
+        """INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id)
+           SELECT 'competition_season', cs.id FROM core.competition_seasons cs
+           WHERE cs.season_id = %(season)s AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+             AND EXISTS (SELECT 1 FROM core.matches m
+                         WHERE m.competition_season_id = cs.id AND m.first_finished_at > coalesce(
+                           (SELECT max(r.started_at) FROM agg.calc_runs r WHERE r.kind = 'levels' AND r.status = 'published'
+                              AND r.cohort_definition = 'season:' || %(season)s), '-infinity') - interval '6 hours')
+           ORDER BY cs.id
+           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id)
+           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+        {"season": season},
+    ).rowcount
 
 
 def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=None, defer_rollups=False):
@@ -505,6 +562,13 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
     if full:
         conn.execute(STANDINGS_SQL, {"cs": cs})
         conn.execute(STANDINGS_STALE_SQL, {"cs": cs})
+    elif teams:
+        # A final whistle queues its two clubs, not its edition (store.save_matches): the table follows here.
+        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, team_args).fetchone()
+        if behind:
+            conn.execute(STANDINGS_SQL, {"cs": cs})
+        if unexplained:
+            queue_edition(conn, cs)
     if full or teams:
         preview_insights.refresh_competition_season(conn, cs, sid, teams=None if teams is None else set(teams))
     if (full or pairs) and not defer_rollups:
@@ -525,6 +589,15 @@ def refresh_competition_season(conn, cs, *, players=None, teams=None, _locked=Fa
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
         _refresh_competition_season_locked(conn, cs, sid, players=players, teams=teams, defer_rollups=defer_rollups)
+
+
+@contextlib.contextmanager
+def apart(failures):
+    """A database error in one edition's work leaves its marks and does not hold back what comes after it: kept for the end."""
+    try:
+        yield
+    except psycopg.Error as error:
+        failures.append(error)
 
 
 def flush_deferred_rollups(
@@ -559,9 +632,9 @@ def flush_deferred_rollups(
         due.add(cs)
     if not due:
         return 0
-    flushed = 0
+    flushed, failures = 0, []
     for cs in sorted(due):
-        with conn.transaction():
+        with apart(failures), conn.transaction():
             if force:
                 conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
             elif not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
@@ -575,9 +648,11 @@ def flush_deferred_rollups(
                 (cs,),
             )
             conn.execute("DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s", (cs,))
-        if deferred_rollups is not None:
-            deferred_rollups.pop(cs, None)
-        flushed += 1
+            if deferred_rollups is not None:
+                deferred_rollups.pop(cs, None)
+            flushed += 1
+    if failures:
+        raise failures[0]
     return flushed
 
 
@@ -612,10 +687,19 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
             work["players"].add((player, team))
         else:
             work["teams"].add(team)
-    processed = 0
-    for cs, work in sorted(by_edition.items()):
+    processed, whole, started, failures = 0, 0, time.monotonic(), []
+    # The clubs of the matches just played first; past WHOLE_PASSES_FOR the editions to take whole stay queued for the
+    # next call, so that a match that ends during the night's round of them (queue_played_editions) does not wait for all,
+    # nor when its own edition is in that round. Then the longest asked for: by number, the last ones could wait for ever.
+    def turn(item):
+        return item[1]["full"], not item[1]["teams"], min(row[0] for row in item[1]["rows"])
+
+    for cs, work in sorted(by_edition.items(), key=turn):
+        # One or two that fail do not take the turn of the next; three, and the database itself is in trouble.
+        if work["full"] and (whole or len(failures) > 2) and time.monotonic() - started > WHOLE_PASSES_FOR:
+            break
         defer = deferred_rollups is not None and not work["full"] and bool(work["players"])
-        with conn.transaction():
+        with apart(failures), conn.transaction():
             if not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
                 continue
             if work["full"]:
@@ -661,16 +745,19 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                     (kind, ident),
                 )
             processed += len(work["rows"])
-        if deferred_rollups is not None:
-            if defer:
-                ts = time.monotonic() if now is None else now
-                first_seen, _ = deferred_rollups.get(cs, (ts, ts))
-                deferred_rollups[cs] = (first_seen, ts)
-            elif work["full"]:
-                deferred_rollups.pop(cs, None)
+            whole += work["full"]
+            if deferred_rollups is not None:
+                if defer:
+                    ts = time.monotonic() if now is None else now
+                    first_seen, _ = deferred_rollups.get(cs, (ts, ts))
+                    deferred_rollups[cs] = (first_seen, ts)
+                elif work["full"]:
+                    deferred_rollups.pop(cs, None)
     # The appearance queue has independent invalidations (e.g. grade
     # corrections). Drain it even without edition work, preserving the
     # existing dirty-scope count consumed by the worker.
     dated_players.drain(conn, limit=min(limit, 64))
     opta_pass_links.drain(conn, limit=min(limit, 32))
+    if failures:
+        raise failures[0]
     return processed

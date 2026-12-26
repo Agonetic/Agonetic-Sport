@@ -35,12 +35,15 @@ export async function json(url, options) {
   acceptMediaPayload(url, body);
   return body;
 }
+/** Whether the page's HTML is too old to stand for this read's answer (`resourceUntil`, server/shown-until.js). */
+const outOfDate = (bootstrap, key) =>
+  Date.now() > (bootstrap?.resourceUntil?.[key] ?? Infinity);
 /** Seeds a request's SSR bootstrap map into the shared client resource cache. */
 export function seedBootstrapResources(bootstrap) {
   if (!bootstrap?.resources) return;
   const updatedAt = bootstrap.createdAt || Date.now();
   for (const [key, value] of Object.entries(bootstrap.resources)) {
-    if (value === undefined) continue;
+    if (value === undefined || outOfDate(bootstrap, key)) continue;
     cache.seed(key, value, {
       updatedAt: bootstrap.resourceTimes?.[key] ?? updatedAt,
     });
@@ -96,6 +99,15 @@ export function holdResource(key, loader, { keepError = 0 } = {}) {
   cache.load(key, loader, { keepError }).catch(() => {});
   return release;
 }
+const onScreen = new Set();
+/**
+ * Takes for old the resources whose key passes `test`, however recent: those on screen are read again and keep their value
+ * meanwhile, the others are forgotten.
+ */
+export function rereadResources(test) {
+  for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
+  for (const reread of [...onScreen]) reread(test);
+}
 const answered = Object.freeze({ loading: false });
 /**
  * The state of a shared read that another hook asks for: `loading` until it has a first value or an error.
@@ -137,6 +149,8 @@ export function useResource(key, loader, enabled = true) {
             refreshing: false,
           }
         : null;
+    // Hydrated as its HTML was made, then as if the page had brought nothing.
+    const kept = seeded && !outOfDate(bootstrap, key);
     let committed = false;
     return {
       getSnapshot() {
@@ -145,7 +159,7 @@ export function useResource(key, loader, enabled = true) {
         // cache entry. Once subscribed, the cache owns pending/error states as
         // well as values; a seed must never hide a live refresh or publication.
         if (committed) return cache.peek(key) || unavailable;
-        return seeded
+        return kept
           ? cache.peekSince(key, updatedAt) || seeded
           : cache.peek(key) || unavailable;
       },
@@ -154,7 +168,7 @@ export function useResource(key, loader, enabled = true) {
       getServerSnapshot: () => (enabled ? seeded || unavailable : unavailable),
       subscribe(listener) {
         if (!enabled) return () => {};
-        if (seeded) {
+        if (kept) {
           cache.seed(key, seeded.value, { updatedAt });
           acceptMediaPayload(
             key === "manifest" ? "/api/dashboard/manifest" : "",
@@ -201,17 +215,22 @@ export function useResource(key, loader, enabled = true) {
         loaderRef.current.key === key ? loaderRef.current.loader : loader;
       cache.load(key, read, { keepError: FAILURE_STANDS_MS }).catch(() => {});
     };
+    const reread = (test) => {
+      if (test(key)) void retry();
+    };
     refreshIfStale();
+    onScreen.add(reread);
     window.addEventListener("focus", refreshIfStale);
     // What failed while the browser was offline comes back with the connection, without a tap.
     window.addEventListener("online", refreshIfStale);
     document.addEventListener("visibilitychange", refreshIfStale);
     return () => {
+      onScreen.delete(reread);
       window.removeEventListener("focus", refreshIfStale);
       window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled]);
+  }, [key, enabled, retry]);
   return {
     ...result,
     retry,

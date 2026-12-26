@@ -2,6 +2,15 @@
 
 Written before the code. Measures: production builds of the site before and after, on one machine, with recorded answers of the API.
 
+## The homes made at build (HA)
+
+A publication starts with no page kept: the first visitor of a language and country waited for their home to be made. 24 are made with the site (`src/server/home-ahead.js`, the one place for the list). Test: `tests/home-ahead.test.mjs`.
+
+- **HA-1. The API down or slow during a build.** It is asked for the home once, for 9 s at most. Without an answer no home is made ahead, and the build goes on: the first visitor's home is made at their visit, as before.
+- **HA-2. A home made hours before it is read.** The browser reads it again at once (KP-5). Its clock is corrected as soon as the page starts: it stayed for a minute at the time the page was made, and a match in play was still announced as to come.
+- **HA-3. A list the proxy does not follow.** The test asks the real proxy for each home, on a first visit and on the next ones.
+- **HA-4. Previews.** They make none, and ask the API nothing more. `VEGA_HOMES_AHEAD` set to `1` or `0` decides everywhere.
+
 ## Pages kept through a failure (KP)
 
 The pages the server draws (the home, the lists, a match, a club, a player, a competition, a nation) are kept and made again every one to five minutes. An API that answered 503, or too late, used to give a page without data, kept in place of the good one and served to everyone, once more after the API was back. Code: `dashboard/frontend/src/server/page-read.js`. Tests: `tests/page-read.test.mjs`, with Next's own cache.

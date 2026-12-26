@@ -81,6 +81,8 @@ function useClock(active) {
   const [now, setNow] = useState(() => bootstrap?.now || Date.now());
   useEffect(() => {
     const update = () => setNow(Date.now());
+    // A kept page is drawn with the time it was made, hours ago maybe: a match in play is still to come on it.
+    setNow((drawn) => (Date.now() - drawn < 60_000 ? drawn : Date.now()));
     const timer = active ? window.setInterval(update, 60_000) : null;
     document.addEventListener("visibilitychange", update);
     return () => {

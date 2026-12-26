@@ -9,8 +9,6 @@ import assert from "node:assert/strict";
 
 test("OPT-1D: safe-card-image allowlists origins and blocks SSRF; CSP supports opt-in CSP_ENFORCE without breaking Report-Only default", async () => {
   const mod = await import("../dashboard/frontend/src/server/safe-card-image.js");
-  assert.equal(typeof mod.isAllowedCardImageUrl, "function");
-  assert.equal(typeof mod.fetchCardImageDataUrl, "function");
 
   const env = {
     NEXT_PUBLIC_API_ORIGIN: "https://cdn.example.test",

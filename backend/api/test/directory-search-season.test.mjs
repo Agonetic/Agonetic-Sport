@@ -17,7 +17,7 @@ test("2026-12-25 B1-B3: one word on the season's rows: the players whose text ho
     const everyone = await plain("TRUE", played);
     for (const word of words) {
       const wanted = identity(everyone.filter((r) => fold(r.text).includes(word))), last = Math.max(1, Math.ceil(wanted.length / LIMIT));
-      for (const page of new Set([1, 2, last])) {
+      for (const page of new Set([1, Math.min(2, last), last])) {
         const answer = await ask(`${minutes}&limit=${LIMIT}&page=${page}&q=${encodeURIComponent(word)}`);
         assert.ok(answer.statements.some((s) => /players:rollup/.test(s.sql)), "the season's rows");
         assert.deepEqual([answer.total, identity(answer.players)], [wanted.length, wanted.slice((page - 1) * LIMIT, page * LIMIT)], `${minutes}, ${word}, page ${page}`);
@@ -29,21 +29,29 @@ test("2026-12-25 B1-B3: one word on the season's rows: the players whose text ho
 });
 test("2026-12-25 B4: one word with an order, a position, a club or a threshold: the same players as the list without it", { skip }, async () => {
   const texts = new Map((await plain("TRUE", false)).map((r) => [r.id, fold(r.text)]));
-  for (const more of ["sort=goals&basis=total", "sort=score", "ranking=goals", "sort=name&minutes=0", "group=O", "stats=goals:1", "gmin=60", "teams=t_w31005,t_w31006"]) {
+  // A common name crosses the page boundary for each filter. Only minutes=0 can also find the bench.
+  for (const [more, word] of [
+    ["sort=goals&basis=total", "31005"], ["sort=score", "la"], ["ranking=goals", "31005"], ["sort=name&minutes=0", "banc"],
+    ["group=O", "la"], ["stats=goals:1", "31005"], ["gmin=60", "la"], ["teams=t_w31005,t_w31006", "31005"],
+  ]) {
     const all = await everyPage(more);
-    for (const word of ["egal", "31005", "la", "banc"]) {
-      const everyone = all.filter((p) => texts.get(p.id).includes(word)), page = await ask(`${more}&limit=20&page=2&q=${word}`);
-      assert.deepEqual([page.total, page.players], [everyone.length, everyone.slice(20, 40)], `${more}, ${word}: every field`);
+    for (const text of ["egal", word]) {
+      const everyone = all.filter((p) => texts.get(p.id).includes(text)), page = await ask(`${more}&limit=20&page=2&q=${text}`);
+      assert.deepEqual([page.total, page.players], [everyone.length, everyone.slice(20, 40)], `${more}, ${text}: every field`);
     }
   }
 });
 test("2026-12-25 B7, B8: a text in chosen leagues, and a deep page: the same players as the whole list without them", { skip }, async () => {
-  const LEAGUES = "leagues=l_wideAA,l_wideBB", ONE = "league=l_wideBB";
-  for (const [scope, where] of [[LEAGUES, "a.competition_season_id IN(31000,31001)"], [ONE, "a.competition_season_id=31001"]]) {
+  for (const [scope, where] of [[TWO, "a.competition_season_id IN(31000,31001)"], ["league=l_wideBB", "a.competition_season_id=31001"]]) {
     const texts = new Map((await plain(where, false)).map((r) => [r.id, fold(r.text)]));
-    for (const more of ["minutes=0", "ranking=grade", "gmin=50", "group=O&ranking=goals&basis=total", "sort=score", "pos=D&sort=name&direction=asc", "ranking=clinical", "teams=t_w31005,t_w31006&minutes=0"]) {
+    // Both league scopes use the same text comparison. Check each option against a whole result and a second page.
+    for (const [more, word] of [
+      ["minutes=0", "banc"], ["ranking=grade", "la"], ["gmin=50", "club large 31012"],
+      ["group=O&ranking=goals&basis=total", "31005"], ["sort=score", "la"], ["pos=D&sort=name&direction=asc", "31005"],
+      ["ranking=clinical", "zzzz"], ["teams=t_w31005,t_w31006&minutes=0", "31005"],
+    ]) {
       const all = await everyPage(`${scope}&${more}`);
-      for (const text of ["egal 7", "31005", "la", "club large 31012", "banc", "zzzz"]) {
+      for (const text of ["egal 7", word]) {
         const wanted = all.filter((p) => texts.get(p.id).includes(text)), name = `${scope}, ${more}, ${text}`;
         const page = await ask(`${scope}&${more}&limit=20&page=2&q=${encodeURIComponent(text)}`);
         assert.deepEqual([page.total, page.players], [wanted.length, wanted.slice(20, 40)], `${name}: second page, every field`);
@@ -124,12 +132,18 @@ test("2026-12-26 PL2: an order that is not the grade: the grades of the page's p
 test("2026-12-26 PL3: a page ordered by a number: the players of the whole list, ties, nobody's number and rounding included", { skip }, async () => {
   // Many players with one score: they go by name, across the page's end too.
   await owner.query("UPDATE agg.player_level SET score=50 WHERE season_id=2025 AND player_id BETWEEN 30990 AND 31050");
-  const sizes = [1, 20, 100];
-  for (const more of ["sort=goals&basis=total", "sort=goals&direction=asc&basis=total", "sort=xg", "sort=xg&direction=asc", "ranking=goals&basis=per90", "sort=finishingDelta", "sort=finishingDelta&direction=asc", "sort=score", "sort=score&direction=asc",
-    "ranking=score&group=O", "sort=grade&direction=asc", "sort=minutes&direction=asc", `${FOUR}&sort=assists`, "stats=xg:0.3&sort=xg&direction=asc"]) {
+  // Each order meets a page boundary and the end of the fast path (500 players), or the last partial page.
+  for (const [more, limit] of [
+    ["sort=goals&basis=total", 20], ["sort=goals&direction=asc&basis=total", 1],
+    ["sort=xg", 1], ["sort=xg&direction=asc", 100], ["ranking=goals&basis=per90", 20],
+    ["sort=finishingDelta", 20], ["sort=finishingDelta&direction=asc", 100],
+    ["sort=score", 20], ["sort=score&direction=asc", 20], ["ranking=score&group=O", 100],
+    ["sort=grade&direction=asc", 100], ["sort=minutes&direction=asc", 1],
+    [`${FOUR}&sort=assists`, 20], ["stats=xg:0.3&sort=xg&direction=asc", 100],
+  ]) {
     const all = await everyPage(`${more}&minutes=0`);
     assert.ok(all.length > 190, `${more}: ${all.length}`);
-    for (const [i, limit] of sizes.entries()) for (const page of new Set([1, 3 - i, Math.min(Math.ceil(all.length / limit), Math.floor(500 / limit))])) {
+    for (const page of new Set([1, 2, Math.min(Math.ceil(all.length / limit), 500 / limit)])) {
       const answer = await ask(`${more}&minutes=0&limit=${limit}&page=${page}`);
       assert.deepEqual([answer.total, answer.players], [all.length, all.slice((page - 1) * limit, page * limit)], `${more}: ${limit} players, page ${page}`);
     }
@@ -145,8 +159,15 @@ test("2026-12-26 PL4: minutes asked, whole or not: the players of the list witho
     }
 });
 test("2026-12-26 PL5: a text in many leagues: the same answer as in the two that have players, and its reads whatever the planner expects", { skip }, async () => {
-  for (const more of ["minutes=0", "sort=goals&basis=total", "group=O&ranking=score&gmin=20", "teams=t_w31005,t_w31006&minutes=0", "pos=D&sort=name&direction=asc"])
-    for (const text of ["egal", "egal 7", "31005", "ligue", "la", "club large 31012", "banc", "réserviste", "zzzz"]) for (const page of [1, 2]) {
+  // Vary the text where it selects the read. A club, group or position always takes the text comparison.
+  for (const [more, words] of [
+    ["minutes=0", ["egal", "egal 7", "31005", "ligue", "la", "club large 31012", "banc", "réserviste", "zzzz"]],
+    ["sort=goals&basis=total", ["egal", "31005", "egal 7"]],
+    ["group=O&ranking=score&gmin=20", ["egal", "ligue"]],
+    ["teams=t_w31005,t_w31006&minutes=0", ["31005", "banc"]],
+    ["pos=D&sort=name&direction=asc", ["egal", "ligue"]],
+  ])
+    for (const text of words) for (const page of [1, 2]) {
       const query = `${more}&limit=20&page=${page}&q=${encodeURIComponent(text)}`;
       assert.deepEqual(bare(await ask(`${FOUR}&${query}`)), bare(await ask(`${TWO}&${query}`)), query);
     }

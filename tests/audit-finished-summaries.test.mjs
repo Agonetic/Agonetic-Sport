@@ -1,11 +1,10 @@
 // A player's season summaries count finished matches only; the match logs keep every observation
 // (VI-23 stage 5, docs/calculs/09-audit-2026-11/FAILURE_MODES.md §14.2). Written before the
-// correction. The new helpers are read from the module namespace so that each test fails on its own.
+// correction.
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as seasonPlayer from "../dashboard/frontend/src/services/season-player.js";
 import * as seasonHistory from "../dashboard/frontend/src/services/player-season-history.js";
-import { aggregateSeason, aggregateSeasonPlayers, contributionRate } from "../dashboard/frontend/src/services/season-player.js";
+import { aggregateSeason, aggregateSeasonPlayers, contributionRate, finishedAppearances } from "../dashboard/frontend/src/services/season-player.js";
 import { currentPlayerSeason } from "../dashboard/frontend/src/services/actor-reads.js";
 import { loadPlayerHistory, loadPlayerSeason } from "../dashboard/frontend/src/services/scouting-history.js";
 import { playerCareerGroups } from "../dashboard/frontend/src/services/player-career.js";
@@ -77,8 +76,6 @@ function api(calls = []) {
 const contextOf = (data) => ({ manifest, season, data: { ...data, meta: { ...data.meta, currentSeason: season, actorScope: "all", complete: true, generation: "42" } } });
 
 test("finishedAppearances keeps the appearances of finished matches, by record or fixture (§14.2)", () => {
-  const { finishedAppearances } = seasonPlayer;
-  assert.equal(typeof finishedAppearances, "function", "season-player.js exports finishedAppearances");
   const data = read(), before = structuredClone(data);
   const rows = finishedAppearances(data);
   assert.deepEqual(ids(rows.filter((row) => row.playerId === P)), ["m1", "m2", "m8", "m10"]);
@@ -158,7 +155,6 @@ test("compatibility: the match logs' groups keep every played observation (Playe
 
 test("the season's whole log, no group selected, keeps every played observation (§14.2)", async () => {
   const { playerSeasonLog } = seasonHistory;
-  assert.equal(typeof playerSeasonLog, "function", "player-season-history.js exports playerSeasonLog");
   const [entry] = await loadPlayerHistory(manifest, P, { season, fetcher: api() });
   assert.deepEqual(ids(playerSeasonLog(entry, P).rows).sort(), [...RAW_PLAYED].sort());
   const [september] = seasonHistory.playerHistoryInPeriod([entry], P, { from: "2026-09-01", to: "2026-09-30" });
@@ -170,5 +166,5 @@ test("the season's whole log, no group selected, keeps every played observation 
 test("the UEFA snapshot's matches say they were played (§14.2)", async () => {
   const data = addUefaNationsSnapshot(null, "p_2e0FPo", "2026/2027");
   assert.ok(data.matches.length > 0 && data.matches.every((m) => m.status === "finished"), "every snapshot match is finished");
-  assert.equal(aggregateSeason(seasonPlayer.finishedAppearances?.(data) ?? [], "p_2e0FPo").matches, 4);
+  assert.equal(aggregateSeason(finishedAppearances(data), "p_2e0FPo").matches, 4);
 });

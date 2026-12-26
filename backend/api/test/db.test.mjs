@@ -49,7 +49,6 @@ test("connections are kept six minutes in the pool and an idle one that closes e
   assert.equal(state.options.max, 4);
   assert.match(state.options.options, /default_transaction_read_only=on .*-c role=vega_read$/);
   // pg emits "error" on the pool for an idle client that failed: it has a listener.
-  assert.equal(typeof state.listeners.error, "function");
   assert.doesNotThrow(() => state.listeners.error(lost("ECONNRESET")));
 });
 

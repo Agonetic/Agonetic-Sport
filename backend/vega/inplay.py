@@ -50,6 +50,7 @@ STATE_FROM = 60  # the minute from which the score changes the rates
 STATE_MINUTES = (60, 75, 85)  # where a match's result is read to fit AHEAD and BEHIND
 STATE_SAMPLE = 5000  # matches read for that fit
 STATE_BATCH = 1024  # columns at once, 136 KiB per 17-row score matrix
+STATE_SCALAR_MAX = 5  # fitting a handful of distinct states costs less than a cold NumPy import
 STATE_MIN_CASES = 500  # match-minutes with a side ahead, below which the two factors stay at 1
 STATE_TILTS = [step / 40 for step in range(17)]  # 0 to 0.4 by 0.025: the tilts tried
 STATE_REFIT = 1.1  # the base holds this many times the matches of the factors' last fit: fit them again
@@ -308,7 +309,7 @@ def fit_state(matches, model, rho=0.0):
     """(AHEAD, BEHIND) = (1 − t, 1 + t) for the tilt t of STATE_TILTS that makes the results
     of `matches` the most likely, read at STATE_MINUTES with the score and the dismissals
     of that minute; (1, 1) when fewer than STATE_MIN_CASES match-minutes have a side ahead.
-    Uses the batched CTMC for the current model."""
+    Batches the current model's CTMC when there are enough distinct states."""
     use_ctmc = isinstance(model, dict) and model.get("version") == MODEL_VERSION
     cases = []
     for rate_home, rate_away, events in matches[::max(1, len(matches) // STATE_SAMPLE)]:
@@ -331,14 +332,20 @@ def fit_state(matches, model, rho=0.0):
             key = (round(rh, 2), round(ra, 2), a - b, c, d)
             states[minute].add(key)
             observations.append((minute, key, result))
+        scalar = sum(map(len, states.values())) <= STATE_SCALAR_MAX
 
     def loss(ahead, behind):
         trial = {"profile": model["profile"], "down": model["down"], "up": model["up"], "ahead": ahead, "behind": behind}
         if use_ctmc:
             cache = defaultdict(dict)
             for minute, keys in states.items():
-                for batch in batched(keys, STATE_BATCH):
-                    cache[minute].update(_ctmc_fit_outcomes(minute, batch, trial))
+                if scalar:
+                    for key in keys:
+                        h, a, diff, rh, ra = key
+                        cache[minute][key] = ctmc_outcome(h, a, minute, max(diff, 0), max(-diff, 0), rh, ra, trial)
+                else:
+                    for batch in batched(keys, STATE_BATCH):
+                        cache[minute].update(_ctmc_fit_outcomes(minute, batch, trial))
             # Keep the original accumulation order, including repeated states with different results.
             total = 0.0
             for minute, key, result in observations:

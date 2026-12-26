@@ -111,9 +111,20 @@ class StepsTest(unittest.TestCase):
                             for h, a, d, rh, ra in states}
                 self.assertEqual(inplay._ctmc_fit_outcomes(minute, states, model), expected)
 
-    def test_fit_batches_rounded_states_but_counts_every_result(self):
-        # Only the 85th minute qualifies. Both rates round to the same key, but some matches end in a draw.
+    def test_fit_uses_the_scalar_curve_for_a_few_distinct_states(self):
+        # A large number of observations can still describe a single rounded state.
         rows = [(1.371 + 0.003 * (i % 2), 0.81, [(80, 0, "goal", "away")] + [(90, 2, "goal", "home")] * (i % 3 == 0))
+                for i in range(inplay.STATE_MIN_CASES)]
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        with patch.object(inplay, "_ctmc_fit_outcomes", side_effect=AssertionError("unnecessary NumPy import")), \
+                patch.object(inplay, "ctmc_outcome", wraps=inplay.ctmc_outcome) as curve:
+            self.assertEqual(inplay.fit_state(rows, model), (0.6, 1.4))
+        self.assertEqual(curve.call_count, len(inplay.STATE_TILTS))
+        self.assertEqual(curve.call_args.args[:7], (1.37, 0.81, 85, 0, 1, 0, 0))
+
+    def test_fit_batches_rounded_states_but_counts_every_result(self):
+        # Only the 85th minute qualifies, but some matches end in a draw.
+        rows = [(1.37 + 0.01 * (i % 10), 0.81, [(80, 0, "goal", "away")] + [(90, 2, "goal", "home")] * (i % 3 == 0))
                 for i in range(inplay.STATE_MIN_CASES)]
         model = {**MODEL, "version": inplay.MODEL_VERSION}
         with patch.object(inplay, "_ctmc_propagate", side_effect=AssertionError("scalar restart for each whistle")):
@@ -122,6 +133,30 @@ class StepsTest(unittest.TestCase):
             # With no goals left all tilts tie. The smallest wins even if tested last.
             with patch.object(inplay, "STATE_TILTS", [0.35, 0.2, 0.1, 0.]):
                 self.assertEqual(inplay.fit_state(rows, {**model, "profile": [1.] + [0.] * 6}), (1., 1.))
+
+    def test_fit_keeps_loss_order_across_scalar_and_batch_boundary(self):
+        # Alternate both score caps and a late comeback. Repeated states keep their original result order.
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        trial = {**model, "ahead": 0.75, "behind": 1.25}
+        for count in (5, 6):
+            scores = [11, -11, 1, -2, 3, -1][:count]
+            outcomes = {d: inplay.ctmc_outcome(1.37, 0.81, 85, max(d, 0), max(-d, 0), 0, 0, trial) for d in scores}
+            rows, expected = [], []
+            for i in range(inplay.STATE_MIN_CASES):
+                d = scores[i % count]
+                events = [(80, 0, "goal", "home" if d > 0 else "away")] * abs(d)
+                if d == 1 and i % 7 == 0:
+                    events.append((90, 2, "goal", "away"))
+                    result = 1
+                else:
+                    result = 0 if d > 0 else 2
+                rows.append((1.37, 0.81, events))
+                expected.append(max(outcomes[d][result], 1e-9))
+            with patch.object(inplay, "STATE_TILTS", [0.25]), patch.object(inplay, "log", wraps=inplay.log) as logged, \
+                    patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
+                self.assertEqual(inplay.fit_state(rows, model), (0.75, 1.25))
+            self.assertEqual([call.args[0] for call in logged.call_args_list], expected)
+            self.assertEqual(batch.call_count, int(count > 5))
 
     def test_fit_bounds_matrix_width_and_computes_each_distinct_state_once(self):
         events = [(80, 0, "goal", "away")]

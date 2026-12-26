@@ -4,13 +4,20 @@ import React, { useEffect, useRef } from "react";
 import BackLink from "./BackLink.jsx";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { archiveIndex, archivePage } from "../services/catalog-client.js";
 import {
-  archiveIndex,
-  archivePage,
+  ARCHIVE_ASKED,
+  ARCHIVE_ASKS,
+  ARCHIVE_PAGE_SIZE,
   archiveQuery,
-} from "../services/catalog-client.js";
+  archiveReadKey,
+} from "../services/archive-read.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useDebouncedValue from "../hooks/useDebouncedValue.js";
+import {
+  useStaticHydration,
+  useStaticQuery,
+} from "../hooks/useStaticRender.js";
 import { archiveSeasons, goalSide } from "../services/archive.js";
 import { date } from "../services/format.js";
 import { useResource } from "../services/resources.js";
@@ -20,9 +27,8 @@ import { AsyncState, Card, Empty, Pager, Skeleton } from "./UI.jsx";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import Icon from "./Icon.jsx";
+import IfOld from "./IfOld.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const PAGE_SIZE = 50;
 
 function scoreText([home, away]) {
   return home === null || away === null || home === undefined
@@ -225,12 +231,13 @@ function SeasonArchive({
     season: entry.id,
     ...(matchKey
       ? { match: matchKey }
-      : { competition, q: settledQuery, page, limit: PAGE_SIZE }),
+      : { competition, q: settledQuery, page, limit: ARCHIVE_PAGE_SIZE }),
     version: params.get("av") || undefined,
   };
   const scope = archiveQuery(readParams);
+  const readKey = archiveReadKey(generation, scope);
   const resource = useResource(
-    `archive:read:${generation}:${scope}`,
+    readKey,
     async ({ signal }) => {
       try {
         return await archivePage(readParams, { signal });
@@ -374,20 +381,26 @@ function SeasonArchive({
         >
           <AsyncState resource={displayed}>
             {(value) => (
-              <ArchiveResults
-                rows={value.data.matches}
-                pagination={value.pagination}
-                onPage={(next) =>
-                  setParams({
-                    ap: next > 1 ? String(next) : null,
-                    av: value.meta.version,
-                  })
-                }
-                matchHref={matchHref}
-                onOpen={(match) =>
-                  router.push(matchHref(match), { scroll: true })
-                }
-              />
+              <>
+                {/* The list the page's HTML brings, for the address that asks for it. */}
+                <IfOld resource={readKey} asks={ARCHIVE_ASKED}>
+                  <Skeleton />
+                </IfOld>
+                <ArchiveResults
+                  rows={value.data.matches}
+                  pagination={value.pagination}
+                  onPage={(next) =>
+                    setParams({
+                      ap: next > 1 ? String(next) : null,
+                      av: value.meta.version,
+                    })
+                  }
+                  matchHref={matchHref}
+                  onOpen={(match) =>
+                    router.push(matchHref(match), { scroll: true })
+                  }
+                />
+              </>
             )}
           </AsyncState>
         </div>
@@ -400,7 +413,13 @@ export default function Archive() {
   const f = useFootballData();
   const { t } = useI18n();
   const pathname = publicPathname(usePathname());
-  const params = useSearchParams();
+  // The page is static: it hydrates as its HTML was made, without the address's query (GH #439).
+  const address = useSearchParams();
+  const params = useStaticQuery(address);
+  // An address that asks for another list then starts on its own, with nothing kept of the one the HTML brought.
+  const replaced =
+    useStaticHydration() && ARCHIVE_ASKS.some((name) => address.get(name));
+  const keyOf = (entry) => (replaced ? "html" : entry.id);
   const generation =
     f?.manifest?.publicationVersion ||
     f?.manifest?.scouting?.sourceDigest ||
@@ -455,7 +474,7 @@ export default function Archive() {
     // directly linked edition or silently redirect it to another season.
     return (
       <SeasonArchive
-        key={entry.id}
+        key={keyOf(entry)}
         seasons={known ? available : [entry, ...available]}
         entry={entry}
         params={params}
@@ -488,7 +507,7 @@ export default function Archive() {
         const entry = seasons.find((item) => item.id === id) || seasons[0];
         return (
           <SeasonArchive
-            key={entry.id}
+            key={keyOf(entry)}
             seasons={seasons}
             entry={entry}
             params={params}

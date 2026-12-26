@@ -1,4 +1,4 @@
-// A tap made before the page's code runs (docs/audits/2026-12-26/FAILURE_MODES_EARLY_TAPS.md, ET-1 to ET-10). The script as
+// A tap made before the page's code runs (docs/audits/2026-12-26/FAILURE_MODES_EARLY_TAPS.md, ET-1 to ET-11). The script as
 // the page's head carries it, on a page of a few tags where a click goes down and up, with React's real start on it.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,8 +12,9 @@ const { earlyTapScript, KEPT_MS } = await import("../dashboard/frontend/src/serv
 const h = React.createElement;
 
 class Click {
-  constructor(type, from = {}) { this.type = type; this.detail = from.detail ?? 0; this.bubbles = true; this.isTrusted = false; this.timeStamp = 0; this.button = 0; }
+  constructor(type, from = {}) { this.type = type; this.detail = from.detail ?? 0; this.clientX = from.clientX ?? 0; this.clientY = from.clientY ?? 0; this.bubbles = true; this.isTrusted = false; this.timeStamp = 0; this.button = 0; }
   stopPropagation() { this.stopped = true; }
+  stopImmediatePropagation() { this.stopped = this.over = true; }
   preventDefault() { this.defaultPrevented = true; }
 }
 /** A page of buttons as the server sends them: `buttons` = [name, attributes]; the script in its head; a clock run by hand. */
@@ -40,7 +41,7 @@ function page(buttons, { app } = {}) {
     dispatchEvent(event) {
       const way = []; for (let at = this; at; at = at.parentNode) way.push(at); way.push(window);
       event.target = this;
-      const hear = (at, capture) => { event.currentTarget = at; const before = window.event; window.event = event; for (const one of [...at.all]) if (one.type === event.type && one.capture === capture) { if (one.once) at.all.splice(at.all.indexOf(one), 1); one.act(event); } window.event = before; };
+      const hear = (at, capture) => { event.currentTarget = at; const before = window.event; window.event = event; for (const one of [...at.all]) if (!event.over && one.type === event.type && one.capture === capture) { if (one.once) at.all.splice(at.all.indexOf(one), 1); one.act(event); } window.event = before; };
       for (const at of [...way].reverse()) if (!event.stopped) hear(at, true);
       for (const at of way) if (!event.stopped) hear(at, false);
     },
@@ -57,9 +58,9 @@ function page(buttons, { app } = {}) {
   document.querySelectorAll = (list) => every(html).filter((one) => one.nodeType === 1 && one.matches(list));
   document.querySelector = (list) => (list === "dialog[open]" ? every(html).find((one) => one.nodeName === "DIALOG" && "open" in one.own) : document.querySelectorAll(list)[0]) || null;
   const state = {
-    document, window, main, tag, comment: (data) => node(8, { nodeName: "#comment", data }),
+    document, window, main, tag, scrollY: 0, comment: (data) => node(8, { nodeName: "#comment", data }),
     button: (name) => document.querySelectorAll("button").find((one) => one.textContent === name),
-    tap(name, more = {}) { const event = Object.assign(new Click("click"), { isTrusted: true, detail: 1 }, more); (typeof name === "string" ? this.button(name) : name).dispatchEvent(event); },
+    tap(name, more = {}) { const event = Object.assign(new Click("click"), { isTrusted: true, detail: 1, clientX: 40, clientY: 115, timeStamp: clock }, more); (typeof name === "string" ? this.button(name) : name).dispatchEvent(event); },
     say(type, event = {}) { for (const one of [...window.all]) if (one.type === type) one.act({ type, isTrusted: true, ...event }); },
     pass(ms) { const until = clock + ms; for (;;) { timers.sort((a, b) => a.at - b.at); if (!timers.length || timers[0].at > until) break; const next = timers.shift(); clock = next.at; next.act(); } clock = until; },
     waiting: () => timers.length,
@@ -71,7 +72,8 @@ function page(buttons, { app } = {}) {
       return { errors, async end() { drawing.unmount(); await new Promise((done) => setTimeout(done, 20)); for (const key of ["window", "document"]) before[key] === undefined ? delete globalThis[key] : (globalThis[key] = before[key]); } };
     },
   };
-  new Function("document", "addEventListener", "innerHeight", "performance", "setTimeout", "clearTimeout", earlyTapScript)(document, (...all) => window.addEventListener(...all), 800, { now: () => clock }, (act, ms) => { timers.push({ act, at: clock + ms, id: ++ids }); return ids; }, (id) => { timers = timers.filter((one) => one.id !== id); });
+  const later = (act, ms = 0) => { timers.push({ act, at: clock + ms, id: ++ids }); return ids; };
+  new Function("page", "document", "addEventListener", "innerHeight", "location", "performance", "setTimeout", "clearTimeout", "requestAnimationFrame", `with (page) { ${earlyTapScript} }`)(state, document, (...all) => window.addEventListener(...all), 800, window.location, { now: () => clock }, later, (id) => { timers = timers.filter((one) => one.id !== id); }, (act) => later(act, 16));
   return state;
 }
 const TABS = [["One", { "aria-selected": "true" }], ["Two", { "aria-selected": "false" }], ["Three", { "aria-selected": "false" }]];
@@ -149,6 +151,16 @@ test("ET-5 the button drawn anew: the only one of the same name in the same grou
   assert.deepEqual(again(["Two", "Two"]), []);
   assert.deepEqual(again(["One", "Three"]), []);
   assert.deepEqual(again(["One", "Two"], "Another list"), []);
+  // A twin further down the page, before or after: which one was meant is not known.
+  const twins = (before, after) => {
+    const p = page([["Fold", { "aria-expanded": "false" }], ...(before ? [["Fold", { "aria-expanded": "false" }]] : [])]), done = [];
+    p.tap("Fold"); p.pass(60);
+    p.main.childNodes.splice(0).forEach((one) => (one.parentNode = null));
+    for (const top of [100, ...(after ? [2000] : [])]) { const one = p.main.appendChild(p.tag("button", { "aria-expanded": "false" }, ["Fold"])); one.box = { width: 80, top, bottom: top + 30 }; taken(one, done); }
+    p.pass(10_000);
+    return done.length;
+  };
+  assert.deepEqual([twins(false, false), twins(true, false), twins(false, true)], [1, 0, 0]);
   // The same tag, become another button.
   const p = page(TABS), done = [], two = p.button("Two");
   p.tap("Two");
@@ -163,13 +175,20 @@ test("ET-5 a picker stays the same one whatever its value; a picture become init
   p.tap("Season");
   p.button("Season").setAttribute("aria-label", "Season : 2025/2026");
   taken(p.button("Season"), done);
-  p.pass(100);
+  p.pass(400);
   const player = p.button("Player");
   p.tap("Player");
   player.appendChild(p.tag("span", { "aria-hidden": "true" }, ["PL"]));
   taken(player, done, "Player");
   p.pass(100);
   assert.deepEqual(done, ["Season", "Player"]);
+  // The number of matches being played changes between the page's making and its reading.
+  const live = page([["Live (5)", { "aria-pressed": "false" }]]), heard = [], filter = live.button("Live (5)");
+  live.tap("Live (5)");
+  filter.childNodes[0].data = "Live (1)";
+  taken(filter, heard, "Live");
+  live.pass(100);
+  assert.deepEqual(heard, ["Live"]);
 });
 
 test("ET-6 what the tap asked for is there already, or the visitor went elsewhere: nothing", () => {
@@ -182,6 +201,12 @@ test("ET-6 what the tap asked for is there already, or the visitor went elsewher
   assert.equal(after((p) => p.tap(p.main)), 0, "a tap elsewhere");
   assert.equal(after((p) => p.say("keydown")), 0, "a key");
   assert.equal(after((p) => p.say("popstate")), 0, "back");
+  assert.equal(after((p) => p.say("pagehide")), 0, "left the page, which may come back whole");
+  assert.equal(after((p) => (p.scrollY = 150)), 1, "a small move");
+  assert.equal(after((p) => (p.scrollY = 600)), 0, "reading further down, under a bar of tabs that stays in sight");
+  assert.equal(after((p) => (p.window.location.search = "?season=2026&view=x")), 1, "the same page under a fuller address");
+  assert.equal(after((p) => (p.window.location.pathname = "/players")), 0, "another page, by a link");
+  assert.equal(after((p) => (p.window.location.search = "?id=other")), 0, "another club, by a link");
   assert.equal(after((p) => p.pass(KEPT_MS)), 0, "too old");
 });
 
@@ -224,4 +249,18 @@ test("ET-10 one setting takes the script away, and the page's head has it before
   assert.match(layout, /process\.env\.VEGA_EARLY_TAPS !== "off" && \(\s*<script\s+id="vega-early-tap"/);
   assert.ok(layout.indexOf('id="vega-early-tap"') < layout.indexOf("</head>"));
   assert.ok(Buffer.byteLength(earlyTapScript) < 6000);
+});
+
+test("ET-11 an impatient visitor's next tap, made before the answer was seen, does not undo it", () => {
+  const live = (more) => { const p = page([["Fold", { "aria-expanded": "false" }]]), done = []; p.tap("Fold"); taken(p.button("Fold"), done); p.pass(55); assert.deepEqual(done, ["Fold"]); p.pass(more.after ?? 0); p.tap(more.on ? p.main : "Fold", more.event); return { done, p }; };
+  assert.equal(live({}).done.length, 1, "before the next picture");
+  assert.equal(live({ after: 200 }).done.length, 1, "before one could have stopped");
+  assert.equal(live({ after: 5000, event: { timeStamp: 60 } }).done.length, 1, "made early, heard late");
+  assert.equal(live({ after: 300 }).done.length, 2, "once the answer is seen, a tap is a tap");
+  assert.equal(live({ event: { clientX: 300 } }).done.length, 2, "elsewhere");
+  assert.equal(live({ event: { detail: 0 } }).done.length, 2, "a key");
+  // What the answer opened under the finger is not chosen by it.
+  const { p } = live({}), late = Object.assign(new Click("click"), { isTrusted: true, detail: 1, clientX: 40, clientY: 115, timeStamp: 56 });
+  p.main.dispatchEvent(late);
+  assert.equal(late.stopped && late.defaultPrevented, true);
 });

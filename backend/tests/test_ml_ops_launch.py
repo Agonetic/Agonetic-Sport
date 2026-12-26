@@ -802,8 +802,11 @@ class Launch(RuntimeFixture):
             INSERT INTO agg.lineup_models(version,matches,rated,elo_per_unit,elo_per_unit_error)
                 VALUES('lineup-v2',20,10,1.5,1)
         """)
+        # In the last four minutes before midnight the J2 history ends today.
+        # Its quarter-hour export cannot be reconstructed from a daily pin.
+        through = ko.date() - 3 * DAY
         self.pin(self.now())
-        export.seal(self.inference, self.archive, self.exp, self.config, through=ko.date() - 3 * DAY)
+        pin = export.seal(self.inference, self.archive, self.exp, self.config, through=through)
 
         def cold():
             return export.LiveSources(self.archive, self.exp, self.config)
@@ -840,9 +843,13 @@ class Launch(RuntimeFixture):
                 self.exp,
                 self.config,
             )
-            restored, _ = prep.ready(self.inference, oid, sources=previous, cutoff=cutoff)
-            self.assertEqual(restored.payload, original.payload)
-            self.assertEqual(restored.identity, original.identity)
+            if "slot" in pin:
+                with self.assertRaisesRegex(prep.Unavailable, "Missing original intraday preparation"):
+                    prep.ready(self.inference, oid, sources=previous, cutoff=cutoff)
+            else:
+                restored, _ = prep.ready(self.inference, oid, sources=previous, cutoff=cutoff)
+                self.assertEqual(restored.payload, original.payload)
+                self.assertEqual(restored.identity, original.identity)
             self.kw["sources"] = cold()
             second = self.tick()
         self.assertEqual((second["published"], second["error_count"]), (1, 0), second)

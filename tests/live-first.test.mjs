@@ -25,10 +25,17 @@
 //  C5 What the script asked long ago (a page with no live match to follow) is not taken: « live off » may be over.
 //  H1 The home's strip has its places, its script in the server's HTML only, and still opens on its anchor: the anchor
 //     script looks for the strip right before itself.
+//  M1 The match page leaves its places as soon as the kick-off has passed, whatever the base says: it says « not started »
+//     until the result (seen on 26 December 2026), and the page then showed the hour until its code ran. Once the match
+//     is over, it has neither places nor script.
+//  M2 A page drawn before the kick-off is kept, and given once more to whoever opens it during the match: it has its
+//     places and its script too. They take no room and change nothing on screen until the script writes a score.
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { compile, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { liveFirstScript } from "../dashboard/frontend/src/services/live-first.js";
 import * as live from "../dashboard/frontend/src/services/live-client.js";
 import { liveStatus, liveTickState } from "../dashboard/frontend/src/services/match-live.js";
@@ -324,4 +331,62 @@ test("H1 the home's strip: places on the matches in play, the script after them,
   const before = globalThis.window;
   globalThis.window = {};
   try { assert.doesNotMatch(renderToStaticMarkup(React.createElement(LiveFirst.LiveFirstScript, { kickoffs: [NOW] })), /script/); } finally { globalThis.window = before; }
+});
+
+/** The match page's header as the server draws it at `now`, before any live read. The page's other parts are left out. */
+async function matchHeader(match, now) {
+  const file = "components/MatchDetail.jsx", source = await fs.readFile(path.join(root, "dashboard/frontend/src", file), "utf8");
+  // A module left out: its functions give `value`; its constants (another branch's too) can be read to any depth.
+  const constant = new Proxy({}, { get: () => constant }), stubs = {};
+  const only = (value) => new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : /^[A-Z][A-Z_]+$/.test(name) ? constant : () => value) });
+  for (const [, name] of source.matchAll(/from "(\.\.?\/[^"]+)"/g))
+    if (!name.includes("i18n/")) stubs[name] = name.includes("/hooks/") ? only({}) : name.endsWith(".jsx") ? only(null) : await src(path.join("components", name));
+  const { default: MatchDetail } = await compile(file, {
+    ...stubs,
+    "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
+    "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + match.id) },
+    "./LiveFirst.jsx": await compile("components/LiveFirst.jsx", { "../services/live-first.js": { liveFirstScript } }),
+    "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
+    "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
+    "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
+    "../services/forecasts.js": { useMatchWinProbability: () => null },
+    "../services/match-preview.js": { ...stubs["../services/match-preview.js"], useCompetitionTable: () => ({}) },
+    "../services/match-reserve.js": { ...stubs["../services/match-reserve.js"], useHoldWindow: () => false },
+    "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
+    "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
+  });
+  const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
+  return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+}
+
+test("M1 the match page has its places from the kick-off, also while the base says « not started »", async () => {
+  const side = (id) => ({ id, name: id, score: null }), sides = (html) => [...html.matchAll(/data-live-first="(\w+)"(?: data-live-side="(\w+)")?/g)].map((m) => m[2] || m[1]);
+  const match = { id: "m_live01", season: "2026/2027", leagueId: "l_live01", date: "2026-12-26", timeUtc: new Date(NOW - 40 * MIN).toISOString(), home: side("t_home01"), away: side("t_away01"), shots: [], stats: [] };
+  for (const status of ["not_started", "in_play"]) {
+    const html = await matchHeader({ ...match, status }, NOW);
+    assert.deepEqual(sides(html), ["m_live01", "home", "m_live01", "away"], status);
+    assert.match(html, /__vegaLiveFirst/, status);
+    assert.match(html, status === "in_play" ? /scoreboard-upcoming">—</ : /scoreboard-upcoming">\d\d:\d\d</, "what shows until the score comes");
+  }
+  const over = await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 2 }, away: { ...match.away, score: 0 } }, NOW + 120 * MIN);
+  assert.doesNotMatch(over, /live-first|__vegaLiveFirst/);
+});
+
+test("M2 the match page drawn before the kick-off: places that take no room, the script, the hour and « upcoming »", async () => {
+  const side = (id) => ({ id, name: id, score: null });
+  const match = { id: "m_live01", season: "2026/2027", leagueId: "l_live01", date: "2026-12-26", timeUtc: new Date(NOW + MIN).toISOString(), home: side("t_home01"), away: side("t_away01"), shots: [], stats: [], status: "not_started" };
+  const html = await matchHeader(match, NOW);
+  assert.match(html, /scoreboard-upcoming">\d\d:\d\d</);
+  assert.match(html, /<em>À venir<\/em>/);
+  const places = [...html.matchAll(/<(?:em|span|strong)[^>]*data-live-first="m_live01"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(places.length, 4);
+  assert.ok(places.every((place) => place.includes("hidden") && place.includes("data-ahead")), "hidden, and marked as ahead of the match");
+  assert.match(html, new RegExp(`\\(.*__vegaLiveFirst[^]*\\[${NOW + MIN}\\]`));
+  // No kick-off known: as before.
+  assert.doesNotMatch(await matchHeader({ ...match, timeUtc: null }, NOW), /live-first|__vegaLiveFirst/);
+  const css = await fs.readFile(path.join(root, "dashboard/frontend/src/match-analysis.css"), "utf8");
+  const reserve = [...css.matchAll(/:has\((?:> )?\[data-live-first\][^{~]*\{/g)].map((m) => m[0]);
+  assert.equal(reserve.length, 5);
+  assert.ok(reserve.every((rule) => rule.includes(":not([data-ahead][hidden])")), "no room kept before the match");
+  assert.match(css, /~ \.scoreboard-countdown,\s*\.match-status > \[data-live-first\]:not\(\[hidden\]\) ~ em \{\s*display: none;/);
 });

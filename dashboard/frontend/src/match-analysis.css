@@ -109,17 +109,24 @@
   letter-spacing: -0.02em;
 }
 /* The score written before the page's code (LiveFirst.jsx) takes the dash's place. */
-.scoreboard-score > [data-live-first]:not([hidden]) ~ .scoreboard-upcoming {
+.scoreboard-score > [data-live-first]:not([hidden]) ~ .scoreboard-upcoming,
+.scoreboard-score:has(> [data-live-first]:not([hidden]))
+  ~ .scoreboard-countdown,
+.match-status > [data-live-first]:not([hidden]) ~ em {
   display: none;
 }
-.scoreboard-score:has(> [data-live-first]) {
+.scoreboard-score:has(> [data-live-first]:not([data-ahead][hidden])) {
   min-height: 64px;
 }
-.scoreboard-center:has([data-live-first]) {
+.scoreboard-center:has([data-live-first]:not([data-ahead][hidden])) {
   min-width: 206px;
 }
 .match-status > em {
   font-style: normal;
+}
+/* The word goes with the date in one line, as if it had no element of its own. */
+.match-status > em:not([data-live-first]) {
+  display: contents;
 }
 .scoreboard-score .scoreboard-upcoming[data-unset] {
   color: var(--muted);
@@ -867,7 +874,7 @@
   .scoreboard-score strong {
     font-size: 40px;
   }
-  .scoreboard-score:has(> [data-live-first]) {
+  .scoreboard-score:has(> [data-live-first]:not([data-ahead][hidden])) {
     min-height: 40px;
   }
   .scoreboard-score > span {
@@ -879,7 +886,7 @@
   .scoreboard-center {
     max-width: 148px;
   }
-  .scoreboard-center:has([data-live-first]) {
+  .scoreboard-center:has([data-live-first]:not([data-ahead][hidden])) {
     min-width: 148px;
   }
   .match-status {
@@ -888,7 +895,7 @@
     text-align: center;
     font-size: var(--text-2xs);
   }
-  .match-status:has(> [data-live-first]) {
+  .match-status:has(> [data-live-first]:not([data-ahead][hidden])) {
     min-height: calc(2lh + 6px);
   }
   .match-view-tabs {

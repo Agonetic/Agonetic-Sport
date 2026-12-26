@@ -1020,6 +1020,10 @@ export default function MatchDetail({ match: initialMatch }) {
                     : upcoming
                       ? t("calendar.upcoming")
                       : td("match.scoreCollected");
+  // The page drawn before the kick-off is kept and given again during the match: it has its places too, `ahead`.
+  const earlyScore =
+    liveProbePending || (upcoming && Number.isFinite(kickoffMs));
+  const ahead = earlyScore && !liveProbePending ? "" : undefined;
   const isFinishedStatus =
     core.status === "finished" ||
     match.status === "awarded" ||
@@ -1293,12 +1297,12 @@ export default function MatchDetail({ match: initialMatch }) {
                 className={`match-status${isFinishedStatus ? " is-finished" : ""}${liveState?.tone === "live" ? " is-live" : ""}${liveState?.tone === "pause" ? " is-pause" : ""}${liveState?.tone === "stale" ? " is-stale" : ""}`}
               >
                 <span />
-                {status ||
-                  (liveProbePending && (
-                    <LiveFirstPlace as="em" id={match.id}>
-                      {t("common.live")}
-                    </LiveFirstPlace>
-                  ))}
+                {earlyScore && (
+                  <LiveFirstPlace as="em" id={match.id} data-ahead={ahead}>
+                    {t("common.live")}
+                  </LiveFirstPlace>
+                )}
+                {status && earlyScore ? <em>{status}</em> : status}
                 {/* The date in the status line (§ 63.6): the scoreboard has no line above the teams. */}
                 {(match.timeUtc || match.date) && (
                   <>
@@ -1323,7 +1327,7 @@ export default function MatchDetail({ match: initialMatch }) {
                     <span>–</span>
                     <strong>{number(liveScore.away)}</strong>
                   </>
-                ) : upcoming ? (
+                ) : upcoming && !earlyScore ? (
                   <span
                     className="scoreboard-upcoming"
                     data-unset={unset ? "" : undefined}
@@ -1333,12 +1337,32 @@ export default function MatchDetail({ match: initialMatch }) {
                 ) : isOffUnplayed ||
                   (running && live.status === "abandoned" && !liveScore) ? (
                   <span className="scoreboard-upcoming">{time || "—"}</span>
-                ) : liveProbePending ? (
+                ) : earlyScore ? (
                   <>
-                    <LiveFirstPlace as="strong" id={match.id} side="home" />
-                    <LiveFirstPlace id={match.id}>–</LiveFirstPlace>
-                    <LiveFirstPlace as="strong" id={match.id} side="away" />
-                    <span className="scoreboard-upcoming">—</span>
+                    <LiveFirstPlace
+                      as="strong"
+                      id={match.id}
+                      side="home"
+                      data-ahead={ahead}
+                    />
+                    <LiveFirstPlace id={match.id} data-ahead={ahead}>
+                      –
+                    </LiveFirstPlace>
+                    <LiveFirstPlace
+                      as="strong"
+                      id={match.id}
+                      side="away"
+                      data-ahead={ahead}
+                    />
+                    {/* The base may still say « not started » long after the kick-off: the hour stays until the score. */}
+                    <span
+                      className="scoreboard-upcoming"
+                      data-unset={upcoming && unset ? "" : undefined}
+                    >
+                      {(upcoming &&
+                        (time || (unset && t("calendar.timeTbd")))) ||
+                        "—"}
+                    </span>
                     <LiveFirstScript kickoffs={[kickoffMs]} />
                   </>
                 ) : (
@@ -1450,7 +1474,9 @@ export default function MatchDetail({ match: initialMatch }) {
         aria-labelledby={`${panelId}-${view}`}
       >
         {view === "live" && (
-          <Suspense fallback={<Skeleton kind="block" lines={4} />}>
+          <Suspense
+            fallback={<Skeleton data-page-loading="" kind="block" lines={4} />}
+          >
             <MatchLive
               match={match}
               live={live}

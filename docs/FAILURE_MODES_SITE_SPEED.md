@@ -98,9 +98,11 @@ Test: `tests/media-assets.test.mjs`.
 
 ## The live score before the page's code (LF)
 
-A page drawn with a match in play carries a small inline script (`services/live-first.js`, `components/LiveFirst.jsx`): it asks for `/live/config` and `/live/scores` while the HTML loads and writes the score in the place the server left. A page without a match in play has no script and asks for nothing more.
+A page drawn with a match in play carries a small inline script (`services/live-first.js`, `components/LiveFirst.jsx`): it asks for `/live/config` and `/live/scores` while the HTML loads and writes the score in the place the server left. A page without a match in play has no script and asks for nothing more; a match page drawn before its kick-off has it, and asks for nothing until the kick-off (LF-10).
 
 - **LF-1. A visitor who leaves early.** `/live/matches/{id}` tells the feed that a match is open, and its polling follows. The script never asks for it, on the match page either; a full visit asks for it once, as before.
+- **LF-9. A base that is late.** The base says « not started » until the result comes in (seen on 26 December 2026, 21 minutes into a match). The match page goes by the kick-off for its places, not by that word; until the score comes it shows the hour, as before.
+- **LF-10. HTML drawn before the kick-off.** A page is kept until someone asks for it again, and that visitor still gets the old one: the first to open the match page during the match got it without places. It has its places and its script too, `data-ahead`: they take no room and nothing shows until a score is written; then the hour, « À venir » and the countdown leave.
 - **LF-2. Two answers that disagree.** The page starts from the script's score and refuses an older match read. It then asks for the match again as after a missed message: twice at most, 2 s apart, one view for the feed. The match page still draws its live state in one go, with the full read.
 - **LF-3. A match that needs other words.** Over, stopped, suspended, a shoot-out, a paused feed, a score the base has taken over: the script writes nothing and the page says it, as before.
 - **LF-4. The live off, an error, no answer, a line cut.** The place stays empty and the page asks again itself. The script gives up after 15 s; the page does not wait that long: 3 s after the script asked, an answer still missing is asked again. Until 26 December it waited, so a read of the script that got stuck held the score 16 s, or 35 to 40 s on the home and the calendar, instead of 5 to 7.
@@ -109,4 +111,4 @@ A page drawn with a match in play carries a small inline script (`services/live-
 - **LF-7. The layout.** The place keeps its room, so the score moves nothing around it. The pre-match shares leave the home strip with it (GH #409).
 - **LF-8. « Back » from another site.** While such a page loads, Chrome answers its reads from its own cache, however old (a tab put away by the phone should follow the same rule). The script always reads during the load: until 26 December, the home and the calendar showed the score of the last visit for 30 s. Neither the script nor the page reads a score from that cache any more; the edge's 2 s copy still serves them.
 
-Tests: `tests/live-first.test.mjs`, `tests/use-live-match.test.mjs` (F1 to F4).
+Tests: `tests/live-first.test.mjs` (M1 for LF-9, M2 for LF-10), `tests/use-live-match.test.mjs` (F1 to F4).

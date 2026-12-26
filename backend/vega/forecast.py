@@ -423,35 +423,111 @@ def prematch_lineup_shift(starters, usual_sum, player_rates, elo_per_unit, *, co
     return factor * float(elo_per_unit) * (xi_sum - float(usual_sum))
 
 
+def _exps(logs):
+    """math.exp of a column: np.exp's last digit depends on the processor."""
+    import numpy as np
+
+    return np.fromiter(map(exp, logs.tolist()), dtype=float, count=len(logs))
+
+
+def _higher(quick, exact):
+    """Whether exact(x) > exact(y), as a function of x and y, for `exact` a long sum added in one order. quick(x) is
+    (the same sum on columns, how far exact(x) can be from it): _quick_sum(). Two sums further apart than that are in the
+    same order in both; closer, the exact ones are compared. So the answer is exact's, on every processor."""
+    quick, exact = cache(quick), cache(exact)
+
+    def higher(x, y):
+        (fx, doubt_x), (fy, doubt_y) = quick(x), quick(y)
+        if abs(fx - fy) > doubt_x + doubt_y:  # never true of a NaN or of two infinities
+            return bool(fx > fy)
+        return exact(x) > exact(y)
+
+    return higher
+
+
+def _parts(count):
+    """The slices of a column of `count` values, each small enough to stay in the processor's cache."""
+    return (slice(start, start + 8192) for start in range(0, count, 8192))
+
+
+def _quick_sum(terms_of, count):
+    """(sum, doubt) of `count` terms, terms_of(slice) giving some of them and the sum of the magnitudes they are made of.
+    np.exp, np.log and np.sum may end on other last digits than a loop over the terms. The doubt is the most they can
+    differ: half a last digit of the running total at each addition, and a few last digits of the magnitudes."""
+    import numpy as np
+
+    total = doubt = 0.0
+    for part in _parts(count):
+        terms, magnitudes = terms_of(part)
+        running = np.abs(total + np.add.accumulate(terms))
+        doubt += 0.505 * np.spacing(running).sum() + 2.0**-53 * 400 * magnitudes
+        total += terms.sum()
+    return (total, doubt) if isfinite(total) else (total, float("inf"))
+
+
 def fit(matches):
     """The model of `matches`: [(elo_home, elo_away, neutral, home goals, away goals)], or
     None below MIN_FIT. ρ is the grid value that makes the observed scores most likely."""
     if len(matches) < MIN_FIT:
         return None
-    home = fit_poisson([(hs, 1.0, delta(eh, ea, n)) for eh, ea, n, hs, _ in matches])
-    away = fit_poisson([(as_, 1.0, -delta(eh, ea, n)) for eh, ea, n, _, as_ in matches])
+    import numpy as np
+
+    elo_home, elo_away, neutral, home_goals, away_goals = zip(*matches)
+    ground = np.array([bool(n) for n in neutral])
+    d = (np.array(elo_home, dtype=float) + np.where(ground, 0.0, ELO_HOME) - np.array(elo_away, dtype=float)) / 400  # delta()
+    ones = [1.0] * len(matches)
+    home = fit_poisson(list(zip(home_goals, ones, d.tolist())))
+    away = fit_poisson(list(zip(away_goals, ones, (-d).tolist())))
     model = {"home": home, "away": away, "rho": 0.0, "matches": len(matches)}
-    pre = [(lh, la, exp(-lh) * exp(-la), hs, as_) for eh, ea, n, hs, as_ in matches for lh, la in [rates(model, eh, ea, n)]]
+    (ah, bh), (aa, ba) = home, away
+    a, b = 0.5 * (ah + aa), 0.5 * (bh + ba)
+
+    lh, la = _exps(np.where(ground, a + b * d, ah + bh * d)), _exps(np.where(ground, a - b * d, aa - ba * d))  # rates()
+    p00 = _exps(-lh) * _exps(-la)
+    hs, as_ = np.array(home_goals, dtype=float), np.array(away_goals, dtype=float)
+    # tau() is 1 + slope · ρ
+    slope = np.select([(hs == 0) & (as_ == 0), (hs == 0) & (as_ == 1), (hs == 1) & (as_ == 0), (hs == 1) & (as_ == 1)],
+                      [-lh * la, lh, la, -1.0])
+    steepest = slope.min(), slope.max()
+
+    def quick(rho):
+        """likelihood(rho) on columns, and its doubt."""
+        if min(1.0 + x * rho for x in steepest) <= 0.0:
+            return float("-inf"), 0.0
+
+        def terms_of(part):
+            h, a = lh[part], la[part]
+            t00, t01, t10 = (np.maximum(0.0, 1.0 + x * rho) - 1.0 for x in (-h * a, h, a))
+            z = np.log(1.0 + p00[part] * (t00 + a * t01 + h * t10 + h * a * (max(0.0, 1.0 - rho) - 1.0)))
+            t = np.log(1.0 + slope[part] * rho)
+            return t - z, np.abs(t).sum() + np.abs(z).sum()
+
+        total, doubt = _quick_sum(terms_of, len(slope))
+        return total, 2 * doubt  # likelihood() adds up to twice for a match
 
     def likelihood(rho):
         total = 0.0
-        for lh, la, p00, hs, as_ in pre:
+        for lh_, la_, p00_, hs, as_ in zip(lh.tolist(), la.tolist(), p00.tolist(), home_goals, away_goals):
             if hs <= 1 and as_ <= 1:
-                t = tau(hs, as_, lh, la, rho)
+                t = tau(hs, as_, lh_, la_, rho)
                 if t <= 0.0:
                     return float("-inf")
                 total += log(t)
-            t00 = max(0.0, 1.0 - lh * la * rho)
-            t01 = max(0.0, 1.0 + lh * rho)
-            t10 = max(0.0, 1.0 + la * rho)
+            t00 = max(0.0, 1.0 - lh_ * la_ * rho)
+            t01 = max(0.0, 1.0 + lh_ * rho)
+            t10 = max(0.0, 1.0 + la_ * rho)
             t11 = max(0.0, 1.0 - rho)
-            z = 1.0 + p00 * ((t00 - 1.0) + la * (t01 - 1.0) + lh * (t10 - 1.0) + lh * la * (t11 - 1.0))
+            z = 1.0 + p00_ * ((t00 - 1.0) + la_ * (t01 - 1.0) + lh_ * (t10 - 1.0) + lh_ * la_ * (t11 - 1.0))
             if z <= 0.0:
                 return float("-inf")
             total -= log(z)
         return total
 
-    model["rho"] = max(RHO_GRID, key=likelihood)
+    higher, best = _higher(quick, likelihood), RHO_GRID[0]
+    for rho in RHO_GRID[1:]:
+        if higher(rho, best):
+            best = rho
+    model["rho"] = best
     return model
 
 
@@ -470,31 +546,35 @@ def with_forms(rows):
     rows: [(home, away, home goals, away goals, home xG, away xG)] in kick-off order (an
     xG may be None: the match then enters nobody's form). Returns ([(home form, away
     form)] in the rows' order, a side without a form being None, {club: form})."""
-    recent = defaultdict(lambda: deque(maxlen=FORM_MATCHES))
+    recent = defaultdict(lambda: (deque(maxlen=FORM_MATCHES), deque(maxlen=FORM_MATCHES)))
+    forms = defaultdict(lambda: None)  # what form_of() gives of each club's last matches
     before = []
     for home, away, home_goals, away_goals, home_xg, away_xg in rows:
-        before.append((form_of(recent[home]), form_of(recent[away])))
+        before.append((forms[home], forms[away]))
         if home_xg is not None and away_xg is not None:
-            recent[home].append((home_xg - away_xg, home_goals - away_goals))
-            recent[away].append((away_xg - home_xg, away_goals - home_goals))
-    return before, {club: form for club, history in recent.items() for form in [form_of(history)] if form}
+            for club, gap, goals in ((home, home_xg - away_xg, home_goals - away_goals), (away, away_xg - home_xg, away_goals - home_goals)):
+                gaps, lucks = recent[club]
+                gaps.append(gap)
+                lucks.append(goals - gap)
+                count = len(gaps)
+                if count >= FORM_MIN:
+                    forms[club] = sum(gaps) / count, sum(lucks) / count
+    return before, {club: form for club, form in forms.items() if form}
 
 
-def _peak(function, low=-1.0, high=1.0, tolerance=1e-5):
-    """Where a function of one number with one peak is the highest (golden-section search)."""
+def _peak(higher, low=-1.0, high=1.0, tolerance=1e-5):
+    """Where a function of one number with one peak is the highest (golden-section search); higher(x, y): whether it is
+    higher at x than at y."""
     ratio = (sqrt(5) - 1) / 2
     a, b = low, high
     c, d = b - ratio * (b - a), a + ratio * (b - a)
-    fc, fd = function(c), function(d)
     while b - a > tolerance:
-        if fc > fd:
-            b, d, fd = d, c, fc
+        if higher(c, d):
+            b, d = d, c
             c = b - ratio * (b - a)
-            fc = function(c)
         else:
-            a, c, fc = c, d, fd
+            a, c = c, d
             d = a + ratio * (b - a)
-            fd = function(d)
     return (a + b) / 2
 
 
@@ -505,20 +585,32 @@ def fit_form(cases, model, sweeps=4):
     if len(cases) < MIN_FIT:
         return 0.0, 0.0
     (ah, bh), (aa, ba) = model["home"], model["away"]
+    import numpy as np
 
-    def likelihood(weights):
+    deltas, xgs, lucks, scored, conceded = np.array(cases, dtype=float).T
+
+    def terms_of(weights, part, exps):
+        """Each match's share of the likelihood, home side then away side, and the sum of the magnitudes it is made of."""
+        x = deltas[part] + weights[0] * xgs[part] + weights[1] * lucks[part]
+        zh, za = ah + bh * x, aa - ba * x
+        won, lost, home, away = scored[part] * zh, conceded[part] * za, exps(zh), exps(za)
+        return won - home + lost - away, np.abs(won).sum() + np.abs(lost).sum() + home.sum() + away.sum()
+
+    def quick(weights):
+        return _quick_sum(lambda part: terms_of(weights, part, np.exp), len(deltas))
+
+    def likelihood(weights):  # added one by one, in the order of the cases
         total = 0.0
-        for delta_, xg, luck, home_goals, away_goals in cases:
-            x = delta_ + weights[0] * xg + weights[1] * luck
-            zh, za = ah + bh * x, aa - ba * x
-            total += home_goals * zh - exp(zh) + away_goals * za - exp(za)
+        for part in _parts(len(deltas)):
+            total = float(np.add.accumulate(np.append(total, terms_of(weights, part, _exps)[0]))[-1])
         return total
 
-    weights = [0.0, 0.0]
+    higher = _higher(quick, likelihood)
+    xg = luck = 0.0
     for _ in range(sweeps):
-        for index in (0, 1):
-            weights[index] = _peak(lambda value: likelihood(weights[:index] + [value] + weights[index + 1:]))
-    return weights[0], weights[1]
+        xg = _peak(lambda c, d: higher((c, luck), (d, luck)))
+        luck = _peak(lambda c, d: higher((xg, c), (xg, d)))
+    return xg, luck
 
 
 def form_shift(weights, form):

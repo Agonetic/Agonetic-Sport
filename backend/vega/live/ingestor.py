@@ -4183,6 +4183,7 @@ def main(
                 ("V2_LIVE_MAX_RPM", "max_rpm"),
                 ("V2_LIVE_DAILY_BUDGET", "daily_budget"),
                 ("V2_LIVE_QUOTA_RESERVE", "quota_reserve"),
+                ("V2_LIVE_SPARE_SHARE", "spare_share"),
                 ("V2_LIVE_STREAM", "stream_mode"),
             ):
                 if env_key in environ and environ[env_key] != "":

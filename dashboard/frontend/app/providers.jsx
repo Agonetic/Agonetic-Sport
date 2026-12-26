@@ -20,6 +20,7 @@ import {
   routeExists,
   routeNeedsSeason,
 } from "../src/services/route-data.js";
+import { SIGN_IN_PATH } from "../src/services/account-links.js";
 import ResourceBootstrap from "../src/components/ResourceBootstrap.jsx";
 import { MediaProvider } from "../src/components/MediaContext.jsx";
 import PreferencesSync from "../src/components/PreferencesSync.jsx";
@@ -196,6 +197,12 @@ function DataProviders({
 }) {
   const params = useStaticQuery(useSearchParams());
   const segments = useSelectedLayoutSegments();
+  // Only the optional club picker needs a season. Check the selected page too:
+  // a changed address alone must not open another page without its data.
+  const signIn =
+    persistent &&
+    pathname === SIGN_IN_PATH &&
+    `/${segments[0]}` === SIGN_IN_PATH;
   const deferToPageBootstrap =
     persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
@@ -204,6 +211,7 @@ function DataProviders({
         <FootballProvider
           loadData={routeNeedsSeason(pathname, params)}
           initialState={bootstrap?.state}
+          allowWithoutManifest={signIn}
           passthroughWhileBootstrapping={deferToPageBootstrap}
         >
           <ResearchProvider initialState={bootstrap?.state}>

@@ -202,6 +202,7 @@ export function FootballProvider({
   children,
   loadData = true,
   initialState,
+  allowWithoutManifest = false,
   passthroughWhileBootstrapping = false,
 }) {
   // On a static page, the query its HTML was made with while it hydrates (none; the id alone on a competition's
@@ -1337,7 +1338,8 @@ export function FootballProvider({
   // Keep the same tree while the page seeds the shared manifest. Inserting a
   // loading boundary after hydration remounts the page and discards early input.
   const passthrough =
-    passthroughWhileBootstrapping && !manifest.value && !manifest.error;
+    allowWithoutManifest ||
+    (passthroughWhileBootstrapping && !manifest.value && !manifest.error);
   const pageResource = passthrough
     ? {}
     : manifest.loading || manifest.error

@@ -47,6 +47,15 @@ The pages the server draws (the home, the lists, a match, a club, a player, a co
 - **RD-4. One match, two subscriptions.** On a live match's page, the page and its strip of matches each had their own subscription to the same match, and each message came twice. A match has one subscription per connection, shared by its readers. It ends with its last reader; a refusal, a reconnection and a message reach all of them. Test: `tests/live-client.test.mjs`.
 - **RD-5. A live dot that keeps the phone busy.** The red halo of a match in play was a growing `box-shadow`: the browser redrew it on the page's thread at every frame, for as long as the page was open, even scrolled away. It is now a disc of its own that grows by `transform` and fades by `opacity`, which the graphics chip moves alone. Anything that moves without end follows the same rule; a move given in % of the element's own size does not leave the page's thread either (the drawing of the legal pages, left as it is). Risks: a halo left drawn without motion (it is invisible at rest); a copy of all that the halo may cover (on the match page it is painted last). Test: `tests/endless-animations.test.mjs`.
 
+## The calendar's own links (CD)
+
+A tap on another day of the calendar, on another week, « Analyse », « Précision » or « Mes matchs » first asked the server for the calendar's page again: 26 KB, the same for every address since the page is made without looking at it. Nothing moved until it had come, though the browser had the week in memory. These links now change the address and the page draws from it (`components/SamePageLink.jsx`), as the tabs of a match, a player or a club do.
+
+- **CD-1. The history.** One entry for each tap, as before: back and forward go through the days. A tap on what is already shown adds nothing.
+- **CD-2. A link that is no longer one.** Opened in a new tab, copied, or tapped before the page's code is there, it goes by its address, as before.
+- **CD-3. Another page.** A link to another page than the one shown is left to Next: a match still opens its own page.
+- **CD-4. Data that stays old.** The page asked again could bring a newer publication with it. The site keeps asking for one every four minutes, when the tab comes back, and when an answer names another one (`hooks/usePublishedDataRefresh.js`). Test: `tests/calendar-links.test.mjs`.
+
 ## Files served as they are (ST)
 
 - **ST-1. The logos.** The week-long cache rule named `/branding/vega/`, while the pages ask for `/branding/agonetic/`: each page view asked again if the logo had changed. The rule covers `/branding/`. Risk: a new drawing under the same name is seen up to a week late; give it another name. Test: `tests/optimized-media.test.mjs`.

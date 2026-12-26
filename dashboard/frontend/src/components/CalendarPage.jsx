@@ -66,6 +66,7 @@ import CalendarCentre, {
   CalendarBadge,
   ForecastTrack,
 } from "./CalendarCentre.jsx";
+import SamePageLink from "./SamePageLink.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
 import { ResearchLists } from "./ResearchUI.jsx";
@@ -1070,18 +1071,15 @@ export default function CalendarPage({ saved = false, record = false }) {
         }
       >
         {target ? (
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-pill is-filled"
             href={dayHref(target)}
-            scroll={false}
           >
             {dayTitle(target, today, lang, todayLabel)}
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         ) : weekEmpty ? (
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-pill is-filled"
             href={href({
               week: shiftDay(
@@ -1089,13 +1087,12 @@ export default function CalendarPage({ saved = false, record = false }) {
                 bounds && week.start >= bounds.end ? -7 : 7,
               ),
             })}
-            scroll={false}
           >
             {bounds && week.start >= bounds.end
               ? t("calendar.prevWeek")
               : t("calendar.nextWeek")}
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         ) : null}
       </Empty>
     );
@@ -1161,15 +1158,13 @@ export default function CalendarPage({ saved = false, record = false }) {
           role="group"
           aria-label={t("calendar.weekOfAria", { week: weekTitle(week, lang) })}
         >
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.prevWeek")}
             href={href({ week: shiftDay(week.start, -7) })}
-            scroll={false}
           >
             <Icon name="left" />
-          </Link>
+          </SamePageLink>
           <div ref={strip} className="calendar-days">
             {weekDays.map((d) => {
               const dayFallbackKnown =
@@ -1192,47 +1187,41 @@ export default function CalendarPage({ saved = false, record = false }) {
               const hasLive = d === day ? live > 0 : dayList.some(isEntryLive);
               const count = !known ? "" : n ? matchCount(n) : "—";
               return (
-                <Link
-                  prefetch={false}
+                <SamePageLink
                   key={d}
                   className={`calendar-day${d === today ? " is-today" : ""}${known && !n ? " is-empty" : ""}${hasLive ? " has-live" : ""}`}
                   aria-current={!aside && d === day ? "date" : undefined}
                   aria-label={`${dayTitle(d, today, lang, todayLabel)}${count && count !== "—" ? `, ${count}` : ""}${hasLive ? `, ${t("common.live")}` : ""}`}
                   title={`${dayTitle(d, today, lang, todayLabel)}${count ? ` · ${count}` : ""}`}
                   href={dayHref(d)}
-                  scroll={false}
                 >
                   {dateLabel(d)}
                   {hasLive && (
                     <span className="calendar-day-live" aria-hidden="true" />
                   )}
-                </Link>
+                </SamePageLink>
               );
             })}
           </div>
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.nextWeek")}
             href={href({ week: shiftDay(week.start, 7) })}
-            scroll={false}
           >
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         </div>
         <div className="calendar-actions">
           {currentWeek === false && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className="calendar-pill calendar-today"
               href={dayHref(today)}
-              scroll={false}
               aria-label={todayLabel}
               title={todayLabel}
             >
               <Icon name="reset" />
               <span>{todayLabel}</span>
-            </Link>
+            </SamePageLink>
           )}
           {live > 0 && !aside && (
             <button
@@ -1249,24 +1238,21 @@ export default function CalendarPage({ saved = false, record = false }) {
             </button>
           )}
           {!aside && day && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className={`calendar-pill calendar-analysis${analysis ? " is-filled" : ""}`}
               title={t("calendar.analysis")}
               aria-label={t("calendar.analysis")}
               aria-current={analysis ? "true" : undefined}
               href={href({ day, dayView: analysis ? "" : "analysis" })}
-              scroll={false}
             >
               <Icon name="activity" />
               <span className="calendar-live-title">
                 {t("calendar.analysis")}
               </span>
-            </Link>
+            </SamePageLink>
           )}
           {!saved && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className={`calendar-pill calendar-record${record ? " is-filled" : ""}`}
               title={t("calendar.record")}
               aria-label={t("calendar.record")}
@@ -1276,16 +1262,14 @@ export default function CalendarPage({ saved = false, record = false }) {
                   ? dayHref(day || week.start)
                   : href({ tab: "record", dayView: "" })
               }
-              scroll={false}
             >
               <Icon name="target" />
               <span className="calendar-live-title">
                 {t("calendar.record")}
               </span>
-            </Link>
+            </SamePageLink>
           )}
-          <Link
-            prefetch={false}
+          <SamePageLink
             className={`calendar-pill calendar-saved${saved ? " is-filled" : ""}`}
             title={t("calendar.myMatches")}
             aria-label={t("calendar.myMatches")}
@@ -1295,10 +1279,9 @@ export default function CalendarPage({ saved = false, record = false }) {
                 ? dayHref(day || week.start)
                 : href({ tab: "saved", day: day || "" })
             }
-            scroll={false}
           >
             <Icon name="bookmark" />
-          </Link>
+          </SamePageLink>
 
           {!aside && entries && (
             <span className="calendar-day-summary">

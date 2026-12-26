@@ -83,6 +83,7 @@ export default function NavigationPrefetch() {
   useEffect(() => {
     let quiet,
       turn = 0,
+      moved,
       letGo;
     const read = new Set();
     // A finger or a key may be opening another page: that page's files come first.
@@ -120,8 +121,9 @@ export default function NavigationPrefetch() {
     };
     const onScroll = () => {
       hold();
-      // At the top: the router brought the page there, not the visitor.
-      if (document.readyState === "complete" && window.scrollY > 0)
+      // The router brings a page it opens to its top: only the visitor moves one down, and back up.
+      if (window.scrollY > 0) moved = location.href;
+      if (document.readyState === "complete" && moved === location.href)
         quiet = setTimeout(readAhead, SCROLL_QUIET_MS);
     };
     document.addEventListener("pointerdown", hold, true);

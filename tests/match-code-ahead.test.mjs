@@ -280,6 +280,23 @@ test("the router brings a new page to its top: that is no scroll of the visitor'
   fire("scroll");
   wait(5000);
   assert.deepEqual(asked.code, []);
+  // The visitor goes down and back up: that is one, and it ends at the top.
+  page.scrollY = 300;
+  fire("scroll");
+  page.scrollY = 0;
+  fire("scroll");
+  wait(300);
+  assert.deepEqual(asked.code, ["ahead player"]);
+});
+
+test("a page opened after a scroll is brought to its top by the router, also at the same path", async (t) => {
+  const { asked, fire, wait, page } = await mount(t, { address: "https://vega.example/clubs?view=ranking" });
+  fire("scroll");
+  globalThis.location = new URL("https://vega.example/clubs");
+  page.scrollY = 0;
+  fire("scroll");
+  wait(5000);
+  assert.deepEqual(asked.code, []);
 });
 
 test("elsewhere, six links of one kind on the screen are a list: a squad, a league's matches", async (t) => {

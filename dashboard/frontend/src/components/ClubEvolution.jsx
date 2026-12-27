@@ -18,7 +18,7 @@ import {
 } from "../i18n/details-client.js";
 import { languageMeta, pluralKey } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { outlook } from "../services/analysis-models.js";
+import { outlookScenarios } from "../services/analysis-models.js";
 import {
   clubEvolution,
   compareEvolutions,
@@ -713,20 +713,25 @@ function useOutlook(dossier, shift) {
   const league = dossier.league?.id;
   const projection = useSeasonProjection(league, dossier.season);
   const season = useLeagueSeason(league, dossier.season, Boolean(projection));
-  const team = projection?.teams?.find((row) => row.id === dossier.id);
-  const today = useMemo(
+  // An unmeasured change has no slider. A measured zero still has one.
+  const team =
+    shift === null
+      ? null
+      : projection?.teams?.find((row) => row.id === dossier.id);
+  const scenarios = useMemo(
     () =>
       team?.places &&
       season.matches &&
-      outlook(season.matches, {
+      outlookScenarios(season.matches, {
         club: dossier.id,
         official: projection.teams,
       }),
     [team, season.matches, dossier.id, projection],
   );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const cache = useMemo(() => new Map(), [today]);
-  if (!today) return { pending: Boolean(projection && season.loading) };
+  const cache = useMemo(() => new Map(), [scenarios]);
+  if (!scenarios) return { pending: Boolean(projection && season.loading) };
+  const { today } = scenarios;
   const zones = projectionZones(league, projection.teams),
     count = team.places.length,
     promoted = zones.filter((z) => z === "promotion").length,
@@ -741,11 +746,7 @@ function useOutlook(dossier, shift) {
     if (!share) return { places: team.places, points: team.projectedPoints };
     const gain = +(share * shift).toFixed(4);
     if (!cache.has(gain)) {
-      const read = outlook(season.matches, {
-        club: dossier.id,
-        official: projection.teams,
-        shift: gain,
-      });
+      const read = scenarios.at(gain);
       cache.set(gain, {
         places: onPublished(read.places, today.places, team.places),
         points: team.projectedPoints + read.points - today.points,
@@ -1086,7 +1087,7 @@ export default function ClubEvolution({ dossier, detailState, nav }) {
     calmSides = e && sides(e.rows, calm);
   const future = useOutlook(
     dossier,
-    calmSides ? calmSides.after - calmSides.mean : 0,
+    calmSides ? calmSides.after - calmSides.mean : null,
   );
   if (!e)
     return (

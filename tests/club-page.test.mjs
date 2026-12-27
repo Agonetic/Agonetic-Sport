@@ -158,3 +158,23 @@ test("a club's charts are drawn at the width measured before the page is painted
   assert.equal(width(load("components/ClubScoutUI.jsx").XgTrend), "390");
   assert.equal(width(load("components/PointsRace.jsx").PointsRaceLines), "390");
 });
+
+test("too few results to show a change: the club prepares no season replays", (t) => {
+  const scenarios = t.mock.fn();
+  const { default: Evolution } = tree({
+    ...stubs,
+    "services/analysis-models.js": { outlookScenarios: scenarios },
+    "services/forecasts.js": {
+      useSeasonProjection: () => ({
+        teams: [{ id: "t_a", places: [0.5, 0.5] }],
+      }),
+    },
+    "hooks/useLeagueSeason.js": {
+      __esModule: true,
+      default: () => ({ matches: [] }),
+    },
+  })("components/ClubEvolution.jsx");
+  const html = renderToStaticMarkup(h(Evolution, { dossier: dossier() }));
+  assert.doesNotMatch(html, /id="evo-next"/);
+  assert.equal(scenarios.mock.callCount(), 0);
+});

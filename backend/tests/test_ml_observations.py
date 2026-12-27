@@ -122,6 +122,34 @@ class MlObservationsPgTest(unittest.TestCase):
             self.assertEqual(ml_observations.bound_opta_players(self.db, ids, sha, stamp), {31001: ("a"*24, before)})
             self.assertEqual(ml_observations.bound_opta_players(self.db, ids, sha, before), {})
 
+    def test_the_daily_panna_load_keeps_the_calendar_it_saw(self):
+        """Every day from 8 December 2026 to the file's own day, empty days included, once per file. A status Opta has
+        never sent is kept as unknown, never as a match to come."""
+        from vega.panna.ingest import pin_opta_calendar
+
+        def fixture(key, day, status):
+            return dict(match_id=key, competition="EPL", match_date=day, match_status=status, home_team_id="h", away_team_id="a")
+
+        sha, published = "ab" * 32, datetime(2026, 12, 11, 9, 30, tzinfo=timezone.utc)
+        fixtures = [
+            fixture("late", date(2026, 12, 12), "Fixture"), fixture("m2", date(2026, 12, 11), "never seen"),
+            fixture("m1", date(2026, 12, 11), "Fixture"), fixture("m0", date(2026, 12, 9), "Played"),
+            fixture("old", date(2026, 12, 7), "Played"), fixture("dateless", None, "Fixture"),
+        ]
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("SET LOCAL ROLE vega_collect")
+            pin_opta_calendar(self.db, fixtures, asset_sha256=sha, published=published)
+            pin_opta_calendar(self.db, [], competitions=["EPL"], asset_sha256=sha, published=published)
+            pin_opta_calendar(self.db, fixtures, asset_sha256="cd" * 32, published=datetime(2026, 12, 7, 9, 30, tzinfo=timezone.utc))
+            self.db.execute("RESET ROLE")
+            rows = self.db.execute("SELECT asset_sha256, through_day, days, competitions FROM ops.opta_source_calendars").fetchall()
+        self.assertEqual(rows, [(bytes.fromhex(sha), date(2026, 12, 11), {
+            "2026-12-08": [],
+            "2026-12-09": [["EPL", "m0", "h", "a", "finished"]],
+            "2026-12-10": [],
+            "2026-12-11": [["EPL", "m1", "h", "a", "not_started"], ["EPL", "m2", "h", "a", "unknown"]],
+        }, ["EPL"])])
+
     def _seed_edition(self, store) -> tuple[int, int]:
         with self.db.transaction():
             sid = store.season("2026/2027")

@@ -910,6 +910,8 @@ class ProjectionReplays248Test(unittest.TestCase):
         pins = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8").split()
         self.assertEqual(len([pin for pin in pins if pin.startswith("numpy==")]), 1)
         self.assertLessEqual({"psycopg[binary]", "boto3", "urllib3", "pyarrow"}, {pin.split("==")[0] for pin in pins if "==" in pin})
+        # The private models run on Modal: their learners stay out of the worker's image.
+        self.assertFalse([pin for pin in pins if pin.lower().startswith(("lightgbm", "scipy", "torch"))])
 
     def test_p248_vector_scores_follow_the_scalar_v3_law(self):
         import numpy as np

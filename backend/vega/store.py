@@ -33,12 +33,14 @@ FAMILY_TABLES = {
 # What the calculator reads of each family (calculator.PLAYER_SQL, TEAM_SQL and the game states, preview_insights,
 # agg.refresh_match_zeros, agg.refresh_player_list): a family queues the rows it can change and no other. Momentum, passing
 # networks, halves and head-to-heads feed no edition aggregate. The versions of the match, its clubs and players still move.
-_CLUBS, _BOTH = frozenset({"team_season"}), frozenset({"team_season", "player_season"})
+_NONE, _CLUBS, _BOTH = frozenset(), frozenset({"team_season"}), frozenset({"team_season", "player_season"})
 CALCULATED = {
     "shots": _CLUBS, "events": _CLUBS, "team_stats": _CLUBS, "advanced": _CLUBS, "heatmaps": _CLUBS,
     "lineups": _BOTH, "player_stats": _BOTH, "advanced_players": _BOTH,
     "momentum": frozenset(), "network": frozenset(), "player_halves": frozenset(), "h2h": frozenset(),
 }
+# The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
+COUNTED_STATUSES = ("finished", "awarded")
 # The tables that say who played a match: at the final whistle these players' seasons count it.
 PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
@@ -2323,12 +2325,16 @@ class Store:
                     "UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s",
                     (mid,),
                 )
+                # The line-ups of a match to come are read up to nine times (planner._lineups), and no figure counts them
+                # before it ends: their readers are told, nothing is recalculated. The final whistle queues the clubs
+                # and these players (save_matches), whatever was queued before.
+                counted = family != "lineups" or status in COUNTED_STATUSES
                 self._dirty(
                     mid,
                     eid,
                     scopes | self._scopes(mid, tables, season_id=sid),
                     edition_wide=False,
-                    kinds=CALCULATED[family],
+                    kinds=CALCULATED[family] if counted else _NONE,
                 )
             self.conn.execute(
                 "INSERT INTO ops.family_state(match_id,family,fingerprint,status,last_success_at,last_attempt_at) VALUES(%s,%s,%s,%s,now(),now()) ON CONFLICT(match_id,family) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,status=EXCLUDED.status,last_success_at=now(),last_attempt_at=now(),updated_at=now()",

@@ -245,3 +245,36 @@ test("GH139-b–e: a club's validators follow its matches to come's forecasts, n
   // The same forecast again: the same versions.
   assert.deepEqual((await Promise.all(sides.map((path) => read(path)))).map((r) => r.version), start.slice(0, 2).map((r) => r.version));
 });
+
+// FAILURE_MODES_REDONE.md, WR-35g: the rates found with the line-ups are written without a version either.
+test("WR-35g: a club's validators follow the rates its next match's line-ups give", { skip }, async () => {
+  const M6 = "match_id=api.internal_id('match','m_aaaaa6')";
+  const paths = ["t_aaaaa2", "t_aaaaa3"].map((team) => `/api/read/club?season=2025/2026&leagues=all&team=${team}`);
+  const read = async (path, headers) => {
+    const { response, body } = await get(path, headers);
+    return { status: response.status, etag: response.headers.get("etag"), rates: body?.data.fixtures.find((f) => f.id === "m_aaaaa6")?.rates };
+  };
+  await owner.query(`CREATE TEMP TABLE wr35g AS SELECT * FROM agg.match_lineup_forecasts WHERE ${M6}`);
+  try {
+    await owner.query(`DELETE FROM agg.match_lineup_forecasts WHERE ${M6}`);
+    let held = await Promise.all(paths.map((path) => read(path)));
+    for (const [home, away] of [[1.7, 0.92], [1.45, 1.05]]) {
+      await owner.query(
+        `INSERT INTO agg.match_lineup_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,likely_home,likely_away,
+           home_elo,away_elo,home_deviation,away_deviation,elo_per_unit)
+         SELECT id,season_id,0.5,0.25,0.25,$1,$2,1,1,1700,1600,0.1,0.1,40 FROM core.matches WHERE id=api.internal_id('match','m_aaaaa6')
+         ON CONFLICT(match_id) DO UPDATE SET home_goals=EXCLUDED.home_goals,away_goals=EXCLUDED.away_goals`, [home, away]);
+      const now = await Promise.all(paths.map((path, i) => read(path, { "if-none-match": held[i].etag })));
+      for (const [i, path] of paths.entries()) {
+        assert.equal(now[i].status, 200, `${path}: the tag held before the line-ups`);
+        assert.deepEqual(now[i].rates, { home, away }, path);
+        assert.equal((await get(path, { "if-none-match": now[i].etag })).response.status, 304, path);
+      }
+      held = now;
+    }
+  } finally {
+    await owner.query(`DELETE FROM agg.match_lineup_forecasts WHERE ${M6}`);
+    await owner.query("INSERT INTO agg.match_lineup_forecasts SELECT * FROM wr35g");
+    await owner.query("DROP TABLE wr35g");
+  }
+});

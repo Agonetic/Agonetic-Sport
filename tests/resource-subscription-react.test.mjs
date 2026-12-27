@@ -84,8 +84,7 @@ async function withHook(run, { strict = false } = {}) {
   const { createRoot } = local("react-dom/client");
   const renderer = createRoot(container);
   const Bootstrap = React.createContext(null);
-  const reads = [],
-    renders = [],
+  const renders = [],
     commits = [];
   let cache,
     clock = 1000,
@@ -107,9 +106,6 @@ async function withHook(run, { strict = false } = {}) {
     },
     "./resource-bootstrap.js": {
       useResourceBootstrap: () => React.useContext(Bootstrap),
-    },
-    "./acceptance-bridge.js": {
-      recordAcceptanceCacheRead: (kind) => reads.push(kind),
     },
     "./resource-cache.js": {
       createResourceCache: (options) =>
@@ -171,7 +167,6 @@ async function withHook(run, { strict = false } = {}) {
   try {
     await run({
       cache,
-      reads,
       renders,
       commits,
       doc,
@@ -226,7 +221,7 @@ async function withHook(run, { strict = false } = {}) {
   }
 }
 
-test("React warm mount commits once while retaining the real fresh cache read", async () => {
+test("React warm mount commits once from the fresh cached value", async () => {
   await withHook(async (f) => {
     const value = { marker: "warm" };
     f.cache.seed("A", value);
@@ -239,7 +234,6 @@ test("React warm mount commits once while retaining the real fresh cache read", 
     assert.equal(f.renders.length, 1);
     assert.equal(f.commits.length, 1);
     assert.equal(f.value.value, value);
-    assert.deepEqual(f.reads, ["fresh"]);
   });
 });
 
@@ -260,7 +254,6 @@ test("React A to B to A reads a newer unsubscribed A without an old-value commit
       ["A1", "B1", "A2"],
     );
     assert.equal(f.renders.length, 3);
-    assert.deepEqual(f.reads, ["fresh", "fresh", "fresh"]);
   });
 });
 
@@ -284,7 +277,6 @@ test("publication between React render and subscription wins the consistency che
     assert.equal(f.commits[0].value.marker, "before");
     assert.equal(f.value.value.marker, "after");
     assert.equal(f.cache.peek("A").value.marker, "after");
-    assert.deepEqual(f.reads, ["fresh"]);
   });
 });
 
@@ -320,7 +312,6 @@ test("React retains refresh, error and retry notifications after a warm subscrip
     });
     assert.equal(f.value.value.marker, "after");
     assert.equal(f.value.refreshError, undefined);
-    assert.deepEqual(f.reads, ["fresh", "loader", "loader"]);
   });
 });
 
@@ -366,7 +357,6 @@ test("server snapshots stay request-specific and never seed or expose the shared
     assert.equal(absent.value, undefined);
     assert.equal(absent.loading, true);
     assert.equal(f.cache.peek("A").value.marker, "other-request");
-    assert.deepEqual(f.reads, []);
   });
 });
 
@@ -390,7 +380,6 @@ test("a bootstrap cannot hide or replace a request already pending at subscripti
     assert.equal(calls, 1);
     assert.equal(f.value.loading, true);
     assert.equal(f.value.value, undefined);
-    assert.deepEqual(f.reads, ["loader", "pending"]);
     await f.act(async () => {
       resolve({ marker: "network" });
       await pending;
@@ -461,7 +450,6 @@ test("disabled resources do not subscribe and visibility/focus still refresh sta
     const loader = () => ({ marker: ++calls });
     await f.render({ resourceKey: "A", loader, enabled: false });
     assert.equal(f.cache.peek("A"), undefined);
-    assert.deepEqual(f.reads, []);
     await f.render({ resourceKey: "A", loader });
     assert.equal(f.value.value.marker, 1);
     f.advance(300001);

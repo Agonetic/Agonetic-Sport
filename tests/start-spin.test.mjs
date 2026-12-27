@@ -145,7 +145,8 @@ for (const late of ["Consent", "ThemeRecovery", "Providers", "PlanPreview", "I18
   });
 
 test("SP-6: a late router file above the layout does not keep restarting hydration", async () => {
-  // The App Router ships Next's copy of React. No boundary in our layout can catch a wait above it.
+  // The App Router ships Next's copy of React: patches/next@16.4.6.patch, one condition that React has had since
+  // (Next 16.5). No boundary in our layout can catch a wait above it.
   const next = local("next/dist/compiled/react");
   const h = next.createElement;
   const { renderToString } = local("next/dist/compiled/react-dom/server.edge");

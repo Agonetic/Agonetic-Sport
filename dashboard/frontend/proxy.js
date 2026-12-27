@@ -179,8 +179,6 @@ export function proxy(request) {
   const pathname = request.nextUrl?.pathname || "/";
   const cleanPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
 
-  if (cleanPath === "/lab") return NextResponse.next();
-
   // Never expose internal `/loc/<lang>/...` URLs externally.
   if (
     cleanPath === INTERNAL_PREFIX ||

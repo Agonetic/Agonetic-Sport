@@ -61,7 +61,6 @@ const routePath = (pathname) => publicPathname(pathname);
 const pageRoutes = new Set([
   ...pages.map((page) => routePath(page.path)),
   "/joueurs/matchs",
-  "/lab", // Private reader, intentionally outside the public navigation.
 ]);
 /**
  * Whether a URL is one of the site's pages. Any other URL shows the 404 page,
@@ -105,7 +104,6 @@ export function routeNeedsSeason(pathname, params) {
       "/rapport",
       "/calendrier",
       "/joueurs/matchs",
-      "/lab",
       "/connexion",
       "/compte",
     ].includes(path)

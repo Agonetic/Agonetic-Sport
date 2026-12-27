@@ -223,10 +223,6 @@ try {
         origin,
       ).href,
     );
-    if (process.env.PRIVATE_FORECAST_TRIAL === "1") {
-      await $(".vx-models [data-models]").nth(2).waitFor();
-      assert.equal(await $(".vx-models [data-models]").count(), 3);
-    }
     await click("[data-prices]");
     for (const [i, n] of ["2.20", "3.00", "3.50"].entries())
       await $(".vx-inputs input").nth(i).fill(n);

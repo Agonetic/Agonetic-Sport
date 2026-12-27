@@ -6,7 +6,7 @@
 export const SPLIT_LEAGUES = Object.freeze({
   // Cyprus: a double round-robin, then the first six and the others apart.
   l_v0000286: { meetings: 2, stages: ["regular", "playoffs"], groups: ["Championship Round", "Relegation Round"] },
-  // Malta: an opening and a closing round, each a single round-robin and then two groups of six.
+  // Malta: an opening and a closing round, each a single round-robin and then two groups of six. Before 2024/25, a double round-robin.
   l_v0000310: { meetings: 1, halves: ["apertura", "clausura"], groups: ["Championship Round", "Relegation Round"] },
   // New Zealand: regional leagues, then the national championship, a single round-robin and its final.
   l_v0000314: { meetings: 1, championship: true },
@@ -126,6 +126,9 @@ export function splitTables(league, matches, today) {
   }
   const opening = championship(played, format.meetings, true);
   if (!opening) return null;
+  // Every pair met again before any group was drawn: that season had no halves.
+  const double = !opening.groups.length && championship(played, 2 * format.meetings);
+  if (double) return tablesOf(double, format.groups, "playoffs", "regular");
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
   return [...(closing ? tablesOf(closing, format.groups, format.halves[1]) : []), ...tablesOf(opening, format.groups, format.halves[0])];

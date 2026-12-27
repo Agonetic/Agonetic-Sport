@@ -354,9 +354,36 @@ def enqueue(conn, now, current: int) -> int:
     return queued
 
 
+# What names a match without holding it when another stays in its place (`follow`).
+FOLLOWS = ("ops.provider_games.match_id", "ops.match_reports.match_id", "ops.match_report_actions.match_id")
+
+
+def follow(conn) -> None:
+    """Two rows were one match, and one left: its game, its report and the report's rows go to the match its address leads to,
+    when that one has none; else they go (docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md, 20)."""
+    conn.execute(
+        """WITH gone AS (
+             SELECT g.game_key, r.match_id, row_number() OVER (PARTITION BY r.match_id ORDER BY g.game_key) AS n
+             FROM ops.provider_games g JOIN core.match_redirects r ON r.old_match_id = g.match_id
+             WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = g.match_id))
+           UPDATE ops.provider_games g
+           SET match_id = CASE WHEN gone.n = 1 AND NOT EXISTS (SELECT 1 FROM ops.provider_games o WHERE o.match_id = gone.match_id) THEN gone.match_id END
+           FROM gone WHERE g.game_key = gone.game_key""")
+    for gone, stays, sid in conn.execute(
+            """SELECT p.match_id, r.match_id, p.season_id FROM ops.match_reports p JOIN core.match_redirects r ON r.old_match_id = p.match_id
+               WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = p.match_id) ORDER BY p.match_id""").fetchall():
+        if conn.execute("SELECT 1 FROM ops.match_reports WHERE match_id = %s", (stays,)).fetchone():
+            conn.execute("DELETE FROM ops.match_report_actions WHERE season_id = %s AND match_id = %s", (sid, gone))
+            conn.execute("DELETE FROM ops.match_reports WHERE match_id = %s", (gone,))
+        else:
+            conn.execute("UPDATE ops.match_report_actions SET match_id = %s WHERE season_id = %s AND match_id = %s", (stays, sid, gone))
+            conn.execute("UPDATE ops.match_reports SET match_id = %s, applied_at = NULL WHERE match_id = %s", (stays, gone))
+
+
 def write_games(conn, code: str, year: int, games: list[Game], now, current: int) -> int:
-    """Keep a season's list, link its games to our matches and queue the reports those need. A link made stays; a game no
-    longer listed stays too."""
+    """Keep a season's list, link its games to our matches and queue the reports those need. A link made stays, or follows
+    its match; a game no longer listed stays too. A report is read for the matches Opta has: a game is linked to no other."""
+    follow(conn)
     conn.cursor().executemany(
         """INSERT INTO ops.provider_games AS o (game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score,
                                                 minutes, shoot_out, winner_club)
@@ -376,6 +403,7 @@ def write_games(conn, code: str, year: int, games: list[Game], now, current: int
            JOIN core.provider_ids c ON c.entity_type = 'competition' AND c.provider = 'opta' AND c.entity_id = cs.competition_id AND c.is_current
            WHERE (c.provider_key = ANY(%s) OR %s) AND m.match_date BETWEEN %s AND %s AND m.status = 'finished'
              AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
+             AND EXISTS (SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.entity_id = m.id AND o.provider = 'opta' AND o.is_current)
              AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)""",
         (ours, code.isdigit(), min(g.day for g in games) - timedelta(days=1), max(g.day for g in games) + timedelta(days=1))).fetchall()
     clubs = dict(conn.execute(

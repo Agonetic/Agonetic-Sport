@@ -1,4 +1,4 @@
-import { loadReport, reportQuery } from "../../../src/server/report-data.js";
+import { reportQuery, sharedReport } from "../../../src/server/report-data.js";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,7 @@ export async function GET(request) {
       { status: 400, headers: { "Cache-Control": "no-store" } },
     );
   try {
-    const report = await loadReport(query.id, { season: query.season });
+    const report = await sharedReport(query.id, { season: query.season });
     if (!report)
       return Response.json(
         { error: "Rapport indisponible." },

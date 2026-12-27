@@ -714,6 +714,8 @@ export async function loadReport(
         season: s,
         team: id,
         leagues: "all",
+        // The light form of the players' matches: all the report reads, half the weight.
+        detail: "preview",
         include: "appearances",
         limit: "100",
       }),
@@ -744,4 +746,37 @@ export async function loadReport(
     { id, match: entity, stats, grades, live, forecast },
     today,
   );
+}
+
+/** The report as the page and its six images share it: made once, then kept a minute in this process, where each image used
+ * to read the whole of it again. Only a report is kept: a 404 or a failure is asked again. Whoever was waiting for a read
+ * that fails makes their own, unless it already waited for the API's time-out (FAILURE_MODES_REPORT.md, RS-1 to RS-4). */
+const KEPT_MS = 60_000,
+  KEPT_MOST = 30;
+const kept = new Map();
+export async function sharedReport(
+  id,
+  { season = null, now = Date.now, load = loadReport } = {},
+) {
+  const key = `${id} ${season || ""}`,
+    held = kept.get(key);
+  if (held && now() - held.at < KEPT_MS) {
+    try {
+      return await held.report;
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw error;
+      return load(id, { season });
+    }
+  }
+  const entry = { at: now(), report: load(id, { season }) },
+    forget = () => {
+      if (kept.get(key) === entry) kept.delete(key);
+    };
+  kept.delete(key);
+  if (kept.size >= KEPT_MOST) kept.delete(kept.keys().next().value);
+  kept.set(key, entry);
+  entry.report.then((report) => {
+    if (!report) forget();
+  }, forget);
+  return entry.report;
 }

@@ -121,3 +121,11 @@ test("RS5 a report without one of its parts is not kept: the next image reads it
   await askImage(CLUB(6), 2);
   assert.equal(clubReads().length, 2, "then kept");
 });
+
+test("RS6 the page always reads its report, and its images then follow it", async () => {
+  const loads = [], load = async () => ({ load: loads.push(1) });
+  await sharedReport("t_again", { fresh: true, load });
+  assert.deepEqual(await sharedReport("t_again", { load }), { load: 1 });
+  assert.deepEqual(await sharedReport("t_again", { fresh: true, load }), { load: 2 });
+  assert.deepEqual(await sharedReport("t_again", { load }), { load: 2 });
+});

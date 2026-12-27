@@ -13,7 +13,10 @@ export async function GET(request) {
       { status: 400, headers: { "Cache-Control": "no-store" } },
     );
   try {
-    const report = await sharedReport(query.id, { season: query.season });
+    const report = await sharedReport(query.id, {
+      season: query.season,
+      fresh: true,
+    });
     if (!report)
       return Response.json(
         { error: "Rapport indisponible." },

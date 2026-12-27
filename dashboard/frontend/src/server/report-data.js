@@ -752,20 +752,20 @@ export async function loadReport(
   );
 }
 
-/** The report as the page and its six images share it: made once, then kept a minute in this process, where each image used
- * to read the whole of it again. Only a whole report is kept: a 404, a failure or a report without one of its parts is asked
- * again. Whoever was waiting for a read that fails makes their own, unless it already waited for the API's time-out
- * (FAILURE_MODES_REPORT.md, RS-1 to RS-5). */
+/** The report as the page and its six images share it: the page always has it made (`fresh`), and it is kept a minute in this
+ * process for the images, where each used to read the whole of it again. Only a whole report is kept: a 404, a failure or a
+ * report without one of its parts is asked again. Whoever was waiting for a read that fails makes their own, unless it
+ * already waited for the API's time-out (FAILURE_MODES_REPORT.md, RS-1 to RS-6). */
 const KEPT_MS = 60_000,
   KEPT_MOST = 30;
 const kept = new Map();
 export async function sharedReport(
   id,
-  { season = null, now = Date.now, load = loadReport } = {},
+  { season = null, fresh = false, now = Date.now, load = loadReport } = {},
 ) {
   const key = `${id} ${season || ""}`,
     held = kept.get(key);
-  if (held && now() - held.at < KEPT_MS) {
+  if (!fresh && held && now() - held.at < KEPT_MS) {
     try {
       return await held.report;
     } catch (error) {

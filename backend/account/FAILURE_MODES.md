@@ -392,6 +392,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | M12 | The person changed the site's language since the order. | The e-mails follow the language kept on the account; that of the order without one. |
 | M13 | An account is deleted, and its subscription cannot be stopped yet. | No e-mail goes to it. The next daily run stops it. |
 | P1 | The setup script run twice. | Nothing twice. |
+| P2 | Run with the live key while the file of the test mode's secret is still there, or towards a folder that does not exist: the webhook was created and its secret, given once, was lost. | Refused before Stripe is asked for anything; the older file is untouched. |
 
 Known limits: a withdrawal more than 14 days after the subscription began is « late », also when the person moved up to Pro
 since: a person decides whether the difference is owed. An address changed in the portal is the invoices', not the account's.

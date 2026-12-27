@@ -204,39 +204,6 @@ class AwardV2Test(unittest.TestCase):
 
 
 class WalkForwardHarnessesTest(unittest.TestCase):
-    def test_ev1_evaluate_level_harness_synthetic_report(self):
-        import evaluate_level  # noqa: E402
-
-        dataset = evaluate_level.synthetic(seed=42)
-        report = evaluate_level.report(dataset)
-        self.assertEqual(report["schema"], evaluate_level.REPORT)
-        self.assertIn("addition_test", report)
-        self.assertIn("two_index_transfers", report)
-        self.assertIn("walk_forward", report)
-        self.assertIn("v9_1", report["walk_forward"])
-        self.assertIn("v10", report["walk_forward"])
-        self.assertIn("v10_scale_challenger", report["walk_forward"])
-        self.assertEqual(len(report["sha256"]), 64)
-        # Canonical deterministic output
-        self.assertEqual(report["sha256"], evaluate_level.report(dataset)["sha256"])
-
-    def test_ev2_shin_devig_in_evaluate_forecast(self):
-        import evaluate_forecast  # noqa: E402
-
-        # Heavy favourite odds: 1.20 / 6.50 / 15.0 (overround = 1.0538)
-        prices = [1.20, 6.50, 15.0]
-        prop = [1 / p for p in prices]
-        prop = [x / sum(prop) for x in prop]
-        shin = evaluate_forecast.shin_devig(prices)
-        self.assertAlmostEqual(sum(shin), 1.0, places=9)
-        self.assertTrue(all(0.0 < p < 1.0 for p in shin))
-        # Shin corrects favourite-longshot bias: favourite gets HIGHER fair prob, longshot gets LOWER fair prob!
-        self.assertGreater(shin[0], prop[0])
-        self.assertLess(shin[2], prop[2])
-        # Symmetric odds: Shin == proportional
-        sym = evaluate_forecast.shin_devig([2.90, 2.90, 2.90])
-        for p in sym:
-            self.assertAlmostEqual(p, 1 / 3, places=9)
 
     def test_ev3_the_shots_measured_leave_out_the_unknown_spots_and_the_shoot_outs(self):
         import evaluate_xg  # noqa: E402

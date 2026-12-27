@@ -5589,19 +5589,6 @@ def repair_opta_events(
                 pass
 
 
-def collect_opta_f9(conn, body):
-    """Read one complete UTF-8 snapshot from the dedicated Opta transport.
-    The existing bulk historical Parquet path never supplies a live XI.
-    """
-    from datetime import datetime, timezone
-    from ..ml_observations import capture_opta_lineup
-    raw = body.read(1024 * 1024 + 1)
-    received = datetime.now(timezone.utc)
-    if len(raw) > 1024 * 1024:
-        raise ValueError("Oversized Opta lineup")
-    return capture_opta_lineup(conn, json.loads(raw), collector_received_at=received)
-
-
 def pin_opta_calendar(conn, fixtures, *, asset_sha256, published, competitions=None):
     """Pin raw post-freeze F9 fixture identities independently of reconciliation.
     Asset time bounds calendar coverage only. It is never XI publication time.

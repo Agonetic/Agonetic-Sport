@@ -59,7 +59,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from math import isfinite, log, sqrt
+from math import isfinite, log
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -344,41 +344,7 @@ def _row_day(value):
     return None
 
 
-def shin_devig(prices, tol=1e-12, max_iter=100):
-    """Shin (1993) insider-trading devigging for 2-way or 3-way decimal odds.
-    Solves sum_i p_i(z) = 1 for insider share z in [0, 1) via monotone bisection,
-    correcting favourite-longshot bias relative to naive proportional normalization."""
-    if not prices or any(p is None or not isfinite(p) or p <= 1.0 for p in prices):
-        raise ValueError(f"invalid decimal odds: {prices!r}")
-    inv = [1.0 / float(p) for p in prices]
-    overround = sum(inv)
-    if overround <= 1.0 + 1e-12:
-        return [q / overround for q in inv]
-
-    def probs_at(z):
-        out = []
-        for q in inv:
-            disc = max(0.0, z * z + 4.0 * (1.0 - z) * (q * q) / overround)
-            out.append((sqrt(disc) - z) / (2.0 * (1.0 - z)))
-        return out
-
-    lo, hi = 0.0, 1.0 - 1e-9
-    for _ in range(max_iter):
-        mid = 0.5 * (lo + hi)
-        s = sum(probs_at(mid))
-        if abs(s - 1.0) <= tol:
-            lo = hi = mid
-            break
-        if s > 1.0:
-            lo = mid
-        else:
-            hi = mid
-    p = probs_at(0.5 * (lo + hi))
-    total = sum(p)
-    return [x / total for x in p]
-
-
-def add_odds(data, files, devig="proportional"):
+def add_odds(data, files):
     """The input with the closing average of the rows that name one of its matches. `files`: [(name, bytes)]."""
     validate(data)
     source, prices = [], {}
@@ -399,26 +365,18 @@ def add_odds(data, files, devig="proportional"):
     for key, match in links.items():
         trio, over, under = prices[key]
         if all(trio):
-            if devig == "shin":
-                p = shin_devig(trio)
-            else:
-                inverse = [1 / price for price in trio]
-                p = [x / sum(inverse) for x in inverse]
+            inverse = [1 / price for price in trio]
+            p = [x / sum(inverse) for x in inverse]
             markets[match] = {"home": p[0], "draw": p[1], "away": p[2]}
             if over and under:
-                if devig == "shin":
-                    markets[match]["over25"] = shin_devig([over, under])[0]
-                else:
-                    markets[match]["over25"] = (1 / over) / (1 / over + 1 / under)
+                markets[match]["over25"] = (1 / over) / (1 / over + 1 / under)
     # A match these files do not name keeps the price an earlier run gave it.
     matches = [{**m, "market": markets[m["match"]]} if m["match"] in markets else m for m in data["matches"]]
     earlier = data["provenance"].get("odds") or {}
     provenance = {**data["provenance"],
                   "odds": {"rows": earlier.get("rows", 0) + len(source), "linked": earlier.get("linked", 0) + len(links),
-                           "unlinked": earlier.get("unlinked", 0) + len(source) - len(links), "priced": sum(1 for m in matches if "market" in m),
-                           **({"devig": devig} if devig != "proportional" else {})},
-                  "odds_columns": "AvgCH, AvgCD, AvgCA (closing average, margin taken out), AvgC>2.5, AvgC<2.5" if devig == "proportional"
-                                  else f"AvgCH, AvgCD, AvgCA (closing average, {devig} devig), AvgC>2.5, AvgC<2.5",
+                           "unlinked": earlier.get("unlinked", 0) + len(source) - len(links), "priced": sum(1 for m in matches if "market" in m)},
+                  "odds_columns": "AvgCH, AvgCD, AvgCA (closing average, margin taken out), AvgC>2.5, AvgC<2.5",
                   "odds_files": [*(data["provenance"].get("odds_files") or []),
                                  *({"name": Path(name).name, "sha256": hashlib.sha256(body).hexdigest()} for name, body in files)]}
     return {"schema": SCHEMA, "provenance": provenance, "matches": matches}

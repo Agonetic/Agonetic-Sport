@@ -1,22 +1,12 @@
-"""Versioned, stdlib-only control plane shared with the isolated runner image."""
+"""The native candidates of MatchNet 5.1 on disk: one claim per match and horizon, sealed before the scheduler reads them."""
 
 from contextlib import contextmanager
 import fcntl
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
-import socket
-import time
 from uuid import UUID
-
-# The frozen runner consumes the two-field optional incumbent. Sport always
-# publishes its 11x11 incumbent separately. Never swap in a different shadow.py.
-VERSION = "sport-v3/784d71ccb8d79773"
-RUNNER_SHA256 = "784d71ccb8d797738f045bea766c6ed145ac8cd468eb97bb13f79bb33f03d4df"
-MAX_REQUEST = 64 * 1024 * 1024
-MAX_REPLY = 256 * 1024
 
 
 def encode(value):
@@ -32,7 +22,7 @@ def sync_directory(path):
 
 
 def opportunity_ledger(root, replacement_id):
-    """A fixed child of the configured ledger, never a path from the socket."""
+    """A fixed child of the configured ledger, never a path from the caller."""
     if replacement_id is None:
         return Path(root)
     if not isinstance(replacement_id, str) or str(UUID(replacement_id)) != replacement_id:
@@ -110,49 +100,6 @@ def run_candidate(ledger, data, release, invoke):
             os.fsync(stream.fileno())
         seal_candidate(path)
         return record
-
-
-def mac(secret, purpose, payload):
-    if not isinstance(secret, bytes) or len(secret) != 32:
-        raise ValueError("Expected a dedicated 32-byte socket secret")
-    return hmac.digest(secret, purpose.encode("ascii") + b"\n" + encode(payload), "sha256").hex()
-
-
-def exchange(address, secret, command, argument, timeout):
-    request = dict(
-        version=VERSION, nonce=os.urandom(24).hex(), command=command, input=argument, sent_at=int(time.time())
-    )
-    tag = mac(secret, "request", request)
-    packet = encode(dict(request=request, mac=tag)) + b"\n"
-    if len(packet) > MAX_REQUEST:
-        raise ValueError("MatchNet request too large")
-    deadline = time.monotonic() + timeout
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(min(timeout, 5))
-        client.connect(os.fspath(address))
-        client.settimeout(min(timeout, 20))
-        client.sendall(packet)
-        raw = bytearray()
-        while not raw.endswith(b"\n"):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("MatchNet response deadline")
-            client.settimeout(remaining)
-            block = client.recv(65536)
-            if not block or len(raw) + len(block) > MAX_REPLY:
-                raise ValueError("Incomplete or oversized MatchNet reply")
-            raw.extend(block)
-    reply = json.loads(raw)
-    if (
-        not isinstance(reply, dict)
-        or set(reply) != {"result", "mac"}
-        or not isinstance(reply["mac"], str)
-        or not hmac.compare_digest(reply["mac"], mac(secret, "reply/" + tag, reply["result"]))
-    ):
-        raise ValueError("Unauthenticated MatchNet reply")
-    if not isinstance(reply["result"], dict) or "error" in reply["result"]:
-        raise ValueError("MatchNet request rejected")
-    return reply["result"]
 
 
 # The CLI does not expose a feature digest. Use #506's array encoding and the

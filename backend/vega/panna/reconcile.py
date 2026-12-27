@@ -7689,7 +7689,7 @@ def _execute_match_merges(
     live_dup_mids: list[int] = []
     live_canon_recent: list[tuple[int, int]] = []
     merged_count = 0
-    from ..open_matchday_restore import IDS as _OMD_PROTECTED_IDS
+    from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 
     tx_ctx = contextlib.nullcontext() if in_existing_tx else conn.transaction()
     with tx_ctx:
@@ -10171,7 +10171,7 @@ def _repair_duplicate_entities_impl(
     # =========================================================================
     # ARCHIVE / OPEN-MATCHDAY / ATTESTATION PROTECTION (PN-55 — applies to Stages 1, 2, AND 3!)
     # =========================================================================
-    from ..open_matchday_restore import IDS as _OMD_PROTECTED_IDS
+    from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 
     omd_or_attest_mids = (
         {r[0] for r in conn.execute("SELECT DISTINCT match_id FROM core.team_side_corrections")}

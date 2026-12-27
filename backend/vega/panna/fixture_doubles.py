@@ -164,14 +164,18 @@ def _merge(conn, calc, pairs):
     for gone, stays, season, *_ in played:
         if gone in left:
             continue
-        # A player only one source names has no figures here: his grade was the other row's.
-        calc.execute("""DELETE FROM agg.player_match_grades g WHERE g.season_id = %s AND g.match_id = %s
-                          AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id)
-                          AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id AND s.player_id = g.player_id)""",
-                     (season, stays))
-        with conn.transaction():
-            _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH", resolved_entity_id=stays, exact_candidate_pair=[gone, stays])
+        leave_unnamed_players(conn, calc, gone, stays, season)
     return left
+
+
+def leave_unnamed_players(conn, calc, gone, stays, season):
+    """After two rows of a match played became one. A player only one source names has no figures here: his grade was the other row's."""
+    calc.execute("""DELETE FROM agg.player_match_grades g WHERE g.season_id = %s AND g.match_id = %s
+                      AND EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id)
+                      AND NOT EXISTS (SELECT 1 FROM core.player_match_stats s WHERE s.season_id = g.season_id AND s.match_id = g.match_id AND s.player_id = g.player_id)""",
+                 (season, stays))
+    with conn.transaction():
+        _close_identity_reviews(conn, entity_type="match", reason="CROSS_PROVIDER_DUPLICATE_MATCH", resolved_entity_id=stays, exact_candidate_pair=[gone, stays])
 
 
 def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
@@ -221,11 +225,16 @@ def _why(conn, gone, stays):
     return found[0] if found else "HOLDS_A_FACT_OR_A_REVIEW"
 
 
+def switched_off():
+    """V2_FIXTURE_DOUBLES=off in the task's environment: neither step after the import."""
+    return os.environ.get("V2_FIXTURE_DOUBLES", "").strip().lower() == "off"
+
+
 def after_import(conn, calc_conn, result):
     """LD-15: the import is over and its session may move keys again. What fails here is counted; what it wrote stays. An
     import may run without the calculator's access: nothing is merged then, and the result says so. V2_FIXTURE_DOUBLES=off
     in the task's environment leaves this step out and keeps the import."""
-    if os.environ.get("V2_FIXTURE_DOUBLES", "").strip().lower() == "off":
+    if switched_off():
         result["fixture_doubles"] = {"status": "off"}
         return
     try:

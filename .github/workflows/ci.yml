@@ -115,9 +115,7 @@ jobs:
         with:
           python-version: '3.14'
           cache: 'pip'
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/panna/requirements.txt
+          cache-dependency-path: backend/requirements.txt
       - uses: actions/setup-node@v7
         if: ${{ !startsWith(matrix.part, 'panna-') }}
         with:
@@ -130,10 +128,6 @@ jobs:
       # PyYAML reads the CloudFormation templates in the python-* parts' tests.
       - name: Python dependencies
         run: pip install --no-compile -r backend/requirements.txt ${{ startsWith(matrix.part, 'python-') && 'PyYAML==6.0.3' || '' }}
-      # PannaData's loader (backend/panna) runs outside AWS with pyarrow; only install on panna-* shards.
-      - name: PannaData dependencies
-        if: startsWith(matrix.part, 'panna-')
-        run: pip install --no-compile -r backend/panna/requirements.txt
       # Before the Python and API suites: Python E2E tests read through read_http.mjs (pg). Deploy and Panna skip npm.
       - name: Read API dependencies
         if: startsWith(matrix.part, 'api') || startsWith(matrix.part, 'python-')
@@ -322,7 +316,7 @@ jobs:
       - name: Python static lint (ruff)
         run: |
           pip install --quiet ruff==0.17.5
-          ruff check --select E9,F63,F7,F82 backend/ infra/aws/*.py infra/ml_matchnet/*.py
+          ruff check --select E9,F63,F7,F82 backend/ infra/aws/*.py
       - name: Database & SQL anti-slop guardrails
         run: python3 backend/ci/db_guardrails.py
       - name: Detect changed frontend files for Prettier

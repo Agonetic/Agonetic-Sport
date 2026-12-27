@@ -3,17 +3,13 @@
 cup's amateurs entered the Elo at a professional club's level, and their cups' matches flattened the two slopes every
 forecast is drawn with. §98: every projection of clubs starts from the points the official table gives and from a part
 of each club's form."""
-import ast
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from math import exp
 import os
 from pathlib import Path
 import random
-import shutil
-import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlparse
@@ -311,19 +307,6 @@ class NameTest(unittest.TestCase):
         for code in ("Superligaen_Test", "Cupertino_League", "Premier_League_2"):
             if code not in catalog.COMPETITIONS and "cup" not in code.lower():
                 self.assertEqual(catalog.competition_meta(code)[2], "league", code)
-
-    def test_the_catalogue_still_imports_where_the_shot_tool_ships_it(self):
-        # tools/modal_shot_trajectory.py copies the files it lists, and nothing else, to another machine.
-        tree = ast.parse((ROOT / "tools/modal_shot_trajectory.py").read_text())
-        (shipped,) = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "_LOCAL_MODULES"]
-        with tempfile.TemporaryDirectory() as there:
-            for source, target in (("vega/__init__.py", "/root/vega/__init__.py"), *shipped):
-                copy = Path(there) / target.removeprefix("/root/")
-                copy.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ROOT / source, copy)
-            ran = subprocess.run([sys.executable, "-c", "import vega.panna.catalog as c; print(c.__file__)"], cwd=there, capture_output=True, text=True,
-                                 env={"PYTHONPATH": there, "PATH": os.environ.get("PATH", "")})
-        self.assertEqual((ran.returncode, ran.stdout.startswith(there)), (0, True), ran.stderr)
 
     def test_the_cups_of_a_base(self):
         self.assertEqual(power.cup_competitions(Base(COMPETITIONS)), {CUP, WAFU, NATIONS})

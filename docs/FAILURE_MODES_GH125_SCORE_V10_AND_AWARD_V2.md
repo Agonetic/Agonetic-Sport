@@ -71,6 +71,8 @@
 
 ## Part 3 — Walk-Forward Evaluation Harnesses (`backend/tools/`)
 
+Moved to Agonetic-Research: `evaluate_level.py` (EV-1). Removed, no command ever turned it on: the Shin margin of `evaluate_forecast.py` (EV-2).
+
 ### EV-1 — `backend/tools/evaluate_level.py` (New)
 - **Expected outcome**: Deterministic CLI with `synthetic` + `from-db` + `report` modes evaluating Score Vega v9.1 vs v10 on transfer panels & out-of-sample seasons:
   - Addition diagnostic (`mean XI own ~ c`),

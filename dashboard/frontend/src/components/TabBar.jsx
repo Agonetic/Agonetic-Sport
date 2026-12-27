@@ -75,8 +75,7 @@ function refractionMap(width, height) {
 }
 
 /**
- * The phone's navigation (GH #422, validated on the prototype docs/maquettes/mobile-app-a-b.html): a
- * floating capsule of liquid glass with the five sections, each named. A lens lies under the current
+ * The phone's navigation (GH #422): a floating capsule of liquid glass with the five sections, each named. A lens lies under the current
  * tab, follows a finger dragged across the bar and sets the tab where it is lifted. Scrolling down
  * shrinks the bar to the current tab; scrolling up, a touch on it or another page brings it back.
  * Each tab reopens the page it was left on (tab-memory.js); the current tab opens its section's root,

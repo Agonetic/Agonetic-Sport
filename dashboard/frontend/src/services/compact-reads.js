@@ -259,8 +259,8 @@ export async function readCompact(
   }
 }
 
-async function readCompactOnce(kind, params, { signal, fetcher }) {
-  signal?.throwIfAborted();
+/** The address of a compact read. */
+export function compactReadPath(kind, params) {
   // `versioned`: the API validates this read by its own version. Its address names no
   // publication, so what a browser or the distribution holds is not asked again in full
   // at each publication (every five minutes while anything is collected); the answer
@@ -273,8 +273,14 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
       ? { media: 1 }
       : {}),
   });
+  return `/api/read/${kind}?${query}`;
+}
+
+async function readCompactOnce(kind, params, { signal, fetcher }) {
+  signal?.throwIfAborted();
+  const { versioned } = params;
   const response = await publicApiFetch(
-    apiUrl(`/api/read/${kind}?${query}`),
+    apiUrl(compactReadPath(kind, params)),
     {
       signal,
       headers: { Accept: "application/json" },

@@ -1,6 +1,6 @@
 "use client";
 /* A detail page's actions in the phone's top bar (GH #422, mock-up docs/maquettes/mobile-densite-avant-apres.png,
- * validated 6 Dec 2026, after the prototype docs/maquettes/mobile-app-a-b.html): the bookmark, compare and
+ * validated 6 Dec 2026): the bookmark, compare and
  * report of a club, a nation, a player or a match sit as icons in the top bar's glass capsule, where search and
  * the account sit on a tab's root. The page keeps its own buttons for wider screens; phone CSS (app-shell.css)
  * shows one or the other.

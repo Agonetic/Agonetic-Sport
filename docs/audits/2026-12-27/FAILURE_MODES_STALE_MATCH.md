@@ -30,8 +30,7 @@ itself will show. It asks nothing before the kick-off, and nothing on a page mad
 
 - **The home the morning after.** Its code takes a match off the strip 4 h 30 after the kick-off, until the home is read again: a score
   written then would show, go, and come back.
-- **The calendar and the club page.** The calendar's places take a match under way alone, as before. The club page has no place for a score:
-  its last match waits for the page's code.
+- **The calendar and the club page.** See `FAILURE_MODES_KEPT_CALENDAR.md`.
 - **Asking for the pages again when a match ends** (the worker, or a schedule). It would give a match page true at its first frame, but the
   home is kept by the country of the visitor's address: a robot only remakes its own country's. Hundreds of pages made a day for a few visits a week.
 - **`expireTime`.** It holds for every page of the site: nearly each visit would wait for its page to be made, 0.4 to 0.5 s instead of 0.1.

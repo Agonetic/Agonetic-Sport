@@ -1,4 +1,41 @@
 // The signings worth looking at. Failure modes: docs/FAILURE_MODES_TOOLS.md § 6.
+import { ageOn, isoDate } from "./age.js";
+
+/** One profile, whether read on its own or with the simulator's estimates. */
+export function sheet(data, today) {
+  const born = isoDate(data?.birth_date),
+    euros = data?.market_value_eur;
+  return {
+    // Without a price he is left out, not free (SG-4).
+    value: euros > 0 ? euros / 1e6 : null,
+    age: born ? ageOn(born, today) : null,
+  };
+}
+
+/** A server from before this parameter returns 400. Only then use the individual reads. */
+export async function readCandidates(season, out, ids, ask, today) {
+  const url =
+    "/api/forecasts/swap?" +
+    new URLSearchParams({ season, out, candidates: ids.join(",") });
+  let body;
+  try {
+    body = await ask(url);
+  } catch (error) {
+    if (error.status === 400) return null;
+    throw error;
+  }
+  const { swaps, sheets } = body;
+  if (!sheets.length) throw new Error("No sheet");
+  if (
+    swaps.length !== ids.length ||
+    swaps.some((s, i) => s !== null && s.in.id !== ids[i])
+  )
+    throw new Error("Incomplete swaps");
+  return {
+    swaps,
+    sheets: Object.fromEntries(sheets.map((s) => [s.id, sheet(s, today)])),
+  };
+}
 
 /** The best first, then further and further down a ranking: the affordable ones are not at its top. */
 export function spaced(rows, count) {

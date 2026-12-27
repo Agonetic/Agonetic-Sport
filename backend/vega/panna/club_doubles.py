@@ -3,13 +3,14 @@
 PitchAPI gives some clubs one key in their league and another in Europe; an archive writes a club's name its own way. Each record
 then has its own row of the same match, and the table counts both. The proof is the matches: a club plays once a day. Every night,
 after Opta's import and before the matches held twice, `identity_cli.rotate_team_key` joins the two records and their matches in
-one transaction; this module says which records are one club."""
+one transaction; this module says which records are one club, and asks again for a past table that still counts the rows that left."""
 
 from collections import defaultdict
 import json
 
 import psycopg
 
+from ..calculator import queue_edition
 from . import fixture_doubles
 from .identity_cli import rotate_team_key
 
@@ -28,6 +29,35 @@ SELECT one, other FROM (
   UNION ALL
   SELECT x.edition, x.day, x.away, y.away FROM told x JOIN told y USING (edition, day, home, h, a) WHERE x.away < y.away
 ) s GROUP BY edition, one, other HAVING count(DISTINCT day) >= %s"""
+
+# A club joined to another counts as the one that stays. The rows the table counts are the calculator's (calculator._TABLE).
+_LATE = """
+WITH gone AS (
+  SELECT m.competition_season_id AS edition, x.club, count(*) AS n
+  FROM core.match_redirects r JOIN core.matches m ON m.id = r.match_id CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) x(club)
+  WHERE m.season_id >= 2021 GROUP BY 1, 2
+), editions AS (
+  SELECT cs.id FROM core.competition_seasons cs WHERE cs.archive_key IS NULL AND cs.cup_key IS NULL AND cs.id IN (SELECT edition FROM gone)
+), counted AS (
+  SELECT m.competition_season_id AS edition, x.club, count(*) AS n
+  FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) x(club)
+  WHERE m.competition_season_id IN (SELECT id FROM editions) AND m.status IN ('finished', 'awarded') AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+    AND coalesce(r.stage, 'regular') IN ('regular', 'group') GROUP BY 1, 2
+), stored AS (
+  SELECT s.competition_season_id AS edition, coalesce(t.merged_into, t.id) AS club, sum(s.played) AS n
+  FROM agg.standings s JOIN core.teams t ON t.id = s.team_id WHERE s.competition_season_id IN (SELECT id FROM editions) GROUP BY 1, 2
+)
+SELECT s.edition, c.name || ' ' || cs.native_label, sum(s.n - coalesce(k.n, 0))::integer
+FROM stored s LEFT JOIN counted k USING (edition, club) LEFT JOIN gone g USING (edition, club)
+JOIN core.competition_seasons cs ON cs.id = s.edition JOIN core.competitions c ON c.id = cs.competition_id
+GROUP BY s.edition, c.name, cs.native_label
+HAVING bool_or(s.n > coalesce(k.n, 0)) AND bool_and(s.n - coalesce(k.n, 0) <= coalesce(g.n, 0)) ORDER BY s.edition"""
+
+
+def tables_late(calc):
+    """CD-13: the tables that still count rows that left for their double, and nothing else: no club has more matches there than the
+    rows that left explain. An older table can hold clubs whose matches the base no longer has: that one is left as it is."""
+    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE).fetchall()]
 
 
 def _played(conn, clubs):
@@ -69,7 +99,8 @@ def find_club_doubles(conn):
 
 def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
     """Join the records that are one club, with their matches. `held`: the pairs refused, and why; each is left whole. More than
-    `at_most` pairs: `too_many`, nothing is written. A second run writes nothing. `matches`: the rows that leave."""
+    `at_most` pairs: `too_many`, nothing is written. A second run writes nothing. `matches`: the rows that leave. `tables`: those asked
+    for again (CD-9, CD-13), whatever became of the request made when their rows left."""
     calc = calc_conn or conn
     found, joined, held, matches = find_club_doubles(conn), [], [], 0
     names = dict(conn.execute("SELECT id, name FROM core.teams WHERE id = ANY(%s)", (sorted({club for pair in found for club in pair[:2]}),)).fetchall())
@@ -85,7 +116,7 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
             held.append(pair | {"why": f"{type(error).__name__}: {error}"[:300]})
             continue
         if done["status"] == "locked":
-            return {"status": "locked", "dry_run": dry_run, "found": len(found), "joined": len(joined), "matches": matches, "held": held, "pairs": said}
+            return {"status": "locked", "dry_run": dry_run, "found": len(found), "joined": len(joined), "matches": matches, "held": held, "pairs": said, "tables": []}
         if done.get("overlapping_fixtures_blocked"):
             held.append(pair | {"why": next(r["blocked_reason"] for r in done["overlapping_sample"] if r["blocked_reason"])})
         elif not dry_run:
@@ -93,7 +124,11 @@ def settle_club_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None):
             matches += done["overlapping_fixtures_merged"]
             for gone, stays, season in done["merged_pairs"]:
                 fixture_doubles.leave_unnamed_players(conn, calc, gone, stays, season)
-    return {"status": "too_many" if too_many else "ok", "dry_run": dry_run, "found": len(found), "joined": len(joined), "matches": matches, "held": held, "pairs": said}
+    tables = [] if too_many else tables_late(calc)
+    if not dry_run:
+        for table in tables:
+            queue_edition(conn, table["edition"])
+    return {"status": "too_many" if too_many else "ok", "dry_run": dry_run, "found": len(found), "joined": len(joined), "matches": matches, "held": held, "pairs": said, "tables": tables}
 
 
 def after_import(conn, calc_conn, result):
@@ -107,7 +142,7 @@ def after_import(conn, calc_conn, result):
             return
         done = settle_club_doubles(conn, calc_conn)
         print(json.dumps({"event": "club_doubles", **done}, default=str), flush=True)
-        result["club_doubles"] = {k: done[k] for k in ("status", "found", "joined", "matches")} | {"held": len(done["held"])}
+        result["club_doubles"] = {k: done[k] for k in ("status", "found", "joined", "matches")} | {"held": len(done["held"]), "tables": len(done["tables"])}
         if done["status"] == "too_many":
             result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
     except Exception as error:

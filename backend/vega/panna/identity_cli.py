@@ -1917,18 +1917,6 @@ def choose_two_sources_keeper(c_rec: tuple, d_rec: tuple, told: dict[int, set[st
     return (*sorted((c_rec, d_rec), key=rank), "one_match_two_sources")
 
 
-def _tables_to_make(agg_reader, editions) -> list[int]:
-    """The editions whose table can be made again whole: every club of the stored one has a result left there. After two records
-    became one, all the clubs they met have fewer matches (CD-9), which `filter_safe_rebuild_editions` takes for lost ones."""
-    return [int(e) for (e,) in agg_reader.execute(
-        """SELECT cs.id FROM core.competition_seasons cs
-           WHERE cs.id = ANY(%s) AND cs.season_id >= 2021 AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-             AND NOT EXISTS (SELECT 1 FROM agg.standings s JOIN core.teams t ON t.id = s.team_id
-                             WHERE s.competition_season_id = cs.id AND NOT EXISTS (
-                               SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.status IN ('finished', 'awarded') AND m.home_score IS NOT NULL
-                                 AND coalesce(t.merged_into, t.id) IN (m.home_team_id, m.away_team_id)))""", (sorted(editions),)).fetchall()]
-
-
 def choose_rotation_overlap_keeper(
     c_rec: tuple,
     d_rec: tuple,
@@ -2906,7 +2894,7 @@ def rotate_team_key(
         agg tables, audit 0 residual `d_id` references across all `agg.*`, and enqueue `ops.dirty_scopes`.
 
     `two_sources` (club_doubles.py): each record has another source's rows of the same matches, played ones included. The record to
-    leave may have no `provider` key (an archive's), and past seasons' tables are made again too.
+    leave may have no `provider` key (an archive's); past seasons' tables are asked for there (`club_doubles.tables_late`).
     """
     from collections import defaultdict
     from .reconcile import (
@@ -3596,7 +3584,7 @@ def rotate_team_key(
             plan["status"] = "incomplete"
 
         if agg_ok and touched_editions:
-            safe_rebuild_eds = _tables_to_make(agg_target, touched_editions) if two_sources else filter_safe_rebuild_editions(agg_target, sorted(touched_editions), agg_conn=agg_target)
+            safe_rebuild_eds = filter_safe_rebuild_editions(agg_target, sorted(touched_editions), agg_conn=agg_target)
             with conn.transaction():
                 if safe_rebuild_eds:
                     conn.execute(

@@ -1,0 +1,173 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { openPage } from "./support/drive-component.mjs";
+import { React, compile, src } from "./support/render-component.mjs";
+
+const scouting = await src("services/scouting.js");
+
+function group(position, goals, minutes = 450) {
+  const matches = minutes / 90;
+  return Array.from({ length: 32 }, (_, i) => ({
+    id: position + i,
+    matches,
+    minutes,
+    role: { group: position },
+    stats: {
+      goals: { sum: goals, count: matches, minutes },
+      fouls: { sum: i, count: matches, minutes },
+    },
+    ratios: {},
+  }));
+}
+
+const sample = (profiles, i) => ({
+  profiles,
+  profile: profiles[i],
+  id: profiles[i].id,
+  name: profiles[i].id,
+  available: [],
+});
+
+// Drive the chart in the real React root so its memoized work survives a redraw.
+async function comparison(t, samples) {
+  const page = openPage(t);
+  const calls = { builds: 0, medians: 0 };
+  const AsyncState = () => null;
+  const stubs = {
+    react: React,
+    "../services/scouting.js": {
+      ...scouting,
+      buildCohorts(...args) {
+        calls.builds++;
+        return scouting.buildCohorts(...args);
+      },
+      median(values) {
+        calls.medians++;
+        return scouting.median(values);
+      },
+    },
+    "../services/format.js": await src("services/format.js"),
+    "../services/research-storage.js": await src(
+      "services/research-storage.js",
+    ),
+    "../services/resources.js": { useResource: () => ({}) },
+    "../hooks/FootballContext.jsx": {
+      useFootball: () => ({
+        manifest: { seasons: [] },
+        filters: {},
+        client: { id: 1 },
+      }),
+    },
+    "./UI.jsx": { AsyncState },
+  };
+  const nothing = new Proxy(
+    {},
+    { get: (_, key) => (key === "__esModule" ? true : () => null) },
+  );
+  const { default: Comparison } = await compile(
+    "components/PlayerComparison.jsx",
+    new Proxy(stubs, {
+      has: (own, name) => name in own || !name.startsWith("../i18n/"),
+      get: (own, name) => own[name] ?? nothing,
+    }),
+  );
+  const parent = await page.mount(Comparison, {
+    ids: samples.map((s) => s.id),
+  });
+  const chart = parent
+    .find(({ type }) => type === AsyncState)
+    .props.children(samples);
+  let props = {
+    ...chart.props,
+    keys: ["goals", "fouls", "xg"],
+    basis: "total",
+    minMinutes: 450,
+  };
+  const board = await page.mount(chart.type, props);
+  return {
+    calls,
+    board,
+    draw(patch) {
+      props = { ...props, ...patch };
+      return board.render(props);
+    },
+    markers: () =>
+      board
+        .all(({ props }) => props.style?.["--m"])
+        .map(({ props }) => props.style["--m"]),
+  };
+}
+
+test("a highlight or median toggle never rebuilds the peers or scans them again", async (t) => {
+  const profiles = group("M", 10);
+  const { draw, markers, board, calls } = await comparison(
+    t,
+    [0, 1, 2].map((i) => sample(profiles, i)),
+  );
+  const initial = { ...calls },
+    before = markers();
+  assert.ok(board.has(({ type }) => type === "u"));
+  await draw({ active: "goals", withMedian: false });
+  assert.equal(
+    board.has(({ type }) => type === "u"),
+    false,
+  );
+  assert.deepEqual(
+    markers(),
+    before,
+    "the hidden median still sets the bar scale",
+  );
+  await draw({ active: "xg", withMedian: true });
+  assert.deepEqual(calls, initial);
+  assert.deepEqual(calls, { builds: 1, medians: 3 });
+});
+
+test("sharing stops at a different role or sample and follows changes in the chart", async (t) => {
+  const profiles = [...group("M", 10), ...group("D", 20, 900)],
+    other = group("M", 30);
+  const samples = [
+    sample(profiles, 0),
+    sample(profiles, 1),
+    sample(profiles, 32),
+    sample(other, 2),
+  ];
+  const { draw, markers, calls, board } = await comparison(t, samples);
+  const widths = (values) =>
+    values.map((v) => (100 * v) / (Math.max(...values) * 1.1) + "%");
+  assert.deepEqual(markers().slice(0, 4), widths([10, 10, 20, 30]));
+  assert.deepEqual(calls, { builds: 2, medians: 9 });
+  await draw({ keys: ["fouls", "goals", "xg"] });
+  assert.deepEqual(markers().slice(4, 8), widths([10, 10, 20, 30]));
+  await draw({ basis: "per90" });
+  assert.deepEqual(markers().slice(4, 8), widths([2, 2, 2, 6]));
+  await draw({ minMinutes: 901 });
+  assert.equal(
+    board.has(({ type }) => type === "u"),
+    false,
+  );
+  await draw({
+    minMinutes: 450,
+    samples: [...samples.slice(0, 3), sample(group("M", 5), 2)],
+  });
+  assert.deepEqual(markers().slice(4, 8), widths([2, 2, 2, 1]));
+  await draw({ basis: "centiles" });
+  const radar = board.find(({ props }) => props.centiles);
+  assert.deepEqual(radar.props.centiles[0], { goals: 50, fouls: 98, xg: null });
+  assert.equal(board.all(({ type }) => type === "u").length, 12);
+});
+
+test("the two-player board has no table medians to calculate", async (t) => {
+  const profiles = group("M", 10);
+  const { calls, draw, board } = await comparison(t, [
+    sample(profiles, 0),
+    sample(profiles, 1),
+  ]);
+  await draw({ active: "goals" });
+  assert.equal(calls.medians, 0);
+  const { rows, rank } = board.find(({ props }) => props.rows).props;
+  assert.equal(rows[0].best, -1);
+  assert.equal(rows[1].best, 0);
+  assert.equal(rows[1].gap, 1);
+  assert.deepEqual(rows[1].counts, [5, 5]);
+  assert.equal(rank(0, "fouls"), 98);
+});

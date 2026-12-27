@@ -713,7 +713,11 @@ function useOutlook(dossier, shift) {
   const league = dossier.league?.id;
   const projection = useSeasonProjection(league, dossier.season);
   const season = useLeagueSeason(league, dossier.season, Boolean(projection));
-  const team = projection?.teams?.find((row) => row.id === dossier.id);
+  // An unmeasured change has no slider. A measured zero still has one.
+  const team =
+    shift === null
+      ? null
+      : projection?.teams?.find((row) => row.id === dossier.id);
   const scenarios = useMemo(
     () =>
       team?.places &&
@@ -1103,7 +1107,7 @@ export default function ClubEvolution({ dossier, detailState, nav }) {
     calmSides = e && sides(e.rows, calm);
   const future = useOutlook(
     dossier,
-    calmSides ? calmSides.after - calmSides.mean : 0,
+    calmSides ? calmSides.after - calmSides.mean : null,
   );
   if (!e)
     return (

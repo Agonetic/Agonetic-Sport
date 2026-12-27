@@ -47,25 +47,6 @@ def opta_to_meters(x, y):
     return _piecewise(x, _OPTA_X_KNOTS), _piecewise(y, _OPTA_Y_KNOTS)
 
 
-def _iter_qualifier_items(raw_qualifiers):
-    """Yield normalized `(qid, raw_val)` pairs from dict or delimited Opta qualifier string."""
-    if not raw_qualifiers:
-        return
-    if isinstance(raw_qualifiers, dict):
-        for k, v in raw_qualifiers.items():
-            yield str(k).strip(), v
-        return
-    for token in str(raw_qualifiers).replace(";", ",").split(","):
-        part = token.strip()
-        if not part:
-            continue
-        if ":" in part:
-            k, v = part.split(":", 1)
-            yield k.strip(), v.strip()
-        else:
-            yield part, ""
-
-
 # The model's terms, in the order of agg.xg_models' columns (xg-v3 adds monotone log_distance).
 TERMS = ("intercept", "angle", "distance", "distance_sq", "angle_distance", "header", "other_body",
          "from_corner", "set_piece", "fast_break", "free_kick", "throw_in", "individual_play", "header_distance", "log_distance")

@@ -1,13 +1,12 @@
-"""Pieces shared by Score Agonetic v11 (level.py), Ballon d'Or v3 (award.py) and the evaluation tools:
-the 9 positions and their block weights, the time window, the award's stakes, the softcap, the keepers'
-defaults, the club prior and the covariance-normalised blend.
+"""Pieces shared by Score Agonetic v11 (level.py) and Ballon d'Or v3 (award.py): the 9 positions and their
+block weights, the award's stakes, the softcap, the keepers' defaults, the club prior and the covariance-normalised blend.
 
 Specifications: docs/calculs/08-modeles-agonetic/01-score-agonetic.md and 02-ballon-dor.md.
 """
 
 from __future__ import annotations
 
-from math import cos, pi, sqrt, tanh
+from math import sqrt, tanh
 import re
 
 import numpy as np
@@ -28,18 +27,6 @@ FULL_BACK = "full_back"
 CENTRE_BACK = "centre_back"
 GOALKEEPER = "goalkeeper"
 
-OUTFIELD_9 = (
-    CENTRE_FORWARD,
-    ATTACKING_MIDFIELDER,
-    WINGER,
-    WIDE_MIDFIELDER,
-    CENTRAL_MIDFIELDER,
-    DEFENSIVE_MIDFIELDER,
-    FULL_BACK,
-    CENTRE_BACK,
-)
-POSITIONS_9 = OUTFIELD_9 + (GOALKEEPER,)
-
 ROLE_BLOCK_WEIGHTS: dict[str, dict[str, float]] = {
     CENTRE_FORWARD:       {"ledger": 0.80, "progression": 0.10, "defence": 0.05,  "retention": 0.05},
     WINGER:               {"ledger": 0.80, "progression": 0.10, "defence": 0.05,  "retention": 0.05},
@@ -54,28 +41,7 @@ ROLE_BLOCK_WEIGHTS: dict[str, dict[str, float]] = {
 
 
 # ---------------------------------------------------------------------------
-# 2. Continuous Temporal Window (H = 240 d, cosine taper 545-730 d) (01 §1)
-# ---------------------------------------------------------------------------
-
-HALF_LIFE_DAYS = 240.0
-TAPER_START_DAYS = 545.0
-TAPER_END_DAYS = 730.0
-
-
-def time_weight(age_days: float) -> float:
-    """Smooth 24-month exponential decay with C1 cosine taper on (545, 730) days (01 §1)."""
-    d = max(0.0, float(age_days))
-    if d >= TAPER_END_DAYS:
-        return 0.0
-    base = 2.0 ** (-d / HALF_LIFE_DAYS)
-    if d <= TAPER_START_DAYS:
-        return base
-    taper = 0.5 * (1.0 + cos(pi * (d - TAPER_START_DAYS) / (TAPER_END_DAYS - TAPER_START_DAYS)))
-    return base * taper
-
-
-# ---------------------------------------------------------------------------
-# 3. Match Stakes Table (Ballon d'Or) & KO Playoff Parsing
+# 2. Match Stakes Table (Ballon d'Or) & KO Playoff Parsing
 # ---------------------------------------------------------------------------
 
 AWARD_STAKES: dict[str, dict[str, float]] = {
@@ -136,7 +102,7 @@ def award_match_stake(family: str | None, stage: str | None, round_name: str | N
 
 
 # ---------------------------------------------------------------------------
-# 4. Symmetric C1-Smooth Softcap (01 §3.B)
+# 3. Symmetric C1-Smooth Softcap (01 §3.B)
 # ---------------------------------------------------------------------------
 
 SOFTCAP_THRESHOLD = 2.5
@@ -155,7 +121,7 @@ def softcap(x: float, *, t: float = SOFTCAP_THRESHOLD, limit: float = SOFTCAP_LI
 
 
 # ---------------------------------------------------------------------------
-# 5. Goalkeeper Defaults & Club Prior (01 §3.A, §4.2)
+# 4. Goalkeeper Defaults & Club Prior (01 §3.A, §4.2)
 # ---------------------------------------------------------------------------
 
 GK_DEFAULT_V90_REF = 0.56
@@ -180,30 +146,8 @@ def club_prior_v11(
 
 
 # ---------------------------------------------------------------------------
-# 6. Lot 5 Quantitative Upgrades (PAdj Defence, Covariance Parity, EB GK v0, Transfer FE)
+# 5. Covariance-Normalised Blend
 # ---------------------------------------------------------------------------
-
-
-def possession_adjusted_defence(
-    count: float,
-    team_possession: float | None,
-    *,
-    beta: float = 0.60,
-    ref_possession: float = 0.50,
-    min_poss: float = 0.25,
-    max_poss: float = 0.78,
-) -> float:
-    """Possession-adjusted defensive action count (PAdj): corrects opportunity bias against
-    CB/DM in dominant high-possession teams without exploding at extreme possession shares.
-
-      count_adj = count * ((1 - ref_possession) / (1 - clip(team_possession, min_poss, max_poss))) ** beta
-    """
-    val = float(count)
-    if team_possession is None:
-        return val
-    p = max(float(min_poss), min(float(max_poss), float(team_possession)))
-    ratio = (1.0 - float(ref_possession)) / max(1e-6, 1.0 - p)
-    return val * (ratio ** float(beta))
 
 
 def covariance_normalized_blend(
@@ -230,71 +174,3 @@ def covariance_normalized_blend(
                 denom_sq = quad
     return num / sqrt(max(1e-12, denom_sq))
 
-
-def estimate_gk_eb_v0(
-    gk_observations,
-    *,
-    min_v0: float = 20.0,
-    max_v0: float = 120.0,
-    default_v0: float = GK_DEFAULT_V0,
-) -> dict[str, float]:
-    """Empirical Bayes (DerSimonian-Laird moment) estimator for the goalkeeper Fisher prior v_0.
-
-    `gk_observations`: iterable of `(goals_prevented_sum, fisher_variance_sum)` where under the
-    two-level model `gp_i | theta_i ~ N(V_i * theta_i, V_i)` and `theta_i ~ N(mu, tau^2)`,
-    the Bayes-optimal shrinkage prior is `v_0 = 1 / tau^2`.
-    """
-    valid = [(float(gp), float(v)) for gp, v in gk_observations if v is not None and float(v) > 0.5]
-    k = len(valid)
-    if k < 5:
-        return {"v0": float(default_v0), "tau_sq": 1.0 / float(default_v0), "n": float(k), "fallback": 1.0}
-    thetas = np.asarray([gp / v for gp, v in valid], dtype=float)
-    ws = np.asarray([v for _, v in valid], dtype=float)
-    w_sum = float(np.sum(ws))
-    w_sq_sum = float(np.sum(ws * ws))
-    mu_hat = float(np.dot(ws, thetas)) / w_sum
-    q_stat = float(np.dot(ws, (thetas - mu_hat) ** 2))
-    c_denom = w_sum - (w_sq_sum / w_sum)
-    if c_denom <= 1e-9:
-        return {"v0": float(default_v0), "tau_sq": 1.0 / float(default_v0), "n": float(k), "fallback": 1.0}
-    # Expected Q under tau^2 = 0 is (k - 1) because Var(theta_i | true) = 1 / V_i => w_i * Var = 1
-    tau_sq = max(1e-6, (q_stat - (k - 1)) / c_denom)
-    v0_raw = 1.0 / tau_sq
-    v0_clamped = max(float(min_v0), min(float(max_v0), v0_raw))
-    return {"v0": float(v0_clamped), "v0_raw": float(v0_raw), "tau_sq": float(tau_sq), "n": float(k), "fallback": 0.0}
-
-
-def estimate_transfer_psi_tau(movers) -> dict[str, float]:
-    """Within-player fixed-effects OLS on inter-club/inter-league transfers:
-      delta_y = alpha + beta_league * delta_league_c + beta_dom * delta_dom_c + eps
-    Identifies league-difficulty attenuation and club-context spillover free of player-selection bias.
-    """
-    rows = [
-        (float(m["delta_y"]), float(m["delta_league_c"]), float(m["delta_dom_c"]))
-        for m in movers
-        if m.get("delta_y") is not None and m.get("delta_league_c") is not None and m.get("delta_dom_c") is not None
-    ]
-    n = len(rows)
-    if n < 5:
-        return {"n": n, "intercept": 0.0, "beta_league": 0.0, "beta_dom": 0.0, "se_league": 0.0, "se_dom": 0.0, "r2": 0.0}
-    y = np.asarray([r[0] for r in rows], dtype=float)
-    X = np.asarray([[1.0, r[1], r[2]] for r in rows], dtype=float)
-    xtx = X.T @ X
-    reg = np.diag([1e-9, 1e-9, 1e-9])
-    xtx_inv = np.linalg.inv(xtx + reg)
-    coef = xtx_inv @ (X.T @ y)
-    resid = y - X @ coef
-    dof = max(1, n - 3)
-    s2 = float(np.dot(resid, resid)) / dof
-    cov = s2 * xtx_inv
-    ss_tot = float(np.sum((y - float(np.mean(y))) ** 2))
-    r2 = 1.0 - float(np.dot(resid, resid)) / ss_tot if ss_tot > 1e-12 else 0.0
-    return {
-        "n": n,
-        "intercept": float(coef[0]),
-        "beta_league": float(coef[1]),
-        "beta_dom": float(coef[2]),
-        "se_league": float(sqrt(max(0.0, cov[1, 1]))),
-        "se_dom": float(sqrt(max(0.0, cov[2, 2]))),
-        "r2": float(r2),
-    }

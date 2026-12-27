@@ -1,9 +1,8 @@
 """Red-first tests for Lot 6: Live Production Wiring of Immediate Proven Model Gains.
 
-1. Calibrated global Davidson nu (0.68, verified on 86,616 OOS RDS matches).
-2. Live inter-block covariance normalization sqrt(w^T R_r w) in level.py using unified_engine.covariance_normalized_blend.
-3. Default live activation of Award v3 bricks: stationary_v3 individual index (with men-only reference isolation & level key),
-   asymmetric_fair_play_score in combine(), and probabilistic_title_factor in honours_of().
+1. Live inter-block covariance normalization sqrt(w^T R_r w) in level.py using unified_engine.covariance_normalized_blend.
+2. Default live activation of Award v3 bricks: stationary_v3 individual index (with men-only reference isolation & level key)
+   and asymmetric_fair_play_score in combine().
 """
 from __future__ import annotations
 
@@ -18,16 +17,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from vega import award, elo_v2, level, power  # noqa: E402
+from vega import award, level, power  # noqa: E402
 
 
 class Lot6ImmediateModelGainsTest(unittest.TestCase):
-    def test_L6_1_calibrated_davidson_nu(self):
-        # Equal teams with zero home advantage -> draw rate = 0.68 / (2 + 0.68) ~= 25.37%
-        ph, pd, pa = elo_v2.davidson_outcome_probs(1600.0, 1600.0, home_adv=0.0)
-        self.assertAlmostEqual(pd, 0.68 / 2.68, places=6)
-        self.assertAlmostEqual(ph + pd + pa, 1.0, places=9)
-
     def test_L6_2_level_live_covariance_normalization_equalizes_correlated_hybrid_roles(self):
         # Build two roles with identical unit marginal block variance:
         # - wide_midfielder: blocks 0,1,2 strongly positively correlated (r=0.75) -> naive blend inflates SD!

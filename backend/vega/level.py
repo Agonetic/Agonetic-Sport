@@ -13,7 +13,7 @@ player at his position. The match grades use the same observations independently
              over the positions the player has acquired (shrunk); the defence talent is kept
              within ± DEFENCE_BOUND;
   level      V_r = Σ_b price(r, b) · ẑ(b, r), centred on the position, weighted by the
-             minutes at each position, plus E_STARTS · (start share − the position's mean)
+             minutes at each position, plus 13.4 · (start share − the position's mean)
              and PSI · the club's Elo above the mean, in units of 400 (levels);
   score      100 / (1 + 10^(−(level − median) / SCALE)).
 
@@ -59,7 +59,6 @@ DEFENCE = BLOCKS.index("defence")
 R_REF = 1500.0  # fixed inter-season Elo reference (no moving seasonal mean)
 SCORE_ANCHOR = 0.0  # fixed inter-season /100 score anchor (no moving seasonal median)
 E = 9.1  # Elo points for one standard deviation of a position's composition (study: 13.8 ± 1.7 per composition sd)
-E_STARTS = 13.4  # legacy v9.1 reference constant kept for diagnostics
 START_SHARE_SIGMA = 2.0  # Elo points per probit SD Φ⁻¹(start_share) centered on position's minute-weighted mean
 START_SHARE_CAP = 2.5  # v11: maximum ±2.5 Elo contribution from start share (01 §4.3)
 START_SHARE_CLIP = (0.05, 0.95)

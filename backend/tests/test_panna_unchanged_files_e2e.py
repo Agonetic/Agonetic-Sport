@@ -9,6 +9,7 @@ Failure modes: docs/FAILURE_MODES_NIGHTLY_COLLECTION.md.
 """
 
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import threading
@@ -112,6 +113,50 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertEqual(self.published(), published)
         self.night(fixtures=[(*fixtures[0][:5], (0, 1), "Ligue_1"), fixtures[1]])
         self.assert_published(published, self.m1)
+
+    def test_a_venue_a_referee_or_an_attendance_does_not_calculate_an_old_season_again(self):
+        """OM1 to OM4: told to the pages and read again whole, but not dated: the worker leaves the season's models alone."""
+        from vega.worker import due_seasons
+
+        old = str(date.today() - timedelta(days=400))
+        self.db.execute("UPDATE core.matches SET match_date = %s", (old,))
+        ground = {"venue_id": "v1", "venue_name": "Old Ground", "referee_id": "r1", "referee_name": "A. Referee", "attendance": "10000"}
+        first = [(m, old, H, A, (1, 1), (1, 0), "Ligue_1", "Played", ground) for m in TWO]
+        self.settled(fixtures=first)
+        self.night(fixtures=first)
+        fact = {"venue": "venue_id", "referee": "referee_id", "attendance": "attendance"}
+
+        def night(files=FILES, **moved):
+            """The night after a daily pass of the season: (is it due again, does the match's date move, was it published)."""
+            self.db.execute("DELETE FROM agg.calc_runs")
+            self.db.execute("""INSERT INTO agg.calc_runs(kind, model_version, cohort_definition, status, started_at)
+                               VALUES ('levels', 'test', 'season:2026', 'published', now())""")
+            read = lambda: self.db.execute("SELECT updated_at, revision FROM core.matches WHERE id = %s", (self.m1,)).fetchone()  # noqa: E731
+            before, published = read(), self.published()
+            row = dict(zip(("score", "ht", "competition", "status", "ground"), first[0][4:]), **moved)
+            self.night(**{**files, "fixtures": [(*first[0][:4], *row.values()), first[1]]})
+            after = read()
+            told = ("match", self.m1) in self.published() - published
+            self.assertEqual(told, after[1] > before[1])
+            return bool(due_seasons(self.db, datetime.now(timezone.utc) + timedelta(hours=13))), after[0] != before[0], told
+
+        for name, new in {"attendance": {"attendance": "10012"}, "referee": {"referee_id": "r2", "referee_name": "B. Referee"},
+                          "venue": {"venue_id": "v2", "venue_name": "New Ground"}}.items():
+            with self.subTest(name):
+                self.assertEqual(night(ground={**ground, **new}), (False, False, True))
+                stored = self.db.execute(f"SELECT {fact[name]} FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0]
+                self.assertIsNotNone(stored)
+                self.assertEqual(night(ground={**ground, **new}), (False, False, False))
+                self.assertEqual(night(ground=ground), (False, False, True))
+                self.assertNotEqual(self.db.execute(f"SELECT {fact[name]} FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0], stored)
+        for name, new in {"score": {"score": (2, 1)}, "half time": {"ht": (1, 1)}}.items():
+            with self.subTest(name):
+                self.assertEqual(night(**new), (True, True, True))
+                self.assertEqual(night(), (True, True, True))
+        with self.subTest("an attendance, and a card that the other files correct"):
+            events = changed(EVENTS, ("m1", "yellow_card"), ("m1", "yellow_card", 31, 0, A, "a1", None))
+            self.assertEqual(night({**FILES, "events": events}), (False, False, False))  # an old match, as before
+            self.assertEqual(night({**FILES, "events": events}, ground={**ground, "attendance": "10013"}), (True, True, True))
 
     def test_only_the_match_that_moved_is_written_and_published(self):
         """N2, N3, N7, R1, R3: a value, a row less, a row more, nothing that becomes zero."""

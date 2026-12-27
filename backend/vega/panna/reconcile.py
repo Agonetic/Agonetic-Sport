@@ -2912,7 +2912,9 @@ def reconcile_matches(
                 att if att is not None else cur[8],
                 eff_source,
             )
-            if corrected or new_vals != cur[:10] or final_h90 != cur[15] or final_a90 != cur[16] or final_round_id != cur[14]:
+            counted = (corrected or new_vals[:6] != cur[:6] or eff_source != cur[9]
+                       or final_h90 != cur[15] or final_a90 != cur[16] or final_round_id != cur[14])
+            if counted or new_vals != cur[:10]:
                 updates.append((
                     eff_status, eff_status, eff_status,
                     new_day, final_hs, final_as,
@@ -2926,6 +2928,7 @@ def reconcile_matches(
                     new_day, new_day,
                     eff_status,
                     final_round_id,
+                    counted,
                     vega_mid,
                 ))
                 if new_day is not None and new_day != cur[1] and eff_status in unplayed_statuses:
@@ -3032,7 +3035,9 @@ def reconcile_matches(
                        END,
                        first_finished_at = CASE WHEN %s = 'finished' THEN coalesce(first_finished_at, now()) ELSE first_finished_at END,
                        round_id = coalesce(round_id, %s),
-                       revision = revision + 1, updated_at = now()
+                       -- A venue, a referee or an attendance alone (store.UNCALCULATED_CELLS) moves the revision, not the
+                       -- date: worker.due_seasons would calculate the whole season again, and the rankings after it.
+                       revision = revision + 1, updated_at = CASE WHEN %s THEN now() ELSE updated_at END
                    WHERE id=%s""",
                 [
                     (
@@ -3049,6 +3054,7 @@ def reconcile_matches(
                         u[16],
                         u[17],
                         u[18],
+                        u[19],
                     )
                     for u in updates
                 ],

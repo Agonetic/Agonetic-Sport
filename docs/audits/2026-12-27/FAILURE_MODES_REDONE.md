@@ -18,6 +18,7 @@ has for a match's cells. The collector still moves the versions of the match, it
 | **WR-35d** | The final whistle is written while line-ups are being saved. | Both hold the row of the match, so one waits for the other: line-ups saved first are counted by the whistle, line-ups saved after it are queued. |
 | **WR-35e** | An aggregate starts to count matches that have not ended. | Its statuses must join `COUNTED_STATUSES`; the comment there names who counts today. |
 | **WR-35f** | The pages no longer learn of a line-up. | The versions of the match, the edition, the clubs and the home page move at each new line-up. |
+| **WR-35g** | The rates given by the line-ups (`agg.match_lineup_forecasts`) are written after the line-ups, without a version. The club's page kept the old ones until the calculator, a pass later, happened to move its edition's version; no such pass comes now. | The club's validators read these rates themselves (`actors.mjs`, `clubForecasts`), as they do the forecast (GH139): `versioned-reads.test.mjs`. |
 
 Statistics, shots and events saved before the end of a match still queue the calculator, as before.
 

@@ -486,10 +486,36 @@ function ComparisonContent({
   onActive,
 }) {
   const { t, td, locale } = useI18n();
-  const cohorts = useMemo(
-    () => samples.map((item) => buildCohorts(item.profiles, minMinutes)),
-    [samples, minMinutes],
-  );
+  const cohorts = useMemo(() => {
+    // The same compact read gives several players the very same profiles.
+    const byProfiles = new Map();
+    return samples.map(({ profiles }) => {
+      if (!byProfiles.has(profiles))
+        byProfiles.set(profiles, buildCohorts(profiles, minMinutes));
+      return byProfiles.get(profiles);
+    });
+  }, [samples, minMinutes]);
+  const paired = Boolean(duel);
+  const tableMedians = useMemo(() => {
+    // Hiding the markers still leaves the medians in the scale of the bars.
+    // The two-player board has no such bars: its detail reads advancedMetric.
+    if (paired) return [];
+    return keys.map((key) => {
+      const byGroup = new Map();
+      return samples.map(({ profile }, i) => {
+        if (basis === "centiles") return 50;
+        const group = cohorts[i].groups.get(profile.role?.group);
+        if (!group) return null;
+        if (!byGroup.has(group)) {
+          const values = group.profiles
+            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
+            .map((p) => profileValue(p, key, basis));
+          byGroup.set(group, median(values));
+        }
+        return byGroup.get(group);
+      });
+    });
+  }, [paired, keys, samples, cohorts, basis]);
   const rank = (i, key) =>
     displayMetricPercentile(
       key,
@@ -507,21 +533,15 @@ function ComparisonContent({
         : basis === "total"
           ? (SCOUT_METRICS[key].decimals ?? 0)
           : 2;
-  const centiles = samples.map((_, i) =>
-    Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
-  );
-  const peerMedian = (item, i, key) =>
-    basis === "centiles"
-      ? 50
-      : median(
-          (cohorts[i].groups.get(item.profile.role?.group)?.profiles || [])
-            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
-            .map((p) => profileValue(p, key, basis)),
-        );
+  const centiles =
+    !duel &&
+    samples.map((_, i) =>
+      Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
+    );
   const reference = samples.findIndex((sample) => sample.replaces);
-  const rows = keys.map((key) => {
+  const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
-    const medians = samples.map((item, i) => peerMedian(item, i, key));
+    const medians = tableMedians[index] || [];
     const counts = samples.map(
       (item, i) => rankMetric(item.profile, key, cohorts[i]).count,
     );
@@ -543,7 +563,7 @@ function ComparisonContent({
     return { key, values, medians, best, gap, max, counts };
   });
   const leads = rows.filter((row) => row.best >= 0);
-  const table = (
+  const table = !duel && (
     <div className={c.tableWrap}>
       <table className={c.table}>
         <caption className="sr-only">{td("player.cmp.tableCaption")}</caption>
@@ -711,7 +731,7 @@ function ComparisonContent({
           </div>
         )
       )}
-      {!duel && table}
+      {table}
     </>
   );
 }

@@ -29,7 +29,7 @@ In a folder that copies a league of Opta's (COPIES_OPTA), a match Opta holds is 
 give it a second time (docs/audits/2026-12-25/FAILURE_MODES_COPIED_LEAGUES_REFUSED.md). A refused folder has its line in the log.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from datetime import timedelta
 import io
@@ -37,6 +37,7 @@ import re
 
 from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, opta_leagues, same_match, snapshot
 from .cups import _round, _team
+from .. import match_reports
 from ..scope import REMOVED_FOLDERS
 from ..seasons import sporting_season
 from ..store import Store
@@ -284,22 +285,24 @@ def _refuse_truncated(cup_key, stored, snap, named):
                                                    f"snapshot: {', '.join(gone[:5])}")
 
 
-def _respelt(folder, season, snap, before, clubs):
+def _respelt(folder, season, snap, before, clubs, shown):
     """The rows of the files under the names the base has, and how many of their results were a match already given. The
-    source renames its clubs: a row that is a stored match takes its names, and so do the other rows of these clubs."""
+    source renames its clubs: a row that is a stored match takes its names, and so do the other rows of these clubs. `shown`:
+    Opta's matches under the source's names, all that is left of them once its own rows are gone."""
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
-    strangers = {row[side] for row in snap.values() for side in ("home", "away")} - {m[f"{side}_team_name"] for m in before.values() for side in ("home", "away")}
+    known = before | shown
+    strangers = {row[side] for row in snap.values() for side in ("home", "away")} - {m[f"{side}_team_name"] for m in known.values() for side in ("home", "away")}
     loose = {k: clubs.of_file(row) for k, row in snap.items() if k not in keys}
-    found = same_match.find(loose, {k: clubs.of_base(m) for k, m in before.items()}, {keys[k] for k in snap if k in keys}, strangers)
+    found = same_match.find(loose, {k: clubs.of_base(m) for k, m in known.items()}, {keys[k] for k in snap if k in keys}, strangers)
     heard = defaultdict(set)
     for k, stored in found.items():
         for side in ("home", "away"):
-            heard[snap[k][side]].add(before[stored][f"{side}_team_name"] or snap[k][side])
+            heard[snap[k][side]].add(known[stored][f"{side}_team_name"] or snap[k][side])
     names = {new: next(iter(old)) for new, old in heard.items() if len(old) == 1 and new in strangers}
     out, twice = {}, 0
     for k, row in snap.items():
         if k in loose:
-            home, away = (((k in found and before[found[k]][f"{side}_team_name"]) or names.get(row[side], row[side])) for side in ("home", "away"))
+            home, away = (((k in found and known[found[k]][f"{side}_team_name"]) or names.get(row[side], row[side])) for side in ("home", "away"))
             row, was = dict(row, home=home, away=away), k
             k = f"{folder}:{season}:{row['date']}|{home}|{away}"
             given = out.get(k) or (snap.get(k) if k != was else None)
@@ -326,7 +329,7 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     lone = {k: m for k, m in opta.items() if m["id"] not in mine}
     teams = {m[f"{side}_team_id"] for m in (*before.values(), *lone.values()) for side in ("home", "away")} - {None}
     clubs = same_match.Clubs(conn, {row[side] for row in snap.values() for side in ("home", "away")}, teams)
-    rows, twice = _respelt(folder, season, snap, before, clubs)
+    rows, twice = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
     before, held = opta_leagues.split(before)
     theirs = opta_leagues.told(None, held, before, rows)
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
@@ -413,12 +416,14 @@ def _drop_beside(conn, beside, stored, report):
     left = {}
     for m, other in beside.values():
         conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (stored[other]["id"], m["id"]))
-    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left)
+    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left, match_reports.FOLLOWS)
     report.extend(left[k] for k in sorted(left))
     for k, (m, other) in beside.items():
         if k not in left:
             conn.execute("""INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s, %s)
                             ON CONFLICT (old_match_id) DO UPDATE SET match_id=EXCLUDED.match_id""", (m["id"], stored[other]["id"]))
+    if len(left) < len(beside):
+        match_reports.follow(conn)
     return len(beside) - len(left)
 
 
@@ -699,6 +704,12 @@ def prepare(conn, get, scope, now):
     return summary, [(*known, read) for known, read in zip(wanted, files)], stopped
 
 
+def _said(left):
+    """What a read left as it was, for the log: how many of each code, and what holds the rows that could not go."""
+    codes, holders = Counter(code for code, _ in left), sorted({detail.rsplit(" is held by ", 1)[1] for _, detail in left if " is held by " in detail})
+    return " ".join([*(f"{code}={n}" for code, n in sorted(codes.items())), *(["held_by=" + ",".join(holders).replace(", ", ",").replace(" ", "_")] if holders else [])])
+
+
 def run(conn, get, scope, now, prepared=None):
     summary, leagues, stopped = prepared if prepared is not None else prepare(conn, get, scope, now)
     season = season_label(summary["season"])
@@ -728,6 +739,7 @@ def run(conn, get, scope, now, prepared=None):
                         # Once while the state stays the same (§37, §36 m3): the hold is not traced at each read.
                         failure_once(conn, error_code, f"{cup_key}: {detail}", edition and edition[0])
                     unmatched += 1
+                    print(f"source=open_matchday scope={scope} folder={folder} outcome=left {_said(left)}", flush=True)
         except SourceError as error:
             # This competition is not written now (its files unreadable, or not the complete snapshot that
             # keeps its results): its edition stays as it was; the others go on. The scope is ok all the same, so the

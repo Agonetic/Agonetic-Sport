@@ -284,7 +284,7 @@ class DatedBackfill(unittest.TestCase):
                 patch.dict(os.environ, {"V2_CALC_DATABASE_URL":"calc", "V2_DATABASE_URL":"collector"}):
             for bad in (self.args[:2], self.args[:-2], self.args[:-1]+["2025-01-01"],
                         self.args+["--max-batches","0"], self.args+["--batch-size","129"],
-                        self.args+["--report-identity-separately"], self.args+["--with-reep"],
+                        self.args+["--report-identity-separately"],
                         self.args+["--force"], self.args+["--dry-run"]):
                 with self.subTest(bad=bad):
                     self.assertNotEqual(cli.main(bad), 0)

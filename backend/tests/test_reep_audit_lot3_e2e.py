@@ -1,13 +1,8 @@
-"""End-to-end PostgreSQL 18.3 regression tests for Lot 3 Reep v1 Hardening PN-99..PN-103 (GH #385 / VI-203).
+"""PostgreSQL 18.3 regression tests for the links that the retired Reep bridge left, PN-100..PN-103 (GH #385 / VI-203).
 
-Written FIRST (RED before implementation) per AGENTS.md testing discipline:
-  - PN-99 (P1-10): the precision audit (`F08`) leaves out the pairs made by Reep (`ops.provider_links.rule='reep_bridge'`).
   - PN-100 (P1-11): `rebind_reep_links_on_merge()` supersedes survivor's demoted active Reep link FIRST instead of
     inverting active/superseded when loser's key becomes current, and a match it names is never removed by a snapshot.
-  - PN-101 (P1-12): `_build_reep_index_impl()` delta-cache sets `subset_hit` on overlapping key sets (never leaking
-    unrequested cached keys) and uses copy-on-write (never mutating previously returned `ReepIndex` in-place).
-  - PN-102 (P2): `run_sync` logs `sync_complete` with `status="degraded"` (never `"ok"`) & CLI returns exit 1 when
-    Reep degrades; 12 FIFA/ISO-3 country mappings + `GBR`/`ENG` alignment; ascending `vega_tid` Stage 0 lock order.
+  - PN-102 (P2): 12 FIFA/ISO-3 country mappings + `GBR`/`ENG` alignment.
   - PN-103 (P2): `transfermarkt.Reader` caches `_has_reep_links()`, avoids duplicate `player_of` lookups, mirrors
     `quarantine()` into `ops.reep_links`, and clears stale quarantined club in `move_changes()`.
 
@@ -16,15 +11,10 @@ Run against disposable PG 18.3:
     PYTHONPATH=backend:backend/tests python3 -m unittest -v test_reep_audit_lot3_e2e
 """
 
-from contextlib import redirect_stdout
 from datetime import date
-import hashlib
-import io
-import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -34,89 +24,16 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 try:
     import psycopg
-    import pyarrow as pa
-    import pyarrow.parquet as pq
 except ImportError:
     psycopg = None
-    pa = None
-    pq = None
 
 from template_base import fresh, is_disposable_local_dsn  # noqa: E402
 
 DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
 
 
-def _write_reep_snapshot(base_dir: Path, *, entities: list[dict], bridges: list[dict], overlays: list[dict] | None = None):
-    """Build a valid pinned Reep Parquet snapshot directory with manifest + SHA256."""
-    base_dir.mkdir(parents=True, exist_ok=True)
-    e_cols = {
-        "reep_id": pa.array([r["reep_id"] for r in entities], type=pa.string()),
-        "entity_type": pa.array([r["entity_type"] for r in entities], type=pa.string()),
-        "canonical_name": pa.array([r.get("display_name", "Entity") for r in entities], type=pa.string()),
-        "country": pa.array([r.get("country_code") for r in entities], type=pa.string()),
-        "gender": pa.array([r.get("gender") for r in entities], type=pa.string()),
-    }
-    def _ns(r):
-        if "namespace" in r:
-            return r["namespace"]
-        if r["provider"] == "transfermarkt":
-            return "spieler" if r["entity_type"] == "player" else "verein"
-        if r["provider"] == "opta" and r["entity_type"] == "player":
-            return "person"
-        return r["entity_type"]
-
-    b_cols = {
-        "reep_id": pa.array([r["reep_id"] for r in bridges], type=pa.string()),
-        "entity_type": pa.array([r["entity_type"] for r in bridges], type=pa.string()),
-        "provider": pa.array([r["provider"] for r in bridges], type=pa.string()),
-        "namespace": pa.array([_ns(r) for r in bridges], type=pa.string()),
-        "external_id": pa.array([r["external_id"] for r in bridges], type=pa.string()),
-    }
-    ov = overlays or []
-    o_cols = {
-        "reep_id": pa.array([r["reep_id"] for r in ov], type=pa.string()),
-        "entity_type": pa.array([r["entity_type"] for r in ov], type=pa.string()),
-        "qid": pa.array([r["qid"] for r in ov], type=pa.string()),
-    }
-    r_cols = {
-        "from_id": pa.array([], type=pa.string()),
-        "to_id": pa.array([], type=pa.string()),
-    }
-    pq.write_table(pa.table(e_cols), base_dir / "entities.parquet")
-    pq.write_table(pa.table(b_cols), base_dir / "bridges.parquet")
-    pq.write_table(pa.table(o_cols), base_dir / "overlay_links.parquet")
-    pq.write_table(pa.table(r_cols), base_dir / "redirects.parquet")
-
-    files_meta = {}
-    file_paths = {}
-    h_all = hashlib.sha256()
-    for fname in ("entities.parquet", "bridges.parquet", "overlay_links.parquet", "redirects.parquet"):
-        p = base_dir / fname
-        raw = p.read_bytes()
-        sha = hashlib.sha256(raw).hexdigest()
-        files_meta[fname] = {"sha256": sha, "size": len(raw)}
-        file_paths[fname] = p
-        h_all.update(f"{fname}:{sha}\n".encode())
-    manifest = {
-        "stamp": "2026-12-04.1",
-        "files": files_meta,
-    }
-    (base_dir / "release.json").write_text(json.dumps(manifest))
-    from vega.panna.reep import ReepReleaseFiles
-
-    return ReepReleaseFiles(
-        directory=base_dir,
-        stamp="2026-12-04.1",
-        release_sha256=h_all.hexdigest(),
-        is_ephemeral=False,
-        verified_pin=True,
-        latest_mode=False,
-        files=file_paths,
-    )
-
-
-class Lot3StaticAndCacheTest(unittest.TestCase):
-    """Non-DB contract checks for PN-101 (delta-cache) and PN-102 (12 FIFA/ISO-3 codes)."""
+class Lot3StaticTest(unittest.TestCase):
+    """Non-DB contract checks for PN-100 (status reasons) and PN-102 (12 FIFA/ISO-3 codes)."""
 
     def test_pn102_twelve_missing_fifa_iso3_codes_and_uk_alignment(self):
         from vega.panna import reep
@@ -162,55 +79,9 @@ class Lot3StaticAndCacheTest(unittest.TestCase):
                                 )
         self.assertGreater(found, 0, "The scan found no Reep status_reason call site")
 
-    @unittest.skipUnless(pa is not None and pq is not None, "pyarrow required")
-    def test_pn101_delta_cache_subset_hit_and_copy_on_write_immutability(self):
-        """PN-101: overlapping delta request {k2, k3} after {k1, k2} must NOT leak k1 and must NOT mutate call-1 index in-place."""
-        from vega.panna import reep
-
-        reep.clear_reep_index_cache()
-        with tempfile.TemporaryDirectory() as td:
-            rf = _write_reep_snapshot(
-                Path(td) / "snap",
-                entities=[
-                    {"reep_id": "rp_1", "entity_type": "player", "display_name": "P One"},
-                    {"reep_id": "rp_2", "entity_type": "player", "display_name": "P Two"},
-                    {"reep_id": "rp_3", "entity_type": "player", "display_name": "P Three"},
-                ],
-                bridges=[
-                    {"reep_id": "rp_1", "entity_type": "player", "provider": "opta", "external_id": "optap0000000000000000001"},
-                    {"reep_id": "rp_1", "entity_type": "player", "provider": "transfermarkt", "external_id": "10001"},
-                    {"reep_id": "rp_2", "entity_type": "player", "provider": "opta", "external_id": "optap0000000000000000002"},
-                    {"reep_id": "rp_2", "entity_type": "player", "provider": "transfermarkt", "external_id": "10002"},
-                    {"reep_id": "rp_3", "entity_type": "player", "provider": "opta", "external_id": "optap0000000000000000003"},
-                    {"reep_id": "rp_3", "entity_type": "player", "provider": "transfermarkt", "external_id": "10003"},
-                ],
-            )
-            idx1 = reep.build_reep_index(rf, candidate_keys={"player": {"opta": {"optap0000000000000000001", "optap0000000000000000002"}}})
-            self.assertEqual(idx1.resolve_1to1("player", "opta", "optap0000000000000000001", "transfermarkt"), ("rp_1", "10001"))
-            self.assertEqual(idx1.resolve_1to1("player", "opta", "optap0000000000000000002", "transfermarkt"), ("rp_2", "10002"))
-            self.assertIsNone(idx1.resolve_1to1("player", "opta", "optap0000000000000000003", "transfermarkt"))
-
-            # Overlapping delta request: asks ONLY for {op_2, op_3} (diff={op_3}, omitted={op_1})!
-            idx2 = reep.build_reep_index(rf, candidate_keys={"player": {"opta": {"optap0000000000000000002", "optap0000000000000000003"}}})
-            # 1) subset_hit MUST project away unrequested op_1!
-            self.assertIsNone(
-                idx2.resolve_1to1("player", "opta", "optap0000000000000000001", "transfermarkt"),
-                "PN-101: overlapping delta request must project out unrequested cached key op_1",
-            )
-            self.assertEqual(idx2.resolve_1to1("player", "opta", "optap0000000000000000002", "transfermarkt"), ("rp_2", "10002"))
-            self.assertEqual(idx2.resolve_1to1("player", "opta", "optap0000000000000000003", "transfermarkt"), ("rp_3", "10003"))
-            # 2) Copy-on-write: idx1 returned to earlier caller MUST NOT have been mutated in-place with op_3!
-            self.assertIsNone(
-                idx1.resolve_1to1("player", "opta", "optap0000000000000000003", "transfermarkt"),
-                "PN-101: earlier caller's ReepIndex must NOT be mutated in-place by subsequent delta refresh",
-            )
-            self.assertIsNot(idx1, idx2)
-        reep.clear_reep_index_cache()
-
-
 @unittest.skipUnless(
-    DSN and psycopg is not None and pa is not None,
-    "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg+pyarrow installed to run Lot 3 PG 18.3 E2E",
+    DSN and psycopg is not None,
+    "Set VEGA_V2_PANNADATA_E2E_DSN with psycopg installed to run Lot 3 PG 18.3 E2E",
 )
 class Lot3ReepPostgresE2ETest(unittest.TestCase):
     @classmethod
@@ -260,37 +131,6 @@ class Lot3ReepPostgresE2ETest(unittest.TestCase):
                     (prov, key, pid),
                 )
         return pid
-
-    def test_pn99_the_precision_audit_leaves_out_the_pairs_reep_made(self):
-        """PN-99 (F08): a pair that Reep linked would agree with Reep, so the audit counts it apart."""
-        from vega.panna import reep
-
-        self._reset()
-        with tempfile.TemporaryDirectory() as td:
-            rf = _write_reep_snapshot(
-                Path(td) / "reep99",
-                entities=[
-                    {"reep_id": "rp_own", "entity_type": "player", "display_name": "Own Link", "gender": "men"},
-                    {"reep_id": "rp_made", "entity_type": "player", "display_name": "Reep Link", "gender": "men"},
-                ],
-                bridges=[
-                    {"reep_id": "rp_own", "entity_type": "player", "provider": "opta", "external_id": "optap9900000000000000001"},
-                    {"reep_id": "rp_own", "entity_type": "player", "provider": "transfermarkt", "external_id": "20001"},
-                    {"reep_id": "rp_made", "entity_type": "player", "provider": "opta", "external_id": "optap9900000000000000002"},
-                    {"reep_id": "rp_made", "entity_type": "player", "provider": "transfermarkt", "external_id": "20002"},
-                ],
-            )
-            idx = reep.build_reep_index(rf)
-            self._mk_player("Own Link", okey="optap9900000000000000001", tm_key="20001")
-            made = self._mk_player("Reep Link", okey="optap9900000000000000002", tm_key="20002")
-            self.db.execute(
-                """INSERT INTO ops.reep_links(entity_type, target_provider, target_key, entity_id, reep_id,
-                                              release_stamp, release_sha256, direction, anchor_tier, anchor_provider, anchor_key, status)
-                   VALUES ('player', 'opta', 'optap9900000000000000002', %s, 'rp_made', '2026-12-04.1', %s, 'forward', 'tier0a', 'transfermarkt', '20002', 'active')""",
-                (made, "a" * 64),
-            )
-            tier0a = reep.run_reep_audit(self.db, idx)["precision"]["player"]["tier0a"]
-            self.assertEqual((tier0a["checked"], tier0a["excluded_reep_created_count"]), (1, 1), tier0a)
 
     def test_pn100_rebind_survivor_demotion_inversion_and_delete_hooks(self):
         """PN-100: rebind_reep_links_on_merge supersedes demoted survivor Reep link instead of inverting; a snapshot never removes a match ops.reep_links names."""
@@ -377,36 +217,6 @@ class Lot3ReepPostgresE2ETest(unittest.TestCase):
             self.db.execute("SELECT entity_id, status, status_reason FROM ops.reep_links WHERE entity_type='player' AND target_key='op_new_promoted'").fetchone(),
             (p_h, "superseded", "wrong_homonym_tm_detached"),
         )
-
-    def test_pn102_degraded_reep_sync_logs_degraded_and_returns_nonzero(self):
-        """PN-102: run_sync(..., with_reep=True) logs sync_complete status='degraded' (never 'ok') and CLI returns exit code 1."""
-        from vega.panna import __main__ as panna_main
-        from vega.panna import sync as panna_sync
-
-        self._reset()
-        with tempfile.TemporaryDirectory() as td:
-            bad_dir = Path(td) / "bad_reep"
-            bad_dir.mkdir()
-            (bad_dir / "bridges.parquet").write_bytes(b"corrupt")
-            logs: list[dict] = []
-            orig_log = panna_sync._log
-
-            def _cap_log(event, **fields):
-                logs.append({"event": event, **fields})
-                return orig_log(event, **fields)
-
-            with patch.object(panna_sync, "_log", side_effect=_cap_log):
-                res = panna_sync.run_sync(self.db, assets=[], with_reep=True, reep_dir=bad_dir)
-            sc = [e for e in logs if e["event"] == "sync_complete"]
-            self.assertEqual(len(sc), 1, logs)
-            self.assertEqual(sc[0]["status"], "degraded", f"PN-102: sync_complete MUST log degraded, not ok: {sc[0]}")
-            self.assertEqual(sc[0]["reep_status"], "degraded", sc[0])
-            self.assertEqual(res["status"], "degraded")
-
-            out_buf = io.StringIO()
-            with patch.object(panna_main, "run_sync", return_value=res), redirect_stdout(out_buf):
-                rc = panna_main.main(["--mode", "sync", "--with-reep", "--reep-dir", str(bad_dir), "--database-url", DSN])
-            self.assertEqual(rc, 1, "PN-102: CLI --mode sync --with-reep must exit non-zero on degraded Reep")
 
     def test_pn103_transfermarkt_cache_single_player_of_quarantine_mirror_and_move_changes(self):
         """PN-103: Reader caches _has_reep_links(), avoids duplicate player_of, mirrors quarantine() to ops.reep_links, and clears stale quarantined club in move_changes()."""

@@ -6,7 +6,7 @@ stale snapshot must never clear the identity alarm. Recovery on a later pass
 must work even with no new assets. A failed asset or a lock cannot report a
 completed run. A manual replay must touch only squads. Operator audits report
 the evidence before and after the first snapshot without writes, downloads or
-scheduled events. Conflicting identity sources must fail before any DB access.
+scheduled events. Conflicting options must fail before any DB access.
 The protected baseline must exist before writes, survive the full batch and
 never leak batch settings to later work. Historical audits require both dates
 and a bounded span and must leave the baseline and checkpoints unchanged.
@@ -77,27 +77,22 @@ class NativeOptions(unittest.TestCase):
     def test_public_verification_never_runs_implicitly_in_sync_or_audit(self):
         with patch.object(cli.psycopg, "connect", side_effect=AssertionError("unexpected DB access")), \
                 redirect_stderr(io.StringIO()):
-            for args in (AUDIT, BASELINE, VERIFY, NATIVE, SCHEDULED, REPLAY, ["--mode", "sync", "--with-reep"]):
+            for args in (AUDIT, BASELINE, VERIFY, NATIVE, SCHEDULED, REPLAY, ["--mode", "sync"]):
                 with self.subTest(args=args):
                     self.assertEqual(cli.main([*args, "--verify-public-history"]), 1)
 
     def test_conflicting_inputs_stop_before_connecting(self):
         with patch.object(cli.psycopg, "connect", side_effect=AssertionError("unexpected DB access")), \
                 redirect_stderr(io.StringIO()):
-            for args in ([*SCHEDULED, "--with-reep"], [*NATIVE, "--reep-dir", "ignored"],
-                         [*NATIVE, "--replay-external"], [*NATIVE, "--no-reverse-tm"],
-                         [*SCHEDULED, "--dry-run"], [*SCHEDULED, "--only", "squads"],
+            for args in (["--mode", "sync", "--report-identity-separately"], [*SCHEDULED, "--dry-run"], [*SCHEDULED, "--only", "squads"],
                          [*SCHEDULED, "--force"], [*SCHEDULED, "--replay-squads"],
                          ["--mode", "sync", "--replay-squads"], ["--mode", "backfill", "--native-identity"],
-                         [*AUDIT, "--report-identity-separately"], [*AUDIT, "--with-reep"],
+                         [*AUDIT, "--report-identity-separately"],
                          [*BASELINE, "--dry-run"], [*VERIFY, "--native-identity"], REPLAY,
                          [*REPLAY, "--since", "2024-01-01", "--through", "2026-01-01"],
                          [*REPLAY, "--since", "2026-01-02", "--through", "2026-01-01"]):
                 with self.subTest(args=args):
                     self.assertEqual(cli.main(args), 1)
-            for key, value in (("VEGA_REEP_ENABLED", "true"), ("VEGA_REEP_DIR", "release")):
-                with patch.dict(os.environ, {key: value}):
-                    self.assertEqual(cli.main(SCHEDULED), 1)
 
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
@@ -170,9 +165,7 @@ class NativeSync(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.assets = {}
-        self.enterContext(patch.dict(os.environ, {"VEGA_REEP_ENABLED": "", "VEGA_REEP_DIR": "",
-                                                  "VEGA_PANNA_RECENT_DAYS": "60", "V2_CALC_DATABASE_URL": ""}))
-        self.enterContext(patch.object(sync, "verify_and_prepare_reep_dir", side_effect=AssertionError("Reep invoked")))
+        self.enterContext(patch.dict(os.environ, {"VEGA_PANNA_RECENT_DAYS": "60", "V2_CALC_DATABASE_URL": ""}))
         for tag, names in (("opta-latest", catalog.OPTA_CORE_ASSETS), ("fbref-latest", catalog.FBREF_ASSETS),
                            ("understat-latest", catalog.UNDERSTAT_ASSETS)):
             for name in names:
@@ -340,7 +333,7 @@ class NativeSync(unittest.TestCase):
 
         with patch("vega.panna.identity_guard.require_preserved", wraps=require_preserved) as check, \
                 redirect_stdout(io.StringIO()):
-            result = sync.run_sync(self.db, native_identity=True, scheduled=True, assets=list(self.assets.values()))
+            result = sync.run_sync(self.db, native_identity=True, assets=list(self.assets.values()))
         self.assertEqual(result["status"], "degraded")
         self.assertEqual(check.call_count, 2)
         self.assertFalse(self.db.execute("SELECT current_setting('vega.native_identity_batch',true)").fetchone()[0])
@@ -762,6 +755,40 @@ class NativeSync(unittest.TestCase):
         self.assets.pop("squads.parquet")
         self.assertEqual(self.invoke(), 1)
         self.assertEqual((self.markers, self.summary["status"]), ([], "partial"))
+
+    def test_incomplete_external_catalog_deferred_by_release_and_resumed(self):
+        # One new file per release. A release with a missing file waits, and the others still load.
+        changed = {"opta_events.parquet": "match_id", "metadata.parquet": "fbref_id", "understat_metadata.parquet": "understat_id"}
+        self.assertEqual(self.invoke(), 0)
+        for name, column in changed.items():
+            tag = self.assets[name]["release_tag"]
+            self.assets[name] = _asset_entry(tag, _write_parquet(self.root, name, {column: ["new-id"]}))
+        complete = dict(self.assets)
+        for missing, loaded in (
+            ({"opta_fixtures.parquet"}, []),
+            ({"passing.parquet", "understat_roster.parquet"}, ["opta_events.parquet"]),
+            ({"passing.parquet"}, ["understat_metadata.parquet"]),
+        ):
+            with self.subTest(missing=missing):
+                self.assets = {name: a for name, a in complete.items() if name not in missing}
+                self.assertEqual(self.invoke(), 1)
+                self.assertEqual((self.loaded, self.markers), (loaded, []))
+                self.assertEqual((self.summary["status"], self.summary["errors"]), ("partial", len(missing)))
+        self.assets = complete
+        self.assertEqual(self.invoke(), 0)
+        self.assertEqual((self.loaded, len(self.markers)), (["metadata.parquet"], 1))
+
+    def test_unavailable_cached_player_file_blocks_lineup_completion(self):
+        self.assertEqual(self.invoke(), 0)
+        before = self.checkpoints()
+        # The checkpoint of the players' file is still current, but the line-ups need its names.
+        self.assets["opta_players.parquet"]["path"] = str(self.root / "missing.parquet")
+        lineups = self.assets["opta_lineups.parquet"]
+        lineups["updated_at"], lineups["sha256"] = "2025-11-30T00:00:00Z", None
+        self.assertEqual(self.invoke(), 1)
+        self.assertEqual((self.loaded, self.markers), ([], []))
+        self.assertEqual([name for name, version in self.checkpoints().items() if before[name] != version], ["opta_lineups.parquet"])
+        self.assertEqual(self.db.execute("SELECT status FROM ops.panna_sync_state WHERE asset_name='opta_lineups.parquet'").fetchone(), ("error",))
 
     def test_manual_replay_ignores_changed_unrelated_assets(self):
         before = self.checkpoints()

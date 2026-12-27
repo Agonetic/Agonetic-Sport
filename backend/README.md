@@ -265,7 +265,7 @@ node --input-type=module -e "import {createReader} from './src/db.mjs'; import {
 
 Le pilote historique de la PR #53 reste disponible : `python -m vega.pilot --max-matches 1 --report work/pilot.md` (une clé `PITCHAPI_API_KEY` valide est exigée avant toute connexion ; au moins 0,5 s entre deux appels ; au plus 20 tentatives par match plus 20, reprises comprises, sauf `--max-requests`, 6 140 au plus : une saison entière).
 
-**Gestion des identités (tampon `ops.identity_review`, noms historiques, `old_id`, détournements de clubs, audit Reep)** : toutes les commandes `python -m vega.panna --mode review|resolve-item|entity-alias|unhijack-team|reep-audit` (en local et sur AWS Fargate) sont documentées dans [docs/IDENTITY_CLI.md](../docs/IDENTITY_CLI.md). Ne jamais coder de nouveaux alias de clubs en dur dans Python (les graines héritées sont dans `backend/vega/sources/data/team_aliases_seed.json`).
+**Gestion des identités (tampon `ops.identity_review`, noms historiques, `old_id`, détournements de clubs)** : toutes les commandes `python -m vega.panna --mode review|resolve-item|entity-alias|unhijack-team` (en local et sur AWS Fargate) sont documentées dans [docs/IDENTITY_CLI.md](../docs/IDENTITY_CLI.md). Ne jamais coder de nouveaux alias de clubs en dur dans Python (les graines héritées sont dans `backend/vega/sources/data/team_aliases_seed.json`).
 
 ## Tests
 

@@ -39,18 +39,6 @@ from .ingest import (
     load_xmetrics,
     read_players_bio_map,
 )
-from .reep import (
-    REEP_RELEASE_JSON_SHA256,
-    REEP_RELEASE_STAMP,
-    build_reep_index,
-    collect_db_candidate_keys,
-    record_reep_attribution,
-    require_opta_coverage,
-    stage_reverse_transfermarkt_reads,
-    promote_staged_reverse_transfermarkt,
-    generate_stub_merge_reviews,
-    verify_and_prepare_reep_dir,
-)
 
 
 def _log(event: str, **fields):
@@ -70,10 +58,6 @@ _REQUIRED_ASSETS = {
     "fbref-latest": FBREF_ASSETS,
     "understat-latest": UNDERSTAT_ASSETS,
 }
-
-
-def _uses_identity(tag: str, handler: str | None) -> bool:
-    return handler in _IDENTITY_HANDLERS or tag in ("fbref-latest", "understat-latest")
 
 
 def _native_unbound(conn, handler):
@@ -390,9 +374,6 @@ def _asset_is_current(
     sha256: str | None,
     updated_at: str | None,
     *,
-    reep_stamp: str | None = None,
-    replay_external: bool = False,
-    scheduled: bool = False,
     native_squads: bool = False,
 ) -> bool:
     row = conn.execute(
@@ -402,31 +383,13 @@ def _asset_is_current(
     if not row or row[0] != "ok":
         return False
     if native_squads:
-        # A plain or Reep checkpoint cannot vouch for a dated membership
+        # A plain checkpoint cannot vouch for a dated membership
         # snapshot. Require both the checkpoint and the same latest snapshot.
         from .native_identity import needs_native_squads
 
         if row[3] != _NATIVE_SQUADS or not row[1]:
             return False
         if needs_native_squads(conn, {"updated_at": updated_at, "sha256": sha256 or row[1]}):
-            return False
-    if reep_stamp and row[3] == _IDENTITY_PENDING:
-        return False
-    # Older tasks recorded plain "complete" during an outage. A verified replay
-    # replaces that checkpoint with the release stamp and is therefore one-shot.
-    if scheduled and reep_stamp and row[3] == "complete" and _uses_identity(release_tag, classify_asset(release_tag, name)):
-        return False
-    # PN-62 / P1-5: Allow targeted replay of frozen FBref/Understat assets when a newer Reep pin unlocks skipped rows.
-    # Parse exact token (avoiding substring prefix collisions like reep=2026-11-23.1 matching reep=2026-11-23.10!).
-    if release_tag in ("fbref-latest", "understat-latest") and reep_stamp:
-        import re as _re
-
-        ckpt = row[3] or ""
-        m_reep = _re.search(r"(?:^|[:;])reep=([^:;]+)(?:$|[:;])", ckpt)
-        ckpt_stamp = m_reep.group(1) if m_reep else None
-        if replay_external and ckpt_stamp != reep_stamp:
-            return False
-        if ckpt_stamp is not None and ckpt_stamp != reep_stamp:
             return False
     s_clean = (sha256 or "").strip()
     if s_clean:
@@ -495,28 +458,18 @@ def run_sync(
     only: set[str] | None = None,
     force: bool = False,
     dry_run: bool = False,
-    with_reep: bool = False,
-    reep_dir: Path | None = None,
-    reep_expected_stamp: str = REEP_RELEASE_STAMP,
-    reep_expected_sha256: str = REEP_RELEASE_JSON_SHA256,
-    replay_external: bool = False,
-    reep_reverse_tm: bool = False,
     recent_days: int | None = None,
-    scheduled: bool = False,
     native_identity: bool = False,
     replay_squads: bool = False,
 ) -> dict:
     """Discover (or consume) A+B+C+D PannaData assets and sync them incrementally into core.*."""
     t0 = time.monotonic()
-    env_reep_dir = os.environ.get("VEGA_REEP_DIR")
-    eff_reep_dir = Path(reep_dir) if reep_dir is not None else (Path(env_reep_dir) if env_reep_dir else None)
-    use_reep = bool(with_reep or eff_reep_dir is not None or os.environ.get("VEGA_REEP_ENABLED") == "1")
-    if native_identity and (use_reep or replay_external or reep_reverse_tm or only or dry_run or force
-                            or os.environ.get("VEGA_REEP_ENABLED", "").strip().lower() in ("true", "yes", "on")):
-        raise ValueError("Native identity requires a full sync without Reep or a targeted squads replay")
-    if replay_squads and (not native_identity or scheduled):
-        raise ValueError("Squad replay requires a manual native identity sync")
-    identity_source = "native" if native_identity else ("reep" if use_reep else "disabled")
+    if native_identity and (only or dry_run or force):
+        raise ValueError("Native identity requires a full sync or a targeted squads replay")
+    if replay_squads and not native_identity:
+        raise ValueError("Squad replay requires a native identity sync")
+    # Every summary keeps `reep_status`: the alarms of infra/aws/alerts.yaml count only the lines that carry it.
+    identity_source = "native" if native_identity else "disabled"
     # Advisory lock prevents overlapping Fargate tasks on the same RDS
     got_lock = conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]
     if not got_lock:
@@ -524,17 +477,13 @@ def run_sync(
             "status": "locked",
             "identity_source": identity_source,
             "identity_status": "locked",
-            "reep_status": ("locked" if use_reep else "disabled"),
+            "reep_status": "disabled",
             "assets_processed": 0,
             "assets_skipped": 0,
             "rows_written": 0,
             "errors": 0,
         }
 
-    reep_files = None
-    reep_index = None
-    reep_projected = False
-    opta_keys_added = False
     ephemeral_scratch: Path | None = None
     discovered_from_github = assets is None
     eff_token = token or os.environ.get("GITHUB_TOKEN")
@@ -558,7 +507,7 @@ def run_sync(
 
         errors = 0
         players_bio_asset = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_players"), None)
-        if scheduled or native_identity:
+        if native_identity:
             required = {"opta-latest": ("squads.parquet", "opta_players.parquet")} if replay_squads else _REQUIRED_ASSETS
             present = {(a["release_tag"], a["name"]) for a in assets}
             missing = [(tag, name) for tag, names in required.items() for name in names
@@ -571,7 +520,7 @@ def run_sync(
                 # of each other, but each must have its own complete set of files.
                 if "opta-latest" in incomplete:
                     return {"status": "partial", "identity_source": identity_source, "identity_status": "skipped",
-                            "reep_status": "disabled" if native_identity else "skipped", "errors": errors}
+                            "reep_status": "disabled", "errors": errors}
                 assets = [a for a in assets if a["release_tag"] not in incomplete]
         if replay_squads:
             # Player names are a verified read-only input. Never touch the
@@ -587,38 +536,6 @@ def run_sync(
         season_cache = {r[0] for r in conn.execute("SELECT id FROM core.seasons")}
         bio_map: dict[str, dict] = {}
         bio_options = {"native_identity": True} if native_identity else {}
-
-        def checked_index(candidates):
-            index = build_reep_index(reep_files, candidate_keys=candidates)
-            require_opta_coverage(index, required_kinds=("team", "player", "match") if scheduled else ())
-            return index
-
-        # Stage 0 Reep preparation strictly OUTSIDE any DB transaction; fail-soft on any error (PN-60).
-        if use_reep:
-            from .reep import _record_reep_load_state, reset_last_reep_load_state
-
-            reset_last_reep_load_state()
-            try:
-                reep_files = verify_and_prepare_reep_dir(
-                    reep_dir=eff_reep_dir,
-                    scratch_dir=scratch,
-                    expected_stamp=reep_expected_stamp,
-                    expected_release_sha256=reep_expected_sha256,
-                )
-                bridges_size = reep_files.files["bridges.parquet"].stat().st_size
-                if bridges_size > 20 * 1024 * 1024:
-                    cands = collect_db_candidate_keys(conn)
-                    reep_index = checked_index(cands)
-                    reep_projected = True
-                else:
-                    reep_index = checked_index(None)
-                if not dry_run:
-                    record_reep_attribution(conn, reep_files)
-            except Exception as exc:
-                _record_reep_load_state("degraded", error=f"{type(exc).__name__}: {str(exc)[:200]}")
-                _log("reep_load_warn", detail=str(exc)[:300])
-                reep_index = None
-                reep_projected = False
 
         def _ensure_bio_map():
             nonlocal bio_map, players_bio_asset
@@ -640,7 +557,7 @@ def run_sync(
             except PannaIntegrityError:
                 raise
             except Exception as exc:
-                if scheduled or native_identity:
+                if native_identity:
                     raise
                 _log("bio_preload_warn", detail=str(exc)[:300])
             finally:
@@ -675,9 +592,6 @@ def run_sync(
                 name,
                 asset.get("sha256"),
                 asset.get("updated_at"),
-                reep_stamp=(reep_index.stamp if reep_index is not None else None),
-                replay_external=replay_external,
-                scheduled=scheduled,
                 native_squads=native_squads,
             )
             if native_reconcile and not dry_run:
@@ -718,10 +632,9 @@ def run_sync(
             # The second pass remains limited to unsettled facts. Plain stats
             # checkpoints are normal after a native import, not a replay flag.
             recover_identities = False
-            if asset_recent_days and (native_identity or reep_index is not None):
-                recover_plain = native_reconcile if native_identity else scheduled
+            if asset_recent_days and native_identity:
                 recover_identities = (late_evidence or prev_row[1] == _IDENTITY_PENDING
-                                      or (recover_plain and prev_row[1] == "complete"))
+                                      or (native_reconcile and prev_row[1] == "complete"))
             asset_cutoff = sync_started_at
 
             _log("asset_start", release=tag, asset=name, handler=handler, dry_run=dry_run, identity_only=identity_only)
@@ -752,33 +665,19 @@ def run_sync(
                     verified_asset = {**asset, "sha256": persisted_sha, "size": mat[3]}
                 t_asset = time.monotonic()
 
-                # Refresh projected Reep index before external loaders if Opta handlers added new Opta keys
-                if reep_projected and opta_keys_added and reep_files is not None and tag in ("fbref-latest", "understat-latest"):
-                    try:
-                        cands = collect_db_candidate_keys(conn)
-                        reep_index = checked_index(cands)
-                        opta_keys_added = False
-                    except Exception as exc:
-                        _record_reep_load_state("degraded", error=f"{type(exc).__name__}: {str(exc)[:200]}")
-                        reep_projected = False
-                        reep_index = None
-                        _log("reep_refresh_warn", detail=str(exc)[:300])
-
                 if handler == "opta_fixtures":
                     r_proc, r_writ, info = load_fixtures(
-                        conn, local_path, country_cache, season_cache, dry_run=dry_run, reep_index=reep_index,
+                        conn, local_path, country_cache, season_cache, dry_run=dry_run,
                         verified_asset=verified_asset if discovered_from_github and not identity_only else None,
                         identity_only=identity_only,
                     )
                     details[name] = info
-                    opta_keys_added = True
                 elif dry_run:
                     r_proc, r_writ = 0, 0
                 elif handler == "opta_players":
                     r_proc, r_writ, bio_map = load_players_bio(conn, local_path, country_cache, **bio_options)
                     if native_identity and not bio_map:
                         raise PannaIntegrityError("NATIVE_PLAYERS_EMPTY")
-                    opta_keys_added = True
                 elif native_squads:
                     _ensure_bio_map()
                     squad_asset = verified_asset
@@ -793,13 +692,11 @@ def run_sync(
                         local_path,
                         bio_map,
                         country_cache,
-                        reep_index=reep_index,
                         recover_identities=recover_identities,
                         identity_only=identity_only,
                         recent_days=asset_recent_days,
                         sync_started_at=asset_cutoff,
                     )
-                    opta_keys_added = True
                 elif handler == "opta_events":
                     r_proc, r_writ = load_events(
                         conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff,
@@ -824,12 +721,10 @@ def run_sync(
                         local_path,
                         bio_map,
                         country_cache,
-                        reep_index=reep_index,
                         recover_identities=recover_identities,
                         recent_days=asset_recent_days,
                         sync_started_at=asset_cutoff,
                     )
-                    opta_keys_added = True
                     # The last file to say on which side a goal counts, and the only one in a match with little coverage (PN-158).
                     details[name], changed = load_goal_figures(conn, local_path)
                     details[name]["settled"] = settle_scores(conn, changed, recent_days=asset_recent_days)
@@ -847,16 +742,14 @@ def run_sync(
                     details[name] = settle_opta_halves(conn, halves, calc_conn=calc_conn)
                     _log("halves_settled", asset=name, **details[name])
                 elif tag == "fbref-latest":
-                    r_proc, r_writ = load_fbref_asset(conn, name, local_path, reep_index=reep_index)
+                    r_proc, r_writ = load_fbref_asset(conn, name, local_path)
                 elif tag == "understat-latest":
-                    r_proc, r_writ = load_understat_asset(conn, name, local_path, reep_index=reep_index)
+                    r_proc, r_writ = load_understat_asset(conn, name, local_path)
                 else:
                     r_proc, r_writ = 0, 0
 
                 if not dry_run:
-                    ckpt = f"complete:reep={reep_index.stamp}" if reep_index is not None else "complete"
-                    if use_reep and reep_index is None and _uses_identity(tag, handler):
-                        ckpt = _IDENTITY_PENDING
+                    ckpt = "complete"
                     if native_squads:
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
@@ -892,19 +785,6 @@ def run_sync(
                 errors += 1
                 _log("shoot_outs_error", error_code=type(exc).__name__.upper()[:60], detail=str(exc)[:300])
 
-        if reep_index is not None and reep_reverse_tm and not dry_run and not conn.closed:
-            try:
-                if reep_projected and opta_keys_added and reep_files is not None:
-                    cands = collect_db_candidate_keys(conn)
-                    reep_index = checked_index(cands)
-                    opta_keys_added = False
-                details["reep_reverse_tm_staged"] = stage_reverse_transfermarkt_reads(conn, reep_index)
-                details["reep_reverse_tm_promoted"] = promote_staged_reverse_transfermarkt(conn, reep_index)
-                details["reep_stub_merge_reviews"] = generate_stub_merge_reviews(conn, reep_index)
-            except Exception as exc:
-                _record_reep_load_state("degraded", error=f"{type(exc).__name__}: {str(exc)[:200]}")
-                _log("reep_reverse_tm_warn", detail=str(exc)[:300])
-
         if not dry_run and not conn.closed:
             try:
                 details["match_reports"] = apply_reports(conn)  # those read since the last sync (PN-177)
@@ -914,20 +794,7 @@ def run_sync(
                 _log("match_reports_error", error_code=type(exc).__name__.upper()[:60], detail=str(exc)[:300])
 
         sync_status = "ok" if errors == 0 else "partial"
-        reep_status = "disabled"
-        reep_error = None
-        if use_reep:
-            from .reep import get_last_reep_load_state
-
-            load_state = get_last_reep_load_state()
-            if load_state.get("status") == "ok" and reep_index is not None:
-                reep_status = "ok"
-            else:
-                reep_status = "degraded"
-                reep_error = load_state.get("error") or ("reep_index_unavailable" if reep_index is None else None)
-                if sync_status == "ok":
-                    sync_status = "degraded"
-        identity_status = reep_status
+        identity_status = "disabled"
         evidence = {}
         if native_identity:
             identity_status = "skipped"
@@ -946,7 +813,7 @@ def run_sync(
             "status": sync_status,
             "identity_source": identity_source,
             "identity_status": identity_status,
-            "reep_status": reep_status,
+            "reep_status": "disabled",
             "assets_processed": processed,
             "assets_skipped": skipped,
             "rows_written": total_written,
@@ -955,15 +822,11 @@ def run_sync(
             "recent_days": eff_recent_days,
             "details": details,
         }
-        if reep_error is not None:
-            summary["reep_error"] = reep_error
         if native_identity:
             summary["identity_evidence"] = evidence
         _log("sync_complete", **{k: v for k, v in summary.items() if k != "details"})
         return summary
     finally:
-        if reep_files is not None and reep_files.is_ephemeral:
-            shutil.rmtree(reep_files.directory, ignore_errors=True)
         if ephemeral_scratch is not None:
             shutil.rmtree(ephemeral_scratch, ignore_errors=True)
         if not conn.closed:

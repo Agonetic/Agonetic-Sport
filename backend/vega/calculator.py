@@ -8,6 +8,7 @@ scope was being computed; a newer correction therefore always triggers another p
 import contextlib
 import re
 import time
+from itertools import batched
 
 import psycopg
 from psycopg import pq
@@ -656,6 +657,16 @@ def flush_deferred_rollups(
     return flushed
 
 
+def _write_in_order(conn, query, rows):
+    """Keep the collector's lock order. Wait for replies in bounded groups inside the edition transaction."""
+    for group in batched(rows, 128):
+        # Exiting each pipeline checks all replies before the next group, cohorts or in-memory bookkeeping.
+        pipeline = len(group) > 1 and psycopg.Pipeline.is_supported()
+        with conn.pipeline() if pipeline else contextlib.nullcontext():
+            for params in group:
+                conn.execute(query, params)
+
+
 def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
     """Drain ops.dirty_scopes; returns the number of scopes processed.
 
@@ -723,13 +734,12 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                         (cs,),
                     )
             # In the collector's order of marking (store.dirty_scope_order), never oldest first.
-            for ident, kind, player, team, _, revision in sorted(
-                work["rows"], key=lambda row: dirty_scope_order(row[1], row[2], row[3])
-            ):
-                # Cleared only if no newer correction arrived meanwhile.
-                conn.execute(
-                    "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s", (ident, revision)
-                )
+            work["rows"].sort(key=lambda row: dirty_scope_order(row[1], row[2], row[3]))
+            # Cleared only if no newer correction arrived meanwhile.
+            _write_in_order(
+                conn, "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s",
+                ((ident, revision) for ident, _, _, _, _, revision in work["rows"]),
+            )
             # The edition's cohorts (its league, Europe) are recalculated next, debounced.
             from .models import mark_cohorts
 
@@ -737,13 +747,13 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
             published = {("competition_season", cs)} | {("team", t) for t in work["teams"]} | {
                 ("player", p) for p, _ in work["players"]
             }
-            for kind, ident in sorted(published):
-                conn.execute(
-                    """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
-                       VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
-                       DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
-                    (kind, ident),
-                )
+            _write_in_order(
+                conn,
+                """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
+                   VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
+                   DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
+                sorted(published),
+            )
             processed += len(work["rows"])
             whole += work["full"]
             if deferred_rollups is not None:

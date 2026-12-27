@@ -448,7 +448,12 @@ test("unsupported groups fall back, refusals and outages never multiply or seed 
       old ? ids.length : 0,
       String(status),
     );
-    assert.equal(calls.length, old ? 2 + ids.length : 2, String(status));
+    // A server error is asked once more per group, a refusal or a throttle never.
+    assert.equal(
+      calls.length,
+      old ? 2 + ids.length : status === 500 ? 4 : 2,
+      String(status),
+    );
     if (!old) {
       assert.equal(resources.cachedResource(keyOf(ids[0])), undefined);
       assert.deepEqual(
@@ -517,16 +522,45 @@ test("one refusal cannot take every forecast from a small day", async (t) => {
       day.filter((m) => m.before).map((m) => m.id),
       ids.slice(n / 2),
     );
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, n === 2 ? 2 : 3);
   }
+});
+
+test("one isolated failure takes no forecast from the day", async (t) => {
+  // 503 without Retry-After is the read API's word for any failure of its base.
+  for (const status of [500, 502, 503, 504]) {
+    const ids = idsOf(40);
+    let failed = false;
+    const { calls, load } = finishedDay(t, (asked) => {
+      if (failed || !asked.includes(ids[0])) return;
+      failed = true;
+      return Response.json({}, { status });
+    });
+    const day = await load(ids);
+    assert.deepEqual(
+      day.map((m) => m.before),
+      ids.map((id) => curve(id).points[0]),
+    );
+    assert.equal(calls.length, 4);
+  }
+});
+
+test("an outage is not asked twice for every group", async (t) => {
+  const { calls, load } = finishedDay(t, () =>
+    Response.json({}, { status: 503 }),
+  );
+  const day = await load(idsOf(80));
+  assert.equal(day.filter((m) => m.before).length, 0);
+  // Five groups, two at a time: the first two alone are asked again.
+  assert.equal(calls.length, 7);
 });
 
 test("the next day read retries only the failed group", async (t) => {
   const ids = idsOf(40);
-  let failed = false;
+  let failed = 0;
   const { calls, load } = finishedDay(t, (asked) => {
-    if (!failed && asked.includes(ids[0])) {
-      failed = true;
+    if (failed < 2 && asked.includes(ids[0])) {
+      failed++;
       return Response.json({}, { status: 500 });
     }
   });
@@ -540,7 +574,7 @@ test("the next day read retries only the failed group", async (t) => {
     next.map((m) => m.before),
     ids.map((id) => curve(id).points[0]),
   );
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.deepEqual(calls.at(-1).ids, ids.slice(0, 16));
 });
 

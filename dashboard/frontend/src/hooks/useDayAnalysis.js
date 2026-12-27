@@ -49,7 +49,8 @@ const answered = (id, value) =>
 function playedMatches(ids, signal, before) {
   // Split small days too, so one refused request cannot take every forecast away.
   const size = Math.min(16, Math.ceil(ids.length / 2));
-  let legacy = false;
+  let legacy = false,
+    down = false;
   async function together(misses) {
     const needed = misses.filter(
       (m) => !m.signal.aborted && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(m.id),
@@ -61,12 +62,22 @@ function playedMatches(ids, signal, before) {
       if (needed.every((m) => m.signal.aborted)) controller.abort();
     };
     for (const m of needed) m.signal.addEventListener("abort", leave);
-    try {
-      const result = await json(
+    const ask = () =>
+      json(
         "/api/forecasts/live?" +
           new URLSearchParams({ matches: needed.map((m) => m.id).join() }),
         { signal: controller.signal },
       );
+    try {
+      // One failure would take up to sixteen forecasts out of the day's figures: the group is
+      // asked once more. Never after a refusal or a throttle, nor once the API failed twice.
+      const result = await ask().catch((error) => {
+        if (down || error.throttled || !(error.status >= 500)) throw error;
+        return ask().catch((again) => {
+          down = true;
+          throw again;
+        });
+      });
       if (result?.matches) return result.matches;
     } catch (error) {
       // An older API refuses the parameter. Never multiply a throttle or a server failure.

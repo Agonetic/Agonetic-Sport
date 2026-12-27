@@ -1213,8 +1213,13 @@ def uefa_order(members, results, rng, rank=None):
     points, goal difference and goals of their own matches, again among those still level; then overall goal
     difference, goals, away goals, wins, away wins; then the disciplinary points (the sources give no cards: left
     out); then the access list (`rank`: {team: position}, the 2024–25 final ranking); a tie left after all is drawn."""
+    _, parts = _uefa_standings(members, results)
+    return _uefa_draw(parts, rng, rank or {})
+
+
+def _uefa_standings(members, results):
+    """The table and the ordered groups of teams before the access list and the draw."""
     overall = group_table(members, results)
-    rank = rank or {}
 
     def split(teams, key):
         parts = defaultdict(list)
@@ -1224,15 +1229,44 @@ def uefa_order(members, results, rng, rank=None):
 
     def level(teams):
         if len(teams) < 2:
-            return list(teams)
+            return [(teams, False)]
         own = group_table(teams, [g for g in results if g[0] in teams and g[1] in teams])
         parts = split(teams, lambda t: tuple(own[t][:3]))
         if len(parts) > 1:
-            return [team for part in parts for team in level(part)]
+            return [block for part in parts for block in level(part)]
         parts = split(teams, lambda t: (overall[t][1], overall[t][2], overall[t][3], overall[t][4], overall[t][5]))
-        return [team for part in parts for team in sorted(part, key=lambda t: (rank.get(t, len(ACCESS_LIST) + 1), rng.random()))]
+        return [(part, True) for part in parts]
 
-    return [team for part in split(members, lambda t: overall[t][0]) for team in level(part)]
+    return overall, [block for part in split(members, lambda t: overall[t][0]) for block in level(part)]
+
+
+def _uefa_draw(parts, rng, rank):
+    # Keep a draw per team at this step, even for a singleton or a tie settled by the access list.
+    # The matches that follow read the same generator.
+    order = []
+    for teams, draw in parts:
+        if draw:
+            teams = sorted(teams, key=lambda t: (rank.get(t, len(ACCESS_LIST) + 1), rng.random()))
+        order.extend(teams)
+    return order
+
+
+def _nations_standings(groups, match, rng, rank):
+    """A completed group's scores and head-to-head splits hold for every replay. Its draws do not."""
+    names = sorted(groups)
+    fixed = {name: _uefa_standings(g["members"], g["results"]) for name, g in groups.items() if not g["fixtures"]}
+
+    def replay(now):
+        for name in names:
+            if name in fixed:
+                table, parts = fixed[name]
+            else:
+                g = groups[name]
+                results = g["results"] + [(h, a, *match(h, a, now)) for h, a in g["fixtures"]]
+                table, parts = _uefa_standings(g["members"], results)
+            yield name, _uefa_draw(parts, rng, rank), table
+
+    return replay
 
 
 def _nations_ties(draws, rng, tie, final):
@@ -1290,6 +1324,7 @@ def simulate_nations(groups, model, strengths, *, knockout, draws=None, simulati
     rng = random.Random(seed)
     match, tie, final = _knockout_play(rng, model)
     _, _, last_eight = _nations_ties(draws or {}, rng, tie, final)
+    standings = _nations_standings(groups, match, rng, {})
     teams = sorted({t for g in groups.values() for t in g["members"]})
     keys = ["first", "second", "third", "fourth"] + (["qf", "sf", "final", "win"] if knockout else [])
     reached = {t: dict.fromkeys(keys, 0) for t in teams}
@@ -1297,10 +1332,7 @@ def simulate_nations(groups, model, strengths, *, knockout, draws=None, simulati
     for _ in range(simulations):
         now = {t: strengths[t] + (rng.gauss(0.0, reach) if reach else 0.0) for t in teams}
         winners, runners = [], []
-        for name in sorted(groups):
-            g = groups[name]
-            results = g["results"] + [(h, a, *match(h, a, now)) for h, a in g["fixtures"]]
-            order = uefa_order(g["members"], results, rng)
+        for name, order, _ in standings(now):
             for k, team in enumerate(order[:4]):
                 reached[team][places[k]] += 1
             winners.append((name, order[0]))
@@ -1384,6 +1416,7 @@ def simulate_nations_season(leagues, model, strengths, *, rank=None, simulations
     match, tie, final = _knockout_play(rng, model)
     rank = rank or {}
     legs_of, pair, last_eight = _nations_ties(leagues.get("A", {}).get("draws", {}), rng, tie, final)
+    standings = {lg: _nations_standings(data["groups"], match, rng, rank) for lg, data in leagues.items()}
     teams = sorted({t for lg in leagues.values() for g in lg["groups"].values() for t in g["members"]})
     keys = ["first", "second", "third", "fourth", "stay", "barrage", "relegated", "promoted", "next_a", "next_b", "next_c"]
     reached = {t: dict.fromkeys(keys + (["qf", "sf", "final", "win"] if any(t in g["members"] for g in leagues["A"]["groups"].values()) else []), 0)
@@ -1397,18 +1430,12 @@ def simulate_nations_season(leagues, model, strengths, *, rank=None, simulations
 
     for _ in range(simulations):
         now = {t: strengths[t] + (rng.gauss(0.0, reach) if reach else 0.0) for t in teams}
-        orders, tables = {}, {}
-        for league, lg in leagues.items():
-            for name in sorted(lg["groups"]):
-                g = lg["groups"][name]
-                results = g["results"] + [(h, a, *match(h, a, now)) for h, a in g["fixtures"]]
-                order = uefa_order(g["members"], results, rng, rank)
-                orders[(league, name)] = order
-                tables[(league, name)] = group_table(g["members"], results)
+        orders = {lg: list(replay(now)) for lg, replay in standings.items()}
+        for groups in orders.values():
+            for _, order, _ in groups:
                 for k, team in enumerate(order[:4]):
                     reached[team][places[k]] += 1
-        at = lambda league, k: [(name, orders[(league, name)][k], tables[(league, name)][orders[(league, name)][k]])
-                                for (lg, name) in sorted(orders) if lg == league and len(orders[(league, name)]) > k]
+        at = lambda league, k: [(name, order[k], table[order[k]]) for name, order, table in orders.get(league, ()) if len(order) > k]
         nxt = {}
         # League A: quarter-finals and Final Four.
         winners, runners = at("A", 0), at("A", 1)

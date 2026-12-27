@@ -416,3 +416,10 @@ No source of the matches gives the score of a shoot-out: on 24 December 2026 the
 - **PN-196**. The nightly import settles the matches of the first source whatever files it has, and even with none; an error there does not stop the rest. It writes nothing on the second night. A new 90-minute score, or a decision, clears the deduced scores of an Opta match, the shoot-out's too.
 - **PN-197**. The scorers' figures come from `ops.opta_goal_figures` for every match it holds, and from `core.player_match_stats` for the others only. The second table can keep a row under a player whose identity was corrected since: he adds a goal nobody scored, and at least 30 matches kept the 90-minute score for it.
 - **PN-198**. The backfills read the database only, under the sync's lock, by chunks, with the same counts under `--dry-run`, and write nothing the second time: `--mode repair-opta-extra-time` for the matches Opta alone covers, `--mode repair-shoot-outs` for the others.
+
+## 26. The seasons a window of days touches
+
+The nightly import proves a new club or player with other sources' recent matches. Those are read season by season, and a season is not a year: a calendar-year league (Brazil, Sweden, Norway) files its 2027 matches under 2027 from January, while the others play 2026 until June. Tests: `backend/tests/test_panna_native_validation_e2e.py`.
+
+- **PN-199**. A window of days reads every season it can touch (`native_identity.seasons_played`), never the two around today. From 1 January the 540 days of a club's meetings would have lost the autumn of the season before last; from January to June the 60 days of line-ups missed the calendar-year leagues, and in July the end of the season just over. Nothing false was linked: new clubs and players waited longer.
+- **PN-200**. A line-up of a calendar-year league wakes the players who wait for it, in spring too: the fingerprint of the evidence covers the year's own season beside the one the other leagues still play. It does not change on 1 January by itself, so no file is read again for nothing.

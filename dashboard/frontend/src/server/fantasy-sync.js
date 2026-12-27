@@ -27,6 +27,8 @@ import { foldText } from "../services/fold-text.js";
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const SEARCH_CONCURRENCY = 4;
 const UPSTREAM_TIMEOUT_MS = 10000;
+/** What searches in a row without an answer may cost a roster before it stops asking. */
+const SEARCH_PATIENCE_MS = 5000;
 const MAX_ROSTER_ITEMS = 30;
 const SEASON_RE = /^\d{4}\/\d{4}$/;
 
@@ -236,17 +238,43 @@ function vegaSearchQuery(value) {
     .trim();
 }
 
-async function searchVega(query, season, { fetchImpl, apiOrigin }) {
+/**
+ * Whether the site's own search answers, over one roster. Each player asks up to four times and four are read at once:
+ * a search that says nothing for 10 s would hold the visitor for minutes, then hand back a team without a player.
+ */
+function searchHealth() {
+  const health = {
+    answered: false,
+    failures: 0,
+    failingSince: 0,
+    down: false,
+  };
+  // Those still waiting when the roster stops asking stop too.
+  health.over = new Promise((resolve) => {
+    health.stop = () => {
+      health.down = true;
+      resolve({ ok: false, status: 502, data: null });
+    };
+  });
+  return health;
+}
+
+async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
   const q = vegaSearchQuery(query);
   if (q.length < 2) return { players: [], clubs: [] };
   const key = `vega:search:${season}:${q}`;
   const cached = cacheGet(key);
   if (cached) return cached;
+  if (health.down) return { players: [], clubs: [], failed: true };
+  const asked = Date.now();
   const params = new URLSearchParams({ q, season });
-  const res = await fetchJson(
-    `${getApiOrigin(apiOrigin)}/api/search?${params}`,
-    { fetchImpl, timeoutMs: 10000 },
-  );
+  const res = await Promise.race([
+    fetchJson(`${getApiOrigin(apiOrigin)}/api/search?${params}`, {
+      fetchImpl,
+      timeoutMs: 10000,
+    }),
+    health.over,
+  ]);
   const body =
     res.ok &&
     res.data &&
@@ -254,6 +282,18 @@ async function searchVega(query, season, { fetchImpl, apiOrigin }) {
     Array.isArray(res.data.clubs)
       ? res.data
       : { players: [], clubs: [] };
+  // A question the API refuses (400) is an answer: the other names may be fine.
+  if (!res.ok && res.status !== 400) {
+    if (!health.failures++) health.failingSince = asked;
+    if (
+      health.failures >= SEARCH_CONCURRENCY &&
+      Date.now() - health.failingSince >= SEARCH_PATIENCE_MS
+    )
+      health.stop();
+    return { ...body, failed: true };
+  }
+  health.answered = true;
+  health.failures = 0;
   if (res.ok) cacheSet(key, body, CACHE_TTL_MS);
   return body;
 }
@@ -331,7 +371,7 @@ export function scorePlayerCandidate(candidate, player) {
   return score;
 }
 
-async function resolveOnePlayer(player, season, deps) {
+async function resolveOnePlayer(player, season, deps, health) {
   const queries = [];
   const clubHint = clubTokenForSearch(player.clubName);
   const cleanWeb = vegaSearchQuery(player.webName || "");
@@ -362,7 +402,7 @@ async function resolveOnePlayer(player, season, deps) {
   let bestScore = -100;
 
   for (const q of queries.slice(0, 4)) {
-    const res = await searchVega(q, season, deps);
+    const res = await searchVega(q, season, deps, health);
     for (const cand of res.players) {
       const score = scorePlayerCandidate(cand, player);
       if (score > bestScore) {
@@ -397,11 +437,17 @@ async function resolveOnePlayer(player, season, deps) {
 
 /** Resolves Agonetic player IDs + club IDs for a list of external/manual fantasy players. */
 export async function matchPlayersToVega(players, season, deps = {}) {
+  return (await matchRoster(players, season, deps)).players;
+}
+
+/** matchPlayersToVega, and `unavailable`: the site's search did not answer, « unmatched » then says nothing of the names. */
+async function matchRoster(players, season, deps) {
   const safeSeason = await resolveSeason(season, deps);
+  const health = searchHealth();
   const resolved = await mapConcurrent(
     players.slice(0, MAX_ROSTER_ITEMS),
     SEARCH_CONCURRENCY,
-    (player) => resolveOnePlayer(player, safeSeason, deps),
+    (player) => resolveOnePlayer(player, safeSeason, deps, health),
   );
 
   // Resolve unique matched Agonetic club names -> Agonetic team IDs (t_...) for fixture highlighting.
@@ -420,7 +466,8 @@ export async function matchPlayersToVega(players, season, deps = {}) {
       if (cached) clubIdByName.set(clubName, cached);
       return;
     }
-    const res = await searchVega(clubName, safeSeason, deps);
+    const res = await searchVega(clubName, safeSeason, deps, health);
+    if (res.failed) return;
     const exact =
       res.clubs.find((c) => foldText(c.name) === foldText(clubName)) ||
       res.clubs.find((c) => clubsMatch(c.name, clubName)) ||
@@ -430,13 +477,31 @@ export async function matchPlayersToVega(players, season, deps = {}) {
     if (id) clubIdByName.set(clubName, id);
   });
 
-  return resolved.map((p) => {
+  const matched = resolved.map((p) => {
     const vegaTeamId = p.vegaTeamName
       ? clubIdByName.get(p.vegaTeamName) || ""
       : "";
     const { vegaTeamName: _drop, ...clean } = p;
     return { ...clean, vegaTeamId };
   });
+  return {
+    players: matched,
+    unavailable:
+      !safeSeason ||
+      health.down ||
+      health.failures >= SEARCH_CONCURRENCY ||
+      (health.failures > 0 && !health.answered),
+  };
+}
+
+/** The answer when a roster could not be looked up: the team the visitor already has stays as it is. */
+function searchUnavailable() {
+  return {
+    ok: false,
+    status: 502,
+    code: "UPSTREAM_UNAVAILABLE",
+    message: "Player search temporarily unavailable.",
+  };
 }
 
 // ── Pulselive / FPL engine (FPL, Liga Portugal, SPL, Eliteserien, Allsvenskan) ──
@@ -710,7 +775,8 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, season, deps);
+  const { players, unavailable } = await matchRoster(rawPlayers, season, deps);
+  if (unavailable) return searchUnavailable();
   const managerName =
     `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim();
   const matchedCount = players.filter((p) => p.matched).length;
@@ -905,11 +971,12 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
   const bench = (Array.isArray(data.reservas) ? data.reservas : [])
     .map((a) => mapAtleta(a, true))
     .filter(Boolean);
-  const players = await matchPlayersToVega(
+  const { players, unavailable } = await matchRoster(
     [...starters, ...bench],
     season,
     deps,
   );
+  if (unavailable) return searchUnavailable();
   const matchedCount = players.filter((p) => p.matched).length;
 
   const overallRank = Number(data.ranking?.atual?.posicao);
@@ -1074,14 +1141,26 @@ async function syncFantraxProvider(
     .slice(0, 8);
 
   // Detect which soccer catalog holds this league's player IDs (MLS, EPL, or ITA).
-  let playerCatalog = {};
+  let playerCatalog = null;
+  let unread = false;
   for (const sport of FANTRAX_SPORTS) {
     const map = await getFantraxPlayerMap(provider, sport, deps);
-    if (map && sampleIds.some((id) => Boolean(map[id]))) {
+    if (!map) unread = true;
+    else if (sampleIds.some((id) => Boolean(map[id]))) {
       playerCatalog = map;
       break;
     }
   }
+  // Names no list gives are not an empty team when a list could not be read.
+  if (!playerCatalog && unread && sampleIds.length) {
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_UNAVAILABLE",
+      message: "Fantrax player lists temporarily unavailable.",
+    };
+  }
+  playerCatalog ||= {};
 
   const rawPlayers = rosterItems
     .map((item) => {
@@ -1107,7 +1186,8 @@ async function syncFantraxProvider(
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, season, deps);
+  const { players, unavailable } = await matchRoster(rawPlayers, season, deps);
+  if (unavailable) return searchUnavailable();
   const matchedCount = players.filter((p) => p.matched).length;
 
   const rawStandings = Array.isArray(standingsRes?.data)
@@ -1322,7 +1402,12 @@ export async function fetchFantasyRivalSquad(
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, safeSeason, deps);
+  // A rival is compared by the game's own ids: their team is shown even without the site's search, but not kept.
+  const { players, unavailable } = await matchRoster(
+    rawPlayers,
+    safeSeason,
+    deps,
+  );
   const payload = {
     ok: true,
     providerId,
@@ -1336,7 +1421,7 @@ export async function fetchFantasyRivalSquad(
     eventPoints: entry.summary_event_points ?? null,
     players,
   };
-  cacheSet(cacheKey, payload, 5 * 60 * 1000);
+  if (!unavailable) cacheSet(cacheKey, payload, 5 * 60 * 1000);
   return payload;
 }
 
@@ -1838,7 +1923,8 @@ export async function resolveManualRoster(
       message: "No player names found to import.",
     };
   }
-  const players = await matchPlayersToVega(parsed, season, deps);
+  const { players, unavailable } = await matchRoster(parsed, season, deps);
+  if (unavailable) return searchUnavailable();
   return {
     ok: true,
     providerId,

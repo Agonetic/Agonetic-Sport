@@ -83,14 +83,17 @@ def raw_file(path, rows):
 
 
 def fixtures_file(path, rows):
-    """rows: (match, date, home team, away team, score after 90 minutes, half-time score, competition), then the status."""
+    """rows: (match, date, home team, away team, score after 90 minutes, half-time score, competition), then the status, then
+    the columns of the ground: {venue_id, venue_name, referee_id, referee_name, attendance}."""
     text = pa.string()
     names = ("match_id", "match_date", "match_status", "home_team", "away_team", "home_team_id", "away_team_id", "home_score", "away_score",
              "home_score_ht", "away_score_ht", "competition", "season")
+    ground = ("venue_id", "venue_name", "referee_id", "referee_name", "attendance")
     return write(path, [
-        dict(zip(names, (m, f"{day}Z", status[0] if status else "Played", home, away, home, away, *map(str, score), *(None if v is None else str(v) for v in ht), competition, "2026-2027")))
-        for m, day, home, away, score, ht, competition, *status in rows
-    ], [(name, text) for name in names])
+        dict(zip(names, (m, f"{day}Z", more[0] if more else "Played", home, away, home, away, *map(str, score), *(None if v is None else str(v) for v in ht), competition, "2026-2027")))
+        | (dict.fromkeys(ground) | (more[1] if len(more) > 1 else {}))
+        for m, day, home, away, score, ht, competition, *more in rows
+    ], [(name, text) for name in (*names, *ground)])
 
 
 def figures_file(path, rows):

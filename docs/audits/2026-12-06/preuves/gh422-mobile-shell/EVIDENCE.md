@@ -3,7 +3,7 @@
 - **Date** : 2026-12-06
 - **Issue** : `VegaInteligence/Vega-Sport#422` / Linear `VI-219`
 - **Branche** : `feat/gh422-mobile-app-shell`, écrite sur `main@36761f55`, rebasée sur `origin/main@ca710a7b` puis sur `origin/main@235ebcef` (incluant PR #448 / Power Ranking navbar). Les résultats ci-dessous incluent les 4 correctifs de revue Codex sur PR #435 et la compatibilité Power Ranking bureau/téléphone.
-- **Design approuvé** : prototype [`docs/maquettes/mobile-app-a-b.html`](../../../../maquettes/mobile-app-a-b.html) (« A + idées de B »), barre en verre liquide validée par l'utilisateur le 2026-12-06 (« Oui, le verre »). Densité téléphone : maquette [`docs/maquettes/mobile-densite-avant-apres.png`](../../../../maquettes/mobile-densite-avant-apres.png) validée le 2026-12-06 (« Valide, applique »).
+- **Design approuvé** : prototype [`mobile-app-a-b.html`, dans l'historique](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd/docs/maquettes/mobile-app-a-b.html) (« A + idées de B »), barre en verre liquide validée par l'utilisateur le 2026-12-06 (« Oui, le verre »). Densité téléphone : maquette [`docs/maquettes/mobile-densite-avant-apres.png`](../../../../maquettes/mobile-densite-avant-apres.png) validée le 2026-12-06 (« Valide, applique »).
 - **Périmètre** : ≤ 640 px seulement ; bureau inchangé. Phases 2 (onglet Matchs par jour) et 3 (fiches à grand en-tête) hors périmètre.
 
 ## 1. Mise en place

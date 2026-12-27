@@ -22,13 +22,6 @@ export function apiPath(path) {
       return withQuery("/api/" + resource);
     return path; // schedules and days: fixturePath()
   }
-  if (route === "/api/rankings/edition" && params.has("edition")) {
-    params.set(
-      "edition",
-      params.get("edition").replace(/\.(uefa|fifa|sportsapi)$/, ""),
-    );
-    return withQuery(route);
-  }
   return path;
 }
 

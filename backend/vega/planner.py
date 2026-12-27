@@ -512,17 +512,19 @@ def plan_backfill(conn, now=None, *, first_season=2021, last_season=None, compet
             "SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_backfill_planner',0))"
         ).fetchone()[0]:
             return counts
-        scope = """FROM core.competition_seasons cs
-                   JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi' AND p.entity_id=cs.competition_id AND p.is_current
-                   WHERE cs.season_id BETWEEN %(first)s AND %(last)s AND (%(competitions)s::text[] IS NULL OR p.provider_key = ANY(%(competitions)s))"""
-        params = {"first": first_season, "last": last, "competitions": competitions, "limit": limit,
-                  "families": list(BACKFILL_FAMILIES)}
-        editions = [r[0] for r in conn.execute(f"SELECT cs.id {scope} ORDER BY cs.season_id DESC, cs.id", params)]
-        for edition in editions:
-            done = conn.execute(
-                "SELECT 1 FROM ops.collection_progress WHERE source='pitchapi' AND competition_season_id=%s AND family='league_matches' AND last_success_at IS NOT NULL",
-                (edition,),
-            ).fetchone()
+        calendars = conn.execute(
+            """SELECT cs.id, c.last_success_at IS NOT NULL FROM core.competition_seasons cs
+               JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi'
+                 AND p.entity_id=cs.competition_id AND p.is_current
+               LEFT JOIN ops.collection_progress c ON c.source='pitchapi' AND c.competition_season_id=cs.id
+                 AND c.family='league_matches'
+               WHERE cs.season_id BETWEEN %(first)s AND %(last)s
+                 AND (%(competitions)s::text[] IS NULL OR p.provider_key = ANY(%(competitions)s))
+               ORDER BY cs.season_id DESC, cs.id""",
+            {"first": first_season, "last": last, "competitions": competitions},
+        ).fetchall()
+        editions = [edition for edition, _ in calendars]
+        for edition, done in calendars:
             if not done and enqueue(conn, "backfill", "league_matches", competition_season_id=edition, run_after=instant):
                 counts["league_matches"] += 1
         # The lane already holds a full batch: nothing to add this round. Without this
@@ -533,38 +535,77 @@ def plan_backfill(conn, now=None, *, first_season=2021, last_season=None, compet
             "SELECT count(*) FROM (SELECT 1 FROM ops.fetch_jobs WHERE lane='backfill' AND state='pending' LIMIT %s) q",
             (limit,),
         ).fetchone()[0]
-        missing = [] if queued >= limit else conn.execute(
-            """SELECT m.id, f.family FROM core.matches m
-               CROSS JOIN unnest(%(families)s::text[]) AS f(family)
-               WHERE m.status = 'finished' AND m.competition_season_id = ANY(%(editions)s)
-                 AND NOT EXISTS (SELECT 1 FROM ops.family_state s WHERE s.match_id = m.id AND s.family::text = f.family
-                                 AND s.status IN ('ok', 'unavailable'))
-                 AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.entity_type = 'match' AND j.entity_id = m.id
-                                 AND j.family::text = f.family AND j.state <> 'done')
+        full = queued >= limit
+        if not editions:
+            return counts
+        # Check the few states of each match together. Only expand incomplete matches
+        # into targets, in the same kickoff, match and family-name order as the queue.
+        # OFFSET 0 keeps the active-job lookup on that target even with stale queue statistics.
+        missing = [] if full else conn.execute(
+            """SELECT m.id, f.family
+               FROM (SELECT id, kickoff_at FROM core.matches
+                     WHERE status='finished' AND competition_season_id=ANY(%(editions)s)
+                     ORDER BY kickoff_at DESC NULLS LAST, id) m
+               CROSS JOIN LATERAL (
+                 SELECT array_agg(s.family) AS covered FROM ops.family_state s
+                 WHERE s.match_id=m.id AND s.status IN ('ok','unavailable')
+                   AND s.family=ANY(%(families)s::ops.fetch_family[])
+                 HAVING count(*) < cardinality(%(families)s::ops.fetch_family[])
+               ) coverage
+               CROSS JOIN unnest(%(families)s::text[]) f(family)
+               WHERE f.family::ops.fetch_family <> ALL(coalesce(coverage.covered,'{}'))
+                 AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.entity_type='match' AND j.entity_id=m.id
+                                 AND j.family=f.family::ops.fetch_family AND j.state<>'done' OFFSET 0)
                ORDER BY m.kickoff_at DESC NULLS LAST, m.id, f.family LIMIT %(limit)s""",
-            {**params, "editions": editions},
+            {"editions": editions, "families": list(BACKFILL_FAMILIES), "limit": limit},
         ).fetchall()
-        for mid, family in missing:
-            if enqueue(conn, "backfill", family, entity_type="match", entity_id=mid, run_after=instant):
-                counts[family] += 1
+        if missing:
+            # Keep enqueue's positive local ids and insertion order. Another lane can
+            # claim a target after the selection, so count only the rows inserted.
+            ids = [mid for mid, _ in missing]
+            if min(ids) <= 0:
+                raise ValueError("invalid entity id")
+            inserted = conn.execute(
+                """INSERT INTO ops.fetch_jobs(lane, family, entity_type, entity_id, run_after, priority)
+                   SELECT 'backfill', family, 'match', id, %s, 0
+                   FROM unnest(%s::int[], %s::ops.fetch_family[]) WITH ORDINALITY AS job(id, family, ord)
+                   ORDER BY ord ON CONFLICT DO NOTHING RETURNING family::text""",
+                (instant, ids, [family for _, family in missing]),
+            )
+            counts.update(family for family, in inserted)
         _progress(conn, editions)
     return +counts
 
 
 def _progress(conn, editions):
-    """Expected, done, empty and failed match families per edition (13 per finished match)."""
+    """Count recorded states per family. All families expect the same number of finished matches.
+
+    Refresh after scheduling to include newly arrived results. The operations page
+    orders editions by this round's timestamp even when their counts are unchanged.
+    """
     conn.execute(
-        """INSERT INTO ops.collection_progress(source, competition_season_id, family, expected, done, empty, failed, last_success_at, updated_at)
-           SELECT 'pitchapi', m.competition_season_id, f.family::ops.fetch_family, count(*),
-             count(*) FILTER (WHERE s.status = 'ok'), count(*) FILTER (WHERE s.status = 'unavailable'),
-             count(*) FILTER (WHERE s.status = 'error'), max(s.last_success_at), now()
-           FROM core.matches m
-           CROSS JOIN unnest(%s::text[]) AS f(family)
-           LEFT JOIN ops.family_state s ON s.match_id = m.id AND s.family::text = f.family
-           WHERE m.status = 'finished' AND m.competition_season_id = ANY(%s)
-           GROUP BY m.competition_season_id, f.family
+        """INSERT INTO ops.collection_progress AS p
+             (source, competition_season_id, family, expected, done, empty, failed, last_success_at, updated_at)
+           WITH finished AS NOT MATERIALIZED (
+             SELECT id, competition_season_id FROM core.matches
+             WHERE status='finished' AND competition_season_id=ANY(%s)
+           ), totals AS (
+             SELECT competition_season_id, count(*) AS expected FROM finished GROUP BY competition_season_id
+           ), seen AS (
+             SELECT m.competition_season_id, s.family, count(*) FILTER (WHERE s.status='ok') AS done,
+               count(*) FILTER (WHERE s.status='unavailable') AS empty, count(*) FILTER (WHERE s.status='error') AS failed,
+               max(s.last_success_at) AS last_success_at
+             FROM finished m JOIN ops.family_state s ON s.match_id=m.id
+             GROUP BY m.competition_season_id, s.family
+           )
+           SELECT 'pitchapi', t.competition_season_id, f.family, t.expected, coalesce(s.done,0), coalesce(s.empty,0),
+             coalesce(s.failed,0), s.last_success_at, now()
+           FROM totals t CROSS JOIN unnest(%s::ops.fetch_family[]) f(family)
+           LEFT JOIN seen s ON s.competition_season_id=t.competition_season_id AND s.family=f.family
            ON CONFLICT (source, competition_season_id, family) DO UPDATE SET expected = EXCLUDED.expected,
              done = EXCLUDED.done, empty = EXCLUDED.empty, failed = EXCLUDED.failed,
-             last_success_at = EXCLUDED.last_success_at, updated_at = now()""",
-        (list(BACKFILL_FAMILIES), editions),
+             last_success_at = EXCLUDED.last_success_at, updated_at = EXCLUDED.updated_at
+           WHERE (p.expected, p.done, p.empty, p.failed, p.last_success_at, p.updated_at) IS DISTINCT FROM
+             (EXCLUDED.expected, EXCLUDED.done, EXCLUDED.empty, EXCLUDED.failed, EXCLUDED.last_success_at, EXCLUDED.updated_at)""",
+        (editions, list(BACKFILL_FAMILIES)),
     )

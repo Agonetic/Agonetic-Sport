@@ -53,7 +53,8 @@ const MEDIA_CLASS = { player: "player-avatar", club: "crest" };
  * `label`: the name for screen readers when it is not written beside the image (true = `name`).
  * Order: the image, then `fallbackUrl`, then initials; while an image loads, the shell only.
  * `afterCode`: for the many rows of a table in the page's HTML. On a slow line their images come before the page's code,
- * which then answers a tap later: they wait for it.
+ * which then answers a tap later: they wait for it. "phone": only as wide as a phone, for what is off its first screen
+ * and on a computer's.
  */
 export function Media({
   name = "",
@@ -91,9 +92,10 @@ export function Media({
       label={label === true ? name : label || ""}
       initials={initials}
       priority={priority}
+      later={afterCode === "phone"}
     />
   );
-  const Wait = defer ? NearbyImage : afterCode ? ImageAfterCode : null;
+  const Wait = defer ? NearbyImage : afterCode === true ? ImageAfterCode : null;
   return Wait && !priority && !label ? (
     <Wait className={classes} size={size}>
       {image}
@@ -134,6 +136,7 @@ function MediaSource({
   label,
   initials,
   priority = false,
+  later = false,
 }) {
   const [failed, setFailed] = useState(false);
   const [directFailed, setDirectFailed] = useState(false);
@@ -148,7 +151,7 @@ function MediaSource({
   const src = !directFailed && direct && legacy ? direct : legacy;
   return (
     <span
-      className={`${className} ${mediaStyles.media}${!initials && (!src || loaded !== src) ? " " + mediaStyles.empty : ""}`}
+      className={`${className} ${mediaStyles.media}${!initials && (!src || loaded !== src) ? " " + mediaStyles.empty : ""}${later && !hydrated ? " " + mediaStyles.later : ""}`}
       style={
         size
           ? { width: size, height: size, "--media-side": `${size}px` }

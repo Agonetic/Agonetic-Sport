@@ -147,6 +147,12 @@ export function HomeTicker({
   const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
   const start = Math.max(0, ids.indexOf(anchor) - 2);
   const initial = new Set(ids.slice(start, start + 10));
+  // A phone's width holds one match before the anchor, the anchor and the next one's edge: the others' crests are off it.
+  const shown = Math.max(0, ids.indexOf(anchor) - 1);
+  const imagesOf = (id) => ({
+    deferImages: !initial.has(id),
+    imagesLater: ![0, 1, 2].includes(ids.indexOf(id) - shown) && "phone",
+  });
   const range = `${period ? weekPeriodLabel(period, lang) : t("home.tickerOfWeek")}${period?.current === false ? t("common.archivesSuffix") : ""}`;
   return (
     <>
@@ -184,7 +190,7 @@ export function HomeTicker({
                 <ComingTick
                   key={m.id}
                   match={m}
-                  deferImages={!initial.has(m.id)}
+                  {...imagesOf(m.id)}
                   competitions={competitions}
                   f={f}
                   anchor={m.id === anchor}
@@ -196,7 +202,7 @@ export function HomeTicker({
                 <ClubTick
                   key={m.id}
                   match={m}
-                  deferImages={!initial.has(m.id)}
+                  {...imagesOf(m.id)}
                   competitions={competitions}
                   f={f}
                 />
@@ -231,7 +237,15 @@ export function HomeTicker({
  * Each team row carries its win probability inline on the right (before any live score, matching played results'
  * inline xG) so every card in the strip shares the same compact three-line height with zero bottom gap.
  */
-function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
+function ComingTick({
+  match: m,
+  competitions,
+  f,
+  anchor,
+  now,
+  deferImages,
+  imagesLater,
+}) {
   const { t, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const { fixture } = m,
@@ -378,6 +392,7 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
             >
               <Media
                 defer={deferImages}
+                afterCode={imagesLater}
                 name={team.name}
                 url={team.image_url}
                 className="crest home-crest-xs"
@@ -449,7 +464,7 @@ function NationalTick({ match: m }) {
   );
 }
 
-function ClubTick({ match: m, competitions, f, deferImages }) {
+function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
   const { t } = useI18n();
   const hx = Number.isFinite(m.home.xg) ? m.home.xg : null,
     ax = Number.isFinite(m.away.xg) ? m.away.xg : null,
@@ -487,6 +502,7 @@ function ClubTick({ match: m, competitions, f, deferImages }) {
             >
               <Media
                 defer={deferImages}
+                afterCode={imagesLater}
                 name={team.name}
                 url={team.imageUrl}
                 className="crest home-crest-xs"
@@ -1351,6 +1367,7 @@ export function MatchOfTheWeek({
                 name={bestPlayer.name}
                 url={bestPlayer.imageUrl}
                 className="player-avatar"
+                afterCode="phone"
               />
               <span>
                 <small>{t("home.bestMatchGrade")}</small>

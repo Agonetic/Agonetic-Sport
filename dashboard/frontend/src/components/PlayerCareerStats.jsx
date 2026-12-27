@@ -14,6 +14,7 @@ import {
 import { playerCareerGroups } from "../services/player-career.js";
 import { playerPositionSummary } from "../services/player-position-summary.js";
 import { internationalCareerDetails } from "../services/player-international-career.js";
+import { compactGeneration } from "../services/compact-reads.js";
 import {
   cachedResource,
   primeResource,
@@ -244,6 +245,7 @@ export default function PlayerCareerStats({
       });
     },
     visible,
+    { publication: compactGeneration(f.manifest), whileOff: true },
   );
   const groups = useMemo(
     () => playerCareerGroups(history.value || [], id),

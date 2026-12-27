@@ -1,6 +1,13 @@
 import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { isExplicitPublication } from "./publication-change.js";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
 import {
@@ -148,7 +155,7 @@ class ResourceRead {
     return this.revalidate().catch(() => {});
   }
 }
-export function useResource(key, loader, enabled = true) {
+function useRead(key, loader, enabled) {
   const bootstrap = useResourceBootstrap();
   const read = useMemo(
     () => new ResourceRead(key, loader, enabled),
@@ -238,6 +245,52 @@ export function useResource(key, loader, enabled = true) {
     ...result,
     retry,
     revalidate,
+  };
+}
+/** A newer publication's read that failed is asked again after this, as the season's rows (FootballContext.jsx). */
+const AGAIN_MS = 60_000;
+/**
+ * A shared read. `publication`: the one its key names, if it names one. What the publication before gave then stays on
+ * screen until the newer answer is there, as useCompactRead does: one comes every five minutes while matches are collected
+ * and seldom changes what a page shows, whose blocks went grey, then came back the same. Another player, season or
+ * competition is another key once the publication is left out: it starts from nothing. So does a publication the link asks
+ * for (`?v=`): its own answer or none. `whileOff`: what is shown stays too while `enabled` is false, for a block that asks
+ * once it is near the screen. docs/audits/2026-12-27/FAILURE_MODES_PLAYER_KEPT.md
+ */
+export function useResource(
+  key,
+  loader,
+  enabled = true,
+  { publication = "", whileOff = false } = {},
+) {
+  const read = useRead(key, loader, enabled);
+  const subject = publication ? key.split(publication).join("") : null;
+  const shown = useRef(null);
+  const has = enabled && read.value !== undefined;
+  useEffect(() => {
+    if (has && subject) shown.current = { subject, value: read.value };
+  }, [has, read.value, subject]);
+  const kept =
+    Boolean(subject) &&
+    (enabled || whileOff) &&
+    !has &&
+    shown.current?.subject === subject &&
+    !isExplicitPublication(publication);
+  const failed = Boolean(kept && read.error);
+  const { retry } = read;
+  useEffect(() => {
+    if (!failed) return undefined;
+    const timer = setTimeout(retry, AGAIN_MS);
+    return () => clearTimeout(timer);
+  }, [failed, retry]);
+  if (!kept) return read;
+  return {
+    ...read,
+    value: shown.current.value,
+    loading: false,
+    refreshing: enabled && read.loading,
+    refreshError: read.error,
+    error: undefined,
   };
 }
 export function download(name, body, type = "application/json") {

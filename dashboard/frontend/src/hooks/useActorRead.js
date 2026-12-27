@@ -28,5 +28,6 @@ export default function useActorRead(
           throw error;
         }),
     enabled,
+    { publication: params.generation },
   );
 }

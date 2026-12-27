@@ -483,6 +483,35 @@ class GradesOnArrivalTest(unittest.TestCase):
             type(self).year_run = self.one("SELECT id, started_at FROM agg.power_runs WHERE kind='players' AND season_id=2026 AND status='published'")
             type(self).graded = self.grades(self.M)
 
+    def test_RG6_a_run_leaves_every_prepared_match_ready(self):
+        """The season's run after a corrected match: its references move, so do most grades, and only the corrected match waits
+        (docs/audits/2026-12-27/FAILURE_MODES_REGRADE.md)."""
+        from vega import dated_players
+
+        ids = [i for (i,) in self.db.execute("SELECT id FROM core.matches WHERE season_id=2026 AND status='finished' ORDER BY id").fetchall()]
+        dated_players._refresh(self.calc, 2026, ids)
+        ready = lambda: [i for (i,) in self.db.execute("SELECT match_id FROM agg.dated_player_ready WHERE season_id=2026 ORDER BY 1").fetchall()]
+        grades = lambda: dict(((m, p), z) for m, p, z in self.db.execute("SELECT match_id, player_id, z FROM agg.player_match_grades WHERE season_id=2026").fetchall())
+        self.assertEqual(ready(), ids)
+        before, fixed = grades(), ids[0]
+        saved = self.db.execute("SELECT player_id, tackles FROM core.player_match_stats WHERE season_id=2026 AND match_id=%s", (fixed,)).fetchall()
+        self.db.execute("UPDATE core.player_match_stats SET tackles = 9 WHERE season_id=2026 AND match_id=%s", (fixed,))
+        try:
+            self.power.refresh_players(self.calc, 2026)
+            after = grades()
+            moved = {m for (m, p), z in after.items() if m != fixed and z != before[(m, p)]}
+            self.assertGreater(len(moved), 40)
+            self.assertEqual(ready(), ids[1:])
+            self.assertEqual(self.db.execute("""SELECT count(*) FROM agg.dated_player_facts f JOIN agg.dated_player_ready r USING (season_id, match_id)
+                                                LEFT JOIN agg.player_match_grades g USING (season_id, match_id, player_id)
+                                                WHERE f.grade_z IS DISTINCT FROM g.z""").fetchone(), (0,))
+        finally:
+            for player, tackles in saved:
+                self.db.execute("UPDATE core.player_match_stats SET tackles = %s WHERE season_id=2026 AND match_id=%s AND player_id=%s", (tackles, fixed, player))
+            self.power.refresh_players(self.calc, 2026)
+            type(self).year_run = self.one("SELECT id, started_at FROM agg.power_runs WHERE kind='players' AND season_id=2026 AND status='published'")
+            type(self).graded = self.grades(self.M)
+
     def test_69i_a_third_club_s_row_and_a_row_without_a_role_are_not_graded(self):
         self.race(self.M)
         self.step_now()

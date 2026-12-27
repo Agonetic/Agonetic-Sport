@@ -181,6 +181,94 @@ class DatedPlayers(unittest.TestCase):
         self.refresh(1)
         self.assertFalse(self.x("SELECT starter FROM api.dated_player_facts WHERE match_id=1 AND player_id=1").fetchone()[0])
 
+    # The grades of a season's run (docs/audits/2026-12-27/FAILURE_MODES_REGRADE.md).
+    def regrade(self):
+        """What a run writes, under its role: a grade that moves, one that goes, one that comes, in three prepared matches,
+        and one that comes in a match never prepared."""
+        self.x("DELETE FROM ops.dated_player_pending")
+        self.x("""INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,role,minutes,z,first_z,run_id)
+                  VALUES(2025,2,3,2025,'GK',83,0.1,0.1,1)""")
+        # As the calculator prepares them, without its lock, which would last as long as the test's transaction.
+        self.x("""INSERT INTO agg.dated_player_facts SELECT * FROM agg.dated_player_input(2025::smallint,ARRAY[1,2,3]);
+                  INSERT INTO agg.dated_player_state(season_id,match_id,generation)
+                  SELECT 2025,m,(SELECT generation FROM agg.dated_player_sources WHERE season_id=2025) FROM generate_series(1,3) m;
+                  DELETE FROM ops.dated_player_pending WHERE match_id<4""")
+        self.x("SET LOCAL ROLE vega_calc")
+        self.x("""UPDATE agg.player_match_grades SET z=0.7659 WHERE match_id=1;
+                  DELETE FROM agg.player_match_grades WHERE match_id=2;
+                  INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,role,minutes,z,first_z,run_id)
+                  VALUES(2025,1,3,2025,'GK',74,-1.25,-1.25,1),(2025,4,1,2025,'GK',45,0.5,0.5,1)""")
+        self.x("RESET ROLE")
+        self.assertEqual(self.ready(), [3])
+
+    def carry(self, *seasons):
+        from vega import dated_players
+
+        said = StringIO()
+        self.x("SET LOCAL ROLE vega_calc")
+        with redirect_stdout(said):
+            carried = dated_players.carry_grades(self.db, seasons or (2025, 2026))
+        self.x("RESET ROLE")
+        return carried, said.getvalue()
+
+    def marks(self):
+        return [r[0] for r in self.x("SELECT DISTINCT match_id FROM ops.dated_player_pending ORDER BY 1")]
+
+    def test_RG1_the_prepared_matches_take_the_run_s_grades(self):
+        self.regrade()
+        self.assertEqual(self.carry(), (2, ""))
+        self.assertEqual(self.ready(), [1, 2, 3])
+        self.assertEqual(self.x("SELECT match_id,player_id,grade_z FROM agg.dated_player_facts WHERE grade_z IS NOT NULL ORDER BY 1,2").fetchall(),
+                         [(1, 1, 0.7659), (1, 3, -1.25)])
+        self.parity()
+        # What a whole preparation would write: nothing is left to change.
+        rows = "SELECT xmin::text,ctid,* FROM agg.dated_player_facts ORDER BY season_id,match_id,player_id"
+        before = self.x(rows).fetchall()
+        self.refresh(1, 2, 3)
+        self.assertEqual(self.x(rows).fetchall(), before)
+
+    def test_RG2_a_match_marked_by_another_transaction_or_never_prepared_waits(self):
+        self.regrade()
+        self.x("INSERT INTO ops.dated_player_pending(writer,season_id,match_id) VALUES('3',2025,2)")
+        self.assertEqual(self.carry(), (2, ""))
+        self.assertEqual((self.ready(), self.marks()), ([1, 3], [2, 4]))
+
+    def test_RG2_rows_prepared_from_tables_stored_anew_since_wait(self):
+        self.regrade()
+        self.x("UPDATE agg.dated_player_state SET generation='{1}' WHERE match_id=1")
+        self.assertEqual(self.carry(), (1, ""))
+        self.assertEqual((self.ready(), self.marks()), ([2, 3], [1, 4]))
+
+    def test_RG3_a_calculator_on_the_season_the_matches_wait(self):
+        from vega.store import connect_local
+
+        self.regrade()
+        other = connect_local(DSN)
+        self.addCleanup(other.close)
+        other.execute("SET lock_timeout='5s'")
+        with other.transaction():
+            other.execute("SELECT pg_advisory_xact_lock(92249, 2025)")
+            self.assertEqual(self.carry(), (0, ""))
+        self.assertEqual((self.ready(), self.marks()), ([3], [1, 2, 4]))
+
+    def test_RG4_an_error_leaves_the_run_and_the_queue_as_they_are(self):
+        self.regrade()
+        self.x("REVOKE UPDATE ON agg.dated_player_facts FROM vega_calc")
+        self.assertEqual(self.carry(), (0, "dated_player_grades error=InsufficientPrivilege\n"))
+        self.assertEqual((self.ready(), self.marks()), ([3], [1, 2, 4]))
+        self.assertEqual(self.x("SELECT z FROM agg.player_match_grades WHERE match_id=1 AND player_id=1").fetchone(), (0.7659,))
+
+    def test_RG5_a_transaction_that_already_marked_matches_carries_nothing(self):
+        from vega import dated_players
+
+        self.x("DELETE FROM ops.dated_player_pending")
+        self.assertTrue(dated_players.nothing_marked(self.db))
+        self.x("UPDATE core.lineup_players SET is_starter=false WHERE match_id=2")
+        self.assertFalse(dated_players.nothing_marked(self.db))
+        with self.db.transaction(force_rollback=True):
+            self.x("DROP TABLE ops.dated_player_pending CASCADE")
+            self.assertFalse(dated_players.nothing_marked(self.db))
+
     def test_move_to_another_season_with_a_cached_pre_match_lineup(self):
         from vega.store import Store
 

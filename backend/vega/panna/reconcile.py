@@ -4542,47 +4542,6 @@ def reconcile_players_for_appearances(
 # PN-37 / PN-40: Deterministic production repair of duplicate Opta players
 # ---------------------------------------------------------------------------
 
-def _load_player_fks(conn) -> list[tuple[str, str, str]]:
-    """Return (schema, table, column) for every non-partition FK referencing core.players."""
-    return [
-        (r[0], r[1], r[2])
-        for r in conn.execute(
-            """SELECT ns.nspname, cl.relname, a.attname
-               FROM pg_constraint c
-               JOIN pg_class cl ON cl.oid = c.conrelid
-               JOIN pg_namespace ns ON ns.oid = cl.relnamespace
-               JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-               WHERE c.confrelid = 'core.players'::regclass AND c.contype = 'f'
-                 AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.conrelid)
-               ORDER BY 1, 2, 3"""
-        ).fetchall()
-    ]
-
-
-def _load_fk_refs(conn, target_regclass: str, schema_name: str) -> list[tuple[str, str, str]]:
-    """Return (schema, table, column) for every FK in `schema_name` referencing `target_regclass(id)`."""
-    return [
-        (r[0], r[1], r[2])
-        for r in conn.execute(
-            """SELECT DISTINCT n.nspname, c.relname, a.attname
-               FROM pg_constraint con
-               JOIN pg_class c ON c.oid = con.conrelid
-               JOIN pg_namespace n ON n.oid = c.relnamespace
-               JOIN unnest(con.conkey) WITH ORDINALITY u(attnum, ord) ON true
-               JOIN unnest(con.confkey) WITH ORDINALITY f(fattnum, ord) ON f.ord = u.ord
-               JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = u.attnum
-               JOIN pg_attribute fa ON fa.attrelid = con.confrelid AND fa.attnum = f.fattnum
-               WHERE con.contype = 'f'
-                 AND con.confrelid = %s::regclass
-                 AND con.conparentid = 0
-                 AND fa.attname = 'id'
-                 AND n.nspname = %s
-               ORDER BY 1, 2, 3""",
-            (target_regclass, schema_name),
-        ).fetchall()
-    ]
-
-
 _PER_MATCH_TEAM_PK_TABLES = (
     ("lineups", ()),
     ("team_match_stats", ("period",)),
@@ -8293,10 +8252,3 @@ def purge_merged_team_agg(
                 ([k for k, _ in ver_pairs], [i for _, i in ver_pairs]),
             )
     return summary
-
-
-def repair_player_ownership(*args, **kwargs):
-    """Lazy wrapper avoiding circular import when callers `import vega.panna.ownership` directly (P2-1)."""
-    from .ownership import repair_player_ownership as _impl
-
-    return _impl(*args, **kwargs)

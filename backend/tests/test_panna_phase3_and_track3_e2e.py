@@ -1,7 +1,7 @@
-"""End-to-end PostgreSQL 18.3 regression tests for Track B Data Integrity (PN-73..PN-83).
+"""End-to-end PostgreSQL 18.3 regression tests for Track B Data Integrity (PN-79..PN-83).
 
 Written FIRST (before implementing production code) per AGENTS.md testing discipline.
-Covers all 11 Track B items (`OP-02..OP-05`, `P1-11`, and Residuals #1..#6):
+Covers `OP-02..OP-05` and `P1-11`:
   1. PN-79 / OP-02 + F17: Opta [0..100] -> 105x68m pitch & goalmouth coordinate transform,
      (0,0) sentinel nulling, xg.py (0,0) exclusion, unknown type_id -> None and NULL/ET period inference.
   2. PN-80 / OP-03: Shot replacement bumps `core.matches.revision`, queues `ops.dirty_scopes`,
@@ -13,21 +13,7 @@ Covers all 11 Track B items (`OP-02..OP-05`, `P1-11`, and Residuals #1..#6):
      guard.
   5. PN-83 / P1-11 + F06/F07/F17: Verified SHA-256/size download (`PannaIntegrityError` + `.part`
      cleanup), PitchAPI rollback fingerprint trap fix, deterministic `_copy_upsert` `_stage_ord DESC`,
-     crash-resumable `1D_DOB_kv` via `_ownership_agg_pending`, and deadlock-retryable `_drain_fixture_agg_pending`.
-  6. PN-73 & PN-74 (Residuals #1 & #2): All 9 Migration-188 `team_id` tables in `identity.py` &
-     `reconcile._sweep_merged_team_mig188_refs`; `_merge_player_full` `core.entity_names` delete &
-     sweep; Mode C wrong-homonym TM history cleanup & `repair_stranded_merged_pfo` (`99545->13713`).
-  7. PN-75 (Residual #3): Reep 1:1 NULL-DOB Pass 1 adoption & 6-guard `merge_reep_zero_fact_stubs`
-     (`213035->26322` Salah Mohsen, 0% FP); preventive `_move_match_scoped_player_facts` `kh_mins=0`
-     guard; raw-attested `purge_phantom_pms` preserving real played matches (`minsPlayed > 0`).
-  8. PN-76 (Residual #4): 6-guard Pass 2 sub-contamination (preserving `PN-56o` starters-only &
-     action-bearing rows), Pass 2 Jan-1 DOB + `pm_kh>=3 & pm_kv==0` wrong-TM override, Pass 1
-     non-abbreviated `bio_disp` (`Al Musrati`/`Beni Mukendi`/`Paulinho`, blocking `'M. Sangaré'`)
-     + `Alex<->Alexander` prefix + Mode C `bv_dob IS NULL`, Pass 3 `Matías Moreno`/`Tchanturishvili`/
-     `Aziz Mohammed` fixes, and `load_lineups` + `repair_opta_over11_starters` starter normalization.
-  9. PN-77 & PN-78 (Residuals #5 & #6): Deadlock-resilient PK-ordered `purge_merged_team_agg`
-     across all 5 `agg.*` team tables with survivor standings rebuild; global orphan
-     `agg.match_forecasts` + dead `agg.forecast_models` purge in `forecast.refresh` and cleanup.
+     and deadlock-retryable `_drain_fixture_agg_pending`.
 
 Run against disposable local PostgreSQL 18.3 (`vega_v2_tb_*`, dropped cleanly in finally):
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres@127.0.0.1:55483/vega_v2_tb_e2e \\
@@ -131,16 +117,10 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             (xg.MODEL_VERSION,),
         ).fetchone()[0]
 
-    def _empty_lu(self) -> dict[str, list]:
-        return {
-            "match_id": [], "team_id": [], "player_id": [], "player_name": [],
-            "shirt_number": [], "is_starter": [], "minutes_played": [], "formation_place": [],
-        }
-
     # ------------------------------------------------------------------
-    # 1. PN-79 / OP-02 + F17: Shot coords, xg (0,0) guard, outcome/period, idempotent repair
+    # 1. PN-79 / OP-02 + F17: Shot coords, xg (0,0) guard, outcome/period
     # ------------------------------------------------------------------
-    def test_pn79_op02_shot_coords_transform_and_idempotent_repair(self):
+    def test_pn79_op02_shot_coords_transform(self):
         self._reset_data()
         seed = self._seed_pitchapi_world()
         from vega import xg
@@ -453,7 +433,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
     def test_pn82_op05_load_xmetrics_null_and_pitchapi_preservation(self):
         self._reset_data()
         seed = self._seed_pitchapi_world()
-        from vega.panna import ingest, reconcile
+        from vega.panna import ingest
 
         cs_id = seed["cs_ligue1"]
         t_h, t_a = seed["t_psg"], seed["t_om"]
@@ -507,13 +487,13 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
 
 
     # ------------------------------------------------------------------
-    # 5. PN-83 / P1-11 + F06/F07/F17: Download verify, rollback fingerprint, _copy_upsert, resumable 1D_DOB_kv, drain retry
+    # 5. PN-83 / P1-11 + F06/F07/F17: Download verify, rollback fingerprint, _copy_upsert, drain retry
     # ------------------------------------------------------------------
-    def test_pn83_p111_download_verify_rollback_fingerprint_resumable_dob_and_drain(self):
+    def test_pn83_p111_download_verify_rollback_fingerprint_and_drain(self):
         self._reset_data()
         seed = self._seed_pitchapi_world()
         from vega.normalize import NormalizedFamily
-        from vega.panna import ingest, ownership, reconcile, sync as panna_sync
+        from vega.panna import ingest, reconcile, sync as panna_sync
         from vega.store import Store
 
         # 5a. F06: Corrupted size / sha256 raises PannaIntegrityError & unlinks .part; valid returns 4-tuple
@@ -583,33 +563,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             )
         self.assertEqual(self.db.execute("SELECT value FROM core.match_momentum WHERE season_id=2025 AND match_id=%s AND minute=10", (m_rb,)).fetchone()[0], 77)
 
-        # 5d. Crash-resumable 1D_DOB_kv: Pass 5 reloads purged_witness_dobs from _ownership_agg_pending!
-        p_1d = self.db.execute("INSERT INTO core.players(name, birth_date) VALUES ('Dejan Djokic', '1999-05-05') RETURNING id").fetchone()[0]
-        self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','opta','op_1d',%s),('player','transfermarkt','900101',%s)", (p_1d, p_1d))
-        self.db.execute("INSERT INTO core.provider_players(provider,provider_key,name,birth_date,read_on) VALUES ('transfermarkt','900101','Dejan Djokic','2000-09-26',CURRENT_DATE)")
-        # Seed pending journal row simulating crash AFTER Pass 2 committed and BEFORE Pass 5 ran
-        with self.db.transaction():
-            ownership._record_agg_pending_tx(
-                self.db, "p2:crash_sim",
-                pids={p_1d},
-                purged_witness_dobs={p_1d: {date(1999, 5, 5)}},
-            )
-        with tempfile.TemporaryDirectory() as td:
-            p_pl = Path(td) / "opta_players.parquet"
-            p_lu = Path(td) / "opta_lineups.parquet"
-            _write_parquet(p_pl, {
-                "player_id": ["op_1d"], "player_name": ["D. Djokic"],
-                "first_name": ["Dejan"], "last_name": ["Djokic"],
-                "dob": [None], "nationality": ["SUI"], "height": [180],
-            })
-            _write_parquet(p_lu, self._empty_lu())
-            res = ownership.repair_player_ownership(
-                self.db, opta_players_path=p_pl, opta_lineups_path=p_lu, calc_conn=self.db, dry_run=False,
-            )
-        self.assertEqual(res["dobs_repaired"], 1, f"Resumable 1D_DOB_kv must restore DOB from pending journal: {res}")
-        self.assertEqual(self.db.execute("SELECT birth_date FROM core.players WHERE id=%s", (p_1d,)).fetchone()[0], date(2000, 9, 26))
-
-        # 5e. _drain_fixture_agg_pending survives DeadlockDetected retry on agg_target
+        # 5d. _drain_fixture_agg_pending survives DeadlockDetected retry on agg_target
         m_dup = self.db.execute(
             "INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,home_score,away_score,source) VALUES (%s,2025,'2025-10-12','finished',%s,%s,1,0,'opta') RETURNING id",
             (seed["cs_ligue1"], seed["t_psg"], seed["t_om"]),

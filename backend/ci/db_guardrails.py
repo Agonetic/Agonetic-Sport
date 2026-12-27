@@ -1528,27 +1528,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
     },
-    "backend/vega/panna/ownership.py": {
-        "W3": (
-            "60321194a9dc7f82",  # _collect_player_sid_mids
-            "500a18d0335b28ec",  # _adoption_reep_compatible
-            "353796b4696a2117",  # _sweep_residual_unindexed_refs
-            "2a34ef4b91ad59c9",  # _repair_player_ownership_impl._collect_local_scopes
-            # _repair_player_ownership_impl
-            "7968b5933132e69f", "965aa37bdf6e6c0b", "7968b5933132e69f", "b6ae4453d3cef537",
-            "6220720f2cc5a25b", "dfd5a1442b2c7a74", "9930d3491333cc8e", "26331e01f42d8f79",
-            "3d214219a14cc811", "915676dbf100e37e", "a2fc6b4771d27354",
-        ),
-        "W5": (
-            "9162fd165a9bd3d3", "9162fd165a9bd3d3",  # _move_match_scoped_player_facts
-            "60321194a9dc7f82",  # _collect_player_sid_mids
-            "3dcf773c87e26c5c",  # _classify_joint_match_separation
-            # _repair_player_ownership_impl
-            "ba5d280cbcdd4b7a", "7968b5933132e69f", "7d7b3a3629a196b5", "7968b5933132e69f",
-            "115824c8c002bc41", "688824a79a488970", "f64826289d9cbdb0", "ed0a81fe732f463f",
-            "4c826674aa87249b", "b6ae4453d3cef537", "6220720f2cc5a25b", "9930d3491333cc8e",
-        ),
-    },
     "backend/vega/panna/reconcile.py": {
         "W3": ("73d89e2220131eee",),  # reconcile_players_for_appearances
         "W5": (

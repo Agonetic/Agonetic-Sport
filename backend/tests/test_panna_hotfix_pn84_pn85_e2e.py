@@ -1,11 +1,8 @@
 """End-to-end PostgreSQL 18.3 regression tests for production hotfix PN-84..PN-85.
 
 Written FIRST (before implementing fixes) per AGENTS.md testing discipline:
-  - PN-84: `_map_situation` `"pen" in "openplay"` bug (affecting `ingest.py:load_shot_events`
-    and `ownership.py:_scan_opta_shots_for_omids`), `_map_event_type` `"pen" in` guard,
-    `xg.refresh` open-play vs penalty scoring, and idempotent CLI `--mode repair-shot-situations`
-    (`--dry-run`, current/retired key resolution, PitchAPI `^s_` protection, `agg.shot_xg` purge,
-    `core.matches.revision` bump, `ops.dirty_scopes` queue).
+  - PN-84: `_map_situation` `"pen" in "openplay"` bug (affecting `ingest.py:load_shot_events`),
+    `_map_event_type` `"pen" in` guard, and `xg.refresh` open-play vs penalty scoring.
   - PN-85: Reproducible `core.players` `DeadlockDetected` on `opta_players`, `opta_lineups`,
     `opta_player_stats` vs `vega-v2-worker` Transfermarkt (`FOR NO KEY UPDATE`, ascending
     `ORDER BY id` lock ordering in `reconcile.py`/`ingest.py`/`reep.py`/`transfermarkt.py`,
@@ -92,14 +89,14 @@ class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
         ).fetchone()[0]
 
     # ------------------------------------------------------------------
-    # PN-84a: _map_situation + _map_event_type + ingest & ownership + xg.py
+    # PN-84a: _map_situation + _map_event_type + ingest + xg.py
     # ------------------------------------------------------------------
     def test_pn84_map_situation_all_opta_strings_and_xg_scoring(self):
         self._reset_data()
         seed = self._seed_world()
         self._seed_xg_model()
         from vega import xg
-        from vega.panna import ingest, ownership
+        from vega.panna import ingest
 
         # Exhaustive Opta / PitchAPI situation string matrix
         expected_map = {
@@ -161,7 +158,7 @@ class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
         self.assertEqual(ingest._map_event_type("pen_goal"), ("goal", False, True))
         self.assertEqual(ingest._map_event_type("Own Goal"), ("goal", True, False))
 
-        # Live ingest + ownership Case 3 scan + xg.refresh check
+        # Live ingest + xg.refresh check
         cs_id = seed["ed_epl"]
         t_h, t_a = seed["t_psg"], seed["t_roma"]
         p_h = seed["p_dembele"]
@@ -204,15 +201,6 @@ class PannaHotfixPN84PN85E2ETest(unittest.TestCase):
                 "is_own_goal": [False] * 5,
                 "is_blocked": [False] * 5,
             })
-
-            # Ownership Case 3 scanner must ALSO map OpenPlay -> regular_play
-            _present, scanned_by_omid, _owners = ownership._scan_opta_shots_for_omids(p_sh, {"om_s84": {"op_h"}})
-            scanned_sits = {r[2]: r[15] for r in scanned_by_omid["om_s84"]}
-            self.assertEqual(scanned_sits["2492350709"], "regular_play")
-            self.assertEqual(scanned_sits["2492350710"], "penalty")
-            self.assertEqual(scanned_sits["2492350711"], "from_corner")
-            self.assertEqual(scanned_sits["2492350712"], "free_kick")
-            self.assertEqual(scanned_sits["2492350713"], "fast_break")
 
             proc, writ = ingest.load_shot_events(self.db, p_sh)
             self.assertEqual((proc, writ), (5, 5))

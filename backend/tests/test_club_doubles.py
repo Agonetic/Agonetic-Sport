@@ -237,7 +237,7 @@ class TwoKeys(Rovers):
                 self.x(f"UPDATE core.teams SET {column} = %s WHERE id = %s", value, self.gone)
                 self.assertNothing(held=1)
                 self.x(f"UPDATE core.teams SET {column} = NULL WHERE id = %s", self.gone)
-        with self.subTest("one row of six is protected"), patch("vega.open_matchday_restore.IDS", frozenset({games[3][1]})):
+        with self.subTest("one row of six is protected"), patch("vega.sources.open_matchday_history.WITHDRAWN_IDS", frozenset({games[3][1]})):
             self.assertNothing(held=1)
 
     def test_cd8_one_club_refused_the_other_joined(self):

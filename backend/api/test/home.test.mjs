@@ -104,20 +104,17 @@ test("favourites: their strength and their upcoming matches", { skip }, async ()
   assert.equal((await get(favourites + "&personalTeams=bad")).response.status, 400);
 });
 
-test("home: archive week, media representation", { skip }, async () => {
+test("home: archive week, what the cards keep", { skip }, async () => {
   const archive = (await get(home + "&archive=1")).body.data.period;
   assert.deepEqual([archive.start, archive.current], ["2025-09-01", false]);
-  const media = await get(home + "&media=1");
-  assert.equal(media.response.status, 200);
-  assert.match(media.response.headers.get("etag"), /^W\/"media-home-v2-/);
-  assert.deepEqual(media.body.media, { "https://img.example/t1.png": "https://media.test/data/sources/v2/images/" + "ab".repeat(32) + ".png" });
+  const { data } = (await get(home)).body;
   // The choice of « Prochains matchs » still has each match's weight and cup flag.
-  assert.deepEqual(media.body.data.highlights.map((h) => [h.fixture.id, h.weight, h.europe]), [["m_aaaaa6", 3, false]]);
-  assert.deepEqual(media.body.data.rules.places, 5);
-  const mine = await get(favourites + "&personalTeams=t_aaaaa3&media=1");
+  assert.deepEqual(data.highlights.map((h) => [h.fixture.id, h.weight, h.europe]), [["m_aaaaa6", 3, false]]);
+  assert.deepEqual(data.rules.places, 5);
+  const mine = await get(favourites + "&personalTeams=t_aaaaa3");
   assert.equal(mine.response.status, 200);
   assert.match(mine.response.headers.get("cache-control"), /^private/);
-  for (const bad of ["&archive=2", "&personalTeams=bad", "&x=1"]) assert.equal((await get(home + bad)).response.status, 400, bad);
+  for (const bad of ["&media=1", "&archive=2", "&personalTeams=bad", "&x=1"]) assert.equal((await get(home + bad)).response.status, 400, bad);
 });
 
 test("home: the latest played week stays while the new week has no result", { skip }, async () => {

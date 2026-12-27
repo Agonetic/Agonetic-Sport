@@ -8,7 +8,7 @@ const manifest = {
   storage: "aws-relational",
   publicationVersion: "42",
   defaultSeason: "2025/2026",
-  capabilities: { compactReads: { home: true }, resolvedMedia: true },
+  capabilities: { compactReads: { home: true } },
   competitions: [
     { id: "l_4WFCIZ", name: "Premier League", country: "ENG" },
     { id: "l_999999", name: "FA Cup", country: "ENG" },
@@ -39,12 +39,11 @@ function source(config = {}) {
         : {
             data: { marker: "home" },
             meta: { generation: config.generation || "42" },
-            media: { asset: "direct" },
           };
     },
   };
 }
-test("server bootstrap uses the same canonical home key as client preferences, with media only on HTTP", async () => {
+test("server bootstrap uses the same canonical home key as client preferences", async () => {
   const io = source();
   const bootstrap = await prepareHomeBootstrap(
     new URLSearchParams(),
@@ -65,12 +64,6 @@ test("server bootstrap uses the same canonical home key as client preferences, w
       .data,
     { marker: "home" },
   );
-  assert.equal(
-    new URL(io.paths[1], "https://api.test").searchParams.get("media"),
-    "1",
-  );
-  assert.equal(new URLSearchParams(bootstrap.homeKey).has("media"), false);
-  assert.deepEqual(bootstrap.media, { asset: "direct" });
 });
 test("URL season and league take precedence and empty selection resolves to all", async () => {
   const io = source();
@@ -132,30 +125,13 @@ test("SSR preparation does not seed the browser resource cache", async () => {
   assert.equal(cachedResource(key), undefined);
 });
 
-test("backend without resolved-media capability receives no media option", async () => {
-  const io = source({
-    manifest: { ...manifest, capabilities: { compactReads: { home: true } } },
-  });
-  const result = await prepareHomeBootstrap(
-    new URLSearchParams(),
-    saved,
-    io.fetch,
-    now,
-  );
-  assert.equal(result.homeReady, true);
-  assert.equal(
-    new URL(io.paths[1], "https://api.test").searchParams.has("media"),
-    false,
-  );
-});
-
 // The visitor's country (VI-48): the server resolves it as the browser will, and reads its home-local with the home so
 // that the first paint picks the same matches for the cards (home-priority.js). Failure modes and expected outcomes:
 //  S1 The detected country is lost on the server → the hosting's ISO-2 code (x-vercel-ip-country) comes back as
 //     `visitorCountry`, and the cards' country (`homeCountry`) is its base code (FR → FRA).
 //  S2 The cookie's manual choice is ignored → it beats the detected country; "none" gives no country and no read.
 //  S3 home-local is read under another key than the browser's → the resource key is the browser's useCompactRead key
-//     (season, country, generation; no media), seeded only when the API announces compactReads["home-local"].
+//     (season, country, generation), seeded only when the API announces compactReads["home-local"].
 //  S4 A failed home-local read breaks the home's bootstrap → the home stays ready, home-local is simply not seeded.
 //  S5 No country, or an archived season (the window is today's) → no read at all.
 function localSource(config = {}) {
@@ -168,9 +144,9 @@ function localSource(config = {}) {
       if (path.includes("/manifest")) return m;
       if (path.includes("/api/read/home-local")) {
         if (config.localFails) throw new Error("Initial data unavailable (500)");
-        return { data: { country: new URL(path, "https://api.test").searchParams.get("country"), matches: [] }, meta: { generation: "42" }, media: { local: "direct" } };
+        return { data: { country: new URL(path, "https://api.test").searchParams.get("country"), matches: [] }, meta: { generation: "42" } };
       }
-      return { data: { marker: "home" }, meta: { generation: "42" }, media: { asset: "direct" } };
+      return { data: { marker: "home" }, meta: { generation: "42" } };
     },
   };
 }
@@ -183,8 +159,7 @@ test("S1–S5 the strip's country on the server, and its read under the browser'
   assert.equal(result.homeCountry, "FRA");
   const key = compactQuery({ season: "2025/2026", country: "FRA", generation: "42" });
   assert.deepEqual(result.resources[`compact:home-local:${key}:${clock}`].data, { country: "FRA", matches: [] });
-  assert.ok(io.paths.some((p) => p.startsWith("/api/read/home-local?") && new URL(p, "https://api.test").searchParams.get("media") === "1"));
-  assert.deepEqual(result.media, { asset: "direct", local: "direct" });
+  assert.ok(io.paths.some((p) => p.startsWith("/api/read/home-local?")));
   // S2: the cookie's choice beats the hosting; "none" reads nothing.
   io = localSource();
   result = await prepareHomeBootstrap(new URLSearchParams(), { ...current, preferences: { ...current.preferences, homeCountry: "BRA" } }, io.fetch, now, { country: "FR" });

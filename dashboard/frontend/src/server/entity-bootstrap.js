@@ -82,12 +82,11 @@ const roundInt = (v) => (v == null ? null : Math.round(v));
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 const quiet = (promise) => promise.catch(() => null);
 
-function httpActorQuery(actorParams, media) {
+function httpActorQuery(actorParams) {
   const { versioned, ...rest } = actorParams;
   return compactQuery({
     ...rest,
     ...(versioned ? { generation: undefined } : {}),
-    ...media,
   });
 }
 
@@ -408,11 +407,10 @@ export async function prepareEntityBootstrap(
               season: seo.season || season || null,
               seo,
             },
-            media: summary?.media || null,
           };
         }
 
-        // 1-RTT parallel fetch for player & club: omit `media=1` to match production's `resolvedMedia: false`
+        // 1-RTT parallel fetch for player & club: written as the exact one is,
         // so the optimistic request is reused directly on the happy path without a second sequential round-trip.
         const optimisticQuery = compactQuery({
           season: optimisticSeason,
@@ -496,7 +494,6 @@ export async function prepareEntityBootstrap(
         if (!season || !supportsCompactRead(manifest, kind)) return null;
 
         const generation = compactGeneration(manifest);
-        const media = manifest.capabilities?.resolvedMedia ? { media: 1 } : {};
         const readSeason = async (season) => {
           const params = actorReadParams(manifest, kind, {
             id,
@@ -504,7 +501,7 @@ export async function prepareEntityBootstrap(
             leagues: "all",
             include: "",
           });
-          const query = httpActorQuery(params, media);
+          const query = httpActorQuery(params);
           const read =
             query === optimisticQuery && optimisticRead?.data
               ? optimisticRead
@@ -543,7 +540,6 @@ export async function prepareEntityBootstrap(
             : read.meta || {};
         const totalPages = Math.max(1, Number(read.pagination?.pages ?? 1));
         let pages = [read.data];
-        let mergedMedia = read.media ? { ...read.media } : null;
         let complete = totalPages === 1 && !read.meta?.hasMore;
 
         if (totalPages > 1 && totalPages <= 4) {
@@ -563,10 +559,6 @@ export async function prepareEntityBootstrap(
           );
           if (rest.every((item) => item?.data)) {
             pages = [read.data, ...rest.map((item) => item.data)];
-            for (const item of rest) {
-              if (item.media)
-                mergedMedia = { ...(mergedMedia || {}), ...item.media };
-            }
             complete = true;
           }
         }
@@ -629,7 +621,6 @@ export async function prepareEntityBootstrap(
                 .flat()
                 .some(isNationalTeamCompetition) && { nation: true }),
             },
-            media: mergedMedia,
           };
         }
 
@@ -690,7 +681,6 @@ export async function prepareEntityBootstrap(
           state: { page: ENTITY_PAGE.club, season },
           now,
           entityReady: { kind: "club", id, season, seo },
-          media: mergedMedia,
         };
       },
       effectiveTimeout,

@@ -21,7 +21,6 @@ import {
   routeNeedsSeason,
 } from "../src/services/route-data.js";
 import ResourceBootstrap from "../src/components/ResourceBootstrap.jsx";
-import { MediaProvider } from "../src/components/MediaContext.jsx";
 import PreferencesSync from "../src/components/PreferencesSync.jsx";
 import AccountSync from "../src/components/AccountSync.jsx";
 import AccountOnboarding from "../src/components/AccountOnboarding.jsx";
@@ -180,9 +179,7 @@ function BootstrapSeed({ children, rawPathname, pathname, bootstrap }) {
   }
   if (bootstrap) {
     return (
-      <ResourceBootstrap bootstrap={bootstrap}>
-        <MediaProvider media={bootstrap.media}>{children}</MediaProvider>
-      </ResourceBootstrap>
+      <ResourceBootstrap bootstrap={bootstrap}>{children}</ResourceBootstrap>
     );
   }
   return children;
@@ -201,21 +198,19 @@ function DataProviders({
     persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
     <ResourceBootstrap bootstrap={bootstrap}>
-      <MediaProvider media={bootstrap?.media}>
-        <FootballProvider
-          loadData={routeNeedsSeason(pathname, params)}
-          initialState={bootstrap?.state}
-          passthroughWhileBootstrapping={deferToPageBootstrap}
-        >
-          <ResearchProvider initialState={bootstrap?.state}>
-            {persistent && <PreferencesSync />}
-            {persistent && <AccountSync />}
-            {persistent && <AccountOnboarding />}
-            {persistent && <WebVitalsReporter />}
-            {persistent ? <PageDraw>{children}</PageDraw> : children}
-          </ResearchProvider>
-        </FootballProvider>
-      </MediaProvider>
+      <FootballProvider
+        loadData={routeNeedsSeason(pathname, params)}
+        initialState={bootstrap?.state}
+        passthroughWhileBootstrapping={deferToPageBootstrap}
+      >
+        <ResearchProvider initialState={bootstrap?.state}>
+          {persistent && <PreferencesSync />}
+          {persistent && <AccountSync />}
+          {persistent && <AccountOnboarding />}
+          {persistent && <WebVitalsReporter />}
+          {persistent ? <PageDraw>{children}</PageDraw> : children}
+        </ResearchProvider>
+      </FootballProvider>
     </ResourceBootstrap>
   );
 }

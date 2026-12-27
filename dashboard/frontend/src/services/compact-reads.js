@@ -7,10 +7,6 @@ import {
 import { apiUrl } from "../data-url.js";
 import { europeFocusIds } from "../../../shared/competition-scope.js";
 import { advancedQuery, EMPTY_ADVANCED } from "./advanced-filters.js";
-import {
-  acceptMediaPayload,
-  mediaRepresentationEnabled,
-} from "./media-registry.js";
 
 export function supportsCompactRead(manifest, kind, { ranking } = {}) {
   return (
@@ -269,9 +265,6 @@ export function compactReadPath(kind, params) {
   const query = compactQuery({
     ...named,
     ...(versioned ? { generation: undefined } : {}),
-    ...(kind !== "presence" && mediaRepresentationEnabled()
-      ? { media: 1 }
-      : {}),
   });
   return `/api/read/${kind}?${query}`;
 }
@@ -322,7 +315,6 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
     (params.generation && params.generation !== generation)
   )
     throw new Error("La publication reçue ne correspond pas à la sélection.");
-  acceptMediaPayload(`/api/read/${kind}`, body);
   return body;
 }
 

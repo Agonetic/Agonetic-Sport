@@ -3,7 +3,7 @@ import { useCardFold } from "./PhoneFold.jsx";
 import useImageIntent from "../hooks/useImageIntent.js";
 import ApiImage from "./ApiImage.jsx";
 import DirectMediaImage from "./DirectMediaImage.jsx";
-import { useResolvedMedia } from "./MediaContext.jsx";
+import { directMediaCopy } from "../services/resolved-media.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
 import mediaStyles from "./Media.module.css";
 import React, { useEffect, useRef, useState } from "react";
@@ -146,7 +146,7 @@ function MediaSource({
   const hydrated = useHydrated();
   const [served] = useState(!hydrated);
   const source = failed ? fallbackUrl : url;
-  const direct = useResolvedMedia(source);
+  const direct = directMediaCopy(source);
   const legacy = mediaImageSource(url, fallbackUrl, failed, fallbackFailed);
   const src = !directFailed && direct && legacy ? direct : legacy;
   return (

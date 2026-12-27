@@ -60,8 +60,12 @@ function useCut(list, size) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rest = open ? 0 : Math.max(0, list.length - size);
+  const shown = useMemo(
+    () => (rest ? list.slice(0, size) : list),
+    [list, rest, size],
+  );
   return [
-    rest ? list.slice(0, size) : list,
+    shown,
     rest > 0 && (
       <button
         type="button"
@@ -348,15 +352,21 @@ export default function AccountFollowTab({ page, editCompetitions }) {
 
   // What each row learns, for the three figures of the top.
   const [known, setKnown] = useState({});
-  const onKnown = useCallback(
-    (id, value) =>
-      setKnown((now) => (now[id] === value ? now : { ...now, [id]: value })),
-    [],
-  );
+  const onKnown = useCallback((id, value) => {
+    // Missing club figures (F3) and offscreen grades (F14) are already
+    // unknown. A later empty report still clears any earlier result.
+    const next =
+      value == null || (Array.isArray(value) && !value.length)
+        ? undefined
+        : value;
+    setKnown((now) => (now[id] === next ? now : { ...now, [id]: next }));
+  }, []);
   const top = highlights({
     matches,
     clubs: clubs.map((entry) => ({ ...entry, figures: known[entry.id] })),
-    players: players.map((entry) => ({ ...entry, grades: known[entry.id] })),
+    players: players
+      .filter((entry) => known[entry.id]?.length)
+      .map((entry) => ({ ...entry, grades: known[entry.id] })),
   });
 
   const [adding, setAdding] = useState("");
@@ -383,6 +393,24 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   const [shownMatches, moreMatches] = useCut(matches, MATCHES);
   const [shownPlayers, morePlayers] = useCut(players, PER_KIND);
   const [shownClubs, moreClubs] = useCut(clubs, PER_KIND);
+  // The top changes with each incoming grade. The rows and their links do not.
+  const playerRows = useMemo(
+    () => (
+      <ul className="account-favourites">
+        {shownPlayers.map((entry, index) => (
+          <PlayerRow
+            key={entry.id}
+            entry={entry}
+            first={index < PER_KIND}
+            href={f.href(PAGES.players, { id: entry.id })}
+            onKnown={onKnown}
+            onDrop={drop}
+          />
+        ))}
+      </ul>
+    ),
+    [shownPlayers, f, onKnown, drop],
+  );
   const jump = (id) =>
     document.getElementById(id)?.scrollIntoView({
       block: "start",
@@ -454,18 +482,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
                 <span>{t("follow.lastMatches")}</span>
                 <span>{t("follow.last")}</span>
               </p>
-              <ul className="account-favourites">
-                {shownPlayers.map((entry, index) => (
-                  <PlayerRow
-                    key={entry.id}
-                    entry={entry}
-                    first={index < PER_KIND}
-                    href={page_("players", entry.id)}
-                    onKnown={onKnown}
-                    onDrop={drop}
-                  />
-                ))}
-              </ul>
+              {playerRows}
             </>
           ) : (
             none

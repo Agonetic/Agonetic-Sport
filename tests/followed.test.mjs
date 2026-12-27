@@ -89,7 +89,8 @@ test("F1: « Annuler » puts one favourite back at its place in each list that h
   assert.deepEqual(restore(now, data.lists, "players", "t_b"), now);
 });
 
-test("F1: on « Suivi », « Annuler » keeps what was starred since the removal", async (t) => {
+async function mountFollow(t, initial, href = String) {
+  const stats = { commits: 0, candidates: 0 };
   let data, update;
   const Nothing = () => null;
   const { default: Tab } = await compile(
@@ -99,13 +100,17 @@ test("F1: on « Suivi », « Annuler » keeps what was starred since the removal
       "lucide-react": new Proxy({}, { get: () => Nothing }),
       "../../i18n/engine.js": { formatOrdinal: String, pluralKey: String },
       "../../i18n/I18nProvider.jsx": {
-        useI18n: () => ({ t: (key) => key, formatDate: String }),
+        useI18n: () => ({
+          t: (key, vars) => vars?.player || key,
+          formatDate: String,
+        }),
       },
       "../../hooks/ResearchContext.jsx": {
         useResearch: () => {
-          [data, update] = React.useState(
-            research([club("t_a"), club("t_b")]),
-          );
+          [data, update] = React.useState(initial);
+          React.useEffect(() => {
+            stats.commits++;
+          });
           return { data, update };
         },
       },
@@ -115,7 +120,10 @@ test("F1: on « Suivi », « Annuler » keeps what was starred since the removal
       "../../services/followed.js": {
         follow,
         followed,
-        highlights,
+        highlights(input) {
+          stats.candidates = input.players.length;
+          return highlights(input);
+        },
         restore,
         unfollow,
       },
@@ -125,20 +133,113 @@ test("F1: on « Suivi », « Annuler » keeps what was starred since the removal
     },
   );
   const tab = await openPage(t).mount(Tab, {
-    page: { f: { season: "2026/2027", href: String }, competitions: [] },
+    page: { f: { season: "2026/2027", href }, competitions: [] },
   });
+  return { tab, data: () => data, update, stats };
+}
+
+test("F1: on « Suivi », « Annuler » keeps what was starred since the removal", async (t) => {
+  const { tab, data, update } = await mountFollow(
+    t,
+    research([club("t_a"), club("t_b")]),
+  );
   await tab.fire((element) => element.props.entry?.id === "t_a", "onDrop");
   await React.act(() => update((now) => follow(now, player("p_new"))));
   await tab.fire(
     (element) => element.type === "button" && says("account.cancel")(element),
   );
   assert.deepEqual(
-    data.lists[0].entries.map((e) => e.id),
+    data().lists[0].entries.map((e) => e.id),
     ["t_a", "t_b", "p_new"],
   );
   assert.equal(
     tab.has((element) => element.props.className === "follow-undo"),
     false,
+  );
+});
+
+test("F14: rows with no grades leave the top alone, but a cleared grade leaves the top too", async (t) => {
+  const players = Array.from({ length: 100 }, (_, i) => player(`p_${i}`));
+  const { tab, stats } = await mountFollow(t, research(players));
+  await tab.fire((e) => e.props.className?.includes("follow-more"));
+  const { onKnown } = tab.find((e) => e.props.entry?.id === "p_99").props;
+  assert.equal(
+    stats.candidates,
+    0,
+    "rows without grades have no place at the top",
+  );
+  const before = stats.commits;
+  await React.act(() => {
+    for (const { id } of players.slice(6)) onKnown(id, []);
+  });
+  assert.equal(stats.commits, before, "no top update for first empty reports");
+
+  const best = () => tab.find((e) => e.props.className === "follow-top");
+  await React.act(() => onKnown("p_99", [{ grade: 91 }]));
+  assert.ok(says("p_99")(best()));
+  assert.equal(stats.candidates, 1, "only rows with grades need to compete");
+  await React.act(() => onKnown("p_0", [{ grade: 91 }]));
+  assert.ok(says("p_0")(best()), "ties follow list order, not arrival order");
+  await React.act(() => onKnown("p_0", []));
+  assert.ok(says("p_99")(best()));
+  await React.act(() => onKnown("p_99", []));
+  assert.equal(best(), null);
+});
+
+test("F3: missing club figures skip the first update but clear an earlier title chance", async (t) => {
+  const clubs = Array.from({ length: 100 }, (_, i) => club(`t_${i}`));
+  const { tab, stats } = await mountFollow(t, research(clubs));
+  await tab.fire((e) => e.props.className?.includes("follow-more"));
+  const { onKnown } = tab.find((e) => e.props.entry?.id === "t_99").props;
+  const before = stats.commits;
+  await React.act(() => {
+    for (const { id } of clubs) onKnown(id, null);
+  });
+  assert.equal(stats.commits, before);
+
+  const top = () => tab.find((e) => e.props.className === "follow-top");
+  await React.act(() => onKnown("t_99", { title: 0.62 }));
+  assert.ok(says("0.62")(top()));
+  await React.act(() => onKnown("t_99", null));
+  assert.equal(top(), null);
+  await React.act(() => onKnown("t_99", { title: 0.37 }));
+  assert.ok(says("0.37")(top()));
+});
+
+test("F14: a grade does not rebuild every player link, new navigation still does", async (t) => {
+  const players = Array.from({ length: 100 }, (_, i) => player(`p_${i}`));
+  let links = 0;
+  const { tab, update } = await mountFollow(
+    t,
+    research(players),
+    (path, { id }) => {
+      links++;
+      return path + id;
+    },
+  );
+  const first = tab.find((e) => e.props.entry?.id === "p_0");
+  assert.equal(links, 6);
+  await React.act(() => first.props.onKnown("p_0", [{ grade: 91 }]));
+  assert.equal(links, 6);
+  await tab.fire((e) => e.props.className?.includes("follow-more"));
+  const row = () => tab.find((e) => e.props.entry?.id === "p_99");
+  assert.equal(row().props.href, "/joueurs/p_99");
+  const before = links;
+  await React.act(() => row().props.onKnown("p_99", [{ grade: 92 }]));
+  assert.equal(links, before);
+
+  const href = (path, { id }) => path + id + "?season=next";
+  await tab.render({ page: { f: { href }, competitions: [] } });
+  assert.equal(row().props.href, "/joueurs/p_99?season=next");
+  await React.act(() => update(research([player("p_new")])));
+  assert.equal(row(), null);
+  assert.equal(
+    tab.has((e) => e.props.className === "follow-top"),
+    false,
+  );
+  assert.equal(
+    tab.find((e) => e.props.entry).props.href,
+    "/joueurs/p_new?season=next",
   );
 });
 

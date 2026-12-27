@@ -492,7 +492,6 @@ export async function prepareDirectoryBootstrap(
             const httpQuery = compactQuery({
               ...named,
               ...(versionedClubs ? { generation: undefined } : {}),
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/clubs?${httpQuery}`, {
@@ -505,12 +504,6 @@ export async function prepareDirectoryBootstrap(
                 body.meta = { ...body.meta, generation: String(compactGen) };
               }
               resources[`compact:clubs:${compactQuery(params)}:`] = body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         } else if (kind === "joueurs") {
@@ -538,7 +531,6 @@ export async function prepareDirectoryBootstrap(
             const clock = params.generation ? "" : compactGen;
             const httpQuery = compactQuery({
               ...params,
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/players?${httpQuery}`, {
@@ -549,12 +541,6 @@ export async function prepareDirectoryBootstrap(
             if (body?.data) {
               resources[`compact:players:${compactQuery(params)}:${clock}`] =
                 body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         }

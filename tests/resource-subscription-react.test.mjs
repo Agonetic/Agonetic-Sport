@@ -85,8 +85,7 @@ async function withHook(run, { strict = false } = {}) {
   const renderer = createRoot(container);
   const Bootstrap = React.createContext(null);
   const renders = [],
-    commits = [],
-    accepted = [];
+    commits = [];
   let cache,
     clock = 1000,
     mounted = true,
@@ -107,9 +106,6 @@ async function withHook(run, { strict = false } = {}) {
     },
     "./resource-bootstrap.js": {
       useResourceBootstrap: () => React.useContext(Bootstrap),
-    },
-    "./media-registry.js": {
-      acceptMediaPayload: (...args) => accepted.push(args),
     },
     "./resource-cache.js": {
       createResourceCache: (options) =>
@@ -173,7 +169,6 @@ async function withHook(run, { strict = false } = {}) {
       cache,
       renders,
       commits,
-      accepted,
       doc,
       view,
       act,
@@ -339,7 +334,6 @@ test("React ignores an older bootstrap and accepts a newer committed bootstrap",
     assert.equal(f.value.value.marker, "newer");
     assert.equal(f.cache.peek("A").value.marker, "newer");
     assert.ok(f.renders.every((entry) => entry.value.marker !== "older"));
-    assert.equal(f.accepted.length, 2);
   });
 });
 
@@ -363,7 +357,6 @@ test("server snapshots stay request-specific and never seed or expose the shared
     assert.equal(absent.value, undefined);
     assert.equal(absent.loading, true);
     assert.equal(f.cache.peek("A").value.marker, "other-request");
-    assert.equal(f.accepted.length, 0);
   });
 });
 

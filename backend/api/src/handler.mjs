@@ -5,7 +5,6 @@
 import { routeFamily } from "./route-family.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { errorResponse, reject } from "./http.mjs";
-import { withResolvedMedia } from "./media.mjs";
 import { createSystemRoute } from "./routes/system.mjs";
 import { createOpsRoute } from "./routes/ops.mjs";
 import { createClubReadRoute } from "./routes/clubs.mjs";
@@ -31,7 +30,6 @@ import { createCupRoute } from "./routes/cups.mjs";
 import { createNationRoute } from "./routes/nations.mjs";
 import { createLeagueHistoryRoute } from "./routes/league-history.mjs";
 import { createWorldCupRoute } from "./routes/worldcup.mjs";
-import { presentHome } from "./home-presentation.mjs";
 import { createDataVersions } from "./data-versions.mjs";
 
 function pathOf(req) {
@@ -42,7 +40,7 @@ function pathOf(req) {
   }
 }
 
-/** `mediaBase`: the CloudFront origin of the image copies (https://…/); none, no media map.
+/** `mediaBase`: the CloudFront origin of the image copies (https://…/); none, no copy is served.
  * `clock`: the home page's notion of now (tests pin it).
  * `opsKey`: the key of /api/ops/status (the private status page); none, no such route.
  * `log`: where the line of each request goes; none, no line. The function gives its log
@@ -94,7 +92,7 @@ export function createHandler({ read: query, mediaBase = null, clock = Date.now,
   }
   async function answer(req) {
     try {
-      return (await withResolvedMedia(req, route, read, mediaBase, { present: presentHome })) || (await route(req));
+      return await route(req);
     } catch (error) {
       // The path alone, never the query: it says which read failed without logging what was asked.
       if (!(error.status >= 400 && error.status <= 599)) console.error("read failed", error.code || error.name, pathOf(req));

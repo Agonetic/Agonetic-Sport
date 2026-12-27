@@ -87,17 +87,6 @@ test("errors: stable codes and retry advice", { skip }, async () => {
   assert.equal(season.response.status, 400);
 });
 
-test("media=1 maps image URLs to their copies", { skip }, async () => {
-  const { response, body } = await get(clubs + "&media=1");
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get("etag"), /^W\/"media-v1-/);
-  assert.deepEqual(body.media, { "https://img.example/t1.png": "https://media.test/data/sources/v2/images/" + "ab".repeat(32) + ".png" });
-  const again = await get(clubs + "&media=1", { "if-none-match": response.headers.get("etag") });
-  assert.equal(again.response.status, 304);
-  // Not a compact read: no map, as on main.
-  assert.equal((await get("/api/dashboard/manifest?media=1")).response.status, 400);
-});
-
 test("a database failure answers DATA_UNAVAILABLE, never the database's code", { skip }, async () => {
   const { createHandler } = await import("../src/handler.mjs");
   const failing = createHandler({ read: async () => { throw Object.assign(new Error("boom"), { code: "42P18" }); } });

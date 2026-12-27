@@ -102,10 +102,9 @@ async function imageComponent(
         imagePending: "imagePending",
       },
     },
-    "../services/resolved-media.js": { safeResolvedMedia: () => "" },
-    "./MediaContext.jsx": {
+    "../services/resolved-media.js": {
       safeResolvedMedia: () => "",
-      useResolvedMedia: () => resolved,
+      directMediaCopy: () => resolved,
     },
     "../hooks/useStaticRender.js": { useHydrated: hydrated },
     "./DirectMediaImage.jsx": { __esModule: true, default: () => null },
@@ -654,7 +653,7 @@ test("Media shows its neutral shell, not initials, until image load has decoded"
   );
 });
 
-// The address of a copy, as useResolvedMedia gives it.
+// The address of a copy, as directMediaCopy gives it.
 const COPY = "https://media.example/copy.webp";
 
 test("IM-1 IM-2 an image of the served page shows without waiting for React, one drawn later once decoded", async () => {

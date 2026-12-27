@@ -26,7 +26,7 @@
 //   rests on: the manifest's answer does not depend on `v`;
 // - every route of a match took `v`, checked its spelling and used it nowhere, and the club list took any `media`: each
 //   value was a whole read of the base under a cache key of its own -> refused (400) before any query; a match has one
-//   address a family (heatmaps: one a `frame`), `media=1` is answered as before;
+//   address a family (heatmaps: one a `frame`), and `media` is an unknown parameter;
 // - a NUL byte in a parameter (PostgreSQL's text holds none) and a date of the year 0 (its calendar has none) passed the
 //   validation, failed in the base and were answered 503, as an outage is -> refused (400) before any query;
 // - junk parameters reached the function at every request -> a 400 of the API's own validation says the distribution
@@ -259,13 +259,13 @@ test("a parameter that changes nothing is refused before any query: `v` on a mat
   for (const method of ["GET", "HEAD"]) {
     for (const path of [
       ...families.flatMap((family) => ["v=1", "v=", "v=0123456789abcdef"].map((query) => `/api/matches/m_aaaaa1${family}?${query}`)),
-      "/api/matches/m_aaaaa1/heatmaps?frame=home_ltr&v=1", ...["0", "2", "", "01", "true"].map((value) => `${clubs}&media=${value}`),
+      "/api/matches/m_aaaaa1/heatmaps?frame=home_ltr&v=1", `${clubs}&media=1`,
     ])
       assert.equal((await get(handle, path, { method })).status, 400, `${method} ${path}`);
   }
   assert.equal(calls.length, 0, "no statement for any of them");
   // The addresses the site asks are read as before.
-  for (const path of [...families.map((family) => `/api/matches/m_aaaaa1${family}`), "/api/matches/m_aaaaa1/heatmaps?frame=home_ltr", clubs, `${clubs}&media=1`]) {
+  for (const path of [...families.map((family) => `/api/matches/m_aaaaa1${family}`), "/api/matches/m_aaaaa1/heatmaps?frame=home_ltr", clubs]) {
     calls.length = 0;
     await get(handle, path);
     assert.ok(calls.length > 0, path);

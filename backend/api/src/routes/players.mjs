@@ -874,6 +874,8 @@ const hashedRollup = (filters) => Boolean(filters.q) && !foundFirst(filters);
  * positions, when one is asked: "liga" in eleven leagues, a position and the score took 6.5 s that way, 0.13 s this one.
  */
 const FOUND_FIRST_LEAGUES = 4;
+/** Up to so many players found for each league chosen, they are asked for one by one; for more, these leagues are walked (playerRollupQuery, keptRows). */
+const FEW_FOUND = 10;
 const foundFirst = (filters) => filters.scope.leagueIds === null
   || (filters.scope.leagueIds.length >= FOUND_FIRST_LEAGUES && !filters.whole && !filters.teamIds.length && !filters.positions.length && !filters.groups.length
     && /^[^ ·\\%_]{3,}$/u.test(likeText(filters.q)));
@@ -1347,6 +1349,14 @@ team_ids AS (
      EXCEPT SELECT c.player_id FROM api.player_list_teams c JOIN api.team_keys k ON k.team_id=c.team_id WHERE ${scope("c")} AND k.name<>''))
    ORDER BY r.player_id,r.identity_date DESC NULLS LAST,e.league_id,r.identity_kickoff NULLS LAST,r.identity_match_id
  ) latest WHERE team_id IN(SELECT team_id FROM matching_teams)`;
+  // In chosen leagues, asked player by player, the 2,200 whose name holds "dan" were as many reads all over the disk, for 47 of them: the rows of
+  // these leagues are walked once in the covering index, as the list without a text reads them (IS TRUE: a hashed list, never a join). A name few
+  // people have ("mbappe") is asked for as it is: the walk alone costs more, and three times as much by goals, whose numbers are out of the
+  // index. The count is known before either is read, and one of the two alone is.
+  const keptWord = wordRows && !shortRows && filters.scope.leagueIds !== null;
+  const few = FEW_FOUND * (editions.ids?.length ?? 0);
+  const keptRows = () => `(SELECT r.* FROM ${rows.editions} r WHERE (SELECT count(*) FROM found)<=${few} AND r.player_id=ANY(ARRAY(SELECT player_id FROM found))
+ UNION ALL SELECT r.* FROM ${rows.editions} r WHERE (SELECT count(*) FROM found)>${few} AND (r.player_id IN(SELECT player_id FROM found)) IS TRUE)`;
   const searchCtes = needle && !fromAppearances
     ? `${matchingTeams}candidates AS (
  ${namedLike(needle, named, shortRows ? scope : null)}
@@ -1355,12 +1365,12 @@ team_ids AS (
  UNION ALL SELECT r.player_id FROM api.player_list_editions r
  WHERE ${scope("r")} AND r.competition_season_id IN (${matchingEditions})${unplayedClub()}
 ),
-`
+${keptWord ? "found AS MATERIALIZED (SELECT DISTINCT player_id FROM candidates),\n" : ""}`
     : "";
   const candidateFilter = oneWord ? ` AND (r.word OR r.player_id IN(SELECT player_id FROM word_names)${filters.minutes ? "" : " OR r.player_id IN(SELECT player_id FROM word_club)"})`
-    // In chosen leagues, their rows are kept from a walk of those leagues in the covering index, as the list without a text reads them. Asked player
-    // by player, the 2,200 whose name holds "dan" were as many reads all over the disk, for 47 of them. IS TRUE: a hashed list, never a join.
-    : wordRows && filters.scope.leagueIds !== null ? " AND (r.player_id IN(SELECT player_id FROM candidates)) IS TRUE"
+    // In chosen leagues, one or two letters: the leagues' rows are walked once. IS TRUE: a hashed list, never a join.
+    : shortRows ? " AND (r.player_id IN(SELECT player_id FROM candidates)) IS TRUE"
+    : keptWord ? "" // keptRows
     // One or two letters: most of the season's players have them. An array says ten to the planner, which then reads them one by one.
     : searchCtes ? wordRows && !longWord ? " AND r.player_id IN(SELECT player_id FROM candidates)" : " AND r.player_id=ANY(ARRAY(SELECT DISTINCT player_id FROM candidates))" : "";
   const sums = `SELECT r.player_id,sum(r.matches)::int matches,sum(r.total_minutes)::float8 total_minutes,
@@ -1370,7 +1380,7 @@ team_ids AS (
   const aggregates = worked?.late
     ? [sums, ` FROM list_players r WHERE TRUE${teamFilterWhere}${candidateFilter}${generation}`, ...earlyHaving.map((condition) => ` AND ${condition}`)].join("\n").replaceAll("sum(", "(")
     : `${sums}
- FROM ${rows.editions} r WHERE ${scope("r")}${teamFilterWhere}${candidateFilter}${generation}
+ FROM ${keptWord ? keptRows() : rows.editions} r WHERE ${scope("r")}${teamFilterWhere}${candidateFilter}${generation}
  GROUP BY r.player_id${earlyHaving.length ? `\n HAVING ${earlyHaving.join(" AND ")}` : ""}`;
   // One or two letters compare the clubs by themselves (matching_teams): the page's clubs alone are read, after it.
   const scopeClubs = (of = "") => `scope_clubs AS MATERIALIZED (

@@ -208,3 +208,21 @@ test("2026-12-27 PL7: one or two letters in chosen leagues: the players whose te
     }
   }
 });
+test("2026-12-27 PL8: a longer word in chosen leagues: the rows of the few players found, or one walk of the leagues, whatever the order", { skip }, async () => {
+  const season = async (query, known) => {
+    const { nodes, temp } = await plan(`${FOUR}&minutes=0&limit=${LIMIT}&${query}`, "4MB", /players:rollup/, known);
+    assert.equal(temp, 0, query);
+    const rows = (list) => list.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0), reads = scans(nodes, "player_list_editions");
+    return { table: rows(reads.filter((n) => n["Node Type"] !== "Index Only Scan")), index: rows(reads.filter((n) => n["Node Type"] === "Index Only Scan")) };
+  };
+  const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
+  const everyone = await plain("a.competition_season_id IN(31000,31001)", false), holds = (word) => everyone.filter((r) => fold(r.text).includes(word)).length;
+  assert.ok(holds("33003") < 5 && holds("31012") > 100, `${holds("33003")} and ${holds("31012")} players`);
+  // The numbers an order by goals compares are out of the covering index: the leagues' whole rows were read for a name one player has.
+  for (const known of ["", UNKNOWN]) for (const order of ["sort=goals", "ranking=goals&basis=total", "sort=xg&direction=asc"]) for (const word of ["33003", "31012", "zzzz"]) {
+    const { table, index } = await season(`${order}&q=${word}`, known), name = `${order}, ${word}, ${known ? "nothing known" : "known"}`;
+    // A word hundreds have: the leagues are walked, once.
+    assert.ok(table <= (word === "31012" ? league : 0) + 6 * LIMIT, `${name}: ${table} rows of the season for ${holds(word)} players`);
+    if (word !== "31012" && !known) assert.ok(index <= league, `${name}: ${index} rows of the index for ${holds(word)} players, the leagues have ${league}`);
+  }
+});

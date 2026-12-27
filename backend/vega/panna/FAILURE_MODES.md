@@ -7,8 +7,8 @@ Architecture: native multi-provider ingestion directly into `core.*` and `ops.*`
 `resolve-reviews`, `repair-duplicate-players`, `repair-entities`, `repair-incompatible-merges`, `unmerge-false-positives`, `repair-shot-coords`,
 `repair-shot-situations`, `repair-opta-events`, `repair-phase3-cleanup`, `merge-reep-zero-fact-stubs`, `purge-phantom-pms`, `repair-stranded-pfo`,
 `repair-false-dob-merges`, `repair-pitchapi-dup-players`, `purge-merged-team-agg`, `purge-orphan-forecasts`, `unfreeze-unplayed-dual`,
-`repair-zeroed-xmetrics`, `repair-over11-starters` and `repair_outfield_and_uefa.py`. The rows below that name them keep their rule: the nightly import
-applies it to every match it reads. `--mode sync --native-identity --recent-days 0` reads the old matches again. Two clubs, two matches or one wrong link are still
+`repair-zeroed-xmetrics`, `repair-over11-starters`, `repair_outfield_and_uefa.py` and, last, `repair-player-ownership`. The rows below that name them keep
+their rule: the nightly import applies it to every match it reads. `--mode sync --native-identity --recent-days 0` reads the old matches again. Two clubs, two matches or one wrong link are still
 repaired by the commands of `docs/IDENTITY_CLI.md`.
 
 ---

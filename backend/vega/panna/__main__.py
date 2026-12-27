@@ -35,7 +35,6 @@ from .shoot_outs import repair_shoot_outs
 from .goal_figures import refresh_goal_figures
 from .halves import repair_opta_halves
 from .own_goals import repair_opta_own_goals
-from .reconcile import repair_player_ownership
 from .reep import (
     build_reep_index,
     collect_db_candidate_keys,
@@ -228,7 +227,7 @@ def main(argv=None) -> int:
         choices=(
             "opta-f9", "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review",
             "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "rotate-team-key",
-            "repair-player-ownership", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
+            "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports",
             "reep-audit", "reep-bridge", "opta-coverage",
             "identity-baseline", "identity-verify", "native-identity-audit", "native-identity-validate", "native-identity-replay",
@@ -262,7 +261,7 @@ def main(argv=None) -> int:
     parser.add_argument("--only", action="append", default=None, help="Restrict to specific release tags, handlers, or asset names")
     parser.add_argument("--recent-days", type=int, default=None, help="Skip already-loaded finished Opta matches older than N days during --mode sync (0 disables VEGA_PANNA_RECENT_DAYS)")
     parser.add_argument("--force", action="store_true", help="Reprocess assets even if already marked ok (or override already-resolved review)")
-    parser.add_argument("--dry-run", action="store_true", help="Audit without writing (for repair-player-ownership, reep-bridge, sync, resolve-item, or entity-alias)")
+    parser.add_argument("--dry-run", action="store_true", help="Audit without writing (for reep-bridge, sync, resolve-item, or entity-alias)")
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
@@ -625,48 +624,6 @@ def main(argv=None) -> int:
                 print(str(exc), file=sys.stderr, flush=True)
                 print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
                 return 1
-            print(json.dumps(summary, indent=2, default=str))
-            return 0 if summary.get("status", "ok") == "ok" else 1
-
-        def _load_optional_reep(conn_r):
-            eff_r_dir = Path(args.reep_dir) if args.reep_dir else (Path(env_reep_dir) if env_reep_dir else None)
-            if not (args.with_reep or eff_r_dir is not None or env_reep_enabled):
-                return None, None
-            rf_r = verify_and_prepare_reep_dir(
-                reep_dir=eff_r_dir,
-                scratch_dir=Path(args.scratch) if args.scratch else None,
-            )
-            b_size = rf_r.files["bridges.parquet"].stat().st_size
-            cands_r = collect_db_candidate_keys(conn_r) if b_size > 20 * 1024 * 1024 else None
-            idx_r = build_reep_index(rf_r, candidate_keys=cands_r)
-            return idx_r, rf_r
-
-        if args.mode == "repair-player-ownership":
-            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-            scratch_path = Path(args.scratch) if args.scratch else None
-            rf_own = None
-            idx_own = None
-            try:
-                try:
-                    idx_own, rf_own = _load_optional_reep(conn)
-                except Exception as exc:
-                    print(f"Optional Reep index load failed (continuing without Reep): {exc}", file=sys.stderr, flush=True)
-                if calc_url:
-                    if not args.dry_run and not _check_calc_privilege_ephemeral(calc_url):
-                        return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
-                    with _LazyCalcConn(calc_url) as calc_conn:
-                        summary = repair_player_ownership(
-                            conn, scratch_dir=scratch_path, calc_conn=calc_conn, reep_index=idx_own, dry_run=args.dry_run,
-                        )
-                else:
-                    if not args.dry_run and not _has_agg_delete_privilege(conn):
-                        return _fail_missing_agg_privilege(args.mode, is_calc_conn=False)
-                    summary = repair_player_ownership(
-                        conn, scratch_dir=scratch_path, reep_index=idx_own, dry_run=args.dry_run,
-                    )
-            finally:
-                if rf_own is not None and rf_own.is_ephemeral:
-                    shutil.rmtree(rf_own.directory, ignore_errors=True)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary.get("status", "ok") == "ok" else 1
 

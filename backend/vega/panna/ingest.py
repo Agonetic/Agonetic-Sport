@@ -1630,7 +1630,8 @@ def _drain_shots_agg_pending(conn, calc_conn=None, *, chunk_size: int = 200) -> 
     delayed drain NEVER wipes freshly rescored `agg.shot_xg`!
     """
     from .. import xg as _xg_mod
-    from .ownership import _can_delete_agg, _chunked, _delete_agg_pk_ordered, _load_agg_table_pks, _run_agg_tx_with_retry
+    from .ownership import _chunked, _delete_agg_pk_ordered, _load_agg_table_pks, _run_agg_tx_with_retry
+    from .reconcile import _can_delete_agg
 
     rows = conn.execute(
         "SELECT asset_name, checkpoint FROM ops.panna_sync_state WHERE release_tag = %s AND status = 'pending'",

@@ -214,23 +214,6 @@ class OwnGoalsTest(OptaFilesCase):
         self.assertEqual(repair_opta_halves(self.db, [raw])["matches"], 0)
         self.assertEqual(self.state(mid, score), before)
 
-    def test_the_separation_of_two_players_writes_each_goal_once(self):
-        """PN-146: h_pid already holds his own goal; the pair's rows come back from the file, uncredited."""
-        from vega.panna.ownership import _apply_joint_opta_parquet_tx
-
-        mid = self.match("om", score=(2, 1))
-        self.sync(events=self.EVENTS, shots=self.SHOTS)
-        # a1 and a2 were one player, a2; a1's goal is already his in the base.
-        plan = {"mode": "opta_parquet", "needs_ma": False, "needs_ev": True, "needs_sh": False, "pq_ev": [
-            (40, 0, A, "goal", 40, None, "a1", None, False, False, None), (70, 0, A, "goal", 70, None, "a2", None, False, False, None),
-            (75, 0, A, "yellow_card", 75, None, "a1", None, False, False, None)]}
-        for pair in ((self.player["a2"], self.player["a3"]), (self.player["a1"], self.player["a2"])):
-            with self.db.transaction(), self.db.cursor() as cur:
-                _apply_joint_opta_parquet_tx(cur, [(2026, mid, dict(plan))], pair[0], pair[1], self.player["a1"], "a1", ["a2"],
-                                             {k: v for k, v in self.team.items()}, is_po_vs_po=pair[1] == self.player["a2"])
-            self.assertEqual([(m, t) for m, t, _p, own in self.goals(mid) if own], [(40, H)])
-            self.assertEqual([m for m, *_ in self.goals(mid)], [20, 40, 70])
-
     def test_the_merge_of_two_matches_keeps_each_goal_once(self):
         """PN-146: one copy has the shots and the credit, the other neither."""
         from vega.panna.identity_cli import repair_match_pairs

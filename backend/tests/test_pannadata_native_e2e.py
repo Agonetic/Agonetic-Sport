@@ -2218,15 +2218,14 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         finally:
             self.db.execute("RESET ROLE")
 
-    def test_pn52_dual_pitchapi_keys_migration197_and_prevention(self):
-        """PN-52: Dual PitchAPI keys (P_vs_PO & hijacked PO_vs_PO), Migration 197 historical player redirects, and loader prevention."""
+    def test_pn52_migration197_redirects_and_retired_match_keys(self):
+        """PN-52: Migration 197 historical player redirects, and loaders that ignore a match's retired Opta key."""
         from vega.panna.ingest import load_lineups, load_player_stats, load_shot_aggregates, load_xmetrics
-        from vega.panna.reconcile import repair_player_ownership
 
         self._reset_data()
         seed = self._seed_pitchapi_world()
         with self.db.transaction():
-            for cc in ("CZE", "ISL", "POR", "BRA"):
+            for cc in ("CZE", "ISL"):
                 self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES (%s, %s) ON CONFLICT DO NOTHING", (cc, cc))
             t_jab = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('PN52 Jablonec', 'CZE') RETURNING id").fetchone()[0]
             t_opp = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('PN52 Rival', 'CZE') RETURNING id").fetchone()[0]
@@ -2234,58 +2233,20 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team','opta','ot_52_jab',%s,true), ('team','opta','ot_52_opp',%s,true)",
                 (t_jab, t_opp),
             )
-            # 1) Clean P_vs_PO: Daniel Souček (DOB NULL in core.players, TM DOB 1998-07-18) vs D. Souček (Opta first_name='Daniel')
+            # 1) D. Souček was merged into Daniel Souček: his row and his retired PitchAPI key both lead to the survivor
             p_sou_p = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('Daniel Souček', 'CZE') RETURNING id").fetchone()[0]
-            p_sou_po = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('D. Souček', 'CZE') RETURNING id").fetchone()[0]
+            p_sou_po = self.db.execute("INSERT INTO core.players(name, country_code, merged_into) VALUES ('D. Souček', 'CZE', %s) RETURNING id", (p_sou_p,)).fetchone()[0]
+            p_gud = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('Johann Berg Gudmundsson', 'ISL') RETURNING id").fetchone()[0]
             self.db.execute(
                 """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
                    ('player','pitchapi','p_52sou1',%s,true),
-                   ('player','transfermarkt','32120952',%s,true),
-                   ('player','pitchapi','p_52sou2',%s,true),
-                   ('player','opta','op_52_soucek',%s,true)""",
-                (p_sou_p, p_sou_p, p_sou_po, p_sou_po),
-            )
-            self.db.execute(
-                "INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on) VALUES ('transfermarkt','32120952','Daniel Soucek','1998-07-18','2026-11-28')"
-            )
-            self.db.execute(
-                "INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source) VALUES ('player',%s,'Daniel Souček','daniel souček','source_spelling','pitchapi')",
-                (p_sou_po,),
-            )
-
-            # 2) Soft-hyphen P_vs_PO: Jóhann Berg Guðmunds\xadson vs Johann Berg Gudmundsson
-            p_gud_p = self.db.execute("INSERT INTO core.players(name, country_code) VALUES (%s, 'ISL') RETURNING id", ("Jóhann Berg Guðmunds\xadson",)).fetchone()[0]
-            p_gud_po = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('Johann Berg Gudmundsson', 'ISL') RETURNING id").fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
-                   ('player','pitchapi','p_52gud1',%s,true),
-                   ('player','transfermarkt','10218052',%s,true),
-                   ('player','pitchapi','p_52gud2',%s,true),
+                   ('player','pitchapi','p_52sou2',%s,false),
+                   ('player','opta','op_52_soucek',%s,true),
                    ('player','opta','op_52_gud',%s,true)""",
-                (p_gud_p, p_gud_p, p_gud_po, p_gud_po),
+                (p_sou_p, p_sou_p, p_sou_p, p_gud),
             )
 
-            # 3) Hijacked PO_vs_PO with shirt=0 co-listing (João Lameira vs João Victor!)
-            p_lam_c = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('João Lameira', 'POR') RETURNING id").fetchone()[0]
-            p_lam_d = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('João Victor', 'POR') RETURNING id").fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES
-                   ('player','pitchapi','p_52lam1',%s,true),
-                   ('player','transfermarkt','35716552',%s,true),
-                   ('player','opta','op_52_lameira',%s,true),
-                   ('player','pitchapi','p_52lam2',%s,true),
-                   ('player','opta','op_52_jvictor',%s,true)""",
-                (p_lam_c, p_lam_c, p_lam_c, p_lam_d, p_lam_d),
-            )
-            self.db.execute(
-                "INSERT INTO core.provider_players(provider, provider_key, name, birth_date, read_on) VALUES ('transfermarkt','35716552','João Lameira','1999-04-19','2026-11-28')"
-            )
-            self.db.execute(
-                "INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source) VALUES ('player',%s,'João Lameira','joão lameira','source_spelling','pitchapi')",
-                (p_lam_d,),
-            )
-
-            # 4) Native alias test: player with native alias registered vs ordinary PitchAPI player
+            # 2) A player with a registered native alias, beside the ordinary PitchAPI player above
             p_nat = self.db.execute("INSERT INTO core.players(name, country_code) VALUES ('Native Promoted', 'FRA') RETURNING id").fetchone()[0]
             self.db.execute(
                 "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','pitchapi','p_52nat1',%s,true)",
@@ -2293,117 +2254,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             )
             self.db.execute("INSERT INTO core.player_native_aliases(player_id) VALUES (%s)", (p_nat,))
 
-            pq_lineups = {
-                "match_id": [], "team_id": [], "player_id": [], "player_name": [],
-                "shirt_number": [], "is_starter": [], "minutes_played": [], "formation_place": [],
-            }
-            for k in range(3):
-                mid = self.db.execute(
-                    "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source) VALUES (%s, 2025, %s, 'finished', %s, %s, 2, 1, 'pitchapi') RETURNING id",
-                    (seed["ed_epl"], date(2025, 10, 1 + k), t_jab, t_opp),
-                ).fetchone()[0]
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','opta',%s,%s,true), ('match','pitchapi',%s,%s,true)",
-                    (f"om_52_{k}", mid, f"m_52p{k}", mid),
-                )
-                self.db.execute(
-                    "INSERT INTO core.lineups(season_id, match_id, team_id, side, confirmed) VALUES (2025,%s,%s,'home',true),(2025,%s,%s,'away',true) ON CONFLICT DO NOTHING",
-                    (mid, t_jab, mid, t_opp),
-                )
-                # Souček #14 on both P and PO (only PO has opta_lineup_details)
-                self.db.execute(
-                    "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025,%s,%s,%s,true,14),(2025,%s,%s,%s,true,14)",
-                    (mid, t_jab, p_sou_p, mid, t_jab, p_sou_po),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025,%s,%s,%s,90)",
-                    (mid, t_jab, p_sou_po),
-                )
-                # Gudmundsson #7 on both P and PO
-                self.db.execute(
-                    "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025,%s,%s,%s,true,7),(2025,%s,%s,%s,true,7)",
-                    (mid, t_jab, p_gud_p, mid, t_jab, p_gud_po),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025,%s,%s,%s,90)",
-                    (mid, t_jab, p_gud_po),
-                )
-                # Lameira #16 on both PO rows (both_old=True)
-                self.db.execute(
-                    "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025,%s,%s,%s,true,16),(2025,%s,%s,%s,true,16)",
-                    (mid, t_jab, p_lam_c, mid, t_jab, p_lam_d),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025,%s,%s,%s,90),(2025,%s,%s,%s,90)",
-                    (mid, t_jab, p_lam_c, mid, t_jab, p_lam_d),
-                )
-                # Attested parquet rows (11+ per side)
-                for opid, pname, sh in [("op_52_soucek", "D. Souček", 14), ("op_52_gud", "J. Gudmundsson", 7), ("op_52_lameira", "João Lameira", 16)]:
-                    pq_lineups["match_id"].append(f"om_52_{k}")
-                    pq_lineups["team_id"].append("ot_52_jab")
-                    pq_lineups["player_id"].append(opid)
-                    pq_lineups["player_name"].append(pname)
-                    pq_lineups["shirt_number"].append(sh)
-                    pq_lineups["is_starter"].append(True)
-                    pq_lineups["minutes_played"].append(90)
-                    pq_lineups["formation_place"].append(5)
-                for f_i in range(9):
-                    pq_lineups["match_id"].append(f"om_52_{k}")
-                    pq_lineups["team_id"].append("ot_52_jab")
-                    pq_lineups["player_id"].append(f"op_52_fh_{f_i}")
-                    pq_lineups["player_name"].append(f"Home {f_i}")
-                    pq_lineups["shirt_number"].append(30 + f_i)
-                    pq_lineups["is_starter"].append(True)
-                    pq_lineups["minutes_played"].append(90)
-                    pq_lineups["formation_place"].append(f_i + 1)
-                for f_i in range(11):
-                    pq_lineups["match_id"].append(f"om_52_{k}")
-                    pq_lineups["team_id"].append("ot_52_opp")
-                    pq_lineups["player_id"].append(f"op_52_fa_{f_i}")
-                    pq_lineups["player_name"].append(f"Away {f_i}")
-                    pq_lineups["shirt_number"].append(50 + f_i)
-                    pq_lineups["is_starter"].append(True)
-                    pq_lineups["minutes_played"].append(90)
-                    pq_lineups["formation_place"].append(f_i + 1)
-
-            # Raw shirt=0 co-listing match for João Lameira & João Victor!
-            m_sh0 = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source) VALUES (%s, 2025, '2025-10-20', 'finished', %s, %s, 1, 1, 'opta') RETURNING id",
-                (seed["ed_epl"], t_jab, t_opp),
-            ).fetchone()[0]
-            self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','opta','om_52_sh0',%s,true)", (m_sh0,))
-            self.db.execute("INSERT INTO core.lineups(season_id, match_id, team_id, side, confirmed) VALUES (2025,%s,%s,'home',true),(2025,%s,%s,'away',true) ON CONFLICT DO NOTHING", (m_sh0, t_jab, m_sh0, t_opp))
-            self.db.execute("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025,%s,%s,%s,true,0),(2025,%s,%s,%s,true,0)", (m_sh0, t_jab, p_lam_c, m_sh0, t_jab, p_lam_d))
-            self.db.execute("INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025,%s,%s,%s,46),(2025,%s,%s,%s,90)", (m_sh0, t_jab, p_lam_c, m_sh0, t_jab, p_lam_d))
-            for opid, pname, mins in [("op_52_lameira", "João Lameira", 46), ("op_52_jvictor", "João Victor", 90)]:
-                pq_lineups["match_id"].append("om_52_sh0")
-                pq_lineups["team_id"].append("ot_52_jab")
-                pq_lineups["player_id"].append(opid)
-                pq_lineups["player_name"].append(pname)
-                pq_lineups["shirt_number"].append(0)
-                pq_lineups["is_starter"].append(True)
-                pq_lineups["minutes_played"].append(mins)
-                pq_lineups["formation_place"].append(None)
-            for f_i in range(10):
-                pq_lineups["match_id"].append("om_52_sh0")
-                pq_lineups["team_id"].append("ot_52_jab")
-                pq_lineups["player_id"].append(f"op_52_fh_{f_i}")
-                pq_lineups["player_name"].append(f"Home {f_i}")
-                pq_lineups["shirt_number"].append(30 + f_i)
-                pq_lineups["is_starter"].append(True)
-                pq_lineups["minutes_played"].append(90)
-                pq_lineups["formation_place"].append(f_i + 1)
-            for f_i in range(11):
-                pq_lineups["match_id"].append("om_52_sh0")
-                pq_lineups["team_id"].append("ot_52_opp")
-                pq_lineups["player_id"].append(f"op_52_fa_{f_i}")
-                pq_lineups["player_name"].append(f"Away {f_i}")
-                pq_lineups["shirt_number"].append(50 + f_i)
-                pq_lineups["is_starter"].append(True)
-                pq_lineups["minutes_played"].append(90)
-                pq_lineups["formation_place"].append(f_i + 1)
-
-            # Retired Opta match key prevention test
+            # 3) A match with a retired Opta key beside its current one
             m_ret = self.db.execute(
                 "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source) VALUES (%s, 2025, '2025-11-05', 'finished', %s, %s, 1, 0, 'opta') RETURNING id",
                 (seed["ed_epl"], t_jab, t_opp),
@@ -2416,48 +2267,18 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as td:
-            p_players = _write_parquet(
-                Path(td), "opta_players.parquet",
-                {
-                    "player_id": ["op_52_soucek", "op_52_gud", "op_52_lameira", "op_52_jvictor"],
-                    "player_name": ["D. Souček", "J. Gudmundsson", "João Lameira", "João Victor"],
-                    "first_name": ["Daniel", "Jóhann Berg", "João Pedro", "João Victor"],
-                    "last_name": ["Souček", "Guðmundsson", "Lameira", "Cunha Borges"],
-                    "dob": [None, "1990-10-27", "1999-04-19", "1998-07-17"],
-                    "nationality": ["Czech Republic", "Iceland", "Portugal", "Brazil"],
-                },
-            )
-            p_lineups = _write_parquet(Path(td), "opta_lineups.parquet", pq_lineups)
             self.db.execute("SET ROLE vega_collect")
             try:
-                res = repair_player_ownership(
-                    self.db, opta_players_path=p_players, opta_lineups_path=p_lineups, dry_run=False,
-                )
-                self.assertEqual(res["dual_pitchapi_merged"], 3, res)
-
-                # Souček: TM-anchored p_sou_p survives, retired p_52sou2 resolves cleanly via api.internal_id under vega_read!
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_sou_po,)).fetchone()[0], p_sou_p)
+                # The retired p_52sou2 resolves to the survivor via api.internal_id under vega_read!
                 self.db.execute("SET ROLE vega_read")
                 self.assertEqual(self.db.execute("SELECT api.internal_id('player', 'p_52sou1')").fetchone()[0], p_sou_p)
                 self.assertEqual(self.db.execute("SELECT api.internal_id('player', 'p_52sou2')").fetchone()[0], p_sou_p)
                 self.assertEqual(self.db.execute("SELECT api.public_id('player', %s)", (p_sou_p,)).fetchone()[0], "p_52sou1")
                 # Unissued p_v* on active PitchAPI player still returns NULL; registered native alias resolves!
                 self.assertIsNone(self.db.execute("SELECT api.internal_id('player', %s)", (f"p_v{p_sou_p:07d}",)).fetchone()[0])
+                self.assertIsNone(self.db.execute("SELECT api.internal_id('player', %s)", (f"p_v{p_sou_po:07d}",)).fetchone()[0])
                 self.assertEqual(self.db.execute("SELECT api.internal_id('player', %s)", (f"p_v{p_nat:07d}",)).fetchone()[0], p_nat)
-                self.assertEqual(self.db.execute("SELECT api.internal_id('player', 'p_52lam2')").fetchone()[0], p_lam_c)
                 self.db.execute("SET ROLE vega_collect")
-
-                # Soft-hyphen stripped from display name on Gudmundsson
-                gud_name = self.db.execute("SELECT name FROM core.players WHERE id=%s", (p_gud_p,)).fetchone()[0]
-                self.assertNotIn("\xad", gud_name)
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_gud_po,)).fetchone()[0], p_gud_p)
-
-                # Lameira: João Victor isolated (shirt=0 co-listing!), then dual PitchAPI key p_lam_d merged into p_lam_c!
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_lam_d,)).fetchone()[0], p_lam_c)
-                jv_pid = self.db.execute(
-                    "SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND provider_key='op_52_jvictor' AND is_current"
-                ).fetchone()[0]
-                self.assertNotEqual(jv_pid, p_lam_c)
 
                 # Retired Opta match key ignored by load_lineups, load_player_stats, load_shot_aggregates, load_xmetrics!
                 p_lu_ret = _write_parquet(

@@ -1,18 +1,15 @@
 """End-to-end PostgreSQL 18.3 regression tests for Lot 3 Reep v1 Hardening PN-99..PN-103 (GH #385 / VI-203).
 
 Written FIRST (RED before implementation) per AGENTS.md testing discipline:
-  - PN-99 (P1-10): Pass 1 Reep adoption (`_adoption_reep_compatible`) writes `ops.reep_links` + `ops.provider_links(rule='reep_bridge')` so `F08` precision audit excludes them,
-    and enforces entity-level quarantine, `PN-57` non-circularity, multi-anchor dissent, and gender guards.
+  - PN-99 (P1-10): the precision audit (`F08`) leaves out the pairs made by Reep (`ops.provider_links.rule='reep_bridge'`).
   - PN-100 (P1-11): `rebind_reep_links_on_merge()` supersedes survivor's demoted active Reep link FIRST instead of
-    inverting active/superseded when loser's key becomes current; Pass 1 split/Mode C detach update/supersede
-    `ops.reep_links`, and a match it names is never removed by a snapshot.
+    inverting active/superseded when loser's key becomes current, and a match it names is never removed by a snapshot.
   - PN-101 (P1-12): `_build_reep_index_impl()` delta-cache sets `subset_hit` on overlapping key sets (never leaking
     unrequested cached keys) and uses copy-on-write (never mutating previously returned `ReepIndex` in-place).
   - PN-102 (P2): `run_sync` logs `sync_complete` with `status="degraded"` (never `"ok"`) & CLI returns exit 1 when
     Reep degrades; 12 FIFA/ISO-3 country mappings + `GBR`/`ENG` alignment; ascending `vega_tid` Stage 0 lock order.
   - PN-103 (P2): `transfermarkt.Reader` caches `_has_reep_links()`, avoids duplicate `player_of` lookups, mirrors
-    `quarantine()` into `ops.reep_links`, clears stale quarantined club in `move_changes()`, and Mode C clears stale
-    Transfermarkt `birth_date_source_url` & `preferred_foot` / `preferred_foot_source_url`.
+    `quarantine()` into `ops.reep_links`, and clears stale quarantined club in `move_changes()`.
 
 Run against disposable PG 18.3:
   VEGA_V2_PANNADATA_E2E_DSN=postgresql://postgres:postgres@127.0.0.1:55483/vega_v2_reep_lot3_test \\
@@ -122,7 +119,7 @@ class Lot3StaticAndCacheTest(unittest.TestCase):
     """Non-DB contract checks for PN-101 (delta-cache) and PN-102 (12 FIFA/ISO-3 codes)."""
 
     def test_pn102_twelve_missing_fifa_iso3_codes_and_uk_alignment(self):
-        from vega.panna import ownership, reep
+        from vega.panna import reep
 
         pairs = [
             ("XKX", "KOS"), ("KVX", "KOS"), ("ROM", "ROU"),
@@ -133,13 +130,8 @@ class Lot3StaticAndCacheTest(unittest.TestCase):
         ]
         for a, b in pairs:
             self.assertTrue(reep.countries_compatible(a, b), f"PN-102: reep.countries_compatible({a!r}, {b!r}) must be True")
-            self.assertTrue(
-                ownership._countries_compatible_safe(a, b),
-                f"PN-102: ownership._countries_compatible_safe({a!r}, {b!r}) must be True",
-            )
         for a, b in (("FRA", "GER"), ("KVX", "FRA"), ("ROM", "FRA")):
             self.assertFalse(reep.countries_compatible(a, b), f"PN-102: {a!r} vs {b!r} must be False")
-            self.assertFalse(ownership._countries_compatible_safe(a, b), f"PN-102: {a!r} vs {b!r} must be False")
 
     def test_pn100_all_reep_status_reasons_match_check_constraint(self):
         """Every reason= passed to Reep ledger hooks across backend/vega MUST satisfy ops.reep_links CHECK (^[a-z_]{1,40}$)."""

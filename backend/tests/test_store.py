@@ -148,6 +148,173 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(evidence(), names)
         self.assertLessEqual(len(name_queries), 1)
 
+    def test_known_references_are_read_together_and_never_said_again(self):
+        """KR1: the details of one match name the same clubs and players: a second one costs a few statements."""
+        x = self.db.execute
+        queries = []
+
+        class Recorded:
+            def __getattr__(recorder, name):
+                return getattr(self.db, name)
+
+            def execute(recorder, query, *args, **kwargs):
+                queries.append(str(query))
+                return x(query, *args, **kwargs)
+
+        teams = {side: {"id": f"t_{n:06d}", "name": f"Club {n}", "image_url": f"https://img.test/t{n}.png"}
+                 for n, side in enumerate(("home_team", "away_team"), 1)}
+        refs = lambda count: self.normalize("lineups", {
+            **teams,
+            "home": {"starters": [{"player_id": f"p_{n:06d}", "name": f"Player {n}", "shirt_number": n,
+                                   "image_url": f"https://img.test/{n}.png"} for n in range(1, count + 1)], "subs": []},
+            "away": {"starters": [], "subs": []},
+        }, match_id="m_123456")
+        store = self.Store(Recorded())
+        store._has_ml_observations = False
+
+        def save(count):
+            queries.clear()
+            with self.db.transaction(), store._tx_cache():
+                store.references(refs(count))
+            return len(queries)
+
+        def held():
+            return [x(f"SELECT xmin::text,ctid::text FROM core.{t} ORDER BY ctid").fetchall()
+                    for t in ("teams", "players", "assets", "provider_ids", "entity_names")]
+
+        self.assertGreater(save(22), 100)
+        before = held()
+        self.assertEqual(len(before[1]), 22)
+        few, many = save(11), save(22)
+        self.assertEqual(held(), before)
+        self.assertEqual(few, many, "a statement for each player")
+        self.assertLessEqual(many, 12)
+
+    def test_known_references_end_as_one_by_one(self):
+        """KR2 to KR9: one batch of every kind of reference leaves the base as entity() alone would."""
+        x = self.db.execute
+        opta = lambda kind, ident, key: x(
+            "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES(%s,'opta',%s,%s)", (kind, key, ident))
+        pic = lambda n: f"https://img.test/{n}.png"
+
+        def prepare():
+            entity = self.store.entity
+            with self.db.transaction():
+                entity("competition", "l_000001", {"name": "League", "country_code": "FRA", "image_url": pic("l1")})
+                entity("team", "t_000001", {"name": "Same Club", "country_code": "FRA", "image_url": pic("t1")})
+                entity("team", "t_000002", {"name": "Opta Club"})
+                entity("team", "t_000003", {"name": "Known Opta Club", "country_code": "FRA"})
+                for n in (2, 3):
+                    opta("team", self.store.resolve("team", f"t_{n:06d}"), f"o_t{n}")
+                for n in range(1, 17):
+                    entity("player", f"p_{n:06d}", {"name": f"Player {n}", "shirt_number": n, "image_url": pic(n)})
+                ids = {n: self.store.resolve("player", f"p_{n:06d}") for n in range(1, 17)}
+                opta("player", ids[5], "o_5")                                     # Opta's, known country
+                x("UPDATE core.players SET country_code='FRA' WHERE id=%s", (ids[5],))
+                opta("player", ids[6], "o_6")                                     # Opta's, no number yet
+                x("UPDATE core.players SET shirt_number=NULL WHERE id=%s", (ids[6],))
+                opta("player", ids[15], "o_15")                                   # Opta's, nothing new but a spelling
+                x("UPDATE core.provider_ids SET is_current=false WHERE provider_key IN ('p_000007','p_000016')")   # retired
+                x("UPDATE core.players SET merged_into=%s WHERE id=%s", (ids[1], ids[8]))         # merged player
+                entity("coach", "Same Coach", {"name": "Same Coach"})
+
+        def told():
+            player = lambda n, **more: ("player", f"p_{n:06d}", None, {"name": f"Player {n}", "shirt_number": n, "image_url": pic(n), **more})
+            return [
+                ("competition", "l_000001", None, {"name": "League", "country_code": "FRA", "image_url": pic("l1")}),
+                ("team", "t_000001", None, {"name": "Same Club", "country_code": "FRA", "image_url": pic("t1")}),
+                ("team", "t_000002", None, {"name": "Pitch Club", "country_code": "ESP"}),
+                ("team", "t_000003", None, {"name": "Known Pitch Club", "country_code": "FRA"}),
+                player(1),
+                player(2, name="New Name"),
+                player(3, image_url=pic("new")),
+                player(4, shirt_number=44),
+                player(5, name="Pitch Spelling", shirt_number=55, country_code="BEL"),
+                player(6, name="Other Spelling"),
+                player(7, name="Retired Name"),
+                player(8, name="Merged Name"),
+                player(9, name="  "),
+                player(10, name=" Player 10 "),
+                ("player", "p_000011", None, {}),
+                player(12, country_code="ITA"),
+                player(13),
+                ("player", "p_000014", None, {}),
+                player(15, name="Known Spelling"),
+                ("player", "p_000016", None, {}),
+                player(17),
+                ("player", "p_000018", None, {}),
+                ("coach", None, "Same Coach", {}),
+                ("coach", None, "New Coach", {}),
+                ("venue", None, "New Ground", {}),
+            ]
+
+        def outcome(one_by_one):
+            type(self).db = fresh(DSN, self.db)
+            self.store = self.Store(self.db)
+            nonlocal x
+            x = self.db.execute
+            prepare()
+            batch = SimpleNamespace(references=[
+                SimpleNamespace(entity_type=kind, provider_key=key, natural_name=name, fields=fields)
+                for kind, key, name, fields in told()])
+            if one_by_one:
+                self.store._known_references = lambda items, locked: set()
+            self.store._versions.clear()
+            with self.db.transaction(), self.store._tx_cache() as frame:
+                x("SET LOCAL ROLE vega_collect")
+                self.store.references(batch)
+                caches = {name: dict(frame[name]) for name in ("resolve", "key_current", "opta", "player_spellings")}
+            # A picture's number is left out: each repeated INSERT ... DO NOTHING used one up.
+            rows = {table: sorted(map(repr, x(f"SELECT to_jsonb(t) - 'updated_at' - 'photo_asset_id' - 'crest_asset_id' "
+                                             f"- 'logo_asset_id'{' - ' + repr('id') if table == 'core.assets' else ''} FROM {table} t").fetchall()))
+                    for table in ("core.competitions", "core.teams", "core.players", "core.coaches", "core.venues",
+                                  "core.provider_ids", "core.entity_names", "core.assets", "core.countries")}
+            rows["pictures"] = x("""SELECT 'player', e.id, a.source_url FROM core.players e JOIN core.assets a ON a.id=e.photo_asset_id
+                                    UNION ALL SELECT 'team', e.id, a.source_url FROM core.teams e JOIN core.assets a ON a.id=e.crest_asset_id
+                                    UNION ALL SELECT 'competition', e.id, a.source_url FROM core.competitions e JOIN core.assets a ON a.id=e.logo_asset_id
+                                    ORDER BY 1, 2""").fetchall()
+            return rows, caches, sorted(self.store._versions)
+
+        self.maxDiff = None
+        alone, together = outcome(True), outcome(False)
+        for old, new in zip(alone, together):
+            self.assertEqual(new, old)
+        names = x("SELECT count(*) FROM core.entity_names WHERE name IN ('Pitch Spelling','Other Spelling','Pitch Club',"
+                  "'Known Pitch Club','Known Spelling')").fetchone()[0]
+        self.assertEqual(names, 5)
+        self.assertFalse(x("SELECT 1 FROM core.players WHERE name IN ('Retired Name','Merged Name','Pitch Spelling')").fetchone())
+
+    def test_a_reference_changed_while_its_lock_was_awaited_is_read_again(self):
+        """KR10: a repair that merges a player while the match waits for its row wins."""
+        import threading, time
+        with self.db.transaction():
+            for n in (1, 2):
+                self.store.entity("player", f"p_{n:06d}", {"name": f"Player {n}"})
+        ids = [self.store.resolve("player", f"p_{n:06d}") for n in (1, 2)]
+        from vega.store import connect_local
+        batch = SimpleNamespace(references=[SimpleNamespace(
+            entity_type="player", provider_key="p_000002", natural_name=None, fields={"name": "Player 2"})])
+        found = []
+
+        def match():
+            with connect_local(DSN) as other:
+                store = self.Store(other)
+                with other.transaction(), store._tx_cache():
+                    store.references(batch)
+                    found.append((store.resolve("player", "p_000002"), store._cache_get("key_current", ("player", "p_000002"))[1]))
+
+        with self.db.transaction():
+            self.db.execute("SELECT 1 FROM core.players WHERE id=%s FOR UPDATE", (ids[1],))
+            thread = threading.Thread(target=match)
+            thread.start()
+            for _ in range(200):
+                if self.db.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()[0]:
+                    break
+                time.sleep(0.02)
+            self.db.execute("UPDATE core.players SET merged_into=%s WHERE id=%s", tuple(ids))
+        thread.join(20)
+        self.assertEqual(found, [(ids[0], False)])
+
     def test_a_finished_match_queues_its_edition_for_a_score_and_not_for_a_referee(self):
         x = self.db.execute
         self.store.save_references(self.normalize("league", {

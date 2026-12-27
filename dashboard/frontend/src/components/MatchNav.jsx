@@ -5,6 +5,8 @@
  * neighbouring round at either end) around a strip of the six before and six after. Without the season's list the
  * button is plain text and there is no thread. */
 import React, {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -92,17 +94,20 @@ const describe = (m, td, locale, timeZone = "Europe/Paris") =>
 function useMatchHref(league, season) {
   const f = useFootballData();
   const view = useStaticQuery(useSearchParams()).get("view");
-  return (m, { isLive = false } = {}) =>
-    f.href("/matchs/", {
-      tab: m.status === "not_started" && !isLive ? "upcoming" : "results",
-      id: m.id,
-      competition: league,
-      sourceSeason: season,
-      ...(view ? { view } : {}),
-    });
+  return useCallback(
+    (m, { isLive = false } = {}) =>
+      f.href("/matchs/", {
+        tab: m.status === "not_started" && !isLive ? "upcoming" : "results",
+        id: m.id,
+        competition: league,
+        sourceSeason: season,
+        ...(view ? { view } : {}),
+      }),
+    [f, league, season, view],
+  );
 }
 
-function Step({ match, href, direction }) {
+const Step = memo(function Step({ match, href, direction }) {
   const { td, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const previous = direction === "previous";
@@ -124,7 +129,7 @@ function Step({ match, href, direction }) {
       <Icon name={previous ? "back" : "arrow"} />
     </Link>
   );
-}
+});
 
 /** A round's short name on a tile: « J14 » for a numbered round, omitted for weekly groups (the tile already shows the match date), else its label. */
 const roundTag = (group, t, td, locale) =>
@@ -143,7 +148,9 @@ const OFF_STATUS_KEYS = {
 const offStatusLabel = (match, t) =>
   OFF_STATUS_KEYS[match?.status] ? t(OFF_STATUS_KEYS[match.status]) : null;
 
-function Tile({
+/** Its props are all that a tile reads from the strip: a live message changes `liveData` for one match, and only that
+ * tile is drawn again. */
+const Tile = memo(function Tile({
   match,
   group,
   current,
@@ -298,7 +305,7 @@ function Tile({
       </Link>
     </li>
   );
-}
+});
 
 /** A match's score, its kick-off time, or « à venir » while its time is not set. */
 const middle = (m, td, locale, timeZone = "Europe/Paris") =>

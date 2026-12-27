@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { memo, useEffect, useId, useMemo, useState } from "react";
 import Icon from "./Icon.jsx";
 import SelectPill from "./SelectPill.jsx";
 import { Empty, Pager, Segments, Skeleton } from "./UI.jsx";
@@ -44,6 +44,49 @@ const liveAt = (match, at) => {
   };
   return isLiveWindow(shaped, at) || isProvisionalFallbackWindow(shaped, at);
 };
+
+/** What the feed says of a match, for its row: nothing before it began, nor once its live window is over. */
+const liveProps = (match, ld, { now, t, inplayModel }) => {
+  if (!ld || ld.status === "scheduled") return {};
+  const shaped = {
+    id: match.id,
+    status: match.status,
+    timeUtc: match.time_utc || match.timeUtc || null,
+  };
+  const inWin = isLiveWindow(shaped, now);
+  const isTerm = ld.status === "finished" || ld.status === "abandoned";
+  if (!inWin && !isTerm && match.status !== "in_play") return {};
+  const tick = liveTickState(ld, { isLive: true, kickoffText: "", t, now });
+  const liveOdds =
+    tick.tone && tick.tone !== "over"
+      ? liveForecast(match.forecast, match.rates, ld, inplayModel, { now })
+      : null;
+  return { liveTick: tick, liveOdds };
+};
+
+/** Its props are all that a row reads from the list: a live message changes `live` for one match, and only that row is
+ * drawn again. `now` turns every 30 s. */
+const ScheduleRow = memo(function ScheduleRow({
+  match,
+  live,
+  now,
+  leagueLayout,
+}) {
+  const f = useFootballData();
+  const { t } = useI18n();
+  return (
+    <MatchLink
+      match={match}
+      leagueLayout={leagueLayout}
+      showKickoff
+      {...liveProps(match, live, {
+        now,
+        t,
+        inplayModel: f.manifest?.inplayModel,
+      })}
+    />
+  );
+});
 
 export default function MatchdaySchedule({
   competition,
@@ -214,31 +257,6 @@ export default function MatchdaySchedule({
     liveCandidateIds,
     liveCandidateIds.length > 0,
   );
-  const livePropsFor = (match) => {
-    const ld = liveScores[match.id] || null;
-    if (!ld || ld.status === "scheduled") return {};
-    const shaped = {
-      id: match.id,
-      status: match.status,
-      timeUtc: match.time_utc || match.timeUtc || null,
-    };
-    const inWin = isLiveWindow(shaped, now);
-    const isTerm = ld.status === "finished" || ld.status === "abandoned";
-    if (!inWin && !isTerm && match.status !== "in_play") return {};
-    const tick = liveTickState(ld, { isLive: true, kickoffText: "", t, now });
-    const liveOdds =
-      tick.tone && tick.tone !== "over"
-        ? liveForecast(
-            match.forecast,
-            match.rates,
-            ld,
-            f.manifest?.inplayModel,
-            { now },
-          )
-        : null;
-    return { liveTick: tick, liveOdds };
-  };
-
   function choose(key) {
     setSelection(key);
     setPage(1);
@@ -339,12 +357,12 @@ export default function MatchdaySchedule({
         )}
         {!pageMatches.length && <Empty>{td("player.compMatches.empty")}</Empty>}
         {pageMatches.map((match) => (
-          <MatchLink
+          <ScheduleRow
             key={match.id}
             match={match}
+            live={liveScores[match.id] || null}
+            now={now}
             leagueLayout={leagueLayout}
-            showKickoff
-            {...livePropsFor(match)}
           />
         ))}
         <Pager
@@ -365,12 +383,12 @@ export default function MatchdaySchedule({
             </small>
           </div>
           {following.matches.map((match) => (
-            <MatchLink
+            <ScheduleRow
               key={match.id}
               match={match}
+              live={liveScores[match.id] || null}
+              now={now}
               leagueLayout={leagueLayout}
-              showKickoff
-              {...livePropsFor(match)}
             />
           ))}
         </section>

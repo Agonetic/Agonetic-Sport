@@ -25,9 +25,13 @@ def _known(*names):
     return {n for n in names if n} | {INITIALS[n] for n in names if n in INITIALS}
 
 
-def _words(name):
+def _ordered(name):
     folded = unicodedata.normalize("NFKD", (name or "").translate({0xF8: "o", 0x142: "l", 0x131: "i"})).encode("ascii", "ignore").decode().lower()
-    return {w for w in re.split(r"[^a-z0-9]+", re.sub(r"^\s*1\. ", "", folded)) if w}
+    return [w for w in re.split(r"[^a-z0-9]+", re.sub(r"^\s*1\. ", "", folded)) if w]
+
+
+def _words(name):
+    return set(_ordered(name))
 
 
 def alike(one, other):
@@ -37,6 +41,30 @@ def alike(one, other):
         return True
     a, b = ({w for w in words - COMMON if not w.isdigit()} for words in (a, b))
     return any(x == y or (min(len(x), len(y)) >= 4 and (x.startswith(y) or y.startswith(x))) for x in a for y in b)
+
+
+def initials(one, other):
+    """Whether one of two names is the other's initials: "TEC", "sv Tielse Eendracht Combinatie"; "HFC", "Koninklijke
+    Haarlemsche FC". Every word counts, in order, a form by its letters or its first; only a form, a number or a royal title
+    before or after can be left out."""
+    return _initials(one, other) or _initials(other, one)
+
+
+def _initials(short, name):
+    said, words = _words(short), _ordered(name)
+    letters = [w for w in said if not w.isdigit() and w not in FORMS]
+    numbers = {w for w in said if w.isdigit()}
+    if len(letters) != 1 or len(letters[0]) < 3 or not numbers <= {w for w in words if w.isdigit()}:
+        return False
+    outside = FORMS | {"koninklijke"}
+    for start, end in ((i, j) for i in range(len(words)) for j in range(i + 2, len(words) + 1)):
+        if all(w.isdigit() or w in outside for w in words[:start] + words[end:]):
+            told = {""}
+            for w in words[start:end]:
+                told = {t + part for t in told for part in ({w[0], w} if w in FORMS else {w[0]})}
+            if letters[0] in told:
+                return True
+    return False
 
 
 def _core(name):
@@ -90,7 +118,7 @@ def _rank(one, other, strangers):
     played = one["score"] is not None and other["score"] is not None
     if strangers is not None and not played and not all(s or a[0] <= strangers for s, (a, _) in zip(same, pairs)):
         return None  # a calendar moves: another match of a club the edition has
-    near = all(s or _any(alike, *pair) for s, pair in zip(same, pairs))
+    near = all(s or _any(alike, *pair) or _any(initials, *pair) for s, pair in zip(same, pairs))
     if any(same):
         return 1 if near else 2 if strangers is None or played and one["score"] == other["score"] else None
     if played and one["score"] != other["score"]:

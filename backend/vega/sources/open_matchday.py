@@ -411,18 +411,25 @@ def _show(conn, m, home, away, round_id, place, final=None):
     return changed
 
 
+# What is said of the source's row alone, and goes with it when another stays in its place: PitchAPI has the same tie
+# (identity.duplicates), the other days the row had (fixture_identity).
+ITS_OWN = ("ops.data_warnings.match_id", "ops.provider_links.entity_id")
+
+
 def _drop_beside(conn, beside, stored, report):
     """Take out the matches of the source that are another stored one, their address leading to it. Returns how many went."""
     left = {}
     for m, other in beside.values():
         conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (stored[other]["id"], m["id"]))
-    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left, match_reports.FOLLOWS)
+    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left, (*match_reports.FOLLOWS, *ITS_OWN))
     report.extend(left[k] for k in sorted(left))
     for k, (m, other) in beside.items():
         if k not in left:
             conn.execute("""INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s, %s)
                             ON CONFLICT (old_match_id) DO UPDATE SET match_id=EXCLUDED.match_id""", (m["id"], stored[other]["id"]))
     if len(left) < len(beside):
+        conn.execute("DELETE FROM ops.provider_links WHERE entity_type='match' AND provider='open_matchday' AND entity_id = ANY(%s)",
+                     ([m["id"] for k, (m, _) in beside.items() if k not in left],))
         match_reports.follow(conn)
     return len(beside) - len(left)
 

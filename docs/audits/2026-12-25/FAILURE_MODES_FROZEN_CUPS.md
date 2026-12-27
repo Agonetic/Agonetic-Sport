@@ -143,6 +143,16 @@ a reason names one holder, the first by name, so taking that one off (E) showed 
     the next read.
 23. A row left as it was is said in the log, with what holds it: « ok » hid these six for a day.
 
+**Three more** that no check saw, their two names without a word in common: Longa – HFC, HFC – VV DOVO, Watergraafsmeer – TEC. Opta writes the names in full: « Lichamelijke Ontspanning Na Gedane
+Arbeid », « Koninklijke Haarlemsche FC », « Tielse Eendracht Combinatie ».
+
+24. Initials are a name. Every word counts, in order; only the form of the club, « Koninklijke » and a number can be left out. « AFC '34 » is not « Amsterdamsche FC ». They are as sure as names merely alike:
+    the other club too, the same day, one candidate alone, scores that agree. HFC – DOVO was 3–1 after extra time and 1–1 after 90 minutes: reviewed.
+25. A note that PitchAPI has the same tie is about the row that leaves: it goes with it.
+26. So do the other days that row had. Both would have held the next doubles as the reports held these.
+
+Over 12,119 rows shown and 32,419 rows of the source's 150 folders, the initials bring together eight matches more, each one a true double: these three, four in Peru and one in MLS (not read here).
+
 Measured on the cup rebuilt row by row as the site showed it on 27 December (111 rows, the fifteen rows read in production found there one by one), the games linked by production's code, under the
 collector's own role:
 
@@ -150,6 +160,7 @@ collector's own role:
 |---|---|---|
 | by the code online | 111 → 111 | none, six held by `ops.provider_games.match_id` |
 | with this change | 111 → 105 | matches 5404, 5432, 5452, 5459, 5463 and 5491; six addresses to Opta's rows and six games moved there; no other row written |
+| then with 24 | 105 → 102 | the three; JOS Watergraafsmeer – TEC takes its 4–4 and HFC – DOVO its 3–1 |
 
 A second and a third read write nothing. Over the 68 folders the site shows (12,119 rows), these six are the only rows of the source recognised as a match Opta has.
 
@@ -161,7 +172,7 @@ A second and a third read write nothing. Over the 68 folders the site shows (12,
 - **Never on such a row**: whatever needs players, line-ups, shots, actions or a key of Opta or PitchAPI; rounds, odds and videos (leagues alone); likely line-ups, live following and the private trials (they need a
   kick-off time, which the source does not give).
 - **Written by hand, and rightly holding**: attested finals, sides corrected.
-- **The next ones**: `ops.provider_links`, once a match still to play has changed its day (`fixture_identity.add_date`), and `ops.data_warnings`, when PitchAPI has the same two clubs within a day
+- **The next ones, let go since (25, 26)**: `ops.provider_links`, once a match still to play has changed its day (`fixture_identity.add_date`), and `ops.data_warnings`, when PitchAPI has the same two clubs within a day
   (`sources/identity.duplicates`). Neither holds the six: a holder that comes before `ops.provider_games` by name would have been the one written, and the only one after it that can name a row
   the source alone has is `ops.provider_links`, whose rows go with a second key: the six have one key each.
 

@@ -81,6 +81,25 @@
   },
   {
    "after_extra_time": [
+    3,
+    1
+   ],
+   "at_90": [
+    1,
+    1
+   ],
+   "evidence": [
+    "https://edenieuwsbulletin.nl/knvb-beker-gvvv-overtuigend-naar-hoofdtoernooi-dovo-sneuvelt-na-verlenging-bij-koninklijke-hfc/",
+    "https://voetbalinhaarlem.nl/koninklijke-hfc-plaatst-zich-voor-hoofdtoernooi-knvb-beker/"
+   ],
+   "provider_keys": [
+    "NED_CUP_knvb-beker:2026/2027:2026-09-22|HFC|VV DOVO",
+    "NED_CUP_knvb-beker:2026/2027:2026-09-22|Koninklijke HFC|DOVO"
+   ],
+   "shoot_out": null
+  },
+  {
+   "after_extra_time": [
     4,
     4
    ],

@@ -6,6 +6,7 @@ import { beforeEach, test } from "node:test";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { orderCopy, withdrawalCopy } from "../dashboard/frontend/src/i18n/subscription-server.js";
 import { __resetWithdrawalsForTests, handleWithdrawal } from "../dashboard/frontend/src/server/withdrawal.js";
+import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 
 const ENV = { RESEND_API_KEY: "re_x", FEEDBACK_TO_EMAILS: "team@site.example", FEEDBACK_FROM_EMAIL: "Agonetic Sport <hello@site.example>" };
 const STATEMENT = { name: "Jeanne d’Arc-Dupont", account: "jeanne@mail.example", receipt: "jeanne@mail.example", own: true, lang: "fr" };
@@ -159,4 +160,18 @@ test("L8 the terms' page keeps the marks by which the confirmation e-mail reads 
   const view = fs.readFileSync(new URL("../dashboard/frontend/src/views/LegalPage.jsx", import.meta.url), "utf8");
   for (const mark of ['<article className="legal">', 'className="legal-facts"', 'className="legal-sibling"', '<span className="legal-heading">'])
     assert.ok(view.includes(mark), mark);
+});
+
+test("L11 « Confirm » tapped before the page's code is there: the browser sends the form nowhere, and what is typed stays", async (t) => {
+  globalThis.React = React; // The component leaves it to the build.
+  t.after(() => delete globalThis.React);
+  const { default: WithdrawalForm } = await compile("components/WithdrawalForm.jsx", {
+    react: React,
+    "next/link": { __esModule: true, default: "a" },
+    "../services/account-state.js": {},
+  });
+  const [form] = renderToStaticMarkup(React.createElement(WithdrawalForm, { copy: withdrawalCopy("fr") })).match(/<form[^>]*>/);
+  // Without a method, the browser reads this page again with the name and the e-mails in its address.
+  assert.match(form, / method="dialog"/);
+  assert.doesNotMatch(form, / action=/);
 });

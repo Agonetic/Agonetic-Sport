@@ -29,6 +29,7 @@ import WebVitalsReporter from "../src/components/WebVitalsReporter.jsx";
 import { useBackMemory } from "../src/services/back-navigation.js";
 import { seedBootstrapResources } from "../src/services/resources.js";
 import LoadingPage from "../src/components/LoadingPage.jsx";
+import PageDraw from "../src/components/PageDraw.jsx";
 import DetailsSeed from "../src/components/DetailsSeed.jsx";
 import * as shared from "../src/shared-modules.js";
 
@@ -211,7 +212,7 @@ function DataProviders({
             {persistent && <AccountSync />}
             {persistent && <AccountOnboarding />}
             {persistent && <WebVitalsReporter />}
-            {children}
+            {persistent ? <PageDraw>{children}</PageDraw> : children}
           </ResearchProvider>
         </FootballProvider>
       </MediaProvider>

@@ -57,6 +57,10 @@
   :root main.workspace .team-hero-figs .team-fig-form dd {
     padding-top: 4px;
   }
+  /* Their grey places take the same height: nothing below moves when they come. */
+  :root main.workspace .team-hero-figs .skeleton-line:nth-child(2) {
+    height: 20px !important;
+  }
 
   /* ---------- Cards & full-bleed grand team hero (GH #457: keeps team-color radial tint) ---------- */
   /* Flat hairline-divided .card blocks keep border-radius: 0 so top borders never curve into corner arcs;

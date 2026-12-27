@@ -91,6 +91,34 @@ export const TeamSkeletonTabs = ({ widths }) => (
   </div>
 );
 
+/** The key figures' card and the profile's, in grey. */
+export const ClubCardsSkeleton = () => (
+  <div className="club-skeleton-shapes team-skeleton-cards" aria-hidden="true">
+    <div className="team-skeleton-card team-skeleton-kpis">
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i}>
+          {line("56%")}
+          {line("44%", "1.8em")}
+          {line("36%")}
+        </div>
+      ))}
+    </div>
+    <div className="team-skeleton-card team-skeleton-chart">
+      {line("22%", "1.2em")}
+      <div>
+        <span className="skeleton-line club-skeleton-disc" />
+        <div>
+          {Array.from({ length: 6 }, (_, i) => (
+            <React.Fragment key={i}>
+              {line(`${88 - (i % 3) * 9}%`)}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
 /**
  * A club page while it loads, in the page's shape (FAILURE_MODES § 86, piste B): the head across the page with its
  * bar and six figures, the tabs' track, the key figures' card and the profile's card, in grey. Light on purpose: the
@@ -121,33 +149,7 @@ export default function ClubSkeleton({
       </span>
       <TeamHeroSkeleton live={live} head={head} figures={figures} />
       <TeamSkeletonTabs widths={[128, 104, 118, 104, 156, 78, 112, 128]} />
-      <div
-        className="club-skeleton-shapes team-skeleton-cards"
-        aria-hidden="true"
-      >
-        <div className="team-skeleton-card team-skeleton-kpis">
-          {Array.from({ length: 6 }, (_, i) => (
-            <div key={i}>
-              {line("56%")}
-              {line("44%", "1.8em")}
-              {line("36%")}
-            </div>
-          ))}
-        </div>
-        <div className="team-skeleton-card team-skeleton-chart">
-          {line("22%", "1.2em")}
-          <div>
-            <span className="skeleton-line club-skeleton-disc" />
-            <div>
-              {Array.from({ length: 6 }, (_, i) => (
-                <React.Fragment key={i}>
-                  {line(`${88 - (i % 3) * 9}%`)}
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
+      <ClubCardsSkeleton />
       {after}
     </div>
   );

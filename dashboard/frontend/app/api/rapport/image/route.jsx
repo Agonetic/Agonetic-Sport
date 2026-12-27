@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
-import { loadReport, reportQuery } from "../../../../src/server/report-data.js";
+import {
+  reportQuery,
+  sharedReport,
+} from "../../../../src/server/report-data.js";
 import {
   card,
   cardImages,
@@ -75,7 +78,7 @@ export async function GET(request) {
       },
     });
   try {
-    const report = await loadReport(id, { season });
+    const report = await sharedReport(id, { season });
     if (!report)
       return new Response("Rapport indisponible.", {
         status: 404,

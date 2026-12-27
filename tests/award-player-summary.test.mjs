@@ -82,6 +82,7 @@ test("Award profile matches the denominator to each metric, preserves zero and d
 // docs/FAILURE_MODES_SITE_SPEED.md, SL-3: at one address whatever the publication, the player's page's own.
 test("the award's player is read as the player's page reads them, without naming a publication", async (t) => {
   const { compile, src } = await import("./support/render-component.mjs");
+  const { openPage } = await import("./support/drive-component.mjs");
   const actors = await src("services/actor-reads.js");
   const compact = await src("services/compact-reads.js");
   const manifest = {
@@ -120,10 +121,12 @@ test("the award's player is read as the player's page reads them, without naming
       "../services/grades.js": {},
       "./UI.jsx": {},
       "./PowerPlayerAnalysis.jsx": {},
-      "./RatingBoard.jsx": {},
+      "./RatingBoard.jsx": { Panel: () => null },
     },
   );
-  AwardPerformance({ players: [{ playerId: id, name: "Ada" }] });
+  await openPage(t).mount(AwardPerformance, {
+    players: [{ playerId: id, name: "Ada" }],
+  });
   assert.equal((await loaders[0]({})).count, 1);
   const page = compact.compactQuery(
     actors.actorReadParams(manifest, "player", { id, season }),

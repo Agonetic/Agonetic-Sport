@@ -289,6 +289,29 @@ class MatchReportsTest(OptaFilesCase):
                     self.assertLessEqual(rows, 2, relation)
             self.assertEqual(events, {"match_events_archive" if args["sid"] == 1998 else "match_events_s2027"})
 
+    def test_the_events_of_a_season_are_counted_once_whatever_the_planner_expects(self):
+        """PN-175: counted again for each match in need, a season of 7,000 matches took more than two minutes instead of 60 ms."""
+        x = self.db.execute
+        x("""INSERT INTO core.matches(competition_season_id, season_id, home_team_id, away_team_id, status, home_score, away_score, match_date, source)
+             SELECT cs.id, cs.season_id, %s, %s, 'finished', 2, 0, make_date(cs.season_id, 8, 1) + n, 'opta'
+             FROM core.competition_seasons cs, generate_series(1, 60) n WHERE cs.id = %s""", (self.team[H], self.team[A], self.ed))
+        x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period)
+             SELECT season_id, id, home_team_id, 1, 'goal', 10, 'first_half' FROM core.matches""")
+        x("INSERT INTO ops.family_provenance(match_id, family, provider) SELECT id, 'events', 'opta' FROM core.matches")
+        season, = x("SELECT season_id FROM core.competition_seasons WHERE id = %s", (self.ed,)).fetchone()
+        args = {"sid": season, "before": date(season + 1, 6, 30), "codes": list(mr.CODES), "mids": None}
+        self.assertEqual(len(x(mr._IN_NEED, args).fetchall()), 60)
+        x("SET enable_hashjoin = off")  # the plan the planner takes when it expects a single match
+        x("SET enable_mergejoin = off")
+        root = x("EXPLAIN (ANALYZE, FORMAT JSON) " + mr._IN_NEED, args).fetchone()[0][0]["Plan"]
+        nodes, counted = [root], []
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node["Node Type"] == "Aggregate":
+                counted.append(node["Actual Loops"])
+        self.assertEqual(counted, [1])
+
     def test_a_match_missing_from_the_list_is_looked_for_at_its_club(self):
         """PN-181: a play-off under another code; the list of the competition first, one club's then, once."""
         mid = self.match("om", score=(1, 0))

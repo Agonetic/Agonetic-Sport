@@ -276,14 +276,15 @@ _REPORT_SEASONS = """
   ORDER BY m.season_id DESC"""
 
 # A finished match whose events are Opta's own, with an event of unknown half or goals that do not give the score. One pass
-# over the events of the season, or an index probe for each of `mids`.
+# over the events of the season, or an index probe for each of `mids`. MATERIALIZED: the planner expects one match where there
+# are hundreds, and would count the season's events again for each of them.
 _IN_NEED = """
   WITH told AS (
     SELECT match_id, team_id, event_type = 'goal' AND period IS DISTINCT FROM 'penalties' AS goal, period IS NULL AND minute IS NOT NULL AS unknown
     FROM core.match_events
     WHERE season_id = %(sid)s AND (%(mids)s::integer[] IS NULL OR match_id = ANY(%(mids)s))
       AND (event_type = 'goal' OR (period IS NULL AND minute IS NOT NULL))),
-  said AS (
+  said AS MATERIALIZED (
     SELECT s.match_id, bool_or(s.unknown) AS unknown, count(*) FILTER (WHERE s.goal AND s.team_id = m.home_team_id) AS home,
            count(*) FILTER (WHERE s.goal AND s.team_id = m.away_team_id) AS away
     FROM told s JOIN core.matches m ON m.id = s.match_id AND m.season_id = %(sid)s GROUP BY s.match_id)

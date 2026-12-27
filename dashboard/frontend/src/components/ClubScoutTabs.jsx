@@ -3,7 +3,7 @@
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 /* Club profile tabs: identity rail and the overview, statistics, style,
  * matches and squad tabs (the player profile adapted to a club). */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Segments, Skeleton } from "./UI.jsx";
 import { BookmarkButton } from "./ResearchUI.jsx";
@@ -29,7 +29,16 @@ import {
 import { liveTickState } from "../services/match-live.js";
 import { matchForecast } from "../services/cup-matches.js";
 import ClubInformation from "./ClubInformation.jsx";
-import TeamHero from "./TeamHero.jsx";
+import TeamHero, { TeamFigures } from "./TeamHero.jsx";
+import { TeamFiguresSkeleton } from "./ClubSkeleton.jsx";
+import IfOld from "./IfOld.jsx";
+import {
+  clubFiguresKey,
+  clubFirstKey,
+  clubPowerKey,
+} from "../services/club-resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
+import { useHydrated } from "../hooks/useStaticRender.js";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import { PercentilePizza } from "./PlayerScoutCharts.jsx";
 import {
@@ -154,13 +163,18 @@ export function ClubHeroWho({ club }) {
 /**
  * The head's six figures: the league's rank, the Agonetic index, the record, the goals, the xPts and the form. `early`:
  * `dossier` is what the club's own read gives before its league's cohort (clubEarly); the rank, and an index not read
- * yet, keep their place in grey.
+ * yet, keep their place in grey. `ranked`: the page brought the rank with it (clubFirst).
  */
-export function useHeroFigures(dossier, early = false) {
+export function useHeroFigures(dossier, early = false, ranked = false) {
   const { td, lang, locale } = useI18n();
   const self = dossier.self,
     r = self.record;
   const powerClub = useClubPowerRow(dossier.season, dossier.id);
+  // The page read the ranking, and the club is not in it.
+  const unranked =
+    useResourceBootstrap()?.resources?.[
+      clubPowerKey(dossier.season, dossier.id)
+    ] === null;
   // Points and xPts of the same matches (club-supported.js).
   const paired = pairedPoints(self);
   const gap = paired.delta;
@@ -175,8 +189,9 @@ export function useHeroFigures(dossier, early = false) {
     {
       key: "rank",
       label: dossier.league?.name || td("club.hero.standingsFallback"),
-      pending: early,
-      value: early ? null : ordinal(self.position, lang),
+      pending: early && !ranked,
+      value: early && !ranked ? null : ordinal(self.position, lang),
+      until: ranked ? clubFirstKey(dossier.season, dossier.id) : null,
       note: [
         td("club.hero.ptsMatches", {
           pts: r.points,
@@ -194,7 +209,7 @@ export function useHeroFigures(dossier, early = false) {
     {
       key: "index",
       label: td("club.hero.vegaIndex"),
-      pending: early && powerClub?.score == null,
+      pending: early && powerClub?.score == null && !unranked,
       value:
         powerClub?.score != null
           ? fmtNum(powerClub.score, 0, false, locale)
@@ -244,11 +259,30 @@ export function useHeroFigures(dossier, early = false) {
 }
 
 /**
+ * The head's figures from the page itself, before the dossier; in grey in a page kept past the end of the club's next
+ * match (server/shown-until.js). `ranked`: with the league's rank (useHeroFigures).
+ */
+export function EarlyFigures({ club, ranked = false }) {
+  const resource = clubFiguresKey(club.id);
+  const until = useResourceBootstrap()?.resourceUntil?.[resource];
+  const figures = useHeroFigures(club, true, ranked);
+  if (useHydrated() && Date.now() > until) return <TeamFiguresSkeleton />;
+  return (
+    <>
+      <IfOld resource={resource} over>
+        <TeamFiguresSkeleton />
+      </IfOld>
+      <TeamFigures figures={figures} />
+    </>
+  );
+}
+
+/**
  * The club's head (FAILURE_MODES § 86, piste B): what the identity column said first, across the page. `segments`:
  * the bar's season and referential; then « Favoris » and « Rapport »; under them the league's rank, the Agonetic index,
- * the record, the goals, the xPts and the form.
+ * the record, the goals, the xPts and the form. `ranked`: as EarlyFigures, for the dossier of the first view.
  */
-export function ClubHero({ dossier, segments }) {
+export function ClubHero({ dossier, segments, ranked }) {
   const f = useFootball();
   const { td } = useI18n();
   const figures = useHeroFigures(dossier);
@@ -299,7 +333,13 @@ export function ClubHero({ dossier, segments }) {
             </Link>
           </>
         }
-        figures={figures}
+        figures={
+          dossier.first ? (
+            <EarlyFigures club={dossier} ranked={ranked} />
+          ) : (
+            figures
+          )
+        }
       />
     </>
   );
@@ -614,7 +654,8 @@ export function ExpectedCard({ dossier, base = dossier }) {
 // Keep the two detailed views addressable without changing the club or season.
 function useClubSection(initial, detail) {
   const [section, setSection] = useState(initial);
-  useEffect(() => {
+  // Before the first paint: the page's HTML shows the other one's place (IfOld.jsx).
+  useLayoutEffect(() => {
     const sync = () =>
       setSection(window.location.hash === "#" + detail ? detail : initial);
     sync();
@@ -632,7 +673,8 @@ function useClubSection(initial, detail) {
   ];
 }
 
-export function Overview({ dossier, onTab, base = dossier }) {
+/** `levels`: the Elo of the clubs a coming opponent is placed among, until Europe's are read (clubFirst). */
+export function Overview({ dossier, onTab, base = dossier, levels }) {
   const { t, td } = useI18n();
   // On a phone the profile card opens on the radar.
   const readingFold = usePhoneFold();
@@ -675,7 +717,13 @@ export function Overview({ dossier, onTab, base = dossier }) {
             td("club.expected.ownLeague"),
         })}
       >
-        {mode === "values" ? (
+        {mode === "values" && dossier.first ? (
+          <Skeleton
+            kind="table"
+            lines={PERFORMANCE_KEYS.length}
+            label={td("club.perf.title")}
+          />
+        ) : mode === "values" ? (
           <MetricTable
             dossier={dossier}
             keys={PERFORMANCE_KEYS}
@@ -761,7 +809,7 @@ export function Overview({ dossier, onTab, base = dossier }) {
           term="Prochains matchs"
           text={td("club.upcoming.text")}
         >
-          <Upcoming dossier={base} limit={3} />
+          <Upcoming dossier={base} limit={3} known={levels} />
         </Card>
       </div>
     </div>
@@ -779,7 +827,8 @@ export function ClubDetails({ dossier: base }) {
   );
 }
 
-export function Upcoming({ dossier, limit = 6 }) {
+/** `known`: levels to place an opponent with until they are read. */
+export function Upcoming({ dossier, limit = 6, known }) {
   const { t, td, lang, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
   const shown = dossier.upcoming.slice(0, limit);
@@ -851,7 +900,11 @@ export function Upcoming({ dossier, limit = 6 }) {
   const foreign = shown.some(
     (match) => !dossier.clubs.some((club) => club.id === opponentOf(match).id),
   );
-  const levels = useEuropeLevels(foreign);
+  const read = useEuropeLevels(foreign);
+  const levels =
+    known && read.status === "loading"
+      ? { status: "ready", value: { levels: known } }
+      : read;
   if (!dossier.upcoming.length)
     return <p className={c.muted}>{td("club.upcoming.empty")}</p>;
   return (

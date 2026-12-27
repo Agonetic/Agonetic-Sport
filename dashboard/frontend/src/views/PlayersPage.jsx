@@ -1,8 +1,8 @@
 "use client";
 import "../players-pills.css";
-import { Skeleton } from "../components/UI.jsx";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { useEntryState } from "../hooks/useEntryState.js";
 import { useAccess } from "../hooks/useAccess.js";
 import React, {
   lazy,
@@ -22,7 +22,7 @@ import {
   useFootballData,
   useFootballFilters,
 } from "../hooks/FootballContext.jsx";
-const LazyProfile = lazy(() => import("../components/PlayerSeasonProfile.jsx"));
+const LazyProfile = lazy(loadPlayerProfile);
 import { PAGE_SIZE } from "../services/directory-report.js";
 import PlayerWorkspace from "../components/PlayerWorkspace.jsx";
 import PlayersSkeleton from "../components/PlayersSkeleton.jsx";
@@ -57,11 +57,13 @@ import {
 } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
 import { readDuel } from "../services/duel.js";
+import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
+const FIRST_PAGE = Object.freeze({ key: "", page: 1 });
 const OTHER_PROFILE_VIEWS = [
   "stats",
   "advanced",
@@ -74,17 +76,12 @@ const OTHER_PROFILE_VIEWS = [
   "matches",
 ];
 
+// The directory and the in-app shell load a player's code when one is opened; his own page brings it (PlayerPage.jsx).
 function DeferredProfile(props) {
   const { t } = useI18n();
   return (
     <Suspense
-      fallback={
-        <Skeleton
-          data-page-loading=""
-          label={t("players.loadingProfile")}
-          lines={2}
-        />
-      }
+      fallback={<PlayersSkeleton player label={t("players.loadingProfile")} />}
     >
       <LazyProfile {...props} />
     </Suspense>
@@ -99,11 +96,15 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const f = useFootball(),
     fData = useFootballData(),
     fFilters = useFootballFilters(),
-    [manualSort, setManualSort] = useState(null),
+    [manualSort, setManualSort] = useEntryState("players:sort", null),
     [fantasyOnly, setFantasyOnly] = useState(false),
     fantasy = useFantasySquads() || {},
     activeFantasyFilter = Boolean(fantasyOnly && fantasy.hasFantasyPlayers),
-    [directoryPage, setDirectoryPage] = useState({ key: "", page: 1 }),
+    // Its page, with the publication it was read in: « back » finds the same rows, without a new read.
+    [directoryPage, setDirectoryPage] = useEntryState(
+      "players:page",
+      FIRST_PAGE,
+    ),
     [directoryFence, setDirectoryFence] = useState({ key: "", version: "" }),
     [comparisonIntent, setComparisonIntent] = useState(""),
     [cohortHints, setCohortHints] = useState({
@@ -132,6 +133,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     });
   }, []);
   const id = params.get("id") || f.entityId || null;
+  // The profile's code starts with the page, not after his season's read (as ClubsPage.jsx).
+  useEffect(() => {
+    if (id && Profile === DeferredProfile)
+      void loadPlayerProfile().catch(() => {});
+  }, [id, Profile]);
   const duel = readDuel(params.get("duel"));
   // An address with players to compare opens « Comparer », alone he waits for the other (PL-3).
   const directoryView =
@@ -228,10 +234,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
       generation: undefined,
     }),
     requestedPage = directoryPage.key === queryKey ? directoryPage.page : 1,
+    fence =
+      directoryFence.key === queryKey ? directoryFence : directoryPage.fence,
     activeFence =
-      directoryFence.key === queryKey &&
-      requestedPage !== directoryFence.sourcePage
-        ? directoryFence.version
+      fence?.key === queryKey && requestedPage !== fence.sourcePage
+        ? fence.version
         : "",
     baseDirectoryParams = { ...pageFilters, page: requestedPage },
     directoryParams =
@@ -622,7 +629,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                 onPage={
                   f.compactMode && !activeFantasyFilter
                     ? (value) =>
-                        setDirectoryPage({ key: queryKey, page: value })
+                        setDirectoryPage({ key: queryKey, page: value, fence })
                     : undefined
                 }
                 resource={

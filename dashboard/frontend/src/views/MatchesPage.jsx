@@ -6,8 +6,10 @@ import React, { lazy, Suspense, useEffect, useRef } from "react";
 import Layout from "../components/Layout.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { AsyncState } from "../components/UI.jsx";
+import Apart from "../components/Apart.jsx";
 import { loadMatchDetail } from "../services/page-code.js";
-const LazyDetail = lazy(loadMatchDetail);
+import { part } from "../services/part-code.js";
+const LazyDetail = part(loadMatchDetail);
 import MatchSkeleton from "../components/MatchSkeleton.jsx";
 import { useResource, primeResource, json } from "../services/resources.js";
 import { loadMatchNav } from "../services/match-nav.js";
@@ -28,9 +30,9 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 // (MatchPage.jsx): loaded apart, it sent the page already drawn back to its skeleton for one to four seconds.
 function DeferredDetail(props) {
   return (
-    <Suspense fallback={<MatchSkeleton />}>
+    <Apart code={loadMatchDetail} fallback={<MatchSkeleton />}>
       <LazyDetail {...props} />
-    </Suspense>
+    </Apart>
   );
 }
 function RemoteDetail({ id, Detail }) {

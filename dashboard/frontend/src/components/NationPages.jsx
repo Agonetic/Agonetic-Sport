@@ -7,8 +7,6 @@ import { CompetitionPicker } from "./CompetitionPicker.jsx";
  * Everything comes from /api/nations: a fact the base lacks (a coach, a score of an old final)
  * is left out, never filled in. */
 import React, {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -17,6 +15,8 @@ import React, {
 } from "react";
 import BackLink from "./BackLink.jsx";
 import NationSkeleton from "./NationSkeleton.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import IfOld from "./IfOld.jsx";
 import Link from "next/link";
 import { Empty, Media, Pager, Segments, Skeleton } from "./UI.jsx";
@@ -566,7 +566,8 @@ function DirectoryHistory({ nation, season }) {
 
 /* ----------------------------------------------------------------- page */
 
-const NationAnalysis = lazy(() => import("./NationAnalysis.jsx"));
+const loadAnalysis = codeOf(() => import("./NationAnalysis.jsx"));
+const NationAnalysis = part(loadAnalysis);
 
 const NATION_TAB_SPECS = [
   ["overview", "nation.tab.overview"],
@@ -1723,14 +1724,14 @@ export function NationProfile({ id }) {
               <Overview key={history.season} nation={history} onTab={openTab} />
             )}
             {tab === "analysis" && (
-              <Suspense fallback={<Skeleton lines={8} />}>
+              <Apart code={loadAnalysis} fallback={<Skeleton lines={8} />}>
                 <NationAnalysis
                   key={`${value.id}:${history.season}`}
                   nation={history}
                   matches={value.matches}
                   nameOf={(name) => displayNation(name, lang)}
                 />
-              </Suspense>
+              </Apart>
             )}
             {tab === "matches" && (
               <div className={s.stack}>

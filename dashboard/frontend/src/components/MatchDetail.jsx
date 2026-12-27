@@ -61,15 +61,20 @@ import {
   Skeleton,
 } from "./UI.jsx";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import { normalizeShots } from "./MatchSections.jsx";
-const MatchStandings = lazy(() => import("./MatchStandings.jsx"));
-const MatchTable = lazy(() => import("./MatchTable.jsx"));
+const loadStandings = codeOf(() => import("./MatchStandings.jsx"));
+const loadTable = codeOf(() => import("./MatchTable.jsx"));
+const MatchStandings = part(loadStandings);
+const MatchTable = part(loadTable);
 import MatchShotMap from "./MatchShotMap.jsx";
 import { StatRow } from "./StatRows.jsx";
-const MatchContext = lazy(() => import("./MatchContext.jsx"));
+const loadContext = codeOf(() => import("./MatchContext.jsx"));
+const MatchContext = part(loadContext);
 // Before the kick-off (FAILURE_MODES § 81): the scoreboard's strip and the « Avant-match » tab.
 // Both behind their held places until their first reads are in (MatchPreviewHeld.jsx).
-const HeldMatchPreview = lazy(loadMatchPreview);
+const HeldMatchPreview = part(loadMatchPreview);
 const HeldPreviewStrip = lazy(() =>
   loadMatchPreview().then((m) => ({
     default: m.HeldPreviewStrip,
@@ -86,7 +91,8 @@ import {
   useCompetitionTable,
 } from "../services/match-preview.js";
 import MatchKpis from "./MatchKpis.jsx";
-const MatchLineups = lazy(() => import("./MatchLineups.jsx"));
+const loadLineups = codeOf(() => import("./MatchLineups.jsx"));
+const MatchLineups = part(loadLineups);
 import MatchPlayersBoard from "./MatchPlayersBoard.jsx";
 import { BroadcastPlace, PreviewStripPlaceholder } from "./MatchReserved.jsx";
 import {
@@ -97,7 +103,13 @@ import {
 const MatchRewind = lazy(() =>
   import("./MatchAnalyses.jsx").then((m) => ({ default: m.MatchRewind })),
 );
-const MatchAnalyses = lazy(() => import("./MatchAnalyses.jsx"));
+const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
+const MatchAnalyses = part(loadAnalyses);
+/** The code of the tabs that share a boundary. */
+const TAB_CODE = {
+  lineups: loadLineups,
+  analyses: loadAnalyses,
+};
 const MatchLive = lazy(() => import("./MatchLive.jsx"));
 const MatchBroadcastStrip = lazy(() =>
   import("./MatchBroadcast.jsx").then((m) => ({
@@ -1579,7 +1591,8 @@ export default function MatchDetail({ match: initialMatch }) {
             </div>
           ))}
         {view === "context" && (
-          <Suspense
+          <Apart
+            code={upcoming ? loadMatchPreview : loadContext}
             fallback={
               <Skeleton
                 data-page-loading=""
@@ -1601,9 +1614,16 @@ export default function MatchDetail({ match: initialMatch }) {
                 kickoff={review ? past?.points?.[0] : null}
               />
             )}
-          </Suspense>
+          </Apart>
         )}
-        <Suspense
+        <Apart
+          code={
+            view === "standings"
+              ? review
+                ? loadStandings
+                : loadTable
+              : TAB_CODE[view]
+          }
           fallback={
             <Skeleton data-page-loading="" label={td("match.loadingContext")} />
           }
@@ -1686,7 +1706,7 @@ export default function MatchDetail({ match: initialMatch }) {
               review={review}
             />
           )}
-        </Suspense>
+        </Apart>
       </div>
     </div>
   );

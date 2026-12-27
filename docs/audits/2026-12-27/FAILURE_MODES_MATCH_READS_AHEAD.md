@@ -20,6 +20,7 @@ code takes an answer in place of its own request, once; anything unusual is the 
 | S2 | An address with `</script>` | it cannot close the script |
 | S3 | A slow phone reads an answer after the script's limit of 15 s | the answer that is in stays whole; only a read under way is cut |
 | S4 | « Back » without the browser's kept page, or a tab opened again: while such a page loads, Chrome answers a read with the last visit's copy, however old | the script asks nothing, the page's code reads as before |
+| S5 | A phone on a slow line: the five answers take their bytes from the page's code (code 0.2 s later, largest paint 0.3 s later, n = 4) | up to 480 px wide, the script asks nothing |
 | T1 | The same address is read again later | the answer serves once, then the read is sent |
 | T2 | The early read fails, is cut, takes more than 15 s, or is a minute old | the page sends its own |
 | T2 | The API refuses the early read (429, 503) | the page has that answer, and waits and asks again as it does for its own |

@@ -57,11 +57,13 @@ export function matchReadsAhead(bootstrap, now = Date.now()) {
 
 /** Plain DOM and self-contained: its source is the inline script. The HTML may be kept: opened once the match has
  * started, it asks nothing. Nor on « back » or in a tab opened again: while such a page loads, the browser answers a read
- * with the last visit's copy, however old. Every tab of the page waits for these reads, for the strip under the teams. */
+ * with the last visit's copy, however old. Nor on a phone: on a slow line the reads take their bytes from the page's code,
+ * which is most of the wait there. Every tab of the page waits for these reads, for the strip under the teams. */
 function readsAhead(kickoff, urls, timeout) {
   if (
     Date.now() >= kickoff ||
-    performance.getEntriesByType("navigation")[0]?.type === "back_forward"
+    performance.getEntriesByType("navigation")[0]?.type === "back_forward" ||
+    matchMedia("(max-width: 480px)").matches
   )
     return;
   var stop = new AbortController(),

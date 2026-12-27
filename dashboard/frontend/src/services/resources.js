@@ -221,9 +221,17 @@ function useRead(key, loader, enabled) {
   const { retry, revalidate } = read;
   useEffect(() => {
     if (!enabled) return;
-    const refreshIfStale = () => {
+    let reconnect;
+    const refreshIfStale = (event) => {
+      // A hidden tab waits for visibility. Remember only the failed snapshot,
+      // so a later failure cannot use an earlier connection event.
+      if (event?.type === "online") {
+        const state = cache.peek(key);
+        reconnect = state?.error ? state : undefined;
+      }
       if (document.visibilityState === "hidden") return;
-      read.load().catch(() => {});
+      read.load(reconnect && { reconnect }).catch(() => {});
+      reconnect = undefined;
     };
     const reread = (test) => {
       if (test(key)) void retry();

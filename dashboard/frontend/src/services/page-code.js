@@ -1,11 +1,15 @@
 // The code of a match page. Asked for from here (a shared module, so the root holds the only loader), a read
 // ahead and the page itself fetch the same files: an `import()` written in two pages makes two copies.
 export const loadMatchesPage = () => import("../views/MatchesPage.jsx");
-export const loadMatchDetail = () => import("../components/MatchDetail.jsx");
+import { codeOf } from "./part-code.js";
+export const loadMatchDetail = codeOf(
+  () => import("../components/MatchDetail.jsx"),
+);
 export const loadMatchHighlights = () =>
   import("../components/MatchHighlights.jsx");
-export const loadMatchPreview = () =>
-  import("../components/MatchPreviewHeld.jsx");
+export const loadMatchPreview = codeOf(
+  () => import("../components/MatchPreviewHeld.jsx"),
+);
 
 // A failed file is not an error here: the page asks for it again when it needs it, and reports it.
 const ahead = (...loads) =>

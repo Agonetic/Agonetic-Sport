@@ -15,6 +15,8 @@ import React, {
   Suspense,
 } from "react";
 import Icon from "../components/Icon.jsx";
+import Apart from "../components/Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import Layout from "../components/Layout.jsx";
 import ClubSkeleton from "../components/ClubSkeleton.jsx";
 import { CompetitionPicker } from "../components/CompetitionPicker.jsx";
@@ -30,8 +32,13 @@ import { Skeleton } from "../components/UI.jsx";
 import ClubDirectoryBoard from "../components/ClubDirectoryBoard.jsx";
 const loadClubProfile = () => import("../components/ClubScoutProfile.jsx");
 const LazyProfile = lazy(loadClubProfile);
-const ClubOpposition = lazy(() => import("../components/ClubOpposition.jsx"));
-const StyleAtlas = lazy(() => import("../components/tools/StyleAtlas.jsx"));
+const loadOpposition = codeOf(() => import("../components/ClubOpposition.jsx"));
+const loadStyles = codeOf(
+  () => import("../components/tools/StyleAtlas.jsx"),
+  "/styles/analysis-tools.css",
+);
+const ClubOpposition = part(loadOpposition);
+const StyleAtlas = part(loadStyles);
 const FantasyClubDashboard = lazy(
   () => import("../components/FantasyClubDashboard.jsx"),
 );
@@ -111,9 +118,12 @@ function ClubsViewSwitch({
 function DeferredProfile(props) {
   const { t } = useI18n();
   return (
-    <Suspense fallback={<ClubSkeleton label={t("clubs.loadingProfile")} />}>
+    <Apart
+      code={loadClubProfile}
+      fallback={<ClubSkeleton label={t("clubs.loadingProfile")} />}
+    >
       <LazyProfile {...props} />
-    </Suspense>
+    </Apart>
   );
 }
 
@@ -460,7 +470,8 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
             hasFantasy={hasFantasy}
             href={f.href}
           />
-          <Suspense
+          <Apart
+            code={loadOpposition}
             fallback={
               <Skeleton label={t("research.loadingComparison")} lines={6} />
             }
@@ -472,7 +483,7 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
               suggestions={clubs.slice(0, CLUBS_PAGE_SIZE)}
               loading={remoteDirectory && directory.loading}
             />
-          </Suspense>
+          </Apart>
         </>
       ) : stylesView ? (
         <>
@@ -482,9 +493,12 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
             hasFantasy={hasFantasy}
             href={f.href}
           />
-          <Suspense fallback={<Skeleton data-page-loading="" lines={12} />}>
+          <Apart
+            code={loadStyles}
+            fallback={<Skeleton data-page-loading="" lines={12} />}
+          >
             <StyleAtlas />
-          </Suspense>
+          </Apart>
         </>
       ) : fantasyView ? (
         <>

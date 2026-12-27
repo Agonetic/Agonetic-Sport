@@ -1,8 +1,6 @@
 "use client";
 import Link from "next/link";
 import React, {
-  lazy,
-  Suspense,
   useId,
   useLayoutEffect,
   useMemo,
@@ -10,6 +8,8 @@ import React, {
   useState,
 } from "react";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import { PhoneFoldToggle } from "./PhoneFold.jsx";
 import { Media, Segments } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
@@ -58,7 +58,8 @@ import {
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 
-const ShotLog = lazy(() => import("./HomeShotLog.jsx"));
+const loadShotLog = codeOf(() => import("./HomeShotLog.jsx"));
+const ShotLog = part(loadShotLog);
 
 /**
  * Opens the strip on its anchor (the first tick not finished): up to two ticks before it stay in view, or their day's
@@ -1369,7 +1370,7 @@ export function MatchOfTheWeek({
         </div>
       </div>
       {logOpen && (
-        <Suspense fallback={null}>
+        <Apart code={loadShotLog} fallback={null}>
           <ShotLog
             match={match}
             rows={rows}
@@ -1382,7 +1383,7 @@ export function MatchOfTheWeek({
               setLogOpen(false);
             }}
           />
-        </Suspense>
+        </Apart>
       )}
     </article>
   );

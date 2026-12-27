@@ -32,7 +32,7 @@ test("a match's and a club's own page bring their profile's code; the other page
     assert.match(own, new RegExp(`return <${list} \\w+=\\{${profile}\\} />;`));
     assert.doesNotMatch(shared, new RegExp(`import ${profile} from`));
     assert.match(await read(`src/${loader}`), new RegExp(`import\\("\\.\\./components/${profile}\\.jsx"\\)`));
-    assert.match(shared, /const Lazy(Detail|Profile) = lazy\(load(MatchDetail|ClubProfile)\);/);
+    assert.match(shared, /const Lazy(Detail|Profile) = (?:lazy|part)\(load(MatchDetail|ClubProfile)\);/);
   }
 });
 

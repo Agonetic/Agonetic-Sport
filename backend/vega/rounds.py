@@ -53,9 +53,6 @@ PRIOR_MINUTES = 450
 SEASON_MATCH_MINUTES = 20
 RACE_SHARE = 0.5
 RACE_MATCHES = 3
-# Before VI-44 a closed round kept its race's first ten only (RACE_KEPT). A round still holding
-# exactly this many rows gets the rest of its race once (complete_races, FAILURE_MODES § 83).
-LEGACY_RACE = 10
 
 # Formations, by their roles (slot, accepted roles). The order breaks ties.
 # Covers all 9 unified positions (03-joueur-de-la-saison.md §3, L3-4).
@@ -728,45 +725,7 @@ def refresh(conn, season, now=None, *, editions=None):
                         (len(matches), played, amended_last, edition, key),
                     )
                     closed_now.add(edition)
-    complete_races(conn, season, editions=edition_set)
     return closed_now
-
-
-def complete_races(conn, season, *, editions=None):
-    """The races a round closed before VI-44 kept to its first ten (LEGACY_RACE rows): the rest
-    of the race after that round is appended once, ranked from 11 on, the ten published players
-    and their order untouched (FAILURE_MODES § 83). A round whose whole race holds ten players
-    or fewer is read again and left as it is. Returns {(edition, round_key): rows added}."""
-    edition_set = None if editions is None else frozenset(editions)
-    if edition_set is not None and not edition_set:
-        return {}
-    added = {}
-    for edition, key in conn.execute(
-        """SELECT r.competition_season_id, r.round_key FROM agg.league_rounds r
-           JOIN agg.round_season_race s ON s.competition_season_id = r.competition_season_id AND s.round_key = r.round_key
-           WHERE r.season_id = %s AND r.status <> 'open'
-           GROUP BY 1, 2 HAVING count(*) = %s AND max(s.rank) = %s ORDER BY 1, 2""",
-        (season, LEGACY_RACE, LEGACY_RACE),
-    ).fetchall():
-        if edition_set is not None and edition not in edition_set:
-            continue
-        kept = {p for (p,) in conn.execute(
-            "SELECT player_id FROM agg.round_season_race WHERE competition_season_id = %s AND round_key = %s", (edition, key)).fetchall()}
-        rest = [r for r in _race_after_enriched(conn, edition, key, season) if r["player_id"] not in kept]
-        if not rest:
-            continue
-        cutoff = datetime.now(timezone.utc)
-        with conn.transaction():
-            with conn.cursor().copy(
-                "COPY agg.round_season_race(competition_season_id, round_key, rank, player_id, team_id, z, matches, minutes, level, score, role, engine_version, cutoff_at) FROM STDIN"
-            ) as copy:
-                for rank, row in enumerate(rest, LEGACY_RACE + 1):
-                    copy.write_row((
-                        edition, key, rank, row["player_id"], row["team_id"], row["z"], row["matches"], row["minutes"],
-                        row["level"], row["score"], row["role"], row["engine_version"], cutoff,
-                    ))
-        added[(edition, key)] = len(rest)
-    return added
 
 
 def publish(conn, season, edition, key, played):

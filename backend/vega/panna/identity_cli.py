@@ -2013,7 +2013,7 @@ def _preflight_match_merge_pairs(
         _load_core_match_table_cols,
         _starters_match_both_teams,
     )
-    from ..open_matchday_restore import IDS as _OMD_PROTECTED_IDS
+    from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 
     if not merge_pairs:
         return []

@@ -9,8 +9,14 @@ import useToolState from "../../hooks/useToolState.js";
 import { useTools } from "../../i18n/tools.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { duelHref } from "../../services/duel.js";
-import { affordable, AGES, frontier, spaced } from "../../services/signing.js";
-import { ageOn, isoDate } from "../../services/age.js";
+import {
+  affordable,
+  AGES,
+  frontier,
+  spaced,
+  sheet,
+  readCandidates,
+} from "../../services/signing.js";
 import { usePlayerSwapRead } from "../../services/player-swap.js";
 import { again } from "../../services/again.js";
 import {
@@ -97,13 +103,7 @@ function useSheets(ids) {
         ids.map((id) =>
           again(() => json(`/api/players/${id}`, { signal })).then(
             ({ data }) => {
-              const born = isoDate(data?.birth_date),
-                euros = data?.market_value_eur;
-              out[id] = {
-                // Without a price he is left out, not free (SG-4).
-                value: euros > 0 ? euros / 1e6 : null,
-                age: born ? ageOn(born) : null,
-              };
+              out[id] = sheet(data);
             },
             () => failed++,
           ),
@@ -116,6 +116,28 @@ function useSheets(ids) {
     ids.length > 0,
   );
   return ids.length ? read : { value: {} };
+}
+
+/** Only Recruter knows a whole shortlist for the same outgoing player. */
+function useCandidates(season, out, ids) {
+  const together = ids.length > 1 && !ids.includes(out);
+  const group = useResource(
+    `tool-candidates:${season}:${out}:${ids.join(",")}`,
+    ({ signal }) =>
+      readCandidates(season, out, ids, (url) =>
+        again(() => json(url, { signal })),
+      ),
+    together,
+  );
+  const separate = !together || group.value === null;
+  const individual = separate ? ids : [];
+  const swapping = usePlayerSwapRead(season, out, individual);
+  const reading = useSheets(individual);
+  return {
+    swaps: separate ? swapping.value : group.value?.swaps,
+    sheets: separate ? reading.value : group.value?.sheets,
+    reads: separate ? [swapping, reading] : [group],
+  };
 }
 
 function Market({ rows, within, budget, picked, onPick, best }) {
@@ -258,13 +280,13 @@ function SigningTool({ club }) {
       20,
     );
   }, [ranking.value, club, strong.loading, strong.value]);
-  const ids = candidates.map((r) => r.playerId),
-    swapping = usePlayerSwapRead(f.season, leaving?.id || "", ids),
-    reading = useSheets(ids),
-    swaps = swapping.value,
-    sheets = reading.value;
+  const { swaps, sheets, reads } = useCandidates(
+    f.season,
+    leaving?.id || "",
+    candidates.map((r) => r.playerId),
+  );
   // « No estimate » is an answer of the model; a read that failed is asked again (CN-6).
-  const broken = [squad, strong, probing, ranking, swapping, reading].filter(
+  const broken = [squad, strong, probing, ranking, ...reads].filter(
     (read) => read.error,
   );
   const rows = useMemo(() => {

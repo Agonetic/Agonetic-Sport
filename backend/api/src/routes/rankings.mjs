@@ -39,6 +39,8 @@
  * the player `in` played in the place of its player `out` (vega/lineup.py, 090): the gap
  * between their own rates, the Elo points it is worth and the expected points per match.
  * An estimate, for two outfield players of the same role.
+ * With candidates= instead of in=, up to 20 comma-separated players for Recruter.
+ * One estimate or reason per id, in order (null for a missing swap), and their prices and dates of birth.
  * GET /api/rankings/breakouts?season= — the season's breakouts: players below the ranking's
  * minutes whose rate per 90 minutes is among the best of their role's regulars.
  *
@@ -640,17 +642,61 @@ async function swap(read, params) {
   validateParams(params, ["season", "out", "in"]);
   const season = params.get("season"), out = params.get("out"), into = params.get("in");
   if (!/^\d{4}\/\d{4}$/.test(season || "") || !PLAYER.test(out || "") || !PLAYER.test(into || "") || out === into) reject(400, "Paramètre invalide.");
+  const [answer] = await swapAnswers(read, season, out, [into]);
+  if (!answer) reject(404, "Donnée indisponible.");
+  return answer;
+}
+
+/** Recruter: one club and model for a shortlist. The same profile view as /api/players/:id
+ * keeps merged ids, missing birthdays and Transfermarkt corrections under the same rules. */
+async function swapCandidates(read, params) {
+  validateParams(params, ["season", "out", "candidates"]);
+  const season = params.get("season"), out = params.get("out"), ids = params.get("candidates").split(",");
+  if (!/^\d{4}\/\d{4}$/.test(season || "") || !PLAYER.test(out || "") || ids.length > 20 ||
+      ids.some((id) => !PLAYER.test(id) || id === out)) reject(400, "Paramètre invalide.");
+  const players = await read(
+    `WITH wanted AS MATERIALIZED (
+       SELECT id, api.internal_id('player',id) AS player_key FROM unnest($2::text[]) u(id)
+     )
+     SELECT ${SEASON_KEY} AS season_id, w.id, w.player_key, p.player_id, p.birth_date, p.market_value_eur
+     FROM wanted w LEFT JOIN LATERAL (
+       SELECT player_id, birth_date, market_value_eur FROM api.player_profiles
+       WHERE w.id <> $3 AND player_id=w.player_key LIMIT 1
+     ) p ON true`,
+    [season, [out, ...ids], out],
+  );
+  const answers = await swapAnswers(read, season, out, ids, players);
+  return {
+    swaps: answers.map((a) => a && ({
+      in: { id: a.in.id },
+      ...(a.reason ? { reason: a.reason } : {
+        estimate: { pointsPerSeason: a.estimate.pointsPerSeason }, model: { error: a.model.error, eloPerUnit: a.model.eloPerUnit },
+      }),
+    })),
+    sheets: players.filter((p) => p.player_id !== null).map(({ id, birth_date, market_value_eur }) => ({ id, birth_date, market_value_eur })),
+  };
+}
+
+async function swapAnswers(read, season, out, ids, players) {
+  // One lookup per distinct key. Without OFFSET 0 the planner can join all players
+  // to the shortlist. A repeat or two aliases must not double the player's totals.
+  const source = players
+    ? `unnest($2::integer[]) k(id) CROSS JOIN LATERAL (
+         SELECT * FROM api.player_own_totals
+         WHERE player_key=k.id AND season_id IN ($1::smallint, $1::smallint-1) OFFSET 0
+       ) o`
+    : `api.player_own_totals o
+       WHERE o.season_id IN ((SELECT season_id FROM s), (SELECT season_id FROM s)-1)
+         AND o.player_key IN (api.internal_id('player',$2), api.internal_id('player',$3))`;
   const [{ forecast, model, rows }] = await read(
-    `WITH s AS MATERIALIZED (SELECT ${SEASON_KEY} AS season_id)
+    `WITH s AS MATERIALIZED (SELECT ${players ? "$1::smallint" : SEASON_KEY} AS season_id)
      SELECT
        (SELECT row_to_json(f) FROM (SELECT * FROM api.forecast_models ORDER BY fitted_at DESC, id DESC LIMIT 1) f) AS forecast,
        (SELECT row_to_json(m) FROM (SELECT * FROM api.lineup_models ORDER BY fitted_at DESC, id DESC LIMIT 1) m) AS model,
        coalesce((SELECT json_agg(row_to_json(p))
          FROM (SELECT o.*, o.season_id=(SELECT season_id FROM s) AS present
-               FROM api.player_own_totals o
-               WHERE o.season_id IN ((SELECT season_id FROM s), (SELECT season_id FROM s)-1)
-                 AND o.player_key IN (api.internal_id('player',$2), api.internal_id('player',$3))) p), '[]'::json) AS rows`,
-    [season, out, into],
+               FROM ${source}) p), '[]'::json) AS rows`,
+    players ? [players[0].season_id, [...new Set(players.map((p) => p.player_key))]] : [season, out, ids[0]],
   );
   const player = (id) => {
     const own = rows.filter((r) => r.player_id === id && r.own_total !== null), now = own.find((r) => r.present);
@@ -659,17 +705,15 @@ async function swap(read, params) {
     // Keep swap on the exact ownRate scale that lineup.py fits elo_per_unit against (never mix v10_own Elo scale).
     return { ...now, minutes, measured: now.v10_measured ?? false, rate: ownRate(total, minutes) };
   };
-  const leaving = player(out), coming = player(into);
-  if (!forecast || !model || !leaving || !coming || leaving.team_key === null) reject(404, "Donnée indisponible.");
-  const side = (p, team) => put({ id: p.player_id, name: p.name, rate: round(p.rate, 3), minutes: p.minutes }, "team", team && p.team_id ? { id: p.team_id, name: p.team } : null);
-  const answer = {
-    season, role: leaving.role, position: ROLE_LABEL[leaving.role] ?? leaving.role,
-    club: { id: leaving.team_id, name: leaving.team },
-    out: side(leaving, false), in: side(coming, true),
-    model: { version: model.version, fittedAt: isoTs(model.fitted_at), matches: model.matches, eloPerUnit: round(model.elo_per_unit, 1), error: round(model.elo_per_unit_error, 1) },
-  };
-  const reason = swapReason(leaving, coming);
-  if (reason) return { ...answer, reason, ...(reason === "role" ? { inRole: coming.role, inPosition: ROLE_LABEL[coming.role] ?? coming.role } : {}) };
+  const leaving = player(out);
+  if (!forecast || !model || !leaving || leaving.team_key === null) return ids.map(() => null);
+  const incoming = ids.map(player);
+  const needsClub = incoming.some((p) => p && !swapReason(leaving, p));
+  const clubInfo = needsClub ? await swapClub(read, leaving) : null;
+  return incoming.map((coming) => coming && swapAnswer(season, forecast, model, leaving, coming, clubInfo));
+}
+
+async function swapClub(read, leaving) {
   const [clubInfo] = await read(
     `WITH lg AS MATERIALIZED (
        SELECT competition_key, count(*)::int AS matches
@@ -693,10 +737,23 @@ async function swap(read, params) {
                                WHERE m.season_id=$1 AND m.competition_key=(SELECT competition_key FROM lg))), '[]'::json) AS opponent_elos`,
     [leaving.season_id, leaving.team_key],
   );
+  return clubInfo;
+}
+
+function swapAnswer(season, forecast, model, leaving, coming, clubInfo) {
+  const side = (p, team) => put({ id: p.player_id, name: p.name, rate: round(p.rate, 3), minutes: p.minutes }, "team", team && p.team_id ? { id: p.team_id, name: p.team } : null);
+  const answer = {
+    season, role: leaving.role, position: ROLE_LABEL[leaving.role] ?? leaving.role,
+    club: { id: leaving.team_id, name: leaving.team },
+    out: side(leaving, false), in: side(coming, true),
+    model: { version: model.version, fittedAt: isoTs(model.fitted_at), matches: model.matches, eloPerUnit: round(model.elo_per_unit, 1), error: round(model.elo_per_unit_error, 1) },
+  };
+  const reason = swapReason(leaving, coming);
+  if (reason) return { ...answer, reason, ...(reason === "role" ? { inRole: coming.role, inPosition: ROLE_LABEL[coming.role] ?? coming.role } : {}) };
   const clubElo = clubInfo?.club_elo ?? null;
   const leagueMatches = clubInfo?.league_matches ?? null;
   const level = clubInfo?.level ?? null;
-  if (clubElo === null || !level || !(level.teams > 1)) reject(404, "Donnée indisponible.");
+  if (clubElo === null || !level || !(level.teams > 1)) return null;
   // Exact N-1 opponent Elos when available (eliminating Jensen's inequality), else league mean fallback.
   const oppList = Array.isArray(clubInfo?.opponent_elos) ? clubInfo.opponent_elos.filter((x) => Number.isFinite(Number(x))) : [];
   const opponents = (level.level * level.teams - clubElo) / (level.teams - 1);
@@ -1508,6 +1565,11 @@ async function clubRanking(read, params) {
 export function createRankingRoute(read, { versioned = createDataVersions(read) } = {}) {
   return async (req, path, params) => {
     const serve = (build) => versioned(req, params, RANKING_SPECS[path], (guarded) => build(guarded, params));
+    // The simulator's ordinary reads do not depend on prices or birthdays.
+    if (path === "/api/forecasts/swap" && params.has("candidates")) {
+      const spec = RANKING_SPECS[path];
+      return versioned(req, params, { ...spec, reads: [...spec.reads, "api.player_profiles"] }, (guarded) => swapCandidates(guarded, params));
+    }
     if (path === "/api/rankings/power") return serve(powerRanking);
     if (path === "/api/rankings/level") return serve(levelRanking);
     if (path === "/api/rankings/level/player") return serve(levelPlayer);

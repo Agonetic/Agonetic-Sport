@@ -103,24 +103,60 @@ SELECT count(*) FROM pool p WHERE {_CANDIDATES}
 """
 
 
+_BATCH = 4096
+_REMOVE_STALE = """
+DELETE FROM agg.player_breakouts b
+WHERE b.season_id = %s
+  AND NOT EXISTS (SELECT FROM unnest(%s::integer[]) AS kept(player_id) WHERE kept.player_id = b.player_id)
+"""
+
+# Compare the values as stored (not float8 rates or numeric percentiles). Unlike a conflicting
+# INSERT, MERGE also leaves a matching, unchanged tuple unlocked.
+_PUBLISH = """
+MERGE INTO agg.player_breakouts b
+USING unnest(%s::integer[], %s::text[], %s::integer[], %s::integer[], %s::real[],
+             %s::real[], %s::integer[], %s::integer[], %s::text[], %s::real[])
+  AS v(player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
+ON b.season_id = %s AND b.player_id = v.player_id
+WHEN MATCHED AND
+  (b.role, b.team_id, b.minutes, b.rate, b.percentile, b.regulars, b.rank, b.universe, b.exceedance_prob)
+  IS DISTINCT FROM
+  (v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+THEN UPDATE SET
+  (role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob) =
+  (v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+WHEN NOT MATCHED THEN
+  INSERT (season_id, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
+  VALUES (%s, v.player_id, v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+"""
+
+
 def refresh(conn, season):
     """Flag the season's breakout players (after its ranking / level); returns (candidates, flagged)."""
     params = {"season": season, "minutes": MIN_MINUTES, "top": TOP_SHARE, "regulars": MIN_REGULARS, "age": MAX_AGE}
     rows = conn.execute(FLAG, params).fetchall()
     candidates = conn.execute(COUNT_CANDIDATES, params).fetchone()[0]
+    player_ids = [row[0] for row in rows]
+    if len(set(player_ids)) != len(player_ids):
+        # The old INSERT rejected duplicates. Separate batches must not overwrite one another.
+        from psycopg.errors import UniqueViolation
+
+        raise UniqueViolation("duplicate player in breakout ranking")
     with conn.transaction():
-        conn.execute("DELETE FROM agg.player_breakouts WHERE season_id = %s", (season,))
-        for rank, (player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd) in enumerate(rows, 1):
-            prob = exceedance_probability(rate, minutes, threshold, prior_sd=max(float(role_sd or 0.0), 1.0))
-            conn.execute(
-                """INSERT INTO agg.player_breakouts(season_id, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (season, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, prob),
-            )
+        # Lock this season's run first, including its initial publication. A waiting publisher
+        # must see the previous list in full before it removes anyone missing from its own.
         conn.execute(
             """INSERT INTO agg.breakout_runs(season_id, version, candidates, flagged) VALUES (%s, %s, %s, %s)
                ON CONFLICT (season_id) DO UPDATE SET version = EXCLUDED.version, computed_at = now(),
                  candidates = EXCLUDED.candidates, flagged = EXCLUDED.flagged""",
             (season, MODEL_VERSION, candidates, len(rows)),
         )
+        conn.execute(_REMOVE_STALE, (season, player_ids))
+        for start in range(0, len(rows), _BATCH):
+            batch = []
+            for rank, row in enumerate(rows[start:start + _BATCH], start + 1):
+                player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd = row
+                prob = exceedance_probability(rate, minutes, threshold, prior_sd=max(float(role_sd or 0.0), 1.0))
+                batch.append((player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, prob))
+            conn.execute(_PUBLISH, (*map(list, zip(*batch)), season, season))
     return candidates, len(rows)

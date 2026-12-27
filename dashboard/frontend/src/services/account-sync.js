@@ -18,7 +18,7 @@ import {
   mergeThreeWay,
   withAdditions,
 } from "./account-merge.js";
-import { validateContract } from "./user-preferences.js";
+import { LIMITS, validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
 /**
@@ -210,10 +210,96 @@ function nearest(theirs, known, saves) {
   const best = first.away <= before.away ? first : before;
   return (last?.away < best.away ? last : best).one;
 }
+// A star can leave several snapshots of the same large lists beside the browser's own copy.
+// If they do not fit, keep the base whole. In later snapshots, a number points to an identical
+// entry of the base list with the same id. New and changed entries stay whole.
+function savedLists({ lists }) {
+  const seen = new Set();
+  if (!Array.isArray(lists) || !lists.length || lists.length > LIMITS.lists)
+    throw new Error("Invalid saved lists");
+  for (const { id, entries } of lists) {
+    if (
+      typeof id !== "string" ||
+      !id ||
+      seen.has(id) ||
+      !Array.isArray(entries) ||
+      entries.length > LIMITS.entries
+    )
+      throw new Error("Invalid saved list");
+    seen.add(id);
+  }
+  return lists;
+}
+function mapLists(contract, mapEntries) {
+  return {
+    ...contract,
+    lists: savedLists(contract).map((list) => ({
+      ...list,
+      entries: mapEntries(list.id, list.entries),
+    })),
+  };
+}
+function packUnsent({ id, revision, base, mine, sent, lost }) {
+  const indexes = new Map();
+  for (const list of base.lists) {
+    const index = new Map();
+    list.entries.forEach((entry, i) => {
+      if (!index.has(entry.kind)) index.set(entry.kind, new Map());
+      index.get(entry.kind).set(entry.id, { i, entry });
+    });
+    indexes.set(list.id, index);
+  }
+  const pack = (value) =>
+    value &&
+    mapLists(value, (listId, entries) => {
+      const index = indexes.get(listId);
+      if (!index) return entries;
+      return entries.map((entry) => {
+        const match = index.get(entry.kind)?.get(entry.id);
+        if (!match) return entry;
+        if (match.entry === entry) return match.i;
+        // Compare the entire entry, including its scope. Nothing is cached across edits.
+        match.json ??= JSON.stringify(match.entry);
+        return match.json === JSON.stringify(entry) ? match.i : entry;
+      });
+    });
+  const packed = { mine: pack(mine), lost: pack(lost) };
+  packed.sent = sent === mine ? packed.mine : pack(sent);
+  return { id, revision, base, packed };
+}
+function unpackUnsent({ id, revision, base, packed }) {
+  const kept = { id, revision, base };
+  const lists = new Map(
+    savedLists(base).map((list) => [list.id, list.entries]),
+  );
+  for (const key of ["mine", "sent", "lost"]) {
+    if (packed[key] == null) continue;
+    kept[key] = mapLists(packed[key], (listId, entries) => {
+      // Bound the expansion to one copy of each original entry per snapshot.
+      const source = lists.get(listId),
+        seen = new Set();
+      return entries.map((entry) => {
+        if (Number.isSafeInteger(entry)) {
+          if (seen.has(entry)) throw new Error("Repeated saved entry");
+          seen.add(entry);
+          entry = source?.[entry];
+        }
+        if (!entry || typeof entry !== "object" || Array.isArray(entry))
+          throw new Error("Invalid saved entry");
+        return entry;
+      });
+    });
+  }
+  return kept;
+}
 function readUnsent(storage, accountId) {
   try {
-    const kept = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
-    if (kept?.id !== accountId) return null;
+    const saved = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
+    if (saved?.id !== accountId) return null;
+    // A full record is authoritative, even if a page left an unrelated property on it.
+    if (saved.mine !== undefined) delete saved.packed;
+    // Positions refer to the original lists. Validation can drop an obsolete entry and shift them.
+    const kept = saved.packed ? unpackUnsent(saved) : saved;
     for (const key of ["base", "mine", "sent", "lost"])
       if (kept[key] || key === "base" || key === "mine")
         kept[key] = validateContract(kept[key]);
@@ -224,13 +310,23 @@ function readUnsent(storage, accountId) {
 }
 /** `id`: only that account's is removed; the late answer of a person who left must not erase the next one's. */
 function writeUnsent(storage, kept, id) {
-  try {
-    if (kept) return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
-  } catch {}
+  const own = (record) => record?.startsWith(`{"id":${JSON.stringify(id)},`);
+  if (kept) {
+    try {
+      // Older tabs can read every record that fit before.
+      return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
+    } catch {}
+    try {
+      const compact = JSON.stringify(packUnsent(kept));
+      // Another tab may have signed out or changed accounts while we were packing the lists.
+      const pending = storage?.getItem(UNSENT_KEY);
+      if (!hasMerged(storage, id) || (pending && !own(pending))) return;
+      return storage?.setItem(UNSENT_KEY, compact);
+    } catch {}
+  }
   // Also when it could not be written: an older one would bring back what was undone since.
   try {
-    const own = `{"id":${JSON.stringify(id)},`;
-    if (!id || storage?.getItem(UNSENT_KEY)?.startsWith(own))
+    if (!id || own(storage?.getItem(UNSENT_KEY)))
       storage?.removeItem(UNSENT_KEY);
   } catch {}
 }

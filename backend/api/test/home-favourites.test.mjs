@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { context, get, skip } from "./context.mjs";
+import { context, counting, get, skip } from "./context.mjs";
 import { homeFavouritesQuery, parseHomeRead } from "../src/routes/home.mjs";
 import { resolveEditions } from "../src/publication.mjs";
 
@@ -178,6 +178,22 @@ test("GH220-e GH220-f the bench, a key never seen, malformed keys and too many",
   assert.equal((await get(`${favourites}&personalPlayers=${many}`)).response.status, 400);
   // A key given twice counts once.
   assert.deepEqual(await followed("p_nulltm,p_nulltm"), await followed("p_nulltm"));
+});
+
+test("only distinct batches of favourites use the batch lookup, separately for clubs and players", { skip }, async () => {
+  const ask = counting();
+  for (const [players, teams, batch] of [
+    ["p_nulltm,p_nulltm", "t_aaaaa3", []],
+    ["p_nulltm,p_moved1", "t_aaaaa3", ["player"]],
+    ["p_nulltm", "t_aaaaa3,t_aaaaa2", ["team"]],
+    ["p_nulltm,p_moved1", "t_aaaaa3,t_aaaaa2", ["player", "team"]],
+  ]) {
+    const { status, statements } = await ask(`${favourites}&personalPlayers=${players}&personalTeams=${teams}`);
+    assert.equal(status, 200);
+    for (const kind of ["team", "player"]) {
+      assert.equal(statements.some((sql) => sql.includes(`api.batch_internal_ids('${kind}'`)), batch.includes(kind));
+    }
+  }
 });
 
 test("GH220-g GH220-h the national team within three seasons, the latest club within two", { skip }, async () => {

@@ -1242,6 +1242,13 @@ export function homeFavouritesQuery(filters, params, now, editions) {
   const instant = `${b(new Date(now).toISOString())}::timestamptz`,
     teams = `${b(filters.personalTeams)}::text[]`,
     players = `${b(filters.personalPlayers)}::text[]`;
+  const playerRows = filters.personalPlayers.length > 1
+    ? `SELECT public_id AS player_key, id AS player_id FROM api.batch_internal_ids('player',${players})`
+    : `SELECT k AS player_key, api.internal_id('player', k) AS player_id
+  FROM unnest(${players}) k`;
+  const teamRows = filters.personalTeams.length > 1
+    ? `SELECT id AS team_id,1 strength,'club' reason,NULL::text player_key FROM api.batch_internal_ids('team',${teams})`
+    : `SELECT api.internal_id('team',k) team_id,1 strength,'club' reason,NULL::text player_key FROM unnest(${teams}) k`;
   // The followed players' ids, given to each read of their appearances as an array (FAILURE_MODES_OPTIMISATIONS.md,
   // GH220): both branches of api.player_appearances (statistics rows, line-up rows without them) take it at their tables
   // (player_match_stats_player_season_match, lineup_players_player_season). Only joined to the list, the line-up branch (an
@@ -1266,8 +1273,7 @@ last_finished AS (
 followed_players AS MATERIALIZED (
  SELECT DISTINCT ON (player_id) player_key, player_id
  FROM (
-  SELECT k AS player_key, api.internal_id('player', k) AS player_id
-  FROM unnest(${players}) k
+  ${playerRows}
  ) r
  WHERE player_id IS NOT NULL
  ORDER BY player_id, (player_key = api.public_id('player', player_id)) DESC, player_key
@@ -1287,7 +1293,7 @@ followed_players AS MATERIALIZED (
  WHERE ${recent("a", 3)} AND a.team_is_national AND a.date IS NOT NULL
  ORDER BY a.player_id,a.date DESC,a.match_id DESC
 ), favourite_rows AS (
- SELECT api.internal_id('team',k) team_id,1 strength,'club' reason,NULL::text player_key FROM unnest(${teams}) k
+ ${teamRows}
  UNION ALL SELECT team_id,2,'player_club',player_key FROM player_clubs
  UNION ALL SELECT team_id,3,'player_nation',player_key FROM player_nations
 ), favourites AS MATERIALIZED (

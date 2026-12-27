@@ -488,6 +488,31 @@ LEFT JOIN core.rounds r ON r.id = m.round_id
 WHERE m.season_id = %s AND coalesce(r.stage::text, 'regular') = 'regular'"""
 
 
+def match_rows(conn, season, editions):
+    """Keep every fixture of a selected league, including peers without a round yet."""
+    if editions is None:
+        return conn.execute(MATCHES, (season,)).fetchall()
+    return conn.execute(
+        MATCHES + " AND m.competition_season_id = ANY(%s::int[])",
+        (season, sorted(editions)),
+    ).fetchall()
+
+
+def known_rounds(conn, season, editions):
+    """Round state for the same editions in the dispatch check and the daily pass."""
+    query = """SELECT competition_season_id, round_key, status, played, matches, excused,
+                      last_match_at, label, window_start, window_end
+                 FROM agg.league_rounds WHERE season_id = %s"""
+    params = (season,)
+    if editions is not None:
+        query += " AND competition_season_id = ANY(%s::int[])"
+        params += (sorted(editions),)
+    return {
+        (e, k): (s, p, m, ex, lm, lb, ws, we)
+        for e, k, s, p, m, ex, lm, lb, ws, we in conn.execute(query, params).fetchall()
+    }
+
+
 def season_rounds(rows):
     """{edition: {round key: (round id, label, [(match, status, kick-off)])}} from MATCHES'
     rows (6-tuples or 8-tuples with team ids). An edition whose played matches carry no
@@ -617,22 +642,14 @@ def refresh(conn, season, now=None, *, editions=None):
     if edition_set is not None and not edition_set:
         return set()
     now = now or datetime.now(timezone.utc)
-    raw_rows = conn.execute(MATCHES, (season,)).fetchall()
+    raw_rows = match_rows(conn, season, edition_set)
     rounds = season_rounds(raw_rows)
     if edition_set is not None:
         rounds = {e: by_key for e, by_key in rounds.items() if e in edition_set}
         if not rounds:
             return set()
     runs = ranked_at(conn, season)
-    known = {
-        (e, k): (s, p, m, ex, lm, lb, ws, we)
-        for e, k, s, p, m, ex, lm, lb, ws, we in conn.execute(
-            """SELECT competition_season_id, round_key, status, played, matches, excused,
-                      last_match_at, label, window_start, window_end
-                 FROM agg.league_rounds WHERE season_id = %s""",
-            (season,),
-        ).fetchall()
-    }
+    known = known_rounds(conn, season, edition_set)
     closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
     pending_by_round = pending_round_matches(raw_rows, rounds, closed_keys=closed_keys)
     known_matches = {

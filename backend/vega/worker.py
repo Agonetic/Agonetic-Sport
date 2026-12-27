@@ -2304,22 +2304,14 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
         allowed = _active_season_editions(calc_conn, season, active_regions) if schedule_windows else None
         if schedule_windows and not allowed:
             continue
-        raw_rows = calc_conn.execute(rounds.MATCHES, (season,)).fetchall()
+        raw_rows = rounds.match_rows(calc_conn, season, allowed)
         by_edition = rounds.season_rounds(raw_rows)
         if allowed is not None:
             by_edition = {e: v for e, v in by_edition.items() if e in allowed}
         if not by_edition:
             continue
         runs = rounds.ranked_at(calc_conn, season)
-        known = {
-            (e, k): (s, p, m, ex, lm, lb, ws, we)
-            for e, k, s, p, m, ex, lm, lb, ws, we in calc_conn.execute(
-                """SELECT competition_season_id, round_key, status, played, matches, excused,
-                          last_match_at, label, window_start, window_end
-                     FROM agg.league_rounds WHERE season_id = %s""",
-                (season,),
-            ).fetchall()
-        }
+        known = rounds.known_rounds(calc_conn, season, allowed)
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
         known_matches = {

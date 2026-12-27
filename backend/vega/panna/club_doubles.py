@@ -10,7 +10,7 @@ import json
 
 import psycopg
 
-from ..calculator import queue_edition
+from ..calculator import LEAGUE_ROUND, COUNTS, playoffs_in, queue_edition, weeks
 from . import fixture_doubles
 from .identity_cli import rotate_team_key
 
@@ -30,19 +30,28 @@ SELECT one, other FROM (
   SELECT x.edition, x.day, x.away, y.away FROM told x JOIN told y USING (edition, day, home, h, a) WHERE x.away < y.away
 ) s GROUP BY edition, one, other HAVING count(DISTINCT day) >= %s"""
 
-# A club joined to another counts as the one that stays. The rows the table counts are the calculator's (calculator._TABLE).
-_LATE = """
-WITH gone AS (
-  SELECT m.competition_season_id AS edition, x.club, count(*) AS n
-  FROM core.match_redirects r JOIN core.matches m ON m.id = r.match_id CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) x(club)
-  WHERE m.season_id >= 2021 GROUP BY 1, 2
+# A club joined to another counts as the one that stays. The rows the table counts are the calculator's (calculator.COUNTS). `leaving`:
+# the rows a stored table can hold and the present one does not, those gone for their double and those that are no league match.
+_LATE = f"""
+WITH mixed AS (
+  SELECT DISTINCT r.competition_season_id AS edition FROM core.rounds r JOIN core.competition_seasons cs ON cs.id = r.competition_season_id
+  WHERE cs.season_id >= 2021 AND cs.archive_key IS NULL AND cs.cup_key IS NULL AND NOT ({LEAGUE_ROUND})
+  UNION SELECT competition_season_id FROM core.matches WHERE id = ANY(%(playoffs)s)
+), {weeks("IN (SELECT edition FROM mixed)")}, leaving AS (
+  SELECT m.competition_season_id AS edition, m.home_team_id, m.away_team_id FROM core.match_redirects d JOIN core.matches m ON m.id = d.match_id WHERE m.season_id >= 2021
+  UNION ALL
+  SELECT m.competition_season_id, m.home_team_id, m.away_team_id FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
+  WHERE m.competition_season_id IN (SELECT edition FROM mixed) AND m.status IN ('finished', 'awarded') AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+    AND coalesce(r.stage, 'regular') IN ('regular', 'group') AND NOT ({COUNTS})
+), gone AS (
+  SELECT l.edition, x.club, count(*) AS n FROM leaving l CROSS JOIN LATERAL (VALUES (l.home_team_id), (l.away_team_id)) x(club) GROUP BY 1, 2
 ), editions AS (
   SELECT cs.id FROM core.competition_seasons cs WHERE cs.archive_key IS NULL AND cs.cup_key IS NULL AND cs.id IN (SELECT edition FROM gone)
 ), counted AS (
   SELECT m.competition_season_id AS edition, x.club, count(*) AS n
   FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) x(club)
   WHERE m.competition_season_id IN (SELECT id FROM editions) AND m.status IN ('finished', 'awarded') AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group') GROUP BY 1, 2
+    AND {COUNTS} GROUP BY 1, 2
 ), stored AS (
   SELECT s.competition_season_id AS edition, coalesce(t.merged_into, t.id) AS club, sum(s.played) AS n
   FROM agg.standings s JOIN core.teams t ON t.id = s.team_id WHERE s.competition_season_id IN (SELECT id FROM editions) GROUP BY 1, 2
@@ -55,9 +64,9 @@ HAVING bool_or(s.n > coalesce(k.n, 0)) AND bool_and(s.n - coalesce(k.n, 0) <= co
 
 
 def tables_late(calc):
-    """CD-13: the tables that still count rows that left for their double, and nothing else: no club has more matches there than the
-    rows that left explain. An older table can hold clubs whose matches the base no longer has: that one is left as it is."""
-    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE).fetchall()]
+    """CD-13, NR-8, PO-16: the tables that still count rows that left for their double or that are no league match, and nothing else: no club has
+    more matches there than those rows explain. An older table can hold clubs whose matches the base no longer has: that one is left as it is."""
+    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE, {"playoffs": playoffs_in(calc)}).fetchall()]
 
 
 def _played(conn, clubs):

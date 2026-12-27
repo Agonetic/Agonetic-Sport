@@ -209,13 +209,18 @@ async function readDeductions(league, season) {
       ),
       { signal: AbortSignal.timeout(4000) },
     );
-    const { source, tables } = response.ok ? await response.json() : {};
-    return source !== "Vega" && tables?.length === 1
-      ? pointsDeducted(tables[0].rows)
-      : new Map();
+    return deductionsOf(response.ok ? await response.json() : null);
   } catch {
     return new Map();
   }
+}
+
+/** The points taken from each club, by the answer of the league's official table (null: none known). */
+export function deductionsOf(body) {
+  const { source, tables } = body || {};
+  return source !== "Vega" && tables?.length === 1
+    ? pointsDeducted(tables[0].rows)
+    : new Map();
 }
 
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
@@ -625,6 +630,109 @@ export function clubEarly(data, clubId, season) {
     league,
     allRows,
     self: clubLine(data, clubId, season, league),
+  };
+}
+
+/* What the profile's first view shows that needs more than the club's own read: its league's clubs, and Europe's. The
+ * server works it out with the page (server/club-first.js) and sends these figures alone, not the 1.4 MB behind them. */
+const FIRST_METRICS = ["values", "ranks"];
+const pick = (from, keys) =>
+  Object.fromEntries(keys.map((key) => [key, from?.[key] ?? null]));
+const PHASE_KEYS = () => PHASES.map(({ key }) => key);
+
+/**
+ * The first view's figures, made by the same functions as the page's own: the club in its league (`cohort`, at its
+ * official points), then among the clubs of its level in Europe (`pool`), or in its league for a women's club, as the
+ * profile opens (ClubScoutProfile, useComparison). Null for a season without any match read.
+ */
+export function clubFirst({ id, season, data, cohort, pool, now }) {
+  const base = buildDossier({
+    id,
+    season,
+    data,
+    ...clubLeagues(data, id),
+    cohort,
+    detailed: false,
+  });
+  if (base.coverage.empty) return null;
+  const apart = isWomensClub(pool, id);
+  const view = apart ? base : europeReferential(base, pool, { level: true });
+  const { self } = base;
+  // A coming opponent outside the league is placed by its Elo among the league's.
+  const inLeague = new Set(base.clubs.map((club) => club.id));
+  const next = upcomingClubMatches(base.summary, now, 6)
+    .map(({ home, away }) => (home.id === id ? away.id : home.id))
+    .filter((opponent) => !inLeague.has(opponent));
+  return {
+    apart,
+    self: pick(self, ["position", "record", ...PAIRED_KEYS]),
+    clubs: base.clubs.map((club) => [
+      club.id,
+      club.position ?? null,
+      club.pairedXgDeltaPerMatch ?? null,
+    ]),
+    label: view.league?.name ?? null,
+    view: {
+      centiles: view.self.centiles,
+      ...Object.fromEntries(
+        FIRST_METRICS.map((name) => [
+          name,
+          pick(view.self[name], PERFORMANCE_KEYS),
+        ]),
+      ),
+      phases: view.self.phases,
+    },
+    phases: view.clubs.map((club) =>
+      PHASE_KEYS().map((key) => club.phases[key] ?? null),
+    ),
+    ...(next.length && {
+      levels: [...inLeague, ...next]
+        .filter((club) => pool.levels.has(club))
+        .map((club) => [club, pool.levels.get(club)]),
+    }),
+  };
+}
+
+/**
+ * The dossiers the first view is drawn from, `sent` being what clubFirst made of them and `data` the page's read of the
+ * club: `base` (its league) and `view` (its referential). `first`: they hold what that view shows and nothing else.
+ */
+export function clubFirstDossiers(sent, data, clubId, season, now) {
+  const club = sent && clubEarly(data, clubId, season);
+  if (!club) return null;
+  const { competitions } = clubLeagues(data, clubId);
+  const base = {
+    ...club,
+    first: true,
+    detailed: false,
+    country: club.league?.country || null,
+    competitions,
+    upcoming: upcomingClubMatches(clubSummary(data, clubId), now, 6),
+    self: {
+      id: clubId,
+      name: club.name,
+      imageUrl: club.imageUrl,
+      ...sent.self,
+    },
+    clubs: sent.clubs.map(([id, position, pairedXgDeltaPerMatch]) => ({
+      id,
+      position,
+      pairedXgDeltaPerMatch,
+    })),
+  };
+  const keys = PHASE_KEYS();
+  return {
+    apart: sent.apart,
+    base,
+    view: {
+      ...base,
+      league: { name: sent.label },
+      self: { ...base.self, ...sent.view },
+      clubs: sent.phases.map((values) => ({
+        phases: Object.fromEntries(keys.map((key, i) => [key, values[i]])),
+      })),
+    },
+    levels: sent.levels ? new Map(sent.levels) : null,
   };
 }
 

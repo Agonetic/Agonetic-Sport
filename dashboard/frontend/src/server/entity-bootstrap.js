@@ -11,7 +11,11 @@ import {
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
-import { clubFiguresKey, clubPowerKey } from "../services/club-resources.js";
+import {
+  clubFiguresKey,
+  clubFirstKey,
+  clubPowerKey,
+} from "../services/club-resources.js";
 import {
   clubSeason,
   mayPlayAhead,
@@ -23,12 +27,19 @@ import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
-import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import {
+  KEPT_GRACE_MS,
+  madeBefore,
+  pageReader,
+  pageReads,
+} from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
 import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1800;
+/** What is left of it to end the page with, once it has stopped waiting for what it can go without. */
+const MARGIN_MS = 200;
 const ENTITY_ID = {
   player: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   club: /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -327,13 +338,16 @@ function summarizeMatch(match) {
  * Prepare SSR bootstrap data for `/joueurs?id=...`, `/clubs?id=...`, or `/matchs?id=...`.
  * Returns `null` (0 fetches) on directory URLs without a valid `id` or when `?v=` is explicit,
  * and falls back gracefully to `null` if the Read API is unreachable or exceeds the 2 s budget.
+ * `clubFirstReader`: server/club-first.js's, for a club's first view; given by the route, it ranks leagues with the
+ * page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
+ * it (page-read.js, madeBefore).
  */
 export async function prepareEntityBootstrap(
   kind,
   search,
   fetchJson = serverJson,
   now = Date.now(),
-  { timeoutMs } = {},
+  { timeoutMs, clubFirstReader, page } = {},
 ) {
   const id = resolveEntityId(kind, search?.get?.("id"));
   if (!id || search?.get?.("v")) return null;
@@ -348,6 +362,7 @@ export async function prepareEntityBootstrap(
     : null;
   const optimisticSeason = requestedSeason || currentSeason(new Date(now));
   const { read: readJson, madeAt } = pageReads(fetchJson, now);
+  const started = performance.now();
   try {
     const made = await runWithDeadline(
       async (budget) => {
@@ -410,6 +425,9 @@ export async function prepareEntityBootstrap(
           revalidate: 60,
           signal: budget,
         });
+        const readFirst =
+          kind === "club" && clubFirstReader?.(fetchJson, optimisticSeason);
+        const again = readFirst && madeBefore(page);
         const optimisticReadPromise = quiet(
           readJson(`/api/read/${kind}?${optimisticQuery}`, {
             revalidate: 60,
@@ -554,10 +572,8 @@ export async function prepareEntityBootstrap(
         }
 
         const resources = {
-          manifest: slimBootstrapManifest(manifest, {
-            activeSeason: season,
-            keepClubCountries: kind === "club",
-          }),
+          // Without the clubs' countries: the clubs' directory alone reads them.
+          manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
         };
         let summarySource = read.data;
         if (complete) {
@@ -645,10 +661,31 @@ export async function prepareEntityBootstrap(
           partial: !complete,
         });
         if (!seo) return null;
+        const first =
+          complete && readFirst
+            ? await readFirst({
+                id,
+                season,
+                manifest,
+                data: summarySource,
+                now,
+                again: await again,
+                // The page is given up at its deadline: it is made before, without this.
+                ...(effectiveTimeout > 0 && {
+                  leftMs:
+                    effectiveTimeout -
+                    MARGIN_MS -
+                    (performance.now() - started),
+                }),
+              })
+            : null;
+        const firstKey = clubFirstKey(season, id);
+        if (first) resources[firstKey] = first.value;
         return {
           resources,
           resourceUntil: {
             [clubFiguresKey(id)]: shownUntil(summarySource.fixtures, now),
+            ...(first && { [firstKey]: first.until }),
           },
           state: { page: ENTITY_PAGE.club, season },
           now,

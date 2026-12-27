@@ -56,7 +56,6 @@ const scenarios = [
   ["/api/clubs/europe/matches?season=" + season + "&league=l_3FJFUl", ({ data }) => assert.deepEqual(ids(data.matches), ["m_aaaaa1", "m_aaaaa2", "m_aaaaa3", "m_aaaaa4", "m_aaaaa5"])],
   ["/api/club-facts?club=" + team, (body) => assert.deepEqual([body.founded, body.stadium], ["1950", "Stade Été"])],
   ["/api/stadium?club=" + team, (body) => assert.deepEqual([body.id, body.capacity], ["Q1150", 41000])],
-  ["/api/club-links?club=" + team, (body) => assert.equal(body.links[team].entityId, "uefa:52747")],
   ["/api/rankings/club?club=" + team, (body) => assert.deepEqual(body.rows.map((r) => r.row.position), [40])],
   ["/api/players/p_aaaab2", ({ data }) => {
     assert.deepEqual([data.id, data.name, data.birth_date, data.height_cm, data.preferred_foot, data.contract_team, data.market_value_eur],

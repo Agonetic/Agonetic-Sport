@@ -1,7 +1,6 @@
 {
 "api/abuse.test.mjs": 0.3,
 "api/actors.test.mjs": 1.6,
-"api/archive-details.test.mjs": 1.2,
 "api/archives.test.mjs": 0.6,
 "api/club-calendar-year.test.mjs": 1.3,
 "api/club-goals.test.mjs": 0.7,

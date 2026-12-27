@@ -631,8 +631,10 @@ const LAST = "9223372036854775807";
 // LIMIT is applied after eligibility. Even a small directory page can span
 // many leagues. Keep the existing single-edition plan for narrow windows.
 // A venue, a result or a role reads as many appearances as a period, and no league named is every competition.
-// A text is compared with every player of the selection, one league's too.
-const broadPeriod = filters => filters.whole || Boolean(filters.q) || filters.scope.leagueIds === null || filters.scope.leagueIds.length > 1;
+// A text is compared with every player of the selection, one league's too. So is one league's season: without a date,
+// its appearances were read row by row, 250,000 pages asked for where the prepared ones take 3,000.
+const broadPeriod = filters => filters.whole || Boolean(filters.q) || filters.scope.leagueIds === null || filters.scope.leagueIds.length > 1
+  || (!filters.from && !filters.to);
 
 // The orders a player's matches, minutes, grade and score suffice for: no other statistic is read for everyone.
 const PLAIN_ORDERS = new Set(["", "name", "matches", "minutes", "score", "grade"]);
@@ -1628,9 +1630,9 @@ function readSelection(read, filters, params, editions, { includePower = false }
     return read(sql, values);
   }
   const { sql, values } = playerRollupQuery(filters, params, editions, { fromAppearances: true, includePower });
-  // For a page of one league, allow the match-key index probes on the lineup and
-  // the missing-statistics anti-join inside player_appearances.
-  if (!filters.whole && !filters.q && filters.scope.leagueIds?.length === 1) return read(sql, values);
+  // For a page of one league between two dates, allow the match-key index probes on the
+  // lineup and the missing-statistics anti-join inside player_appearances.
+  if (!broadPeriod(filters) && filters.scope.leagueIds?.length === 1) return read(sql, values);
   return read(sql, values, { plan: ["hashJoins"] });
 }
 

@@ -1568,6 +1568,9 @@ class Store:
                     locked_mids = set(sorted_mids)
             self.references(batch)
             prepared = []
+            # One edition and one attempt only. The first occurrence locks the round until
+            # commit, so later fixtures can reuse its id without rewriting the same name.
+            round_ids = {}
             for orig_idx, source in enumerate(raw_sources):
                 key = source["id"]
                 if (
@@ -1595,9 +1598,16 @@ class Store:
                     }
                 )
                 if "round_name" in source:
-                    row["round_id"] = self.round(
-                        competition_season_id, source["round_name"]
-                    )
+                    name = source["round_name"]
+                    name = name.strip() if isinstance(name, str) else ""
+                    if name and name not in round_ids:
+                        locked = self.conn.execute(
+                            "SELECT id FROM core.rounds WHERE competition_season_id=%s AND name=%s FOR UPDATE",
+                            (competition_season_id, name),
+                        ).fetchone()
+                        # A concurrent insert on a miss still goes through the conflict handler.
+                        round_ids[name] = locked[0] if locked else self.round(competition_season_id, name)
+                    row["round_id"] = round_ids.get(name)
                 row.update(
                     competition_season_id=competition_season_id,
                     season_id=sid,
@@ -1960,7 +1970,8 @@ class Store:
                     for tid in (row.get("home_team_id"), row.get("away_team_id")):
                         if tid:
                             split_check_teams.add(int(tid))
-                if row.get("status") == "finished":
+                # The locked row already tells us whether this result has a first whistle.
+                if row.get("status") == "finished" and (current is None or row.get("first_finished_at", current[7]) is None):
                     self.conn.execute(
                         "UPDATE core.matches SET first_finished_at=COALESCE(first_finished_at,now()) WHERE id=%s",
                         (mid,),

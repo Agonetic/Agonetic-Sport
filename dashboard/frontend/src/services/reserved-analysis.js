@@ -3,6 +3,7 @@
  * `question` null: not asked. Its answer is null when the plan does not open it or the server cannot say.
  */
 import { useResource } from "./resources.js";
+import { compactRankings } from "./similar-rankings.js";
 
 /** A short name for a question, so the same one is not asked twice (FNV-1a, 53 bits). */
 function nameOf(text) {
@@ -29,7 +30,8 @@ export async function askAnalysis(kind, body, signal) {
     error.status = response.status;
     throw error;
   }
-  return (await response.json()).data;
+  const { data } = await response.json();
+  return kind === "similar-profiles" ? compactRankings(data) : data;
 }
 
 export function useReservedAnalysis(kind, question) {

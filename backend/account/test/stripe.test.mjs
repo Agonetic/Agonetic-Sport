@@ -2,6 +2,11 @@
 // path, the webhook, the withdrawal, the e-mails. Failure modes: FAILURE_MODES.md, section 14.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFrontFromEnv } from "../src/front.mjs";
 import { CONSENT, LANGUAGES, MAILS } from "../src/billing-texts.mjs";
 import { mailsOwed, TERMS, termsLines, UNREAD, writeMail } from "../src/mails.mjs";
@@ -1069,6 +1074,42 @@ test("P1: the setup script: four prices equal to the site's, our portal, the web
   assert.deepEqual([features.subscription_cancel.mode, features.subscription_update.proration_behavior, features.subscription_update.products.map((p) => p.prices.length)], ["at_period_end", "always_invoice", [2, 2]]);
   assert.equal([...stripe.kept.endpoints.values()][0].url, "https://account.example/account/stripe");
   await assert.rejects(setUpStripe({ secretKey: "pk_live_x", accountApi: "https://a.example", fetch: stripe.fetch }), /secret key/);
+});
+
+test("P2: the webhook's secret, given once: the script makes sure it can keep it before it asks Stripe for anything", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "vega-setup-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const stub = join(folder, "stripe.mjs"), file = join(folder, "secret.txt"), script = new URL("../scripts/stripe-setup.mjs", import.meta.url);
+  // Stripe replaced in the child, which says how many calls it made; `STANDING`: a webhook made before.
+  writeFileSync(stub, `import { createStripeStandIn } from ${JSON.stringify(new URL("./stripe-stand-in.mjs", import.meta.url).href)};
+    const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+    if (process.env.STANDING) stripe.kept.endpoints.set("we_1", { id: "we_1", url: "https://account.example/account/stripe", enabled_events: ["*"] });
+    globalThis.fetch = stripe.fetch;
+    process.on("exit", () => console.log("calls=" + stripe.calls.length));`);
+  const run = (to, more = {}) => spawnSync(process.execPath, ["--import", pathToFileURL(stub).href, fileURLToPath(script), "https://account.example/", to],
+    { encoding: "utf8", env: { PATH: process.env.PATH, STRIPE_SECRET_KEY: KEY, ...more } });
+
+  writeFileSync(file, "whsec_ofthetestmode");
+  const held = run(file);
+  assert.equal(held.status, 1);
+  assert.match(held.stdout, /calls=0/);
+  assert.match(held.stderr, /secret\.txt already exists/);
+  assert.equal(readFileSync(file, "utf8"), "whsec_ofthetestmode");
+  const nowhere = run(join(folder, "none", "secret.txt"));
+  assert.deepEqual([nowhere.status, /calls=0/.test(nowhere.stdout)], [1, true]);
+
+  rmSync(file);
+  const kept = run(file);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.deepEqual([readFileSync(file, "utf8"), statSync(file).mode & 0o777], ["whsec_madehere", 0o600]);
+  assert.doesNotMatch(kept.stdout + kept.stderr, /whsec|sk_/);
+
+  // No secret to keep, no empty file left for the next run to stumble on.
+  rmSync(file);
+  assert.equal(run(file, { STANDING: "1" }).status, 0);
+  assert.equal(existsSync(file), false);
+  assert.equal(run(file, { STRIPE_SECRET_KEY: "pk_live_x" }).status, 1);
+  assert.equal(existsSync(file), false);
 });
 
 test("Setup upgrades the existing offers in place without touching unrelated products or custom names", async () => {

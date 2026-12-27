@@ -41,6 +41,7 @@ MIN_AFTER = 600  # measured minutes after the move, for a stat's fit
 MIN_MOVES = 200  # moves of a line below which a stat is not fitted for it
 MIN_FIT = 3000  # arrivals below which nothing is fitted
 MIN_JUDGED = 400  # arrivals in the five leagues forecast forward, below which nothing is published
+IDEAS = 40  # the dearest players elsewhere, kept for the API to choose its nine among; the nine are of nine clubs
 AWAY = 6  # half-years without the club before a player counts as arriving
 GONE = timedelta(days=400)  # the longest silence between his last club and this one
 RIDGE = 1.0  # prior precision of a standardised coefficient
@@ -585,6 +586,9 @@ def refresh(conn, today):
         return 0
     model, served = built
     with conn.transaction():
+        # The day's dearest players (refresh_today) outlive the model they were kept beside.
+        kept = conn.execute("SELECT payload->'ideas' FROM agg.signing_models ORDER BY id DESC LIMIT 1").fetchone()
+        model["ideas"] = kept[0] if kept else None
         conn.execute("DELETE FROM agg.signing_models")
         number = conn.execute("INSERT INTO agg.signing_models(version, as_of, arrivals, priced, payload) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                               (MODEL_VERSION, today, len(arrivals), sum(a["fee"] is not None for a in arrivals), Jsonb(model))).fetchone()[0]
@@ -607,6 +611,24 @@ WITH editions AS (
 SELECT DISTINCT t.team_id, e.competition_id FROM editions e
 JOIN core.matches m ON m.competition_season_id = e.id AND m.season_id = e.season_id
 CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) t(team_id) WHERE t.team_id IS NOT NULL"""
+
+
+# The last value of each of these players, as api.signing_players reads it (271): none through a link in quarantine.
+VALUES = """
+SELECT DISTINCT ON (v.player_id) v.player_id, v.value_eur FROM core.player_market_values v
+WHERE v.player_id = ANY(%s) AND v.source = 'transfermarkt' AND v.value_eur >= 0
+  AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'player' AND l.provider = 'transfermarkt'
+                  AND l.entity_id = v.player_id AND l.quarantined_at IS NOT NULL)
+ORDER BY v.player_id, v.valued_at DESC"""
+
+
+def dearest(conn, players, clubs):
+    """The IDEAS dearest of the players outside the leagues of `clubs`: the API's example and ideas are among them. Ordered as
+    the route orders them: the value, the club's Elo, the number."""
+    inside = {c["league"] for c in clubs.values()}
+    outside = [p for p, piece in players.items() if piece["league"] not in inside]
+    values = dict(conn.execute(VALUES, (outside,)).fetchall())
+    return sorted(outside, key=lambda p: (-values.get(p, -1), -round(players[p]["elo"], 4), p))[:IDEAS]
 
 
 def _rounded(value):
@@ -635,6 +657,7 @@ def refresh_today(conn, today):
     for p, club, end in zip(newer.player.tolist(), newer.team.tolist(), newer.last):
         last[p] = max(last.get(p, (0, 0)), (end, club))
     players = {p: piece for p, (_, club) in last.items() if (piece := before.player(p, club)) is not None}
+    ideas = {"asOf": today.isoformat(), "players": dearest(conn, players, clubs)}
     with conn.transaction():
         for table, key, rows in (("agg.signing_players", "player_id", players), ("agg.signing_clubs", "team_id", clubs)):
             conn.execute(f"DELETE FROM {table} WHERE NOT {key} = ANY(%s)", (list(rows),))
@@ -643,6 +666,8 @@ def refresh_today(conn, today):
                     f"""INSERT INTO {table}({key}, data) VALUES (%s, %s)
                         ON CONFLICT ({key}) DO UPDATE SET data = EXCLUDED.data WHERE {table}.data IS DISTINCT FROM EXCLUDED.data""",
                     [(k, Jsonb(_rounded(v))) for k, v in sorted(rows.items())])
+        # Beside the model, in the row the API reads: one of the previous Deploy ignores them.
+        conn.execute("UPDATE agg.signing_models SET payload = jsonb_set(payload, '{ideas}', %s)", (Jsonb(ideas),))
         conn.execute("DELETE FROM agg.signing_runs")
         conn.execute("INSERT INTO agg.signing_runs(as_of, players, clubs) VALUES (%s, %s, %s)", (today, len(players), len(clubs)))
     return len(players), len(clubs)

@@ -19,11 +19,12 @@
 - **Decisions applied:** no Parquet file is ever downloaded into, stored in or fetched by AWS (no S3, no task storage,
   no byte copy in RDS); every eligible record keeps every column, typed; one as-of date per run; physically identical
   content is stored once and its names kept; nothing of the football schemas changes.
-- **Tests:** `backend/tests/test_panna.py` (the CLI against a loopback upstream, a disposable PostgreSQL 18 and a TCP
-  relay; the migrate task and the rollback in GH278-ah/al), `backend/tests/test_panna_infra.py` (the templates, the
-  image, `secrets.sh` run against a stand-in `aws`), `backend/tests/test_panna_deploy.py` (the real `deploy.sh` with
-  the switch), and for S1 `backend/tests/test_panna_s1.py` (the real Pitch writer, migrate task, CLI and
-  PostgreSQL 18). Real-file controls are evidence runs, not tests.
+- **Tests:** `backend/tests/test_panna_schema.py` (the migrate task, the rollback, the roles' rights and the governed
+  half-time pair: GH278-ah, ai, al, S1-d, S1-p, S1-r), `backend/tests/test_panna_infra.py` (the templates, the image,
+  `secrets.sh` run against a stand-in `aws`) and `backend/tests/test_panna_deploy.py` (the real `deploy.sh` with the
+  switch). Every other case described the loader, which left the repository on 27 December 2026 with
+  `backend/tests/test_panna.py` and `test_panna_s1.py` ([README.md](README.md)); they stay here as the record of how the
+  stored rows were written.
 
 ## 0. Terms
 

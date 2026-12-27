@@ -1,0 +1,357 @@
+"""A club stored under two records becomes one, with its matches (docs/audits/2026-12-27/FAILURE_MODES_CLUB_TWO_RECORDS.md, CD-1 to CD-12).
+
+A disposable PostgreSQL 18, the collector's and the calculator's own roles, the night's own command, the store that reads the
+calendars and the calculator that makes the tables. Written before the code."""
+
+import contextlib
+from datetime import date, timedelta
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+try:
+    import psycopg
+except ImportError:
+    psycopg = None
+
+from template_base import fresh, is_disposable_local_dsn  # noqa: E402
+
+DSN = os.environ.get("VEGA_V2_PANNADATA_E2E_DSN") or os.environ.get("VEGA_V2_PANNA_TEST_DSN")
+STATE = ("SELECT id, match_date::text, home_team_id, away_team_id, home_score, away_score, archive_key, revision, updated_at FROM core.matches ORDER BY id",
+         "SELECT entity_type::text, provider::text, provider_key, entity_id, is_current FROM core.provider_ids ORDER BY 1, 2, 3",
+         "SELECT old_match_id, match_id FROM core.match_redirects ORDER BY 1",
+         "SELECT id, name, merged_into, updated_at FROM core.teams ORDER BY id")
+DAY = date(2025, 10, 2)
+
+
+@unittest.skipUnless(psycopg and DSN and is_disposable_local_dsn(DSN), "requires a disposable local PostgreSQL 18 (VEGA_V2_PANNADATA_E2E_DSN)")
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.db = fresh(DSN)
+        self.db.autocommit = True
+        self.addCleanup(self.db.close)
+        for code in ("IRL", "TUR"):
+            self.x("INSERT INTO core.countries(code) VALUES (%s) ON CONFLICT DO NOTHING", code)
+        for season in (2021, 2025, 2026):
+            self.x("INSERT INTO core.seasons(id, label) VALUES (%s, %s) ON CONFLICT DO NOTHING", season, f"{season}/{season + 1}")
+            self.x("SELECT core.ensure_season_partitions(%s)", season)
+        self.keys = 0
+
+    def x(self, query, *values):
+        return self.db.execute(query, values or None)
+
+    def one(self, query, *values):
+        found = self.x(query, *values).fetchone()
+        return found and found[0]
+
+    def key(self, kind, provider, entity, name=None, current=True):
+        self.keys += 1
+        name = name or (f"{kind[0]}_{self.keys:06d}" if provider == "pitchapi" else f"o{self.keys}")
+        self.x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES (%s, %s, %s, %s, %s)", kind, provider, name, entity, current)
+        return name
+
+    def league(self, name, season):
+        comp = self.one("INSERT INTO core.competitions(name) VALUES (%s) RETURNING id", name)
+        self.key("competition", "pitchapi", comp)
+        return self.one("INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, %s, %s) RETURNING id", comp, season, f"{season}/{season + 1}")
+
+    def club(self, name, country=None, **keys):
+        found = self.one("INSERT INTO core.teams(name, country_code) VALUES (%s, %s) RETURNING id", name, country)
+        for provider, key in keys.items():
+            self.key("team", provider, found, key)
+        return found
+
+    def match(self, edition, home, away, day, score, by):
+        """`by`: whose row it is, « pitchapi », « opta », « both » or « archive » (no provider's key, the archive's own)."""
+        season = self.one("SELECT season_id FROM core.competition_seasons WHERE id = %s", edition)
+        found = self.one("""INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id, away_team_id, status, home_score, away_score, source, first_finished_at,
+                                                     archive_key, archive_position)
+                            VALUES (%s, %s, %s, %s, %s, 'finished', %s, %s, %s, now(), %s, %s) RETURNING id""",
+                         edition, season, day, home, away, *score, {"archive": "worldclub", "opta": "opta"}.get(by, "pitchapi"),
+                         *((f"g:tur-sueperlig:{day}:{home}-{away}", 7) if by == "archive" else (None, None)))
+        for provider in {"both": ("pitchapi", "opta"), "archive": ()}.get(by, (by,)):
+            self.key("match", provider, found)
+        return found
+
+    def told(self, match, home, away, minute):
+        """What a provider says of a match: elevens, goals and shots."""
+        season = self.one("SELECT season_id FROM core.matches WHERE id = %s", match)
+        for i in range(4):
+            player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {match}-{i}")
+            team = home if i % 2 == 0 else away
+            self.x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (%s, %s, %s, %s, true, %s)", season, match, team, player, i + 1)
+            self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals) VALUES (%s, %s, %s, %s, 90, %s)", season, match, team, player, int(i == 0))
+            if i < 2:
+                self.x("INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, player_id, outcome, x, y) VALUES (%s, %s, %s, %s, %s, %s, %s, 'goal', 90, 50)",
+                       season, match, team, i, f"{match}-{i}", minute + i, player)
+        for team, side in ((home, "home"), (away, "away")):
+            self.x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots) VALUES (%s, %s, %s, 'all', %s)", season, match, team, minute)
+
+    @contextlib.contextmanager
+    def roles(self):
+        with psycopg.connect(DSN, autocommit=True) as calc, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            calc.execute("SET ROLE vega_calc")
+            self.x("SET ROLE vega_collect")
+            try:
+                yield calc
+            finally:
+                self.x("RESET ROLE")
+
+    def settle(self, dry_run=False):
+        from vega.panna.club_doubles import settle_club_doubles
+        with self.roles() as calc:
+            return settle_club_doubles(self.db, calc, dry_run=dry_run)
+
+    def state(self):
+        return [self.x(query).fetchall() for query in STATE]
+
+    def table(self, edition):
+        """The table the calculator makes: {club: (played, points)}."""
+        from vega import calculator
+        with self.roles() as calc:
+            calculator.process_dirty(calc)
+        return {club: (played, points) for club, played, points in self.x("SELECT team_id, played, points FROM agg.standings WHERE competition_season_id = %s", edition)}
+
+    def dirty(self, edition):
+        self.x("""INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id) VALUES ('competition_season', %s) ON CONFLICT DO NOTHING""", edition)
+
+    def assertNothing(self, **said):
+        before = self.state()
+        done = self.settle()
+        self.assertEqual(done["joined"], 0, done)
+        self.assertEqual(self.state(), before)
+        for name, value in said.items():
+            self.assertEqual(len(done[name]), value, done)
+        return done
+
+
+class Rovers(Base):
+    """Shamrock Rovers: one PitchAPI key in the Irish league, another in the Conference League."""
+
+    def setUp(self):
+        super().setUp()
+        self.cup, self.home_league = self.league("Conference League", 2025), self.league("Premier Division", 2025)
+        self.stays = self.club("Shamrock Rovers FC", "IRL", pitchapi="t_4YIcUe", opta="rovers")
+        self.gone = self.club("Shamrock Rovers", None, pitchapi="t_03vYx2")
+        self.others = [self.club(f"Club {i}", None, pitchapi=f"t_club{i}", opta=f"club{i}") for i in range(6)]
+        for i, other in enumerate(self.others[:4]):
+            self.match(self.home_league, self.stays, other, DAY + timedelta(days=3 + i), (1, 0), "both")
+        self.match(self.home_league, self.others[4], self.others[5], DAY, (1, 1), "both")
+
+    def games(self, n=6, scores=((0, 2), (1, 1), (3, 1), (0, 0), (1, 4), (2, 0))):
+        """The same matches from the two providers, each under its own record of the club: [(PitchAPI's row, Opta's row)]."""
+        out = []
+        for i, (other, score) in enumerate(zip(self.others[:n], scores)):
+            day, home = DAY + timedelta(days=21 * i + 1), i % 2 == 0
+            rows = [self.match(self.cup, *((club, other) if home else (other, club)), day, score, by) for club, by in ((self.gone, "pitchapi"), (self.stays, "opta"))]
+            out.append(tuple(rows))
+        return out
+
+
+class TwoKeys(Rovers):
+    """CD-1 to CD-8."""
+
+    def test_cd1_cd3_cd4_cd5_one_club_one_row_a_match(self):
+        games = self.games()
+        for ours, theirs in games[:2]:
+            for row, minute in ((ours, 12), (theirs, 11)):
+                self.told(row, *self.x("SELECT home_team_id, away_team_id FROM core.matches WHERE id = %s", row).fetchone(), minute)
+        self.dirty(self.cup)
+        self.assertEqual(self.table(self.cup)[self.others[0]], (2, 6))
+        done = self.settle()
+        self.assertEqual((done["status"], done["found"], done["joined"], done["matches"], done["held"]), ("ok", 1, 1, 6, []), done)
+        self.assertEqual(self.one("SELECT merged_into FROM core.teams WHERE id = %s", self.gone), self.stays)
+        self.assertEqual(self.one("SELECT name FROM core.teams WHERE id = %s", self.stays), "Shamrock Rovers FC")
+        self.assertEqual(self.x("SELECT provider_key, is_current FROM core.provider_ids WHERE entity_type = 'team' AND entity_id = %s AND provider = 'pitchapi' ORDER BY 2 DESC", self.stays).fetchall(),
+                         [("t_4YIcUe", True), ("t_03vYx2", False)])
+        self.assertEqual([self.one("SELECT api.internal_id('team', %s)", key) for key in ("t_4YIcUe", "t_03vYx2")], [self.stays, self.stays])
+        for ours, theirs in games:
+            self.assertEqual([self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", theirs), self.one("SELECT 1 FROM core.matches WHERE id = %s", theirs)], [ours, None])
+            self.assertEqual({p for (p,) in self.x("SELECT provider::text FROM core.provider_ids WHERE entity_type = 'match' AND entity_id = %s AND is_current", ours)}, {"pitchapi", "opta"})
+        ours = games[0][0]
+        # Told once, by the row that stays, and under the club that stays.
+        self.assertEqual([self.one(f"SELECT count(*) FROM core.{t} WHERE season_id = 2025 AND match_id = %s", ours) for t in ("shots", "lineup_players", "team_match_stats")], [2, 4, 2])
+        self.assertEqual(self.one("SELECT total_shots FROM core.team_match_stats WHERE season_id = 2025 AND match_id = %s AND team_id = %s", ours, self.stays), 12)
+        for table in ("shots", "lineup_players", "player_match_stats", "team_match_stats"):
+            self.assertEqual(self.one(f"SELECT count(*) FROM core.{table} WHERE season_id = 2025 AND team_id = %s", self.gone), 0, table)
+        self.assertEqual(self.table(self.cup), {self.stays: (6, 5), self.others[0]: (1, 3), self.others[1]: (1, 1), self.others[2]: (1, 0), self.others[3]: (1, 1), self.others[4]: (1, 3), self.others[5]: (1, 3)})
+        self.assertNothing()
+
+    def test_cd1_two_days_are_not_enough(self):
+        self.games(2)
+        self.assertNothing()
+
+    def test_cd1_the_scores_count(self):
+        for i, other in enumerate(self.others[:4]):
+            for club, score, by in ((self.gone, (1, 0), "pitchapi"), (self.stays, (2, 0) if i else (1, 0), "opta")):
+                self.match(self.cup, club, other, DAY + timedelta(days=21 * i + 1), score, by)
+        self.assertNothing()
+
+    def test_cd2_two_clubs(self):
+        for label, spoil in {
+            "they meet": lambda: self.match(self.home_league, self.stays, self.gone, date(2026, 3, 1), (1, 0), "pitchapi"),
+            "one day, two opponents": lambda: [self.match(self.cup, club, other, date(2026, 3, 2), (1, 0), by) for club, other, by in ((self.gone, self.others[4], "pitchapi"), (self.stays, self.others[5], "opta"))],
+        }.items():
+            with self.subTest(label), self.db.transaction(force_rollback=True):
+                self.games(4)
+                spoil()
+                from vega.panna.club_doubles import find_club_doubles
+                self.assertEqual(find_club_doubles(self.db), [])
+
+    def test_cd8_one_match_two_scores(self):
+        self.games(4)
+        for club, score, by in ((self.gone, (1, 0), "pitchapi"), (self.stays, (1, 2), "opta")):
+            self.match(self.cup, club, self.others[5], date(2026, 3, 3), score, by)
+        self.assertIn("CONFLICTING", self.assertNothing(held=1)["held"][0]["why"])
+
+    def test_cd3_the_next_calendar_creates_no_club(self):
+        from vega.normalize import EntityRef, NormalizedFamily
+        from vega.store import Store
+        self.games()
+        self.settle()
+        clubs = self.one("SELECT count(*) FROM core.teams")
+        with self.db.transaction():
+            row = {"id": "m_next01", "home_team_id": "t_03vYx2", "away_team_id": "t_club5", "match_date": date(2026, 2, 19), "status": "not_started"}
+            Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [row]}, references=[EntityRef("team", "t_03vYx2", {"name": "Shamrock Rovers"}), EntityRef("team", "t_club5", {"name": "Club 5"})]), self.cup)
+        self.assertEqual(self.one("SELECT count(*) FROM core.teams"), clubs)
+        self.assertEqual(self.one("SELECT m.home_team_id FROM core.matches m JOIN core.provider_ids p ON p.entity_id = m.id AND p.entity_type = 'match' WHERE p.provider_key = 'm_next01'"), self.stays)
+        self.assertEqual(self.one("SELECT is_current FROM core.provider_ids WHERE entity_type = 'team' AND provider_key = 't_4YIcUe'"), True)
+
+    def test_cd7_two_rows_of_one_provider(self):
+        for i, other in enumerate(self.others[:4]):
+            for club in (self.gone, self.stays):
+                self.match(self.cup, club, other, DAY + timedelta(days=21 * i + 1), (1, 0), "pitchapi")
+        self.assertNothing(held=1)
+
+    def test_cd4_cd8_all_or_nothing(self):
+        games = self.games()
+        for label, column, value in (("another country", "country_code", "TUR"), ("a national team", "is_national", True)):
+            with self.subTest(label):
+                self.x(f"UPDATE core.teams SET {column} = %s WHERE id = %s", value, self.gone)
+                self.assertNothing(held=1)
+                self.x(f"UPDATE core.teams SET {column} = NULL WHERE id = %s", self.gone)
+        with self.subTest("one row of six is protected"), patch("vega.open_matchday_restore.IDS", frozenset({games[3][1]})):
+            self.assertNothing(held=1)
+
+    def test_cd8_one_club_refused_the_other_joined(self):
+        self.games()
+        other = [self.club("Breidablik UBK", None, pitchapi="t_0Nh6WP", opta="breidablik"), self.club("Breidablik", None, pitchapi="t_0SYp29")]
+        self.match(self.home_league, other[0], self.others[0], date(2026, 5, 1), (1, 0), "both")
+        for i, rival in enumerate(self.others[:3]):
+            for club, by in ((other[1], "pitchapi"), (other[0], "opta")):
+                self.match(self.cup, club, rival, date(2026, 4, 1) + timedelta(days=7 * i), (2, 1), by)
+        self.x("UPDATE core.teams SET country_code = 'TUR' WHERE id = %s", self.gone)
+        done = self.settle()
+        self.assertEqual((done["found"], done["joined"], len(done["held"])), (2, 1, 1), done)
+        self.assertEqual([self.one("SELECT merged_into FROM core.teams WHERE id = %s", club) for club in (self.gone, other[1])], [None, other[0]])
+
+
+class Archive(Base):
+    """The Süper Lig of 2021/22: the archive's rows first, Opta's beside for the two clubs it did not know there."""
+
+    def setUp(self):
+        super().setUp()
+        self.edition = self.league("Super Lig", 2021)
+        self.clubs = [self.club(f"Club {i}", "TUR", pitchapi=f"t_club{i}", opta=f"club{i}") for i in range(4)]
+        self.stay = [self.club("Çaykur Rize Spor Kulübü", "TUR", pitchapi="t_1BOam4", opta="rize"), self.club("İstanbul Başakşehir Futbol Kulübü", "TUR", pitchapi="t_0vXWmF", opta="basak")]
+        self.gone = [self.club("Çaykur Rizespor", None, vega="archive:turquie:caykur rizespor"), self.club("İstanbul Başakşehir", None, vega="archive:turquie:istanbul basaksehir")]
+        self.rows, day = [], date(2021, 8, 13)
+        everyone = [*self.clubs, *self.stay]
+        for i, (home, away) in enumerate((h, a) for h in everyone for a in everyone if h != a):
+            score, day = ((2, 1), (0, 0), (1, 3))[i % 3], day + timedelta(days=2)
+            known = home in self.clubs and away in self.clubs
+            theirs = self.match(self.edition, home, away, day, score, "opta")
+            self.told(theirs, home, away, 10)
+            if known:
+                self.x("UPDATE core.matches SET archive_key = %s WHERE id = %s", f"g:tur-sueperlig:{day}:{home}-{away}", theirs)
+            elif score != (0, 0):  # an archive of goals has no goalless match
+                old = dict(zip(self.stay, self.gone))
+                self.rows.append((self.match(self.edition, old.get(home, home), old.get(away, away), day, score, "archive"), theirs))
+
+    def test_cd5_cd6_cd9_two_clubs_and_the_archive_s_rows(self):
+        self.dirty(self.edition)
+        before = self.table(self.edition)
+        self.assertEqual((len(before), before[self.clubs[0]][0] > 10), (8, True), before)
+        keys = dict(self.x("SELECT id, archive_key FROM core.matches WHERE archive_key IS NOT NULL").fetchall())
+        self.assertEqual(self.settle(dry_run=True)["matches"], len(self.rows))
+        done = self.settle()
+        self.assertEqual((done["found"], done["joined"], done["matches"], done["held"]), (2, 2, len(self.rows), []), done)
+        self.assertEqual([self.one("SELECT merged_into FROM core.teams WHERE id = %s", club) for club in self.gone], self.stay)
+        self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE competition_season_id = %s", self.edition), 30)
+        for gone, stays in self.rows:
+            self.assertEqual([self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", gone), self.one("SELECT 1 FROM core.matches WHERE id = %s", gone)], [stays, None])
+            self.assertEqual(self.x("SELECT archive_key, archive_position FROM core.matches WHERE id = %s", stays).fetchone(), (keys[gone], 7))
+            self.assertEqual(self.one("SELECT count(*) FROM core.lineup_players WHERE season_id = 2021 AND match_id = %s", stays), 4)
+        self.assertEqual(self.x("SELECT entity_id, is_current FROM core.provider_ids WHERE provider_key = 'archive:turquie:caykur rizespor'").fetchone(), (self.stay[0], True))
+        self.assertEqual({played for played, _ in self.table(self.edition).values()}, {10})
+        self.assertEqual(set(self.table(self.edition)), {*self.clubs, *self.stay})
+        self.assertNothing()
+
+
+class Nightly(Rovers):
+    """CD-10 to CD-12: the night's own command."""
+
+    def setUp(self):
+        super().setUp()
+        self.pairs = self.games()
+
+    def run_cli(self, *argv):
+        from vega.panna import __main__ as cli
+        out = io.StringIO()
+        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1}):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
+        lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
+        return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
+
+    def test_cd10_after_the_import(self):
+        code, out, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["club_doubles"]), (0, 0, {"status": "ok", "found": 1, "joined": 1, "matches": 6, "held": 0}), out)
+        self.assertIn('"event": "club_doubles"', out)
+        before = self.state()
+        self.assertEqual(self.run_cli("--mode", "sync")[2]["club_doubles"]["found"], 0)
+        self.assertEqual(self.state(), before)
+
+    def test_cd10_the_switch_the_access_and_an_error(self):
+        before = self.state()
+        with patch.dict(os.environ, {"V2_FIXTURE_DOUBLES": "off"}):
+            self.assertEqual(self.run_cli("--mode", "sync")[2]["club_doubles"], {"status": "off"})
+        with patch("vega.panna.fixture_doubles._can_delete_agg", return_value=False):
+            self.assertEqual(self.run_cli("--mode", "sync")[2]["club_doubles"], {"status": "no_calculator_access"})
+        with patch("vega.panna.club_doubles.find_club_doubles", side_effect=psycopg.OperationalError("lost")):
+            code, out, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["status"], result["fixture_doubles"]["status"], self.state()), (1, 1, "partial", "ok", before), out)
+
+    def test_cd11_too_many_clubs(self):
+        before = self.state()
+        with patch("vega.panna.club_doubles.AT_MOST", 0):
+            code, out, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["club_doubles"]["status"], self.state()), (1, 1, "too_many", before), out)
+
+    def test_cd12_the_command(self):
+        before = self.state()
+        code, out, _ = self.run_cli("--mode", "repair-club-doubles", "--dry-run")
+        plan = json.loads(out)
+        self.assertEqual((code, plan["found"], plan["joined"], plan["matches"], self.state()), (0, 1, 0, 6, before), out)
+        self.assertEqual({k: plan["pairs"][0][k] for k in ("gone", "stays", "matches")}, {"gone": self.gone, "stays": self.stays, "matches": 6})
+        code, out, _ = self.run_cli("--mode", "repair-club-doubles")
+        self.assertEqual((code, json.loads(out)["joined"]), (0, 1), out)
+
+    def test_cd10_the_import_s_guard_accepts_the_keys_moved(self):
+        from vega.panna.identity_guard import baseline_report, require_preserved
+        baseline_report(self.db, create=True)
+        self.assertEqual(self.settle()["joined"], 1)
+        report = require_preserved(self.db)
+        self.x("RESET vega.native_identity_batch")
+        self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

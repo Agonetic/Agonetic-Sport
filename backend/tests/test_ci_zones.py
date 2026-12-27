@@ -229,8 +229,6 @@ class ZonesTest(unittest.TestCase):
                 self.assertEqual(needed(path), {"panna"})
         # Panna source edits trigger panna (plus python/image where relevant).
         self.assertTrue({"panna", "python", "image"} <= needed("backend/vega/panna/reconcile.py"))
-        self.assertIn("panna", needed("backend/panna/loader.py"))
-        self.assertIn("panna", needed("backend/panna/requirements.txt"))
         self.assertIn("panna", needed("backend/panna/sql/001_panna_schema.sql"))
         # AST contract: every local Python module imported by any panna test or backend/vega/panna/ MUST trigger panna.
         backend_dir = ROOT / "backend"
@@ -623,7 +621,6 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("if: needs.changes.outputs.parts != '[]'", CI)
         self.assertNotIn("matrix.suite", CI)
         self.assertIn("if: startsWith(matrix.part, 'deploy-')", CI)
-        self.assertIn("if: startsWith(matrix.part, 'panna-')", CI)
         for zone in ("site", "infra", "image", "package"):
             self.assertIn(f"if: needs.changes.outputs.{zone} == 'true'", CI)
         self.assertIn("run: python backend/ci/lanes.py ${{ matrix.part }}", CI)
@@ -633,8 +630,7 @@ class WorkflowTest(unittest.TestCase):
     def test_k_ci_yml_dead_triggers_conditional_setup_and_guards(self):
         # #205: dead legacy branch pattern removed.
         self.assertNotIn("claude/v2-", CI)
-        # Conditional heavy setup: pyarrow only for panna-* shards, npm ci skipped on deploy-* and panna-*.
-        self.assertIn("backend/panna/requirements.txt", CI)
+        # Conditional heavy setup: npm ci skipped on deploy-* and panna-*.
         self.assertIn("panna-[0-9]+", CI)
         self.assertRegex(CI, r"startsWith\(matrix\.part,\s*'panna-'\)")
         self.assertIn("--suite", CI)
@@ -708,7 +704,6 @@ class WorkflowTest(unittest.TestCase):
             self.assertLess(len(subset), len(test_databases.PYTHON_KEYS), f"python-{i} should create only its own DBs")
             py_union |= set(subset)
         self.assertIn("VEGA_V2_STORE_TEST_DSN", py_union)
-        self.assertNotIn("VEGA_V2_PANNA_S1_TEST_DSN", py_union, "python shards should not create Panna-S1-only DBs")
 
         panna_union = set()
         for i in range(1, changed_suites.PARTS["panna"] + 1):
@@ -771,7 +766,7 @@ class WorkflowTest(unittest.TestCase):
         servers = CI + " ".join(command)
         self.assertNotIn("synchronous_commit=off", servers, "synchronous_commit=off defers WAL flush and blocks immediate VACUUM visibility-map marking")
         self.assertNotIn("docker restart", servers, "docker restart wipes --tmpfs and erases postgresql.auto.conf")
-        # Pip & npm caching + conditional pyarrow install + per-part DB creation.
+        # Pip & npm caching + per-part DB creation.
         self.assertIn("cache: 'pip'", CI)
         self.assertIn("cache: 'npm'", CI)
         self.assertIn("--part", CI)

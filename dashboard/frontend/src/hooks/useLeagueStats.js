@@ -98,6 +98,7 @@ export default function useLeagueStats(rows, competition, season, enabled) {
       return result.pages.flatMap((page) => page.matches || []);
     },
     Boolean(enabled && supported),
+    { publication: generation },
   );
   const teams = useMemo(
     () =>

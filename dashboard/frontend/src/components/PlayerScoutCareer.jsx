@@ -2,6 +2,7 @@
 import { currentPlayerSeason } from "../services/actor-reads.js";
 import React, { useMemo, useState } from "react";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { compactGeneration } from "../services/compact-reads.js";
 import { useResource } from "../services/resources.js";
 import { hasBoundedSearch } from "../services/global-search-client.js";
 import {
@@ -317,11 +318,15 @@ export default function PlayerScoutCareer({
   );
   const valuation = localizeMarketValuation(values, record, locale, td);
   // The complete career reuses the seasons already read for the international record.
-  const history = useResource(playerHistoryKey(f.manifest, id), ({ signal }) =>
-    loadPlayerHistory(f.manifest, id, {
-      signal,
-      cachedSeason: (value) => currentPlayerSeason(f, id, value),
-    }),
+  const history = useResource(
+    playerHistoryKey(f.manifest, id),
+    ({ signal }) =>
+      loadPlayerHistory(f.manifest, id, {
+        signal,
+        cachedSeason: (value) => currentPlayerSeason(f, id, value),
+      }),
+    true,
+    { publication: compactGeneration(f.manifest) },
   );
   const seasons = useMemo(
     () =>

@@ -119,6 +119,7 @@ async function withHook(run, { strict = false } = {}) {
       createResourceCache: (options) =>
         (cache = createResourceCache({ ...options, now: () => clock })),
     },
+    "./publication-change.js": { isExplicitPublication: () => false },
     "./bootstrap-manifest.js": {
       compactCatalogueSeedKey,
       resolveBootstrapResource,

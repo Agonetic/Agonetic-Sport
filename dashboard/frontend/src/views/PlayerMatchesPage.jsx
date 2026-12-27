@@ -24,6 +24,7 @@ import {
 } from "../services/player-season-history.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { useResourceBootstrap } from "../services/resource-bootstrap.js";
+import { compactGeneration } from "../services/compact-reads.js";
 import { cachedResource, useResource } from "../services/resources.js";
 import {
   loadPlayerHistory,
@@ -238,6 +239,7 @@ export default function PlayerMatchesPage({ currentRows } = {}) {
           ),
       }),
     valid && currentRows === undefined && (!career || validCareer),
+    { publication: compactGeneration(f.manifest) },
   );
   const history =
     !career && !read.value && sent

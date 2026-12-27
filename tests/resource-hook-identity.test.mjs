@@ -95,6 +95,8 @@ async function withResourceHook(run, bootstrap = null) {
         },
         "./bootstrap-manifest.js":
           await import("../dashboard/frontend/src/services/bootstrap-manifest.js"),
+        "./publication-change.js":
+          await import("../dashboard/frontend/src/services/publication-change.js"),
       };
     vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
       filename,

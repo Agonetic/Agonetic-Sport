@@ -180,14 +180,15 @@ export default function CompetitionEdition({
   );
   const needsFullCalendar =
     !previewEnabled || view !== "standings" || fallbackScope === fixtureScope;
+  const publication = compactGeneration(f.manifest);
   const preview = useResource(
-    `competition-preview:${fixtureScope}:${compactGeneration(f.manifest)}:${parisDay(Date.now())}:${pastSeason ? "past" : "cur"}`,
+    `competition-preview:${fixtureScope}:${publication}:${parisDay(Date.now())}:${pastSeason ? "past" : "cur"}`,
     ({ signal }) =>
       competitionFixturePreview(
         {
           league: competition.id,
           season,
-          generation: compactGeneration(f.manifest),
+          generation: publication,
           archived: pastSeason,
         },
         { signal },
@@ -196,6 +197,7 @@ export default function CompetitionEdition({
         throw error;
       }),
     previewEnabled && view === "standings",
+    { publication },
   );
   const resource = useResource(
     "fixtures:" +
@@ -205,9 +207,7 @@ export default function CompetitionEdition({
       ":" +
       f.configured +
       ":" +
-      (f.manifest.publicationVersion ||
-        f.manifest.scouting?.sourceDigest ||
-        "") +
+      publication +
       // The match's tab may read the season's partition (below): its value is kept apart from the page's.
       (embedded ? ":match" : leaguePage ? ":analytics" : ""),
     async ({ signal }) => {
@@ -256,6 +256,7 @@ export default function CompetitionEdition({
       return scoped.fixtures.get(competition.id + ":" + season);
     },
     f.statusKnown && needsFullCalendar && !archived,
+    { publication },
   );
   const showHighlights =
     !leaguePage && !embedded && view === "matches" && !archived;
@@ -318,7 +319,7 @@ export default function CompetitionEdition({
     Boolean(competition?.id) &&
     (view === "bracket" || (view !== "standings" && unlabelledFixtures));
   const bracketStandings = useResource(
-    `bracket-standings:${competition?.id}:${season}:${f.manifest?.publicationVersion || f.manifest?.scouting?.sourceDigest || ""}`,
+    `bracket-standings:${competition?.id}:${season}:${publication}`,
     () =>
       json(
         "/api/standings?competition=" +
@@ -328,6 +329,7 @@ export default function CompetitionEdition({
         .then((body) => standingsOfSeason(body, season))
         .catch(() => null),
     needBracketStandings,
+    { publication },
   );
   const effectiveStandings = scopedStandings || bracketStandings.value || null;
   const bracketStandingsLoading =

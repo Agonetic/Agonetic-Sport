@@ -2,7 +2,8 @@ import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
 import BackLink from "./BackLink.jsx";
-import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { FINAL_SPAN_MS } from "../services/live-first.js";
 import MatchNav from "./MatchNav.jsx";
 import MatchPaths from "./MatchPaths.jsx";
 import { sectionStyles } from "./match-section-styles.js";
@@ -1307,6 +1308,22 @@ export default function MatchDetail({ match: initialMatch }) {
                     {t("common.live")}
                   </LiveFirstPlace>
                 )}
+                {earlyScore &&
+                  // The match is over since the page was drawn, and the page was kept.
+                  [
+                    ["final", t("common.finished")],
+                    ["provisional", td("match.live.provisionalResult")],
+                  ].map(([when, words]) => (
+                    <LiveFirstPlace
+                      key={when}
+                      as="em"
+                      id={match.id}
+                      when={when}
+                      data-ahead={ahead}
+                    >
+                      {words}
+                    </LiveFirstPlace>
+                  ))}
                 {status && earlyScore ? <em>{status}</em> : status}
                 {/* The date in the status line (§ 63.6): the scoreboard has no line above the teams. */}
                 {(match.timeUtc || match.date) && (
@@ -1348,15 +1365,21 @@ export default function MatchDetail({ match: initialMatch }) {
                       as="strong"
                       id={match.id}
                       side="home"
+                      when={ANY_SCORE}
                       data-ahead={ahead}
                     />
-                    <LiveFirstPlace id={match.id} data-ahead={ahead}>
+                    <LiveFirstPlace
+                      id={match.id}
+                      when={ANY_SCORE}
+                      data-ahead={ahead}
+                    >
                       –
                     </LiveFirstPlace>
                     <LiveFirstPlace
                       as="strong"
                       id={match.id}
                       side="away"
+                      when={ANY_SCORE}
                       data-ahead={ahead}
                     />
                     {/* The base may still say « not started » long after the kick-off: the hour stays until the score. */}
@@ -1368,7 +1391,10 @@ export default function MatchDetail({ match: initialMatch }) {
                         (time || (unset && t("calendar.timeTbd")))) ||
                         "—"}
                     </span>
-                    <LiveFirstScript kickoffs={[kickoffMs]} />
+                    <LiveFirstScript
+                      kickoffs={[kickoffMs]}
+                      finalSpan={FINAL_SPAN_MS}
+                    />
                   </>
                 ) : (
                   <>

@@ -15,7 +15,7 @@ import { Media, Segments } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { nationalTeamLabel } from "../services/national-flags.js";
 import { Term } from "./Hint.jsx";
-import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useCrestColours from "../hooks/useCrestColours.js";
 import useLiveMatch from "../hooks/useLiveMatch.js";
@@ -218,7 +218,7 @@ export function HomeTicker({
       )}
       <LiveFirstScript
         kickoffs={days.flatMap(({ matches }) =>
-          matches.filter((m) => m.tick === "live").map((m) => m.time),
+          matches.filter((m) => m.tick).map((m) => m.time),
         )}
       />
     </>
@@ -343,6 +343,24 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
             {`${t("filters.result.draw")} ${odds.draw} %`}
           </small>
         )}
+        {/* The page is kept: opened later, the match has started or is over. */}
+        {!tickLive.scores && !tickLive.isOver && (
+          <>
+            {!live && (
+              <LiveFirstPlace
+                className="home-tick-live"
+                id={fixture.id}
+                data-tone="live"
+              >
+                <i className="home-tick-dot" aria-hidden="true" />
+                <span>{t("common.live")}</span>
+              </LiveFirstPlace>
+            )}
+            <LiveFirstPlace id={fixture.id} when="final provisional">
+              {t("common.finished")}
+            </LiveFirstPlace>
+          </>
+        )}
         {tickLive.tone ? (
           <span className="home-tick-live" data-tone={tickLive.tone}>
             {tickLive.showDot && (
@@ -394,13 +412,14 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
             )}
             {score !== null ? (
               <b>{penScore !== null ? `${score} (${penScore})` : score}</b>
-            ) : live ? (
+            ) : (
               <LiveFirstPlace
                 as="b"
                 id={fixture.id}
                 side={i === 0 ? "home" : "away"}
+                when={ANY_SCORE}
               />
-            ) : null}
+            )}
           </div>
         );
       })}

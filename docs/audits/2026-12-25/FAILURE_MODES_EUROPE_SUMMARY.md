@@ -31,7 +31,8 @@ worker (B), served while it is exactly what a live read would give (C). No new t
 
 - **B1.** The kept answer differs from the live one. It is the read API's own live answer: the same bytes, tag and lifetime, two statements, one on
   a 304. `X-Vega-Home: kept` and `kept` in the logs tell it apart.
-- **B2.** One season, the one the site opens on, without `generation`. Every other request is read live, with section A.
+- **B2.** One season, the one the site opens on, without `generation`; since 27 December the seasons before it too
+  ([`FAILURE_MODES_EUROPE.md`](../2026-12-27/FAILURE_MODES_EUROPE.md)). Every other request is read live, with section A.
 - **B3.** The worker's address is the next rank, `/api/ops/home-snapshots/4`, behind the same key: nothing is read without it. Its family is named
   for the access logs.
 - **B4.** An answer past 1 MiB is refused (413), not kept, and served live as before. It weighs 0.57 MB on 25 December, 0.5 MB for a whole season

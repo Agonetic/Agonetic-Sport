@@ -23,6 +23,7 @@ import {
   useUpcoming,
 } from "../../hooks/useFollowed.js";
 import {
+  absenceNow,
   follow,
   followed,
   highlights,
@@ -160,10 +161,10 @@ function FirstPlayer({ near, ...props }) {
 // The reader stays mounted after the first visit so it can keep the answers
 // when the row leaves the screen. Publish changes before the browser paints.
 const PlayerReader = memo(function PlayerReader({ id, near, onRead }) {
-  const { grades, score, team, absence, settled } = usePlayerNotes(id, near);
+  const { grades, score, team, injuries, settled } = usePlayerNotes(id, near);
   useLayoutEffect(() => {
-    onRead({ grades, score, team, absence, settled });
-  }, [grades, score, team, absence, settled, onRead]);
+    onRead({ grades, score, team, injuries, settled });
+  }, [grades, score, team, injuries, settled, onRead]);
   return null;
 });
 
@@ -186,12 +187,16 @@ const PlayerRow = memo(function PlayerRow(props) {
 
 function PlayerLine({ entry, href, onKnown, onDrop, row, notes }) {
   const { t, formatDate } = useI18n();
-  const { grades, score, team, absence, settled } = notes;
+  const { grades, score, team, injuries, settled } = notes;
   // Unread and newly mounted readers agree about an unknown grade. An empty
   // report must still clear an earlier result, for example after a season change.
   const known = grades.length ? grades : undefined;
   useEffect(() => onKnown(entry.id, known), [entry.id, known, onKnown]);
   const last = grades.findLast((m) => m.grade != null);
+  // On a tab left open overnight the same injuries can mean a different caption.
+  const absence =
+    injuries &&
+    absenceNow(injuries, grades, new Date().toISOString().slice(0, 10));
   const back = absence?.end && new Date(absence.end);
   return (
     <li ref={row} className="follow-player" data-settled={settled}>

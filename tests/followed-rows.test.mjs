@@ -29,6 +29,7 @@ const answer = {
 };
 
 const Season = React.createContext("2026/2027");
+const Language = React.createContext({ t: (key) => key, formatDate: String, lang: "fr" });
 const asked = new Set();
 let answers = {};
 const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
@@ -195,7 +196,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
     "next/link": { __esModule: true, default: ({ children }) => h("a", null, children) },
     "lucide-react": { Check: Nothing, Plus: Nothing, Search: Nothing, Star: Nothing },
     "../../i18n/engine.js": await src("i18n/engine.js"),
-    "../../i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key, formatDate: String, lang: "fr" }) },
+    "../../i18n/I18nProvider.jsx": { useI18n: () => React.useContext(Language) },
     "../../hooks/ResearchContext.jsx": {
       useResearch: () => research,
     },
@@ -264,4 +265,28 @@ test("F14 an offscreen player joins the top on sight, then keeps only the curren
   assert.equal([...asked].some((key) => key.includes(ID)), false);
   await show("2026/2027");
   assert.equal(best.at(-1), 71);
+});
+
+test("F7 changing language the next day rechecks the end of a later player's absence", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T20:00:00Z") });
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const tab = await expanded(t, [...entries(6), { kind: "players", id: ID, name: "Last" }], usePlayerNotes);
+  answers = {
+    [GRADES]: { value: null },
+    [SCORE]: { value: { player: { score: 68.4 } } },
+    [ABSENCES]: { value: { data: { injuries: [{ kind: "injury", start: "2026-12-01", end: "2026-12-20" }] } } },
+  };
+  let caption;
+  const translate = (key) => {
+    if (key === "follow.outUntil" || key === "follow.score") caption = key;
+    return key;
+  };
+  const show = (lang) => render(h(Language.Provider, { value: { t: translate, formatDate: String, lang } }, tab));
+  await show("fr");
+  await watches[0].see(true);
+  assert.equal(caption, "follow.outUntil");
+  t.mock.timers.setTime(Date.parse("2026-12-21T08:00:00Z"));
+  await show("en");
+  assert.equal(caption, "follow.score");
 });

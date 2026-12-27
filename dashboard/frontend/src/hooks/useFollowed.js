@@ -14,7 +14,6 @@ import {
   normalizeSuggestedPlayers,
 } from "../services/account-onboarding.js";
 import {
-  absenceNow,
   clubFigures,
   recentGrades,
   upcomingMatches,
@@ -142,7 +141,7 @@ export function useUpcoming(ids) {
   return { matches, settled };
 }
 
-/** A player's last grades, his Score Agonetic and the absence he has today, asked while his row is `near` (F14). */
+/** A player's last grades, his Score Agonetic and his absences, asked while his row is `near` (F14). */
 export function usePlayerNotes(id, near) {
   const season = useSeason();
   const read = useAnswer(
@@ -170,11 +169,7 @@ export function usePlayerNotes(id, near) {
     settled: near && read.settled,
     score: power.value?.player?.score ?? null,
     team: body?.teams?.find((team) => team.id === teamId) ?? null,
-    absence: absenceNow(
-      injuries.value?.data?.injuries,
-      grades,
-      new Date().toISOString().slice(0, 10),
-    ),
+    injuries: injuries.value?.data?.injuries,
   };
 }
 

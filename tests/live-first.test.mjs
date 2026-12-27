@@ -15,7 +15,7 @@
 //     under way (match-live.js), and it never writes one of a match over, stopped, not started or in a shoot-out.
 //  F1 A page kept since before a match and opened after its end: its final score is written where a place takes it, with the
 //     word for a base that has it (« Terminé ») or not yet (« Résultat provisoire »), never « En direct ». A place that
-//     takes only a match under way (the calendar's) stays empty.
+//     takes only a match under way stays empty.
 //  F2 A match over whose score is not the whole story (shoot-out, stopped, postponed, awarded) stays for the page.
 //  F3 The scores are asked as long after the kick-off as a final one is of use there, no longer: past it, the page would
 //     take the match off the strip and the score with it. A match under way is still judged by the live window.

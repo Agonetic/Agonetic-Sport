@@ -32,6 +32,7 @@
 //     legs, matches in play, called off, half points, a table without points, any seed) against the plain replays.
 // 18. A bound a hair off moves one goal in ten thousand, which no place shows: enough replays for one goal to be seen.
 // 19. The draws themselves: the plain replays read the same generator, and would follow it if it changed.
+// 20. Sliding one club's level must reuse the league's draws without moving any of the results.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rates, scoreGrid } from "../dashboard/shared/inplay.js";
@@ -48,6 +49,7 @@ import {
   leagueStakesSteps,
   leaguePhaseMatches,
   outlook,
+  outlookScenarios,
   stakeOf,
   shiftRates,
   trend,
@@ -556,12 +558,14 @@ for (const [name, matches] of Object.entries(SEASONS))
         plainStakes(matches, { ...options, runs: 700 }),
         what,
       );
-    for (const shift of [0, 0.7, -3])
-      assert.deepEqual(
-        outlook(matches, { club: "t_1", shift, runs: 700 }),
-        plainOutlook(matches, { club: "t_1", shift, runs: 700 }),
-        `outlook ${shift}`,
-      );
+    const options = { club: "t_1", runs: 700 };
+    const scenarios = outlookScenarios(matches, options);
+    for (const shift of [0, 0.7, -3, 0.7]) {
+      const expected = plainOutlook(matches, { ...options, shift });
+      assert.deepEqual(outlook(matches, { ...options, shift }), expected);
+      assert.deepEqual(scenarios.at(shift), expected, `scenario ${shift}`);
+      if (!shift) assert.deepEqual(scenarios.today, expected);
+    }
   });
 
 /** Any season: some clubs met often, others once, in any order, with what a real one holds besides played and coming matches. */
@@ -622,7 +626,70 @@ test("any season gives the plain replays' figures, digit for digit", () => {
       plainOutlook(matches, future),
       `season ${k}, outlook`,
     );
+    const scenarios = outlookScenarios(matches, { club, official, runs, seed });
+    for (const shift of [future.shift, -future.shift, 0])
+      assert.deepEqual(
+        scenarios.at(shift),
+        outlook(matches, { ...future, shift }),
+        `season ${k}, scenario ${shift}`,
+      );
   }
+});
+
+test("a slider keeps each replay's club levels across all changes", (t) => {
+  const matches = seasonOf({ n: 20, share: 10 / 38 }),
+    options = { club: "t_3", runs: 100 },
+    shifts = [1, 0.4, -0.5, 0, 1],
+    expected = shifts.map((shift) => outlook(matches, { ...options, shift })),
+    cos = t.mock.method(Math, "cos"),
+    scenarios = outlookScenarios(matches, options);
+  assert.equal(cos.mock.callCount(), options.runs * 20);
+  assert.deepEqual(
+    shifts.map((shift) => scenarios.at(shift)),
+    expected,
+  );
+  assert.equal(cos.mock.callCount(), options.runs * 20);
+});
+
+test("no season scenario without a club, remaining games and every forecast", () => {
+  const game = next("n_0", 0, 1, 1, 1);
+  for (const matches of [
+    null,
+    [],
+    [done("m_0", 0, 1, 1, 2)],
+    [game, { ...game, rates: null }],
+  ])
+    assert.equal(outlookScenarios(matches, { club: "t_0" }), null);
+  assert.equal(outlookScenarios([game], { club: "absent" }), null);
+});
+
+test("unusual tables and shifts keep the single replay's arithmetic", () => {
+  const games = seasonOf({ n: 8, share: 0.5 });
+  for (const points of [2 ** 40, 0.1, -3.5]) {
+    const options = {
+        club: "t_1",
+        runs: 32,
+        official: [{ id: "t_0", points }],
+      },
+      scenarios = outlookScenarios(games, options);
+    for (const shift of [0.7, NaN, -1.4])
+      assert.deepEqual(
+        scenarios.at(shift),
+        outlook(games, { ...options, shift }),
+      );
+  }
+});
+
+test("an oversized scenario falls back to one replay at a time", (t) => {
+  const matches = Array.from({ length: 110 }, (_, i) =>
+      next(`n_${i}`, i % 2, 1 - (i % 2), 1.4, 1.1),
+    ),
+    options = { club: "t_1", runs: 2500 },
+    expected = outlook(matches, { ...options, shift: -0.5 }),
+    cos = t.mock.method(Math, "cos"),
+    scenarios = outlookScenarios(matches, options);
+  assert.deepEqual(scenarios.at(-0.5), expected);
+  assert.equal(cos.mock.callCount(), options.runs * 2 * 2);
 });
 
 test("one goal in a hundred thousand would be seen", () => {

@@ -290,10 +290,10 @@ const FINE = 128,
 /** A side's place in the table in one number: its points, then its margin, then its goals. */
 const POINT = 2 ** 24,
   MARGIN = 2 ** 12;
+const tableValue = (points, margin, scored) =>
+  points * POINT + margin * MARGIN + scored;
 const worth = (own, other) =>
-  (own > other ? 3 : own === other ? 1 : 0) * POINT +
-  (own - other) * MARGIN +
-  own;
+  tableValue(own > other ? 3 : own === other ? 1 : 0, own - other, own);
 const WORTH = Float64Array.from({ length: 256 }, (_, i) =>
   worth(i >> 4, i & 15),
 );
@@ -320,9 +320,8 @@ function seasonReplay(
     first,
     drawMatches,
     draws: new Draws(seed),
-    table: Float64Array.from(
-      points,
-      (value, i) => value * POINT + margin[i] * MARGIN + scored[i],
+    table: Float64Array.from(points, (value, i) =>
+      tableValue(value, margin[i], scored[i]),
     ),
     unsure: Float64Array.from(left, (rest, i) =>
       Math.sqrt(rest / Math.max(1, rest + played[i])),
@@ -544,6 +543,32 @@ function goalsAt(u, rate) {
   return k;
 }
 
+/** Where the bounds on exp(-rate) agree, the goal count is settled. −1 leaves it to goalsAt. */
+function boundedGoals(u, expected) {
+  const x = expected * FINE,
+    i = x | 0;
+  if (x < 16 * FINE) {
+    const above = u / (CURVE[i] * (1 + 1e-9)),
+      below = u / (CURVE[i + 1] * (1 - 1e-9)),
+      b = 1 + expected,
+      c = b + (expected * expected) / 2,
+      d = c + (expected * expected * expected) / 6,
+      k = +(above > 1) + +(above > b) + +(above > c) + +(above > d);
+    if (
+      k < 4 &&
+      k === +(below > 1) + +(below > b) + +(below > c) + +(below > d)
+    ) {
+      return k;
+    }
+  }
+  return -1;
+}
+
+function goalsByRate(u, rate) {
+  const k = boundedGoals(u, rate);
+  return k < 0 ? goalsAt(u, rate) : k;
+}
+
 /** The same for every side, on the bounds of exp(-rate) as drawByProducts. */
 function drawByRate({ draws, club, rate, level, lift, drop, goals }) {
   const { list } = draws,
@@ -552,25 +577,13 @@ function drawByRate({ draws, club, rate, level, lift, drop, goals }) {
   for (let m = 0; m < sides; m++) {
     const me = club[m],
       it = club[m ^ 1],
-      expected = rate[m] * lift[me] * drop[it],
-      x = expected * FINE,
-      i = x | 0;
+      expected = rate[m] * lift[me] * drop[it];
     if (at === BLOCK) at = draws.from(at);
-    const u = list[at++];
-    if (x < 16 * FINE) {
-      const above = u / (CURVE[i] * (1 + 1e-9)),
-        below = u / (CURVE[i + 1] * (1 - 1e-9)),
-        b = 1 + expected,
-        c = b + (expected * expected) / 2,
-        d = c + (expected * expected * expected) / 6,
-        k = +(above > 1) + +(above > b) + +(above > c) + +(above > d);
-      if (
-        k < 4 &&
-        k === +(below > 1) + +(below > b) + +(below > c) + +(below > d)
-      ) {
-        goals[m] = k;
-        continue;
-      }
+    const u = list[at++],
+      k = boundedGoals(u, expected);
+    if (k >= 0) {
+      goals[m] = k;
+      continue;
     }
     const gap = Math.exp(level[club[m & ~1]] - level[club[m | 1]]);
     goals[m] = goalsAt(u, m & 1 ? rate[m] / gap : rate[m] * gap);
@@ -578,20 +591,18 @@ function drawByRate({ draws, club, rate, level, lift, drop, goals }) {
   draws.at = at;
 }
 
-/**
- * A club's final place and points, the rest of the season played `runs` times from the published
- * goal rates. `shift`: what its level gains, in xG difference per match. Null with nothing left
- * to play or a match without forecast.
- */
-export function outlook(
+function outlookStart(
   matches,
-  { club, shift = 0, official = [], runs = 2500, seed = 21 },
+  { club, official = [], runs = 2500, seed = 21 },
 ) {
   const start = matches && seasonStart(matches, official),
     me = start?.index.get(club);
   if (!start?.coming.length || me === undefined) return null;
-  const places = start.points.map(() => 0);
-  const coming = start.coming.map((game) => {
+  return { start, me, runs, seed };
+}
+
+function shiftedRates(games, me, shift) {
+  return games.map((game) => {
     const own = game.h === me ? shift / 2 : game.a === me ? -shift / 2 : 0;
     return {
       ...game,
@@ -599,6 +610,11 @@ export function outlook(
       away: Math.max(0.12, game.away - own),
     };
   });
+}
+
+function simulateOutlook({ start, me, runs, seed }, shift = 0, save) {
+  const places = start.points.map(() => 0);
+  const coming = shiftedRates(start.coming, me, shift);
   const season = seasonReplay(
       { ...start, coming },
       { seed, first: 1, drawMatches: drawByRate },
@@ -611,8 +627,112 @@ export function outlook(
     places[placeOf(me, rank, tie)]++;
     for (const m of mine)
       total += goals[m] > goals[m ^ 1] ? 3 : +(goals[m] === goals[m ^ 1]);
+    save?.(season, run);
   }
   return { places: places.map((count) => count / runs), points: total / runs };
+}
+
+/**
+ * A club's final place and points, the rest of the season played `runs` times from the published
+ * goal rates. `shift`: what its level gains, in xG difference per match. Null with nothing left
+ * to play or a match without forecast.
+ */
+export function outlook(matches, options) {
+  const input = outlookStart(matches, options);
+  return input && simulateOutlook(input, options.shift);
+}
+
+/**
+ * The same replays for every position of the club's slider. Only its own fixtures change.
+ * Keep the table without those games, how each tie with this club is decided and the level
+ * gap in each of its games. Their draws have fixed positions: three per club, one per side.
+ */
+export function outlookScenarios(matches, options) {
+  const input = outlookStart(matches, options);
+  if (!input) return null;
+  const { start, me, runs, seed } = input,
+    n = start.points.length,
+    mine = start.coming.flatMap((game, order) =>
+      game.h === me || game.a === me ? [{ ...game, order }] : [],
+    ),
+    count = mine.length;
+  if (!count) {
+    const today = simulateOutlook(input);
+    return { today, at: () => today };
+  }
+  // One double and a tie flag per club, one double per fixture. Keep at most 2 MiB per slider.
+  // Removing and re-adding a score must be exact, even if every game ends 15–0 (the goal cap).
+  if (
+    !Number.isSafeInteger(runs) ||
+    runs < 1 ||
+    runs * (9 * n + 8 * count) > 2 ** 21 ||
+    mine.some(({ h, a }) => h === a) ||
+    start.points.some((p, i) => {
+      const value = tableValue(p, start.margin[i], start.scored[i]);
+      return (
+        !Number.isSafeInteger(value) ||
+        Math.abs(value) > Number.MAX_SAFE_INTEGER - start.left[i] * worth(15, 0)
+      );
+    })
+  ) {
+    return {
+      today: simulateOutlook(input),
+      at: (shift) => simulateOutlook(input, shift),
+    };
+  }
+  const tables = new Float64Array(runs * n),
+    ties = new Uint8Array(runs * n),
+    gaps = new Float64Array(runs * count);
+  function save({ rank, tie, goals, level }, run) {
+    for (let i = 0; i < n; i++) {
+      tables[run * n + i] = rank[i];
+      ties[run * n + i] = +(tie[i] > tie[me]);
+    }
+    for (let i = 0; i < count; i++) {
+      const { h, a, order } = mine[i],
+        gh = goals[2 * order],
+        ga = goals[2 * order + 1];
+      tables[run * n + h] -= WORTH[(gh << 4) | ga];
+      tables[run * n + a] -= WORTH[(ga << 4) | gh];
+      gaps[run * count + i] = Math.exp(level[h] - level[a]);
+    }
+  }
+  const today = simulateOutlook(input, 0, save);
+  function at(shift = 0) {
+    if (shift === 0) return today;
+    const games = shiftedRates(mine, me, shift),
+      places = start.points.map(() => 0),
+      rank = new Float64Array(n),
+      tie = new Uint8Array(n),
+      stride = Math.imul(3 * n + 2 * start.coming.length, STRIDE);
+    // The generator advances before its first draw. Skip the levels to the first home side.
+    let total = runs * start.points[me],
+      first = ((seed | 0) + Math.imul(3 * n + 1, STRIDE)) | 0;
+    for (let run = 0; run < runs; run++) {
+      for (let i = 0; i < n; i++) {
+        rank[i] = tables[run * n + i];
+        tie[i] = ties[run * n + i];
+      }
+      for (let i = 0; i < count; i++) {
+        const { h, a, home, away, order } = games[i],
+          state = (first + Math.imul(2 * order, STRIDE)) | 0,
+          gap = gaps[run * count + i],
+          gh = goalsByRate(drawOf(state), home * gap),
+          ga = goalsByRate(drawOf((state + STRIDE) | 0), away / gap);
+        rank[h] += WORTH[(gh << 4) | ga];
+        rank[a] += WORTH[(ga << 4) | gh];
+        const won = h === me ? gh > ga : ga > gh;
+        total += won ? 3 : +(gh === ga);
+      }
+      places[placeOf(me, rank, tie)]++;
+      first = (first + stride) | 0;
+    }
+    return {
+      places: places.map((count) => count / runs),
+      points: total / runs,
+    };
+  }
+  return { today, at };
 }
 
 /** Simulated odds moved so that « now » is the published chance the page already shows. */

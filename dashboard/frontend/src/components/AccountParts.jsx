@@ -16,6 +16,7 @@ import {
 import HomeCountryMenu from "./HomeCountryMenu.jsx";
 import { FollowedCompetitionsPicker } from "./CompetitionPicker.jsx";
 import { useAccount } from "../hooks/useAccount.js";
+import { useResearch } from "../hooks/ResearchContext.jsx";
 import {
   useFootballData,
   useFootballFilters,
@@ -62,7 +63,6 @@ import {
   writeNotificationPrefs,
 } from "../services/local-preferences.js";
 import {
-  currentContract,
   DEFAULT_NOTIFICATION_PREFS,
   preferencesChanged,
 } from "../services/user-preferences.js";
@@ -458,15 +458,14 @@ export function useAccountPage() {
   const [leaving, setLeaving] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   const [theme, chooseTheme] = useTheme();
-  const [contract, setContract] = useState(null);
-
-  useEffect(() => {
-    setContract(currentContract());
-    const timer = window.setTimeout(() => setContract(currentContract()), 1200);
-    return () => window.clearTimeout(timer);
-  }, [account.status, account.sync, f.preferences]);
-
-  const summary = useMemo(() => accountSummary(contract), [contract]);
+  // The same loaded stores as PreferencesSync. Research already validates each list on read and update.
+  const research = useResearch();
+  const lists =
+    f.preferencesReady && research?.ready ? research.data.lists : null;
+  const followedClubsCount = useMemo(
+    () => accountSummary({ lists }).counts.clubs,
+    [lists],
+  );
   const competitions = useCompetitions(f);
 
   const seen = useRef(false);
@@ -502,7 +501,7 @@ export function useAccountPage() {
   const fantasy = useFantasyLinks(f.season);
   const fantasyCount = Object.keys(fantasy.links || {}).length;
   const notifications = useNotificationSettings(
-    summary.counts.clubs,
+    followedClubsCount,
     fantasyCount,
   );
 
@@ -536,7 +535,7 @@ export function useAccountPage() {
     rereadBilling,
     syncState: sync ? account.sync.state : "unavailable",
     syncNote: localizeSyncNote(account.sync, sync, t),
-    followedClubsCount: summary.counts.clubs,
+    followedClubsCount,
     fantasyCount,
     competitions,
     theme,

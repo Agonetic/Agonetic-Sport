@@ -10,7 +10,8 @@ import pg from "pg";
 import { API_ORIGIN } from "../../../dashboard/frontend/src/api-origin.js";
 import { createHandler } from "../src/handler.mjs";
 import { createHomeReadRoute, homeScopeKey } from "../src/routes/home.mjs";
-import { createHomeSnapshotRoute, homeSnapshotScopes } from "../src/routes/home-snapshots.mjs";
+import { createHomeSnapshotRoute, homeSnapshotScopes, pastSeasons } from "../src/routes/home-snapshots.mjs";
+import { summaryKey } from "../src/routes/europe.mjs";
 import { parseReadScope } from "../src/publication.mjs";
 import { context, get, skip } from "./context.mjs";
 
@@ -135,8 +136,6 @@ test("HR-B3 HR-B4 a kept home is the live one byte for byte, in two statements, 
     if (n === 0) assert.equal(again.cache, unchanged.cache);
     const head = await ask(pathOf(filters), {}, "HEAD");
     assert.deepEqual([head.status, head.etag, head.live], [200, kept.etag, false]);
-    const media = await ask(`${pathOf(filters)}&media=1`);
-    assert.deepEqual([media.status, media.live, media.source], [200, false, "kept"]);
     const { version } = JSON.parse(kept.text).meta;
     assert.equal((await ask(`${pathOf(filters)}&v=${version}`)).live, false, "the version a page names is the kept one");
     assert.equal((await ops(ask, n)).body, undefined, "still current: only its date is given");
@@ -481,4 +480,123 @@ test("ES-C4 a summary past the largest row is refused, not kept, and served live
   const handle = createHandler({ read: big, clock: () => context.now, opsKey: KEY, mediaBase: "https://media.test/" });
   assert.equal((await handle(new Request(`https://api.test/api/ops/home-snapshots/${rank}`, { headers: { "x-vega-ops-key": KEY } }))).status, 413);
   assert.equal((await handle(new Request("https://api.test" + path))).status, 200);
+});
+
+// The seasons before, kept in turn at the same rank (docs/audits/2026-12-27/FAILURE_MODES_EUROPE.md).
+test("EU-A1 the seasons before the one the site opens on, the latest first", () => {
+  const seasons = ["2027/2028", "2026/2027", "2024/2025", "2025/2026", "2025"].map((id) => ({ id, chunks: [] }));
+  assert.deepEqual(pastSeasons({ defaultSeason: "2026/2027", seasons }), ["2025/2026", "2024/2025"]);
+  assert.deepEqual([pastSeasons({ defaultSeason: null, seasons }), pastSeasons({ defaultSeason: "2024/2025", seasons })], [[], []]);
+});
+
+/** Two seasons before the one of the test base, a Ligue 1 match each; then the rank they share, and one round of the worker. */
+async function pastNow(ask) {
+  const script = `
+import sys
+sys.path[:0] = [sys.argv[1]]
+from vega.store import connect_local, Store
+db = connect_local(sys.argv[2])
+x = db.execute
+with db.transaction():
+    for season in (2023, 2024):
+        Store(db).season(f"{season}/{season + 1}")
+        if x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (%s,1,%s,%s) ON CONFLICT DO NOTHING", (9000 + season, season, f"{season}/{season + 1}")).rowcount:
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+                 VALUES (%s,%s,%s,'pitchapi','finished',1,2,2,1,%s,%s)""", (9000 + season, 9000 + season, season, f"{season}-09-01", f"{season}-09-01T19:00:00Z"))
+            x("INSERT INTO core.match_coverage(season_id,match_id,team_stats) VALUES (%s,%s,'ok')", (season, 9000 + season))
+            for team in (1, 2):
+                x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,total_shots) VALUES (%s,%s,%s,'all',%s,9)", (season, 9000 + season, team, team + 0.25))
+    x("SELECT ops.refresh_editions()")
+    x("DELETE FROM ops.dirty_editions")
+`;
+  const done = spawnSync("python3", ["-c", script, BACKEND, process.env.VEGA_V2_API_NODE_TEST_DSN], { encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  const { rank } = await summaryNow(),
+    seasons = pastSeasons((await get("/api/dashboard/manifest")).body);
+  assert.deepEqual(seasons, ["2024/2025", "2023/2024"]);
+  const round = async () => {
+    const answer = await ops(ask, rank);
+    return [seasons.find((season) => summaryKey(season) === answer.key) ?? "now", Boolean(answer.body), keep(answer)[0]];
+  };
+  return { seasons, rank, round };
+}
+
+test("EU-A2 the season in progress first, then each season before it, one a round: the live answer byte for byte", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { seasons, round } = await pastNow(ask),
+    live = new Map();
+  for (const season of seasons) live.set(season, await ask(SUMMARY + season));
+  assert.ok([...live.values()].every(({ text }) => JSON.parse(text).data.clubs.some((club) => club.european.played)));
+  assert.deepEqual(await round(), ["now", true, true]);
+  const written = [];
+  for (let i = 0; i < seasons.length; i++) {
+    now += 5 * MINUTE;
+    written.push(await round());
+  }
+  assert.deepEqual(written.map(([season]) => season).sort(), [...seasons].sort());
+  assert.ok(written.every(([, body, kept]) => body && kept));
+  // All held: nothing is composed, and the answer is the season in progress again.
+  now += 5 * MINUTE;
+  assert.deepEqual(await round(), ["now", false, false]);
+  for (const season of seasons) {
+    const kept = await ask(SUMMARY + season),
+      then = live.get(season);
+    assert.deepEqual([kept.text, kept.etag, kept.cache], [then.text, then.etag, then.cache]);
+    assert.deepEqual([composed(then), then.source, composed(kept), kept.source, kept.statements.length], [true, null, false, "kept", 2]);
+  }
+});
+
+test("EU-B1 a past season corrected: read live at once, kept again two hours after its last reading, the season in progress undisturbed", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { seasons, round } = await pastNow(ask),
+    [season] = seasons;
+  /** The seasons read in as many rounds as each needs to have its turn, the first one `minutes` after the test's start. */
+  const from = async (minutes) => {
+    const read = [];
+    for (const i of [0, ...seasons].keys()) {
+      now = context.now + (minutes + 5 * i) * MINUTE;
+      const [name, body] = await round();
+      if (body) read.push(name);
+    }
+    return read;
+  };
+  assert.deepEqual((await from(0)).sort(), [...seasons, "now"].sort());
+  assert.equal((await ask(SUMMARY + season)).source, "kept");
+  await publish(season);
+  const moved = await ask(SUMMARY + season);
+  assert.deepEqual([moved.status, moved.source, composed(moved)], [200, null, true]);
+  assert.deepEqual(await from(105), [], "not before two hours");
+  assert.equal((await ask(SUMMARY + season)).source, null);
+  assert.deepEqual(await from(130), [season]);
+  const again = await ask(SUMMARY + season);
+  assert.deepEqual([again.source, again.etag, again.text], ["kept", moved.etag, moved.text]);
+  for (const other of [seasons[1], (await summaryNow()).season]) assert.equal((await ask(SUMMARY + other)).source, "kept");
+});
+
+test("EU-B2 a past season that fails to be read, or is too large, is said once and stops nobody", { skip }, async () => {
+  await clear();
+  const now = context.now,
+    { rank } = await pastNow(counted());
+  keep(await ops(counted(), rank));
+  for (const [spoil, code] of [
+    [() => { throw timedOut(); }, "57014"],
+    [(rows) => [{ ...rows[0], women: ["x".repeat(1024 * 1024)] }], "Error"],
+  ]) {
+    const handle = createHandler({
+      read: async (sql, ...rest) => {
+        const rows = await context.reader.read(sql, ...rest);
+        return sql.includes(") records") ? spoil(rows) : rows;
+      },
+      clock: () => now, opsKey: KEY, mediaBase: "https://media.test/",
+    });
+    const [response, said] = await muted(() => handle(new Request(`https://api.test/api/ops/home-snapshots/${rank}`, { headers: { "x-vega-ops-key": KEY } })));
+    const answer = await response.json();
+    assert.deepEqual([response.status, answer.key, answer.body], [200, summaryKey((await summaryNow()).season), undefined]);
+    assert.equal(said.length, 1);
+    assert.match(said[0], new RegExp(`^read failed ${code} /api/ops/home-snapshots/${rank} \\d{4}/\\d{4}$`));
+  }
 });

@@ -177,6 +177,15 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
         self.assertNothing(self.edition)
 
+    def test_ld3_the_match_report_follows(self):
+        """The provider's game was linked to Opta's row (FAILURE_MODES_FROZEN_CUPS.md, 20)."""
+        ours, theirs = self.final()
+        self.x("""INSERT INTO ops.provider_games(game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score, minutes, shoot_out, match_id)
+                  VALUES ('4700001', 'MEX1', 2026, '2026-12-03', '11', '12', 2, 1, 90, false, %s)""", theirs)
+        self.x("INSERT INTO ops.match_reports(match_id, season_id, game_key, home_score, away_score, minutes, shoot_out) VALUES (%s, 2026, '4700001', 2, 1, 90, false)", theirs)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual([self.one("SELECT match_id FROM ops.provider_games"), self.one("SELECT match_id FROM ops.match_reports")], [ours, ours])
+
     def test_ld2_the_row_that_stays_takes_the_families_it_lacks(self):
         ours, theirs = self.final()
         self.told(theirs, self.players("A", "B", "C", "D"), 11)

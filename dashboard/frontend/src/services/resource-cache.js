@@ -3,7 +3,6 @@ export function createResourceCache({
   maxAge = 5 * 60_000,
   maxEntries = 96,
   now = Date.now,
-  onRead,
 } = {}) {
   const entries = new Map();
   function entry(key) {
@@ -54,14 +53,10 @@ export function createResourceCache({
     // Revalidation is also coalesced: focus, a timer and several components
     // asking for one resource share the same network request.
     if (item.pending) {
-      onRead?.("pending");
       item.retained ||= retain;
       return item.pending;
     }
-    if (!force && fresh(item, age)) {
-      onRead?.("fresh");
-      return Promise.resolve(item.snapshot.value);
-    }
+    if (!force && fresh(item, age)) return Promise.resolve(item.snapshot.value);
     // An online event can retry only the cut read it saw. If that retry also
     // fails, even another online event must respect the hold (§ 95, LC-13).
     const reconnecting = reconnect === item.snapshot;
@@ -73,7 +68,6 @@ export function createResourceCache({
     )
       return Promise.reject(item.failure.error);
     item.failure = null;
-    onRead?.("loader");
     const controller = new AbortController();
     item.controller = controller;
     item.retained = retain;

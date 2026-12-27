@@ -42,6 +42,7 @@ const nations = Array.from({ length: TOTAL }, (_, i) => ({
 }));
 const format = await src("services/format.js");
 const board = await compile("components/RatingBoard.jsx", {
+  "../hooks/useEntryState.js": { useEntryState: (_name, initial) => React.useState(initial) },
   "next/link": link,
   "../services/format.js": format,
   "./UI.jsx": { Media: Nothing },

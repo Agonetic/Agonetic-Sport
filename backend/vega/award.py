@@ -25,7 +25,7 @@ from hashlib import sha256
 from math import exp, log, sqrt
 import re
 
-from . import elo_v2, level, power, unified_engine
+from . import level, power, unified_engine
 
 AWARD_VERSION = "vega-award-v3"  # a race of another version is computed again (stale)
 COMPATIBLE_INDIVIDUAL_VERSIONS = frozenset({AWARD_VERSION})
@@ -326,87 +326,6 @@ def facteur_rivaux(team_id, club_elos_in_league, *, max_rivals_elo=DEFAULT_MAX_R
     e_riv = sum(top) / len(top)
     gap = max(0.0, float(max_rivals_elo) - e_riv)
     return exp(-((gap / float(scale)) ** 2))
-
-
-def preseason_title_probabilities(
-    opening_club_elos,
-    *,
-    home_adv=65.0,
-    nu=None,
-    n_sims=4000,
-    seed=42,
-):
-    """Pre-season title probabilities p_champ(i) across a double round-robin league using the
-    exact ternary Davidson match model on opening club Elos (zero Top-3 heuristic cutoff).
-    """
-    import numpy as np
-
-    nu_eff = elo_v2.DAVIDSON_DEFAULT_NU if nu is None else float(nu)
-    teams = sorted(
-        ((tid, float(v)) for tid, v in opening_club_elos.items() if v is not None),
-        key=lambda kv: str(kv[0]),
-    )
-    n = len(teams)
-    if n == 0:
-        return {}
-    if n == 1:
-        return {teams[0][0]: 1.0}
-    ids = [t[0] for t in teams]
-    elos = [t[1] for t in teams]
-    rng = np.random.default_rng(int(seed))
-    pts = np.zeros((int(n_sims), n), dtype=np.float64)
-    for i in range(n):
-        for j in range(n):
-            if i == j:
-                continue
-            p_h, p_d, _ = elo_v2.davidson_outcome_probs(elos[i], elos[j], home_adv=home_adv, nu=nu_eff)
-            u = rng.random(int(n_sims))
-            h_win = u < p_h
-            draw = (~h_win) & (u < (p_h + p_d))
-            a_win = ~(h_win | draw)
-            pts[:, i] += 3.0 * h_win + 1.0 * draw
-            pts[:, j] += 3.0 * a_win + 1.0 * draw
-    tie_score = pts + 1e-4 * np.asarray(elos, dtype=np.float64)[None, :] + rng.normal(0.0, 1e-5, size=pts.shape)
-    winners = np.argmax(tie_score, axis=1)
-    counts = np.bincount(winners, minlength=n)
-    return {ids[k]: float(counts[k]) / float(n_sims) for k in range(n)}
-
-
-def probabilistic_title_factor(
-    team_id,
-    opening_club_elos,
-    *,
-    max_league_elo=1826.0,
-    league_elo=None,
-    ref_p=0.35,
-    scale=LEAGUE_SCALE,
-    home_adv=65.0,
-    nu=None,
-    n_sims=4000,
-    seed=42,
-    probs=None,
-):
-    """Research helper: probabilistic title difficulty factor combining league plateau strength and
-    pre-season log-surprise `-log(p_champ(team_id))` relative to a competitive benchmark (`ref_p`).
-
-    NOTE: Must ONLY be evaluated on genuine pre-season `opening_club_elos` (feeding end-of-season
-    `agg.team_power.elo` penalizes dominant champions for finishing with a high Elo). Production
-    `honours_of()` uses deterministic, zero-look-ahead `facteur_rivaux()` (02-ballon-dor.md §3.A).
-    """
-    valid_elos = [float(v) for v in opening_club_elos.values() if v is not None]
-    if not valid_elos or team_id not in opening_club_elos:
-        return 1.0
-    league_mean = float(league_elo) if league_elo is not None else (sum(valid_elos) / len(valid_elos))
-    if probs is None:
-        probs = preseason_title_probabilities(
-            opening_club_elos, home_adv=home_adv, nu=nu, n_sims=n_sims, seed=seed
-        )
-    p_i = max(0.02, min(0.98, float(probs.get(team_id, ref_p))))
-    gap = max(0.0, float(max_league_elo) - league_mean)
-    base_factor = exp(-((gap / float(scale)) ** 2))
-    surprise_ratio = (-log(p_i)) / (-log(float(ref_p)))
-    competitive_mult = max(0.45, min(1.25, surprise_ratio ** 0.35))
-    return max(0.0, min(1.0, base_factor * competitive_mult))
 
 
 def back_to_back_bonus(share_prev):

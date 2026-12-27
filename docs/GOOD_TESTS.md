@@ -242,9 +242,9 @@ Codex sessions of the same period (105 tests, marked *local*). Four tests are in
 - **test_operator_bridge_requires_player_and_team_links_only** *local*
 - **test_deferred_reconciliation_sees_settled_history_without_rewriting_facts** *local*
 
-## `backend/tests/test_panna_s1.py`
+## `backend/tests/test_panna_schema.py`
 
-- **test_GH278_S1_d_pitch_after_opta_keeps_the_pair_and_opta_after_pitch_changes_nothing** *local*
+- **test_GH278_S1_d_the_pitch_writer_leaves_a_governed_pair_alone** *local*
 
 ## `backend/tests/test_perf_bdd_worker.py`
 

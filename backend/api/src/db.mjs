@@ -36,6 +36,18 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
     connectionString,
     max,
     types,
+    // The base cuts a statement at `timeoutMs`, but only a base that answers. One that says nothing (its machine
+    // replaced, a route lost, or a connection that vanished while the copy slept) held the request until Lambda killed
+    // the copy, 25 s later, with no answer and no line in the log. The reader stops waiting by itself: for a connection
+    // after as long as a statement has, for an answer 2 s after the base should have cut it. The request answers 503,
+    // which the distribution replaces by the copy it holds. The first limit is the client's, not the pool's, whose own
+    // also cuts a statement waiting for its turn behind another.
+    Client: class extends pg.Client {
+      constructor(options) {
+        super({ ...options, connectionTimeoutMillis: timeoutMs });
+      }
+    },
+    query_timeout: timeoutMs + 2000,
     // A connection is kept six minutes in the pool (strictly above api-index.mjs's 5 min
     // idleSessionMs, GH #140, so PostgreSQL always reclaims frozen Lambda sessions first;
     // pg defaults to 10 s which caused 30–75 ms reconnects after short pauses).

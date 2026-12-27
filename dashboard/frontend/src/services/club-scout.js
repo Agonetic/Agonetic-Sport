@@ -138,19 +138,57 @@ async function pool(items, size, task) {
   return out;
 }
 
-// Every key starts with its publication.
+// Every key starts with its publication; what follows names the same read under any other.
 const publicationOfKey = (key) => key.slice(0, key.indexOf("|"));
+const subjectOfKey = (key) => key.slice(key.indexOf("|") + 1);
 /**
  * Keeps the reads of the last two publications: a page left open reads its league again at
  * each one (about 1 MB a league), and nothing asks for an old one. The one before the last
- * stays: a part of the page may still show it.
+ * stays: a part of the page may still show it. So does an older read as long as each newer
+ * one of its subject is under way: it is what the page shows (lastRead).
  */
 function releaseOldPublications() {
-  const kept = new Set();
-  for (const key of [...cache.keys()].reverse()) {
+  const kept = new Set(),
+    waiting = new Set();
+  for (const [key, entry] of [...cache].reverse()) {
+    const subject = subjectOfKey(key),
+      shown = [subject, `${subject}:summary`].filter((of) => waiting.has(of));
     if (kept.size < 2) kept.add(publicationOfKey(key));
-    if (!kept.has(publicationOfKey(key))) cache.delete(key);
+    if (!kept.has(publicationOfKey(key)) && !(entry.value && shown.length))
+      cache.delete(key);
+    else if (!entry.value) waiting.add(subject);
+    else for (const of of shown) waiting.delete(of);
   }
+}
+
+/**
+ * What was worked out from the same answers under another publication: one is published every five minutes while matches
+ * are collected, and seldom changes a given league. `versions`: those of the answers, which the API gives to what they
+ * hold (compact-reads.js); a missing one compares with nothing. `make` is called for any other.
+ */
+function fromAnswers(key, versions, make) {
+  if (!versions.every(Boolean)) return make();
+  const version = JSON.stringify(versions),
+    same = lastRead(key, (entry) => entry.version === version);
+  const value = same ? same.value : make();
+  // The value comes with its version: another publication's read may end before this one's promise is told.
+  Object.assign(cache.get(key) || {}, { value, version });
+  return value;
+}
+
+/** The latest read of `key`'s subject that has ended, whatever its publication, but for one a link asked for (?v=). */
+function lastRead(key, accepts = () => true) {
+  const subject = subjectOfKey(key);
+  return [...cache].reverse().find(([other, entry]) => {
+    const its = subjectOfKey(other);
+    return (
+      entry.value &&
+      !entry.pinned &&
+      // A club's dossier with its detail stands for the one without, never the other way.
+      (its === subject || `${its}:summary` === subject) &&
+      accepts(entry)
+    );
+  })?.[1];
 }
 
 /** Cached read shared by every mount: a remount joins it, never restarts it. */
@@ -164,6 +202,7 @@ function cachedLoad(key, loader) {
     }).then(
       (value) => {
         entry.value = value;
+        entry.pinned = isExplicitPublication(publicationOfKey(key));
         return value;
       },
       (error) => {
@@ -187,16 +226,18 @@ function cachedLoad(key, loader) {
  */
 export function leagueCohort(league, publication) {
   const { generation, season } = publication;
-  return cachedLoad(
-    `${generation}|${season}|league:${league.id}`,
-    async (progress) => {
-      const [cohort, taken] = await Promise.all([
-        readLeagueCohort(league, publication, progress),
-        readDeductions(league.id, season),
-      ]);
-      return officialCohort(cohort, taken);
-    },
-  );
+  const key = `${generation}|${season}|league:${league.id}`;
+  return cachedLoad(key, async (progress) => {
+    const [read, taken] = await Promise.all([
+      readLeague(league, publication, progress),
+      readDeductions(league.id, season),
+    ]);
+    return fromAnswers(
+      key,
+      [...read.versions, JSON.stringify([...taken])],
+      () => officialCohort(buildCohort(read), taken),
+    );
+  });
 }
 
 /** The points the league took from its clubs, off its official table; none where it cannot be read. */
@@ -209,13 +250,18 @@ async function readDeductions(league, season) {
       ),
       { signal: AbortSignal.timeout(4000) },
     );
-    const { source, tables } = response.ok ? await response.json() : {};
-    return source !== "Vega" && tables?.length === 1
-      ? pointsDeducted(tables[0].rows)
-      : new Map();
+    return deductionsOf(response.ok ? await response.json() : null);
   } catch {
     return new Map();
   }
+}
+
+/** The points taken from each club, by the answer of the league's official table (null: none known). */
+export function deductionsOf(body) {
+  const { source, tables } = body || {};
+  return source !== "Vega" && tables?.length === 1
+    ? pointsDeducted(tables[0].rows)
+    : new Map();
 }
 
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
@@ -234,13 +280,17 @@ export function officialCohort(cohort, taken) {
 }
 
 /** The same, read now. `options`: those of readCompactPages. */
-export async function readLeagueCohort(
+export const readLeagueCohort = async (...asked) =>
+  buildCohort(await readLeague(...asked));
+
+/** What a league's cohort is built from, and the versions of its answers. */
+async function readLeague(
   league,
   { season, generation, whole = false, played = false, versioned = {} },
   progress,
   options = {},
 ) {
-  const [cohort, matches] = await Promise.all([
+  const [cohort, read] = await Promise.all([
     // The league's clubs by name and crest: their analysis is not read here (the
     // cohort is built from the matches), and it was the slowest read of the page.
     readCompactPages(
@@ -270,9 +320,11 @@ export async function readLeagueCohort(
             limit: 100,
           },
           { ...options, parallelPages: true },
-        ).then((read) => merge(read.pages))
+        )
       : null,
   ]);
+  const versions = [cohort.meta?.version, read?.meta?.version];
+  const matches = read && merge(read.pages);
   const cohortClubs = cohort.pages.flatMap((page) => page.clubs || []);
   const summaries = new Map();
   let done = 0;
@@ -290,7 +342,7 @@ export async function readLeagueCohort(
       done: cohortClubs.length,
       total: cohortClubs.length,
     });
-    return buildCohort({ league, cohortClubs, summaries });
+    return { league, cohortClubs, summaries, versions };
   }
   await pool(cohortClubs, 6, async (club) => {
     const read = await readActor({
@@ -309,7 +361,7 @@ export async function readLeagueCohort(
       total: cohortClubs.length,
     });
   });
-  return buildCohort({ league, cohortClubs, summaries });
+  return { league, cohortClubs, summaries, versions };
 }
 
 /**
@@ -462,6 +514,9 @@ function cachedSnapshot(key) {
     : { key, status: "loading", progress: hit?.progress ?? null };
 }
 
+/** A newer read that failed is asked again after this, what is on screen being older: as the season's rows (FootballContext.jsx). */
+const AGAIN_MS = 60_000;
+
 // Unless the loader manages its own retry, try once before offering manual retry.
 // A failed entry has already left the cache (cachedLoad).
 function useCachedState(key, start, autoRetry = true) {
@@ -506,6 +561,23 @@ function useCachedState(key, start, autoRetry = true) {
   }, [key, tries, autoRetry]);
   const { key: _stateKey, ...current } =
     state.key === key ? state : cachedSnapshot(key);
+  // A new publication is read behind what is on screen, which stays: grey for a second or more, it came back the same.
+  const last =
+    key &&
+    current.status !== "ready" &&
+    !isExplicitPublication(publicationOfKey(key))
+      ? lastRead(key)
+      : null;
+  const failed = Boolean(last) && current.status === "error";
+  React.useEffect(() => {
+    if (!failed) return undefined;
+    const timer = setTimeout(
+      () => setAttempt({ key, count: tries + 1 }),
+      AGAIN_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [failed, key, tries]);
+  if (last) return { status: "ready", value: last.value };
   return current.status === "error"
     ? { ...current, retry: () => setAttempt({ key, count: tries + 1 }) }
     : current;
@@ -625,6 +697,109 @@ export function clubEarly(data, clubId, season) {
     league,
     allRows,
     self: clubLine(data, clubId, season, league),
+  };
+}
+
+/* What the profile's first view shows that needs more than the club's own read: its league's clubs, and Europe's. The
+ * server works it out with the page (server/club-first.js) and sends these figures alone, not the 1.4 MB behind them. */
+const FIRST_METRICS = ["values", "ranks"];
+const pick = (from, keys) =>
+  Object.fromEntries(keys.map((key) => [key, from?.[key] ?? null]));
+const PHASE_KEYS = () => PHASES.map(({ key }) => key);
+
+/**
+ * The first view's figures, made by the same functions as the page's own: the club in its league (`cohort`, at its
+ * official points), then among the clubs of its level in Europe (`pool`), or in its league for a women's club, as the
+ * profile opens (ClubScoutProfile, useComparison). Null for a season without any match read.
+ */
+export function clubFirst({ id, season, data, cohort, pool, now }) {
+  const base = buildDossier({
+    id,
+    season,
+    data,
+    ...clubLeagues(data, id),
+    cohort,
+    detailed: false,
+  });
+  if (base.coverage.empty) return null;
+  const apart = isWomensClub(pool, id);
+  const view = apart ? base : europeReferential(base, pool, { level: true });
+  const { self } = base;
+  // A coming opponent outside the league is placed by its Elo among the league's.
+  const inLeague = new Set(base.clubs.map((club) => club.id));
+  const next = upcomingClubMatches(base.summary, now, 6)
+    .map(({ home, away }) => (home.id === id ? away.id : home.id))
+    .filter((opponent) => !inLeague.has(opponent));
+  return {
+    apart,
+    self: pick(self, ["position", "record", ...PAIRED_KEYS]),
+    clubs: base.clubs.map((club) => [
+      club.id,
+      club.position ?? null,
+      club.pairedXgDeltaPerMatch ?? null,
+    ]),
+    label: view.league?.name ?? null,
+    view: {
+      centiles: view.self.centiles,
+      ...Object.fromEntries(
+        FIRST_METRICS.map((name) => [
+          name,
+          pick(view.self[name], PERFORMANCE_KEYS),
+        ]),
+      ),
+      phases: view.self.phases,
+    },
+    phases: view.clubs.map((club) =>
+      PHASE_KEYS().map((key) => club.phases[key] ?? null),
+    ),
+    ...(next.length && {
+      levels: [...inLeague, ...next]
+        .filter((club) => pool.levels.has(club))
+        .map((club) => [club, pool.levels.get(club)]),
+    }),
+  };
+}
+
+/**
+ * The dossiers the first view is drawn from, `sent` being what clubFirst made of them and `data` the page's read of the
+ * club: `base` (its league) and `view` (its referential). `first`: they hold what that view shows and nothing else.
+ */
+export function clubFirstDossiers(sent, data, clubId, season, now) {
+  const club = sent && clubEarly(data, clubId, season);
+  if (!club) return null;
+  const { competitions } = clubLeagues(data, clubId);
+  const base = {
+    ...club,
+    first: true,
+    detailed: false,
+    country: club.league?.country || null,
+    competitions,
+    upcoming: upcomingClubMatches(clubSummary(data, clubId), now, 6),
+    self: {
+      id: clubId,
+      name: club.name,
+      imageUrl: club.imageUrl,
+      ...sent.self,
+    },
+    clubs: sent.clubs.map(([id, position, pairedXgDeltaPerMatch]) => ({
+      id,
+      position,
+      pairedXgDeltaPerMatch,
+    })),
+  };
+  const keys = PHASE_KEYS();
+  return {
+    apart: sent.apart,
+    base,
+    view: {
+      ...base,
+      league: { name: sent.label },
+      self: { ...base.self, ...sent.view },
+      clubs: sent.phases.map((values) => ({
+        phases: Object.fromEntries(keys.map((key, i) => [key, values[i]])),
+      })),
+    },
+    levels: sent.levels ? new Map(sent.levels) : null,
   };
 }
 
@@ -856,7 +1031,7 @@ async function readEurope(path, params) {
     err.status = response.status;
     throw err;
   }
-  return body.data;
+  return body;
 }
 
 function europeKey({ season, generation }) {
@@ -871,11 +1046,13 @@ function europeLoad(publication) {
   const key = europeKey(publication);
   return cachedLoad(key, async () => {
     const explicit = isExplicitPublication(publication.generation);
-    const summary = await readEurope("/api/clubs/europe/summary", {
+    const { data, meta } = await readEurope("/api/clubs/europe/summary", {
       season: publication.season,
       ...(explicit ? { generation: publication.generation } : {}),
     });
-    return buildEuropePoolFromSummary(summary);
+    return fromAnswers(key, [meta?.version], () =>
+      buildEuropePoolFromSummary(data),
+    );
   });
 }
 
@@ -941,7 +1118,7 @@ function levelsLoad(publication) {
       if (error?.status === 409) throw error;
       head = await read();
     }
-    return buildEuropeLevels(head);
+    return buildEuropeLevels(head.data);
   });
 }
 

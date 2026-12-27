@@ -33,7 +33,7 @@ import psycopg
 from psycopg import sql
 import pyarrow.parquet as pq
 
-from ..open_matchday_restore import IDS as _OMD_PROTECTED_IDS
+from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 from ..sources import normalize
 from .catalog import is_transient_download_error, normalize_country_code
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from vega import sport_feed as feed
 
@@ -108,10 +109,46 @@ class Source(unittest.TestCase):
         with self.assertRaises(ValueError):
             feed.fit(shots[:20], "2026-07-01")
 
+    def test_an_assisted_shot_and_the_whole_match_of_rounded_stints(self):
+        from vega.ml_opta_history import DESIGN_VERSION, _shot, completed
+
+        weights = [0.0] * 12
+        weights[10] = 1.0
+
+        def shot(qualifiers):
+            return _shot(dict(x=85, y=50), qualifiers, weights)
+
+        # Opta says a shot was assisted with 29 or, on a finished match, 154: the frozen model reads them as one.
+        self.assertEqual(shot({"29"}), shot({"154"}))
+        self.assertGreater(shot({"154"}), shot(set()))
+        # Eight cards shown to the bench, each a second later: every stint's length rounds upwards, by more than 0.002
+        # minute together. The stints must still add up to the match, and nobody on the pitch changes.
+        squads = [
+            dict(team=s, player=f"{s}{i}", opta_player_key=f"{s}{i}", position="Goalkeeper" if i == 0 else "Defender",
+                 formation_place=i + 1 if i < 11 else None, is_starter=i < 11, sub_on_minute=0)
+            for s in "ha"
+            for i in range(20 if s == "h" else 11)
+        ]
+        actions = [
+            dict(period_code=1, minute=i * 5, second=i, type_code=17, qualifiers='{"33":1}', team="h", player=f"h{10 + i}")
+            for i in range(1, 9)
+        ] + [dict(period_code=p, minute=45 * p, second=0, type_code=30) for p in (1, 2)]
+        with patch("vega.ml_matchnet_inputs._completed") as checked:
+            row, lineage = completed(
+                dict(match_id="fixture", match_date="2026-12-09", home_team_id="h", away_team_id="a"),
+                datetime(2026, 12, 15, tzinfo=UTC), squads, actions,
+                dict(geometric_xg={"2026-H2": dict(trained_through="2026-06-30", coefficients=weights)}),
+            )
+        checked.assert_called_once()
+        stints = row["match"]["stints"]
+        self.assertEqual(len(stints), 9)
+        self.assertAlmostEqual(sum(s["dur"] for s in stints), 90.0, places=6)
+        self.assertEqual({(s["n_h"], s["n_a"]) for s in stints}, {(11, 11)})
+        self.assertEqual(lineage["design_version"], DESIGN_VERSION)
+
     def test_sent_off_after_substitution(self):
         # A red to an already withdrawn starter must leave the on-field eleven intact.
         from vega.ml_opta_history import completed
-        from unittest.mock import patch
 
         rows = [
             dict(

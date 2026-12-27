@@ -31,6 +31,7 @@ import { usePlayerPower } from "../services/ballon-dor.js";
 import { NationsRankingView } from "../components/PowerRankingUI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { useEntryState } from "../hooks/useEntryState.js";
 import { number, normalizeText } from "../services/format.js";
 import {
   PLAYERS_PER_PAGE,
@@ -108,9 +109,11 @@ function PowerTable({ season, role, players = false, roleFilter }) {
   const f = useFootballData(),
     { t, td } = useI18n(),
     l = useBoardLabels();
-  const [query, search] = useState(""),
-    [country, filter] = useState("all"),
-    [anchor, seek] = useState(0);
+  // The list's place, one per season and post: found again on « back ».
+  const keep = ["power", season, players ? role || "all" : "clubs"].join(":");
+  const [query, search] = useEntryState(`${keep}:query`, ""),
+    [country, filter] = useEntryState(`${keep}:country`, "all"),
+    [anchor, seek] = useEntryState(`${keep}:row`, 0);
   const clubs = useClubRanking(players ? "" : season);
   // Keep the leader available for the score gap on every page. The visible
   // ranks can straddle two API pages, even after resizing the viewport.
@@ -158,6 +161,7 @@ function PowerTable({ season, role, players = false, roleFilter }) {
     players,
     preferred: rows.find((r) => r.teamId === preferred),
     remote: players && !needle ? { index, offset, total: amount, seek } : null,
+    keep,
   });
   const r = board.selected;
   const Detail = players ? PlayerDetail : "div";
@@ -291,7 +295,7 @@ function PowerTable({ season, role, players = false, roleFilter }) {
                       { value: "all", label: t("clubs.allCountries") },
                       ...countries.map((value) => ({ value, label: value })),
                     ]}
-                    onChange={filter}
+                    onChange={(value) => filter(value)}
                   />
                 )}
               </div>

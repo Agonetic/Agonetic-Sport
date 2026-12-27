@@ -1,4 +1,4 @@
-"""Private live pulse from the rolling report to the served forecast and trial dispatch.
+"""Private live pulse from the rolling report to the served forecast.
 
 Reproduce a halftime gap where the next observation lands four seconds after
 the worker reads. A lagging detail, stale clock, incomplete xG or transient
@@ -64,7 +64,6 @@ class LivePulse(unittest.TestCase):
         self.app = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, modal=sdk):
             spec.loader.exec_module(self.app)
-        self.dispatch = sdk.Function.from_name.return_value.spawn
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.app.base = Path(self.temp)
         self.app.datetime = MagicMock(wraps=datetime)
@@ -148,8 +147,6 @@ class LivePulse(unittest.TestCase):
         self.app.publish("rolling", {}, rows)
         out = self.app.pulse()
         self.assertEqual(out, self.app.read_state("pulse")["summary"])
-        if self.games:
-            self.dispatch.assert_called_once_with()
         return out, self.app.forecasts()
 
     def causes(self, mid):
@@ -180,7 +177,6 @@ class LivePulse(unittest.TestCase):
         entry = self.app.gaps("m_d")[0]
         self.assertEqual((entry["status"], entry["minute"], entry["revision"]), ("finished", 90, 100))
         # The same causes add nothing. The next report replaces only the pulse.
-        self.dispatch.reset_mock()
         self.now = START + timedelta(minutes=2)
         self.games = {
             k: [(dict(v, freshAt=self.now.isoformat()),) * 2 if v else (None, None)] * 2
@@ -188,7 +184,6 @@ class LivePulse(unittest.TestCase):
         }
         self.run_pulse()
         self.assertEqual({k: self.causes(k) for k in self.games}, expected)
-        self.dispatch.reset_mock()
         self.now = START + timedelta(minutes=4)
         self.games = {k: [(self.half(k, 101),) * 2] * 2 for k in after}
         self.run_pulse()
@@ -222,7 +217,6 @@ class LivePulse(unittest.TestCase):
         ):
             self.app.pulse()
         self.assertEqual(self.causes("m_a"), [("live", "scored"), ("board", "TimeoutError")])
-        self.dispatch.reset_mock()
         self.now = START + timedelta(minutes=12)
         good = self.half("m_a", 101)
         self.games["m_a"] = [(good, good)] * 2
@@ -236,7 +230,6 @@ class LivePulse(unittest.TestCase):
 
     def test_the_cause_log_is_bounded_and_never_blocks_a_forecast(self):
         for i in range(140):
-            self.dispatch.reset_mock()
             self.now = START + timedelta(seconds=2 * i)
             row = self.half("m_a", 100 + i, suspended=bool(i % 2))
             self.games = {"m_a": [(row, row)] * 2}
@@ -248,7 +241,6 @@ class LivePulse(unittest.TestCase):
         for broken in ("{", "[]", '{"rows": {"m_a": 3}}'):
             with self.subTest(broken):
                 path.write_text(broken)
-                self.dispatch.reset_mock()
                 row = self.half("m_a", 300)
                 self.games = {"m_a": [(row, row)] * 2}
                 _, rows = self.run_pulse()
@@ -352,7 +344,6 @@ class LivePulse(unittest.TestCase):
         self.assertEqual(set(rows), {"m_a"})
         self.assertEqual(out["errors"], 0)
         self.assertEqual(self.reads, ["scores", "matches/m_a"])
-        self.dispatch.reset_mock()
         self.games.clear()
         self.advance(2)
         self.run_pulse()
@@ -611,7 +602,6 @@ class LivePulse(unittest.TestCase):
         def at(minute, xg, phase="second_half"):
             detail = self.play("m_a", minute, phase, stats=self.xg(xg, 0.2))
             self.games["m_a"] = [(detail, detail)] * 2
-            self.dispatch.reset_mock()
             self.now = START
             return self.run_pulse()[1]["m_a"]
 
@@ -657,7 +647,6 @@ class LivePulse(unittest.TestCase):
             (None, 1, "model_version"),
         ):
             with self.subTest(cause):
-                self.dispatch.reset_mock()
                 self.clock.reset_mock()
                 (self.app.base / "gaps.json").unlink(missing_ok=True)
                 if isinstance(answer, Exception):
@@ -671,7 +660,6 @@ class LivePulse(unittest.TestCase):
                 self.assertEqual(self.clock.call_count, reads)
                 self.assertEqual(self.causes("m_b"), [("clock", cause)])
         self.clock.return_value = CLOCK
-        self.dispatch.reset_mock()
         (self.app.base / "gaps.json").unlink()
         with patch.object(sys.modules[__name__], "GRID", [[1.0]]):
             _, rows = self.run_pulse()

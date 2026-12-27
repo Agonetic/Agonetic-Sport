@@ -154,6 +154,14 @@ class League(unittest.TestCase):
         cls.statistics(mid)
 
     @classmethod
+    def ask(cls, home, away):
+        """The two clubs and their players in the queue, as a match already counted would put them."""
+        cls.db.execute("INSERT INTO ops.dirty_scopes(scope_kind,team_id,competition_season_id) SELECT 'team_season',unnest(%s::int[]),%s ON CONFLICT DO NOTHING",
+                       ([cls.club(home), cls.club(away)], cls.cs))
+        cls.db.execute("""INSERT INTO ops.dirty_scopes(scope_kind,player_id,team_id,competition_season_id)
+            SELECT 'player_season',player_id,team_id,%s FROM core.lineup_players WHERE match_id=%s ON CONFLICT DO NOTHING""", (cls.cs, cls.mid(home, away)))
+
+    @classmethod
     def drain(cls, conn=None, most=5):
         """The calculator until its queue is empty: [the kinds each call took]."""
         from vega import calculator
@@ -572,6 +580,122 @@ class WhistleTest(League):
         self.assertEqual(calculator.queue_played_editions(self.db, self.sid), 1)
 
 
+class BeforeTheMatchTest(League):
+    """The line-ups of a match to come, read up to nine times before its kick-off (planner._lineups): no figure counts them
+    before the final whistle, which queues the clubs and the players they name (WR-35)."""
+
+    def eleven(self, mid, *, out=(), bench=SQUAD, coverage="ok"):
+        """The two line-ups, the home players of `out` on the bench, `bench` players a side."""
+        from vega.normalize import NormalizedFamily
+
+        home, away = self.clubs_of(mid)
+        return self.store.save_family(mid, "lineups", NormalizedFamily(coverage=coverage, rows={} if coverage != "ok" else {
+            "core.lineups": [{"team_id": team(n), "side": side, "formation": "4-3-3"} for n, side in ((home, "home"), (away, "away"))],
+            "core.lineup_players": [{"team_id": team(n), "player_id": player(n, k), "is_starter": k < 11 and not (n == home and k in out),
+                                     "position_id": 11 if k == 0 else 30 + 10 * (k // 4) + k % 4 * 2}
+                                    for n in (home, away) for k in range(bench)]}))
+
+    def versions(self):
+        return dict(self.db.execute("SELECT resource_kind::text || resource_id, version FROM ops.resource_versions").fetchall())
+
+    def cohorts_queued(self):
+        return self.one("SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind = 'cohort'")
+
+    def test_wr35_a_line_up_before_the_match_tells_its_readers_and_recalculates_nothing(self):
+        home, away, r = self.next_match()
+        mid = self.mid(home, away)
+        self.db.execute("DELETE FROM ops.dirty_scopes WHERE scope_kind = 'cohort'")
+        for status in ("not_started", "in_play", "postponed"):
+            self.save(home, away, r, None, None, status)
+            for out in ((1,), (2,), (3, 4)):
+                with self.subTest(status=status, out=out):
+                    before = self.versions()
+                    self.assertTrue(self.eleven(mid, out=out))
+                    after = self.versions()
+                    for resource in (f"match{mid}", f"competition_season{self.cs}", "home1", f"team{self.club(home)}", f"team{self.club(away)}"):
+                        self.assertGreater(after[resource], before.get(resource, 0), resource)
+                    self.assertEqual((self.queued(), self.cohorts_queued()), ({}, 0))
+            self.assertSettled()
+
+    def test_wr35_the_whistle_counts_the_last_line_up_read_before_it(self):
+        home, away, _ = self.next_match()
+        mid = self.mid(home, away)
+
+        def starts(k):
+            return self.one("""SELECT coalesce(sum(starts), 0) FROM agg.player_season_stats WHERE competition_season_id = %s AND player_id =
+                (SELECT entity_id FROM core.provider_ids WHERE entity_type = 'player' AND provider_key = %s)""", self.cs, player(home, k))
+
+        held = starts(1), starts(2)
+        self.eleven(mid, out=(2,))
+        self.eleven(mid, out=(1,))
+        self.assertEqual(self.drain(), [])
+        self.whistle()
+        self.assertEqual(self.queued(), {"team_season": 2, "player_season": 2 * SQUAD})
+        self.drain()
+        self.assertEqual((starts(1), starts(2)), (held[0], held[1] + 1))
+        self.assertSettled()
+
+    def test_wr35_a_line_up_of_a_match_that_counts_is_recalculated(self):
+        for status in ("finished", "awarded"):
+            with self.subTest(status=status), self.db.transaction(force_rollback=True):
+                home, away, r = self.next_match()
+                mid = self.save(home, away, r, 3, 0, status)
+                self.drain()
+                self.eleven(mid)
+                self.assertEqual(self.queued(), {"team_season": 2, "player_season": 2 * SQUAD})
+                self.drain()
+                self.assertSettled()
+
+    def test_wr35_a_result_taken_back_then_given_again(self):
+        """The line-up changes while the match counts for nothing: what it had given is withdrawn, then counted anew."""
+        home, away, r = self.next_match()
+        mid = self.mid(home, away)
+        self.eleven(mid)
+        self.whistle()
+        self.statistics(mid)
+        self.drain()
+        for status in ("suspended", "not_started", "postponed", "canceled"):
+            with self.subTest(status=status), self.db.transaction(force_rollback=True):
+                self.save(home, away, r, None, None, status)
+                self.eleven(mid, out=(5,), bench=SQUAD - 2)
+                self.drain()
+                self.assertSettled()
+                self.eleven(mid, out=(6, 7))
+                self.whistle()
+                self.drain()
+                self.assertSettled()
+
+    def test_wr35_any_life_of_matches_to_come_leaves_every_figure_right(self):
+        """Line-ups, statuses, results, statistics and passes of the calculator in any order: whenever its queue is empty, a
+        whole pass finds nothing to change."""
+        from vega.store import StoreError
+
+        for seed in range(int(os.environ.get("VEGA_LIVES", "6"))):
+            rng = random.Random(seed)
+            with self.subTest(seed=seed), self.db.transaction(force_rollback=True):
+                games = [self.next_match(n) for n in range(4)]
+                for _ in range(24):
+                    home, away, r = rng.choice(games)
+                    mid = self.mid(home, away)
+                    act = rng.randrange(10)
+                    if act < 5:
+                        try:
+                            self.eleven(mid, out=tuple(rng.sample(range(11), rng.randrange(4))), bench=SQUAD - rng.randrange(4),
+                                        coverage="unavailable" if rng.randrange(9) == 0 else "ok")
+                        except StoreError as error:  # refused, nothing written: an empty answer never replaces a finished match's
+                            self.assertEqual(str(error), "EMPTY_AFTER_OBSERVATION")
+                    elif act < 8:
+                        status = rng.choice(("in_play", "finished", "finished", "finished", "suspended", "postponed", "not_started", "awarded", "canceled"))
+                        played = status in ("finished", "awarded", "in_play")
+                        self.save(home, away, r, *((rng.randrange(4), rng.randrange(3)) if played else (None, None)), status)
+                    elif act < 9 and self.one("SELECT status::text FROM core.matches WHERE id=%s", mid) == "finished":
+                        self.statistics(mid)
+                    else:
+                        self.drain()
+                self.drain()
+                self.assertSettled()
+
+
 class RestartAndRaceTest(League):
     """What another connection or a killed process leaves: these tests commit, each on a league of its own."""
 
@@ -611,7 +735,7 @@ class RestartAndRaceTest(League):
         return save
 
     def test_wr30_a_whistle_at_any_moment_of_a_pass_of_the_same_clubs(self):
-        """The line-ups queued the two clubs; the final score comes while they are calculated."""
+        """The two clubs and their players are queued; the final score comes while they are calculated."""
         from vega import calculator, preview_insights
 
         for n, at in enumerate((calculator.PLAYER_SQL, calculator.TEAM_SQL, calculator.TEAM_STALE_SQL, calculator.TABLE_BEHIND_SQL,
@@ -620,6 +744,7 @@ class RestartAndRaceTest(League):
                 home, away, r = self.next_match(n)
                 self.save(home, away, r, 1, 0, "in_play")
                 self.lineups(self.mid(home, away))
+                self.ask(home, away)
                 played = self.table()[self.club(home)]
                 self.assertGreater(calculator.process_dirty(self.interrupted(at, self.elsewhere(n))), 0)
                 self.assertEqual(self.queued(), {"team_season": 2, "player_season": 2 * SQUAD})  # marked again meanwhile

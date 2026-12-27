@@ -14,7 +14,6 @@ const MANIFEST = {
     compactReads: { home: true, player: true, club: true, players: true, clubs: true },
     versionedReads: { home: true, player: true, club: true, clubs: true },
     actorSummary: true,
-    resolvedMedia: true,
   },
   competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
   seasons: [{ id: "2026/2027", chunks: [] }],
@@ -54,7 +53,6 @@ test("LOT1C-1: prepareEntityBootstrap handles player/club/match, Agonetic-native
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "75", actor: { kind: "player", id: "p_v0000123" }, complete: true },
-        media: { "asset-1": "https://cdn.test/p.png" },
         data: {
           competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
           matches: [
@@ -318,11 +316,10 @@ test("LOT1C-4: og-cards renders 1200x630 landscape cards for player/club/match a
 
 test("LOT1C-6: actor bootstrap handles multi-page pagination without seeding page 1 as complete", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
-  const prodManifest = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, resolvedMedia: false } };
 
   // Case A: 2 pages -> fetches page 2 and merges both pages cleanly
   const twoPageFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       const page = Number(new URL(url, "https://api.test").searchParams.get("page") || "1");
       return {
@@ -365,14 +362,14 @@ test("LOT1C-6: actor bootstrap handles multi-page pagination without seeding pag
   const mergedBoot = await prepareEntityBootstrap("player", new URLSearchParams("id=p_2e0FPo"), twoPageFetch, Date.parse("2026-11-29T12:00:00Z"));
   const expectedKey = actorReadKey(
     "player",
-    actorReadParams(prodManifest, "player", { id: "p_2e0FPo", season: "2026/2027", leagues: "all", include: "" }),
+    actorReadParams(MANIFEST, "player", { id: "p_2e0FPo", season: "2026/2027", leagues: "all", include: "" }),
   );
   assert.equal(mergedBoot.resources[expectedKey]?.appearances?.length, 2, "must merge page 1 and page 2 appearances");
   assert.equal(mergedBoot.entityReady.seo.goals, 4, "SEO goals must reflect all merged pages");
 
   // Case B: > 4 pages -> must NOT seed actorReadKey as complete and must null partial season totals
   const bigPageFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "77", actor: { kind: "player", id: "p_2e0FPo" } },
@@ -438,12 +435,11 @@ test("LOT1C-8: match JSON-LD startDate uses ISO timeUtc directly without double 
   assert.equal(ld.startDate, "2026-11-28T19:45:00Z");
 });
 
-test("LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT when resolvedMedia is false", async () => {
+test("LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
-  const prodManifest = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, resolvedMedia: false } };
   const playerReads = [];
   const fetchImpl = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       playerReads.push(url);
       return {
@@ -467,9 +463,8 @@ test("LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT when resol
 
 test("LOT1C-10: player season grade stays separate from power ranking score", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
-  const prodManifest = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, resolvedMedia: false } };
   const fetchImpl = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "77" },
@@ -495,11 +490,10 @@ test("LOT1C-10: player season grade stays separate from power ranking score", as
 
 test("LOT1C-11: season summaries count strictly finished matches and include finished fixtures without detail records", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
-  const prodManifest = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, resolvedMedia: false } };
 
   // Player: 1 finished (1 goal, gradeZ 0), 1 in_play with live score (2 goals, gradeZ 4), 1 missing match record (3 goals)
   const playerFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "77" },
@@ -531,7 +525,7 @@ test("LOT1C-11: season summaries count strictly finished matches and include fin
 
   // Club: 1 finished fixture NOT in matches (3-0), 1 in_play match in matches (1-0)
   const clubFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/club?")) {
       return {
         meta: { generation: "77" },
@@ -583,11 +577,10 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
     assert.doesNotMatch(text, /Europ[ae]|Европа/u);
   }
 
-  const prodManifest = { ...MANIFEST, capabilities: { ...MANIFEST.capabilities, resolvedMedia: false } };
 
   // Case 1: finished appearance with goals=2, minutes=90, but assists/xg/xa unobserved (null/undefined)
   const unobservedFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "77" },
@@ -620,7 +613,7 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
 
   // Case 2: explicitly observed 0 goals, 0 assists, 0 xg
   const zeroFetch = async (url) => {
-    if (url.startsWith("/api/dashboard/manifest")) return prodManifest;
+    if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
     if (url.startsWith("/api/read/player?")) {
       return {
         meta: { generation: "77" },

@@ -1,4 +1,4 @@
-"""Operational failure modes for A, B and D.
+"""The service logins and the evidence archive of the forecast ledger.
 
 An absent password must not create or rotate a service. Refuse elevated,
 cross-group or directly privileged logins even on re-provisioning. Exercise
@@ -8,26 +8,17 @@ An S3 winner is permanent. A retry must distinguish absence, denied reads,
 transport damage and a divergent winner. A new valid S3 checksum cannot
 authenticate a changed receipt, input or daily digest. Mirror only verified
 bytes, preserving the original publication clock after a failed transaction.
-
-No imported Python, pickle, unlisted file, symlink, alternate CLI root, pin
-drift, bad verifier exit or incomplete/non-finite replay may pass startup.
-The ECS service must stay up after verification with a read-only release,
-bounded resources, isolated secrets and append-only archive permissions.
 """
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
-import importlib.util
 import io
 import json
 import os
 from pathlib import Path
-import socket
-import subprocess
 import sys
-import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -40,16 +31,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "backend/tests"))
 
-from ml_matchnet_release import PIN, UV_RUNNER
 from test_db_guardrails import READABLE, EVALUATOR
-from test_ml_matchnet_v51 import fake_files
 from test_ml_prospective_ledger import ProspectiveLedgerFixture
-from vega import migrate, ml_archive as archive, ml_ledger as ledger, ml_matchnet_bundle as bundle
+from vega import migrate, ml_archive as archive, ml_ledger as ledger
 from vega.ml_registry import canonical_manifest_bytes as wire
 
-RUNTIME = ROOT / "infra/ml_matchnet"
-ENTRY = RUNTIME / "entrypoint.py"
-TEMPLATE = ROOT / "infra/aws/ml_matchnet_shadow.yaml"
 ROLES = ("release_admin", "observation_collector", "inference", "writer", "evaluator", "receipt_verifier")
 BUCKET = "vega-immutable-test"
 DSN = os.getenv("VEGA_V2_AGG_TEST_DSN")
@@ -278,240 +264,6 @@ class ServiceLogins(ProspectiveLedgerFixture):
             day = result["issued_at"].date()
             digest = ledger.export_daily_ledger_digest(evaluator, for_date=day, archive=self.archive)
             self.assertEqual(digest, archive.verify_daily_digest(self.archive, day))
-
-
-class RuntimeTests(unittest.TestCase):
-    def setUp(self):
-        work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.root, stage, self.pin = fake_files(work)
-        self.replay = json.loads(stage.read_bytes())["replay"]
-        self.env = {"VEGA_MATCHNET_BUNDLE_ROOT": str(self.root), "VEGA_MATCHNET_MANIFEST_SHA256": self.pin,
-                    "PYTHONPATH": str(self.root), "V2_ML_EVALUATOR_PASSWORD": "never pass to model"}
-        self.enterContext(patch.dict(os.environ, self.env))
-        spec = importlib.util.spec_from_file_location("entrypoint", ENTRY)
-        self.entry = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.entry)
-        self.assertEqual(self.entry.MANIFEST_SHA256, PIN)
-        self.entry.MANIFEST_SHA256 = self.pin
-        self.enterContext(patch.object(self.entry, "python_version", return_value=(3, 12)))
-        self.version = self.enterContext(patch.object(self.entry.metadata, "version",
-                                                     side_effect=bundle.MATCHNET_V51_RUNTIME_PINS.__getitem__))
-        self.child = self.enterContext(patch.object(self.entry.subprocess, "run"))
-        self.child.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.replay))
-        self.ledger = work / "ledger"
-        self.source = work / "in.json"
-        self.source.write_bytes(b"{}")
-        self.paths = ["--ledger", str(self.ledger), "--input", str(self.source)]
-
-    def test_hash_before_import_including_undeclared_bytecode_and_symlinks(self):
-        for key in ("VEGA_MATCHNET_BUNDLE_ROOT", "VEGA_MATCHNET_MANIFEST_SHA256"):
-            with patch.dict(os.environ, {key: ""}), self.assertRaises(ValueError):
-                self.entry.run(["verify"])
-        with patch.dict(os.environ, {"VEGA_MATCHNET_MANIFEST_SHA256": "0"*64}), self.assertRaises(ValueError):
-            self.entry.run(["issue", *self.paths])
-        for name in ("release.json", "predictor.pkl", "programs/p02_vega_matchnet/v5_1/shadow.py"):
-            path = self.root / name
-            raw = path.read_bytes()
-            path.write_bytes(raw + b" ")
-            with self.assertRaises(ValueError):
-                self.entry.run(["healthcheck"])
-            path.write_bytes(raw)
-        extra = self.root / "startup.pyc"
-        extra.write_bytes(b"surprise")
-        with self.assertRaises(ValueError):
-            self.entry.run(["verify"])
-        extra.unlink()
-        (self.root / "outside").symlink_to(self.root.parent)
-        with self.assertRaises(ValueError):
-            self.entry.run(["verify"])
-        self.child.assert_not_called()
-
-    def test_wrong_installed_pins_or_python_never_start_the_child(self):
-        with patch.object(self.entry, "python_version", return_value=(3, 14)), self.assertRaises(ValueError):
-            self.entry.run(["verify"])
-        self.version.side_effect = lambda name: "0" if name == "lightgbm" else bundle.MATCHNET_V51_RUNTIME_PINS[name]
-        with self.assertRaises(ValueError):
-            self.entry.run(["verify"])
-        self.child.assert_not_called()
-
-    def test_strict_verification_precedes_each_operation_and_filters_credentials(self):
-        data = {"match_id": "42", "horizon": "J2"}
-        self.source.write_bytes(wire(data))
-
-        def child(argv, **kwargs):
-            mode = argv[argv.index("-m") + 2]
-            result = {"match_id": "42", "max_abs": 0.}
-            if mode == "verify":
-                result = self.replay
-            elif mode == "issue":
-                # The CLI must never write under the published records path.
-                private = Path(argv[argv.index("--ledger") + 1])
-                self.assertNotEqual(private, self.ledger)
-                result = dict(data, status="issued", release=self.pin, archive=hashlib.sha256(wire(data)).hexdigest())
-                key = hashlib.sha256(wire(["42", "J2"])).hexdigest()
-                (private / "records").mkdir(exist_ok=True, parents=True)
-                (private / "records" / (key + ".json")).write_bytes(
-                    wire(dict(record=result, sha256=hashlib.sha256(wire(result)).hexdigest())) + b"\n")
-            return subprocess.CompletedProcess(argv, 0, json.dumps(result))
-
-        for command in ("verify", "healthcheck", "issue", "replay", "settle"):
-            self.child.reset_mock()
-            self.child.side_effect = child
-            args = [] if command in ("verify", "healthcheck") else self.paths
-            self.entry.run([command, *args])
-            calls = self.child.call_args_list
-            self.assertEqual(len(calls), 2 if args else 1)
-            for call, mode in zip(calls, ["verify", command]):
-                argv = call.args[0]
-                self.assertIn("-B", argv)
-                self.assertEqual(argv[argv.index("-m")+1:][:2], ["programs.p02_vega_matchnet.v5_1.shadow", mode])
-                self.assertEqual(argv[argv.index("--digest")+1], self.pin)
-                self.assertEqual(call.kwargs["cwd"], self.root)
-                self.assertFalse({"V2_ML_EVALUATOR_PASSWORD", "PYTHONPATH"} & call.kwargs["env"].keys())
-        with self.assertRaises(ValueError):
-            self.entry.run(["issue", "--ledger", str(self.root / "records"), "--input", str(self.source)])
-
-    def test_bad_exit_malformed_incomplete_or_inexact_replay_stops_dispatch(self):
-        for code, output in [(1, json.dumps(self.replay)), (0, "noise"), (0, "{}"),
-                             (0, json.dumps(dict(self.replay, n=1))),
-                             (0, json.dumps(dict(self.replay, max_abs={}))),
-                             *((0, json.dumps(dict(self.replay, max_abs=dict(self.replay["max_abs"], archive_J2=x))))
-                               for x in (True, float("nan"), -1., 1e-10))]:
-            self.child.reset_mock()
-            self.child.return_value = subprocess.CompletedProcess([], code, output)
-            with self.assertRaises(ValueError):
-                self.entry.run(["issue", *self.paths])
-            self.child.assert_called_once()
-        self.child.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(r))
-                                  for r in (self.replay, {"match_id": "42", "max_abs": 1e-16})]
-        with self.assertRaises(ValueError):
-            self.entry.run(["replay", *self.paths])
-
-    def test_service_rejects_unsigned_and_wrong_key_requests_without_child(self):
-        from vega import ml_runtime
-        sock = self.root.parent / "runner.sock"
-        key = os.urandom(32)
-        with self.entry.server(self.root, self.ledger, sock, secret=key) as server:
-            worker = threading.Thread(target=server.serve_forever)
-            worker.start()
-            try:
-                with self.assertRaises((ValueError, OSError, archive.ArchiveIntegrityError)):
-                    ml_runtime.SocketAdapter(sock, secret=os.urandom(32), timeout_seconds=2)
-                for command in ("settle", "issue", "replay"):
-                    with socket.socket(socket.AF_UNIX) as client:
-                        client.settimeout(3)
-                        client.connect(str(sock))
-                        client.sendall(wire(dict(command=command, input={"match_id": "42"})) + b"\n")
-                        with client.makefile("rb") as stream:
-                            self.assertIn("error", json.loads(stream.readline()))
-                self.child.assert_not_called()
-            finally:
-                server.shutdown()
-                worker.join()
-
-
-class FrozenRuntimeTests(unittest.TestCase):
-    @unittest.skipUnless(os.getenv("VEGA_MATCHNET_V51_BUNDLE_ROOT"), "requires real frozen MatchNet bundle")
-    def test_real_frozen_release_in_isolated_process(self):
-        python = os.getenv("VEGA_MATCHNET_V51_PYTHON")
-        runner = [python] if python else UV_RUNNER
-        env = dict(os.environ, VEGA_MATCHNET_BUNDLE_ROOT=os.environ["VEGA_MATCHNET_V51_BUNDLE_ROOT"],
-                   VEGA_MATCHNET_MANIFEST_SHA256=PIN)
-        proc = subprocess.run([*runner, "-I", "-B", str(ENTRY), "verify"], text=True,
-                              capture_output=True, timeout=240, env=env)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        replay = json.loads(proc.stdout)
-        self.assertEqual(replay["n"], 32732)
-        self.assertLess(max(replay["max_abs"].values()), 1e-10)
-
-
-class InfrastructureTests(unittest.TestCase):
-    def test_separate_image_and_immutable_service(self):
-        self.assertEqual((RUNTIME / "requirements.txt").read_text().splitlines(),
-                         ["numpy==2.5.5", "scipy==1.18.1", "lightgbm==4.7.0"])
-        self.assertNotRegex((ROOT / "backend/requirements.txt").read_text().lower(), r"lightgbm|scipy|torch")
-        image = (RUNTIME / "Dockerfile").read_text()
-        self.assertIn("FROM python:3.12-slim", image)
-        self.assertIn("libgomp1", image)
-        self.assertIn("USER 10001", image)
-        self.assertIn('ENTRYPOINT ["python", "-I", "-B", "/app/entrypoint.py"]', image)
-        template = TEMPLATE.read_text()
-        for token in ("AWS::ECS::Service", "AWS::ECS::TaskDefinition", "AWS::S3::BucketPolicy",
-                      "ObjectLockEnabled: true", "Mode: COMPLIANCE", "s3:if-none-match", "V2_ML_INFERENCE",
-                      "VEGA_MATCHNET_BUNDLE_ROOT", "VEGA_MATCHNET_MANIFEST_SHA256", PIN):
-            self.assertIn(token, template)
-        self.assertNotRegex(template.lower(), r"vega_collect|vega_calc|v2_collect|v2_calc|password-\*|master-secret")
-
-    def test_parse_fargate_resources_and_limits_on_secret_and_archive_actions(self):
-        from test_vague3_infra_optimisations import yaml
-        if yaml is None:
-            self.skipTest("PyYAML unavailable, cfn-lint runs in the infra job")
-        from test_vague3_infra_optimisations import _CfnYaml11Loader
-        template = yaml.load(TEMPLATE.read_text(), Loader=_CfnYaml11Loader)
-        resources = template["Resources"]
-
-        def props(name):
-            return resources[name]["Properties"]
-
-        bucket = props("ArchiveBucket")
-        self.assertEqual(resources["ArchiveBucket"]["DeletionPolicy"], "Retain")
-        self.assertEqual(resources["ArchiveBucket"]["UpdateReplacePolicy"], "Retain")
-        self.assertTrue(all(bucket["PublicAccessBlockConfiguration"].values()))
-        self.assertEqual(len(bucket["PublicAccessBlockConfiguration"]), 4)
-        self.assertEqual(bucket["VersioningConfiguration"], {"Status": "Enabled"})
-        self.assertEqual(bucket["ObjectLockConfiguration"]["Rule"]["DefaultRetention"]["Mode"], "COMPLIANCE")
-        self.assertIn("AES256", str(bucket["BucketEncryption"]))
-        denies = props("ArchivePolicy")["PolicyDocument"]["Statement"]
-        self.assertTrue(all(s["Effect"] == "Deny" for s in denies))
-        self.assertIn("s3:DeleteObject", str(denies))
-        self.assertIn("s3:if-none-match", str(denies))
-        service = props("Service")
-        self.assertEqual(service["LaunchType"], "FARGATE")
-        self.assertEqual(template["Parameters"]["DesiredCount"]["Default"], 0)
-        task = props(service["TaskDefinition"]["!Ref"])
-        self.assertEqual((task["Cpu"], task["Memory"], task["NetworkMode"]), ("2048", "4096", "awsvpc"))
-        self.assertEqual(task["TaskRoleArn"], {"!GetAtt": "WriterRole.Arn"})
-        container, scheduler = task["ContainerDefinitions"]
-        self.assertIn("vega.ml_scheduler", scheduler["EntryPoint"])
-        self.assertIn("HEALTHY", str(scheduler["DependsOn"]))
-        self.assertNotIn("PortMappings", str(task))
-        self.assertEqual(container["MountPoints"], scheduler["MountPoints"])
-        # Cold replay must have a writable, task-local directory even when
-        # the worker's root filesystem is read-only and EFS is authoritative.
-        self.assertTrue(scheduler["ReadonlyRootFilesystem"])
-        self.assertIn({"Name": "TMPDIR", "Value": "/work"}, scheduler["Environment"])
-        self.assertIn({"SourceVolume": "work", "ContainerPath": "/work", "ReadOnly": False},
-                      scheduler["MountPoints"])
-        self.assertIn("EFSVolumeConfiguration", str(task["Volumes"]))
-        self.assertIn("TransitEncryption", str(task["Volumes"]))
-        for part in (container, scheduler):
-            self.assertIn("/work/matchnet.sock", str(part["Command"]))
-            self.assertTrue(part["Essential"])
-        self.assertEqual({s["Name"] for s in scheduler["Secrets"]}, {
-            "V2_ML_INFERENCE_DATABASE_URL", "V2_ML_WRITER_DATABASE_URL", "V2_ML_RECEIPT_VERIFIER_DATABASE_URL",
-            "V2_ML_RECEIPT_KEY_HEX", "V2_ML_SOCKET_KEY_HEX"})
-        self.assertNotIn("--local", str(scheduler))
-        self.assertNotIn("evaluator", str(scheduler).lower())
-        self.assertEqual(props("ExportSchedule")["State"]["!If"][-1], "DISABLED")
-        self.assertTrue(container["ReadonlyRootFilesystem"])
-        self.assertIn("serve", container["Command"])
-        self.assertIn("healthcheck", container["HealthCheck"]["Command"])
-        self.assertEqual([x["Name"] for x in container["Secrets"]], ["V2_ML_SOCKET_KEY_HEX"])
-        for role, prefixes in (("InferenceRole", set()), ("WriterRole", {"inputs", "receipts", "matchnet/receipts", "matchnet/staging"}),
-                               ("EvaluatorRole", {"daily-digests", "replay-results"})):
-            statements = [s for p in props(role)["Policies"] for s in p["PolicyDocument"]["Statement"]]
-            self.assertNotIn("ssm:", str(statements))
-            actual = set()
-            for statement in statements:
-                self.assertEqual(statement["Effect"], "Allow")
-                actions = statement["Action"]
-                self.assertLessEqual(set(actions), {"s3:ListBucket", "s3:GetObject", "s3:PutObject", "elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"})
-                if "s3:PutObject" in actions:
-                    for resource in statement["Resource"]:
-                        value = resource["!Sub"]
-                        self.assertTrue(value.startswith("${ArchiveBucket.Arn}/"))
-                        actual.add(value.split("/", 1)[1].removesuffix("/*"))
-            self.assertEqual(actual, prefixes)
 
 
 if __name__ == "__main__":

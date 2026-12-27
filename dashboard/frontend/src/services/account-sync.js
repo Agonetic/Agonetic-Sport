@@ -12,6 +12,7 @@
  *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
+import { CHANGES_TYPE, changesOf } from "./account-changes.js";
 import {
   mergeFirstSignIn,
   mergeThreeWay,
@@ -26,6 +27,8 @@ export const MERGED_KEY = "vega.account.merged.v1";
  */
 export const UNSENT_KEY = "vega.account.unsent.v1";
 const ROUNDS = 3;
+/** A save under it outlives its page (browsers take up to 64 KB for that); over it, it goes as changes. */
+const LONG = 20000;
 
 /** A refusal or failure of /api/account: `status` (0 when unreachable), `code`, `message`, `retry`, `revision`. */
 export class AccountApiError extends Error {
@@ -56,12 +59,20 @@ export function createAccountApi({
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
   base = "/api/account",
 } = {}) {
-  async function call(method, path, { body, ifMatch } = {}) {
+  async function call(
+    method,
+    path,
+    {
+      body,
+      ifMatch,
+      content = body === undefined ? undefined : JSON.stringify(body),
+      type = "application/json",
+    } = {},
+  ) {
     const headers = { accept: "application/json" };
-    if (method !== "GET") headers["content-type"] = "application/json";
+    if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
       headers["if-match"] = String(ifMatch);
-    const content = body === undefined ? undefined : JSON.stringify(body);
     let response;
     try {
       response = await fetchImpl(`${base}${path}`, {
@@ -69,7 +80,7 @@ export function createAccountApi({
         headers,
         body: content,
         // A save sent while the page is being left still arrives; browsers take up to 64 KB for it.
-        ...(method === "PUT" && content.length < 20000
+        ...(method === "PUT" && content.length < LONG
           ? { keepalive: true }
           : {}),
         cache: "no-store",
@@ -87,6 +98,29 @@ export function createAccountApi({
     if (!response.ok) throw new AccountApiError(response.status, data);
     return data;
   }
+  let takesChanges = true;
+  /**
+   * `from`: the contract the account holds at that revision, when it is known. Long lists then go as what changed in
+   * them. Refused (another release answers, the lists are not the ones it holds), nothing was saved: they go whole.
+   */
+  async function putPreferences(contract, revision, from) {
+    const content = JSON.stringify(contract);
+    if (takesChanges && from && revision && content.length >= LONG)
+      try {
+        return await call("PUT", "/preferences", {
+          body: changesOf(from, contract),
+          type: CHANGES_TYPE,
+          ifMatch: revision,
+        });
+      } catch (error) {
+        const { status } = error;
+        // No session, another device's save, an erased account, no clear answer: the same whichever way it is sent.
+        if (status < 400 || status >= 500 || [401, 409, 410].includes(status))
+          throw error;
+        takesChanges = false;
+      }
+    return call("PUT", "/preferences", { content, ifMatch: revision });
+  }
   return {
     session: () => call("POST", "/session"),
     completeOnboarding: () => call("POST", "/onboarding"),
@@ -98,8 +132,7 @@ export function createAccountApi({
     checkout: (order) => call("POST", "/checkout", { body: order }),
     portal: (change) => call("POST", "/portal", { body: change }),
     getPreferences: () => call("GET", "/preferences"),
-    putPreferences: (contract, revision) =>
-      call("PUT", "/preferences", { body: contract, ifMatch: revision }),
+    putPreferences,
     exportData: () => call("GET", "/export"),
     erase: () => call("DELETE", ""),
   };
@@ -299,8 +332,13 @@ export function createAccountAdapter({
   function report(error) {
     status("stopped", error?.message || "La synchronisation s'est arrêtée.");
   }
-  const put = async (contract, ifMatch) => {
-    const answer = await api.putPreferences(contract, ifMatch ?? undefined);
+  /** `over`: the contract the account holds at `ifMatch`. */
+  const put = async (contract, ifMatch, over) => {
+    const answer = await api.putPreferences(
+      contract,
+      ifMatch ?? undefined,
+      over ?? undefined,
+    );
     base = contract;
     revision = Number.isSafeInteger(answer?.revision) ? answer.revision : null;
   };
@@ -345,7 +383,7 @@ export function createAccountAdapter({
         return theirs;
       }
       try {
-        await put(merged, revision);
+        await put(merged, revision, theirs);
       } catch (failure) {
         if (stale(failure) && round < ROUNDS) continue;
         throw failure;
@@ -358,14 +396,15 @@ export function createAccountAdapter({
   async function saveOnce(contract) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
     let sending = contract,
-      from = base;
+      from = base,
+      over = base;
     const { sent, lost } = unsent,
       known = { base, revision, sent, lost },
       onItsWay = { sent: contract, lost: lost ?? sent };
     keep({ mine: contract, ...onItsWay });
     for (let round = 0; ; round++) {
       try {
-        await put(sending, revision);
+        await put(sending, revision, over);
         const mine =
           sending === contract
             ? unsent.mine
@@ -378,13 +417,15 @@ export function createAccountAdapter({
       }
       const held = await api.getPreferences();
       revision = Number.isSafeInteger(held?.revision) ? held.revision : null;
+      over = null;
       if (held?.contract == null) continue; // emptied there: written as it is
       if (!readable(held.contract))
         throw new Error(
           `Version de préférences non reconnue : ${held.contract?.v}.`,
         );
-      if (round === 0) from = shared(known, validateContract(held.contract));
-      sending = mergeThreeWay(from, contract, held.contract);
+      over = validateContract(held.contract);
+      if (round === 0) from = shared(known, over);
+      sending = mergeThreeWay(from, contract, over);
       keep(onItsWay);
     }
   }

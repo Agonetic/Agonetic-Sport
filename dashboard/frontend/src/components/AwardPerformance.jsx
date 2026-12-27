@@ -1,5 +1,5 @@
 "use client";
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
 import { formatDayMonthIso } from "../i18n/details-client.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
@@ -20,7 +20,7 @@ import { Panel, fmt } from "./RatingBoard.jsx";
 function useSeason(f, player, before) {
   const season = f.season,
     generation = compactGeneration(f.manifest);
-  return useResource(
+  const read = useResource(
     `award-stats:${season}:${player}:${generation}:${before || ""}`,
     async ({ signal }) => {
       const { pages } = await readCompactPages(
@@ -54,6 +54,15 @@ function useSeason(f, player, before) {
     },
     Boolean(player && season),
   );
+  // A new publication asks for the same figures again: the last ones stay on screen until its answer.
+  const shown = [season, player, before].join(),
+    last = useRef(null);
+  useEffect(() => {
+    if (read.value) last.current = { shown, value: read.value };
+  }, [read.value, shown]);
+  return !read.value && last.current?.shown === shown
+    ? { ...read, value: last.current.value, error: undefined }
+    : read;
 }
 
 function RoleProfile({ player, season }) {

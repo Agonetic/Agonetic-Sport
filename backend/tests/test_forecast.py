@@ -118,6 +118,102 @@ class ForecastTest(unittest.TestCase):
         self.assertAlmostEqual(found[1], -0.05, delta=0.03)
         self.assertEqual(forecast.fit_form(cases[:forecast.MIN_FIT - 1], MODEL), (0.0, 0.0))  # too few matches with two forms
 
+    def test_the_fits_on_columns_are_the_loops_they_replaced_to_the_last_digit(self):
+        # The loops of before the columns, kept here as the reference.
+        from math import exp, log, sqrt
+
+        def peak(function, a=-1.0, b=1.0):
+            ratio = (sqrt(5) - 1) / 2
+            c, d = b - ratio * (b - a), a + ratio * (b - a)
+            fc, fd = function(c), function(d)
+            while b - a > 1e-5:
+                if fc > fd:
+                    b, d, fd = d, c, fc
+                    c = b - ratio * (b - a)
+                    fc = function(c)
+                else:
+                    a, c, fc = c, d, fd
+                    d = a + ratio * (b - a)
+                    fd = function(d)
+            return (a + b) / 2
+
+        def form(cases, model):
+            (ah, bh), (aa, ba) = model["home"], model["away"]
+
+            def likelihood(weights):
+                total = 0.0
+                for d, xg, luck, scored, conceded in cases:
+                    x = d + weights[0] * xg + weights[1] * luck
+                    zh, za = ah + bh * x, aa - ba * x
+                    total += scored * zh - exp(zh) + conceded * za - exp(za)
+                return total
+
+            weights = [0.0, 0.0]
+            for _ in range(4):
+                for i in (0, 1):
+                    weights[i] = peak(lambda value: likelihood(weights[:i] + [value] + weights[i + 1:]))
+            return tuple(weights)
+
+        def model_of(matches):
+            home = forecast.fit_poisson([(hs, 1.0, forecast.delta(eh, ea, n)) for eh, ea, n, hs, _ in matches])
+            away = forecast.fit_poisson([(as_, 1.0, -forecast.delta(eh, ea, n)) for eh, ea, n, _, as_ in matches])
+            model = {"home": home, "away": away, "rho": 0.0, "matches": len(matches)}
+            pre = [(*forecast.rates(model, eh, ea, n), hs, as_) for eh, ea, n, hs, as_ in matches]
+
+            def likelihood(rho):
+                total = 0.0
+                for lh, la, hs, as_ in pre:
+                    if hs <= 1 and as_ <= 1:
+                        t = forecast.tau(hs, as_, lh, la, rho)
+                        if t <= 0.0:
+                            return float("-inf")
+                        total += log(t)
+                    t00, t01, t10, t11 = (max(0.0, forecast.tau(i, j, lh, la, rho)) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1)))
+                    z = 1.0 + exp(-lh) * exp(-la) * ((t00 - 1.0) + la * (t01 - 1.0) + lh * (t10 - 1.0) + lh * la * (t11 - 1.0))
+                    if z <= 0.0:
+                        return float("-inf")
+                    total -= log(z)
+                return total
+
+            model["rho"] = max(forecast.RHO_GRID, key=likelihood)
+            return model
+
+        rng = random.Random(8)
+        drawn = lambda mean: next(k for k in range(99) if rng.random() > mean / (mean + 1))
+        for count, spread in ((500, 80), (700, 0), (900, 500), (8193, 150)):
+            matches = [(rng.gauss(1600, spread), rng.gauss(1600, spread), rng.random() < 0.2, drawn(1.5), drawn(1.1)) for _ in range(count)]
+            model = model_of(matches)
+            self.assertEqual(repr(forecast.fit(matches)), repr(model))  # repr: every digit, and the types
+            for gap in (0.8, 1e-12, 1e-13, 0.0):  # so small that the last digits of the exact sums decide
+                cases = [(forecast.delta(*m[:3]), rng.gauss(0, gap), rng.gauss(0, gap), *m[3:]) for m in matches[:900]]
+                self.assertEqual(repr(forecast.fit_form(cases, model)), repr(form(cases, model)))
+        # A score a correction cannot give (an expected 0-0 at six goals a side) rules that correction out, and only it.
+        self.assertEqual(repr(forecast.fit(matches + [(2600.0, 1600.0, False, 0, 0), (1600.0, 2600.0, False, 0, 0)] * 9)),
+                         repr(model_of(matches + [(2600.0, 1600.0, False, 0, 0), (1600.0, 2600.0, False, 0, 0)] * 9)))
+        # A form is form_of() the club's last matches.
+        rows = [(*rng.sample(range(6), 2), rng.randrange(5), rng.randrange(5), *((None, None) if rng.random() < 0.2 else (rng.random() * 3, rng.random() * 3)))
+                for _ in range(300)]
+        played = {}
+        before, present = forecast.with_forms(rows)
+        for (home, away, hg, ag, hx, ax), forms in zip(rows, before):
+            self.assertEqual(repr(forms), repr(tuple(forecast.form_of(played.get(c, [])[-forecast.FORM_MATCHES:]) for c in (home, away))))
+            if hx is not None:
+                played.setdefault(home, []).append((hx - ax, hg - ag))
+                played.setdefault(away, []).append((ax - hx, ag - hg))
+        self.assertEqual(present, {c: forecast.form_of(m[-forecast.FORM_MATCHES:]) for c, m in played.items()})
+
+    def test_two_sums_too_close_to_tell_are_compared_exactly(self):
+        asked = []
+        exact = lambda x: asked.append(x) or {"a": 1.0, "b": 1.0 + 2**-52, "c": 2.0}[x]
+        higher = forecast._higher(lambda x: ({"a": 1.0, "b": 1.0, "c": 2.0}[x], 1e-9), exact)
+        self.assertTrue(higher("c", "a"))
+        self.assertEqual(asked, [])  # told apart on the columns
+        self.assertTrue(higher("b", "a"))
+        self.assertFalse(higher("a", "b"))
+        self.assertEqual(asked, ["b", "a"])  # once each
+        impossible = forecast._higher(lambda x: (float("-inf"), 0.0), lambda x: float("-inf"))
+        self.assertFalse(impossible("a", "b"))
+
     def test_a_league_s_state_from_its_matches(self):
         row = lambda match, edition, home, away, status, hs=None, as_=None, regular=True, domestic=True: (match, edition, home, away, False, status, hs, as_, regular, domestic)
         rows = [row(i, 1, h, a, "finished", 2, 1) for i, (h, a) in enumerate([(t, t + 1) for t in range(1, 8)])]
@@ -814,6 +910,8 @@ class ProjectionReplays248Test(unittest.TestCase):
         pins = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(encoding="utf-8").split()
         self.assertEqual(len([pin for pin in pins if pin.startswith("numpy==")]), 1)
         self.assertLessEqual({"psycopg[binary]", "boto3", "urllib3", "pyarrow"}, {pin.split("==")[0] for pin in pins if "==" in pin})
+        # The private models run on Modal: their learners stay out of the worker's image.
+        self.assertFalse([pin for pin in pins if pin.lower().startswith(("lightgbm", "scipy", "torch"))])
 
     def test_p248_vector_scores_follow_the_scalar_v3_law(self):
         import numpy as np

@@ -22,6 +22,10 @@ import { parisDay } from "../services/fixtures.js";
 import { seasonLabel } from "../services/format.js";
 import { archiveSeasons } from "../../../shared/archive.js";
 import {
+  archiveReadKey,
+  openingArchiveQuery,
+} from "../services/archive-read.js";
+import {
   clubsReadParams,
   compactGeneration,
   compactQuery,
@@ -67,6 +71,9 @@ const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1600;
 // 2 × 100 matches (WEEK_LIMIT).
 const CALENDAR_BOOTSTRAP_PAGES = 2;
+
+// The archives gain matches a few times a year. A page kept longer than a day shows its skeleton, as before.
+const ARCHIVE_SHOWN_MS = 24 * 3600_000;
 
 const ROUTE_PATH = Object.freeze({
   "power-ranking": "/power-ranking",
@@ -195,6 +202,21 @@ async function readCalendarWeekServer(filters, fetchJson, signal) {
   return { matches, complete, generation, last };
 }
 
+/** The archives' seasons and the list the page opens on: the first page of the latest one. */
+async function readOpeningArchive(readJson, signal) {
+  const read = (path) => quiet(readJson(path, { revalidate: 3600, signal }));
+  const [results, goals] = await Promise.all([
+    read("/api/archives/index?kind=results"),
+    read("/api/archives/index?kind=goals"),
+  ]);
+  if (!results && !goals) return {};
+  const seasons = archiveSeasons(results, goals);
+  if (!seasons.length) return { seasons };
+  const query = openingArchiveQuery(seasons[0].id);
+  const list = await read(`/api/read/archive?${query}`);
+  return { seasons, query, list: list?.data?.matches?.length ? list : null };
+}
+
 export async function prepareDirectoryBootstrap(
   kind,
   fetchJson = serverJson,
@@ -290,20 +312,7 @@ export async function prepareDirectoryBootstrap(
               ),
             );
           } else if (kind === "archives") {
-            speculative = Promise.all([
-              quiet(
-                readJson("/api/archives/index?kind=results", {
-                  revalidate: 3600,
-                  signal,
-                }),
-              ),
-              quiet(
-                readJson("/api/archives/index?kind=goals", {
-                  revalidate: 3600,
-                  signal,
-                }),
-              ),
-            ]);
+            speculative = readOpeningArchive(readJson, signal);
           }
         }
 
@@ -463,27 +472,17 @@ export async function prepareDirectoryBootstrap(
             }
           }
         } else if (kind === "archives") {
-          const [resultsIndex, goalsIndex] = speculative
-            ? await speculative
-            : await Promise.all([
-                quiet(
-                  readJson("/api/archives/index?kind=results", {
-                    revalidate: 3600,
-                    signal,
-                  }),
-                ),
-                quiet(
-                  readJson("/api/archives/index?kind=goals", {
-                    revalidate: 3600,
-                    signal,
-                  }),
-                ),
-              ]);
-          if (resultsIndex || goalsIndex) {
-            resources[`archive:indexes:${generation}`] = archiveSeasons(
-              resultsIndex,
-              goalsIndex,
-            );
+          const { seasons, query, list } = await (speculative ||
+            readOpeningArchive(readJson, signal));
+          if (seasons) resources[`archive:indexes:${generation}`] = seasons;
+          if (list) {
+            const key = archiveReadKey(generation, query);
+            resources[key] = list;
+            return {
+              resources,
+              resourceUntil: { [key]: now + ARCHIVE_SHOWN_MS },
+              state: { page, season },
+            };
           }
         } else if (kind === "clubs") {
           if (supportsCompactRead(manifest, "clubs")) {
@@ -493,7 +492,6 @@ export async function prepareDirectoryBootstrap(
             const httpQuery = compactQuery({
               ...named,
               ...(versionedClubs ? { generation: undefined } : {}),
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/clubs?${httpQuery}`, {
@@ -506,12 +504,6 @@ export async function prepareDirectoryBootstrap(
                 body.meta = { ...body.meta, generation: String(compactGen) };
               }
               resources[`compact:clubs:${compactQuery(params)}:`] = body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         } else if (kind === "joueurs") {
@@ -539,7 +531,6 @@ export async function prepareDirectoryBootstrap(
             const clock = params.generation ? "" : compactGen;
             const httpQuery = compactQuery({
               ...params,
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/players?${httpQuery}`, {
@@ -550,12 +541,6 @@ export async function prepareDirectoryBootstrap(
             if (body?.data) {
               resources[`compact:players:${compactQuery(params)}:${clock}`] =
                 body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         }

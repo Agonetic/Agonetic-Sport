@@ -5,11 +5,13 @@ import Layout from "../components/Layout.jsx";
 import Archive from "../components/Archive.jsx";
 import ArchiveAttribution from "../components/ArchiveAttribution.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { useItemTop } from "../hooks/useItemTop.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 export default function ArchivesPage() {
   const f = useFootballData();
   const { t } = useI18n();
+  useItemTop();
   return (
     <Layout
       path="/archives/"

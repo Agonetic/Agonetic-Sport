@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 
+from ..power import is_non_league_competition
 from ..seasons import sporting_season
 
 REPO = "peteowen1/pannadata"
@@ -561,7 +562,6 @@ def competition_meta(code: str) -> tuple[str, str | None, str, int, bool, bool, 
     """Return (name, country_code, kind, tier, calendar_year, is_national, aliases)."""
     if code in COMPETITIONS:
         return COMPETITIONS[code]
-    from ..power import is_non_league_competition  # here: tools/modal_shot_trajectory.py ships this file without power.py
 
     human = code.replace("_", " ").strip()
     is_nat = bool(DATED_NAME_RE.search(code) or "world_cup" in code.lower() or "nations" in code.lower())

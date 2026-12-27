@@ -18,6 +18,7 @@ import * as brandConfig from "../../dashboard/frontend/src/brand-config.js";
 import detailsFr from "../../dashboard/frontend/src/i18n/details-fr.js";
 // GH #439: the real module (it only needs React): outside a static page it passes the query and the time through.
 import * as staticRender from "../../dashboard/frontend/src/hooks/useStaticRender.js";
+import * as partCode from "../../dashboard/frontend/src/services/part-code.js";
 import frMessages from "../../dashboard/frontend/src/i18n/messages/fr.js";
 import { compileSource } from "./compile.mjs";
 
@@ -85,6 +86,13 @@ export function resolveI18nStub(name) {
   }
   if (name === "../hooks/useStaticRender.js" || name === "./useStaticRender.js") {
     return staticRender;
+  }
+  // A part drawn apart (docs/audits/2026-12-27/FAILURE_MODES_MATCH_REVEAL.md): the real module, in a plain boundary.
+  if (name === "../services/part-code.js" || name === "./part-code.js") {
+    return partCode;
+  }
+  if (name === "../components/Apart.jsx" || name === "./Apart.jsx") {
+    return { __esModule: true, default: ({ fallback, children }) => React.createElement(React.Suspense, { fallback }, children) };
   }
   if (name === "../i18n/details-fr.js" || name === "./i18n/details-fr.js") {
     return { __esModule: true, default: detailsFr };

@@ -49,3 +49,12 @@ export function routeSkeleton(pathname, search = "") {
 
 /** Sets `html[data-route-skeleton]` before the first paint. */
 export const routeSkeletonScript = `try{var r=${JSON.stringify(ROUTE_SKELETONS)}[location.pathname.replace(/\\/$/,"")],p=new URLSearchParams(location.search),h=p.has("id"),k=!r?"":!r.needsId||h?(h&&r.idKind)||r.kind:r.directory&&!(r.unless||[]).some(function(n){return p.has(n)})?r.directory:"";k?document.documentElement.setAttribute("data-route-skeleton",k):document.documentElement.removeAttribute("data-route-skeleton")}catch{}`;
+
+/**
+ * The page takes its place as soon as its HTML is read. React's server sends the skeleton, then the page in a hidden part
+ * of the body, and a script that swaps them: 300 ms after the time it keeps in `$RT`, that of the last frame drawn. Here
+ * `$RT` is always long past, so the swap is made at once. Without `$RT` (another React), nothing changes.
+ * docs/audits/2026-12-27/FAILURE_MODES_HOME_FIRST.md
+ */
+export const pageShownScript =
+  'try{Object.defineProperty(window,"$RT",{get:function(){return-1e4},set:function(){}})}catch{}';

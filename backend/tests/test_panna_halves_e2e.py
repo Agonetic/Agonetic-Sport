@@ -361,21 +361,6 @@ class OptaHalvesTest(OptaFilesCase):
         self.sync(raw=[("om", 1, GOAL, 1, 52, 0, H, "h3")])
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind = 'team_season'").fetchone()[0], 2)
 
-    def test_the_other_repairs_keep_the_settled_halves(self):
-        """PN-126: repair-opta-events and the replay of a match's facts write from the same two files."""
-        from vega.panna.ingest import repair_opta_events
-        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
-
-        mid = self.match("om")
-        self.sync(events=self.EVENTS, shots=self.SHOTS, raw=self.RAW)
-        events, shots = self.dir / "run1/opta_events.parquet", self.dir / "run1/opta_shot_events.parquet"
-        self.assertEqual(repair_opta_events(self.db, events)["matches_repaired"], 0)
-        _replay_opta_match_facts_from_parquets(
-            self.db, [(2026, mid, "om")], replay_actions=False, replay_events=True, replay_shots=True, allow_remote=False,
-            opta_events_path=events, opta_shot_events_path=shots)
-        self.assertEqual(self.events(mid), self.SETTLED)
-        self.assertEqual({k: p for k, (_n, p) in self.shots(mid).items()}, {k: p for k, (_n, p) in self.SETTLED_SHOTS.items()})
-
     def goals(self, mid):
         return [(m, p) for t, m, p, _w in self.events(mid) if t == "goal"]
 
@@ -430,11 +415,9 @@ class OptaHalvesTest(OptaFilesCase):
         self.sync(events=[("om", "goal", 47, 0, H, "h1", None), ("om", "yellow_card", 80, 0, H, "h1", None)])
         self.assertEqual(self.goals(mid), [(47, "first_half")])
 
-    def test_the_repair_uses_the_official_score_and_every_writer_keeps_it(self):
+    def test_the_repair_uses_the_official_score_and_seats_a_match_again(self):
         """PN-131, PN-132: a right guess is no change and queues nothing; a wrong one is corrected."""
         from vega.panna.halves import KeptHalves, repair_opta_halves, seat_events
-        from vega.panna.ingest import repair_opta_events
-        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
 
         right = self.match("right", score=(1, 0), home_score_ht=0, away_score_ht=0, days=400)
         wrong = self.match("wrong", score=(0, 1), home_score_ht=0, away_score_ht=1, days=401)
@@ -450,17 +433,11 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertEqual((self.goals(right), self.goals(wrong)), ([(47, "second_half")], [(48, "first_half")]))
         settled = self.state(right, wrong)
         self.assertEqual(settled[2][0], before[2][0])
-        events = self.dir / "run1/opta_events.parquet"
-        self.assertEqual(repair_opta_events(self.db, events)["matches_repaired"], 0)
-        self.assertEqual(self.state(right, wrong), settled)
         # The repair of one player's events writes them one by one, then seats the match: the score speaks there.
         kept = KeptHalves(self.db, [(2026, wrong)], "match_events")
         self.assertEqual([kept.event(wrong, kind, 48, 0, None) for kind in ("goal", "yellow_card")], [None, None])
         self.db.execute("UPDATE core.match_events SET period = NULL WHERE match_id = %s", (wrong,))
         seat_events(self.db, 2026, [wrong])
-        self.assertEqual(self.goals(wrong), [(48, "first_half")])
-        _replay_opta_match_facts_from_parquets(
-            self.db, [(2026, wrong, "wrong")], replay_actions=False, replay_events=True, replay_shots=False, allow_remote=False, opta_events_path=events)
         self.assertEqual(self.goals(wrong), [(48, "first_half")])
 
     def test_the_score_speaks_side_by_side_and_for_own_goals(self):
@@ -634,16 +611,15 @@ class OptaHalvesTest(OptaFilesCase):
 
     def test_a_missing_team_xg_leaves_the_shoot_out_out(self):
         """PN-138."""
-        from vega.panna.reconcile import repair_zeroed_team_xmetrics
-
         mid = self.match("om", score=(1, 1), home_penalty_score=1, away_penalty_score=0)
         self.sync(shots=[("om", 1, 70, 0, H, "h1", GOAL), ("om", 2, 120, 0, H, "h2", GOAL)],
                   raw=[("om", 1, GOAL, 2, 70, 0, H, "h1"), ("om", 2, GOAL, 5, 120, 0, H, "h2")])
         self.db.execute("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, xg) VALUES (2026, %s, %s, 'all', 0)
                            ON CONFLICT (season_id, match_id, team_id, period) DO UPDATE SET xg = 0""", (mid, self.team[H]))
-        # The repair fills only a match whose player metrics have come, here for the other side.
-        self.db.execute("INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id) VALUES (2026, %s, %s, %s)", (mid, self.team[A], self.player["a1"]))
-        repair_zeroed_team_xmetrics(self.db)
+        self.db.execute("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s, 'team_stats', 'opta')
+                           ON CONFLICT (match_id, family) DO UPDATE SET provider = 'opta'""", (mid,))
+        # The load fills only a match whose player metrics have come, here for the other side.
+        self.sync(xmetrics=[("om", A, "a1", 0.4, 0.1)])
         self.assertAlmostEqual(self.db.execute(
             "SELECT xg FROM core.team_match_stats WHERE match_id = %s AND team_id = %s AND period = 'all'", (mid, self.team[H])).fetchone()[0], 0.2, 5)
 

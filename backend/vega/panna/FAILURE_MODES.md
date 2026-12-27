@@ -3,6 +3,14 @@
 Every behavior below is specified before its tests and implementation (GitHub #278 / Linear VI-177).
 Architecture: native multi-provider ingestion directly into `core.*` and `ops.*`, streaming Parquet files from `peteowen1/pannadata` inside an ephemeral ECS Fargate task (`vega-v2-panna-sync`, scheduled every 24h via EventBridge). No Parquet files are persisted on S3 or RDS; no `json`/`jsonb` columns are introduced in `core`, `agg`, or `ops`.
 
+**Repairs that left the repository.** The one-off repairs of 29 November to 5 December 2026 were written for the production base of that week and are gone:
+`resolve-reviews`, `repair-duplicate-players`, `repair-entities`, `repair-incompatible-merges`, `unmerge-false-positives`, `repair-shot-coords`,
+`repair-shot-situations`, `repair-opta-events`, `repair-phase3-cleanup`, `merge-reep-zero-fact-stubs`, `purge-phantom-pms`, `repair-stranded-pfo`,
+`repair-false-dob-merges`, `repair-pitchapi-dup-players`, `purge-merged-team-agg`, `purge-orphan-forecasts`, `unfreeze-unplayed-dual`,
+`repair-zeroed-xmetrics`, `repair-over11-starters` and `repair_outfield_and_uefa.py`. The rows below that name them keep their rule: the nightly import
+applies it to every match it reads. `--mode sync --native-identity --recent-days 0` reads the old matches again. Two clubs, two matches or one wrong link are still
+repaired by the commands of `docs/IDENTITY_CLI.md`.
+
 ---
 
 ## 1. Schema, Migrations & Privileges (`187`, `188`)
@@ -364,7 +372,7 @@ All failure modes, edge cases, and expected outcomes below are documented **BEFO
 - **PN-143**. The score of an awarded match is a decision and that of a match in play may be ahead of its events: neither proves anything. As many goal events as goals, each of one of the two teams, outside the shoot-out, or nothing is asked.
 - **PN-144**. The nightly sync rewrites the events of the last 60 days from the file, which flags nothing, before it reads the shots. It must credit the goals again in the same write, from the shots already stored; a new match is credited when its shots arrive, or the player figures after them, and its teams are then queued for calculation. A second night changes nothing. A corrected score or a shot that is no longer an own goal is followed. Two goals of one second keep the order of the file, whichever side is credited.
 - **PN-145**. The own goals come before the halves: the score at the break settles a goal side by side only once the sides are right (PN-132), and the raw file names a goal without a known player by the scorer's team, not the credited one (PN-125). Without a raw file, a half already deduced from the wrong sides is deduced again: 4-1, 2-0 at the break, had three goals in its first half.
-- **PN-146**. Every other writer keeps the credit: `repair-opta-events` compares the stored rows with the file and would undo it; the separation of two players writes their goals again and must not add a second one; the merge of two matches must not keep a goal twice because one copy is credited; the replay of a match's facts. A writer that seats the events does not reorder the two periods of extra time (PN-135).
+- **PN-146**. Every other writer keeps the credit: the separation of two players writes their goals again and must not add a second one; the merge of two matches must not keep a goal twice because one copy is credited. A writer that seats the events does not reorder the two periods of extra time (PN-135).
 - **PN-147**. The backfill (`--mode repair-opta-own-goals`) reads the database only. It takes the sync's lock, touches Opta's own events only, never an attested archive match (PN-128), commits by chunk, queues the two teams of each match it changes, reports the same counts with `--dry-run`, and writes nothing when run again.
 - **PN-148**. The match page reads the team of a goal event as the scorer's own side and turns an own goal over itself (`match-gaps.js`, `match-momentum.js`). Served as stored, a credited goal would be turned over twice and the match would lose its running score, as it already does when the first source flags one. `/api/matches/{id}/events` gives the scorer's side, flagged.
 

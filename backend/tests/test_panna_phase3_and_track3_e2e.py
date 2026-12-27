@@ -1,17 +1,16 @@
-"""End-to-end PostgreSQL 18.3 regression tests for Track B Data Integrity & Phase 3 Cleanup (PN-73..PN-83).
+"""End-to-end PostgreSQL 18.3 regression tests for Track B Data Integrity (PN-73..PN-83).
 
 Written FIRST (before implementing production code) per AGENTS.md testing discipline.
 Covers all 11 Track B items (`OP-02..OP-05`, `P1-11`, and Residuals #1..#6):
   1. PN-79 / OP-02 + F17: Opta [0..100] -> 105x68m pitch & goalmouth coordinate transform,
-     (0,0) sentinel nulling, xg.py (0,0) exclusion, unknown type_id -> None, NULL/ET period
-     inference, and idempotent Parquet-sourced `repair_shot_coords` (zero double-scaling).
+     (0,0) sentinel nulling, xg.py (0,0) exclusion, unknown type_id -> None and NULL/ET period inference.
   2. PN-80 / OP-03: Shot replacement bumps `core.matches.revision`, queues `ops.dirty_scopes`,
-     purges stale `agg.shot_xg` in PK-ordered chunks, and `xg.refresh` prunes cross-season orphans.
+     and purges stale `agg.shot_xg` in PK-ordered chunks.
   3. PN-81 / OP-04: Dual-covered unplayed lifecycle vs Opta summary authority (`reconcile_matches`,
      `Store.save_matches` forward transitions + post-ET preservation + PN-56j non-regression),
-     strict `advanced_players` provenance & lineup formation preservation, and `unfreeze_unplayed_dual_matches`.
+     strict `advanced_players` provenance & lineup formation preservation.
   4. PN-82 / OP-05: `load_xmetrics` None-vs-0.0 tracking & PitchAPI `team_match_stats` preservation
-     guard, plus `repair_zeroed_team_xmetrics`.
+     guard.
   5. PN-83 / P1-11 + F06/F07/F17: Verified SHA-256/size download (`PannaIntegrityError` + `.part`
      cleanup), PitchAPI rollback fingerprint trap fix, deterministic `_copy_upsert` `_stage_ord DESC`,
      crash-resumable `1D_DOB_kv` via `_ownership_agg_pending`, and deadlock-retryable `_drain_fixture_agg_pending`.
@@ -254,44 +253,10 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             self.assertIn("1001", scored_keys)
             self.assertIn("s_ABC123", scored_keys)
 
-            # Corrupt m_reg shots back to raw unscaled 0..100 values & rescore stale xG (simulating prod!) to test idempotent repair_shot_coords!
-            self.db.execute("UPDATE core.shots SET x = 88.5, y = 50.0, goal_crossed_y = 45.2, goal_crossed_z = 0.6 WHERE provider_shot_key = '1001'")
-            self.db.execute("UPDATE core.shots SET x = 86.0, y = 75.0, goal_crossed_y = 50.0, goal_crossed_z = 38.6 WHERE provider_shot_key = '1003'")
-            xg.refresh(self.db, 2025)
-            rev_before = self.db.execute("SELECT revision FROM core.matches WHERE id = %s", (m_reg,)).fetchone()[0]
-
-            rep1 = ingest.repair_shot_coords(self.db, p_sh, calc_conn=self.db)
-            self.assertGreaterEqual(rep1["rows_updated"], 3)
-            self.assertEqual(rep1["matches_updated"], 1)
-            rev_after1 = self.db.execute("SELECT revision FROM core.matches WHERE id = %s", (m_reg,)).fetchone()[0]
-            self.assertEqual(rev_after1, rev_before + 1)
-            # Stale agg.shot_xg for m_reg must be purged by repair_shot_coords
-            self.assertEqual(self.db.execute("SELECT count(*) FROM agg.shot_xg WHERE match_id = %s", (m_reg,)).fetchone()[0], 0)
-            # PitchAPI s_ABC123 shot must be untouched!
-            pa_xy = self.db.execute("SELECT x, y FROM core.shots WHERE provider_shot_key = 's_ABC123'").fetchone()
-            self.assertAlmostEqual(pa_xy[0], 92.93, places=2)
-            self.assertAlmostEqual(pa_xy[1], 34.0, places=2)
-
-            snap1 = self.db.execute(
-                "SELECT provider_shot_key, x, y, goal_crossed_y, goal_crossed_z FROM core.shots WHERE match_id IN (%s, %s) ORDER BY provider_shot_key",
-                (m_reg, m_et),
-            ).fetchall()
-
-            # Second run MUST be 100% idempotent: 0 rows updated, bit-identical coords, revision unchanged!
-            rep2 = ingest.repair_shot_coords(self.db, p_sh, calc_conn=self.db)
-            self.assertEqual(rep2["rows_updated"], 0, f"Second repair must never double-scale: {rep2}")
-            self.assertEqual(rep2["matches_updated"], 0)
-            self.assertEqual(self.db.execute("SELECT revision FROM core.matches WHERE id = %s", (m_reg,)).fetchone()[0], rev_after1)
-            snap2 = self.db.execute(
-                "SELECT provider_shot_key, x, y, goal_crossed_y, goal_crossed_z FROM core.shots WHERE match_id IN (%s, %s) ORDER BY provider_shot_key",
-                (m_reg, m_et),
-            ).fetchall()
-            self.assertEqual(snap1, snap2)
-
     # ------------------------------------------------------------------
-    # 2. PN-80 / OP-03: Shot replacement invalidates agg.shot_xg + bumps revision + orphan prune
+    # 2. PN-80 / OP-03: Shot replacement invalidates agg.shot_xg + bumps revision
     # ------------------------------------------------------------------
-    def test_pn80_op03_shot_xg_invalidation_and_orphan_prune(self):
+    def test_pn80_op03_shot_xg_invalidation(self):
         self._reset_data()
         seed = self._seed_pitchapi_world()
         from vega import xg
@@ -301,9 +266,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         t_h = seed["t_psg"]
         p_h = seed["p_dembele"]
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','opta','om_sh',%s),('team','opta','ot_sh',%s),('player','opta','op_sh',%s)", (m_id, t_h, p_h))
-        # Seed initial PitchAPI shots (shot_no 1, 2, 3) + agg.shot_xg + cross-season orphan (season 2024!)
-        self.db.execute("INSERT INTO core.seasons(id, label) VALUES (2024, '2024/2025') ON CONFLICT DO NOTHING")
-        self.db.execute("SELECT core.ensure_season_partitions(2024)")
+        # Seed initial PitchAPI shots (shot_no 1, 2, 3) + agg.shot_xg
         self.db.execute(
             """INSERT INTO core.shots(season_id,match_id,team_id,shot_no,provider_shot_key,period,minute,player_id,x,y,outcome,situation,body_part,is_own_goal)
                VALUES (2025,%s,%s,1,'s_1','first_half',10,%s,95,34,'goal','regular_play','right_foot',false),
@@ -311,22 +274,9 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
                       (2025,%s,%s,3,'s_3','second_half',60,%s,85,34,'miss','regular_play','right_foot',false)""",
             (m_id, t_h, p_h, m_id, t_h, p_h, m_id, t_h, p_h),
         )
-        model_id = self._seed_xg_model()
+        self._seed_xg_model()
         xg.refresh(self.db, 2025)
         self.assertEqual(self.db.execute("SELECT count(*) FROM agg.shot_xg WHERE match_id = %s", (m_id,)).fetchone()[0], 3)
-        # Seed an orphan agg.shot_xg row in season 2024 (valid core.matches in 2024, no matching core.shots shot_no=99!)
-        cs_2024 = self.db.execute(
-            "INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (%s, 2024) ON CONFLICT (competition_id, season_id) DO UPDATE SET season_id=2024 RETURNING id",
-            (seed["c_ligue1"],),
-        ).fetchone()[0]
-        m_2024 = self.db.execute(
-            "INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,home_score,away_score,source) VALUES (%s,2024,'2024-10-01','finished',%s,%s,1,0,'opta') RETURNING id",
-            (cs_2024, t_h, seed["t_om"]),
-        ).fetchone()[0]
-        self.db.execute(
-            "INSERT INTO agg.shot_xg(season_id,match_id,shot_no,xg,model_id) VALUES (2024, %s, 99, 0.25, %s)",
-            (m_2024, model_id),
-        )
         rev0 = self.db.execute("SELECT revision FROM core.matches WHERE id = %s", (m_id,)).fetchone()[0]
         self.db.execute("DELETE FROM ops.dirty_scopes")
 
@@ -364,14 +314,12 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
             0,
             "load_shot_events must invalidate stale agg.shot_xg rows for replaced match",
         )
-        # xg.refresh(2025) rescores the 1 valid shot (season-scoped) and xg.prune_orphan_shot_xg prunes the 2024 orphan!
+        # xg.refresh(2025) rescores the 1 valid shot
         xg.refresh(self.db, 2025)
         self.assertEqual(self.db.execute("SELECT count(*) FROM agg.shot_xg WHERE match_id = %s", (m_id,)).fetchone()[0], 1)
-        self.assertEqual(xg.prune_orphan_shot_xg(self.db), 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM agg.shot_xg WHERE season_id = 2024 AND match_id = %s AND shot_no = 99", (m_2024,)).fetchone()[0], 0)
 
     # ------------------------------------------------------------------
-    # 3. PN-81 / OP-04: Lifecycle vs authority, AET post-ET, advanced_players, formation, unfreeze
+    # 3. PN-81 / OP-04: Lifecycle vs authority, AET post-ET, advanced_players, formation
     # ------------------------------------------------------------------
     def test_pn81_op04_lifecycle_vs_authority_and_family_completeness(self):
         self._reset_data()
@@ -498,19 +446,6 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         self.assertIsNone(self.db.execute("SELECT provider::text FROM ops.family_provenance WHERE match_id=%s AND family='advanced_players'", (m_empty_adv,)).fetchone())
         self.assertEqual(self.db.execute("SELECT formation FROM core.lineups WHERE season_id=2025 AND match_id=%s AND team_id=%s", (m_empty_adv, t_h)).fetchone()[0], "4-3-3")
 
-        # 3d. unfreeze_unplayed_dual_matches: unfreezes stuck scored dual match, clears fingerprint, queues summary fetch_job
-        m_stuck = self.db.execute(
-            "INSERT INTO core.matches(competition_season_id,season_id,match_date,status,home_team_id,away_team_id,home_score,away_score,source) VALUES (%s,2025,'2025-12-01','not_started',%s,%s,2,1,'opta') RETURNING id",
-            (cs_id, t_h, t_a),
-        ).fetchone()[0]
-        self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_pa_stuck',%s),('match','opta','om_stuck',%s)", (m_stuck, m_stuck))
-        self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", (m_stuck,))
-        self.db.execute("INSERT INTO ops.family_state(match_id,family,fingerprint,status) VALUES (%s,'summary',decode(repeat('ab', 32),'hex'),'ok')", (m_stuck,))
-        unf = reconcile.unfreeze_unplayed_dual_matches(self.db)
-        self.assertGreaterEqual(unf["unfrozen"], 1)
-        self.assertEqual(self.db.execute("SELECT source::text FROM core.matches WHERE id=%s", (m_stuck,)).fetchone()[0], "pitchapi")
-        self.assertIsNone(self.db.execute("SELECT provider::text FROM ops.family_provenance WHERE match_id=%s AND family='summary'", (m_stuck,)).fetchone())
-        self.assertIsNone(self.db.execute("SELECT fingerprint FROM ops.family_state WHERE match_id=%s AND family='summary'", (m_stuck,)).fetchone()[0])
 
     # ------------------------------------------------------------------
     # 4. PN-82 / OP-05: load_xmetrics None vs 0.0 & PitchAPI team_match_stats preservation
@@ -570,16 +505,6 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
         self.assertAlmostEqual(d_vals[1], 1.42, places=2)
         self.assertAlmostEqual(d_vals[2], 0.95, places=2)
 
-        # Surgical repair_zeroed_team_xmetrics: fixes legacy tms.xgot=0.0 when SUM(shots.xgot)=1.15!
-        self.db.execute("UPDATE core.team_match_stats SET xgot = 0.0 WHERE season_id=2025 AND match_id=%s AND team_id=%s AND period='all'", (m_opta, t_h))
-        self.db.execute(
-            "INSERT INTO core.shots(season_id,match_id,team_id,shot_no,minute,player_id,xg,xgot,outcome) VALUES (2025,%s,%s,1,22,%s,0.65,1.15,'goal')",
-            (m_opta, t_h, p_h),
-        )
-        rep = reconcile.repair_zeroed_team_xmetrics(self.db)
-        self.assertEqual(rep["rows_repaired"], 1)
-        fixed_xgot = self.db.execute("SELECT xgot FROM core.team_match_stats WHERE season_id=2025 AND match_id=%s AND team_id=%s AND period='all'", (m_opta, t_h)).fetchone()[0]
-        self.assertAlmostEqual(fixed_xgot, 1.15, places=2)
 
     # ------------------------------------------------------------------
     # 5. PN-83 / P1-11 + F06/F07/F17: Download verify, rollback fingerprint, _copy_upsert, resumable 1D_DOB_kv, drain retry

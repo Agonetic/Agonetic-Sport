@@ -639,12 +639,11 @@ class ReepBridgeE2ETest(unittest.TestCase):
 
     # ------------------------------------------------------------------
     # 5. PN-58: Forward Stage 0 Teams — schedule-first, contradictions,
-    #           UEFA stub protection, gender/age-band/reserve, no rename,
-    #           resolve_pending_team_reviews exclusion
+    #           UEFA stub protection, gender/age-band/reserve, no rename
     # ------------------------------------------------------------------
     def test_pn58_forward_teams_schedule_first_contradictions_stubs_traits_and_no_rename(self):
         from vega.panna import reep
-        from vega.panna.reconcile import reconcile_teams, resolve_pending_team_reviews
+        from vega.panna.reconcile import reconcile_teams
 
         store = self._seed_countries_and_season("2025/2026")
         with self.db.transaction():
@@ -825,16 +824,6 @@ class ReepBridgeE2ETest(unittest.TestCase):
                 "SELECT 1 FROM ops.identity_review WHERE entity_type='team' AND provider='opta' AND provider_key='optatsev0000000000000005' AND reason='REEP_ANCHOR_DISAGREEMENT'"
             ).fetchone()
         )
-
-        # 6) resolve_pending_team_reviews MUST ignore/preserve all REEP_% reviews!
-        res_rev = resolve_pending_team_reviews(self.db, provider="opta")
-        self.assertEqual(
-            self.db.execute(
-                "SELECT status FROM ops.identity_review WHERE provider_key='optatsev0000000000000005'"
-            ).fetchone()[0],
-            "pending",
-        )
-        self.assertEqual(res_rev["ignored"], 0)
 
     # ------------------------------------------------------------------
     # 6. PN-58 & PN-61: Forward Stage 0 Players — inverted Hugo Alvarez

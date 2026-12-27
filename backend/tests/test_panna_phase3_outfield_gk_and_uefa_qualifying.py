@@ -1,7 +1,6 @@
 """End-to-end failure-mode tests for GH #379 / VI-199:
 - FM-1B/1C: Opta load_player_stats and load_xmetrics must never pollute outfield rows with GK columns.
 - FM-1D: level.judge and power.assign_roles must ignore polluted goals_prevented=0.0 on outfielders.
-- FM-1E: Chunked idempotent repair cleans outfield GK pollution while preserving real & emergency GKs.
 - FM-2A/2B/2C: Opta UEFA summer qualifying matches are isolated into core.rounds(stage='qualifying'),
   preventing SportScore standings disqualification and season projection explosion.
 """
@@ -12,7 +11,6 @@ import os
 import tempfile
 import unittest
 
-import psycopg
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -270,62 +268,7 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
         self.assertAlmostEqual(rows[p_emerg][3], 0.32, places=3)
         self.assertAlmostEqual(rows[p_emerg][4], 0.32, places=3)
 
-    def test_fm1e_repair_outfield_keeper_pollution_dry_run_apply_idempotent(self):
-        from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
-
-        m_pitch, t_home, (p_pedri, p_ferran, p_gk, p_subgk, p_emerg) = self._seed_match_and_players()
-        with self.conn.transaction():
-            # Insert polluted rows simulating current prod RDS state
-            self.conn.execute(
-                """UPDATE core.player_match_stats
-                   SET goals_conceded = 1, xgot_faced = 0.0, goals_prevented = 0.0
-                   WHERE season_id = 2026 AND match_id = %s AND player_id = %s""",
-                (m_pitch, p_pedri),
-            )
-            self.conn.execute(
-                """INSERT INTO core.player_match_stats
-                     (season_id, match_id, team_id, player_id, position_id, minutes_played, touches,
-                      saves, goals_conceded, xgot_faced, goals_prevented)
-                   VALUES
-                     (2026, %s, %s, %s, NULL, 20, 15, 0, 1, 0.0, 0.0),
-                     (2026, %s, %s, %s, 11, 75, 30, 0, 0, 0.0, 0.0),
-                     (2026, %s, %s, %s, NULL, 15, 8, 0, 0, 0.0, 0.0),
-                     (2026, %s, %s, %s, 115, 90, 25, 1, 0, 0.4, 0.4)""",
-                (m_pitch, t_home, p_ferran, m_pitch, t_home, p_gk, m_pitch, t_home, p_subgk, m_pitch, t_home, p_emerg),
-            )
-            # Clear lineup position for sub GK to prove primary_position='Goalkeeper' protects him even with NULL pos!
-            self.conn.execute(
-                "UPDATE core.lineup_players SET position_id = NULL WHERE season_id = 2026 AND match_id = %s AND player_id IN (%s, %s)",
-                (m_pitch, p_ferran, p_subgk),
-            )
-
-        dry = repair_outfield_keeper_pollution(self.conn, apply=False, chunk_matches=2)
-        self.assertEqual(dry["candidate_rows"], 2)
-        self.assertEqual(dry["updated_rows"], 0)
-
-        applied = repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
-        self.assertEqual(applied["updated_rows"], 2)
-
-        again = repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
-        self.assertEqual(again["updated_rows"], 0, "repair must be strictly idempotent")
-
-        rows = {
-            r[0]: r[1:]
-            for r in self.conn.execute(
-                "SELECT player_id, saves, goals_conceded, xgot_faced, goals_prevented FROM core.player_match_stats WHERE season_id = 2026 AND match_id = %s",
-                (m_pitch,),
-            ).fetchall()
-        }
-        self.assertEqual(rows[p_pedri], (None, None, None, None))
-        self.assertEqual(rows[p_ferran], (None, None, None, None))
-        # Starting GK, NULL-pos sub GK (primary_position='Goalkeeper'), and emergency outfield GK MUST be untouched!
-        self.assertEqual(rows[p_gk], (0, 0, 0.0, 0.0))
-        self.assertEqual(rows[p_subgk], (0, 0, 0.0, 0.0))
-        self.assertEqual(rows[p_emerg][0], 1)
-
     def test_fm2a_2c_uefa_qualifying_isolation_and_sportscore_requalification(self):
-        from vega.panna.repair_outfield_and_uefa import repair_uefa_qualifying_rounds
-
         with self.conn.transaction():
             # Seed UCL (l_0bfbkO) + Premier League (domestic) in 2026
             c_ucl = self.conn.execute(
@@ -392,7 +335,7 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
             )
             calculator.refresh_competition_season(self.conn, cs_ucl)
 
-        # BEFORE repair: SportScore official table is disqualified -> api.standings shows 4 teams with source='vega'!
+        # An untagged qualifying match: SportScore official table is disqualified -> api.standings shows 4 teams with source='vega'!
         before_rows = self.conn.execute(
             "SELECT team_id, source FROM api.standings WHERE competition_season_id = %s ORDER BY position",
             (cs_ucl,),
@@ -400,29 +343,15 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
         self.assertEqual(len(before_rows), 4)
         self.assertEqual({r[1] for r in before_rows}, {"vega"})
 
-        # Step 1: Test repair_uefa_qualifying_rounds (dry-run then apply with refresh_forecasts on autocommit=False conn, then idempotent)
-        dry = repair_uefa_qualifying_rounds(self.conn, apply=False)
-        self.assertEqual(dry["candidate_matches"], 1)
-        self.assertEqual(dry["updated_matches"], 0)
+        with self.conn.transaction():
+            self.conn.execute(
+                """WITH q AS (INSERT INTO core.rounds(competition_season_id, name, seq, stage) VALUES (%s, 'Qualifying', 0, 'qualifying') RETURNING id)
+                   UPDATE core.matches m SET round_id = q.id FROM q WHERE m.id = %s""",
+                (cs_ucl, m_old_q),
+            )
+            calculator.refresh_competition_season(self.conn, cs_ucl)
 
-        self.assertFalse(self.conn.autocommit)
-        applied = repair_uefa_qualifying_rounds(self.conn, apply=True, refresh_forecasts=True)
-        self.assertEqual(applied["updated_matches"], 1)
-        self.assertIn(2026, applied["forecasts_refreshed"])
-        self.assertFalse(self.conn.autocommit, "Round 2 P0-1: caller autocommit=False must be restored")
-        # Open an independent second connection to verify writes were truly COMMITTED (not silently rolled back!)
-        with psycopg.connect(TEST_DSN, autocommit=True) as verifier:
-            ver_rows = verifier.execute(
-                "SELECT team_id, source FROM api.standings WHERE competition_season_id = %s ORDER BY position",
-                (cs_ucl,),
-            ).fetchall()
-            self.assertEqual(len(ver_rows), 2)
-            self.assertEqual({r[1] for r in ver_rows}, {"sportscore"})
-
-        again = repair_uefa_qualifying_rounds(self.conn, apply=True)
-        self.assertEqual(again["updated_matches"], 0)
-
-        # AFTER repair: api.standings immediately re-qualifies SportScore's 2-club official table!
+        # Once the match is tagged, api.standings immediately re-qualifies SportScore's 2-club official table!
         after_rows = self.conn.execute(
             "SELECT team_id, source FROM api.standings WHERE competition_season_id = %s ORDER BY position",
             (cs_ucl,),
@@ -484,14 +413,8 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
 
     def test_audit_regressions_sub_position_codes_opta_quiet_sub_gk_self_heal_and_dirty_agg(self):
         """Covers audit findings P0-1, P1-1, P1-2, P1-4, P2-1, P2-2, P2-4."""
-        from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
-
         # P2-1: power.PLAYER_MATCHES must select s.saves so has_keeper_evidence works on DB rows.
         self.assertIn("s.saves", power.PLAYER_MATCHES)
-        # P2-2: invalid chunk_matches rejected cleanly.
-        with self.assertRaises(ValueError):
-            repair_outfield_keeper_pollution(self.conn, apply=False, chunk_matches=0)
-
         with self.conn.transaction():
             cid = self.conn.execute(
                 "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('La Liga', 'ESP', 'league', 1) RETURNING id"
@@ -548,45 +471,6 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
                 (m_opta, t1, p_sub_def, m_opta, t1, p_sub_gk_quiet, m_opta, t1, p_emerg_hc),
             )
             calculator.refresh_competition_season(self.conn, csid)
-
-        # Pre-repair: agg.player_season_stats holds polluted goals_conceded_sum=1 for p_sub_def
-        pre_agg = self.conn.execute(
-            "SELECT goals_conceded_sum, goals_prevented_n FROM agg.player_season_stats WHERE player_id = %s AND competition_season_id = %s",
-            (p_sub_def, csid),
-        ).fetchone()
-        self.assertEqual(pre_agg, (1, 1))
-
-        # Run repair with refresh_agg=True: cleans p_sub_def ONLY, preserves Opta quiet sub GK (P1-2) AND emergency high_claims GK,
-        # touches core.matches.updated_at (P0-1), enqueues & refreshes agg.player_season_stats, and marks cohorts (Round 2 P1-1)!
-        res = repair_outfield_keeper_pollution(self.conn, apply=True, refresh_agg=True, chunk_matches=10)
-        self.assertEqual(res["updated_rows"], 1)
-        self.assertEqual(res["dirty_editions_queued"], 1)
-        self.assertEqual(res["refreshed_editions"], 1)
-        cohort_dirty = self.conn.execute(
-            "SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind = 'cohort'"
-        ).fetchone()[0]
-        self.assertGreater(cohort_dirty, 0, "Round 2 P1-1: refresh_agg=True MUST call models.mark_cohorts so outfield cohorts rebuild")
-
-        post_agg = self.conn.execute(
-            "SELECT goals_conceded_sum, goals_prevented_n FROM agg.player_season_stats WHERE player_id = %s AND competition_season_id = %s",
-            (p_sub_def, csid),
-        ).fetchone()
-        self.assertEqual(post_agg, (None, 0), "P0-1: agg.player_season_stats must be clean after repair + refresh_agg")
-
-        m_upd = self.conn.execute("SELECT updated_at FROM core.matches WHERE id = %s", (m_opta,)).fetchone()[0]
-        self.assertGreater(m_upd, datetime(2026, 11, 11, tzinfo=timezone.utc), "P0-1: finished match updated_at must advance for worker.due_seasons")
-
-        # Quiet Opta sub GK and emergency high_claims outfielder MUST keep their keeper stats!
-        pms_after = {
-            r[0]: r[1:]
-            for r in self.conn.execute(
-                "SELECT player_id, saves, goals_conceded, high_claims, xgot_faced, goals_prevented FROM core.player_match_stats WHERE season_id = 2026 AND match_id = %s",
-                (m_opta,),
-            ).fetchall()
-        }
-        self.assertEqual(pms_after[p_sub_def], (None, None, None, None, None))
-        self.assertEqual(pms_after[p_sub_gk_quiet], (0, 0, 0, 0.0, 0.0), "P1-2: Opta quiet sub GK must NOT be wiped")
-        self.assertEqual(pms_after[p_emerg_hc], (0, 0, 1, 0.0, 0.0), "P1-4: emergency GK with high_claims=1 must NOT be wiped")
 
         # Test P1-1 (OPTA_SUB_POSITION_ID line codes 0/1/2/3 on subs, NEVER starter slots 11/32/75/105!)
         # + P1-4 (load_player_stats self-heal on Opta-owned match & load_xmetrics preserving high_claims=1 emergency GK!)

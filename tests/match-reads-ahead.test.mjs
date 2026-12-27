@@ -6,6 +6,8 @@
 //     that pages a club's season otherwise.
 //  S1 The script asks each address once, and nothing when the HTML, kept since before the match, is opened after the
 //     kick-off.
+//  S4 On « back », the script asks nothing: while the page loads, the browser would answer with the last visit's copy,
+//     however old, and the page's code would take it for a new answer.
 //  S2 Nothing the page puts in the script can close it.
 //  S3 An answer that is in outlives the script's time limit: a slow phone reads it later.
 //  T1 An answer is taken once, without a second request; the next read of the same address is sent.
@@ -91,10 +93,10 @@ test("U2 nothing is prepared for a page without « Avant-match »", () => {
 });
 
 /** Runs the inline script in a page of its own. */
-function page({ now = NOW, kickoff = NOW + 60 * MIN, reads = ["/api/a", "/api/b"], fetcher } = {}) {
+function page({ now = NOW, kickoff = NOW + 60 * MIN, reads = ["/api/a", "/api/b"], fetcher, type = "navigate" } = {}) {
   const asked = [], window = {}, timers = [];
   vm.runInNewContext(readsAheadScript({ kickoff, reads }), {
-    window, AbortController, Promise, Response,
+    window, AbortController, Promise, Response, performance: { getEntriesByType: () => (type ? [{ type }] : []) },
     Date: { now: () => now }, setTimeout: (fn, ms) => timers.push([fn, ms]),
     fetch: (url, options) => (asked.push(url), fetcher ? fetcher(url, options) : Promise.resolve(new Response("early"))),
   });
@@ -104,6 +106,11 @@ function page({ now = NOW, kickoff = NOW + 60 * MIN, reads = ["/api/a", "/api/b"
 test("S1 each address once, before the kick-off", () => {
   assert.deepEqual(page().asked, ["/api/a", "/api/b"]);
   assert.deepEqual(page({ now: NOW + 60 * MIN }).asked, [], "the HTML was kept");
+});
+
+test("S4 nothing on « back », where the browser answers from its copies", () => {
+  assert.deepEqual(page({ type: "back_forward" }).asked, []);
+  for (const type of ["navigate", "reload", null]) assert.equal(page({ type }).asked.length, 2, `${type}`);
 });
 
 test("S2 an address cannot close the script", () => {

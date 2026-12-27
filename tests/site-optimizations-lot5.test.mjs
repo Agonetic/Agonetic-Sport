@@ -51,7 +51,6 @@ test("OPT-5A: slimBootstrapManifest slashes SSR manifest >=60%, preserves active
     capabilities: {
       compactReads: { home: true, "home-local": true, clubs: true, players: true },
       versionedReads: { home: true, "home-local": true, clubs: true, players: true },
-      resolvedMedia: true,
     },
     competitions: leagueIds.map((id, i) => ({
       id,
@@ -232,7 +231,7 @@ test("the clubs' directory is seeded under the question the page asks", async ()
     storage: "aws-relational",
     publicationVersion: "pub-500",
     defaultSeason: "2026/2027",
-    capabilities: { compactReads: { clubs: true }, versionedReads: { clubs: true }, resolvedMedia: true },
+    capabilities: { compactReads: { clubs: true }, versionedReads: { clubs: true } },
     competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "France" }],
     seasons: [{ id: "2026/2027", chunks: [{ leagueId: "l_3FJFUl", sourceDigest: "a", meta: { matchCount: 1 } }] }],
   };

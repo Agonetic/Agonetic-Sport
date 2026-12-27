@@ -3,7 +3,6 @@ import { apiUrl } from "../data-url.js";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
-import { acceptMediaPayload } from "./media-registry.js";
 import { recordAcceptanceCacheRead } from "./acceptance-bridge.js";
 import {
   compactCatalogueSeedKey,
@@ -25,9 +24,7 @@ export async function json(url, options) {
     error.status = response.status;
     throw error;
   }
-  const body = await response.json();
-  acceptMediaPayload(url, body);
-  return body;
+  return response.json();
 }
 /** Whether the page's HTML is too old to stand for this read's answer (`resourceUntil`, server/shown-until.js). */
 const outOfDate = (bootstrap, key) =>
@@ -41,16 +38,12 @@ export function seedBootstrapResources(bootstrap) {
     cache.seed(key, value, {
       updatedAt: bootstrap.resourceTimes?.[key] ?? updatedAt,
     });
-    if (key === "manifest")
-      acceptMediaPayload("/api/dashboard/manifest", value);
   }
   const catKey = compactCatalogueSeedKey(bootstrap.compactCatalogueSeed);
   if (catKey && !Object.hasOwn(bootstrap.resources, catKey)) {
     const derived = resolveBootstrapResource(bootstrap, catKey);
     if (derived !== undefined) cache.seed(catKey, derived, { updatedAt });
   }
-  if (bootstrap.media)
-    acceptMediaPayload("/api/read/home", { media: bootstrap.media });
 }
 /** When a resource's value was made: its answer's time, or the page's own for a value its HTML brought. */
 export function resourceTime(key) {
@@ -196,13 +189,7 @@ export function useResource(key, loader, enabled = true) {
       getServerSnapshot: () => (enabled ? seeded || unavailable : unavailable),
       subscribe(listener) {
         if (!enabled) return () => {};
-        if (kept) {
-          cache.seed(key, seeded.value, { updatedAt });
-          acceptMediaPayload(
-            key === "manifest" ? "/api/dashboard/manifest" : "",
-            seeded.value,
-          );
-        }
+        if (kept) cache.seed(key, seeded.value, { updatedAt });
         if (key.startsWith("compact-cohort:")) {
           const others = [...cache.keys()].filter(
             (old) => old.startsWith("compact-cohort:") && old !== key,

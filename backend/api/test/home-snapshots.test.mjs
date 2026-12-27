@@ -136,8 +136,6 @@ test("HR-B3 HR-B4 a kept home is the live one byte for byte, in two statements, 
     if (n === 0) assert.equal(again.cache, unchanged.cache);
     const head = await ask(pathOf(filters), {}, "HEAD");
     assert.deepEqual([head.status, head.etag, head.live], [200, kept.etag, false]);
-    const media = await ask(`${pathOf(filters)}&media=1`);
-    assert.deepEqual([media.status, media.live, media.source], [200, false, "kept"]);
     const { version } = JSON.parse(kept.text).meta;
     assert.equal((await ask(`${pathOf(filters)}&v=${version}`)).live, false, "the version a page names is the kept one");
     assert.equal((await ops(ask, n)).body, undefined, "still current: only its date is given");

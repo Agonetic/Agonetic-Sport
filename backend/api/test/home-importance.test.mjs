@@ -45,7 +45,7 @@
 // B7  the site merges home-local's matches into « À l'affiche » (24 Nov: the country inside the existing cards) and must
 //     keep them to the billboard's days, but the read does not say which days those are (an empty billboard says
 //     nothing) → `billboardWindow` {start, end}: the Paris days used, next to `billboard`, as home-local's `window`;
-//     kept by the compact presentation (media=1).
+//     kept by the compact presentation.
 //
 // The seed's week: "now" is Saturday 6 September 2025, 14:00 in Paris (context.mjs): yesterday is 5 Sep, the billboard
 // runs to 9 Sep and home-local to 13 Sep. The rows below are written after the seed; the next test file seeds again.
@@ -210,9 +210,8 @@ test("billboard: yesterday to today + 3 in Paris days, eight a day, day then imp
 test("billboard: the visitor's leagues only", { skip }, async () => {
   const { data } = (await get("/api/read/home?season=2025/2026&leagues=l_3FJFUl")).body;
   assert.deepEqual(weights(data.billboard), [["m_aaaaa5", 2.62], ["m_aaaaa6", 2.73]]); // B5
-  // B7: the window does not depend on the scope; media=1 keeps it.
+  // B7: the window does not depend on the scope.
   assert.deepEqual(data.billboardWindow, { start: "2025-09-05", end: "2025-09-09" });
-  assert.deepEqual((await get("/api/read/home?season=2025/2026&leagues=l_3FJFUl&media=1")).body.data.billboardWindow, data.billboardWindow);
 });
 
 test("highlights keep v1's order and carry v2 as weight2", { skip }, async () => {
@@ -222,9 +221,6 @@ test("highlights keep v1's order and carry v2 as weight2", { skip }, async () =>
   const v1 = [...h].sort((p, q) => q.weight - p.weight || p.time - q.time || (p.fixture.id < q.fixture.id ? -1 : 1));
   assert.deepEqual(h.map((r) => r.fixture.id), v1.map((r) => r.fixture.id));
   for (const r of h) assert.equal(r.weight2, W[r.fixture.id], r.fixture.id);
-  // media=1 (the site's read) keeps it too.
-  const compact = (await get(home + "&media=1")).body.data.highlights;
-  assert.deepEqual(compact.map((r) => [r.fixture.id, r.weight2]), h.map((r) => [r.fixture.id, r.weight2]));
 });
 
 test("importance: the nations' scale is a row, changed without touching a function", { skip }, async () => {
@@ -315,13 +311,10 @@ test("home-local: Brazil, a league without level, and an unknown country", { ski
   assert.equal((await get(local("country=ZZZ"), { "if-none-match": etag })).response.status, 304);
 });
 
-test("home-local: generation and media", { skip }, async () => {
+test("home-local: generation", { skip }, async () => {
   const { body } = await get(local("country=FRA"));
   assert.equal((await get(local("country=FRA&generation=" + body.meta.generation))).response.status, 200);
   assert.equal((await get(local("country=FRA&generation=999999999"))).response.status, 409); // L5
-  const media = await get(local("country=FRA&media=1"));
-  assert.equal(media.response.status, 200);
-  assert.equal(typeof media.body.media, "object");
 });
 
 // Without a database: what the route answers before any read, and how it maps what it reads (a reader that answers
@@ -389,7 +382,7 @@ test("home-local: the answer's form and its public cache", async () => {
   assert.ok(!head.seen.some((sql) => sql.includes("/*vega:v2:home-local*/")));
 });
 
-test("R2 media=1 keeps the ranks of the billboard's teams", () => {
+test("R2 the presentation keeps the ranks of the billboard's teams", () => {
   const rank = (id, n) => [id, { id, rank: n, leagueId: "l_3FJFUl", form: ["W"] }];
   const data = {
     results: [], highlights: [], tables: [], defences: [],

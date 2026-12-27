@@ -651,6 +651,32 @@ test("a slider keeps each replay's club levels across all changes", (t) => {
   assert.equal(cos.mock.callCount(), options.runs * 20);
 });
 
+test("the slider takes the same draws across block boundaries in a split league", () => {
+  // Eight clubs and four fixtures consume 32 draws per replay. An extra draw for the
+  // other group would shift this club's home and away games, then all later replays.
+  const matches = [
+      done("m_0", 0, 2, 1, 0),
+      next("n_0", 4, 5, 1.4, 1.1),
+      next("n_1", 1, 0, 1.2, 0.9),
+      next("n_2", 7, 6, 1.2, 1.3),
+      next("n_3", 0, 3, 0.6, 0.8),
+    ],
+    options = {
+      club: "t_0",
+      official: [{ id: "t_0", points: 0 }],
+      runs: 137,
+      seed: -1,
+    };
+  for (const games of [matches, [matches[2]]]) {
+    const scenarios = outlookScenarios(games, options);
+    for (const shift of [0.2, -0.5, 1.3, 0.2])
+      assert.deepEqual(
+        scenarios.at(shift),
+        plainOutlook(games, { ...options, shift }),
+      );
+  }
+});
+
 test("no season scenario without a club, remaining games and every forecast", () => {
   const game = next("n_0", 0, 1, 1, 1);
   for (const matches of [

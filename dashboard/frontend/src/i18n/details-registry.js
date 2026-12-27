@@ -5,10 +5,13 @@ import { DEFAULT_LANGUAGE, normalizeLanguage, textOf } from "./config.js";
 const cache = new Map();
 const inflight = new Map();
 const listeners = new Set();
+/** Packs read ahead (readDetailsAhead) that no page has been told of. */
+const untold = new Set();
 let fallbackDetails = null;
 let detailsActive = false;
 
 function notify() {
+  untold.clear();
   for (const listener of listeners) {
     try {
       listener();
@@ -62,7 +65,54 @@ export async function loadDetails(lang) {
   const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   detailsActive = true;
   if (code === DEFAULT_LANGUAGE && fallbackDetails) return fallbackDetails;
-  if (cache.has(code)) return cache.get(code);
+  if (cache.has(code)) {
+    if (untold.has(code)) notify();
+    return cache.get(code);
+  }
+  untold.delete(code);
+  return readDetails(code);
+}
+
+/** A language's texts for the page being opened, together with its code instead of after it: that page was drawn in
+ *  French until they came. The page being left is not told, and does not draw itself again for them. */
+export function readDetailsAhead(lang) {
+  const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  if (code === DEFAULT_LANGUAGE || cache.has(code) || inflight.has(code))
+    return;
+  untold.add(code);
+  void readDetails(code);
+}
+
+/** Waits before a lost pack is asked again. */
+const RETRY_MS = [1_000, 3_000, 9_000, 27_000];
+
+/** The texts of a page already drawn without them. A lost file is asked again, a few times, then when the line is back:
+ *  the page stayed in French for the rest of the visit. Returns what ends it. */
+export function askDetails(lang, waits = RETRY_MS) {
+  let timer,
+    left = [...waits],
+    ended = false;
+  const online = () => {
+    left = [...waits];
+    void ask();
+  };
+  const ask = async () => {
+    clearTimeout(timer);
+    await loadDetails(lang);
+    if (ended || getCachedDetails(lang) || !left.length) return;
+    clearTimeout(timer);
+    timer = setTimeout(ask, left.shift());
+  };
+  globalThis.window?.addEventListener?.("online", online);
+  void ask();
+  return () => {
+    ended = true;
+    clearTimeout(timer);
+    globalThis.window?.removeEventListener?.("online", online);
+  };
+}
+
+async function readDetails(code) {
   if (typeof fetch !== "function" || typeof window === "undefined") {
     return fallbackDetails || {};
   }
@@ -76,7 +126,7 @@ export async function loadDetails(lang) {
         if (code === DEFAULT_LANGUAGE) registerFallbackDetails(data);
         else {
           cache.set(code, data);
-          notify();
+          if (!untold.has(code)) notify();
         }
         return data;
       }

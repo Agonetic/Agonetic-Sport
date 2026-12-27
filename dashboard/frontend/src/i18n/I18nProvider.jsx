@@ -35,9 +35,11 @@ import {
   subscribeExtra,
 } from "./extra-registry.js";
 import {
+  askDetails,
   getCachedDetails,
   hasDetailsConsumer,
   loadDetails,
+  readDetailsAhead,
   seedDetails,
   subscribeDetails,
   translateDetailFrom,
@@ -170,6 +172,7 @@ export function I18nProvider({
 
   // Re-sync when a detail route chunk registers detailsFr or seeds/loads non-FR details.
   useEffect(() => {
+    let endAsking = null;
     const syncDetails = () => {
       const next = getCachedDetails(state.lang);
       if (next && next !== state.details) {
@@ -183,12 +186,34 @@ export function I18nProvider({
         hasDetailsConsumer() &&
         !next
       ) {
-        void loadDetails(state.lang);
+        endAsking ||= askDetails(state.lang);
       }
     };
     syncDetails();
-    return subscribeDetails(syncDetails);
+    const unsubscribe = subscribeDetails(syncDetails);
+    return () => {
+      unsubscribe();
+      endAsking?.();
+    };
   }, [state.lang, state.details]);
+
+  // A match, a player or a club opened inside the site: its texts are asked for at the tap.
+  useEffect(() => {
+    if (state.lang === DEFAULT_LANGUAGE) return undefined;
+    const onClick = (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+        return;
+      const link = event.target?.closest?.("a[href]");
+      if (
+        link &&
+        link.origin === window.location.origin &&
+        /[?&]id=[mpt]_/.test(link.search)
+      )
+        readDetailsAhead(state.lang);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [state.lang]);
 
   // Re-sync when a route-only chunk registers extra translations (account/auth/onboarding/fantasy).
   useEffect(() => {

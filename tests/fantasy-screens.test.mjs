@@ -2,7 +2,9 @@
 // not at all, and what the keyboard does on the season's curve.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile, defaultI18nStub, React, renderToStaticMarkup, src } from "./support/render-component.mjs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { compile, defaultI18nStub, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
 import { lateReads, openPage, says } from "./support/drive-component.mjs";
 import { mount, tree } from "./support/render-tree.mjs";
 
@@ -484,4 +486,21 @@ test("the squad builder searches a player in the season of the site, once it is 
   await builder.render({ ...props, season: "2027/2028" });
   await wait();
   assert.deepEqual(asked.players.filter(([, season]) => season), [["mbappe", "2027/2028"]]);
+});
+
+// ── On a phone ───────────────────────────────────────────────────────────────
+
+test("the fantasy space keeps to the width of a phone", async () => {
+  // Measured in a browser: a grid without a column of its own took the width of its widest line (the five tabs, the
+  // squad's sort buttons), so the page was 604 px wide on a screen of 390 and its header was cut.
+  const css = (await fs.readFile(path.join(root, "dashboard/frontend/src/fantasy-club.css"), "utf8")).replace(/\s+/g, " ");
+  for (const block of [".fc-root", ".fc-pane", ".fc-panel"]) {
+    const [, rule] = css.match(new RegExp(`\\} (?:/\\*[^*]*\\*/ )?\\${block} \\{([^}]*display: grid[^}]*)\\}`)) || [];
+    assert.match(rule || "", /grid-template-columns: minmax\(0, 1fr\);/, block);
+  }
+  // What a line cannot shrink goes to the next one, or keeps its words on two lines.
+  assert.match(css, /\.fc-head > \.fc-cell \{ flex-wrap: wrap;/);
+  assert.match(css, /\.fc-stat \.fc-pill \{[^}]*max-width: 100%;[^}]*white-space: normal;/);
+  // The tables scroll sideways: their first column still has to say who.
+  assert.match(css, /@media \(max-width: 640px\) \{.*\.fc-table--sticky \.fc-who \{ min-width: 104px;/);
 });

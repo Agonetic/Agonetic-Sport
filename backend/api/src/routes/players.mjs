@@ -872,6 +872,12 @@ const FOUND_FIRST_LEAGUES = 4;
 const foundFirst = (filters) => filters.scope.leagueIds === null
   || (filters.scope.leagueIds.length >= FOUND_FIRST_LEAGUES && !filters.whole && !filters.teamIds.length && !filters.positions.length && !filters.groups.length
     && /^[^ ·\\%_]{3,}$/u.test(likeText(filters.q)));
+/**
+ * Several words in chosen leagues, one of three letters or more: "harry kane". The players a field of whom can hold them are found by the
+ * indexes too, then their texts alone are built and compared, where every player's name, photo and public id was read. The statement stays
+ * without nested loops: a whole league can have the words ("premier league"), and its clubs are still worked out once.
+ */
+const severalWords = (filters) => !filters.teamIds.length && / /.test(likeText(filters.q)) && /[^ ·\\%_]{3}/u.test(likeText(filters.q));
 
 /**
  * The read on the season's rows (one per player and edition, kept by the calculator):
@@ -981,10 +987,10 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
     );
   // Which players a text can match, from their fields one by one (fieldPatterns), every possible fallback identity team
   // included; the original full-document predicate makes the final decision.
-  // For a few selected leagues, keep using the edition index first (foundFirst). A global name
+  // For a few selected leagues, keep using the edition index first (foundFirst), but for several words (severalWords). A global name
   // lookup would then read unrelated profiles even on a four-player request.
   // Appearances have no such index: the players are found first whatever the leagues.
-  const patterns = filters.q && (fromAppearances || foundFirst(filters)) ? fieldPatterns(likeText(filters.q)) : [];
+  const patterns = filters.q && (fromAppearances || foundFirst(filters) || severalWords(filters)) ? fieldPatterns(likeText(filters.q)) : [];
   const needle = patterns.length ? `${bindValue(values, patterns)}::text[]` : null;
   // The statement on the appearances finds the players of the clubs asked instead (appearanceRows, found): PostgreSQL refuses a value
   // that is sent and not written.

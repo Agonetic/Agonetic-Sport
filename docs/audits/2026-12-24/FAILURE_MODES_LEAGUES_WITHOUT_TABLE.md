@@ -54,3 +54,6 @@ tables are worked out from the matches (`backend/api/src/split-tables.mjs`), all
 - **D5.** The calendar has a hole, or does not follow the format: no table rather than a wrong one.
 - **D6.** A result is missing for more than a week: no table. Malta 2025/26 lacks twelve results of May at the source.
 - **D7.** Another league: the statement and the answer of `/api/standings` do not change.
+- **D8.** (28 December) Malta had no opening nor closing round before 2024/25: 2021/22 is twenty-two matches then two groups of six, 2022/23 and
+  2023/24 are twenty-six matches. The site showed the first half of these seasons as the whole table. A pair that meets again before any group is
+  drawn says so. Checked line by line against RSSSF's three tables; the match that settled fourth place in 2022/23 is not in the table.

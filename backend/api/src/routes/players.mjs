@@ -850,7 +850,12 @@ function fieldPatterns(text) {
   const spaces = [...text.matchAll(/ /g)].map((space) => space.index), before = spaces.filter((i) => i < start).map((i) => i + 1), after = spaces.filter((i) => i >= end);
   return [`%${text}%`, ...after.map((i) => `%${text.slice(0, i)}`), ...before.map((i) => `${text.slice(i)}%`), ...before.flatMap((i) => after.map((j) => text.slice(i, j)))];
 }
-const namedLike = (patterns, named = "") => `SELECT player_id FROM api.player_keys WHERE search_key LIKE ANY(${patterns}) OR ('joueur' LIKE ANY(${patterns}) AND (name IS NULL OR name=''))
+// `scope`: the names of a scope's players alone. The second condition, which nobody meets, leaves the planner a bitmap: the pages of 4,000 names are
+// read in groups, asked for ahead. Expecting ten players, it took them one by one from the index (0.6 s of disk instead of 0.2).
+const namedLike = (patterns, named = "", scope = null) => `${scope
+  ? `SELECT player_id FROM api.home_player_names WHERE (player_id=ANY(ARRAY(SELECT r.player_id FROM api.player_list_editions r WHERE ${scope("r")})) OR player_id=0)
+   AND ${foldSql("coalesce(nullif(name,''),'joueur')")} LIKE ANY(${patterns})`
+  : `SELECT player_id FROM api.player_keys WHERE search_key LIKE ANY(${patterns}) OR ('joueur' LIKE ANY(${patterns}) AND (name IS NULL OR name=''))`}
  UNION ALL SELECT player_id FROM api.player_search_aliases WHERE ${foldSql("search_aliases")} LIKE ANY(${patterns})${named && `
  UNION ALL SELECT unnest(${named}::int[])`}`;
 
@@ -878,6 +883,14 @@ const foundFirst = (filters) => filters.scope.leagueIds === null
  * without nested loops: a whole league can have the words ("premier league"), and its clubs are still worked out once.
  */
 const severalWords = (filters) => !filters.teamIds.length && / /.test(likeText(filters.q)) && /[^ ·\\%_]{3}/u.test(likeText(filters.q));
+/**
+ * One or two letters in chosen leagues ("ke"), which the page sends when the reader stops typing. No index answers them. One word lies in one
+ * field: the names of these leagues' players are read, then compared, with their clubs and competitions. Every player's photo and public id
+ * were read too, one by one, for a page of twelve (production, 27 December 2026: 1.8 s with nothing in memory). Planned as a text in chosen
+ * leagues is, without nested loops (hashedRollup).
+ */
+const shortWord = (filters) => filters.scope.leagueIds !== null && !filters.whole && !filters.teamIds.length && !filters.positions.length && !filters.groups.length
+  && /^[^ ·\\%_]{1,2}$/u.test(likeText(filters.q));
 
 /**
  * The read on the season's rows (one per player and edition, kept by the calculator):
@@ -909,7 +922,8 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
     && (!(filters.whole || filters.positions.length || filters.groups.length) || widePeriod(filters, Number(editions.seasonId)));
   const singleWord = !filters.whole && /^[^ ·]+$/.test(likeText(filters.q));
   // On the season's rows of many competitions, the candidates of one word are exactly the players who have it (searchCtes).
-  const wordRows = singleWord && !fromAppearances && foundFirst(filters) && !filters.teamIds.length;
+  const shortRows = !fromAppearances && shortWord(filters);
+  const wordRows = singleWord && !fromAppearances && (foundFirst(filters) || shortRows) && !filters.teamIds.length;
   const oneWord = singleWord && seasonal
     && ([...filters.q].length <= 2 || (!filters.conditions.length && PLAIN_ORDERS.has(filters.sort) && PLAIN_ORDERS.has(filters.ranking)));
   const { finishingRequired, earlyCounts, earlyRatios, earlyProfile, averages, thresholds, sumThresholds, numberOrder, leading, order, limit, offset } = playerSelection(
@@ -990,7 +1004,7 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // For a few selected leagues, keep using the edition index first (foundFirst), but for several words (severalWords). A global name
   // lookup would then read unrelated profiles even on a four-player request.
   // Appearances have no such index: the players are found first whatever the leagues.
-  const patterns = filters.q && (fromAppearances || foundFirst(filters) || severalWords(filters)) ? fieldPatterns(likeText(filters.q)) : [];
+  const patterns = filters.q && (fromAppearances || shortRows || foundFirst(filters) || severalWords(filters)) ? fieldPatterns(likeText(filters.q)) : [];
   const needle = patterns.length ? `${bindValue(values, patterns)}::text[]` : null;
   // The statement on the appearances finds the players of the clubs asked instead (appearanceRows, found): PostgreSQL refuses a value
   // that is sent and not written.
@@ -1335,7 +1349,7 @@ team_ids AS (
  ) latest WHERE team_id IN(SELECT team_id FROM matching_teams)`;
   const searchCtes = needle && !fromAppearances
     ? `${matchingTeams}candidates AS (
- ${namedLike(needle, named)}
+ ${namedLike(needle, named, shortRows ? scope : null)}
  UNION ALL SELECT r.player_id FROM api.player_list_teams r
  WHERE ${scope("r")} AND r.team_id IN (SELECT team_id FROM matching_teams)
  UNION ALL SELECT r.player_id FROM api.player_list_editions r
@@ -1344,6 +1358,9 @@ team_ids AS (
 `
     : "";
   const candidateFilter = oneWord ? ` AND (r.word OR r.player_id IN(SELECT player_id FROM word_names)${filters.minutes ? "" : " OR r.player_id IN(SELECT player_id FROM word_club)"})`
+    // In chosen leagues, their rows are kept from a walk of those leagues in the covering index, as the list without a text reads them. Asked player
+    // by player, the 2,200 whose name holds "dan" were as many reads all over the disk, for 47 of them. IS TRUE: a hashed list, never a join.
+    : wordRows && filters.scope.leagueIds !== null ? " AND (r.player_id IN(SELECT player_id FROM candidates)) IS TRUE"
     // One or two letters: most of the season's players have them. An array says ten to the planner, which then reads them one by one.
     : searchCtes ? wordRows && !longWord ? " AND r.player_id IN(SELECT player_id FROM candidates)" : " AND r.player_id=ANY(ARRAY(SELECT DISTINCT player_id FROM candidates))" : "";
   const sums = `SELECT r.player_id,sum(r.matches)::int matches,sum(r.total_minutes)::float8 total_minutes,
@@ -1355,15 +1372,17 @@ team_ids AS (
     : `${sums}
  FROM ${rows.editions} r WHERE ${scope("r")}${teamFilterWhere}${candidateFilter}${generation}
  GROUP BY r.player_id${earlyHaving.length ? `\n HAVING ${earlyHaving.join(" AND ")}` : ""}`;
+  // One or two letters compare the clubs by themselves (matching_teams): the page's clubs alone are read, after it.
+  const scopeClubs = (of = "") => `scope_clubs AS MATERIALIZED (
+ SELECT * FROM api.team_keys_of(ARRAY(SELECT r.team_id FROM api.player_list_teams r WHERE ${scope("r")}${of}
+   UNION SELECT r.identity_team_id FROM api.player_list_editions r WHERE ${scope("r")}${of}
+   UNION SELECT r.latest_team_id FROM api.player_list_editions r WHERE ${scope("r")}${of}))
+), `;
   const sql = `/*vega:v2:players:${fromAppearances ? "appearances" : "rollup"}*/
 WITH publication AS MATERIALIZED (${publication}),
 editions AS MATERIALIZED (
  SELECT e.competition_season_id,e.league_id,e.league FROM api.edition_keys e WHERE ${scope("e")}
-), ${hashed ? `scope_clubs AS MATERIALIZED (
- SELECT * FROM api.team_keys_of(ARRAY(SELECT r.team_id FROM api.player_list_teams r WHERE ${scope("r")}
-   UNION SELECT r.identity_team_id FROM api.player_list_editions r WHERE ${scope("r")}
-   UNION SELECT r.latest_team_id FROM api.player_list_editions r WHERE ${scope("r")}))
-), ` : ""}${needle && fromAppearances ? `${matchingTeams}matching_editions AS MATERIALIZED (${matchingEditions}), ` : ""}${oneWord ? `word_names AS MATERIALIZED (${namedLike(needle)}), ` : ""}${worked ? worked.before : ""}${teamFilterCte}${searchCtes}aggregates AS${restrictEarlyDetails && (fromAppearances || needsRole || needsText || needle) ? " MATERIALIZED" : ""} (
+), ${hashed && !shortRows ? scopeClubs() : ""}${needle && fromAppearances ? `${matchingTeams}matching_editions AS MATERIALIZED (${matchingEditions}), ` : ""}${oneWord ? `word_names AS MATERIALIZED (${namedLike(needle)}), ` : ""}${worked ? worked.before : ""}${teamFilterCte}${searchCtes}aggregates AS${restrictEarlyDetails && (fromAppearances || needsRole || needsText || needle) ? " MATERIALIZED" : ""} (
  ${aggregates}
 ),
 ${detailSql(true)}${roleFallback}averages AS (
@@ -1393,7 +1412,7 @@ ${detailSql(true)}${roleFallback}averages AS (
  }
 ), filtered AS MATERIALIZED (SELECT d.* FROM averages d WHERE ${thresholds}${unmerged}),
 ${pageCandidates}${pageSql(filters, order, limit, offset, lateNames ? "page_candidates" : "filtered")},
-${fromAppearances ? lateAppearsSql() : lateIndexedSql()}
+${shortRows ? scopeClubs(` AND ${onPage("r")}`) : ""}${fromAppearances ? lateAppearsSql() : lateIndexedSql()}
 SELECT publication.*,(SELECT count(*)::int FROM filtered) total,
  coalesce((SELECT json_agg(p.record ORDER BY p.result_order) FROM page_records p),'[]'::json) players,
  coalesce((SELECT jsonb_agg(jsonb_build_object('id',t.public_id,'name',t.name,'imageUrl',t.image_url) ORDER BY t.public_id)

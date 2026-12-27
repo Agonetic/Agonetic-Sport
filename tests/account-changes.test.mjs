@@ -1,0 +1,248 @@
+// A save of long lists goes as what changed in them (VI-38, docs/COMPTES_SITE.md section 5, C1 to C8). The browser's
+// client (account-sync.js), the site's route (account-proxy.js) and an account API that keeps one document, as
+// PostgreSQL's jsonb gives it back: its keys in another order.
+//  C1 one star in 4,900 favourites sends a few hundred bytes, which outlive the page; the account holds the whole.
+//  C2 whatever changed, the account holds what a whole save would have written.
+//  C3 another device wrote meanwhile: refused before anything is written, then merged as before.
+//  C4 the answer lost, then another star: nothing lost, nothing twice, nothing back.
+//  C5 a site that does not know changes, or whose lists are not those the browser means: the lists go whole.
+//  C6 a short document goes whole, as before; so does a first one.
+//  C7 the account API failing at either half: its answer, and nothing written by halves.
+//  C8 a request made by hand cannot grow the document nor write another.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { applyChanges, changesOf, CHANGES_TYPE } from "../dashboard/frontend/src/services/account-changes.js";
+import { createAccountAdapter, createAccountApi, MERGED_KEY } from "../dashboard/frontend/src/services/account-sync.js";
+import { handleAccountRequest } from "../dashboard/frontend/src/server/account-proxy.js";
+import { validateContract } from "../dashboard/frontend/src/services/user-preferences.js";
+
+const SITE = "https://app.agonetic.com";
+const JWT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJhIn0.c2ln";
+const id = (i) => `p_${(100000 + i).toString(36)}`;
+const player = (i, more = {}) => ({ id: id(i), kind: "players", name: `Joueur Numéro ${i}`, season: "2026/2027", imageUrl: `https://cdn.example/${"0123456789abcdef".repeat(4)}/${i}.webp`, ...more });
+const players = (from, to) => Array.from({ length: to - from }, (_, i) => player(from + i));
+const listOf = (entries, more = {}) => ({ id: "main", name: "Ma sélection", entries, ...more });
+const contract = (values = {}) => validateContract({ v: 1, ...values });
+const withPlayers = (...entries) => contract({ lists: [listOf(entries)] });
+const idsOf = (c) => c.lists.flatMap((list) => list.entries.map((entry) => entry.id));
+/** As jsonb gives an object back: shorter keys first. */
+const jsonb = (value) =>
+  Array.isArray(value) ? value.map(jsonb)
+  : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).map((key) => [key, jsonb(value[key])]))
+  : value;
+
+/** The account API: one document, its revision, If-Match. `fail(method)`: an answer in its place. */
+function accountApi(document) {
+  const api = { document: jsonb(document), revision: 1, calls: [], fail: null, before: null };
+  const answer = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  api.fetch = async (url, init) => {
+    api.calls.push(init.method);
+    const failure = api.fail?.(init.method);
+    if (failure) return answer(...failure);
+    if (init.method === "GET") return answer(200, { contract: api.document, revision: api.revision });
+    api.before?.();
+    assert.equal(init.headers["content-type"], "application/json");
+    const ifMatch = init.headers["if-match"];
+    if (ifMatch !== undefined && Number(ifMatch) !== api.revision) return answer(409, { ok: false, revision: api.revision, error: { code: "STALE", message: "x", retry: false } });
+    api.document = jsonb(JSON.parse(init.body));
+    return answer(200, { revision: ++api.revision });
+  };
+  return api;
+}
+const relay = (api) => (request) =>
+  handleAccountRequest(request, { features: { auth: true, sync: true }, upstream: "https://abc.lambda-url.us-east-2.on.aws", getToken: async () => ({ token: JWT }), fetch: api.fetch, tokenCoalescer: null });
+/** The browser's client, through the site's route. `sent`: what left the browser; `mute`: its answers are lost. */
+function browser(api, site = relay(api)) {
+  const wire = { sent: [], mute: false };
+  wire.api = createAccountApi({
+    async fetch(url, init) {
+      if (init.method === "PUT") wire.sent.push({ type: init.headers["content-type"], length: init.body.length, keepalive: Boolean(init.keepalive) });
+      const response = await site(new Request(`${SITE}${url}`, { method: init.method, headers: { ...init.headers, "sec-fetch-site": "same-origin", origin: SITE }, body: init.body }));
+      if (wire.mute && init.method === "PUT") throw new TypeError("connection lost");
+      return response;
+    },
+  });
+  return wire;
+}
+async function signedIn(api, start, site) {
+  const wire = browser(api, site);
+  const map = new Map([[MERGED_KEY, '["acc-1"]']]);
+  const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: (k) => map.delete(k) };
+  const page = { local: start };
+  const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: () => page.local, storage });
+  page.local = await adapter.load();
+  const choose = (next) => ((page.local = next), adapter.keep());
+  return { wire, adapter, page, choose, save: async () => (page.local = (await adapter.save(page.local)) ?? page.local) };
+}
+
+test("C1 one star in 4,900: a few hundred bytes, sent even if the page closes, and the account holds all of it", async () => {
+  const start = withPlayers(...players(0, 4900));
+  const api = accountApi(start);
+  const one = await signedIn(api, start);
+  const next = withPlayers(...players(0, 4900), player(9000));
+  one.choose(next);
+  await one.save();
+  assert.equal(one.wire.sent.length, 1);
+  assert.ok(one.wire.sent[0].length < 2000, `${one.wire.sent[0].length} characters`);
+  assert.equal(one.wire.sent[0].keepalive, true);
+  assert.deepEqual(validateContract(api.document), next);
+  assert.equal(api.revision, 2);
+  // Taken off again, from the middle: as short.
+  one.choose(withPlayers(...players(0, 2000), ...players(2001, 4900), player(9000)));
+  await one.save();
+  assert.ok(one.wire.sent[1].length < 2000);
+  assert.deepEqual(validateContract(api.document), one.page.local);
+});
+
+test("C2 whatever changed, the account holds what a whole save writes", () => {
+  let seed = 7;
+  const random = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 8) % n;
+  let held = contract({ lists: [listOf(players(0, 60)), { id: "l2", name: "Deux", entries: players(20, 40) }] });
+  for (let round = 0; round < 400; round++) {
+    const next = structuredClone(held);
+    for (let step = 0; step <= random(4); step++) {
+      const list = next.lists[random(next.lists.length)];
+      const at = random(list.entries.length + 1);
+      const turn = random(9);
+      if (turn < 3) list.entries.push(player(100 + random(900)));
+      else if (turn < 5) list.entries.splice(at, 1 + random(5));
+      else if (turn === 5) list.entries.unshift(...list.entries.splice(at, 3));
+      else if (turn === 6 && list.entries[at]) Object.assign(list.entries[at], random(2) ? { season: "2025/2026" } : { replaces: true });
+      else if (turn === 7) next.lists.push({ id: `n${round}${step}`, name: "Neuve", entries: players(random(50), 60) });
+      else if (next.lists.length > 1) next.lists.splice(random(next.lists.length), 1);
+      next.theme = ["light", "dark", null][random(3)];
+    }
+    const to = validateContract(next);
+    const sent = JSON.parse(JSON.stringify(changesOf(held, to)));
+    assert.deepEqual(applyChanges(validateContract(jsonb(held)).lists, sent), to);
+    held = to;
+  }
+});
+
+test("C3 two devices: the second is refused before anything is written, then merged", async () => {
+  const start = withPlayers(...players(0, 300));
+  const api = accountApi(start);
+  const phone = await signedIn(api, start),
+    computer = await signedIn(api, start);
+  phone.choose(withPlayers(...players(1, 300), player(5000)));
+  await phone.save();
+  api.calls.length = 0;
+  computer.choose(withPlayers(...players(0, 299), player(6000)));
+  await computer.save();
+  // Asked for the account's, refused; the browser reads it, merges, and sends what changed in that one.
+  assert.deepEqual(api.calls, ["GET", "GET", "GET", "PUT"]);
+  assert.deepEqual(idsOf(validateContract(api.document)), [...players(1, 299), player(5000), player(6000)].map((entry) => entry.id));
+  assert.ok(computer.wire.sent.every((put) => put.type === CHANGES_TYPE && put.length < 5000));
+  // A write between the route's read and its save is still refused by the account API.
+  api.before = () => ((api.before = null), (api.document = jsonb(withPlayers(...players(1, 299), player(5000), player(6000), player(7000)))), api.revision++);
+  computer.choose(withPlayers(...players(1, 299), player(5000), player(6000), player(8000)));
+  await computer.save();
+  assert.deepEqual(idsOf(validateContract(api.document)).slice(-4), [5000, 6000, 7000, 8000].map(id));
+});
+
+test("C4 the answer is lost: the star given is there once, the one taken off stays off", async () => {
+  const start = withPlayers(...players(0, 300));
+  const api = accountApi(start);
+  const one = await signedIn(api, start);
+  one.wire.mute = true;
+  one.choose(withPlayers(...players(0, 300), player(5000)));
+  await assert.rejects(one.save());
+  assert.equal(api.revision, 2, "it arrived");
+  one.wire.mute = false;
+  one.choose(withPlayers(...players(0, 300), player(6000)));
+  await one.save();
+  assert.deepEqual(idsOf(validateContract(api.document)), [...players(0, 300), player(6000)].map((entry) => entry.id));
+});
+
+test("C5 the lists go whole to a site that cannot read changes, and to one that holds others", async (t) => {
+  const start = withPlayers(...players(0, 300));
+  const next = withPlayers(...players(0, 300), player(5000));
+  await t.test("another release answers: it refuses the type", async () => {
+    const api = accountApi(start);
+    const now = relay(api);
+    const older = async (request) => (request.headers.get("content-type") === CHANGES_TYPE ? new Response(JSON.stringify({ ok: false, error: { code: "UNSUPPORTED_MEDIA_TYPE", message: "Corps JSON attendu.", retry: false } }), { status: 415 }) : now(request));
+    const one = await signedIn(api, start, older);
+    one.choose(next);
+    await one.save();
+    assert.deepEqual(one.wire.sent.map((put) => put.type), [CHANGES_TYPE, "application/json"]);
+    assert.deepEqual(validateContract(api.document), next);
+    one.choose(start);
+    await one.save();
+    assert.equal(one.wire.sent.length, 3, "not asked again");
+    assert.deepEqual(validateContract(api.document), start);
+  });
+  await t.test("something on the way refuses the type, with a page of its own", async () => {
+    const api = accountApi(start);
+    const now = relay(api);
+    const one = await signedIn(api, start, async (request) => (request.headers.get("content-type") === CHANGES_TYPE ? new Response("<html>", { status: 403 }) : now(request)));
+    one.choose(next);
+    await one.save();
+    assert.deepEqual(validateContract(api.document), next);
+  });
+  await t.test("the same revision, another list", async () => {
+    const api = accountApi(start);
+    const one = await signedIn(api, start);
+    api.document = jsonb(withPlayers(...players(0, 299), player(299, { name: "Autrement" })));
+    one.choose(next);
+    await one.save();
+    assert.deepEqual(one.wire.sent.map((put) => put.type), [CHANGES_TYPE, "application/json"]);
+    assert.deepEqual(validateContract(api.document), next);
+  });
+});
+
+test("C6 a short document goes whole in one request, and so does the first one", async () => {
+  const start = withPlayers(...players(0, 25));
+  const api = accountApi(start);
+  const one = await signedIn(api, start);
+  api.calls.length = 0;
+  one.choose(withPlayers(...players(0, 26)));
+  await one.save();
+  assert.deepEqual([one.wire.sent[0].type, one.wire.sent[0].keepalive, api.calls], ["application/json", true, ["PUT"]]);
+  const { api: client, sent } = browser(api);
+  await client.putPreferences(withPlayers(...players(0, 300)));
+  assert.equal(sent[0].type, "application/json");
+});
+
+test("C7 the account API fails at either half: its answer, nothing written", async () => {
+  const start = withPlayers(...players(0, 300));
+  const changes = JSON.stringify(changesOf(start, withPlayers(...players(0, 301))));
+  const put = (api, headers = { "if-match": "1" }, path = "/api/account/preferences") =>
+    relay(api)(new Request(`${SITE}${path}`, { method: "PUT", headers: { "content-type": CHANGES_TYPE, "sec-fetch-site": "same-origin", ...headers }, body: changes }));
+  for (const half of ["GET", "PUT"])
+    for (const [status, code] of [[503, "STORE_UNAVAILABLE"], [401, "SESSION_EXPIRED"], [410, "ACCOUNT_ERASED"]]) {
+      const api = accountApi(start);
+      api.fail = (method) => method === half && [status, { ok: false, error: { code, message: "m", retry: false } }];
+      const response = await put(api);
+      assert.equal(response.status, status);
+      assert.equal((await response.json()).error.code, code);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(api.revision, 1);
+    }
+  // From another site, without a revision, or anywhere else: refused, nothing asked.
+  for (const [headers, path, status] of [[{ "if-match": "1", "sec-fetch-site": "cross-site" }, undefined, 403], [{}, undefined, 422]]) {
+    const api = accountApi(start);
+    assert.equal((await put(api, headers, path)).status, status);
+    assert.deepEqual(api.calls, []);
+  }
+  const api = accountApi(start);
+  const order = await relay(api)(new Request(`${SITE}/api/account/checkout`, { method: "POST", headers: { "content-type": CHANGES_TYPE, "sec-fetch-site": "same-origin" }, body: "{}" }));
+  assert.equal(order.status, 415);
+});
+
+test("C8 a request made by hand: refused, nothing written", async () => {
+  const start = withPlayers(...players(0, 300));
+  const good = changesOf(start, withPlayers(...players(0, 301)));
+  const withEntries = (entries) => ({ ...good, contract: { ...good.contract, lists: [listOf(entries)] } });
+  for (const body of [
+    "{", "null", "[]", "{}",
+    JSON.stringify({ ...good, check: "0" }),
+    JSON.stringify({ contract: good.contract }),
+    ...[[[0, 300], [0, 300]], [[0, 301]], [[-1, 2]], [[0, 0]], [["0", "1"]], [[0]], [null], [[0, 1e9]]].map((entries) => JSON.stringify(withEntries(entries))),
+  ]) {
+    const api = accountApi(start);
+    const response = await relay(api)(new Request(`${SITE}/api/account/preferences`, { method: "PUT", headers: { "content-type": CHANGES_TYPE, "if-match": "1", "sec-fetch-site": "same-origin" }, body }));
+    assert.equal(response.status, 422, body.slice(0, 80));
+    assert.equal((await response.json()).error.code, "CHANGES_REFUSED");
+    assert.deepEqual(api.calls, ["GET"]);
+  }
+});

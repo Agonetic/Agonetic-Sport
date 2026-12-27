@@ -5,6 +5,7 @@ import { apiUrl } from "../../../../src/data-url.js";
 import { codeRetryScript } from "../../../../src/services/code-retry.js";
 import { earlyTapScript } from "../../../../src/services/early-tap.js";
 import { routeSkeletonScript } from "../../../../src/services/route-skeleton.js";
+import { pageShownScript } from "../../../../src/services/route-skeleton.js";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_META,
@@ -158,6 +159,11 @@ export default async function LocaleRootLayout({ params, children }) {
         <script
           id="vega-route"
           dangerouslySetInnerHTML={{ __html: routeSkeletonScript }}
+        />
+        {/* The page takes its place when its HTML is read, not 300 ms later. */}
+        <script
+          id="vega-page-shown"
+          dangerouslySetInnerHTML={{ __html: pageShownScript }}
         />
         <noscript>
           <meta name="theme-color" content={themeColors.dark} />

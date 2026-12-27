@@ -153,6 +153,17 @@ Arbeid », « Koninklijke Haarlemsche FC », « Tielse Eendracht Combinatie ».
 
 Over 12,119 rows shown and 32,419 rows of the source's 150 folders, the initials bring together eight matches more, each one a true double: these three, four in Peru and one in MLS (not read here).
 
+What proves the three, beside the day and the score. HFC, DOVO, TEC and JOS Watergraafsmeer each have another match that both sources give and that already links the two names: HFC – Go Ahead Eagles (27
+October, 0–5), FC Surhústerf – DOVO (2 September, 1–2), TEC – Almkerk (1 September, 4–2), Dongen – JOS Watergraafsmeer (2 September, 2–4). Longa has no other match: its opponent is proven, and the full name
+is the club's own (Huygens' directory of Dutch clubs). The source's second collector also writes the three as « Longa '30 – Koninklijke HFC », « Koninklijke HFC – DOVO » and « JOS Watergraafsmeer – TEC VV ».
+
+Why a rule and not three reviewed lines: the same names come back each season. Initials alone prove nothing (HFC is also Hallescher FC and Horsham FC): the rest of 24 is what makes them safe. Only the final
+score of HFC – DOVO is a reviewed line, since Opta has the one after 90 minutes.
+
+Searched for others on 27 December. In the 68 folders, three rows of Opta have no row of the files under their name: these three. In the leagues (717 editions, 123,400 matches), none without a word in
+common. But 113 league matches are held twice because the club is, under two close names: 68 in the Süper Lig of 2021/22 (Rizespor, Başakşehir) and 45 in the Conference League from 2022/23 to 2025/26
+(Shamrock Rovers, Breidablik, Víkingur Reykjavík, Shelbourne). Not touched here.
+
 Measured on the cup rebuilt row by row as the site showed it on 27 December (111 rows, the fifteen rows read in production found there one by one), the games linked by production's code, under the
 collector's own role:
 

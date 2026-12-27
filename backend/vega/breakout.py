@@ -69,28 +69,32 @@ cut AS (
   SELECT universe, role, percentile_cont(%(top)s) WITHIN GROUP (ORDER BY rate) AS threshold,
     count(*) AS regulars, greatest(stddev_pop(rate), 1e-6) AS role_sd
   FROM regular GROUP BY universe, role),
-candidate AS (
-  SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate, c.regulars, c.threshold, c.role_sd
-  FROM pool p
-  JOIN cut c ON c.universe = p.universe AND c.role = p.role AND c.regulars >= %(regulars)s
-  JOIN core.players pl ON pl.id = p.player_id
-  LEFT JOIN linked_dob linked ON linked.player_id = p.player_id
-  WHERE {_CANDIDATES} AND p.rate >= c.threshold
-    AND NOT EXISTS (SELECT 1 FROM agg.player_level e
-                    WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible)
-    AND NOT EXISTS (SELECT 1 FROM agg.player_power e
-                    WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible
-                      AND NOT EXISTS (SELECT 1 FROM agg.player_level l
-                                      WHERE l.season_id = e.season_id AND l.player_id = e.player_id))
-    AND coalesce(pl.birth_date, linked.birth_date) > make_date(%(season)s - %(age)s, 8, 1)),
 placed AS (
-  SELECT c.*,
-    (SELECT count(*) FILTER (WHERE r.rate < c.rate) * 100.0 / count(*)
-     FROM regular r WHERE r.universe = c.universe AND r.role = c.role) AS percentile
-  FROM candidate c)
-SELECT player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd
-FROM placed
-ORDER BY percentile DESC, rate DESC, player_id
+  -- Only rates at or above the cut can match or beat a flagged player. RANGE includes
+  -- every tied regular, so subtracting this count leaves those strictly below.
+  SELECT r.*, c.regulars, c.threshold, c.role_sd,
+    count(*) FILTER (WHERE r.eligible) OVER (
+      PARTITION BY r.universe, r.role ORDER BY r.rate DESC RANGE UNBOUNDED PRECEDING
+    ) AS at_or_above
+  FROM pool r
+  JOIN cut c ON c.universe = r.universe AND c.role = r.role AND c.regulars >= %(regulars)s
+  WHERE r.linked AND r.rate >= c.threshold
+    -- Skip sorting the regulars altogether in seasons with no candidates.
+    AND EXISTS (SELECT 1 FROM pool p WHERE {_CANDIDATES}))
+SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate,
+  (p.regulars - p.at_or_above) * 100.0 / p.regulars AS percentile, p.regulars, p.threshold, p.role_sd
+FROM placed p
+JOIN core.players pl ON pl.id = p.player_id
+LEFT JOIN linked_dob linked ON linked.player_id = p.player_id
+WHERE {_CANDIDATES}
+  AND NOT EXISTS (SELECT 1 FROM agg.player_level e
+                  WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible)
+  AND NOT EXISTS (SELECT 1 FROM agg.player_power e
+                  WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible
+                    AND NOT EXISTS (SELECT 1 FROM agg.player_level l
+                                    WHERE l.season_id = e.season_id AND l.player_id = e.player_id))
+  AND coalesce(pl.birth_date, linked.birth_date) > make_date(%(season)s - %(age)s, 8, 1)
+ORDER BY percentile DESC, p.rate DESC, p.player_id
 """
 
 COUNT_CANDIDATES = f"""

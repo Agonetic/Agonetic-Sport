@@ -542,7 +542,18 @@ function useComparison(dossier, first, seen) {
     if (scope === "competition" && competition && refState.status === "ready")
       return rebase(dossier, refState.value, competition.name);
     return dossier;
-  }, [dossier, scope, level, competition, pool, refState, brought, apart]);
+  }, [
+    dossier,
+    scope,
+    level,
+    competition,
+    pool.status,
+    pool.value,
+    refState.status,
+    refState.value,
+    brought,
+    apart,
+  ]);
   // Said as read where no other figure is shown: those the page brought are Europe's, and before the dossier all is grey.
   const state =
     scope === "europe" && !brought && !dossier.first

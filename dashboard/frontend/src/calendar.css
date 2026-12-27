@@ -494,42 +494,6 @@
 .calendar-saved-list {
   padding-top: 10px;
 }
-.calendar-skeleton {
-  display: grid;
-  gap: 14px;
-}
-.calendar-skeleton-card {
-  display: grid;
-  gap: 18px;
-}
-.calendar-skeleton-grouphead,
-.calendar-skeleton-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  min-height: 44px;
-}
-.calendar-skeleton-head {
-  display: grid;
-  grid-template-columns: 1fr 2fr 1fr;
-  align-items: center;
-  height: 54px;
-  gap: 12px;
-}
-.calendar-skeleton-head > :last-child {
-  justify-self: end;
-}
-.calendar-skeleton-row {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr;
-  min-height: 64px;
-  border-bottom: 1px solid var(--border);
-}
-.calendar-skeleton-mid {
-  width: 52px;
-  height: 15px;
-}
 @container week (max-width: 414px) {
   .calendar-day {
     font-size: 12px;

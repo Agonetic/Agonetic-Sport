@@ -135,10 +135,19 @@ export function PlayerRankingDialog({ profile, cohorts, metricKey, onClose }) {
         ? a.metric.value - b.metric.value
         : b.metric.value - a.metric.value,
     );
-  const rows = entries.map(({ peer, metric }) => {
-    const better = entries.filter(({ metric: other }) =>
-      inverted ? other.value < metric.value : other.value > metric.value,
-    ).length;
+  // In best-first order a tie keeps its first row's rank (1, 1, 3).
+  // NaN can interrupt that order, so keep the strict comparison for bad data.
+  const ordered = entries.every(({ metric }) => Number.isFinite(metric.value));
+  let rank = 1;
+  const rows = entries.map(({ peer, metric }, index) => {
+    if (!ordered) {
+      rank = 1;
+      for (const { metric: other } of entries)
+        if (inverted ? other.value < metric.value : other.value > metric.value)
+          rank++;
+    } else if (index && metric.value !== entries[index - 1].metric.value) {
+      rank = index + 1;
+    }
     const raw = values.length ? percentile(values, metric.value) : null;
     const formattedVal = definition?.unit
       ? formatLocalizedNumber(metric.value, 1, locale, {
@@ -147,7 +156,7 @@ export function PlayerRankingDialog({ profile, cohorts, metricKey, onClose }) {
       : `${formatLocalizedNumber(metric.value, 2, locale)} / 90`;
     return {
       id: peer.id,
-      rank: better + 1,
+      rank,
       name: peer.name,
       imageUrl: peer.imageUrl,
       meta: [

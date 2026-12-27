@@ -14,6 +14,7 @@ import unicodedata
 import psycopg
 from psycopg import sql
 
+from .. import match_reports
 from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize
 from ..sources.curated import CLUB_ALIASES
@@ -10049,6 +10050,7 @@ def _execute_match_merges(
                     _rebind_reep_links_safe(cur, "match", int(dm_id), int(cm_id), reason="match_merged")
                 del_m = cur.execute("DELETE FROM core.matches WHERE id = ANY(%s)", (live_dup_mids,))
                 merged_count = del_m.rowcount or 0
+                match_reports.follow(cur)
                 journal_asset = f"fixture_merge_{min(live_dup_mids)}_{max(live_dup_mids)}_{len(live_dup_mids)}"
                 committed_canon_wins = [p for p in committed_pairs if p in canon_fz_wins_set]
                 _record_fixture_agg_pending_tx(

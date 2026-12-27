@@ -2470,7 +2470,7 @@ class ModelsTest(unittest.TestCase):
         ).fetchall()
         fit = power.references
 
-        def slow(rows):
+        def slow(rows, columns):
             time.sleep(1.2)
             return fit(rows)
 

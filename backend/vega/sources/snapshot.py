@@ -144,7 +144,7 @@ LAPSING = ("agg.match_forecasts.match_id", "core.international_goals.match_id", 
 PARENT_FIELDS = ("kickoff_at", "venue_id", "referee_id", "attendance")
 
 
-def _guard_dependents(conn, provider, ids, stat_columns):
+def _guard_dependents(conn, provider, ids, stat_columns, follows=()):
     """{match id: what holds it} of the withdrawn matches (locked by _claim) that must stay: another authority's
     statistics, a parent field no snapshot writes, or anything else naming the match but an ordinary forecast."""
     held = {}
@@ -152,7 +152,7 @@ def _guard_dependents(conn, provider, ids, stat_columns):
     # that any other provider names. Counting the copy would keep every withdrawn fixture on the site forever.
     # The same goes for the record of an approved key correction (251).
     owned = ["core.provider_ids.entity_id", "ops.identity_baseline_keys.entity_id",
-             "ops.identity_corrections.entity_id", *LAPSING]
+             "ops.identity_corrections.entity_id", *LAPSING, *follows]
     season_by_match = {}
     for match, season_id, *values in conn.execute(
             f"SELECT id, season_id, {', '.join(PARENT_FIELDS)} FROM core.matches WHERE id = ANY(%s) ORDER BY id", (ids,)).fetchall():
@@ -239,10 +239,11 @@ def write(conn, provider, key, values, found, changed=False):
     return found["id"], outcome
 
 
-def remove(conn, provider, before, keep, stat_columns=None, held=None):
+def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=()):
     """Delete matches whose current keys the snapshot withdrew, including their former aliases. A match something
     else holds refuses the snapshot (SourceError MATCH_HAS_DEPENDENTS or SHARED_MATCH); with `held` (a dict), it stays
-    as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35)."""
+    as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35). `follows`: what names
+    a match and goes with it to the one that stays in its place, which the caller moves."""
     gone = {m["id"]: (m, key) for key, m in before.items() if key not in keep}
     if held is not None:
         for match, (m, key) in sorted(gone.items()):
@@ -251,7 +252,7 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None):
                 del gone[match]
     if gone:
         _claim(conn, provider, gone)
-        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns)
+        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows)
         if holding and held is None:
             match = min(holding)
             raise SourceError("MATCH_HAS_DEPENDENTS", f"{provider}: match {match} is held by {holding[match]}")

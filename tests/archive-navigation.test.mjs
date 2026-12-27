@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as catalog from "../dashboard/frontend/src/services/catalog-client.js";
+import * as archiveRead from "../dashboard/frontend/src/services/archive-read.js";
 import * as archive from "../dashboard/frontend/src/services/archive.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import * as selector from "../dashboard/frontend/src/services/competition-selector.js";
@@ -271,6 +272,13 @@ async function archiveFixture({
       __esModule: true,
       default: (value) => settled ?? value,
     },
+    "../services/archive-read.js": archiveRead,
+    "../hooks/useStaticRender.js": {
+      useHydrated: () => true,
+      useStaticHydration: () => false,
+      useStaticQuery: (query) => query,
+    },
+    "./IfOld.jsx": { __esModule: true, default: () => null },
     "../services/catalog-client.js": {
       ...catalog,
       archiveIndex: async (kind, options) => {

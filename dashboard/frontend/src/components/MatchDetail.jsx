@@ -2,7 +2,8 @@ import "../match-pills.css";
 import "../competitions-pills.css";
 import { nationalFlagCode } from "../services/national-flags.js";
 import BackLink from "./BackLink.jsx";
-import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { FINAL_SPAN_MS } from "../services/live-first.js";
 import MatchNav from "./MatchNav.jsx";
 import MatchPaths from "./MatchPaths.jsx";
 import { sectionStyles } from "./match-section-styles.js";
@@ -61,15 +62,20 @@ import {
   Skeleton,
 } from "./UI.jsx";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import { normalizeShots } from "./MatchSections.jsx";
-const MatchStandings = lazy(() => import("./MatchStandings.jsx"));
-const MatchTable = lazy(() => import("./MatchTable.jsx"));
+const loadStandings = codeOf(() => import("./MatchStandings.jsx"));
+const loadTable = codeOf(() => import("./MatchTable.jsx"));
+const MatchStandings = part(loadStandings);
+const MatchTable = part(loadTable);
 import MatchShotMap from "./MatchShotMap.jsx";
 import { StatRow } from "./StatRows.jsx";
-const MatchContext = lazy(() => import("./MatchContext.jsx"));
+const loadContext = codeOf(() => import("./MatchContext.jsx"));
+const MatchContext = part(loadContext);
 // Before the kick-off (FAILURE_MODES § 81): the scoreboard's strip and the « Avant-match » tab.
 // Both behind their held places until their first reads are in (MatchPreviewHeld.jsx).
-const HeldMatchPreview = lazy(loadMatchPreview);
+const HeldMatchPreview = part(loadMatchPreview);
 const HeldPreviewStrip = lazy(() =>
   loadMatchPreview().then((m) => ({
     default: m.HeldPreviewStrip,
@@ -86,7 +92,8 @@ import {
   useCompetitionTable,
 } from "../services/match-preview.js";
 import MatchKpis from "./MatchKpis.jsx";
-const MatchLineups = lazy(() => import("./MatchLineups.jsx"));
+const loadLineups = codeOf(() => import("./MatchLineups.jsx"));
+const MatchLineups = part(loadLineups);
 import MatchPlayersBoard from "./MatchPlayersBoard.jsx";
 import { BroadcastPlace, PreviewStripPlaceholder } from "./MatchReserved.jsx";
 import {
@@ -97,7 +104,13 @@ import {
 const MatchRewind = lazy(() =>
   import("./MatchAnalyses.jsx").then((m) => ({ default: m.MatchRewind })),
 );
-const MatchAnalyses = lazy(() => import("./MatchAnalyses.jsx"));
+const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
+const MatchAnalyses = part(loadAnalyses);
+/** The code of the tabs that share a boundary. */
+const TAB_CODE = {
+  lineups: loadLineups,
+  analyses: loadAnalyses,
+};
 const MatchLive = lazy(() => import("./MatchLive.jsx"));
 const MatchBroadcastStrip = lazy(() =>
   import("./MatchBroadcast.jsx").then((m) => ({
@@ -1307,6 +1320,22 @@ export default function MatchDetail({ match: initialMatch }) {
                     {t("common.live")}
                   </LiveFirstPlace>
                 )}
+                {earlyScore &&
+                  // The match is over since the page was drawn, and the page was kept.
+                  [
+                    ["final", t("common.finished")],
+                    ["provisional", td("match.live.provisionalResult")],
+                  ].map(([when, words]) => (
+                    <LiveFirstPlace
+                      key={when}
+                      as="em"
+                      id={match.id}
+                      when={when}
+                      data-ahead={ahead}
+                    >
+                      {words}
+                    </LiveFirstPlace>
+                  ))}
                 {status && earlyScore ? <em>{status}</em> : status}
                 {/* The date in the status line (§ 63.6): the scoreboard has no line above the teams. */}
                 {(match.timeUtc || match.date) && (
@@ -1348,15 +1377,21 @@ export default function MatchDetail({ match: initialMatch }) {
                       as="strong"
                       id={match.id}
                       side="home"
+                      when={ANY_SCORE}
                       data-ahead={ahead}
                     />
-                    <LiveFirstPlace id={match.id} data-ahead={ahead}>
+                    <LiveFirstPlace
+                      id={match.id}
+                      when={ANY_SCORE}
+                      data-ahead={ahead}
+                    >
                       –
                     </LiveFirstPlace>
                     <LiveFirstPlace
                       as="strong"
                       id={match.id}
                       side="away"
+                      when={ANY_SCORE}
                       data-ahead={ahead}
                     />
                     {/* The base may still say « not started » long after the kick-off: the hour stays until the score. */}
@@ -1368,7 +1403,10 @@ export default function MatchDetail({ match: initialMatch }) {
                         (time || (unset && t("calendar.timeTbd")))) ||
                         "—"}
                     </span>
-                    <LiveFirstScript kickoffs={[kickoffMs]} />
+                    <LiveFirstScript
+                      kickoffs={[kickoffMs]}
+                      finalSpan={FINAL_SPAN_MS}
+                    />
                   </>
                 ) : (
                   <>
@@ -1579,7 +1617,8 @@ export default function MatchDetail({ match: initialMatch }) {
             </div>
           ))}
         {view === "context" && (
-          <Suspense
+          <Apart
+            code={upcoming ? loadMatchPreview : loadContext}
             fallback={
               <Skeleton
                 data-page-loading=""
@@ -1601,9 +1640,16 @@ export default function MatchDetail({ match: initialMatch }) {
                 kickoff={review ? past?.points?.[0] : null}
               />
             )}
-          </Suspense>
+          </Apart>
         )}
-        <Suspense
+        <Apart
+          code={
+            view === "standings"
+              ? review
+                ? loadStandings
+                : loadTable
+              : TAB_CODE[view]
+          }
           fallback={
             <Skeleton data-page-loading="" label={td("match.loadingContext")} />
           }
@@ -1686,7 +1732,7 @@ export default function MatchDetail({ match: initialMatch }) {
               review={review}
             />
           )}
-        </Suspense>
+        </Apart>
       </div>
     </div>
   );

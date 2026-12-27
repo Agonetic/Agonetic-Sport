@@ -62,6 +62,7 @@ function WikiRow({
           </h3>
           <button
             type="button"
+            data-no-early-tap=""
             className={`wiki-anchor-btn${isCopied ? " is-copied" : ""}`}
             aria-label={interpolate(copy.copyLink, { title: entry.title })}
             title={

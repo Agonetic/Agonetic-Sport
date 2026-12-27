@@ -214,8 +214,8 @@ test("the match page mounts the held blocks and their places", async () => {
   // The strip's place is held from the server's HTML on, before its code arrives.
   assert.match(page, /<Suspense fallback=\{<PreviewStripPlaceholder \/>\}>\s*<HeldPreviewStrip match=\{match\} \/>/);
   assert.match(page, /<HeldMatchPreview match=\{match\} \/>/);
-  assert.match(page, /const HeldMatchPreview = lazy\(loadMatchPreview\);/);
-  assert.match(await read("services/page-code.js"), /loadMatchPreview = \(\) =>\s*import\("\.\.\/components\/MatchPreviewHeld\.jsx"\)/);
+  assert.match(page, /const HeldMatchPreview = part\(loadMatchPreview\);/);
+  assert.match(await read("services/page-code.js"), /loadMatchPreview = codeOf\(\s*\(\) =>\s*import\("\.\.\/components\/MatchPreviewHeld\.jsx"\)/);
   assert.match(page, /holdsOverviewRest\(/);
   // The live tab's code comes last: its place keeps the screen, or the footer jumps in and out (26 Dec 2026).
   assert.match(page, /view === "live" && \(\s*<Suspense\s+fallback=\{<Skeleton data-page-loading=""/);

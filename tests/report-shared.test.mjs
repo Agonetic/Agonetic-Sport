@@ -9,18 +9,18 @@ import { compileImageRoute } from "./support/report-image-route.mjs";
 
 const CLUB = (n) => `t_shar0${n}`;
 const SITE = "https://site.test";
-let server, reads = [], down = false, saved;
+let server, reads = [], down = false, failing = "", saved;
 before(async () => {
   server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://api.test");
     reads.push(url);
-    const failing = down;
+    const broken = down || url.pathname === failing;
     await new Promise((resolve) => setTimeout(resolve, 15));
     const id = url.pathname.split("/").at(-1);
-    const body = failing ? null : url.pathname.startsWith("/api/teams/") ? { data: { id } }
+    const body = broken ? null : url.pathname.startsWith("/api/teams/") ? { data: { id } }
       : url.pathname === "/api/read/club" ? { data: { teams: [{ id: url.searchParams.get("team"), name: "Club" }], matches: [], appearances: [], fixtures: [], competitions: [] } }
       : { rows: [] };
-    res.writeHead(failing ? 503 : 200, { "content-type": "application/json" });
+    res.writeHead(broken ? 503 : 200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
   server.listen(0, "127.0.0.1");
@@ -106,4 +106,18 @@ test("RS4 the shared report is the one the loader makes", async () => {
   const today = new Date("2026-12-27T10:00:00Z");
   const timeless = ({ generatedAt, ...report }) => report;
   assert.deepEqual(timeless(await sharedReport(CLUB(5))), timeless(await loadReport(CLUB(5), { today })));
+});
+
+test("RS5 a report without one of its parts is not kept: the next image reads it whole", async () => {
+  failing = "/api/rankings/power";
+  reads = [];
+  try {
+    assert.equal((await reportRoute(new Request(`${SITE}/api/rapport?id=${CLUB(6)}`))).status, 200, "a report without its ranking, as before");
+  } finally {
+    failing = "";
+  }
+  assert.equal((await askImage(CLUB(6), 1)).status, 200);
+  assert.equal(clubReads().length, 2, "read again");
+  await askImage(CLUB(6), 2);
+  assert.equal(clubReads().length, 2, "then kept");
 });

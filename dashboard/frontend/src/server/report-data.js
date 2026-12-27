@@ -671,14 +671,18 @@ const ENTITY = {
   match: (id) => `/api/matches/${id}`,
 };
 
-const quiet = (promise) => promise.catch(() => null);
-
 /** A report, or null (404) for an id of no kind, a season the site does not publish or an entity the
- * API does not know: the season is checked first, then the entity is read, and only then the rest. */
+ * API does not know: the season is checked first, then the entity is read, and only then the rest.
+ * A part that cannot be read is left out, and `missed` is told. */
 export async function loadReport(
   id,
-  { season = null, get = apiGet, today = new Date() } = {},
+  { season = null, get = apiGet, today = new Date(), missed = () => {} } = {},
 ) {
+  const quiet = (promise) =>
+    promise.catch(() => {
+      missed();
+      return null;
+    });
   const kind = reportKind(id);
   if (!kind) return null;
   let s = currentSeason(today);
@@ -749,8 +753,9 @@ export async function loadReport(
 }
 
 /** The report as the page and its six images share it: made once, then kept a minute in this process, where each image used
- * to read the whole of it again. Only a report is kept: a 404 or a failure is asked again. Whoever was waiting for a read
- * that fails makes their own, unless it already waited for the API's time-out (FAILURE_MODES_REPORT.md, RS-1 to RS-4). */
+ * to read the whole of it again. Only a whole report is kept: a 404, a failure or a report without one of its parts is asked
+ * again. Whoever was waiting for a read that fails makes their own, unless it already waited for the API's time-out
+ * (FAILURE_MODES_REPORT.md, RS-1 to RS-5). */
 const KEPT_MS = 60_000,
   KEPT_MOST = 30;
 const kept = new Map();
@@ -768,7 +773,11 @@ export async function sharedReport(
       return load(id, { season });
     }
   }
-  const entry = { at: now(), report: load(id, { season }) },
+  let whole = true;
+  const missed = () => {
+    whole = false;
+  };
+  const entry = { at: now(), report: load(id, { season, missed }) },
     forget = () => {
       if (kept.get(key) === entry) kept.delete(key);
     };
@@ -776,7 +785,7 @@ export async function sharedReport(
   if (kept.size >= KEPT_MOST) kept.delete(kept.keys().next().value);
   kept.set(key, entry);
   entry.report.then((report) => {
-    if (!report) forget();
+    if (!report || !whole) forget();
   }, forget);
   return entry.report;
 }

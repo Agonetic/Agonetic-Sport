@@ -4,5 +4,6 @@
 - **RS-2. A report that never changes.** It is kept one minute, by entity and season, thirty at most, in the process that made it. The CDN already keeps the report ten minutes and an image one hour.
 - **RS-3. A failure shared by six images.** An outage or an unknown entity is not kept: the next request reads again. An image that was waiting for a read that fails makes its own, except after the API's time-out, so that nobody waits it twice.
 - **RS-4. Another process.** An image served by a process that has not made the report reads it, as before.
+- **RS-5. A report without one of its parts.** A ranking or a projection that fails leaves the report without it, and an image without it stays an hour in the CDN. Such a report goes to whoever was waiting for it and is not kept: the next image reads again, as before.
 
 Tests: `tests/report-shared.test.mjs`.

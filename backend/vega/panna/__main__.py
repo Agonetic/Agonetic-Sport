@@ -246,7 +246,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--mode",
         choices=(
-            "opta-f9", "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
+            "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
             "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "repair-club-doubles", "rotate-team-key",
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
@@ -373,16 +373,6 @@ def main(argv=None) -> int:
     elif args.through is not None or args.verify_public_history:
         print("--through and --verify-public-history require --mode native-identity-replay", file=sys.stderr)
         return 1
-
-    if args.mode == "opta-f9":
-        # Pipe the dedicated publisher's complete JSON response on stdin.
-        # Neither the ordinary collector URL nor its fallback is allowed here.
-        from .. import ml_runtime
-        from .ingest import collect_opta_f9
-        with ml_runtime.connect("observation_collector") as conn:
-            ml_runtime.require_service(conn, "observation_collector")
-            print(json.dumps(collect_opta_f9(conn, sys.stdin.buffer)))
-        return 0
 
     if args.latest and args.mode != "reep-audit":
         print("--latest is permitted ONLY with read-only --mode reep-audit (PN-60)", file=sys.stderr, flush=True)

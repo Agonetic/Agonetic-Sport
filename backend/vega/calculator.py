@@ -6,6 +6,7 @@ scope was being computed; a newer correction therefore always triggers another p
 """
 
 import contextlib
+from itertools import groupby
 import re
 import time
 
@@ -13,7 +14,7 @@ import psycopg
 from psycopg import pq
 
 from .club_indicators import PAIRED, paired_columns
-from . import dated_players, opta_pass_links, preview_insights
+from . import dated_players, opta_pass_links, playoffs, preview_insights
 from .schema_contract import PLAYER_STATS_COLUMNS
 from .store import dirty_scope_order
 from .metric_catalog import (
@@ -417,17 +418,45 @@ LEAGUE_ROUND = "r.stage IN ('regular', 'group') AND r.name !~* '(final|bronze|th
 
 
 def weeks(editions):
-    """The CTE COUNTS reads: per edition and day, whether a league round is played, and whether another is."""
+    """The CTE COUNTS reads: per edition, the days around which rounds are known and none is a league round."""
     return f"""weeks AS MATERIALIZED (
-  SELECT m.competition_season_id AS edition, m.match_date AS day, bool_or({LEAGUE_ROUND}) AS league, bool_or(NOT ({LEAGUE_ROUND})) AS other
-  FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
-  WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL GROUP BY 1, 2
+  SELECT d.edition, d.day + n AS day FROM (
+    SELECT DISTINCT m.competition_season_id AS edition, m.match_date AS day, {LEAGUE_ROUND} AS league
+    FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
+    WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL
+  ) d CROSS JOIN generate_series(-7, 7) n GROUP BY 1, 2 HAVING NOT bool_or(d.league)
 )"""
 
 
-COUNTS = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
-         ELSE NOT coalesce((SELECT bool_or(w.other) AND NOT bool_or(w.league) FROM weeks w
-                            WHERE w.edition = m.competition_season_id AND w.day BETWEEN m.match_date - 7 AND m.match_date + 7), false) END"""
+_BY_ROUND = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
+         ELSE coalesce((m.competition_season_id, m.match_date) NOT IN (SELECT w.edition, w.day FROM weeks w), true) END"""
+# `playoffs`: the matches playoffs_in finds, of the editions the statement reads.
+COUNTS = f"({_BY_ROUND}) AND m.id <> ALL(%(playoffs)s::integer[])"
+
+# The matches the tables of finished seasons would count, where one has no round. A season is over when it had no match for 30 days and
+# has none to come (docs/audits/2026-12-28/FAILURE_MODES_PLAYOFFS_WITHOUT_ROUND.md).
+_FINISHED_SEASONS = f"""
+WITH over AS MATERIALIZED (
+  SELECT cs.id FROM core.competition_seasons cs
+  WHERE (cs.id = %(cs)s OR %(cs)s::integer IS NULL AND cs.season_id >= 2021) AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+    AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.match_date > current_date - 30 AND m.status <> 'canceled')
+    AND EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.round_id IS NULL AND m.status IN ('finished', 'awarded'))
+), {weeks("IN (SELECT id FROM over)")}
+SELECT m.competition_season_id, m.id, m.match_date, m.home_team_id, m.away_team_id, r.id IS NOT NULL
+FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
+WHERE m.competition_season_id IN (SELECT id FROM over) AND m.status IN ('finished', 'awarded') AND m.match_date IS NOT NULL
+  AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL AND {_BY_ROUND}
+ORDER BY m.competition_season_id, coalesce(m.kickoff_at, m.match_date::timestamptz), m.id
+"""
+
+
+def playoffs_in(conn, cs=None):
+    """The matches that are the play-offs of this edition, or of every one since 2021: no league match, whatever the base says of them."""
+    found = []
+    for _, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
+        found += playoffs.playoffs(playoffs.Match(*row[1:]) for row in rows)
+    return sorted(found)
+
 
 _TABLE = f"""
 WITH {weeks("= %(cs)s")}, played AS (
@@ -480,6 +509,14 @@ WHERE s.competition_season_id = %(cs)s
       AND s.team_id IN (m.home_team_id, m.away_team_id)
   )
 """
+
+
+def make_table(conn, cs):
+    """The whole table of an edition, from its matches."""
+    args = {"cs": cs, "playoffs": playoffs_in(conn, cs)}
+    conn.execute(STANDINGS_SQL, args)
+    conn.execute(STANDINGS_STALE_SQL, args)
+
 
 # What a pass by club finds wrong in the stored table of an edition of our own where a match of these clubs has just ended:
 # the rows a result moved, and among them those no queued club explains (another club's result, a row left without a match).
@@ -580,13 +617,13 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute(TEAM_SQL, team_args)
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
-        conn.execute(STANDINGS_SQL, {"cs": cs})
-        conn.execute(STANDINGS_STALE_SQL, {"cs": cs})
+        make_table(conn, cs)
     elif teams:
         # A final whistle queues its two clubs, not its edition (store.save_matches): the table follows here.
-        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, team_args).fetchone()
+        table_args = team_args | {"playoffs": playoffs_in(conn, cs)}
+        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, table_args).fetchone()
         if behind:
-            conn.execute(STANDINGS_SQL, {"cs": cs})
+            conn.execute(STANDINGS_SQL, table_args)
         if unexplained:
             queue_edition(conn, cs)
     if full or teams:

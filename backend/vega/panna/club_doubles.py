@@ -10,7 +10,7 @@ import json
 
 import psycopg
 
-from ..calculator import LEAGUE_ROUND, COUNTS, queue_edition, weeks
+from ..calculator import LEAGUE_ROUND, COUNTS, playoffs_in, queue_edition, weeks
 from . import fixture_doubles
 from .identity_cli import rotate_team_key
 
@@ -36,6 +36,7 @@ _LATE = f"""
 WITH mixed AS (
   SELECT DISTINCT r.competition_season_id AS edition FROM core.rounds r JOIN core.competition_seasons cs ON cs.id = r.competition_season_id
   WHERE cs.season_id >= 2021 AND cs.archive_key IS NULL AND cs.cup_key IS NULL AND NOT ({LEAGUE_ROUND})
+  UNION SELECT competition_season_id FROM core.matches WHERE id = ANY(%(playoffs)s)
 ), {weeks("IN (SELECT edition FROM mixed)")}, leaving AS (
   SELECT m.competition_season_id AS edition, m.home_team_id, m.away_team_id FROM core.match_redirects d JOIN core.matches m ON m.id = d.match_id WHERE m.season_id >= 2021
   UNION ALL
@@ -63,9 +64,9 @@ HAVING bool_or(s.n > coalesce(k.n, 0)) AND bool_and(s.n - coalesce(k.n, 0) <= co
 
 
 def tables_late(calc):
-    """CD-13, NR-8: the tables that still count rows that left for their double or that are no league match, and nothing else: no club has
+    """CD-13, NR-8, PO-16: the tables that still count rows that left for their double or that are no league match, and nothing else: no club has
     more matches there than those rows explain. An older table can hold clubs whose matches the base no longer has: that one is left as it is."""
-    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE).fetchall()]
+    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE, {"playoffs": playoffs_in(calc)}).fetchall()]
 
 
 def _played(conn, clubs):

@@ -58,7 +58,7 @@ agg.season_projection_places). The worker runs it with the season's daily models
 the Elo.
 """
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
 from functools import cache
 from math import exp, isfinite, log, sqrt
@@ -162,14 +162,28 @@ def fit_dixon_coles_rho(pairs, grid=RHO_GRID):
     candidates = [r for r in grid if rho_lo < r < rho_hi]
     if 0.0 not in candidates:
         candidates.append(0.0)
-    low = [(lh, la, hg, ag) for lh, la, hg, ag in pairs if hg <= 1 and ag <= 1]
-    if not low:
+    # Each low score has tau = 1 + slope * rho. Choose its slope once for the
+    # whole grid, keeping the observations in their original order.
+    slopes = []
+    for lh, la, hg, ag in pairs:
+        if hg <= 1 and ag <= 1:
+            if hg == 0 and ag == 0:
+                slopes.append(-lh * la)
+            elif hg == 0 and ag == 1:
+                slopes.append(lh)
+            elif hg == 1 and ag == 0:
+                slopes.append(la)
+            elif hg == 1 and ag == 1:
+                slopes.append(-1.0)
+            else:
+                slopes.append(0.0)  # tau is 1 for any other score
+    if not slopes:
         return 0.0
 
     def ll(rho):
         total = 0.0
-        for lh, la, hg, ag in low:
-            t = tau(hg, ag, lh, la, rho)
+        for slope in slopes:
+            t = 1.0 + slope * rho
             if t <= 0:
                 return float("-inf")
             total += log(t)
@@ -189,6 +203,13 @@ def _valid_xg(xgh, xga):
     )
 
 
+def _ad_exp(logs):
+    """Keep math.exp's rounding. A one-ulp change can break a tie in likely_score."""
+    import numpy as np
+
+    return np.fromiter(map(exp, np.clip(logs, -5.0, 5.0).tolist()), dtype=float, count=len(logs))
+
+
 def fit_attack_defense(
     matches,
     *,
@@ -204,7 +225,8 @@ def fit_attack_defense(
     goal targets, and exact integer-goal Dixon-Coles rho.
 
     `matches`: 7-tuples `(league_id, home_id, away_id, is_neutral, home_goals, away_goals, match_date)`
-    or 9-tuples appending `(home_xg, away_xg)`. When valid xG is present and `xg_weight > 0`,
+    or 9-tuples appending `(home_xg, away_xg)`. A lone eighth field is ignored.
+    When valid xG is present and `xg_weight > 0`,
     Attack/Defense updates fit on `(1 - xg_weight) * goals + xg_weight * xg`, while Dixon-Coles
     `rho` is always fitted on integer actual goals `(int(hg), int(ag))`.
     Returns dict with keys: version, scope, home_adv, league_mu, attack, defense, rho, matches."""
@@ -212,89 +234,100 @@ def fit_attack_defense(
         return None
     if as_of is None:
         as_of = max(m[6] for m in matches)
+    import numpy as np
+
     decay_xi = log(2.0) / max(float(half_life_days), 1.0)
     xw = max(0.0, min(1.0, float(xg_weight)))
-    leagues = sorted({m[0] for m in matches})
-    teams = sorted({t for m in matches for t in (m[1], m[2])})
-    mu = {lg: 0.2 for lg in leagues}
-    att = {t: 0.0 for t in teams}
-    dfn = {t: 0.0 for t in teams}
-    home_adv = 0.25 if scope == "clubs" else 0.15
-    weighted = []
-    by_league = defaultdict(list)
-    for m in matches:
+    leagues = {lg: i for i, lg in enumerate(sorted({m[0] for m in matches}))}
+    teams = {t: i for i, t in enumerate(sorted({t for m in matches for t in (m[1], m[2])}))}
+    n = len(matches)
+    # Repeated fixtures share rates, even if they have different targets and weights.
+    fixture_ids = {}
+    fixture = np.empty(n, dtype=np.intp)
+    yh, ya, weight = np.empty((3, n))
+    for i, m in enumerate(matches):
         lg, h, a, neutral, hg, ag, day = m[:7]
+        key = (leagues[lg], teams[h], teams[a], not neutral)
+        fixture[i] = fixture_ids.setdefault(key, len(fixture_ids))
         age = max(0.0, float((as_of - day).days))
-        w = exp(-decay_xi * age)
+        weight[i] = exp(-decay_xi * age)
         xgh = m[7] if len(m) > 7 else None
         xga = m[8] if len(m) > 8 else None
         if xw > 0.0 and _valid_xg(xgh, xga):
-            yh = (1.0 - xw) * float(hg) + xw * float(xgh)
-            ya = (1.0 - xw) * float(ag) + xw * float(xga)
+            yh[i] = (1.0 - xw) * float(hg) + xw * float(xgh)
+            ya[i] = (1.0 - xw) * float(ag) + xw * float(xga)
         else:
-            yh, ya = float(hg), float(ag)
-        row = (lg, h, a, bool(neutral), yh, ya, w, int(hg), int(ag))
-        weighted.append(row)
-        by_league[lg].append(row)
-    # Coordinate Newton-Raphson updates with L2 ridge and zero-sum centering
+            yh[i], ya[i] = float(hg), float(ag)
+
+    league, home, away, at_home = np.asarray(list(fixture_ids), dtype=np.intp).T
+    del fixture_ids
+    match_league = league[fixture]
+    match_home = at_home[fixture]
+
+    mu = np.full(len(leagues), 0.2)
+    att = np.zeros(len(teams))
+    dfn = np.zeros(len(teams))
+    home_adv = 0.25 if scope == "clubs" else 0.15
+    # Match order, home then away. Each goal contributes to the scorer's attack
+    # and its opponent's defence. bincount adds repeated indices in that order.
+    scorers = np.column_stack((home[fixture], away[fixture])).ravel()
+    opponents = scorers.reshape(-1, 2)[:, ::-1].ravel()
+
+    def home_rates():
+        return _ad_exp(mu[league] + att[home] + dfn[away] + home_adv * at_home)[fixture]
+
+    def away_rates():
+        return _ad_exp(mu[league] + att[away] + dfn[home])[fixture]
+
+    def denominator(den):
+        penalized = den + ridge
+        # NumPy would return NaN for a team with zero weight and no ridge.
+        if ridge <= 0.0 and np.any(penalized == 0.0):
+            raise ZeroDivisionError("division by zero")
+        return penalized
+
+    def update_teams(values, index, residual, expected):
+        num = np.bincount(index, residual)
+        den = np.bincount(index, expected)
+        values[:] = np.clip(values + (num - ridge * values) / denominator(den), -2.5, 2.5)
+        # Keep Python's sum over the sorted teams, including its rounding.
+        mean = sum(values.tolist()) / len(teams)
+        values -= mean
+        return mean
+
     for _ in range(iterations):
-        # Update league intercepts
-        for lg in leagues:
-            num = den = 0.0
-            for _, h, a, neutral, yh, ya, w, _, _ in by_league[lg]:
-                lh = exp(max(-5.0, min(5.0, mu[lg] + att[h] + dfn[a] + (0.0 if neutral else home_adv))))
-                la = exp(max(-5.0, min(5.0, mu[lg] + att[a] + dfn[h])))
-                num += w * ((yh - lh) + (ya - la))
-                den += w * (lh + la)
-            if den > 1e-9:
-                mu[lg] = max(-2.0, min(2.0, mu[lg] + num / (den + ridge)))
-        # Update home advantage (strictly on non-neutral matches)
-        h_num = h_den = 0.0
-        for lg, h, a, neutral, yh, ya, w, _, _ in weighted:
-            if neutral:
-                continue
-            lh = exp(max(-5.0, min(5.0, mu[lg] + att[h] + dfn[a] + home_adv)))
-            h_num += w * (yh - lh)
-            h_den += w * lh
+        # Leagues are independent within this step. Each match contributes once.
+        lh, la = home_rates(), away_rates()
+        num = np.bincount(match_league, weight * ((yh - lh) + (ya - la)))
+        den = np.bincount(match_league, weight * (lh + la))
+        active = den > 1e-9
+        mu[active] = np.clip(mu[active] + num[active] / denominator(den[active]), -2.0, 2.0)
+
+        # The home update uses the new intercepts and only non-neutral games (bin 1).
+        lh = home_rates()
+        h_num = np.bincount(match_home, weight * (yh - lh), minlength=2)[1]
+        h_den = np.bincount(match_home, weight * lh, minlength=2)[1]
         if h_den > 1e-9:
-            home_adv = max(-0.5, min(1.0, home_adv + (h_num - ridge * home_adv) / (h_den + ridge)))
-        # Update team attacks & defenses
-        a_num, a_den = defaultdict(float), defaultdict(float)
-        d_num, d_den = defaultdict(float), defaultdict(float)
-        for lg, h, a, neutral, yh, ya, w, _, _ in weighted:
-            lh = exp(max(-5.0, min(5.0, mu[lg] + att[h] + dfn[a] + (0.0 if neutral else home_adv))))
-            la = exp(max(-5.0, min(5.0, mu[lg] + att[a] + dfn[h])))
-            a_num[h] += w * (yh - lh)
-            a_den[h] += w * lh
-            d_num[a] += w * (yh - lh)
-            d_den[a] += w * lh
-            a_num[a] += w * (ya - la)
-            a_den[a] += w * la
-            d_num[h] += w * (ya - la)
-            d_den[h] += w * la
-        for t in teams:
-            att[t] = max(-2.5, min(2.5, att[t] + (a_num[t] - ridge * att[t]) / (a_den[t] + ridge)))
-            dfn[t] = max(-2.5, min(2.5, dfn[t] + (d_num[t] - ridge * dfn[t]) / (d_den[t] + ridge)))
-        mean_a = sum(att.values()) / len(teams)
-        mean_d = sum(dfn.values()) / len(teams)
-        for t in teams:
-            att[t] -= mean_a
-            dfn[t] -= mean_d
-        for lg in leagues:
-            mu[lg] += mean_a + mean_d
-    pairs = []
-    for lg, h, a, neutral, _, _, _, hg_int, ag_int in weighted:
-        lh = exp(max(-5.0, min(5.0, mu[lg] + att[h] + dfn[a] + (0.0 if neutral else home_adv))))
-        la = exp(max(-5.0, min(5.0, mu[lg] + att[a] + dfn[h])))
-        pairs.append((lh, la, hg_int, ag_int))
+            home_adv = float(np.clip(home_adv + (h_num - ridge * home_adv) / denominator(h_den), -0.5, 1.0))
+            lh = home_rates()
+
+        # Both sets of team ratings use the same rates, after the home update.
+        la = away_rates()
+        residual = np.column_stack((weight * (yh - lh), weight * (ya - la))).ravel()
+        expected = np.column_stack((weight * lh, weight * la)).ravel()
+        mean_a = update_teams(att, scorers, residual, expected)
+        mean_d = update_teams(dfn, opponents, residual, expected)
+        mu += mean_a + mean_d
+
+    pairs = [(lh, la, int(m[4]), int(m[5])) for lh, la, m in zip(home_rates().tolist(), away_rates().tolist(), matches)]
     rho = fit_dixon_coles_rho(pairs)
     return {
         "version": "forecast-ad-v4",
         "scope": scope,
         "home_adv": home_adv,
-        "league_mu": mu,
-        "attack": att,
-        "defense": dfn,
+        "league_mu": dict(zip(leagues, mu.tolist())),
+        "attack": dict(zip(teams, att.tolist())),
+        "defense": dict(zip(teams, dfn.tolist())),
         "rho": rho,
         "matches": len(matches),
     }
@@ -1911,37 +1944,33 @@ def refresh(conn, season, *, editions=None):
     strengths = with_merges(strengths, {team: club for team, club, *_ in identity.pairs(conn)[0]})
     # The leagues' matches alone fit the coefficients (§97); row[9] is the match's competition.
     model = fit([row[:5] for row in observed if row[9] not in cups])
-    ad_club, ad_club_counts = None, defaultdict(int)
-    if model and len(observed) >= MIN_FIT:
-        ad_rows = [
-            (row[9], row[5], row[6], row[2], row[3], row[4], row[10], row[7], row[8])
-            for row in observed
-            if row[10] is not None
-        ]
-        for _, h, a, *_ in ad_rows:
-            ad_club_counts[h] += 1
-            ad_club_counts[a] += 1
-        if len(ad_rows) >= MIN_FIT:
-            ad_club = fit_attack_defense(
-                ad_rows,
-                as_of=now.date(),
-                ridge=AD_CLUB_RIDGE,
-                scope="clubs",
-                xg_weight=AD_XG_WEIGHT,
-            )
-    ad_nations, ad_nation_counts = None, defaultdict(int)
-    if model and len(nat_observed) >= 50:
-        for _, h, a, *_ in nat_observed:
-            ad_nation_counts[h] += 1
-            ad_nation_counts[a] += 1
-        ad_nations = fit_national_model(nat_observed, as_of=now.date())
-    weights, cases, present = (0.0, 0.0), [], {}
+    weights, form_matches, present = (0.0, 0.0), 0, {}
     if model:
         # Each club's form before each match, then what the gap between two forms adds to the forecast.
         before, present = with_forms([row[5:7] + row[3:5] + row[7:9] for row in observed])
         cases = [(delta(row[0], row[1], row[2]), home[0] - away[0], home[1] - away[1], row[3], row[4])
                  for row, (home, away) in zip(observed, before) if home and away and row[9] not in cups]
-        weights = fit_form(cases, model)
+        weights, form_matches = fit_form(cases, model), len(cases)
+        del before, cases  # Release the histories before allocating the attack and defence arrays.
+
+    ad_rows = [
+        (row[9], row[5], row[6], row[2], row[3], row[4], row[10], row[7], row[8])
+        for row in observed
+        if row[10] is not None
+    ] if model else []
+    ad_club_counts = Counter(team for row in ad_rows for team in row[1:3])
+    ad_nation_counts = Counter(team for row in nat_observed for team in row[1:3])
+
+    @cache
+    def ratings(national):
+        # Fit each scope only when this refresh needs it. A replay can still need
+        # the club model's rho even when no individual match uses hybrid rates.
+        if national:
+            return fit_national_model(nat_observed, as_of=now.date()) if len(nat_observed) >= 50 else None
+        if len(ad_rows) < MIN_FIT:
+            return None
+        return fit_attack_defense(ad_rows, as_of=now.date(), ridge=AD_CLUB_RIDGE, scope="clubs", xg_weight=AD_XG_WEIGHT)
+
     upcoming = [r for r in rows if (edition_set is None or r[1] in edition_set)
                 and r[5] == "not_started" and r[2] in strengths and r[3] in strengths
                 and not (r[11] and r[10] is not None and r[10] < now - STALE_AFTER)]
@@ -1961,15 +1990,14 @@ def refresh(conn, season, *, editions=None):
                     shifts[idx] += prematch_lineup_shift(starters, usual_sum, prob_rates, elo_per_unit, confirmed=False)
                     eleven = True  # said with the forecast's terms (273): the match page tells its reader
         comp_id, is_nat = r[12], bool(r[13])
-        ad_src = ad_nations if is_nat else ad_club
         ad_cnt = ad_nation_counts if is_nat else ad_club_counts
-        hybrid = ad_src is not None and ad_cnt[r[2]] >= AD_MIN_MATCHES and ad_cnt[r[3]] >= AD_MIN_MATCHES
+        hybrid = ad_cnt[r[2]] >= AD_MIN_MATCHES and ad_cnt[r[3]] >= AD_MIN_MATCHES
         # What the forecast is published with (§92.1): the Elo's expected goals at the two strengths alone times the
         # hybrid's scales, and the rho of its grid. Every reader after this pass starts from them (the confirmed
         # line-ups, the kept forecast, the reads), so none rebuilds the Elo's forecast in the hybrid's place.
         # A cup source's edition is told by its key: « FA Trophy » has no kind, and the names' guard does not know it.
         cup = comp_id in cups or (r[11] and not r[9])
-        terms = match_terms(model, ad_src if hybrid else None, comp_id, r[2], r[3], strengths[r[2]], strengths[r[3]], bool(r[4]),
+        terms = match_terms(model, ratings(is_nat) if hybrid else None, comp_id, r[2], r[3], strengths[r[2]], strengths[r[3]], bool(r[4]),
                             weight=cup_weight(own, r[2], r[3]) if cup else AD_HYBRID_WEIGHT)
         pred = forecast_with(model, terms, strengths[r[2]] + shifts[0], strengths[r[3]] + shifts[1], bool(r[4]))
         # Keep pure form shifts in agg.match_forecasts.(home_form, away_form) so confirmed lineups
@@ -2010,7 +2038,7 @@ def refresh(conn, season, *, editions=None):
                 table,
                 simulate_cup(
                     table, games, model, strengths, brackets.get(edition, {}), seed=edition, lean=lean,
-                    ad_model=ad_club, comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
+                    ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts, own=own,
                 ),
             )
         elif all(home in strengths and away in strengths for home, away, *_ in games):
@@ -2020,7 +2048,7 @@ def refresh(conn, season, *, editions=None):
                 table,
                 simulate(
                     table, games, model, strengths, seed=edition, lean=lean,
-                    ad_model=ad_club, comp_id=ed_comp, ad_counts=ad_club_counts,
+                    ad_model=ratings(False), comp_id=ed_comp, ad_counts=ad_club_counts,
                 ),
             )
     # The domestic knockout cups whose next round is drawn (VI-19, 124): their rounds, from the one in play.
@@ -2071,7 +2099,7 @@ def refresh(conn, season, *, editions=None):
             """INSERT INTO agg.forecast_models(version, matches, home_base, home_slope, away_base, away_slope, rho, strength_spread, simulations,
                  form_xg, form_luck, form_matches)
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-            (MODEL_VERSION, model["matches"], *model["home"], *model["away"], model["rho"], STRENGTH_SPREAD, SIMULATIONS, weights[0], weights[1], len(cases)),
+            (MODEL_VERSION, model["matches"], *model["home"], *model["away"], model["rho"], STRENGTH_SPREAD, SIMULATIONS, weights[0], weights[1], form_matches),
         ).fetchone()[0]
         # P1-11: Stage forecasts into a temp table and JOIN core.matches inside the publication tx so
         # a fixture merged/deleted while forecasts computed in memory can NEVER be re-inserted as an orphan!

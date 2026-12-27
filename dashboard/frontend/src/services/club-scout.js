@@ -158,15 +158,15 @@ function releaseOldPublications() {
     if (!kept.has(publicationOfKey(key))) savedInputs.delete(key);
 }
 
-// Across both publications, 2.25 MiB fits roughly 90 small seasons after
-// gzip, or about twenty with every team statistic. A Uint8Array stays readable
-// during compression. Only a smaller gzip ArrayBuffer can replace it.
+// Replaying a full catalogue with synthetic team statistics used 6.4 MiB
+// after gzip. Share 8 MiB across both publications. The Uint8Array stays
+// readable during compression. Only a smaller gzip ArrayBuffer can replace it.
 const savedInputs = new Map();
 const MIB = 1024 * 1024;
 let compressing = null;
 let nextLarge = null;
 function trimInputs() {
-  let room = 2.25 * MIB;
+  let room = 8 * MIB;
   for (const [key, data] of [...savedInputs].reverse()) {
     if (data === compressing || key === nextLarge) continue;
     if (data.byteLength > room) savedInputs.delete(key);
@@ -176,8 +176,8 @@ function trimInputs() {
 
 async function saveInputs(key, inputs) {
   const raw = new TextEncoder().encode(JSON.stringify(inputs));
-  // A full season with every team statistic may exceed 1 MiB before gzip.
-  if (raw.byteLength > 2 * MIB) return;
+  // Large competitions with team statistics can exceed 2 MiB before gzip.
+  if (raw.byteLength > 3 * MIB) return;
   savedInputs.set(key, raw);
   // During a rapid revisit the next season can be displaced before the
   // previous gzip finishes. Stage at most one such season behind it.

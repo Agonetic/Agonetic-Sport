@@ -338,7 +338,7 @@ test("the reserve skips empty, unrankable and oversized inputs", async () => {
   for (const matches of [
     [],
     [{ ...MATCHES[0], home: { ...MATCHES[0].home, score: null } }],
-    [{ ...MATCHES[0], extra: "x".repeat(2 * 1024 ** 2) }],
+    [{ ...MATCHES[0], extra: "x".repeat(3 * 1024 ** 2) }],
   ]) {
     const { revisit, reads, count } = await displaced({ matches });
     await revisit();
@@ -346,16 +346,16 @@ test("the reserve skips empty, unrankable and oversized inputs", async () => {
   }
 });
 
-test("a full season with all team statistics can reopen without compression support", async () => {
-  const matches = [{ ...MATCHES[0], extra: "x".repeat(1_400_000) }];
+test("a large competition with all team statistics can reopen without compression support", async () => {
+  const matches = [{ ...MATCHES[0], extra: "x".repeat(2_700_000) }];
   const { revisit, first, reads, count } = await displaced({ matches, CompressionStream: null });
   assert.deepEqual(await revisit(), first);
   assert.equal(reads.length, count);
 });
 
-// Match the packed sizes of a full-stat season and a smaller one. Using raw
-// bytes here keeps the eviction boundary independent of the browser's gzip.
-for (const [older, bytes] of [[12, 115_000], [92, 23_000]]) {
+// Match the packed sizes of full seasons, smaller leagues and a mix of both.
+// Raw bytes keep the eviction boundary independent of the browser's gzip.
+for (const [older, bytes] of [[12, 115_000], [92, 23_000], [122, 54_000]]) {
   test(`reopening ${capacity + older} comparisons in order avoids a second round of reads`, async () => {
     const leagues = leagueChoices(capacity + older);
     const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(bytes) }));
@@ -402,9 +402,9 @@ test("reopening nine full seasons keeps the next league available even while com
 
 test("only one more large season can wait for gzip and it expires with the publication", async () => {
   const packing = hold(CompressionStream);
-  // Of four displaced seasons, one is compressing, one fits as raw bytes,
+  // Of seven displaced seasons, one is compressing, four fit as raw bytes,
   // and only the most recent waits for gzip.
-  const leagues = leagueChoices(capacity + 4);
+  const leagues = leagueChoices(capacity + 7);
   const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_750_000) }));
   const reads = [];
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
@@ -427,7 +427,7 @@ test("only one more large season can wait for gzip and it expires with the publi
 test("the byte limit drops the oldest inputs and a third publication releases the rest", async () => {
   const reads = [];
   const matches = choices.slice(0, 3).map((league) => ({
-    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(900_000),
+    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(2_900_000),
   }));
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
   const load = (league, generation = publication.generation) =>

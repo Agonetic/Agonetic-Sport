@@ -3,6 +3,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Link2, RotateCcw, Search, X } from "lucide-react";
 import {
   countWikiByCategory,
+  createWikiSearch,
   currentWikiTerm,
   filterWikiEntries,
   normalizeWikiText,
@@ -223,13 +224,15 @@ export default function WikiExplorer({
   );
 
   const hasQuery = Boolean(normalizeWikiText(query));
+  const search = useMemo(() => createWikiSearch(entries), [entries]);
+  const matches = useMemo(() => search(query), [search, query]);
   const countsByCategory = useMemo(
-    () => countWikiByCategory(entries, query),
-    [entries, query],
+    () => countWikiByCategory(matches),
+    [matches],
   );
   const filteredEntries = useMemo(
-    () => filterWikiEntries(entries, { query, category: activeCategory }),
-    [entries, query, activeCategory],
+    () => filterWikiEntries(matches, { category: activeCategory }),
+    [matches, activeCategory],
   );
 
   const groupedSections = useMemo(() => {

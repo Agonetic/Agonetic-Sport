@@ -1217,27 +1217,30 @@ def uefa_order(members, results, rng, rank=None):
     return _uefa_draw(parts, rng, rank or {})
 
 
+def _uefa_split(teams, key):
+    parts = defaultdict(list)
+    for team in teams:
+        parts[key(team)].append(team)
+    return [parts[k] for k in sorted(parts, reverse=True)]
+
+
+def _uefa_level(teams, results, overall):
+    """Split a points tie by the teams' own games, repeating only for those still level."""
+    if len(teams) < 2:
+        return [(teams, False)]
+    own = group_table(teams, [g for g in results if g[0] in teams and g[1] in teams])
+    parts = _uefa_split(teams, lambda t: tuple(own[t][:3]))
+    if len(parts) > 1:
+        return [block for part in parts for block in _uefa_level(part, results, overall)]
+    parts = _uefa_split(teams, lambda t: (overall[t][1], overall[t][2], overall[t][3], overall[t][4], overall[t][5]))
+    return [(part, True) for part in parts]
+
+
 def _uefa_standings(members, results):
     """The table and the ordered groups of teams before the access list and the draw."""
     overall = group_table(members, results)
-
-    def split(teams, key):
-        parts = defaultdict(list)
-        for team in teams:
-            parts[key(team)].append(team)
-        return [parts[k] for k in sorted(parts, reverse=True)]
-
-    def level(teams):
-        if len(teams) < 2:
-            return [(teams, False)]
-        own = group_table(teams, [g for g in results if g[0] in teams and g[1] in teams])
-        parts = split(teams, lambda t: tuple(own[t][:3]))
-        if len(parts) > 1:
-            return [block for part in parts for block in level(part)]
-        parts = split(teams, lambda t: (overall[t][1], overall[t][2], overall[t][3], overall[t][4], overall[t][5]))
-        return [(part, True) for part in parts]
-
-    return overall, [block for part in split(members, lambda t: overall[t][0]) for block in level(part)]
+    parts = _uefa_split(members, lambda t: overall[t][0])
+    return overall, [block for part in parts for block in _uefa_level(part, results, overall)]
 
 
 def _uefa_draw(parts, rng, rank):

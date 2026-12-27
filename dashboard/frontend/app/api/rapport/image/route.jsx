@@ -20,13 +20,16 @@ import { reportImageUrl } from "../../../../src/services/reports.js";
 
 export const dynamic = "force-dynamic";
 
+// A family of its own for each file: the drawing takes one file for a family and a weight, the first, and looks in the
+// other families for a letter it lacks. Under one name, the « ć » of a name and all of Russian were asked of Google
+// Fonts, without a limit of time, and came in another font (docs/audits/2026-12-27/FAILURE_MODES_CARD_FONTS.md).
 const FONTS = [
-  ["inter-latin-400-normal", 400],
-  ["inter-latin-700-normal", 700],
-  ["inter-latin-ext-400-normal", 400],
-  ["inter-latin-ext-700-normal", 700],
-  ["inter-cyrillic-400-normal", 400],
-  ["inter-cyrillic-700-normal", 700],
+  ["Inter", "inter-latin-400-normal", 400],
+  ["Inter", "inter-latin-700-normal", 700],
+  ["Inter Latin Ext", "inter-latin-ext-400-normal", 400],
+  ["Inter Latin Ext", "inter-latin-ext-700-normal", 700],
+  ["Inter Cyrillic", "inter-cyrillic-400-normal", 400],
+  ["Inter Cyrillic", "inter-cyrillic-700-normal", 700],
 ];
 let fonts;
 async function loadFonts() {
@@ -41,8 +44,8 @@ async function loadFonts() {
     throw new Error(`font ${file} not found`);
   };
   fonts ??= Promise.all(
-    FONTS.map(async ([file, weight]) => ({
-      name: "Inter",
+    FONTS.map(async ([name, file, weight]) => ({
+      name,
       weight,
       style: "normal",
       data: await read(file),

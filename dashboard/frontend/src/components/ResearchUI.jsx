@@ -489,12 +489,72 @@ export function SavedViews() {
   );
 }
 
+// Keep the draft here so opening the form and typing don't redraw every saved row.
+function NewList() {
+  const { t } = useI18n();
+  const { update } = useResearch();
+  const [name, setName] = useState(null);
+  if (name === null) {
+    return (
+      <button
+        type="button"
+        className="favorites-new-trigger"
+        onClick={() => setName("")}
+      >
+        + {t("research.newListPlaceholder")}
+      </button>
+    );
+  }
+  return (
+    <form
+      className="favorites-new-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!name.trim()) return;
+        const list = {
+          id: `list-${Date.now()}`,
+          name: name.trim(),
+          entries: [],
+        };
+        update((previous) => ({
+          ...previous,
+          lists: [...previous.lists, list],
+          activeList: list.id,
+        }));
+        setName(null);
+      }}
+    >
+      <input
+        autoFocus
+        aria-label={t("research.listNameAria")}
+        placeholder={t("research.newListPlaceholder")}
+        maxLength={60}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setName(null);
+        }}
+        required
+      />
+      <button type="submit" className="favorites-new-submit">
+        {t("research.createList")}
+      </button>
+      <button
+        type="button"
+        className="favorites-new-cancel"
+        aria-label={t("ui.close")}
+        onClick={() => setName(null)}
+      >
+        <Icon name="close" />
+      </button>
+    </form>
+  );
+}
+
 export function ResearchLists({ kind = "players" }) {
   const { t } = useI18n();
   const r = useResearch(),
     f = useFootball();
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
   // Fantasy watchlists only hold players: keep them out of /clubs and /matchs.
   const visibleLists =
     kind === "players"
@@ -568,65 +628,7 @@ export function ResearchLists({ kind = "players" }) {
               </button>
             );
           })}
-          {creating ? (
-            <form
-              className="favorites-new-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!name.trim()) return;
-                const list = {
-                  id: `list-${Date.now()}`,
-                  name: name.trim(),
-                  entries: [],
-                };
-                r.update((previous) => ({
-                  ...previous,
-                  lists: [...previous.lists, list],
-                  activeList: list.id,
-                }));
-                setName("");
-                setCreating(false);
-              }}
-            >
-              <input
-                autoFocus
-                aria-label={t("research.listNameAria")}
-                placeholder={t("research.newListPlaceholder")}
-                maxLength={60}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setCreating(false);
-                    setName("");
-                  }
-                }}
-                required
-              />
-              <button type="submit" className="favorites-new-submit">
-                {t("research.createList")}
-              </button>
-              <button
-                type="button"
-                className="favorites-new-cancel"
-                aria-label={t("ui.close")}
-                onClick={() => {
-                  setCreating(false);
-                  setName("");
-                }}
-              >
-                <Icon name="close" />
-              </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="favorites-new-trigger"
-              onClick={() => setCreating(true)}
-            >
-              + {t("research.newListPlaceholder")}
-            </button>
-          )}
+          <NewList />
         </div>
         {visibleLists.length > 1 && (
           <button

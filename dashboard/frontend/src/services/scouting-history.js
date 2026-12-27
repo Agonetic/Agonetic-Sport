@@ -332,3 +332,103 @@ export async function headToHeadFixtures(
     ).values(),
   ];
 }
+
+// A comparison keeps its own result for a return to it. When only an opponent
+// changes, its thousands of peers need not be kept again. Neither this index
+// nor the pages it names can keep a departed comparison's profiles alive.
+const comparisons = new WeakMap();
+const comparisonPages = new WeakMap();
+
+async function profileDigest(bytes) {
+  try {
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    return String.fromCharCode(...new Uint8Array(hash));
+  } catch {
+    return null;
+  }
+}
+
+const profilesOf = (pages) =>
+  pages.flatMap((page) => page.players.map((row) => row.profile));
+
+export async function readComparisonProfiles(
+  { client, manifest },
+  params,
+  query,
+  signal,
+) {
+  const generation = compactGeneration(manifest);
+  if (
+    typeof window === "undefined" ||
+    !client ||
+    typeof client !== "object" ||
+    !generation ||
+    params.detail !== "profile" ||
+    typeof WeakRef !== "function" ||
+    !globalThis.crypto?.subtle ||
+    typeof TextDecoder !== "function" ||
+    typeof ArrayBuffer.prototype.transfer !== "function"
+  ) {
+    return profilesOf(
+      (await readCompactPages("players", params, { signal })).pages,
+    );
+  }
+  const key = generation + ":" + query;
+  const index = comparisons.get(client) || new Map();
+  comparisons.set(client, index);
+  const previous = index.get(key)?.deref();
+  const prior = comparisonPages.get(previous);
+  const pages = [];
+
+  // A name or an image can change within one version. Read every byte again,
+  // including media. The compact reader still checks each page and registers
+  // its media even when the bytes let us reuse the parsed answer.
+  async function decode(response, address, page) {
+    if (!response.arrayBuffer) return response.json();
+    if (page === 1) pages.length = 0; // includes a restart after a 409
+    const bytes = await response.arrayBuffer();
+    const digest = profileDigest(bytes);
+    const last = prior?.[page - 1];
+    const body =
+      last?.address === address && last.digest === (await digest)
+        ? last.body
+        : JSON.parse(new TextDecoder().decode(bytes));
+    // Release the temporary copy now: a single page can reach 16 MB.
+    try {
+      bytes.transfer(0);
+    } catch {
+      // A buffer that cannot be detached will be collected as usual.
+    }
+    pages.push({ address, digest: await digest, body });
+    return body;
+  }
+  const value = await readCompactPages("players", params, { signal, decode });
+  if (
+    previous &&
+    prior.length === value.pages.length &&
+    value.pages.every((page, i) => page === prior[i].body.data)
+  )
+    return previous;
+
+  const profiles = profilesOf(value.pages);
+  if (
+    pages.length === value.pages.length &&
+    profiles.length &&
+    pages.every(
+      ({ digest, body }, i) =>
+        digest &&
+        body.data === value.pages[i] &&
+        typeof body.meta?.version === "string" &&
+        /^[a-f0-9]{16}$/.test(body.meta.version) &&
+        body.meta.generation === body.pagination.generation &&
+        body.meta.generation === value.meta.generation &&
+        body.data.players.every((row) => row.id && row.id === row.profile?.id),
+    )
+  ) {
+    Object.freeze(profiles);
+    comparisonPages.set(profiles, pages);
+    index.set(key, new WeakRef(profiles));
+    if (index.size > 4) index.delete(index.keys().next().value);
+  }
+  return profiles;
+}

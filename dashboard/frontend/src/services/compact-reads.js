@@ -227,8 +227,8 @@ function heldPublication(body, held) {
  * then read once more without the pin, so the current publication answers it, and the site
  * is told to re-read its manifest: the refusal is never shown (its text was, as it came,
  * in the player's performance window).
- * `recover: false` leaves the refusal to readCompactPages, which reads its pages again
- * from the first.
+ * `recover: false` leaves the refusal to the caller. readCompactPages uses the same
+ * single attempt: it must restart from the first page.
  */
 export async function readCompact(
   kind,
@@ -259,7 +259,7 @@ export async function readCompact(
   }
 }
 
-async function readCompactOnce(kind, params, { signal, fetcher }) {
+async function readCompactOnce(kind, params, { signal, fetcher, decode }) {
   signal?.throwIfAborted();
   // `versioned`: the API validates this read by its own version. Its address names no
   // publication, so what a browser or the distribution holds is not asked again in full
@@ -283,7 +283,9 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
   );
   let body;
   try {
-    body = await response.json();
+    body = await (decode && response.ok
+      ? decode(response, query, params.page)
+      : response.json());
   } catch {
     if (response.status === 409) {
       const error = new Error(PUBLICATION_UNAVAILABLE);
@@ -324,7 +326,7 @@ async function readCompactOnce(kind, params, { signal, fetcher }) {
 export async function readCompactPages(
   kind,
   params,
-  { signal, fetcher = fetch, onPage, parallelPages = false } = {},
+  { signal, fetcher = fetch, onPage, decode, parallelPages = false } = {},
 ) {
   const pages = [],
     seen = new Set();
@@ -349,7 +351,7 @@ export async function readCompactPages(
       ? 25
       : params.limit || 100;
   const load = (page) =>
-    readCompact(
+    readCompactOnce(
       kind,
       {
         ...params,
@@ -358,7 +360,7 @@ export async function readCompactPages(
         generation,
         ...(version ? { v: version } : {}),
       },
-      { signal, fetcher, recover: false },
+      { signal, fetcher, decode },
     );
   function accept(result, page) {
     signal?.throwIfAborted();

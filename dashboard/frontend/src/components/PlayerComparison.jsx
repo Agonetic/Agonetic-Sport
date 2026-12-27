@@ -27,6 +27,7 @@ import {
 import {
   loadPlayerSeason,
   playerRoutes,
+  readComparisonProfiles,
 } from "../services/scouting-history.js";
 import { useResource } from "../services/resources.js";
 import {
@@ -34,7 +35,6 @@ import {
   compactQuery,
   compactScope,
   playerReadParams,
-  readCompactPages,
   supportsCompactRead,
 } from "../services/compact-reads.js";
 import { isNumber } from "../services/format.js";
@@ -134,14 +134,7 @@ export async function comparisonSamples(
           },
           key = compactQuery(params);
         if (!cohorts.has(key))
-          cohorts.set(
-            key,
-            readCompactPages("players", params, { signal }).then((value) =>
-              value.pages.flatMap((page) =>
-                page.players.map((row) => row.profile),
-              ),
-            ),
-          );
+          cohorts.set(key, readComparisonProfiles(f, params, key, signal));
         const profiles = await cohorts.get(key);
         return {
           ...entry,

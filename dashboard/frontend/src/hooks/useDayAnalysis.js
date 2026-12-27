@@ -35,8 +35,11 @@ const answered = (id, value) =>
     value.rates &&
     Array.isArray(value.events) &&
     Array.isArray(value.points) &&
-    (value.status !== "finished" ||
-      value.points.at(-1)?.minute === (value.extraTime ? 120 : 90)));
+    (value.status === "in_play" ||
+      (value.status === "not_started" && value.points.length === 1) ||
+      (value.status === "finished" &&
+        value.points.length === (value.extraTime ? 121 : 91))) &&
+    value.points.every((point, minute) => point?.minute === minute));
 
 /**
  * Two reads at once, each for at most sixteen played matches. Only the cache's loaders
@@ -44,6 +47,8 @@ const answered = (id, value) =>
  * curve under its usual key for the card and the match page.
  */
 function playedMatches(ids, signal, before) {
+  // Split small days too, so one refused request cannot take every forecast away.
+  const size = Math.min(16, Math.ceil(ids.length / 2));
   let legacy = false;
   async function together(misses) {
     const needed = misses.filter(
@@ -78,7 +83,7 @@ function playedMatches(ids, signal, before) {
       // On an older API, four concurrent single reads per group at most.
       const slots = Array(4).fill(Promise.resolve());
       await Promise.all(
-        ids.splice(0, 16).map(async (id) => {
+        ids.splice(0, size).map(async (id) => {
           const [key, single] = winProbabilityResource(id);
           const load = async ({ signal }) => {
             misses.push({ id, signal });

@@ -288,16 +288,17 @@ test("a calculation that fails says so", async () => {
 // Use the site's real cache and transport. Only the season's navigation is already here.
 const idsOf = (n) => Array.from({ length: n }, (_, i) => "m_d" + (41000 + i));
 const keyOf = (id) => forecasts.winProbabilityResource(id)[0];
-const curve = (match) => ({
+const curve = (match, last = 90) => ({
   match,
   status: "finished",
   model: { version: "inplay-v3" },
   inplay: { profile: [0.2, 0.2, 0.2, 0.1, 0.1, 0.1, 0.1] },
   rates: { home: 1.4, away: 1.1 },
-  points: [
-    { minute: 0, home: Number(match.slice(-2)) / 100 },
-    { minute: 90, score: [1, 0] },
-  ],
+  points: Array.from({ length: last + 1 }, (_, minute) => ({
+    minute,
+    home: Number(match.slice(-2)) / 100,
+    score: [Number(minute >= 19), 0],
+  })),
   events: [{ kind: "goal", side: "home", minute: 19 }],
 });
 function finishedDay(t, reply) {
@@ -393,7 +394,40 @@ test("a partial or old answer never puts someone else's curve under a match", as
   );
   assert.deepEqual(
     calls.map((r) => r.ids),
-    [[a, b, c, d, e], [c], [d], [e]],
+    [[a, b, c], [d, e], [c], [d], [e]],
+  );
+});
+
+test("a curve missing minutes is fetched again, a delayed status or extra time is kept", async (t) => {
+  const ids = idsOf(6),
+    [a, b, c, d, e, f] = ids;
+  const delayed = { ...curve(d, 0), status: "not_started" },
+    live = { ...curve(e), status: "in_play", points: [] },
+    extra = { ...curve(f, 120), extraTime: true };
+  const { calls, load } = finishedDay(t, (asked) => {
+    if (asked.length > 1)
+      return Response.json({
+        matches: {
+          [a]: { ...curve(a), points: curve(a).points.slice(1) },
+          [b]: {
+            ...curve(b),
+            points: curve(b).points.filter((p) => p.minute !== 10),
+          },
+          [c]: { ...curve(c), status: null },
+          [d]: delayed,
+          [e]: live,
+          [f]: extra,
+        },
+      });
+  });
+  await load(ids);
+  assert.deepEqual(
+    ids.map((id) => resources.cachedResource(keyOf(id))),
+    [curve(a), curve(b), curve(c), delayed, live, extra],
+  );
+  assert.deepEqual(
+    calls.map((r) => r.ids),
+    [[a, b, c], [d, e, f], [a], [b], [c]],
   );
 });
 
@@ -414,7 +448,7 @@ test("unsupported groups fall back, refusals and outages never multiply or seed 
       old ? ids.length : 0,
       String(status),
     );
-    assert.equal(calls.length, old ? 1 + ids.length : 1, String(status));
+    assert.equal(calls.length, old ? 2 + ids.length : 2, String(status));
     if (!old) {
       assert.equal(resources.cachedResource(keyOf(ids[0])), undefined);
       assert.deepEqual(
@@ -459,17 +493,32 @@ test("an invalid fixture id stays out of the comma-separated request", async (t)
   const { calls, load } = finishedDay(t, (ids) =>
     ids.length === 1 ? Response.json({}, { status: 400 }) : undefined,
   );
-  const [a, b, c] = idsOf(3);
+  const [a, b, c, d] = idsOf(4);
   const bad = a + "," + c;
-  const day = await load([a, bad, b]);
+  const day = await load([a, bad, b, c, d]);
   assert.deepEqual(
     day.map((m) => m.before),
-    [curve(a).points[0], null, curve(b).points[0]],
+    [a, null, b, c, d].map((id) => id && curve(id).points[0]),
   );
   assert.deepEqual(
     calls.map((r) => r.ids),
-    [[a, b], [bad]],
+    [[a, b], [c, d], [bad]],
   );
+});
+
+test("one refusal cannot take every forecast from a small day", async (t) => {
+  for (const n of [2, 8]) {
+    const ids = idsOf(n);
+    const { calls, load } = finishedDay(t, (asked) =>
+      asked.includes(ids[0]) ? Response.json({}, { status: 500 }) : undefined,
+    );
+    const day = await load(ids);
+    assert.deepEqual(
+      day.filter((m) => m.before).map((m) => m.id),
+      ids.slice(n / 2),
+    );
+    assert.equal(calls.length, 2);
+  }
 });
 
 test("the next day read retries only the failed group", async (t) => {

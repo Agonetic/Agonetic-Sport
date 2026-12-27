@@ -136,6 +136,77 @@ test("what cannot be answered", { skip }, async () => {
   assert.deepEqual([response.status, body.player, body.clubs, body.ideas.map((p) => p.id)], [200, null, undefined, ["p_aaaab3", "p_aaaab2"]]);
 });
 
+test("the players kept the evening before give the answer all of them give, and the whole is read when they cannot", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  const x = (sql, values) => db.query(sql, values);
+  const day = (await x("SELECT as_of FROM api.signing_runs")).rows[0].as_of;
+  const ideas = (players, asOf = day) => x("UPDATE agg.signing_models SET payload = jsonb_set(payload, '{ideas}', $1)", [JSON.stringify({ asOf, players })]);
+  const ask = counting(), all = (statement) => /DISTINCT ON \(p\.team_key\)/.test(statement) && !/'ideas'/.test(statement);
+  const added = [];
+  try {
+    // Twelve more clubs elsewhere, two players each: the second worth as much as the first, or more than the first of the next club.
+    for (let n = 0; n < 12; n++) {
+      await x("INSERT INTO core.teams(id,name) VALUES ($1,$2)", [9330 + n, `Club ${n}`]);
+      for (const [id, value] of [[9340 + n, 30e6 - 2e6 * n], [9360 + n, 30e6 - 2e6 * (n + (n % 2 ? 0 : 3))]]) {
+        added.push(id);
+        await x("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, `Joueur ${id}`]);
+        await x("INSERT INTO agg.signing_players(player_id,data) VALUES ($1,$2)", [id, { ...FORWARD, club: 9330 + n }]);
+        await x("INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of) VALUES ($1,'2025-08-01',$2,'transfermarkt','2025-08-02')", [id, value]);
+      }
+    }
+    const whole = await ask(EXAMPLE), midfielder = await ask(`${PLAYER}p_aaaab2`);
+    assert.equal(whole.statements.filter(all).length, 1);
+    assert.equal(whole.body.ideas.length, 8);
+    // Kept: the same answers, and the thousands of others are not read.
+    await ideas([102, 103, ...added.slice(0, 20)]);
+    for (const [path, expected] of [[EXAMPLE, whole], [`${PLAYER}p_aaaab2`, midfielder]]) {
+      const kept = await ask(path);
+      assert.deepEqual([kept.status, kept.body, kept.statements.filter(all).length], [200, expected.body, 0]);
+    }
+    // Nine clubs are not found among them (a merged player, a club that left): all are looked through.
+    await ideas([103, ...added.slice(0, 14)]);
+    const short = await ask(EXAMPLE);
+    assert.deepEqual([short.body, short.statements.filter(all).length], [whole.body, 1]);
+    // Kept another day than the one in place (a worker of the previous Deploy wrote it): the same.
+    await ideas([102, 103, ...added.slice(0, 20)], "2025-08-31");
+    const old = await ask(EXAMPLE);
+    assert.deepEqual([old.body, old.statements.filter(all).length], [whole.body, 1]);
+    // A value read since: the order is the present one.
+    await ideas([102, 103, ...added.slice(0, 20)]);
+    await x("INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of) VALUES (9343,'2025-09-01',90000000,'transfermarkt','2025-09-02')");
+    const moved = await ask(EXAMPLE);
+    assert.deepEqual([moved.body.player.name, moved.body.player.price, moved.body.ideas[0].name], ["Joueur 9343", 80, "Joueur 9340"]);
+  } finally {
+    await x("UPDATE agg.signing_models SET payload = payload - 'ideas'");
+    await x("DELETE FROM core.player_market_values WHERE player_id = ANY($1)", [added]);
+    await x("DELETE FROM agg.signing_players WHERE player_id = ANY($1)", [added]);
+    await db.end();
+  }
+});
+
+test("the past arrivals shown are chosen before their names and pictures are read", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  const ask = counting();
+  // One row at a time, whatever the size of the tables: the loops over the pictures are the pictures looked for.
+  for (const way of ["hashjoin", "mergejoin", "seqscan", "memoize"]) await db.query(`SET enable_${way} = off`);
+  const pictures = async (statement, values) => {
+    const { rows: [{ "QUERY PLAN": [{ Plan }] }] } = await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.replace(/\$(\d)/g, (_, i) => values[i - 1])}`);
+    const read = (node) => (node["Relation Name"] === "assets" ? node["Actual Loops"] : 0) + (node.Plans ?? []).reduce((sum, child) => sum + read(child), 0);
+    return read(Plan);
+  };
+  try {
+    const named = (statement) => /api\.signing_arrivals/.test(statement);
+    const near = await ask(`${PLAYER}p_aaaab3&club=t_aaaaa1`), past = await ask(`${PLAYER}p_aaaab3`);
+    // The player's and each of the two clubs', for the arrivals shown alone.
+    assert.deepEqual([near.body.near.length, await pictures(near.statements.find(named), [MODEL_ID, "'A'", 0, 0.8, 25, 1, true, 103])], [7, 3 * 7]);
+    assert.equal(await pictures(past.statements.find(named), [MODEL_ID]), 3 * past.body.past.length);
+  } finally {
+    await db.end();
+  }
+});
+
 test("before the first calculation there is nothing to show, and no error", { skip }, async () => {
   const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
   await db.connect();

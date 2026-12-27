@@ -28,7 +28,8 @@ import {
   loadPlayerSeason,
   playerRoutes,
 } from "../services/scouting-history.js";
-import { useResource } from "../services/resources.js";
+import { primeHeldResource, useResource } from "../services/resources.js";
+import { peerNeeds } from "../services/comparison-peers.js";
 import {
   compactGeneration,
   compactQuery,
@@ -69,10 +70,14 @@ import {
 
 const COLORS = ["#3b8eff", "#bc8a37", "#a579df", "#dc6d7a"];
 
+/**
+ * `own`: the same players, read alone (`includePeers: false`): their role and minutes narrow what is read of the others
+ * (comparison-peers.js) to those with `minMinutes` or more. Without it, everyone is read.
+ */
 export async function comparisonSamples(
   f,
   entries,
-  { signal, includePeers = true } = {},
+  { signal, includePeers = true, own = null, minMinutes = 0 } = {},
 ) {
   const routing = await playerRoutes(
       f.manifest,
@@ -80,9 +85,20 @@ export async function comparisonSamples(
       fetch,
       { signal },
     ),
-    cohorts = new Map();
+    cohorts = new Map(),
+    needs = own
+      ? peerNeeds(
+          f.manifest,
+          own.map((item) => ({
+            scope: item.cohortScope,
+            group: item.profile.role?.group,
+            minutes: item.profile.minutes,
+          })),
+          minMinutes,
+        )
+      : [];
   return Promise.all(
-    entries.map(async (entry) => {
+    entries.map(async (entry, index) => {
       const available = routing.routes[entry.id]?.[entry.season] || [],
         selectedIds = available.filter(
           (id) =>
@@ -112,47 +128,62 @@ export async function comparisonSamples(
         supportsCompactRead(f.manifest, "players") &&
         (includePeers || !supportsCompactRead(f.manifest, "player"))
       ) {
-        const params = {
-            ...playerReadParams(
-              {
-                manifest: f.manifest,
-                season: entry.season,
-                focus: entry.scope.focus,
-                filters: {
-                  league: "all",
-                  leagues: selectedIds,
-                  query: "",
-                  minutes: 0,
-                  basis: "total",
-                  match: "all",
-                  advanced: context,
+        const read = (need) => {
+          const params = {
+              ...playerReadParams(
+                {
+                  manifest: f.manifest,
+                  season: entry.season,
+                  focus: entry.scope.focus,
+                  filters: {
+                    league: "all",
+                    leagues: selectedIds,
+                    query: "",
+                    minutes: 0,
+                    basis: "total",
+                    match: "all",
+                    advanced: context,
+                  },
                 },
-              },
-              { cohort: true, limit: 100 },
-            ),
-            leagues: compactScope(selectedIds),
-          },
-          key = compactQuery(params);
-        if (!cohorts.has(key))
-          cohorts.set(
-            key,
-            readCompactPages("players", params, { signal }).then((value) =>
-              value.pages.flatMap((page) =>
-                page.players.map((row) => row.profile),
+                {
+                  cohort: true,
+                  limit: 100,
+                  minTotalMinutes: need?.minTotalMinutes,
+                },
               ),
-            ),
-          );
-        const profiles = await cohorts.get(key);
+              ...need?.role,
+              leagues: compactScope(selectedIds),
+            },
+            key = compactQuery(params);
+          if (!cohorts.has(key))
+            cohorts.set(
+              key,
+              readCompactPages("players", params, { signal }).then((value) =>
+                value.pages.flatMap((page) =>
+                  page.players.map((row) => row.profile),
+                ),
+              ),
+            );
+          return cohorts.get(key);
+        };
+        const himself = (profile) => profile.id === entry.id,
+          need = needs[index];
+        let profiles = await read(need),
+          profile = profiles.find(himself);
+        // His peers are those of the role the API gives him: found under another, or not at all, everyone is read.
+        if (need && profile?.role?.group !== own[index].profile.role.group) {
+          profiles = await read(null);
+          profile = profiles.find(himself);
+        }
         return {
           ...entry,
-          profile:
-            profiles.find((profile) => profile.id === entry.id) ||
-            empty.profile,
+          profile: profile || empty.profile,
           profiles,
           available,
+          // In one order whoever is read: the names are shown where they differ from the other player's.
           competitionNames: [
-            ...new Set(profiles.flatMap((profile) => profile.leagues || [])),
-          ],
+            ...new Set(profiles.flatMap((peer) => peer.leagues || [])),
+          ].sort(),
         };
       }
       const loaded = new Set(
@@ -744,6 +775,7 @@ export default function PlayerComparison({ onClose, ids }) {
     ),
     [withMedian, setWithMedian] = useState(true),
     [minMinutes, setMinMinutes] = useState(paired ? REPORT_MINUTES : 450),
+    [openedAt] = useState(minMinutes),
     [settings, setSettings] = useState(false),
     [active, setActive] = useState(null);
   const keys = ids ? previewKeys : r.data.settings.comparisonMetrics;
@@ -755,19 +787,33 @@ export default function PlayerComparison({ onClose, ids }) {
   // Expanding the slim catalogue replaces FootballDataClient without
   // changing either compact read. Keep both mounted for that publication.
   // Local and unversioned reads still depend on the actual client instance.
-  const compactPair =
-    paired &&
+  const compactReads =
     supportsCompactRead(f.manifest, "players") &&
     supportsCompactRead(f.manifest, "player");
+  const compactPair = paired && compactReads;
   const generation = compactPair && compactGeneration(f.manifest);
   const source = generation
     ? "publication:" + generation
     : "client:" + f.client.id;
   const selection = source + ":" + entries.map(comparisonKey).join("|");
+  // Their own matches: the role and minutes that narrow what is read of the others, then the duel's match by match.
+  const ownKey = `duel-games:${selection}`;
+  const readOwn = ({ signal }) =>
+    comparisonSamples(f, entries, { signal, includePeers: false });
+  // The peers read count from the minutes the comparison opens on. Asked for less, their role is read whole.
+  const readFrom = compactReads && minMinutes < openedAt ? 0 : openedAt;
   const resource = useResource(
-    `comparison:${selection}`,
+    `comparison:${selection}:${readFrom}`,
     async ({ signal }) => {
-      const samples = await comparisonSamples(f, entries, { signal });
+      const own = compactReads
+        ? await primeHeldResource(ownKey, readOwn, { signal }).catch(() => null)
+        : null;
+      signal.throwIfAborted();
+      const samples = await comparisonSamples(f, entries, {
+        signal,
+        own,
+        minMinutes: readFrom,
+      });
       return samples.map((item) => ({
         ...item,
         name: item.name || item.profile.name || item.id,
@@ -776,19 +822,14 @@ export default function PlayerComparison({ onClose, ids }) {
     },
     entries.length >= 2,
   );
-  // Cohort responses omit match logs. Fetch just the two actors in the
-  // background with the same competition and appearance filters.
-  const gameLogs = useResource(
-    `duel-games:${selection}`,
-    async ({ signal }) => {
-      const pair = await comparisonSamples(f, entries, {
-        signal,
-        includePeers: false,
-      });
-      return pair.map((item) => item.gameRows || []);
-    },
-    compactPair,
+  // Cohort responses omit match logs: the two actors' own come from their read
+  // alone, with the same competition and appearance filters.
+  const ownRead = useResource(ownKey, readOwn, compactPair);
+  const gameRows = useMemo(
+    () => ownRead.value?.map((item) => item.gameRows || []),
+    [ownRead.value],
   );
+  const gameLogs = { ...ownRead, value: gameRows };
   const change = (index, patch) => {
     setLeagues(null);
     if (ids)

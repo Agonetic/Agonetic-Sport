@@ -6,14 +6,18 @@
 const COMBINING_MARKS = /[\u0300-\u036f]/g;
 const PUNCT_SEPARATORS = /[’'`´"«»“”()[\]{},;:!?·•—–\-\u2212\u2260_/\\|+]+/g;
 
-/** Normalize a string for accent-insensitive, case-insensitive matching. */
-export function normalizeWikiText(value) {
+function foldText(value) {
   return String(value ?? "")
     .normalize("NFD")
     .replace(COMBINING_MARKS, "")
     .replace(/œ/gi, "oe")
     .replace(/æ/gi, "ae")
-    .toLowerCase()
+    .toLowerCase();
+}
+
+/** Normalize a string for accent-insensitive, case-insensitive matching. */
+export function normalizeWikiText(value) {
+  return foldText(value)
     .replace(PUNCT_SEPARATORS, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -26,14 +30,20 @@ export function currentWikiTerm(value) {
 
 /** Compact form without spaces or punctuation for shorthand matching (e.g. "xG + xA" -> "xgxa", "ballon d'or" -> "ballondor"). */
 export function compactWikiText(value) {
-  return normalizeWikiText(value).replace(/\s+/g, "");
+  return compact(normalizeWikiText(value));
+}
+
+function compact(normalized) {
+  return normalized.replace(/\s+/g, "");
 }
 
 /** Split a raw user query into normalized search tokens. */
 export function tokenizeWikiQuery(rawQuery) {
-  const normalized = normalizeWikiText(rawQuery);
-  if (!normalized) return [];
-  return [...new Set(normalized.split(" ").filter(Boolean))];
+  return tokensOf(normalizeWikiText(rawQuery));
+}
+
+function tokensOf(normalized) {
+  return normalized ? [...new Set(normalized.split(" "))] : [];
 }
 
 function fieldHasWord(haystack, token) {
@@ -46,18 +56,16 @@ function fieldHasWordPrefix(haystack, token) {
   return ` ${haystack}`.includes(` ${token}`);
 }
 
-/**
- * Score an entry against a raw query. Returns 0 when the entry does not match every query token,
- * or a positive relevance score so exact symbol/title matches rank above prose mentions.
- */
-export function rankWikiEntry(entry, query) {
-  const rawQuery = currentWikiTerm(query);
-  const fullQuery = normalizeWikiText(rawQuery);
-  if (!fullQuery) return 1;
-  const compactQuery = compactWikiText(rawQuery);
-  const tokens = tokenizeWikiQuery(rawQuery);
-  if (tokens.length === 0) return 1;
+function prepareQuery(query) {
+  const fullQuery = normalizeWikiText(currentWikiTerm(query));
+  return {
+    fullQuery,
+    compactQuery: compact(fullQuery),
+    tokens: tokensOf(fullQuery),
+  };
+}
 
+function prepareEntry(entry) {
   const title = normalizeWikiText(entry.title);
   const notation = normalizeWikiText(entry.notation);
   const aliases = (entry.aliases || []).map(normalizeWikiText).filter(Boolean);
@@ -66,11 +74,6 @@ export function rankWikiEntry(entry, query) {
   const categoryLabel = normalizeWikiText(entry.categoryLabel);
   const where = normalizeWikiText(entry.where);
 
-  const titleCompact = compactWikiText(entry.title);
-  const notationCompact = compactWikiText(entry.notation);
-  const aliasCompacts = (entry.aliases || [])
-    .map(compactWikiText)
-    .filter(Boolean);
   const combined = [
     title,
     notation,
@@ -82,8 +85,45 @@ export function rankWikiEntry(entry, query) {
   ]
     .filter(Boolean)
     .join(" ");
-  const combinedCompact = combined.replace(/\s+/g, "");
+  return {
+    title,
+    notation,
+    aliases,
+    summary,
+    howToRead,
+    where,
+    categoryLabel,
+    combined,
+    titleCompact: compact(title),
+    notationCompact: compact(notation),
+    aliasCompacts: aliases.map(compact),
+    combinedCompact: compact(combined),
+  };
+}
 
+/** Score a single raw entry without retaining it across calls. */
+export function rankWikiEntry(entry, query) {
+  const prepared = prepareQuery(query);
+  return prepared.fullQuery ? scoreEntry(prepareEntry(entry), prepared) : 1;
+}
+
+function scoreEntry(
+  {
+    title,
+    notation,
+    aliases,
+    summary,
+    howToRead,
+    where,
+    categoryLabel,
+    combined,
+    titleCompact,
+    notationCompact,
+    aliasCompacts,
+    combinedCompact,
+  },
+  { fullQuery, compactQuery, tokens },
+) {
   // Every query token must match somewhere (or match as a compact compound query like "fieldtilt" / "ballondor").
   const allTokensPresent = tokens.every((token) => {
     if (token.length === 1) {
@@ -134,9 +174,9 @@ export function rankWikiEntry(entry, query) {
     score += 95;
   } else if (
     aliases.some(
-      (alias) =>
+      (alias, index) =>
         alias.startsWith(fullQuery) ||
-        (compactQuery && compactWikiText(alias).startsWith(compactQuery)),
+        (compactQuery && aliasCompacts[index].startsWith(compactQuery)),
     )
   ) {
     score += 80;
@@ -173,6 +213,25 @@ export function rankWikiEntry(entry, query) {
   return Math.max(1, score);
 }
 
+/** One search per immutable, localized catalog. Build the index only on the first real query. */
+export function createWikiSearch(entries) {
+  let index;
+  return (query) => {
+    const prepared = prepareQuery(query);
+    if (!prepared.fullQuery) return entries;
+    index ??= entries.map(prepareEntry);
+    return index
+      .map((fields, position) => ({
+        entry: entries[position],
+        position,
+        score: scoreEntry(fields, prepared),
+      }))
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score || a.position - b.position)
+      .map((item) => item.entry);
+  };
+}
+
 /**
  * Filter entries by category and optional query.
  * - Without query: keeps the curated catalog order.
@@ -183,23 +242,12 @@ export function filterWikiEntries(
   { query = "", category = "all" } = {},
 ) {
   const list = Array.isArray(entries) ? entries : [];
-  const hasQuery = Boolean(normalizeWikiText(query));
   const scoped =
     category && category !== "all"
       ? list.filter((entry) => entry.category === category)
       : list;
 
-  if (!hasQuery) return scoped;
-
-  return scoped
-    .map((entry, index) => ({
-      entry,
-      index,
-      score: rankWikiEntry(entry, query),
-    }))
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map((item) => item.entry);
+  return query === "" ? scoped : createWikiSearch(scoped)(query);
 }
 
 /** Count how many entries match the current query within each category. */
@@ -212,14 +260,17 @@ export function countWikiByCategory(entries, query = "") {
   return counts;
 }
 
-/**
- * Split `text` into safe highlight segments for React rendering, handling accents and case.
- * Single-character tokens are highlighted only on word boundaries to prevent noisy highlighting.
- */
-export function splitHighlightSegments(text, rawQuery) {
-  const source = String(text ?? "");
-  const tokens = tokenizeWikiQuery(rawQuery);
-  if (!source || tokens.length === 0) return [{ text: source, match: false }];
+function prepareHighlightText(source) {
+  // With one-to-one offsets, matches can slice the original string directly.
+  // Keep the per-character mapping for marks, contextual Greek sigma, surrogate
+  // pairs and length-changing folds such as œ → oe.
+  const folded = foldText(source);
+  if (
+    folded.length === source.length &&
+    !/[\p{M}Σ\u{10000}-\u{10ffff}]/u.test(source)
+  ) {
+    return { norm: folded };
+  }
 
   // Build normalized string with source-index mapping for each normalized character.
   let norm = "";
@@ -230,12 +281,7 @@ export function splitHighlightSegments(text, rawQuery) {
     const start = index;
     const end = index + ch.length;
     index = end;
-    const folded = ch
-      .normalize("NFD")
-      .replace(COMBINING_MARKS, "")
-      .replace(/œ/gi, "oe")
-      .replace(/æ/gi, "ae")
-      .toLowerCase();
+    const folded = foldText(ch);
     for (const unit of folded) {
       norm += unit;
       starts.push(start);
@@ -243,6 +289,19 @@ export function splitHighlightSegments(text, rawQuery) {
     }
   }
 
+  return { norm, starts, ends };
+}
+
+/**
+ * Split `text` into safe highlight segments for React rendering, handling accents and case.
+ * Single-character tokens are highlighted only on word boundaries to prevent noisy highlighting.
+ */
+export function splitHighlightSegments(text, rawQuery) {
+  const source = String(text ?? "");
+  const tokens = tokenizeWikiQuery(rawQuery);
+  if (!source || tokens.length === 0) return [{ text: source, match: false }];
+
+  const { norm, starts, ends } = prepareHighlightText(source);
   const isWordChar = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
   const ranges = [];
   for (const token of tokens) {
@@ -254,8 +313,10 @@ export function splitHighlightSegments(text, rawQuery) {
       const boundaryOk =
         !wholeWordOnly ||
         (!isWordChar(norm[pos - 1]) && !isWordChar(norm[endPos]));
-      if (boundaryOk && starts[pos] != null && ends[endPos - 1] != null) {
-        ranges.push([starts[pos], ends[endPos - 1]]);
+      if (boundaryOk) {
+        if (!starts) ranges.push([pos, endPos]);
+        else if (starts[pos] != null && ends[endPos - 1] != null)
+          ranges.push([starts[pos], ends[endPos - 1]]);
       }
       pos = norm.indexOf(token, pos + 1);
     }

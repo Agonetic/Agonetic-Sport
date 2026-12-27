@@ -327,6 +327,114 @@ def _shots_in(db, season, matches, first, count):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
+class XgSeasonTest(unittest.TestCase):
+    """The daily pass returns every score, but publishes only changed values."""
+
+    def setUp(self):
+        from vega import xg
+        from vega.store import Store, connect_local
+
+        self.db = _connect()
+        self.addCleanup(_drop, self.db)
+        self.calc = connect_local(DSN)
+        self.addCleanup(self.calc.close)
+        self.calc.execute("SET ROLE vega_calc; SET work_mem = '32MB'; SET random_page_cost = 1.1; SET max_parallel_workers_per_gather=0")
+        self.x = x = self.db.execute
+        Store(self.db).season("2026/2027")
+        x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(2,1,2026,'2026/2027');
+             INSERT INTO core.teams(id,name) VALUES (1,'Home'),(2,'Away');
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+               SELECT g, 1+(g-1)/40, 2025+(g-1)/40, 'opta', 'finished', 1, 2, 1, 0, DATE '2025-09-01'+g
+               FROM generate_series(1,80) g""")
+        _shots_in(self.db, 2025, list(range(1, 41)), 0, 6000)
+        _shots_in(self.db, 2026, list(range(41, 81)), 0, 200)
+        beta = [0.1, 1.2, -0.065, 0, 0, -0.2, -0.12, 0.3, 0.15, 0.21, 0.29, 0.11, 0.1, -0.45, -0.27]
+        self.model = x(f"""INSERT INTO agg.xg_models(version, shots, goals, penalty, {', '.join(xg.TERMS)})
+                         VALUES (%s, 50000, 4000, 0.8, {', '.join(['%s'] * len(xg.TERMS))}) RETURNING id""",
+                       (xg.MODEL_VERSION, *beta)).fetchone()[0]
+        self.assertEqual(xg.refresh(self.calc, 2026), 200)
+        self.assertEqual(xg.refresh(self.calc, 2025), 6000)
+
+    def versions(self):
+        return {(season, match, no): version for season, match, no, version in
+                self.x("SELECT season_id, match_id, shot_no, xmin::text FROM agg.shot_xg")}
+
+    def params(self):
+        from vega import xg
+
+        model = xg._latest(self.calc)
+        return {"season": 2025, "model": model[0], "penalty": model[2], **dict(zip(xg.TERMS, model[3:]))}
+
+    def test_scoped_refresh_keeps_unchanged_scores_and_drops_ineligible_ones(self):
+        from vega import xg
+
+        x = self.x
+        before = self.versions()
+        self.assertEqual(xg.refresh(self.calc, 2025), 6000)
+        self.assertTrue(self.versions() == before, "an unchanged score was rewritten")
+        x("""UPDATE core.shots SET x=105 WHERE match_id=2 AND shot_no=1000;
+             UPDATE core.shots SET is_own_goal=true WHERE match_id=3 AND shot_no=1000;
+             UPDATE core.shots SET period='penalties' WHERE match_id=4 AND shot_no=1000;
+             UPDATE core.shots SET x=0, y=0 WHERE match_id=5 AND shot_no=1000;
+             UPDATE core.shots SET outcome=NULL WHERE match_id=6 AND shot_no=1000;
+             UPDATE core.shots SET x=106 WHERE match_id=7 AND shot_no=1000;
+             DELETE FROM core.shots WHERE match_id=8 AND shot_no=1000;
+             INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome) VALUES (2025, 1, 1, 99, 32, 'miss');
+             UPDATE agg.xg_models SET penalty=NULL;
+             UPDATE core.shots SET x=95 WHERE season_id=2026""")
+        expected = x(f"SELECT count(*) {xg._SHOTS} AND season_id=2025 AND situation IS DISTINCT FROM 'penalty'").fetchone()[0]
+        self.assertEqual(xg.refresh(self.calc, 2025), expected)
+        after = self.versions()
+        self.assertEqual({key for key, version in after.items() if before.get(key) != version}, {(2025, 2, 1000), (2025, 1, 1)})
+        # Rebuild from scratch with the original insert, including float4 rounding.
+        with self.db.transaction(force_rollback=True):
+            x("CREATE TEMP TABLE actual AS TABLE agg.shot_xg")
+            x("DELETE FROM agg.shot_xg WHERE season_id=2025")
+            x(xg.SCORE, self.params())
+            self.assertEqual(x("""(TABLE actual EXCEPT ALL TABLE agg.shot_xg)
+                                  UNION ALL (TABLE agg.shot_xg EXCEPT ALL TABLE actual)""").fetchall(), [])
+        x("DELETE FROM core.shots WHERE season_id=2025")
+        self.assertEqual(xg.refresh(self.calc, 2025), 0)
+        self.assertEqual(self.versions(), {key: v for key, v in before.items() if key[0] == 2026})
+
+    def test_stale_model_with_identical_values_and_rollback(self):
+        from vega import xg
+
+        x = self.x
+        columns = ", ".join(xg.TERMS)
+        stale = x(f"""INSERT INTO agg.xg_models(version, shots, goals, penalty, {columns})
+                      SELECT 'retired', shots, goals, penalty, {columns} FROM agg.xg_models WHERE id=%s RETURNING id""",
+                  (self.model,)).fetchone()[0]
+        x("UPDATE agg.shot_xg SET model_id=%s WHERE season_id=2025 AND match_id=1 AND shot_no=1000", (stale,))
+        before = self.versions()
+        with self.calc.transaction(force_rollback=True):
+            self.assertEqual(xg.refresh(self.calc, 2025), 6000)
+            self.assertEqual(self.calc.execute("SELECT id FROM agg.xg_models").fetchall(), [(self.model,)])
+        self.assertTrue(self.versions() == before, "a rolled-back refresh changed a score")
+        self.assertEqual(xg.refresh(self.calc, 2025), 6000)
+        self.assertEqual(x("SELECT id FROM agg.xg_models").fetchall(), [(self.model,)])
+        self.assertEqual({key for key, version in self.versions().items() if before[key] != version}, {(2025, 1, 1000)})
+
+    def test_season_plan_has_bounded_scans_and_no_spills(self):
+        from vega import xg
+
+        self.x("ANALYZE core.shots; ANALYZE agg.shot_xg")
+        plan = self.calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + xg.REFRESH_SEASON, self.params()).fetchone()[0][0]["Plan"]
+        stack, seen = [plan], set()
+        while stack:
+            node = stack.pop()
+            stack.extend(node.get("Plans", []))
+            # The root aggregate need not include the modifying CTEs' temp blocks.
+            self.assertEqual(node["Temp Written Blocks"], 0, node["Node Type"])
+            table = node.get("Relation Name", "")
+            if table.startswith("shots_") or table == "shot_xg":
+                seen.add(table)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 6000, table)
+                self.assertLessEqual(node.get("Index Searches", 0), 6000, table)
+        self.assertEqual(seen, {"shots_s2025", "shot_xg"})
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class XgFailedFitTest(unittest.TestCase):
     """FM-B9.4, FM-B9.5 (FAILURE_MODES §10.2, stage 3): a fit that did not converge, or whose
     coefficients are not finite or not feasible, is never published, and nothing that was

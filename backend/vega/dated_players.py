@@ -160,6 +160,48 @@ def drain(conn, *, limit=64, clock=time.monotonic):
             return done
 
 
+# A season's run (power.write_match_grades) moves the grade of nearly every match of its year, by less than a thousandth most
+# often, and nothing else of them: what is prepared only needs the grade. Written in the run's own transaction, the grades and
+# the prepared rows change together and no match waits (docs/audits/2026-12-27/FAILURE_MODES_REGRADE.md).
+def nothing_marked(conn):
+    """Whether this transaction has marked no match yet: those it marks next are then marked for their grades alone."""
+    return conn.execute("SELECT to_regclass('ops.dated_player_pending') IS NOT NULL").fetchone()[0] and not conn.execute(
+        "SELECT EXISTS (SELECT FROM ops.dated_player_pending WHERE writer = pg_current_xact_id())").fetchone()[0]
+
+
+def carry_grades(conn, seasons):
+    """Give the grades this transaction has just written to the rows already prepared, and take its marks off their matches:
+    how many. A match that is not prepared, or marked by another transaction too, waits as before. All do when a calculator
+    is preparing the season, or after an error."""
+    carried = 0
+    try:
+        with conn.transaction():
+            for season in sorted(set(seasons)):
+                # agg.refresh_dated_player_facts' lock, kept until the run commits: nobody prepares a match from the grades of before.
+                source = conn.execute("SELECT generation FROM agg.dated_player_sources WHERE season_id = %s", (season,)).fetchone()
+                if source is None or not conn.execute("SELECT pg_try_advisory_xact_lock(92249, %s)", (season,)).fetchone()[0]:
+                    continue
+                ids = [match for (match,) in conn.execute(
+                    """DELETE FROM ops.dated_player_pending p USING agg.dated_player_state st
+                       WHERE p.writer = pg_current_xact_id() AND p.season_id = %s AND st.season_id = p.season_id
+                         AND st.match_id = p.match_id AND st.generation = %s::oid[] RETURNING p.match_id""", (season, source[0])).fetchall()]
+                if not ids:
+                    continue
+                conn.execute(
+                    """UPDATE agg.dated_player_facts f SET grade_z = n.z
+                       FROM (SELECT o.match_id, o.player_id, g.z FROM agg.dated_player_facts o
+                             LEFT JOIN agg.player_match_grades g ON g.season_id = o.season_id AND g.match_id = o.match_id AND g.player_id = o.player_id
+                             WHERE o.season_id = %(season)s AND o.match_id = ANY(%(ids)s::integer[]) AND o.grade_z IS DISTINCT FROM g.z) n
+                       WHERE f.season_id = %(season)s AND f.match_id = n.match_id AND f.player_id = n.player_id""", {"season": season, "ids": ids})
+                carried += len(ids)
+    except psycopg.Error as error:
+        if conn.closed:
+            raise
+        print(f"dated_player_grades error={type(error).__name__}", flush=True)
+        return 0
+    return carried
+
+
 _WINDOW = """
     FROM core.matches m
     LEFT JOIN agg.dated_player_ready r ON r.season_id=m.season_id AND r.match_id=m.id

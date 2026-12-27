@@ -2665,6 +2665,9 @@ def write_match_grades(conn, season, grades, ref_season, run):
     Only a grade that moved (or whose match changed) is rewritten, so changed_at and first_z show
     the drift between runs; a player-match no longer graded this year is removed, unless its grade
     changed after the run started: the grade arrival_grades gave a match whose rows came after the run's read (§69)."""
+    from . import dated_players
+
+    alone = dated_players.nothing_marked(conn)
     conn.execute("""CREATE TEMP TABLE grades_now (season_id smallint, match_id integer, player_id integer, team_id integer,
                       role text, minutes smallint, z real, elo_own_pre real, elo_opp_pre real) ON COMMIT DROP""")
     with conn.cursor().copy("COPY grades_now(season_id, match_id, player_id, team_id, role, minutes, z, elo_own_pre, elo_opp_pre) FROM STDIN") as copy:
@@ -2693,6 +2696,8 @@ def write_match_grades(conn, season, grades, ref_season, run):
     # The editions this year reads (its seasons and the next): each player's sums over his
     # matches of GRADE_SEASON_MINUTES or more, from both award years' grades.
     editions = [season, season + 1]
+    if alone:  # the prepared rows take the grades now: no match waits for them
+        dated_players.carry_grades(conn, editions)
     conn.execute("DELETE FROM agg.player_grade_editions WHERE season_id = ANY(%s)", (editions,))
     conn.execute(
         """INSERT INTO agg.player_grade_editions(season_id, competition_season_id, player_id, grade_count, grade_minutes, zm_sum)

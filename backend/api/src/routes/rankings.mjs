@@ -26,7 +26,8 @@
  * `grid`, its 6 × 6 shares of scores (0 to 5+ goals a side) from the fitted model's Dixon-Coles law (FAILURE_MODES § 81.1).
  * GET /api/forecasts/live?match= — a finished or running match minute by minute: win, draw
  * and loss from the forecast (the one that read the line-ups when there is one), the score,
- * the clock and the dismissals (vega/inplay.py).
+ * the clock and the dismissals (vega/inplay.py). ?matches= takes 2–16 comma-separated ids for a day,
+ * returning the same curve under each id in `matches`, null where the individual read would give a 404.
  * GET /api/forecasts/season?competition=&season= — a league replayed to its end: each
  * club's points now and projected, the share of the replays it finishes at each place, and
  * `next`, its coming league matches (the opponents' mean strength, the points forecast).
@@ -463,13 +464,13 @@ async function matchOdds(read, params) {
  * § 92.3): the expected goals of the line-up forecast, of the forecast and of the forecast kept once played, and the
  * rho of their grid (the forecast's terms, the kept forecast's), each under its own name.
  */
-export const LIVE_SQL = `SELECT s.*, f.*, m.*, l.*, mf.*, t.*, k.*,
+const liveSql = (group) => `SELECT ${group ? "r.id AS requested, " : ""}s.*, f.*, m.*, l.*, mf.*, t.*, k.*,
     (SELECT c.minute FROM api.match_clocks c WHERE c.season_id=s.season_id AND c.match_key=s.match_key LIMIT 1) AS clock_minute,
     (SELECT coalesce(json_agg(json_build_object('seq',e.seq,'kind',e.kind,'minute',e.minute,'added',e.minute_added,'side',e.side,'period',e.period) ORDER BY e.seq),'[]'::json)
        FROM api.match_inplay_events e WHERE e.season_id=s.season_id AND e.match_key=s.match_key AND e.side IS NOT NULL) AS events,
     CASE WHEN s.home_penalty_score IS NOT NULL AND s.home_score_et IS NULL THEN
       (SELECT bool_or(x.period IS NOT DISTINCT FROM 'extra_time' OR x.minute>=106) FROM api.match_event_rows x WHERE x.season_id=s.season_id AND x.match_id=s.match_key) END AS went_on
-  FROM api.match_strengths s
+  FROM api.match_strengths s${group ? " JOIN requested r ON r.match_key=s.match_key" : ""}
   LEFT JOIN LATERAL (SELECT true AS has_forecast, x.home_base, x.home_slope, x.away_base, x.away_slope, x.rho
     FROM api.forecast_models x ORDER BY x.fitted_at DESC, x.id DESC LIMIT 1) f ON true
   LEFT JOIN LATERAL (SELECT true AS has_model, x.version, x.fitted_at, x.matches, x.q1, x.q2, x.q3, x.q4, x.q5, x.q6, x.after_90,
@@ -484,8 +485,13 @@ export const LIVE_SQL = `SELECT s.*, f.*, m.*, l.*, mf.*, t.*, k.*,
     FROM api.match_forecast_terms x WHERE x.match_key=s.match_key LIMIT 1) t ON true
   LEFT JOIN LATERAL (SELECT x.home_goals AS kept_home_goals, x.away_goals AS kept_away_goals, x.rho AS kept_rho
     FROM api.match_forecast_log x WHERE x.match_key=s.match_key LIMIT 1) k ON true
-  WHERE s.match_key=api.internal_id('match',$1) AND s.home_elo IS NOT NULL AND s.away_elo IS NOT NULL
+  WHERE ${group ? "" : "s.match_key=api.internal_id('match',$1) AND "}s.home_elo IS NOT NULL AND s.away_elo IS NOT NULL
     AND s.status IN ('finished','in_play','not_started')`;
+export const LIVE_SQL = liveSql(false);
+// Resolve each public id once, including two aliases of one match. Keep the requested id for the response.
+const LIVE_GROUP_SQL = `WITH requested AS MATERIALIZED (
+    SELECT id, api.internal_id('match',id) AS match_key FROM unnest($1::text[]) r(id)
+  ) ${liveSql(true)}`;
 
 /**
  * Where a match's minute-by-minute read starts (FAILURE_MODES § 92.3): the expected goals and the rho its forecast
@@ -561,16 +567,12 @@ export function creditOwnGoals(events, seqs, homeScore, awayScore) {
  * which the site carries on with the live feed's goals and red cards. The expected goals and `rho` are the
  * published forecast's (publishedStart): the kick-off point is the forecast the match's page showed before it.
  */
-async function liveProbability(read, params) {
-  validateParams(params, ["match"]);
-  const id = params.get("match");
-  if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-  const [s] = await read(LIVE_SQL, [id]);
-  if (!s || s.home_elo === null || s.away_elo === null || !["finished", "in_play", "not_started"].includes(s.status)) reject(404, "Donnée indisponible.");
+async function liveProbability(read, id, s) {
+  if (!s || s.home_elo === null || s.away_elo === null || !["finished", "in_play", "not_started"].includes(s.status)) return null;
   // The row is the forecast (home_base, home_slope, away_base, away_slope, rho), the in-play model and the line-up forecast.
   const forecast = s.has_forecast ? s : null, model = s.has_model ? s : null, lineups = s.has_lineups ? s : null;
   const rawEvents = s.events || [];
-  if (!forecast || !model) reject(404, "Donnée indisponible.");
+  if (!forecast || !model) return null;
   const finished = s.status === "finished", live = s.status === "in_play";
   let events = rawEvents.map(normalizeEventClock);
   const goals = (side) => goalsOf(events, side);
@@ -582,7 +584,7 @@ async function liveProbability(read, params) {
     events = creditOwnGoals(events, own.map((r) => r.seq), s.home_score, s.away_score) ?? events;
   }
   // A finished match whose goal events do not give its score has no timeline to show.
-  if (finished && offScore()) reject(404, "Donnée indisponible.");
+  if (finished && offScore()) return null;
   const seen = Math.max(s.clock_minute ?? 0, ...events.map((e) => regulationMinute(e.minute, e.added)), 0);
   // Opta encodes 2H stoppage time as period='second_half', minute=94: only treat minute > 90 as extra time
   // when period === 'extra_time' or period is unknown (legacy PitchAPI rows without extra-time scores).
@@ -617,6 +619,31 @@ async function liveProbability(read, params) {
     points: points.map((p) => ({ minute: p.minute, home: round(p.home, 4), draw: round(p.draw, 4), away: round(p.away, 4), score: p.score })),
     events: events.map((e) => ({ minute: e.minute, added: e.added, kind: e.kind, side: e.side })),
   };
+}
+
+async function liveForecasts(read, params) {
+  if (!params.has("matches")) {
+    validateParams(params, ["match"]);
+    const id = params.get("match");
+    if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
+    const [row] = await read(LIVE_SQL, [id]);
+    const value = await liveProbability(read, id, row);
+    if (!value) reject(404, "Donnée indisponible.");
+    return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
+  }
+  validateParams(params, ["matches"]);
+  const ids = params.get("matches").split(",");
+  if (ids.length < 2 || ids.length > 16 || ids.some((id) => !MATCH.test(id)) || new Set(ids).size !== ids.length)
+    reject(400, "Paramètre invalide.");
+  const rows = new Map((await read(LIVE_GROUP_SQL, [ids])).map((row) => [row.requested, row]));
+  const matches = {};
+  // The feed may be ahead of the base. Keep the shorter freshness for any group still settling.
+  let ttl = 60;
+  for (const id of ids) {
+    matches[id] = await liveProbability(read, id, rows.get(id));
+    if (matches[id]?.status !== "finished") ttl = SETTLING_TTL;
+  }
+  return { value: { matches }, ttl };
 }
 
 // A player needs this many minutes over the two award years his rate is read on.
@@ -1585,12 +1612,7 @@ export function createRankingRoute(read, { versioned = createDataVersions(read) 
     if (path === "/api/forecasts/match") return serve(matchForecast);
     if (path === "/api/forecasts/odds") return serve(matchOdds);
     if (path === "/api/forecasts/season") return serve(seasonProjection);
-    // Without a result (the base says "not_started" until the final whistle) it is soon out of date.
-    if (path === "/api/forecasts/live")
-      return serve(async (guarded) => {
-        const value = await liveProbability(guarded, params);
-        return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };
-      });
+    if (path === "/api/forecasts/live") return serve(liveForecasts);
     if (path === "/api/forecasts/swap") return serve(swap);
     if (path === "/api/rankings/associations") return serve(associations);
     if (path === "/api/rankings/club") return serve(clubRanking);

@@ -505,10 +505,10 @@ export function withLive(
 /** That read's key and loader, shared with the day's analysis. */
 export const winProbabilityResource = (matchId) => [
   `match-win-probability:${matchId || "none"}`,
-  () =>
-    json(
-      "/api/forecasts/live?" + new URLSearchParams({ match: matchId }),
-    ).catch(none),
+  ({ signal } = {}) =>
+    json("/api/forecasts/live?" + new URLSearchParams({ match: matchId }), {
+      signal,
+    }).catch(none),
 ];
 
 /** Whether the live model knows a match well enough for « Banc de touche »: goal rates, and ninety minutes. */

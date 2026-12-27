@@ -1,4 +1,4 @@
-import { publicApiFetch } from "./public-api-fetch.js";
+import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { createResourceCache } from "./resource-cache.js";
@@ -21,6 +21,7 @@ export async function json(url, options) {
   if (!response.ok) {
     const error = new Error(`Données indisponibles (HTTP ${response.status})`);
     error.status = response.status;
+    error.throttled = wasPublicApiThrottle(response);
     throw error;
   }
   return response.json();

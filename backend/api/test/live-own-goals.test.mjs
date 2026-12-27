@@ -173,9 +173,15 @@ test("G8: on PostgreSQL, the statement names the goal left with its scorer's tea
   assert.equal(third.status, 200);
   for (const other of [first, third])
     assert.deepEqual(other.body.points, second.body.points, "the three matches are drawn alike");
+  const group = "/api/forecasts/live?matches=m_owngl1,m_owngl2,m_owngl3";
+  const together = await ask(group);
+  assert.equal(together.status, 200);
+  assert.deepEqual(together.body.matches, { m_owngl1: second.body, m_owngl2: first.body, m_owngl3: third.body });
+  assert.equal(together.statements.filter((sql) => sql === OWN_GOAL_SQL).length, 2);
   // Without its own-goal shot the second source's match has no timeline, as before.
   await owner.query("UPDATE core.shots SET is_own_goal=false WHERE season_id=2023 AND match_id=$1 AND shot_no=2", [made.m_owngl1]);
   assert.equal((await ask("/api/forecasts/live?match=m_owngl1")).status, 404);
+  assert.deepEqual((await ask(group)).body.matches, { m_owngl1: null, m_owngl2: first.body, m_owngl3: third.body });
   await owner.query("UPDATE core.shots SET is_own_goal=true WHERE season_id=2023 AND match_id=$1 AND shot_no=2", [made.m_owngl1]);
 
   const [{ "QUERY PLAN": [{ Plan }] }] = await context.reader.read(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${OWN_GOAL_SQL}`, [2023, made.m_owngl1]);

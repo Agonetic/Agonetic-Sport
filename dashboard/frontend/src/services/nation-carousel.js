@@ -18,6 +18,7 @@ const shortSeason = (season) =>
 /** The played matches, the same two nations twice within a day kept once: the collected match (with its page). */
 function played(matches) {
   const kept = [];
+  const byPair = new Map();
   for (const match of matches || []) {
     if (
       match.status !== "finished" ||
@@ -26,15 +27,22 @@ function played(matches) {
       !match.date
     )
       continue;
-    const twin = kept.findIndex(
-      (other) =>
-        pair(other) === pair(match) &&
-        Math.abs(time(other.date) - time(match.date)) <= DAY,
-    );
-    if (twin < 0) kept.push(match);
-    else if (!kept[twin].id && match.id) kept[twin] = match;
+    const teams = pair(match);
+    const day = time(match.date);
+    if (!byPair.has(teams)) byPair.set(teams, []);
+    const meetings = byPair.get(teams);
+    // Keep insertion order in both lists. A collected copy moves the first twin's day, not its slot.
+    const twin = meetings.find((other) => Math.abs(other.day - day) <= DAY);
+    if (!twin) {
+      const entry = { match, teams, day };
+      kept.push(entry);
+      meetings.push(entry);
+    } else if (!twin.match.id && match.id) {
+      twin.match = match;
+      twin.day = day;
+    }
   }
-  return kept.sort((a, b) => time(b.date) - time(a.date));
+  return kept.sort((a, b) => b.day - a.day);
 }
 
 /** [{ key, label, stage, matches (newest first) }], groups newest first. */
@@ -45,15 +53,11 @@ export function matchCarousel(nation) {
     for (const game of run.games || [])
       if (game.date) runs.set(`${game.date}|${pair(game)}`, run);
   const groups = [];
-  for (const match of played(nation.matches)) {
+  for (const { match, teams, day } of played(nation.matches)) {
     // A tournament game: by its day, or the day before or after (an archived copy dated apart).
-    const run = [0, -DAY, DAY]
-      .map((shift) =>
-        runs.get(
-          `${new Date(time(match.date) + shift).toISOString().slice(0, 10)}|${pair(match)}`,
-        ),
-      )
-      .find(Boolean);
+    const runOn = (date) =>
+      runs.get(`${new Date(date).toISOString().slice(0, 10)}|${teams}`);
+    const run = [runOn(day), runOn(day - DAY), runOn(day + DAY)].find(Boolean);
     const competition = competitionLabel(match);
     const label = run
       ? run.label

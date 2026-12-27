@@ -2958,6 +2958,7 @@ class ModelsTest(unittest.TestCase):
         # 090: lineup.refresh, on an award year written here: four clubs whose eleventh starter is a strong
         # player one match and a weak one the next, and who score more with the strong one.
         from datetime import date, datetime, timedelta, timezone
+        from unittest import mock
 
         from psycopg.pq import TransactionStatus
 
@@ -3042,9 +3043,15 @@ class ModelsTest(unittest.TestCase):
             worth = self.one("SELECT elo_per_unit FROM agg.lineup_models")[0]
             autumn = date(2031, 10, 1)
             self.assertEqual(lineup.usuals_due(self.db, autumn), [year])
-            self.assertEqual(lineup.refresh_usuals(self.db, year), 4)
+            _, _, expected = lineup.read(self.db, year, {})
+            # Publishing needs each club's final average only. The fit also needs every pre-match average.
+            with mock.patch.object(lineup, "_ewma_usual", wraps=lineup._ewma_usual) as average:
+                self.assertEqual(lineup.refresh_usuals(self.db, year), 4)
+            self.assertEqual(average.call_count, 4)
             self.assertEqual(lineup.usuals_due(self.db, autumn), [])
-            usual = {team: total / count for team, count, total in x("SELECT team_id, lineups, total FROM agg.lineup_usuals WHERE season_id=%s", (year,)).fetchall()}
+            stored = {team: (count, total) for team, count, total in x("SELECT team_id, lineups, total FROM agg.lineup_usuals WHERE season_id=%s", (year,)).fetchall()}
+            self.assertEqual(stored, expected)
+            usual = {team: total / count for team, (count, total) in stored.items()}
             # Forty matches, two line-ups each.
             self.assertEqual(self.one("SELECT sum(lineups), min(lineups) >= 15 FROM agg.lineup_usuals WHERE season_id=%s", year), (80, True))
             self.assertEqual(self.one("SELECT clubs FROM agg.lineup_usual_runs WHERE season_id=%s", year)[0], 4)

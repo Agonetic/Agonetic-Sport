@@ -51,6 +51,12 @@ class LineupTest(unittest.TestCase):
         self.assertAlmostEqual(usual["A"][1], 3 * now_a, places=9)
         self.assertEqual(usual["B"][0], 4)
         self.assertAlmostEqual(usual["B"][1], 4 * now_b, places=9)
+        # With no appearance for 9 in the later matches, his role falls back to the minutes he played.
+        args = matches, appearances, starters, previous
+        _, _, measured = lineup.deviations(*args, measured_gks={9})
+        self.assertGreater(measured["A"][1], usual["A"][1])
+        self.assertEqual(lineup.deviations(*args, usuals_only=True), ([], {}, usual))
+        self.assertEqual(lineup.deviations(*args, measured_gks={9}, usuals_only=True), ([], {}, measured))
 
     def test_a_date_belongs_to_the_award_year_that_starts_in_august(self):
         from datetime import date

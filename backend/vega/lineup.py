@@ -82,31 +82,26 @@ def _ewma_usual(past_lineups, running, previous, measured_gks=None, decay=EWMA_D
     return weighted_sum / weight_total if weight_total > 0.0 else 0.0
 
 
-def deviations(matches, appearances, starters, previous, *, measured_gks=None):
+def deviations(matches, appearances, starters, previous, *, measured_gks=None, usuals_only=False):
     """One award year's matches as the fit reads them (lineup-v2).
 
     Evaluates both the current XI and the EWMA of the club's earlier XIs using the same
     pre-match player rates so an unchanged XI always has zero deviation.
     Returns ([(Δ, D_home − D_away, home goals, away goals)], the year's totals in the
-    shape of `previous`, {club: (its line-ups of the year, count * current EWMA usual)})."""
+    shape of `previous`, {club: (its line-ups of the year, count * current EWMA usual)}).
+    When publishing only the usuals, skip the fit rows and next year's totals, leaving both empty."""
     running = {}  # player: [own contribution, minutes, {role: minutes}]
     past_xis = defaultdict(list)  # club: [[(player, role)]]
     kept = []
     for match, home, away, delta, home_goals, away_goals in matches:
         played = appearances.get(match, ())
         role_here = {player: role for player, role, _, _ in played}
-        sums, current_xis = [], []
+        current_xis = []
         for team in (home, away):
             players = starters.get((match, team), ())
-            if len(players) == STARTERS:
-                xi = [(p, role_here.get(p)) for p in players]
-                total = sum(_player_rate(p, r, running, previous, measured_gks) for p, r in xi)
-                sums.append(total)
-                current_xis.append(xi)
-            else:
-                sums.append(None)
-                current_xis.append(None)
-        if None not in sums and len(past_xis[home]) >= MIN_HISTORY and len(past_xis[away]) >= MIN_HISTORY:
+            current_xis.append([(p, role_here.get(p)) for p in players] if len(players) == STARTERS else None)
+        if not usuals_only and None not in current_xis and len(past_xis[home]) >= MIN_HISTORY and len(past_xis[away]) >= MIN_HISTORY:
+            sums = [sum(_player_rate(p, r, running, previous, measured_gks) for p, r in xi) for xi in current_xis]
             usual_home = _ewma_usual(past_xis[home], running, previous, measured_gks)
             usual_away = _ewma_usual(past_xis[away], running, previous, measured_gks)
             kept.append((delta, (sums[0] - usual_home) - (sums[1] - usual_away), home_goals, away_goals))
@@ -118,7 +113,9 @@ def deviations(matches, appearances, starters, previous, *, measured_gks=None):
             entry[0] += contribution
             entry[1] += minutes
             entry[2][role] += minutes
-    totals = {player: (entry[0], entry[1], max(sorted(entry[2]), key=entry[2].get)) for player, entry in running.items()}
+    totals = {} if usuals_only else {
+        player: (entry[0], entry[1], max(sorted(entry[2]), key=entry[2].get)) for player, entry in running.items()
+    }
     usual = {}
     for club, xis in past_xis.items():
         if xis:
@@ -195,7 +192,7 @@ WHERE l.season_id = ANY(%(seasons)s) AND l.is_starter AND l.team_id IS NOT NULL
   AND m.status = 'finished' AND m.match_date >= %(start)s AND m.match_date < %(end)s"""
 
 
-def read(conn, year, previous):
+def read(conn, year, previous, *, usuals_only=False):
     """An award year's rows for the fit, its players' totals for the year after, and its
     clubs' line-ups so far."""
     start, end = award_year(year)
@@ -214,7 +211,7 @@ def read(conn, year, previous):
             "SELECT player_id FROM agg.player_level WHERE season_id = %s AND measured IS TRUE", (year,)
         ).fetchall()
     }
-    return deviations(matches, appearances, starters, previous, measured_gks=measured_gks)
+    return deviations(matches, appearances, starters, previous, measured_gks=measured_gks, usuals_only=usuals_only)
 
 
 def refresh(conn):
@@ -298,8 +295,8 @@ def usuals_due(conn, today):
 
 
 def refresh_usuals(conn, year):
-    """Write each club's line-ups of the award year so far: how many, and their sums added
-    up, each sum from the rates known before its match (deviations()). Returns the clubs
+    """Write each club's line-up count and count times its weighted average at current
+    player rates. Only the fit needs averages before each match. Returns the clubs
     written. Read, compute, write: no transaction is open while the year is gone through."""
     previous = {
         player: (float(own), float(minutes), role)
@@ -307,7 +304,7 @@ def refresh_usuals(conn, year):
             "SELECT player_id, own_total, minutes, role FROM agg.player_power WHERE season_id = %s AND own_total IS NOT NULL", (year - 1,)
         ).fetchall()
     }
-    _, _, usual = read(conn, year, previous)
+    _, _, usual = read(conn, year, previous, usuals_only=True)
     with conn.transaction():
         conn.execute("DELETE FROM agg.lineup_usuals WHERE season_id = %s", (year,))
         with conn.cursor().copy("COPY agg.lineup_usuals(season_id, team_id, lineups, total) FROM STDIN") as copy:

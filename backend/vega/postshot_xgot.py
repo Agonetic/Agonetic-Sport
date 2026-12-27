@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import timedelta
 import math
 from typing import Any, Iterable
 
@@ -763,6 +764,26 @@ WHERE agg.shot_trajectories.source = 'opta_qualifiers'
   );
 """
 
+# The same for some matches only: each one's actions are read once, by the primary key.
+REFRESH_MATCHES_TRAJECTORIES_SQL = (
+    REFRESH_SEASON_TRAJECTORIES_SQL.replace("WITH opta_shots AS (", "WITH opta_shots AS MATERIALIZED (", 1)
+    .replace("WHERE a.season_id = %(sid)s::smallint", "WHERE a.season_id = %(sid)s::smallint AND a.match_id = ANY(%(matches)s)", 1)
+    .replace("WHERE s.season_id = %(sid)s::smallint", "WHERE s.season_id = %(sid)s::smallint AND s.match_id = ANY(%(matches)s)", 1)
+)
+
+# A season's actions fill several GB. A pass reads them all when none has in WHOLE_EVERY (ops.daily_steps keeps the date), and
+# otherwise only those of the matches changed since that one: every writer of core.shots and core.match_actions dates the match,
+# as worker.due_seasons() counts on. OVERLAP covers a write begun before that pass and committed after it.
+WHOLE_EVERY = timedelta(days=14)
+OVERLAP = timedelta(days=1)
+
+CHANGED_MATCHES_SQL = """
+SELECT m.id FROM core.matches m WHERE m.season_id = %(sid)s::smallint AND m.updated_at >= %(since)s
+UNION
+SELECT m.id FROM ops.resource_versions v JOIN core.matches m ON m.id = v.resource_id AND m.season_id = %(sid)s::smallint
+WHERE v.resource_kind = 'match' AND v.updated_at >= %(since)s
+"""
+
 PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL = """
 DELETE FROM agg.shot_trajectories t
 WHERE t.season_id = %(sid)s::smallint
@@ -797,12 +818,26 @@ def refresh_season_trajectories(
 ) -> tuple[int, int]:
     """Populate `agg.shot_trajectories` and prune season orphans in one atomic transaction.
 
-    Returns `(rows_changed, orphans_pruned)`.
+    Returns `(rows_changed, orphans_pruned)`. Other coefficients than the model's read the whole season and leave no date.
     """
     params = sql_params_for_season(season, coefficients=coefficients)
+    step = f"shot trajectories {MODEL_VERSION} {int(season)}"
     with conn.transaction():
-        upserted = conn.execute(REFRESH_SEASON_TRAJECTORIES_SQL, params).rowcount or 0
+        whole = None if coefficients else conn.execute(
+            "SELECT last_success_at FROM ops.daily_steps WHERE step = %s AND last_success_at > now() - %s", (step, WHOLE_EVERY)
+        ).fetchone()
+        if whole:
+            since = {"sid": int(season), "since": whole[0] - OVERLAP}
+            params["matches"] = [match for (match,) in conn.execute(CHANGED_MATCHES_SQL, since).fetchall()]
+        upserted = conn.execute(REFRESH_MATCHES_TRAJECTORIES_SQL if whole else REFRESH_SEASON_TRAJECTORIES_SQL, params).rowcount or 0
         pruned = conn.execute(PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL, {"sid": int(season)}).rowcount or 0
+        if not whole and not coefficients:
+            conn.execute(
+                """INSERT INTO ops.daily_steps(step, last_success_on, last_success_at) VALUES (%s, (now() AT TIME ZONE 'UTC')::date, now())
+                   ON CONFLICT (step) DO UPDATE SET last_success_on = EXCLUDED.last_success_on,
+                     last_success_at = EXCLUDED.last_success_at, updated_at = now()""",
+                (step,),
+            )
     return int(upserted), int(pruned)
 
 

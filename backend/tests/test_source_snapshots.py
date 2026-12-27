@@ -1128,7 +1128,6 @@ class CupPublishedPhasesTest(CupCatalogueLogoTest):
         self.assertEqual(self.read_cup(key, text, NOW + timedelta(days=1)), "ok")
         approved = match()
         self.assertEqual((approved["status"], approved["awardScore"]), ("awarded", [0, 3]))
-        self.assertIn("fff.fr", approved["awardReason"]["source"])
         self.assertNotIn("score", approved)
         before = self.matches(key)
         self.assertEqual(self.read_cup(key, text.replace("[awarded]", ""), NOW + timedelta(days=2)), "PERIODS_CONFLICT")

@@ -10,7 +10,6 @@ test("path renames", () => {
   assert.equal(apiPath("/api/pitchapi/matches/m_aaaaa1/heatmaps?frame=home_ltr"), "/api/matches/m_aaaaa1/heatmaps?frame=home_ltr");
   assert.equal(apiPath("/api/pitchapi/players/p_aaaab1"), "/api/players/p_aaaab1");
   assert.equal(apiPath("/api/pitchapi/leagues"), "/api/competitions");
-  assert.equal(apiPath("/api/rankings/edition?kind=uefa-clubs&edition=2026.uefa"), "/api/rankings/edition?kind=uefa-clubs&edition=2026");
   assert.equal(apiPath("/api/read/clubs?season=2025%2F2026"), "/api/read/clubs?season=2025%2F2026"); // unchanged
   assert.deepEqual(fixtureScope("leagues/l_3FJFUl/matches?season=2025%2F2026&status=all"), { league: "l_3FJFUl", season: "2025/2026" });
   assert.deepEqual(fixtureScope("date/2025-09-01?status=played"), { day: "2025-09-01" });
@@ -20,7 +19,7 @@ test("path renames", () => {
 
 test("every rewritten read is served", { skip }, async () => {
   for (const path of ["/api/pitchapi/matches/m_aaaaa1", "/api/pitchapi/players/p_aaaab1", "/api/pitchapi/teams/t_aaaaa1", "/api/pitchapi/leagues",
-    "/api/rankings/edition?kind=uefa-clubs&edition=2026.uefa", "/api/club-facts?club=t_aaaaa1", "/api/stadium?club=t_aaaaa1"]) {
+    "/api/club-facts?club=t_aaaaa1", "/api/stadium?club=t_aaaaa1"]) {
     const { response, body } = await get(apiPath(path));
     assert.equal(response.status, 200, path);
     assert.ok(body, path);

@@ -146,12 +146,7 @@ const openCupMatch = (m) => {
     ...(Object.keys(score).length && { score }),
     // The source's own word for a match never played (1938 Sweden–Austria).
     ...(m.status === "canceled" && { status: "canceled" }),
-    ...(awarded && {
-      status: "awarded", awardScore: pair(m.home_score, m.away_score),
-      ...(m.key === "france-cup:2024/2025:2024-12-21|Tours FC|FC Lorient|" && {
-        awardReason: { code: "federation_decision", source: "https://www.fff.fr/article/13900-lorient-qualifie-pour-les-16es-de-finale.html" },
-      }),
-    }),
+    ...(awarded && { status: "awarded", awardScore: pair(m.home_score, m.away_score) }),
   };
 };
 

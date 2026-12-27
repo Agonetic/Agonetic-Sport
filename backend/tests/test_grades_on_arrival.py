@@ -290,6 +290,92 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertEqual(got[SUB][1], "winger")
         self.assertRunGrades(got)
 
+    def assertStatPlan(self, sql, params, bound):
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        for node in nodes:
+            nodes.extend(node.get("Plans", ()))
+            relation = node.get("Relation Name", "")
+            if sql == self.step.EDITION_ZEROS:
+                self.assertNotEqual(relation, "team_elo")
+                if node["Node Type"] == "Sort":
+                    # The whole fixture has under 130 matches. Never sort all of their players.
+                    self.assertLessEqual(node["Actual Rows"], 130)
+            if relation.startswith("player_match_stats_") and node["Actual Loops"]:
+                self.assertTrue(relation.endswith(("_s2026", "_s2027")), relation)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], bound)
+
+    def test_arriving_together_reads_the_year_once_and_keeps_each_editions_zeros(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            # M's edition reports assists. This league has none, including in its earlier match.
+            edition(x, 4, 2026, "2026/2027", "l_BLANK")
+            for mid, days in ((4000, 10), (4001, 2), (4002, 1)):
+                match(x, 4, 2026, mid, 12, 13, NOW - timedelta(days=days), assists=False)
+            x("UPDATE core.player_match_stats SET updated_at = clock_timestamp() WHERE season_id=2026 AND match_id=%s", (self.M,))
+            x("DELETE FROM agg.player_match_grades WHERE season_id=2026 AND match_id=%s", (self.M,))
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            db = mock.Mock(wraps=self.db)
+            with mock.patch.object(self.power, "restore_zeros", wraps=self.power.restore_zeros) as restore:
+                self.assertEqual(self.step.refresh(db, NOW), {"matches": 3, "players": len(self.graded) + 44})
+            grades = self.grades(self.M)
+            self.assertEqual({p: g[1:6] for p, g in grades.items()},
+                             {p: (*g[1:5], self.year_run[0]) for p, g in self.graded.items()})
+            for player, grade in grades.items():
+                self.assertAlmostEqual(grade[0], self.graded[player][0], delta=1e-4)
+            seen = {(r["match_id"], r["assists"]) for call in restore.call_args_list for r in call.args[0] if r["measured"]}
+            self.assertEqual(seen, {(self.M, 0.0), (4001, None), (4002, None)})
+            queries = [call.args[0] for call in db.execute.call_args_list]
+            self.assertEqual(queries.count(self.step.EDITION_ZEROS), 1)
+            reads = [call.args for call in db.execute.call_args_list if call.args[0].startswith(self.power.PLAYER_MATCHES)]
+            self.assertEqual(len(reads), 1)
+            sql, params = reads[0]
+            old = " UNION ALL ".join([self.power.PLAYER_MATCHES + " AND s.match_id = %s"] * 3)
+            args = [v for mid in (self.M, 4001, 4002) for v in ([2026, 2027], *self.power.award_year(2026), mid)]
+            self.assertEqual(x(f"""WITH former AS ({old}), actual AS ({sql})
+                                 (TABLE former EXCEPT ALL TABLE actual)
+                                 UNION ALL (TABLE actual EXCEPT ALL TABLE former)""", [*args, *params]).fetchall(), [])
+            self.assertStatPlan(sql, params, 3 * 25)
+            versions = """SELECT xmin::text, * FROM ops.resource_versions
+                          WHERE resource_kind='match' AND resource_id IN (2055,4001,4002) ORDER BY 2,3"""
+            before = x(versions).fetchall()
+            self.assertEqual(self.step.refresh(self.db, NOW), {"matches": 0, "players": 0})
+            self.assertEqual(x(versions).fetchall(), before)
+
+    def test_edition_coverage_matches_the_runs_player_rows_without_reading_ratings(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            edition(x, 4, 2026, "2026/2027", "l_PENS")
+            match(x, 4, 2026, 4000, 12, 13, NOW - timedelta(days=1), assists=False)
+            match(x, 4, 2026, 4001, 12, 13, NOW - timedelta(days=160))  # outside this award year
+            x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2026 AND match_id=4000")
+            x("UPDATE core.player_match_stats SET goals=(player_id=1200)::integer WHERE season_id=2026 AND match_id=4000")
+            x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, player_id, event_type, period, is_penalty)
+                 VALUES(2026,4000,12,1,1200,'goal','first_half',true)""")
+            x(STATS, player_row(2026, 4000, 99, THIRD, 62, 90, False))
+            x("UPDATE core.player_match_stats SET assists=2 WHERE season_id=2026 AND match_id=4000 AND team_id=99")
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            db = mock.Mock(wraps=self.db)
+            scope = [2, 3, 4]
+            flags = self.step._edition_zeros(db, 2026, scope, {})
+            self.assertEqual(flags[4], set())  # penalty only, assists outside the match or the year
+            self.assertEqual(flags[3], set())  # cup
+            self.assertIn("assists", flags[2])
+            sql, params = db.execute.call_args.args
+            x(f"""CREATE TEMP TABLE expected_zeros AS
+                  SELECT q.competition_season_id, {', '.join(f'bool_or(q.{k} > 0) AS {k}' for k in self.power.ZERO_IN_EDITION)}
+                  FROM ({self.power.PLAYER_MATCHES} AND m.competition_season_id = ANY(%s)) q
+                  WHERE q.in_match GROUP BY 1""", ([2026, 2027], *self.power.award_year(2026), scope))
+            self.assertEqual(x(f"""WITH actual AS ({sql})
+                                 (TABLE expected_zeros EXCEPT ALL TABLE actual)
+                                 UNION ALL (TABLE actual EXCEPT ALL TABLE expected_zeros)""", params).fetchall(), [])
+            self.assertStatPlan(sql, params, 1600)
+
     def test_69d_the_matches_the_step_leaves_alone(self):
         for mid in (self.LIVE, self.PENDING, self.OLD):
             self.race(mid)

@@ -1517,8 +1517,7 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
             "0295f840098f85b8",  # load_player_stats
             "aee258e551173b90",  # load_xmetrics
             "ca24fd3d93f2c545",  # _match_player_index
-            "18a00aee52f431a7",  # load_fbref_asset
-            "4a6580eec48d6a5d", "aa1ac39b1f4c8e56",  # load_understat_asset
+            "aa1ac39b1f4c8e56",  # load_understat_asset
         ),
         "W5": (
             "76997329d5aa6f4f",  # _reconcile_players_two_pass
@@ -1533,14 +1532,11 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
         "W5": (
             "7b7476a12a676684",  # _find_played_fact_mids
             # reconcile_players_for_appearances
-            "73d89e2220131eee", "942086cad0af9ba0", "a8f0aa422a90b064", "a0acb4db77926b03",
+            "73d89e2220131eee", "942086cad0af9ba0", "a8f0aa422a90b064",
         ),
     },
     "backend/vega/panna/reep.py": {
-        "W3": (
-            "ad25a90b61e2179d",  # load_unverified_reep_opta_players
-            "6424c0403f59be1c",  # _player_gender_signal_from_db
-        ),
+        "W3": ("ad25a90b61e2179d",),  # load_unverified_reep_opta_players
         "W5": ("ad25a90b61e2179d",),  # load_unverified_reep_opta_players
     },
     "backend/vega/power.py": {

@@ -13,9 +13,7 @@ from datetime import date
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
-import time
 
 import psycopg
 
@@ -35,16 +33,6 @@ from .shoot_outs import repair_shoot_outs
 from .goal_figures import refresh_goal_figures
 from .halves import repair_opta_halves
 from .own_goals import repair_opta_own_goals
-from .reep import (
-    build_reep_index,
-    collect_db_candidate_keys,
-    get_last_reep_load_state,
-    require_opta_coverage,
-    reset_last_reep_load_state,
-    run_reep_audit,
-    run_reep_bridge,
-    verify_and_prepare_reep_dir,
-)
 from .sync import native_health_status, run_sync
 
 
@@ -197,9 +185,8 @@ def _validate_native_assets(conn, scratch):
 def _dated_backfill(args):
     """Manual, bounded maintenance via the dedicated calculator connection."""
     calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
-    if not calc_url or any((args.with_reep, args.native_identity, args.replay_squads, args.only, args.force,
-                            args.dry_run, args.reep_dir, args.report_identity_separately, args.replay_external,
-                            args.verify_public_history, args.latest, args.database_url)):
+    if not calc_url or any((args.native_identity, args.replay_squads, args.only, args.force, args.dry_run,
+                            args.report_identity_separately, args.verify_public_history, args.database_url)):
         print("Use only the calculator connection and bounded dates for dated-player-backfill", file=sys.stderr)
         return 1
     try:
@@ -229,7 +216,7 @@ def main(argv=None) -> int:
             "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "rotate-team-key",
             "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
             "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports",
-            "reep-audit", "reep-bridge", "opta-coverage",
+            "opta-coverage",
             "identity-baseline", "identity-verify", "native-identity-audit", "native-identity-validate", "native-identity-replay",
         ),
         default="sync",
@@ -247,21 +234,14 @@ def main(argv=None) -> int:
     parser.add_argument("--opta-events", default=None, help="Optional path to opta_events.parquet for --mode repair-opta-halves")
     parser.add_argument("--opta-actions", action="append", default=None, help="Local events_<competition>.parquet for --mode repair-opta-halves, in place of the release's files (repeatable)")
     parser.add_argument("--opta-player-stats", default=None, help="Optional path to opta_player_stats.parquet for --mode load-opta-goal-figures")
-    parser.add_argument("--reep-dir", default=None, help="Local directory holding verified Reep v1 parquet files and release.json")
-    parser.add_argument("--latest", action="store_true", help="Inspect unpinned upstream latest.json (ONLY valid with read-only --mode reep-audit)")
-    parser.add_argument("--with-reep", action="store_true", help="Enable Stage 0 Reep v1 deterministic bridge during sync/backfill/identity")
     parser.add_argument("--native-identity", action="store_true", help="Use protected native Opta identity evidence during sync")
     parser.add_argument("--replay-squads", action="store_true", help="Manually reload only squads with --native-identity")
     parser.add_argument("--report-identity-separately", action="store_true",
                         help="Scheduled full sync only. Report asset and identity outcomes independently to CloudWatch.")
-    parser.add_argument("--replay-external", action="store_true", help="Replay frozen FBref/Understat assets when the pinned Reep release updates")
-    parser.add_argument("--no-reverse-tm", action="store_true", help="Skip Phase 2 staged reverse Transfermarkt queueing/promotion in --mode reep-bridge")
-    parser.add_argument("--tm-max-players", type=int, default=2000, help="Daily cap on priority-9 staged reverse TM player profile reads")
-    parser.add_argument("--tm-max-clubs", type=int, default=200, help="Daily cap on priority-9 staged reverse TM club reads")
     parser.add_argument("--only", action="append", default=None, help="Restrict to specific release tags, handlers, or asset names")
     parser.add_argument("--recent-days", type=int, default=None, help="Skip already-loaded finished Opta matches older than N days during --mode sync (0 disables VEGA_PANNA_RECENT_DAYS)")
     parser.add_argument("--force", action="store_true", help="Reprocess assets even if already marked ok (or override already-resolved review)")
-    parser.add_argument("--dry-run", action="store_true", help="Audit without writing (for reep-bridge, sync, resolve-item, or entity-alias)")
+    parser.add_argument("--dry-run", action="store_true", help="Audit without writing (for sync, resolve-item, or entity-alias)")
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
@@ -308,27 +288,18 @@ def main(argv=None) -> int:
         return 1
 
     scheduled = args.report_identity_separately
-    env_reep_dir = (os.environ.get("VEGA_REEP_DIR") or "").strip()
-    env_reep_enabled = (os.environ.get("VEGA_REEP_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
-    env_no_reverse_tm = (os.environ.get("VEGA_REEP_NO_REVERSE_TM") or "").strip().lower() in ("1", "true", "yes", "on")
     native_operator = args.mode in ("identity-baseline", "identity-verify", "native-identity-audit", "native-identity-validate", "native-identity-replay")
-    if (native_operator or args.native_identity) and (
-        args.with_reep or args.reep_dir is not None or args.replay_external or args.no_reverse_tm
-        or args.only or args.dry_run or args.force
-    ):
-        print("Native identity operations cannot use Reep, --only, --dry-run or --force", file=sys.stderr)
+    if (native_operator or args.native_identity) and (args.only or args.dry_run or args.force):
+        print("Native identity operations cannot use --only, --dry-run or --force", file=sys.stderr)
         return 1
-    if args.native_identity and (args.mode != "sync" or env_reep_dir or env_reep_enabled):
-        print("--native-identity requires --mode sync with Reep disabled", file=sys.stderr)
+    if args.native_identity and args.mode != "sync":
+        print("--native-identity requires --mode sync", file=sys.stderr)
         return 1
     if args.replay_squads and (not args.native_identity or scheduled):
         print("--replay-squads requires a manual --mode sync --native-identity run", file=sys.stderr)
         return 1
-    if scheduled and (
-        args.mode != "sync" or not (args.with_reep or args.native_identity)
-        or args.only or args.dry_run or args.force or args.no_reverse_tm or (args.with_reep and env_no_reverse_tm)
-    ):
-        print("--report-identity-separately requires a full sync with --with-reep or --native-identity", file=sys.stderr)
+    if scheduled and not args.native_identity:
+        print("--report-identity-separately requires a full sync with --native-identity", file=sys.stderr)
         return 1
     if args.mode == "native-identity-replay":
         try:
@@ -351,10 +322,6 @@ def main(argv=None) -> int:
             ml_runtime.require_service(conn, "observation_collector")
             print(json.dumps(collect_opta_f9(conn, sys.stdin.buffer)))
         return 0
-
-    if args.latest and args.mode != "reep-audit":
-        print("--latest is permitted ONLY with read-only --mode reep-audit (PN-60)", file=sys.stderr, flush=True)
-        return 1
 
     with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
         if args.mode == "native-identity-validate":
@@ -650,78 +617,9 @@ def main(argv=None) -> int:
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary["status"] == "ok" else 1
 
-        if args.mode in ("reep-audit", "reep-bridge"):
-            rf = None
-            t_cli_start = time.monotonic()
-            eff_cli_reep_dir = (
-                Path(args.reep_dir)
-                if args.reep_dir
-                else (Path(env_reep_dir) if (env_reep_dir and not args.latest) else None)
-            )
-            try:
-                t_prep0 = time.monotonic()
-                rf = verify_and_prepare_reep_dir(
-                    reep_dir=eff_cli_reep_dir,
-                    scratch_dir=Path(args.scratch) if args.scratch else None,
-                    latest=bool(args.latest and args.mode == "reep-audit"),
-                )
-                prepare_seconds = time.monotonic() - t_prep0
-                t_build0 = time.monotonic()
-                bridges_size = rf.files["bridges.parquet"].stat().st_size
-                cands = collect_db_candidate_keys(conn) if bridges_size > 20 * 1024 * 1024 else None
-                idx = build_reep_index(rf, candidate_keys=cands)
-                required = ("team", "player") if args.mode == "reep-bridge" and not args.dry_run else ()
-                require_opta_coverage(idx, required_kinds=required)
-                build_index_seconds = time.monotonic() - t_build0
-                if args.mode == "reep-audit":
-                    report = run_reep_audit(
-                        conn,
-                        idx,
-                        started_monotonic=t_cli_start,
-                        prepare_seconds=prepare_seconds,
-                        build_index_seconds=build_index_seconds,
-                    )
-                    print(json.dumps(report, indent=2, default=str))
-                    return 0 if report.get("status", "ok") == "ok" else 1
-                summary = run_reep_bridge(
-                    conn,
-                    idx,
-                    release_files=rf,
-                    dry_run=args.dry_run,
-                    reverse_tm=(not args.no_reverse_tm and not env_no_reverse_tm),
-                    max_tm_players=args.tm_max_players,
-                    max_tm_clubs=args.tm_max_clubs,
-                    started_monotonic=t_cli_start,
-                    prepare_seconds=prepare_seconds,
-                    build_index_seconds=build_index_seconds,
-                )
-                print(json.dumps(summary, indent=2, default=str))
-                return 0 if summary.get("status", "ok") == "ok" else 1
-            except Exception as exc:
-                degraded = {
-                    "mode": args.mode,
-                    "status": "degraded",
-                    "reep_status": "degraded",
-                    "read_only": (args.mode == "reep-audit" or bool(args.dry_run)),
-                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
-                    "resource": {
-                        "elapsed_seconds": round(time.monotonic() - t_cli_start, 3),
-                    },
-                }
-                print(degraded["error"], file=sys.stderr, flush=True)
-                print(json.dumps(degraded, indent=2, default=str))
-                return 1
-            finally:
-                if rf is not None and rf.is_ephemeral:
-                    shutil.rmtree(rf.directory, ignore_errors=True)
-
         only = set(args.only) if args.only else None
         if args.mode in ("identity", "dry-run"):
             only = {"opta_fixtures.parquet"}
-        eff_reep_dir = Path(args.reep_dir) if args.reep_dir else (Path(env_reep_dir) if env_reep_dir else None)
-        eff_with_reep = bool(args.with_reep or eff_reep_dir is not None or env_reep_enabled)
-        eff_reverse_tm = bool(eff_with_reep and not args.no_reverse_tm and not env_no_reverse_tm)
-        reset_last_reep_load_state()
         eff_force = args.force or (args.mode == "backfill")
         eff_recent_days = _resolve_recent_days(args.recent_days, mode=args.mode, force=eff_force)
         calc_url_sync = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
@@ -733,53 +631,21 @@ def main(argv=None) -> int:
                 only=only,
                 force=eff_force,
                 dry_run=args.dry_run or (args.mode == "dry-run"),
-                with_reep=eff_with_reep,
-                reep_dir=eff_reep_dir,
-                replay_external=args.replay_external,
-                reep_reverse_tm=eff_reverse_tm,
                 recent_days=eff_recent_days,
-                scheduled=scheduled,
                 native_identity=args.native_identity,
                 replay_squads=args.replay_squads,
             )
             if args.mode == "sync" and not (args.dry_run or only) and isinstance(result, dict) and result.get("status") != "locked":
                 fixture_doubles.after_import(conn, sync_calc_conn, result)
-        if isinstance(result, dict):
-            if eff_with_reep:
-                load_state = get_last_reep_load_state()
-                if load_state.get("status") == "degraded":
-                    result["reep_status"] = "degraded"
-                    result["reep_error"] = load_state.get("error") or result.get("reep_error")
-                    if result.get("status") == "ok":
-                        result["status"] = "degraded"
-                elif result.get("reep_status") == "degraded":
-                    if result.get("status") == "ok":
-                        result["status"] = "degraded"
-                elif load_state.get("status") == "ok":
-                    result["reep_status"] = "ok"
-                elif result.get("status") in ("locked", "skipped"):
-                    result["reep_status"] = result["status"]
-                elif "reep_status" in result:
-                    pass
-                elif result.get("status") == "ok" and load_state.get("status") == "idle":
-                    result["reep_status"] = "ok"
-                else:
-                    result["reep_status"] = "degraded"
-                    if result.get("status") == "ok":
-                        result["status"] = "degraded"
-                result["identity_source"] = "reep"
-                result["identity_status"] = result["reep_status"]
-            else:
-                result.setdefault("reep_status", "disabled")
         print(json.dumps(result, default=str), flush=True)
         if scheduled:
             if result.get("status") == "locked":
                 return 0  # No import took place, so never refresh either alarm.
             if (result.get("errors") != 0 or result.get("status") not in ("ok", "degraded")
-                    or result.get("identity_source") != ("native" if args.native_identity else "reep")
+                    or result.get("identity_source") != "native"
                     or result.get("identity_status") != result["status"]
-                    or result.get("reep_status") != ("disabled" if args.native_identity else result["status"])
-                    or (args.native_identity and native_health_status(result.get("identity_evidence") or {}) != result["status"])
+                    or result.get("reep_status") != "disabled"
+                    or native_health_status(result.get("identity_evidence") or {}) != result["status"]
                     or result.get("assets_processed", 0) + result.get("assets_skipped", 0) <= 0):
                 return 1
             print(json.dumps({"event": "scheduled_sync_complete", "status": result["status"],
@@ -788,11 +654,7 @@ def main(argv=None) -> int:
             return 0
         if args.native_identity and result.get("status") != "ok":
             return 1
-        if result.get("errors", 0) != 0:
-            return 1
-        if eff_with_reep and (result.get("status") == "degraded" or result.get("reep_status") == "degraded"):
-            return 1
-        return 0
+        return 1 if result.get("errors", 0) != 0 else 0
 
 
 if __name__ == "__main__":

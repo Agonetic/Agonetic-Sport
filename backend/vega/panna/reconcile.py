@@ -684,9 +684,8 @@ def reconcile_teams(
     country_cache: set[str],
     *,
     dry_run: bool = False,
-    reep_index=None,
 ) -> tuple[dict[str, int], dict]:
-    """Reconcile all Opta team IDs in `fixtures` against core.teams (PN-35, PN-42, PN-58: Stage 0 + schedule-first & anti-hijack)."""
+    """Reconcile all Opta team IDs in `fixtures` against core.teams (PN-35, PN-42: schedule-first & anti-hijack)."""
     from .reep import is_womens_text, load_quarantined_reep_keys, team_age_band_from_names
     from .native_identity import _bindings, hold_candidates, native_claims, native_holds
 
@@ -822,9 +821,6 @@ def reconcile_teams(
     # Load existing Agonetic matches (season >= 2021) following merged_into for schedule corroboration,
     # plus active PitchAPI bindings and D1-D3 / continental team history for PN-35/PN-42 rules.
     vega_matches_by_day: dict[date, list[tuple[int, int, int | None, int | None]]] = defaultdict(list)
-    vega_team_matches_by_day: dict[int, dict[date, list[tuple[bool, int, int | None, int | None]]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
     if native:
         # A calendar-year competition and a season crossing New Year can
         # both play on the same UTC day. Preserve both sides of any dispute.
@@ -858,8 +854,6 @@ def reconcile_teams(
         ):
             if htid and atid:
                 vega_matches_by_day[mday].append((htid, atid, hs, as_))
-                vega_team_matches_by_day[htid][mday].append((True, atid, hs, as_))
-                vega_team_matches_by_day[atid][mday].append((False, htid, hs, as_))
     pitch_bound = {
         direct if native else root
         for root, direct in conn.execute(
@@ -1100,34 +1094,6 @@ def reconcile_teams(
             "n_matches": len(team_schedule[opta_tid]),
         }
 
-    def _schedule_contradiction(opta_tid: str, vega_tid: int) -> bool:
-        """True when vega_tid played a different opponent or contradicting score on the same day ±1d (PN-58)."""
-        team_days = vega_team_matches_by_day.get(vega_tid)
-        if not team_days:
-            return False
-        for mday, is_home, opp_id, opp_name, hs, as_ in team_schedule[opta_tid]:
-            opp_linked = linked.get(opp_id) if opp_id else None
-            for delta in (0, -1, 1):
-                for vm_is_home, vm_opp, vm_hs, vm_as in team_days.get(mday + timedelta(days=delta), ()):
-                    if opp_linked is not None:
-                        same_opp = vm_opp == opp_linked
-                    elif opp_name and vm_opp in vega_teams:
-                        same_opp = any(_names_compatible(opp_name, vn) for vn in vega_teams[vm_opp]["all_names"])
-                    else:
-                        same_opp = True
-                    if not same_opp:
-                        return True
-                    if (
-                        vm_is_home == is_home
-                        and hs is not None
-                        and as_ is not None
-                        and vm_hs is not None
-                        and vm_as is not None
-                        and (hs, as_) != (vm_hs, vm_as)
-                    ):
-                        return True
-        return False
-
     if native:
         # A name alone, a competing claimant, or a schedule with no known
         # opponent stays provisional. Never create a duplicate in Phase B.
@@ -1158,113 +1124,7 @@ def reconcile_teams(
         stats.update(newly_linked=len(accepted), ambiguous=len(pending))
         return linked, stats
 
-    # Phase 0 (PN-58/PN-59): Reep v1 deterministic Stage 0 team bridge (schedule-first, stub-safe, zero Stage 0 renames).
     remaining = list(unlinked)
-    if reep_index is not None and remaining:
-        from .reep import claim_reep_link, propose_forward_teams
-
-        reep_team_props = propose_forward_teams(
-            conn,
-            reep_index,
-            remaining,
-            traits,
-            vega_teams,
-            pitch_bound,
-            used_vega_ids,
-            _schedule_votes,
-            _schedule_contradiction,
-            only_batch_keys=True,
-        )
-        # Emit UEFA/FIFA stub merge candidate reviews (preserving PitchAPI club linking in Phase A/B!)
-        if not dry_run:
-            for aprob, akey, stub_name, stub_tid, pitch_cands, opta_tid in reep_team_props.stub_merge_candidates:
-                record_review(
-                    conn,
-                    "team",
-                    aprob,
-                    akey,
-                    stub_name,
-                    sorted({stub_tid, *pitch_cands}),
-                    "REEP_STUB_MERGE_CANDIDATE",
-                    context=f"opta_key={opta_tid};stub_team_id={stub_tid};pitch_team_ids={','.join(map(str, pitch_cands))}",
-                )
-        # Hard vetoes (e.g. REEP_ANCHOR_DISAGREEMENT, REEP_SCHEDULE_CONTRADICTION) block heuristic fallback!
-        vetoed_stage0: set[str] = set()
-        for opta_tid, (v_reason, v_cands, v_ctx) in sorted(reep_team_props.vetoed_opta_tids.items()):
-            vetoed_stage0.add(opta_tid)
-            stats["ambiguous"] += 1
-            if not dry_run:
-                record_review(
-                    conn,
-                    "team",
-                    "opta",
-                    opta_tid,
-                    traits[opta_tid]["name"],
-                    v_cands,
-                    v_reason,
-                    context=v_ctx,
-                )
-        stage0_done: set[str] = set(vetoed_stage0)
-        ordered_props = sorted(
-            reep_team_props.proposals.values(),
-            key=lambda p: (not p.schedule_confirmed, -p.schedule_votes, p.opta_tid),
-        )
-        # PN-102: Resolve priority & deduplicate target vega_tid first, THEN execute claim_reep_link
-        # in strictly ascending core.teams.id (vega_tid) lock order!
-        selected_props = []
-        planned_vega_ids: set[int] = set(used_vega_ids)
-        for prop in ordered_props:
-            if prop.opta_tid in stage0_done or prop.vega_tid in planned_vega_ids:
-                continue
-            planned_vega_ids.add(prop.vega_tid)
-            selected_props.append(prop)
-        selected_props.sort(key=lambda p: (int(p.vega_tid), p.opta_tid))
-        for prop in selected_props:
-            opta_tid = prop.opta_tid
-            if opta_tid in stage0_done or prop.vega_tid in used_vega_ids:
-                continue
-            cname = traits[opta_tid]["name"]
-            if dry_run:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
-                used_vega_ids.add(prop.vega_tid)
-                stage0_done.add(opta_tid)
-                continue
-            claim = claim_reep_link(
-                conn,
-                entity_type="team",
-                target_provider="opta",
-                target_key=opta_tid,
-                entity_id=prop.vega_tid,
-                reep_id=prop.reep_id,
-                release_stamp=reep_index.stamp,
-                release_sha256=reep_index.release_sha256,
-                direction="forward",
-                anchor_tier=prop.anchor_tier,
-                anchor_provider=prop.anchor_provider,
-                anchor_key=prop.anchor_key,
-                evidence=max(1, prop.schedule_votes),
-                entity_name=cname,
-                check_pn55_team=True,
-            )
-            if claim.claimed:
-                stats["newly_linked"] += 1
-                stats["reep_stage0"] = stats.get("reep_stage0", 0) + 1
-                linked[opta_tid] = prop.vega_tid
-                used_vega_ids.add(prop.vega_tid)
-                stage0_done.add(opta_tid)
-                # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
-                conn.execute(
-                    """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                       VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                    (prop.vega_tid, cname, cname),
-                )
-            elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
-                stats["ambiguous"] += 1
-                stage0_done.add(opta_tid)
-        if stage0_done:
-            remaining = [t for t in remaining if t not in stage0_done]
 
     # Phase A (PN-42): Iterative schedule-corroborated pass FIRST in descending vote order.
     # Amateur cup clubs (0 schedule votes) can NEVER hijack D1-D3 clubs with corroborated matches.
@@ -3613,9 +3473,8 @@ def reconcile_players_for_appearances(
     country_cache: set[str],
     *,
     state: dict | None = None,
-    reep_index=None,
 ) -> dict[str, int]:
-    """Resolve Opta player IDs using Stage 0 Reep proposals, non-greedy mutual-best lineup corroboration, DOB veto, coverage check, claim-before-enrich, or batched creation (PN-36/PN-46/PN-58/PN-61)."""
+    """Resolve Opta player IDs using non-greedy mutual-best lineup corroboration, DOB veto, coverage check, claim-before-enrich, or batched creation (PN-36/PN-46/PN-61)."""
     from .ownership import _names_match_strict
     from .native_identity import (
         hold_candidates, independent_lineup_rows, native_claims, native_holds, pitch_player_spellings, roster_vetoes,
@@ -3623,15 +3482,9 @@ def reconcile_players_for_appearances(
     from .reep import (
         RULE_REEP_BRIDGE,
         _has_reep_links_table,
-        _player_full_names_contradict,
-        claim_reep_link,
-        infer_gender_signal,
         load_quarantined_reep_keys,
         load_unverified_reep_opta_players,
         mark_reep_player_lineup_verified,
-        propose_forward_players,
-        reep_player_gender_compatible,
-        validate_player_proposal_path_b,
     )
 
     native = native_holds(conn, "player")
@@ -3965,197 +3818,9 @@ def reconcile_players_for_appearances(
     global_vetoed_pairs: set[tuple[str, int]] = set()               # retained across ALL stages including DOB fallback (Astra P1 #8)!
     quarantined_opids: set[str] = set()
     uncertain: dict[str, set[int]] = defaultdict(set)
-
-    # Stage 0 (PN-58/PN-61): Appearance-gated Reep v1 proposals BEFORE heuristic stages!
     corroboration = {}
-    if native is None and reep_index is not None and by_opta_pid:
-        # R2-P0-3 (Case 3C): Stage 0 Path A reads un-overwritten PitchAPI core.lineup_players rows on family_state='ok'
-        # matches EVEN WHEN another player already set ops.family_provenance(mid,'lineups','opta')!
-        stage0_lineups: dict[tuple[int, int], list[tuple[int, str, int | None]]] = defaultdict(list)
-        stage0_player_teams: dict[int, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
-        match_comp_names: dict[int, str] = {}
-        if touched_mids:
-            for i in range(0, len(touched_mids), 5000):
-                chunk = touched_mids[i : i + 5000]
-                for mid, tid, pid, pname, shirt in conn.execute(
-                    """SELECT lp.match_id, lp.team_id, lp.player_id, p.name, lp.shirt_number
-                       FROM core.lineup_players lp
-                       JOIN core.players p ON p.id = lp.player_id AND p.merged_into IS NULL
-                       WHERE lp.match_id = ANY(%s)
-                         AND NOT EXISTS (
-                           SELECT 1 FROM core.opta_lineup_details o
-                           WHERE o.season_id = lp.season_id AND o.match_id = lp.match_id AND o.player_id = lp.player_id
-                         )
-                         AND (
-                           EXISTS (
-                             SELECT 1 FROM ops.family_provenance fp
-                             WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider <> 'opta'
-                           )
-                           OR EXISTS (
-                             SELECT 1 FROM ops.family_state fs
-                             WHERE fs.match_id = lp.match_id AND fs.family = 'lineups' AND fs.status = 'ok'
-                           )
-                         )""",
-                    (chunk,),
-                ):
-                    if tid and pname:
-                        stage0_lineups[(mid, tid)].append((pid, pname, shirt))
-                        stage0_player_teams[mid][pid].add(tid)
-            for mid_c, cname_c in conn.execute(
-                """SELECT m.id, c.name
-                   FROM core.matches m
-                   JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-                   JOIN core.competitions c ON c.id = cs.competition_id
-                   WHERE m.id = ANY(%s)""",
-                (touched_mids,),
-            ):
-                if cname_c:
-                    match_comp_names[mid_c] = cname_c
-        reep_player_props = propose_forward_players(
-            conn, reep_index, sorted(by_opta_pid.keys()), bio_map, vega_players, used_vega_ids,
-            only_batch_keys=True,
-        )
-        # Hard vetoes (e.g. inverted Hugo Alvarez REEP_ANCHOR_DISAGREEMENT) quarantine opid so Stage 4 cannot create a duplicate!
-        for v_opid, (v_reason, v_cands, v_ctx) in sorted(reep_player_props.vetoed_opta_pids.items()):
-            bio_v = bio_map.get(v_opid) or {}
-            obs_v = next((r["player_name"] for r in by_opta_pid.get(v_opid, ()) if r.get("player_name")), None)
-            cname_v = bio_v.get("player_name") or obs_v or v_opid
-            record_review(conn, "player", "opta", v_opid, cname_v, v_cands, v_reason, context=v_ctx)
-            quarantined_opids.add(v_opid)
-
-        stage0_claimed_opids: set[str] = set()
-        # PN-85: Process Stage 0 Reep proposals in strictly ascending core.players.id order!
-        for opid, prop in sorted(reep_player_props.proposals.items(), key=lambda kv: (kv[1].vega_pid, kv[0])):
-            if opid in quarantined_opids or prop.vega_pid in used_vega_ids or opid not in by_opta_pid:
-                continue
-            rows_p = by_opta_pid[opid]
-            bio_p = bio_map.get(opid) or {}
-            bio_name = bio_p.get("player_name")
-            bio_full_name = bio_p.get("full_name") or bio_name
-            obs_fallback = next((r["player_name"] for r in rows_p if r.get("player_name")), None)
-            canonical_name = bio_name or obs_fallback or opid
-            dob_p = bio_p.get("dob")
-            country_p = bio_p.get("country_code")
-            height_p = bio_p.get("height_cm")
-
-            mt_obs_p: dict[tuple[int, int], tuple[str, int | None]] = {}
-            for r in rows_p:
-                mid, tid = r.get("vega_match_id"), r.get("vega_team_id")
-                if not mid or not tid or (mid, tid) in mt_obs_p:
-                    continue
-                mt_obs_p[(mid, tid)] = (r.get("player_name") or canonical_name or "", r.get("shirt_number"))
-
-            # Enforce full tri-state player gender parity (R2-P1-1: vega_gender=None with 0 prior matches is valid!)
-            opta_comps_p = {match_comp_names[m] for m, _t in mt_obs_p if m in match_comp_names}
-            opta_g_p = infer_gender_signal([canonical_name, bio_full_name], opta_comps_p)
-            pitch_mts_p = [mt for mt in mt_obs_p if mt in stage0_lineups]
-            path_a_verified = False
-            commit_ok = False
-            evidence_cnt = 0
-
-            # Always verify observed lineup name compatibility against prop.vega_names even when bio_map lacks opid (P1-4)!
-            obs_names_p = [n for n in ({bio_full_name, bio_name, *(r.get("player_name") for r in rows_p)} - {None, ""})]
-            if obs_names_p and prop.vega_names:
-                if any(_player_full_names_contradict(on, vn) for on in obs_names_p for vn in prop.vega_names):
-                    global_vetoed_pairs.add((opid, prop.vega_pid))
-                    continue
-                if not any(_names_match_strict(on, vn) for on in obs_names_p for vn in prop.vega_names):
-                    continue
-
-            if pitch_mts_p:
-                # Path A (Shared PitchAPI Lineups Exist): require >= 1 shared (match, team), 0 shirt conflicts, 0 opposing-team co-appearances!
-                shared_same = 0
-                shared_shirt_checked = 0
-                sh_conflict = 0
-                opp_conflict = 0
-                sample_ctx = ""
-                for mid, tid in pitch_mts_p:
-                    _on, sh = mt_obs_p[(mid, tid)]
-                    vteams = stage0_player_teams[mid].get(prop.vega_pid)
-                    if vteams and any(vt != tid for vt in vteams):
-                        opp_conflict += 1
-                        sample_ctx = f"opposing_team;mid={mid};opta_team={tid}"
-                    for vpid_l, _vn, vsh in stage0_lineups[(mid, tid)]:
-                        if vpid_l == prop.vega_pid:
-                            shared_same += 1
-                            if vsh is None or vsh <= 0:
-                                shared_shirt_checked += 1
-                            elif sh is not None and sh > 0:
-                                if sh == vsh:
-                                    shared_shirt_checked += 1
-                                else:
-                                    sh_conflict += 1
-                                    sample_ctx = f"pitch_shirt={vsh};opta_shirt={sh}"
-                if sh_conflict > 0 or opp_conflict > 0:
-                    record_review(
-                        conn, "player", "opta", opid, canonical_name, [prop.vega_pid],
-                        "REEP_SHIRT_CONFLICT", context=sample_ctx,
-                    )
-                    quarantined_opids.add(opid)
-                    global_vetoed_pairs.add((opid, prop.vega_pid))
-                    continue
-                if shared_same >= 1:
-                    commit_ok = True
-                    path_a_verified = shared_shirt_checked >= 1
-                    evidence_cnt = shared_shirt_checked
-            else:
-                # Path B (Zero Shared PitchAPI Lineups): exact non-placeholder DOB + strong unabbreviated multi-token full name (NEVER NULL DOB!)
-                ok_b, _reason_b = validate_player_proposal_path_b(prop, bio_full_name, canonical_name, dob_p)
-                if ok_b:
-                    commit_ok = True
-                    path_a_verified = False
-                    evidence_cnt = 0
-
-            if commit_ok:
-                g_ok, g_hard_conflict = reep_player_gender_compatible(
-                    prop.reep_gender, opta_g_p, prop.vega_gender, corroborated=commit_ok,
-                )
-                if not g_ok:
-                    commit_ok = False
-                    if g_hard_conflict:
-                        global_vetoed_pairs.add((opid, prop.vega_pid))
-
-            if commit_ok:
-                claim = claim_reep_link(
-                    conn,
-                    entity_type="player",
-                    target_provider="opta",
-                    target_key=opid,
-                    entity_id=prop.vega_pid,
-                    reep_id=prop.reep_id,
-                    release_stamp=reep_index.stamp,
-                    release_sha256=reep_index.release_sha256,
-                    direction="forward",
-                    anchor_tier=prop.anchor_tier,
-                    anchor_provider=prop.anchor_provider,
-                    anchor_key=prop.anchor_key,
-                    evidence=evidence_cnt,
-                    entity_name=canonical_name,
-                    lineup_verified=path_a_verified,
-                )
-                if claim.claimed:
-                    linked[opid] = prop.vega_pid
-                    used_vega_ids.add(prop.vega_pid)
-                    stage0_claimed_opids.add(opid)
-                    # Enrich core.players ONLY after Stage 0 claim is BOTH confirmed AND lineup-verified (Path A)!
-                    if path_a_verified and bio_p:
-                        _enrich_player_bio(
-                            conn, prop.vega_pid, bio_name or canonical_name, dob_p, country_p, height_p,
-                            vega_players, country_cache, opta_pid=opid,
-                        )
-                        enriched_pids.add(opid)
-                elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
-                    quarantined_opids.add(opid)
-
-        for opid in stage0_claimed_opids:
-            by_opta_pid.pop(opid, None)
-
-        if not by_opta_pid:
-            return linked
 
     for opid, rows in by_opta_pid.items():
-        if opid in quarantined_opids:
-            continue
         bio = bio_map.get(opid)
         bio_name = bio["player_name"] if bio and bio.get("player_name") else None
         bio_full_name = (bio.get("full_name") or bio_name) if bio else None

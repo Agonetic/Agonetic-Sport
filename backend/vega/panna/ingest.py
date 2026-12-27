@@ -540,7 +540,6 @@ def load_fixtures(
     season_cache: set[int],
     *,
     dry_run: bool = False,
-    reep_index=None,
     verified_asset=None,
     identity_only: bool = False,
 ) -> tuple[int, int, dict]:
@@ -607,7 +606,7 @@ def load_fixtures(
     if dry_run:
         with conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
-            _, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=True, reep_index=reep_index)
+            _, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=True)
         return total_rows, 0, {"eligible_fixtures": len(eligible), "teams": team_stats}
 
     # Commit competitions & teams first (no fixture locks held), then reconcile matches in bounded
@@ -615,7 +614,7 @@ def load_fixtures(
     # always sees complete editions without exhausting max_locks_per_transaction.
     with conn.transaction():
         comp_map = reconcile_competitions(conn, comp_codes, country_cache)
-        team_map, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=False, reep_index=reep_index)
+        team_map, team_stats = reconcile_teams(conn, eligible, country_cache, dry_run=False)
 
     by_edition: dict[tuple[str | None, int], list[dict]] = defaultdict(list)
     for fx in eligible:
@@ -758,7 +757,6 @@ def _reconcile_players_two_pass(
     bio_map: dict[str, dict],
     country_cache: set[str],
     *,
-    reep_index=None,
     unlinked_only: bool = False,
     protected_lineups: dict[int, set[str | None]] | None = None,
 ) -> dict[str, int]:
@@ -821,29 +819,6 @@ def _reconcile_players_two_pass(
                 (unverified_vpids,),
             ):
                 reep_unverified_pitch_mp.add((mid_u, pid_u))
-
-    # P0-2 / R2-P0-3 (Case 3C): For unlinked Stage 0 Path A, keep matches with genuine PitchAPI lineup coverage
-    # (family_state='ok' or non-opta family_provenance — NEVER bare calendar provider='pitchapi'!)
-    reep_verify_pitch_mids = set(pitch_mids)
-    if reep_index is not None:
-        reep_verify_pitch_mids.update(
-            r[0]
-            for r in conn.execute(
-                """SELECT DISTINCT lp.match_id
-                   FROM core.lineup_players lp
-                   WHERE lp.season_id >= 2021
-                     AND (
-                       EXISTS (
-                         SELECT 1 FROM ops.family_state fs
-                         WHERE fs.match_id = lp.match_id AND fs.family = 'lineups' AND fs.status = 'ok'
-                       )
-                       OR EXISTS (
-                         SELECT 1 FROM ops.family_provenance fp
-                         WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider <> 'opta'
-                       )
-                     )"""
-            )
-        )
 
     avail = set(pf.schema_arrow.names)
     scan_cols = [c for c in ("match_id", "team_id", "player_id", "player_name", "shirt_number") if c in avail]
@@ -910,7 +885,7 @@ def _reconcile_players_two_pass(
             if native:
                 minutes = safe_smallint(cols["minutes_played"][i]) if "minutes_played" in cols else None
                 obs["played"] = minutes > 0 if minutes is not None and minutes >= 0 else None
-            if vmid in pitch_mids or (reep_index is not None and vmid in reep_verify_pitch_mids):
+            if vmid in pitch_mids:
                 bucket = unlinked_obs[opid]
                 if native:
                     prior = next((r for r in bucket if r["vega_match_id"] == vmid), None)
@@ -949,10 +924,10 @@ def _reconcile_players_two_pass(
         global_obs = list(unlinked_and_verify_obs)
         for b in linked_bio_rows:
             global_obs.append({"player_id": b["player_id"]})
-        return reconcile_players_for_appearances(conn, global_obs, bio_map, country_cache, reep_index=reep_index)
+        return reconcile_players_for_appearances(conn, global_obs, bio_map, country_cache)
 
     # PN-85: Enrich already-linked players in short bounded ascending-PK chunks (FOR NO KEY UPDATE, 0 locks on no-ops)
-    # before running unlinked/Stage-0 reconciliation inside a deadlock-retryable transaction!
+    # before running unlinked reconciliation inside a deadlock-retryable transaction!
     if linked_bio_rows:
         reconcile_players_from_bios_chunked(conn, linked_bio_rows, country_cache)
     if not unlinked_and_verify_obs:
@@ -961,7 +936,7 @@ def _reconcile_players_two_pass(
     def _run_appearances():
         attempt_countries = set(country_cache)
         res_map = reconcile_players_for_appearances(
-            conn, unlinked_and_verify_obs, bio_map, attempt_countries, reep_index=reep_index,
+            conn, unlinked_and_verify_obs, bio_map, attempt_countries,
         )
         return res_map, attempt_countries
 
@@ -978,7 +953,6 @@ def load_lineups(
     bio_map: dict[str, dict],
     country_cache: set[str],
     *,
-    reep_index=None,
     recover_identities: bool = False,
     identity_only: bool = False,
     recent_days: int | None = None,
@@ -1003,8 +977,7 @@ def load_lineups(
     # PN-36: Global Pass 1 reconciles all players across all competitions before writing any lineup row.
     protected = defaultdict(set)
     pmap = _reconcile_players_two_pass(conn, pf, identity_matches if recover_identities else match_map,
-                                       team_map, bio_map, country_cache, reep_index=reep_index,
-                                       protected_lineups=protected)
+                                       team_map, bio_map, country_cache, protected_lineups=protected)
     incomplete = {mid for mid, keys in protected.items() if any(key not in pmap for key in keys)}
     if incomplete:
         match_map = {key: pair for key, pair in match_map.items() if pair[0] not in incomplete}
@@ -2133,7 +2106,6 @@ def load_player_stats(
     bio_map: dict[str, dict],
     country_cache: set[str],
     *,
-    reep_index=None,
     recover_identities: bool = False,
     recent_days: int | None = None,
     sync_started_at=None,
@@ -2183,7 +2155,7 @@ def load_player_stats(
         match_map = _protect_pending_minutes(conn, match_map, pmap)
     else:
         pmap = _reconcile_players_two_pass(conn, pf, identity_matches if recover_identities else match_map,
-                                           team_map, bio_map, country_cache, reep_index=reep_index)
+                                           team_map, bio_map, country_cache)
     # Include both PitchAPI-annotated GKs (core.players.position_id) and Opta-only GKs who started at slot 11.
     gk_player_ids = {
         int(r[0])
@@ -3577,19 +3549,16 @@ def _external_league_compatible(
     return True
 
 
-def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_index=None) -> int:
-    """Match FBref/Understat metadata rows to existing Agonetic matches (season_id >= 2021) via Stage 0 Reep + date ± 1d + teams (PN-55/PN-59).
+def _match_external_fixtures(conn, provider: str, rows: list[dict]) -> int:
+    """Match FBref/Understat metadata rows to existing Agonetic matches (season_id >= 2021) via date ± 1d + teams (PN-55/PN-59).
 
     Enforces exact PN-55 archive/cup/open_matchday boundary, competition/edition compatibility, played-vs-unplayed status check,
-    two-way uniqueness, non-circular Reep anchors, post-claim team bindings, and atomic claim-with-RETURNING under Phase 2 lock order.
+    two-way uniqueness, post-claim team bindings, and atomic claim-with-RETURNING under Phase 2 lock order.
     """
     from .reep import (
         _OMD_PROTECTED_IDS,
-        claim_reep_link,
         is_team_pn55_protected_live,
         load_pn55_protected_matches_and_teams,
-        load_quarantined_reep_keys,
-        load_reep_created_keys,
     )
 
     pn55_mids, pn55_teams = load_pn55_protected_matches_and_teams(conn)
@@ -3681,139 +3650,8 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
     linked_cnt = 0
     team_claims: dict[str, set[int]] = defaultdict(set)
     vega_team_claims: dict[int, set[str]] = defaultdict(set)
-    stage0_team_reep_meta: dict[str, tuple[str, str]] = {}  # ext_tid -> (reep_id, opta_tid)
 
-    # --- Stage 0 Reep Match & Team Resolution (PN-55/PN-57/PN-59) ---
-    if reep_index is not None:
-        reep_created_matches = load_reep_created_keys(conn, "match")
-        reep_created_teams = load_reep_created_keys(conn, "team")
-        opta_m_map = {
-            k: v[0]
-            for k, v in _opta_effective_match_map(conn).items()
-            if v[0] in vega_match_info and ("opta", k) not in reep_created_matches
-        }
-        q_opta_teams = load_quarantined_reep_keys(conn, "team", "opta")
-        opta_t_map = {
-            k: v
-            for k, v in _opta_team_map(conn).items()
-            if k not in q_opta_teams and v not in pn55_teams and ("opta", k) not in reep_created_teams
-        }
-
-        # Map ext_id -> list of (vmid, htid, atid, reep_id, anchor_prov, anchor_key, row)
-        s0_by_ext: dict[str, list[tuple]] = defaultdict(list)
-        for r in rows:
-            ext_id = r["ext_id"]
-            if ext_id in existing_links:
-                continue
-            mday = r["match_date"]
-            if not mday:
-                continue
-            r_sid = r.get("season_id")
-            r_league = r.get("league")
-            hname, aname = r.get("home_team"), r.get("away_team")
-
-            # Direct match bridge: ext_id -> reep(fbref|understat) -> opta:match -> active Agonetic match
-            direct = reep_index.resolve_1to1("match", provider, ext_id, "opta")
-            if direct is not None:
-                m_rid, opta_mid = direct
-                vmid = opta_m_map.get(opta_mid)
-                if vmid is not None and vmid not in used_vega_mids and vmid in vega_match_info:
-                    v_sid, _ed, v_day, v_htid, v_atid, v_hs, v_as, v_st, comp_meta = vega_match_info[vmid]
-                    if (
-                        abs((mday - v_day).days) <= 1
-                        and (r_sid is None or v_sid == r_sid)
-                        and _external_league_compatible(r_league, *comp_meta)
-                        and _score_status_ok(r, v_hs, v_as, v_st)
-                    ):
-                        h_ok = _team_matches(hname, v_htid)
-                        a_ok = _team_matches(aname, v_atid)
-                        if provider == "understat":
-                            if not h_ok and r.get("home_team_id"):
-                                hr = reep_index.resolve_1to1("team", "understat", r["home_team_id"], "opta")
-                                if hr and opta_t_map.get(hr[1]) == v_htid:
-                                    h_ok = True
-                            if not a_ok and r.get("away_team_id"):
-                                ar = reep_index.resolve_1to1("team", "understat", r["away_team_id"], "opta")
-                                if ar and opta_t_map.get(ar[1]) == v_atid:
-                                    a_ok = True
-                        if h_ok and a_ok:
-                            s0_by_ext[ext_id].append((vmid, v_htid, v_atid, m_rid, "opta", opta_mid, r))
-                            continue
-
-            # Understat Path 2: understat:{home,away}_team_id -> reep -> opta:team -> exact (htid, atid, ±1d)
-            if provider == "understat" and r.get("home_team_id") and r.get("away_team_id"):
-                hr = reep_index.resolve_1to1("team", "understat", r["home_team_id"], "opta")
-                ar = reep_index.resolve_1to1("team", "understat", r["away_team_id"], "opta")
-                if hr and ar:
-                    v_h = opta_t_map.get(hr[1])
-                    v_a = opta_t_map.get(ar[1])
-                    if v_h and v_a and v_h != v_a:
-                        hits = []
-                        for delta in (0, -1, 1):
-                            for mid, v_sid, _ed, htid, atid, v_hs, v_as, v_st, comp_meta in by_day.get(mday + timedelta(days=delta), ()):
-                                if mid in used_vega_mids:
-                                    continue
-                                if (
-                                    htid == v_h
-                                    and atid == v_a
-                                    and (r_sid is None or v_sid == r_sid)
-                                    and _external_league_compatible(r_league, *comp_meta)
-                                    and _score_status_ok(r, v_hs, v_as, v_st)
-                                ):
-                                    hits.append((mid, htid, atid, f"{hr[0]}:{ar[0]}", "opta", f"{hr[1]}:{ar[1]}", r))
-                        if len(hits) == 1:
-                            s0_by_ext[ext_id].append(hits[0])
-
-        # Enforce two-way uniqueness (1:1 external match <-> Agonetic match)
-        s0_by_vmid: dict[int, list[str]] = defaultdict(list)
-        unique_s0: dict[str, tuple] = {}
-        for ext_id, cands in s0_by_ext.items():
-            uniq_mids = {c[0] for c in cands}
-            if len(uniq_mids) == 1:
-                unique_s0[ext_id] = cands[0]
-                s0_by_vmid[cands[0][0]].append(ext_id)
-
-        for ext_id, cand in sorted(unique_s0.items()):
-            vmid, htid, atid, m_rid, aprob, akey, r = cand
-            if len(s0_by_vmid[vmid]) != 1 or vmid in used_vega_mids:
-                continue
-            claim = claim_reep_link(
-                conn,
-                entity_type="match",
-                target_provider=provider,
-                target_key=ext_id,
-                entity_id=vmid,
-                reep_id=m_rid,
-                release_stamp=reep_index.stamp,
-                release_sha256=reep_index.release_sha256,
-                direction="forward",
-                anchor_tier="tier0a",
-                anchor_provider=aprob,
-                anchor_key=akey,
-                entity_name=f"{r.get('home_team')} vs {r.get('away_team')}",
-                check_pn55_match=True,
-                record_discrepancy_review=False,
-            )
-            if claim.claimed:
-                existing_links.add(ext_id)
-                used_vega_mids.add(vmid)
-                linked_cnt += 1
-                if r.get("home_team_id"):
-                    team_claims[r["home_team_id"]].add(htid)
-                    vega_team_claims[htid].add(r["home_team_id"])
-                    if provider == "understat":
-                        hr = reep_index.resolve_1to1("team", "understat", r["home_team_id"], "opta")
-                        if hr and opta_t_map.get(hr[1]) == htid:
-                            stage0_team_reep_meta[r["home_team_id"]] = hr
-                if r.get("away_team_id"):
-                    team_claims[r["away_team_id"]].add(atid)
-                    vega_team_claims[atid].add(r["away_team_id"])
-                    if provider == "understat":
-                        ar = reep_index.resolve_1to1("team", "understat", r["away_team_id"], "opta")
-                        if ar and opta_t_map.get(ar[1]) == atid:
-                            stage0_team_reep_meta[r["away_team_id"]] = ar
-
-    # --- Fallback Heuristic Matcher (PN-55 filtered, league/score-checked, two-way unique!) ---
+    # PN-55 filtered, league/score-checked, two-way unique
     fb_by_ext: dict[str, tuple[int, int, int, dict]] = {}
     fb_by_vmid: dict[int, list[str]] = defaultdict(list)
     for r in rows:
@@ -3852,8 +3690,8 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
         used_vega_mids.add(mid)
         existing_links.add(ext_id)
 
-    # P1-3: Commit fallback match_links FIRST under Phase 2 lock order (fixture_ed -> competition_seasons FOR SHARE -> matches FOR UPDATE),
-    # and populate fallback team_claims STRICTLY from confirmed RETURNING match claims!
+    # P1-3: Commit match_links FIRST under Phase 2 lock order (fixture_ed -> competition_seasons FOR SHARE -> matches FOR UPDATE),
+    # and populate team_claims STRICTLY from confirmed RETURNING match claims!
     omd_ids = list(_OMD_PROTECTED_IDS)
     if match_links:
         with conn.transaction():
@@ -3897,24 +3735,19 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                     vega_team_claims[atid].add(r["away_team_id"])
 
     # Filter team_claims strictly to unambiguous 1:1 non-PN-55 bindings (NEVER silently overwrite team_links!)
-    reep_team_links: list[tuple[str, int, str, str]] = []
-    plain_team_links: list[tuple[str, int]] = []
+    team_links: list[tuple[str, int]] = []
     for ext_tid, vtids in sorted(team_claims.items()):
         if len(vtids) != 1:
             continue
         vtid = next(iter(vtids))
         if len(vega_team_claims.get(vtid, ())) != 1 or vtid in pn55_teams:
             continue
-        if reep_index is not None and ext_tid in stage0_team_reep_meta:
-            t_rid, opta_tid = stage0_team_reep_meta[ext_tid]
-            reep_team_links.append((ext_tid, vtid, t_rid, opta_tid))
-        else:
-            plain_team_links.append((ext_tid, vtid))
+        team_links.append((ext_tid, vtid))
 
-    if plain_team_links:
+    if team_links:
         with conn.transaction():
             safe_plain: list[tuple[str, int]] = []
-            for ext_tid, vtid in sorted(plain_team_links, key=lambda x: x[1]):
+            for ext_tid, vtid in sorted(team_links, key=lambda x: x[1]):
                 trow = conn.execute("SELECT merged_into FROM core.teams WHERE id = %s FOR UPDATE", (vtid,)).fetchone()
                 if trow and trow[0] is None and not is_team_pn55_protected_live(conn, vtid):
                     safe_plain.append((ext_tid, vtid))
@@ -3927,24 +3760,6 @@ def _match_external_fixtures(conn, provider: str, rows: list[dict], *, reep_inde
                     (provider, [p[0] for p in safe_plain], [p[1] for p in safe_plain]),
                 )
 
-    if reep_index is not None and reep_team_links:
-        for ext_tid, vtid, t_rid, opta_tid in reep_team_links:
-            claim_reep_link(
-                conn,
-                entity_type="team",
-                target_provider=provider,
-                target_key=ext_tid,
-                entity_id=vtid,
-                reep_id=t_rid,
-                release_stamp=reep_index.stamp,
-                release_sha256=reep_index.release_sha256,
-                direction="forward",
-                anchor_tier="tier0a",
-                anchor_provider="opta",
-                anchor_key=opta_tid,
-                check_pn55_team=True,
-                record_discrepancy_review=False,
-            )
     return linked_cnt
 
 
@@ -4013,14 +3828,13 @@ def _external_match_map(conn, provider: str) -> dict[str, tuple[int, int, int | 
     }
 
 
-def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> tuple[int, int]:
+def load_fbref_asset(conn, asset_name: str, path: Path) -> tuple[int, int]:
     pf = pq.ParquetFile(path)
     total_rows = 0
     written = 0
 
     if asset_name == "metadata.parquet":
         rows = []
-        captain_obs: list[tuple[str, str, str]] = []  # (fbref_match_id, side, fbref_captain_id)
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
@@ -4047,88 +3861,7 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
                     "home_score": safe_smallint(cols[hs_col][i]) if (has_hs and hs_col) else None,
                     "away_score": safe_smallint(cols[as_col][i]) if as_col else None,
                 })
-                if "home_captain_id" in cols:
-                    hcap = safe_str(cols["home_captain_id"][i])
-                    if hcap:
-                        captain_obs.append((ext_id, "home", hcap))
-                if "away_captain_id" in cols:
-                    acap = safe_str(cols["away_captain_id"][i])
-                    if acap:
-                        captain_obs.append((ext_id, "away", acap))
-        written = _match_external_fixtures(conn, "fbref", rows, reep_index=reep_index)
-
-        # Side-strict Stage 0 FBref captain linking (PN-57 non-circularity + PN-61 captain/side ONLY + PN-55 protected!)
-        if reep_index is not None and captain_obs:
-            from .reep import claim_reep_link, load_pn55_protected_matches_and_teams, load_reep_created_keys
-
-            pn55_mids, _ = load_pn55_protected_matches_and_teams(conn)
-            reep_created_players = load_reep_created_keys(conn, "player")
-            mmap_fb = _external_match_map(conn, "fbref")
-            opta_pmap = _opta_player_map(conn)
-            matched_mids = sorted({mmap_fb[fbid][0] for fbid, _s, _c in captain_obs if fbid in mmap_fb and mmap_fb[fbid][0] not in pn55_mids})
-            if matched_mids:
-                # R2-P0-2: Gate on independent PitchAPI lineup coverage (ops.family_state='ok' or non-opta provenance),
-                # NOT excluding ops.family_provenance='opta' which load_lineups writes on PitchAPI matches during run_sync!
-                # Reep-created Opta player keys are separately blocked below via reep_created_players (PN-57 non-circularity).
-                captains = {
-                    (r[0], r[1], r[2])
-                    for r in conn.execute(
-                        """SELECT lp.match_id,
-                                  coalesce(t.merged_into, lp.team_id),
-                                  coalesce(p.merged_into, lp.player_id)
-                           FROM core.lineup_players lp
-                           LEFT JOIN core.teams t ON t.id = lp.team_id
-                           LEFT JOIN core.players p ON p.id = lp.player_id
-                           WHERE lp.match_id = ANY(%s) AND lp.is_captain = true
-                             AND (
-                               EXISTS (
-                                 SELECT 1 FROM ops.family_state fs
-                                 WHERE fs.match_id = lp.match_id AND fs.family = 'lineups' AND fs.status = 'ok'
-                               )
-                               OR EXISTS (
-                                 SELECT 1 FROM ops.family_provenance fp
-                                 WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider <> 'opta'
-                               )
-                             )""",
-                        (matched_mids,),
-                    )
-                }
-                seen_caps: set[str] = set()
-                for fbid, side, cap_id in captain_obs:
-                    if cap_id in seen_caps or fbid not in mmap_fb:
-                        continue
-                    vmid, _sid, htid, atid = mmap_fb[fbid]
-                    if vmid in pn55_mids:
-                        continue
-                    expected_tid = htid if side == "home" else atid
-                    if not expected_tid:
-                        continue
-                    resolved = reep_index.resolve_1to1("player", "fbref", cap_id, "opta")
-                    if not resolved:
-                        continue
-                    p_rid, opta_pid = resolved
-                    # P0-3 / PN-57: Never allow a Reep-created Opta key to act as an anchor for another Reep jump!
-                    if ("opta", opta_pid) in reep_created_players:
-                        continue
-                    vpid = opta_pmap.get(opta_pid)
-                    if not vpid or (vmid, expected_tid, vpid) not in captains:
-                        continue
-                    seen_caps.add(cap_id)
-                    claim_reep_link(
-                        conn,
-                        entity_type="player",
-                        target_provider="fbref",
-                        target_key=cap_id,
-                        entity_id=vpid,
-                        reep_id=p_rid,
-                        release_stamp=reep_index.stamp,
-                        release_sha256=reep_index.release_sha256,
-                        direction="forward",
-                        anchor_tier="tier0a",
-                        anchor_provider="opta",
-                        anchor_key=opta_pid,
-                        record_discrepancy_review=False,
-                    )
+        written = _match_external_fixtures(conn, "fbref", rows)
         return total_rows, written
 
     mmap = _external_match_map(conn, "fbref")
@@ -4295,7 +4028,7 @@ def load_fbref_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> t
     return total_rows, written
 
 
-def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) -> tuple[int, int]:
+def load_understat_asset(conn, asset_name: str, path: Path) -> tuple[int, int]:
     pf = pq.ParquetFile(path)
     total_rows = 0
     written = 0
@@ -4340,7 +4073,7 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                     safe_real(cols["home_ppda"][i]) if "home_ppda" in cols else None,
                     safe_real(cols["away_ppda"][i]) if "away_ppda" in cols else None,
                 )
-        _match_external_fixtures(conn, "understat", meta_rows, reep_index=reep_index)
+        _match_external_fixtures(conn, "understat", meta_rows)
         mmap = _external_match_map(conn, "understat")
         rows = [(sid, vmid, usid, *vals) for usid, vals in stat_by_ext.items() if usid in mmap for vmid, sid, _, _ in [mmap[usid]]]
         with conn.transaction():
@@ -4360,10 +4093,8 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
     pidx = _match_player_index(conn, matched_mids)
 
     if asset_name == "understat_roster.parquet":
-        from .reep import claim_reep_link, load_quarantined_reep_keys, load_reep_created_keys
+        from .reep import load_quarantined_reep_keys
 
-        opta_pmap = _opta_player_map(conn) if reep_index is not None else {}
-        reep_created_players = load_reep_created_keys(conn, "player") if reep_index is not None else set()
         q_us_players = load_quarantined_reep_keys(conn, "player", "understat")
         existing_us_pmap = {
             r[0]: r[1]
@@ -4375,34 +4106,8 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
             )
             if r[0] not in q_us_players
         }
-        # Verified lineup presence per (vmid, vtid):
-        # R2-P0-2: Gate pitch_lineup_pids_by_mt on independent PitchAPI lineup coverage (family_state='ok' or non-opta provenance),
-        # NOT excluding ops.family_provenance='opta' written by load_lineups during standard run_sync!
-        pitch_lineup_pids_by_mt: dict[tuple[int, int], set[int]] = defaultdict(set)
+        # Who was in each line-up, by (vmid, vtid): from either source.
         lineup_pids_by_mt: dict[tuple[int, int], set[int]] = defaultdict(set)
-        for mid, tid, pid in conn.execute(
-            """SELECT lp.match_id,
-                      coalesce(t.merged_into, lp.team_id),
-                      coalesce(p.merged_into, lp.player_id)
-               FROM core.lineup_players lp
-               LEFT JOIN core.teams t ON t.id = lp.team_id
-               LEFT JOIN core.players p ON p.id = lp.player_id
-               WHERE lp.match_id = ANY(%s)
-                 AND (
-                   EXISTS (
-                     SELECT 1 FROM ops.family_state fs
-                     WHERE fs.match_id = lp.match_id AND fs.family = 'lineups' AND fs.status = 'ok'
-                   )
-                   OR EXISTS (
-                     SELECT 1 FROM ops.family_provenance fp
-                     WHERE fp.match_id = lp.match_id AND fp.family = 'lineups' AND fp.provider <> 'opta'
-                   )
-                 )""",
-            (matched_mids,),
-        ):
-            if tid:
-                pitch_lineup_pids_by_mt[(mid, tid)].add(pid)
-                lineup_pids_by_mt[(mid, tid)].add(pid)
         for (vmid, vtid), entries in pidx.items():
             for pid, _nm, _sh in entries:
                 lineup_pids_by_mt[(vmid, vtid)].add(pid)
@@ -4419,16 +4124,14 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
             if tid:
                 lineup_pids_by_mt[(mid, tid)].add(pid)
 
-        claimed_us_player_keys: set[str] = set(existing_us_pmap.keys())
-
         for batch in pf.iter_batches(batch_size=BATCH_SIZE):
             cols = batch.to_pydict()
             n = batch.num_rows
             total_rows += n
 
             # Group batch rows by (sid, vmid, vtid) for two-phase resolution:
-            # Phase 1: Stage 0 Reep / existing understat player_id (lineup-verified!)
-            # Phase 2: Non-greedy name fallback with bridged vega_pids REMOVED from the per-(vmid, vtid) pool (PN-61 / Fable P1 #6)!
+            # Phase 1: existing understat player_id (lineup-verified!)
+            # Phase 2: Non-greedy name fallback with those vega_pids REMOVED from the per-(vmid, vtid) pool (PN-61 / Fable P1 #6)!
             grouped: dict[tuple[int, int, int], list[tuple[int, str, str | None, str | None]]] = defaultdict(list)
             for i in range(n):
                 usid = safe_str(cols["understat_id"][i])
@@ -4444,36 +4147,20 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                 grouped[(sid, vmid, vtid)].append((i, usid, us_pid, pname))
 
             rows = []
-            reep_player_claims: list[tuple[str, int, str, str, str | None]] = []
 
             for (sid, vmid, vtid), items_mt in grouped.items():
                 valid_lineup = lineup_pids_by_mt.get((vmid, vtid), set())
-                pitch_lineup = pitch_lineup_pids_by_mt.get((vmid, vtid), set())
                 bridged_by_idx: dict[int, int] = {}
                 bridged_vpid_counts: Counter = Counter()
-                bridged_meta: dict[int, tuple[str, int, str, str, str | None]] = {}
 
-                # Phase 1: Deterministic existing understat key OR Reep Stage 0 bridge (lineup-verified, non-circular!)
-                for idx_row, _usid, us_pid, pname in items_mt:
+                # Phase 1: Deterministic existing understat key (lineup-verified!)
+                for idx_row, _usid, us_pid, _pname in items_mt:
                     if not us_pid:
                         continue
                     vpid = existing_us_pmap.get(us_pid)
                     if vpid is not None and vpid in valid_lineup:
                         bridged_by_idx[idx_row] = vpid
                         bridged_vpid_counts[vpid] += 1
-                        continue
-                    if reep_index is not None and us_pid not in q_us_players:
-                        resolved = reep_index.resolve_1to1("player", "understat", us_pid, "opta")
-                        if resolved is not None:
-                            p_rid, opta_pid = resolved
-                            # P0-3 / PN-57: NEVER allow a Reep-created Opta key to act as an anchor for another Reep jump!
-                            if ("opta", opta_pid) in reep_created_players:
-                                continue
-                            vpid = opta_pmap.get(opta_pid)
-                            if vpid is not None and vpid in pitch_lineup:
-                                bridged_by_idx[idx_row] = vpid
-                                bridged_vpid_counts[vpid] += 1
-                                bridged_meta[idx_row] = (us_pid, vpid, p_rid, opta_pid, pname)
 
                 # Exclude ALL Phase-1 touched vega_pids (including 2-to-1 conflicted ones, P2-2!) from Phase 2 name fallback!
                 excluded_pool: set[int] = set(bridged_vpid_counts.keys())
@@ -4481,10 +4168,6 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                 for idx_row, vpid in bridged_by_idx.items():
                     if bridged_vpid_counts[vpid] == 1:
                         resolved_by_idx[idx_row] = vpid
-                        meta = bridged_meta.get(idx_row)
-                        if meta is not None and meta[0] not in claimed_us_player_keys:
-                            reep_player_claims.append(meta)
-                            claimed_us_player_keys.add(meta[0])
 
                 # Phase 2: Non-greedy name fallback on unbridged rows with bridged vega_pids REMOVED from pool!
                 fb_resolved: dict[int, int] = {}
@@ -4521,27 +4204,6 @@ def load_understat_asset(conn, asset_name: str, path: Path, *, reep_index=None) 
                         safe_smallint(cols["yellow_card"][idx_row]) if "yellow_card" in cols else None,
                         safe_smallint(cols["red_card"][idx_row]) if "red_card" in cols else None,
                     ))
-
-            if reep_index is not None and reep_player_claims:
-                for us_pid, vpid, p_rid, opta_pid, pname in reep_player_claims:
-                    claim = claim_reep_link(
-                        conn,
-                        entity_type="player",
-                        target_provider="understat",
-                        target_key=us_pid,
-                        entity_id=vpid,
-                        reep_id=p_rid,
-                        release_stamp=reep_index.stamp,
-                        release_sha256=reep_index.release_sha256,
-                        direction="forward",
-                        anchor_tier="tier0a",
-                        anchor_provider="opta",
-                        anchor_key=opta_pid,
-                        entity_name=pname,
-                        record_discrepancy_review=False,
-                    )
-                    if claim.claimed:
-                        existing_us_pmap[us_pid] = vpid
 
             if rows:
                 with conn.transaction():

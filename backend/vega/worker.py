@@ -1372,7 +1372,7 @@ class Worker:
                             # PN-98: Purge merged UEFA team agg.* rows strictly AFTER self.conn commits!
                             from .panna.reconcile import purge_merged_team_agg
 
-                            purge_merged_team_agg(self.conn, cc, dry_run=False, rebuild_historical=False)
+                            purge_merged_team_agg(self.conn, cc, dry_run=False)
 
                 self._daily_step(("sources",), now, run_sources)
             if stop():
@@ -1809,7 +1809,7 @@ class Worker:
                 NormalizedFamily(references=batch.references, unknown_paths=batch.unknown_paths),
                 family=family,
             )
-            # Sort groups by integer competition_season_id ascending (matching reconcile_matches & repair_duplicate_entities!)
+            # Sort groups by integer competition_season_id ascending (matching reconcile_matches & _execute_match_merges!)
             # so multi-edition calendars NEVER invert fixture_ed advisory lock order against Opta ingestion (40P01).
             ordered_groups = []
             for (competition, season), rows in groups.items():

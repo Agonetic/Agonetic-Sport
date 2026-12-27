@@ -1202,66 +1202,16 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             self.assertTrue(status_payload["sync_state"])
             self.assertIsInstance(status_payload["sync_state"][0]["rows_written"], int)
 
-            # --- PN-34: Deterministic arbitration of pending team reviews + permanent ignore in reconcile_teams ---
-            from vega.panna.reconcile import resolve_pending_team_reviews, reconcile_teams
-            # Seed 4 ambiguous review cases covering every rule branch:
+            # --- PN-34: a review closed as ignored stays ignored in the next reconcile_teams ---
+            from vega.panna.reconcile import reconcile_teams
             self.db.execute("INSERT INTO core.countries(code) VALUES ('SVN'), ('NED') ON CONFLICT DO NOTHING")
-            # 1) Curated D1 UEFA club (NK Maribor) with 2 candidates: PitchAPI-bound active id vs unlinked dup
-            t_maribor_pitch = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Maribor', 'SVN') RETURNING id").fetchone()[0]
-            t_maribor_dup = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('NK Maribor', 'SVN') RETURNING id").fetchone()[0]
             self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','p_maribor',%s)",
-                (t_maribor_pitch,),
+                """INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, reason, context, status)
+                   VALUES ('team', 'opta', 'opta_t_d7_amateur', 'Southall FC', 'AMBIGUOUS_TEAM_CANDIDATES', 'comps=FA_Cup; country=ENG', 'ignored')"""
             )
-            # 2) Curated CAF club (NEC FC) whose only candidate is European (NED) -> must CREATE, not cross-link!
-            t_nec_ned = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('NEC Nijmegen', 'NED') RETURNING id").fetchone()[0]
-            # 3) Youth/Reserve Top-10 Euro club -> must CREATE
-            # 4) D4+ amateur cup club -> must IGNORE and remain ignored on next reconcile_teams()
-            for pkey, pname, cands, ctx in (
-                ("4px9dur1rd4l660rv3ro7m6l6", "NK Maribor", [t_maribor_pitch, t_maribor_dup], "comps=Conference_League,Slovenian_Liga; country=SVN"),
-                ("7wmoofgmdh15v3hakw2oocw7o", "NEC FC", [t_nec_ned], "comps=CAF_Confederation_Cup; country=?"),
-                ("opta_t_psg_u21", "Paris Saint-Germain U21", [seed["t_psg"], t_maribor_dup], "comps=Coupe_de_France; country=FRA"),
-                ("opta_t_d7_amateur", "Southall FC", [t_maribor_dup, t_nec_ned], "comps=FA_Cup; country=ENG"),
-            ):
-                self.db.execute(
-                    """INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, context, status)
-                       VALUES ('team', 'opta', %s, %s, %s, 'AMBIGUOUS_TEAM_CANDIDATES', %s, 'pending')""",
-                    (pkey, pname, cands, ctx),
-                )
 
             self.db.execute("SET ROLE vega_collect")
             try:
-                arb = resolve_pending_team_reviews(self.db)
-                self.assertGreaterEqual(arb["linked"], 1)
-                self.assertGreaterEqual(arb["created"], 2)
-                self.assertGreaterEqual(arb["ignored"], 1)
-
-                # NK Maribor linked to PitchAPI candidate, NOT duplicate
-                maribor_linked = self.db.execute(
-                    "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND provider_key='4px9dur1rd4l660rv3ro7m6l6'"
-                ).fetchone()
-                self.assertEqual(maribor_linked[0], t_maribor_pitch)
-
-                # NEC FC (CAF) created as new distinct club, NOT linked to Dutch NEC Nijmegen
-                nec_linked = self.db.execute(
-                    "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND provider_key='7wmoofgmdh15v3hakw2oocw7o'"
-                ).fetchone()
-                self.assertIsNotNone(nec_linked)
-                self.assertNotEqual(nec_linked[0], t_nec_ned)
-
-                # PSG U21 created as distinct youth club
-                u21_linked = self.db.execute(
-                    "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND provider_key='opta_t_psg_u21'"
-                ).fetchone()
-                self.assertIsNotNone(u21_linked)
-                self.assertNotEqual(u21_linked[0], seed["t_psg"])
-
-                # Southall FC ignored -> no provider_ids row AND stays skipped on subsequent reconcile_teams()
-                self.assertIsNone(
-                    self.db.execute(
-                        "SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND provider_key='opta_t_d7_amateur'"
-                    ).fetchone()
-                )
                 lmap, tstats = reconcile_teams(
                     self.db,
                     [{"competition": "FA_Cup", "match_date": date(2025, 11, 20), "home_score": 0, "away_score": 3,
@@ -1317,13 +1267,12 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             finally:
                 self.db.execute("RESET ROLE")
 
-    def test_PN36_to_PN40_player_dedup_metrics_and_repair(self):
-        """PN-36..PN-40: two-pass global player reconciliation, Opta metric calibration, xmetrics guard, and prod dedup repair."""
+    def test_PN36_to_PN40_player_dedup_metrics_and_merged_players(self):
+        """PN-36..PN-40: two-pass global player reconciliation, Opta metric calibration, xmetrics guard, and merged players hidden by the API."""
         self._reset_data()
         seed = self._seed_pitchapi_world()
 
         from vega.panna import ingest as panna_ingest
-        from vega.panna.reconcile import repair_duplicate_players
         from vega.panna.sync import run_sync
         from vega.store import Store
 
@@ -1588,130 +1537,14 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     ).fetchone()
                 )
 
-                # --- PN-37 & PN-40: Production duplicate player repair (--mode repair-duplicate-players) ---
-                # Simulate the exact broken prod state: duplicate p_v* rows for Vitinha (shared match) & Hakimi (DOB match)
+                # --- PN-40: two rows merged into Vitinha and Hakimi ---
                 with self.db.transaction():
-                    # Remove clean op_vit link to simulate broken duplicate state
-                    self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND provider_key='op_vit'")
-                    dup_vit = self.db.execute("INSERT INTO core.players(name) VALUES ('Vitinha') RETURNING id").fetchone()[0]
+                    dup_vit = self.db.execute("INSERT INTO core.players(name, merged_into) VALUES ('Vitinha', %s) RETURNING id", (p_vit,)).fetchone()[0]
                     dup_hak = self.db.execute(
-                        "INSERT INTO core.players(name, birth_date, country_code) VALUES ('A. Hakimi', '1998-11-04', 'MAR') RETURNING id"
+                        "INSERT INTO core.players(name, birth_date, country_code, merged_into) VALUES ('A. Hakimi', '1998-11-04', 'MAR', %s) RETURNING id",
+                        (p_hak,),
                     ).fetchone()[0]
-                    self.db.execute(
-                        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','opta','op_vit',%s,true), ('player','opta','op_hak',%s,true)",
-                        (dup_vit, dup_hak),
-                    )
-                    # Duplicate rows on shared match m_lg1 AND move m_cup rows to dup_vit + add match_actions, opta extra, agg grades
-                    self.db.execute(
-                        "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025, %s, %s, %s, true, 17)",
-                        (m_lg1, seed["t_psg"], dup_vit),
-                    )
-                    self.db.execute(
-                        """INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, touches, passes_into_final_third)
-                           VALUES (2025, %s, %s, %s, 80, 133, 39)""",
-                        (m_lg1, seed["t_psg"], dup_vit),
-                    )
-                    self.db.execute(
-                        "UPDATE core.lineup_players SET player_id=%s WHERE season_id=2025 AND match_id=%s AND player_id=%s",
-                        (dup_vit, m_cup, p_vit),
-                    )
-                    self.db.execute(
-                        "UPDATE core.player_match_stats SET player_id=%s WHERE season_id=2025 AND match_id=%s AND player_id=%s",
-                        (dup_vit, m_cup, p_vit),
-                    )
-                    self.db.execute(
-                        "INSERT INTO core.opta_player_match_extra(season_id, match_id, team_id, player_id, final_third_entries) VALUES (2025, %s, %s, %s, 23)",
-                        (m_lg1, seed["t_psg"], dup_vit),
-                    )
-                    self.db.execute(
-                        "INSERT INTO core.match_actions(season_id, match_id, team_id, player_id, ordinal, type_code, minute) VALUES (2025, %s, %s, %s, 1, 1, 12)",
-                        (m_lg1, seed["t_psg"], dup_vit),
-                    )
-                    # Transfermarkt rows on dup_vit: non-conflicting contract/transfer/market_value/fact_observation MUST be preserved on p_vit (Codex #314),
-                    # while a conflicting contract on the same (team_id, start_date) is cleanly deduplicated under vega.allow_history_delete.
-                    self.db.execute(
-                        """INSERT INTO core.player_contracts(player_id, team_id, start_date, end_date, source, as_of)
-                           VALUES (%s, %s, '2024-07-01', '2029-06-30', 'transfermarkt', '2026-11-29'),
-                                  (%s, %s, '2024-07-01', '2029-06-30', 'transfermarkt', '2026-11-29'),
-                                  (%s, %s, '2022-07-01', '2024-06-30', 'transfermarkt', '2026-11-29')""",
-                        (p_vit, seed["t_psg"], dup_vit, seed["t_psg"], dup_vit, seed["t_roma"]),
-                    )
-                    self.db.execute(
-                        """INSERT INTO core.player_market_values(player_id, valued_at, value_eur, source, as_of)
-                           VALUES (%s, '2025-06-01', 60000000, 'transfermarkt', '2026-11-29')""",
-                        (dup_vit,),
-                    )
-                    self.db.execute(
-                        """INSERT INTO core.player_transfers(player_id, transfer_date, from_team_id, to_team_id, kind, source, as_of, source_key)
-                           VALUES (%s, '2022-07-01', %s, %s, 'transfer', 'transfermarkt', '2026-11-29', 'tm_tr_vit_1')""",
-                        (dup_vit, seed["t_roma"], seed["t_psg"]),
-                    )
-                    self.db.execute(
-                        """INSERT INTO core.player_fact_observations(source, source_player_id, player_id, source_url, observed_on, club_name)
-                           VALUES ('transfermarkt_snapshot', 'tm_snap_vit', %s, 'https://tm/vit', '2026-11-29', 'PSG')""",
-                        (dup_vit,),
-                    )
-                    # Phantom bench row (minutes_played IS NULL)
-                    self.db.execute(
-                        "INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, xg, xa) VALUES (2025, %s, %s, %s, 0.0, 0.0)",
-                        (m_lg1, seed["t_psg"], p_gul),
-                    )
-
-                # Seed stale agg.player_match_grades + agg.match_grade_arrivals as vega_calc to test exact 2-role separation!
-                with psycopg.connect(DSN, autocommit=True) as calc_db:
-                    calc_db.execute("SET ROLE vega_calc")
-                    with calc_db.transaction():
-                        run_id = calc_db.execute(
-                            """INSERT INTO agg.power_runs(kind, season_id, method_version, elo_initial, elo_k, elo_home_advantage,
-                                 regularisation_minutes, eligibility_minutes, total_weight, rate_weight, min_reference_matches, status)
-                               VALUES ('players', 2025, 'v9', 1500, 20, 60, 450, 900, 0.5, 0.5, 10, 'published') RETURNING id"""
-                        ).fetchone()[0]
-                        calc_db.execute(
-                            """INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
-                               VALUES (2025, %s, %s, 2025, %s, 'central_midfielder', 80, 3.56, 3.56, %s)""",
-                            (m_lg1, dup_vit, seed["t_psg"], run_id),
-                        )
-                        calc_db.execute(
-                            """INSERT INTO agg.match_grade_arrivals(season_id, match_id, stats_at, run_id, players)
-                               VALUES (2025, %s, now(), %s, 22)""",
-                            (m_lg1, run_id),
-                        )
-
-                    # Dry run must detect both pairs + phantom row and mutate NOTHING
-                    dry_rep = repair_duplicate_players(self.db, calc_conn=calc_db, dry_run=True)
-                    self.assertEqual(dry_rep["pairs_found"], 2, dry_rep)
-                    self.assertEqual(dry_rep["merged"], 0)
-                    self.assertEqual(dry_rep["phantom_pms_found"], 1)
-                    self.assertIsNotNone(self.db.execute("SELECT id FROM core.players WHERE id=%s", (dup_vit,)).fetchone())
-
-                    # Real repair must merge both cleanly with 0 FK errors across vega_collect + vega_calc roles
-                    real_rep = repair_duplicate_players(self.db, calc_conn=calc_db, dry_run=False)
-                    self.assertEqual(real_rep["merged"], 2, real_rep)
-                    self.assertEqual(real_rep["phantom_pms_deleted"], 1)
-                    self.assertGreaterEqual(real_rep["agg_rows_deleted"], 1)
-                    # Stale agg grade & arrival watermark cleaned
-                    self.assertIsNone(
-                        calc_db.execute(
-                            "SELECT 1 FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s",
-                            (m_lg1, dup_vit),
-                        ).fetchone()
-                    )
-                    self.assertIsNone(
-                        calc_db.execute(
-                            "SELECT 1 FROM agg.match_grade_arrivals WHERE season_id=2025 AND match_id=%s",
-                            (m_lg1,),
-                        ).fetchone()
-                    )
-
-                # Duplicates marked merged_into canonical PitchAPI players (193_player_merges.sql, zero FK delete scan)
-                self.assertEqual(
-                    self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_vit,)).fetchone(),
-                    (p_vit,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_hak,)).fetchone(),
-                    (p_hak,),
-                )
+                    self.db.execute("INSERT INTO core.player_native_aliases(player_id) VALUES (%s), (%s)", (dup_vit, dup_hak))
                 # Read API views exclude merged rows and api.internal_id follows merged_into (legacy p_v* URLs redirect!)
                 with psycopg.connect(DSN, autocommit=True) as read_db:
                     read_db.execute("SET ROLE vega_read")
@@ -1755,154 +1588,9 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.assertNotEqual(linked_after.get("op_hak_new_test"), dup_hak)
                 self.assertEqual(bio_stats["ambiguous_dob"], 0)
 
-                # Provider IDs rebound cleanly to canonical PitchAPI players
-                self.assertEqual(
-                    self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND provider_key='op_vit'").fetchone(),
-                    (p_vit,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND provider_key='op_hak'").fetchone(),
-                    (p_hak,),
-                )
-                # Shared match m_lg1 has ONLY 1 Vitinha row (PitchAPI intact: passes_into_final_third=23), Opta extra & actions repointed!
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND shirt_number=17", (m_lg1,)).fetchone()[0],
-                    1,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT passes_into_final_third FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_lg1, p_vit)).fetchone(),
-                    (23,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT final_third_entries FROM core.opta_player_match_extra WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_lg1, p_vit)).fetchone(),
-                    (23,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT player_id FROM core.match_actions WHERE season_id=2025 AND match_id=%s AND ordinal=1", (m_lg1,)).fetchone(),
-                    (p_vit,),
-                )
-                # Opta-only cup match moved to canonical p_vit!
-                self.assertIsNotNone(
-                    self.db.execute("SELECT 1 FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_cup, p_vit)).fetchone()
-                )
-                # Phantom bench row deleted!
-                self.assertIsNone(
-                    self.db.execute("SELECT 1 FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_lg1, p_gul)).fetchone()
-                )
-                # Codex #314: Non-conflicting Transfermarkt history rows on dup_vit were repointed to canonical p_vit!
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.player_contracts WHERE player_id=%s", (p_vit,)).fetchone()[0],
-                    2,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT value_eur FROM core.player_market_values WHERE player_id=%s AND valued_at='2025-06-01'", (p_vit,)).fetchone(),
-                    (60000000,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT source_key FROM core.player_transfers WHERE player_id=%s", (p_vit,)).fetchone(),
-                    ("tm_tr_vit_1",),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT source_player_id FROM core.player_fact_observations WHERE player_id=%s", (p_vit,)).fetchone(),
-                    ("tm_snap_vit",),
-                )
-
-                # Codex #315: Self-healing Step 7 agg.* cleanup even when pairs_found == 0!
-                with psycopg.connect(DSN, autocommit=True) as calc_db:
-                    calc_db.execute("SET ROLE vega_calc")
-                    with calc_db.transaction():
-                        calc_db.execute(
-                            """INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
-                               VALUES (2025, %s, %s, 2025, %s, 'central_midfielder', 80, 2.10, 2.10, %s)""",
-                            (m_lg1, dup_vit, seed["t_psg"], run_id),
-                        )
-                        calc_db.execute(
-                            "INSERT INTO agg.match_grade_arrivals(season_id, match_id, stats_at, run_id, players) VALUES (2025, %s, now(), %s, 22)",
-                            (m_lg1, run_id),
-                        )
-                    heal_rep = repair_duplicate_players(self.db, calc_conn=calc_db, dry_run=False)
-                    self.assertEqual(heal_rep["merged"], 0)
-                    self.assertGreaterEqual(heal_rep["agg_rows_deleted"], 1)
-                    self.assertIsNone(
-                        calc_db.execute("SELECT 1 FROM agg.player_match_grades WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_lg1, dup_vit)).fetchone()
-                    )
-                    self.assertIsNone(
-                        calc_db.execute("SELECT 1 FROM agg.match_grade_arrivals WHERE season_id=2025 AND match_id=%s", (m_lg1,)).fetchone()
-                    )
-
-                # Homonym mis-link reclaim (e.g. Marquinhos / Bruno Fernandes): canon PitchAPI player already holds a
-                # wrong homonym Opta key from ANOTHER club (so zero opta_lineup_details on this season/team!), while
-                # dup Opta-only player shares (match_id, team_id, shirt_number > 0) with canon.
-                with self.db.transaction():
-                    self.db.execute(
-                        "UPDATE core.provider_ids SET provider_key='op_wrong_homonym' WHERE entity_type='player' AND provider='opta' AND entity_id=%s",
-                        (p_kok,),
-                    )
-                    self.db.execute(
-                        "DELETE FROM core.opta_lineup_details WHERE season_id=2025 AND team_id=%s AND player_id=%s",
-                        (seed["t_psg"], p_kok),
-                    )
-                    # PN-46: strict _enrich_player_bio preserved PitchAPI's canonical name 'Jorge Resurrección'
-                    self.assertEqual(
-                        self.db.execute("SELECT name FROM core.players WHERE id=%s", (p_kok,)).fetchone()[0],
-                        "Jorge Resurrección",
-                    )
-                    dup_kok = self.db.execute("INSERT INTO core.players(name) VALUES ('Jorge Resurrección') RETURNING id").fetchone()[0]
-                    self.db.execute(
-                        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','opta','op_kok_real',%s,true)",
-                        (dup_kok,),
-                    )
-                    self.db.execute(
-                        "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025, %s, %s, %s, true, 6)",
-                        (m_lg1, seed["t_psg"], dup_kok),
-                    )
-                reclaim_dry = repair_duplicate_players(self.db, dry_run=True)
-                self.assertEqual(reclaim_dry["pairs_found"], 1, reclaim_dry)
-                self.assertEqual(reclaim_dry["by_reclaim"], 1, reclaim_dry)
-                reclaim_real = repair_duplicate_players(self.db, dry_run=False)
-                self.assertEqual(reclaim_real["merged"], 1, reclaim_real)
-                self.assertEqual(
-                    self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_kok,)).fetchone(),
-                    (p_kok,),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current", (p_kok,)).fetchone(),
-                    ("op_kok_real",),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.lineup_players WHERE season_id=2025 AND match_id=%s AND shirt_number=6", (m_lg1,)).fetchone()[0],
-                    1,
-                )
-                self.assertEqual(repair_duplicate_players(self.db, dry_run=True)["pairs_found"], 0)
-
-                # Step 2.6 negative guards: DOB conflict, positive shirt conflict, and canon ALREADY having opta_lineup_details on same (season, team) must NOT reclaim!
-                with self.db.transaction():
-                    dup_vit_dob_bad = self.db.execute(
-                        "INSERT INTO core.players(name, birth_date) VALUES ('Vitinha', '1995-01-01') RETURNING id"
-                    ).fetchone()[0]
-                    self.db.execute(
-                        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','opta','op_vit_bad_dob',%s,true)",
-                        (dup_vit_dob_bad,),
-                    )
-                    self.db.execute(
-                        "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025, %s, %s, %s, true, 17)",
-                        (m_lg1, seed["t_psg"], dup_vit_dob_bad),
-                    )
-                    # Same name but conflicting positive shirt (#99 vs #6) and canon already has opta_lineup_details on this team
-                    dup_kok_shirt_bad = self.db.execute("INSERT INTO core.players(name) VALUES ('Jorge Resurrección') RETURNING id").fetchone()[0]
-                    self.db.execute(
-                        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','opta','op_kok_bad_shirt',%s,true)",
-                        (dup_kok_shirt_bad,),
-                    )
-                    self.db.execute(
-                        "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025, %s, %s, %s, true, 99), (2025, %s, %s, %s, true, 99)",
-                        (m_lg1, seed["t_psg"], dup_kok_shirt_bad, m_lg2, seed["t_psg"], dup_kok_shirt_bad),
-                    )
-                self.assertEqual(repair_duplicate_players(self.db, dry_run=True)["pairs_found"], 0)
-
                 # Guard against shirt_number=0 false positives, single-initial collisions ("A. Tagybergen" vs "A. Marochkin"),
                 # and distinct full-first-name homonyms ("Abdulelah Al Khaibari" vs "Abdulmalik Al Khaibari")!
-                from vega.panna.reconcile import _player_names_compatible, unmerge_incompatible_merges
+                from vega.panna.reconcile import _player_names_compatible
                 self.assertFalse(_player_names_compatible("A. Tagybergen", "A. Marochkin", same_shirt=True))
                 self.assertFalse(_player_names_compatible("M. Veselji", "M. García", same_shirt=True))
                 self.assertFalse(_player_names_compatible("Argishti Petrosyan", "Grenik Petrosyan", same_shirt=True))
@@ -1910,47 +1598,12 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 self.assertTrue(_player_names_compatible("K. Mbappé", "Kylian Mbappé", same_shirt=False))
                 self.assertTrue(_player_names_compatible("Bruno Fernandes", "Bruno Miguel Borges Fernandes", same_shirt=False))
                 self.assertTrue(_player_names_compatible("Marquinhos", "Marquinhos", same_shirt=False))
-
-                with self.db.transaction():
-                    # Two unrelated players sharing shirt_number=0 on m_lg1 & m_lg2 must NEVER merge!
-                    p_kaz_canon = self.db.execute("INSERT INTO core.players(name) VALUES ('A. Marochkin') RETURNING id").fetchone()[0]
-                    p_kaz_other = self.db.execute("INSERT INTO core.players(name) VALUES ('A. Tagybergen') RETURNING id").fetchone()[0]
-                    self.db.execute(
-                        """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                           VALUES ('player','pitchapi','p_kaz001',%s,true), ('player','opta','op_kaz001',%s,true),
-                                  ('player','opta','op_kaz002',%s,true)""",
-                        (p_kaz_canon, p_kaz_canon, p_kaz_other),
-                    )
-                    for mid_zero in (m_lg1, m_lg2):
-                        self.db.execute(
-                            "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (2025, %s, %s, %s, true, 0), (2025, %s, %s, %s, true, 0)",
-                            (mid_zero, seed["t_psg"], p_kaz_canon, mid_zero, seed["t_psg"], p_kaz_other),
-                        )
-                self.assertEqual(repair_duplicate_players(self.db, dry_run=True)["pairs_found"], 0)
-
-                # Test unmerge_incompatible_merges safely rolls back bad merges while keeping valid merges (Vitinha, Hakimi, Koke)
-                with self.db.transaction():
-                    self.db.execute("UPDATE core.players SET merged_into=%s, updated_at=now() WHERE id=%s", (p_kaz_canon, p_kaz_other))
-                    self.db.execute(
-                        "INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source) VALUES ('player', %s, 'A. Tagybergen', 'a. tagybergen', 'source_spelling', 'opta') ON CONFLICT DO NOTHING",
-                        (p_kaz_canon,),
-                    )
-                unm_dry = unmerge_incompatible_merges(self.db, since="2020-01-01T00:00:00Z", dry_run=True)
-                self.assertEqual(unm_dry["found"], 1, unm_dry)
-                self.assertEqual(unm_dry["unmerged"], 0)
-                unm_real = unmerge_incompatible_merges(self.db, since="2020-01-01T00:00:00Z", dry_run=False)
-                self.assertEqual(unm_real["unmerged"], 1, unm_real)
-                self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_kaz_other,)).fetchone()[0])
-                # Valid merges (dup_vit -> p_vit, dup_hak -> p_hak, dup_kok -> p_kok) remain intact!
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_vit,)).fetchone(), (p_vit,))
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_hak,)).fetchone(), (p_hak,))
-                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (dup_kok,)).fetchone(), (p_kok,))
             finally:
                 self.db.execute("RESET ROLE")
 
-    def test_PN41_to_PN45_competitions_clubs_matches_bidirectional_and_repair(self):
+    def test_PN41_to_PN45_competitions_clubs_matches_bidirectional(self):
         """E2E tests for PN-41..PN-45: competition dedup, club anti-hijack, wider match windows,
-        bidirectional Store.save_matches, and full --mode repair-entities with vega_collect + vega_calc roles."""
+        and bidirectional Store.save_matches."""
         self._reset_data()
         seed = self._seed_pitchapi_world()
 
@@ -1959,8 +1612,6 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             reconcile_competitions,
             reconcile_matches,
             reconcile_teams,
-            repair_duplicate_entities,
-            repair_duplicate_players,
         )
         from vega.store import Store
 
@@ -2145,274 +1796,12 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         finally:
             self.db.execute("RESET ROLE")
 
-        # --- PN-45: Full repair_duplicate_entities (--dry-run + real) with vega_collect + vega_calc ---
-        # Seed exact production bugs:
-        # 1) Duplicate competition "LaLiga" (dup_comp_id -> canon_laliga_id) + empty dup "Bundesliga"
-        # 2) Hijacked PitchAPI club "Wolverhampton" (renamed "SC Wolves" with wrong Opta key + 0 shared matches)
-        #    and duplicate Opta-only club "Wolverhampton Wanderers FC" sharing 2 matches with Arsenal & Liverpool!
-        # 3) Unlinked duplicate club "Leicester City FC" (Opta-only) vs PitchAPI "Leicester City"
-        # 4) Duplicate matches:
-        #    - Wolves vs Arsenal (in dup comp & with dup Wolves) + Wolves vs Liverpool (UCL)
-        #    - Shifted LaLiga match (Elche vs Sevilla Dec 11 vs Dec 13)
-        # 5) Duplicate Wolves player unlocked ONLY AFTER Wolves & its match are merged!
-        with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ESP', 'Espagne') ON CONFLICT DO NOTHING")
-            run_id = self.db.execute(
-                "INSERT INTO agg.power_runs(kind, season_id, method_version, status) VALUES ('elo', 2025, 'test-v1', 'published') RETURNING id"
-            ).fetchone()[0]
-            # 1) Competitions: canonical LaLiga (PitchAPI with kind=NULL as in prod!) + duplicate LaLiga (Opta-only kind='league')
-            c_laliga_canon = self.db.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('LaLiga', 'ESP', NULL, 1) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition','pitchapi','l_ll_canon',%s,true)",
-                (c_laliga_canon,),
-            )
-            ed_ll_canon = self.db.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, 2025, '2025/2026') RETURNING id",
-                (c_laliga_canon,),
-            ).fetchone()[0]
-            c_laliga_dup = self.db.execute(
-                "INSERT INTO core.competitions(name, country_code, kind, tier) VALUES ('LaLiga', 'ESP', 'league', 1) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('competition','opta','La_Liga',%s,true)",
-                (c_laliga_dup,),
-            )
-            ed_ll_dup = self.db.execute(
-                "INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, 2025, '2025-2026') RETURNING id",
-                (c_laliga_dup,),
-            ).fetchone()[0]
-            # Seed agg rows on dup competition/edition to prove calc_conn cleans ON DELETE NO ACTION FKs!
-            self.db.execute(
-                "INSERT INTO agg.league_levels(competition_id, entry_level, level, teams, links, linked, run_id) VALUES (%s, 80.0, 80.0, 20, 10, true, %s)",
-                (c_laliga_dup, run_id),
-            )
-            self.db.execute(
-                "INSERT INTO agg.editions(competition_season_id, match_count, finished_count, collected_count, team_count) VALUES (%s, 1, 0, 0, 2)",
-                (ed_ll_dup,),
-            )
-
-            # 2) Hijacked Wolves (PitchAPI t_wol_canon renamed 'SC Wolves' with amateur Opta key, 0 shared matches)
-            t_wol_canon = self.db.execute(
-                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('SC Wolves', 'ENG', false) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('team','pitchapi','t_wol_pa',%s,true), ('team','opta','op_amateur_sc_wolves',%s,true)""",
-                (t_wol_canon, t_wol_canon),
-            )
-            self.db.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team',%s,'Wolverhampton','wolverhampton','source_spelling','pitchapi'),
-                          ('team',%s,'SC Wolves','sc wolves','official','opta')""",
-                (t_wol_canon, t_wol_canon),
-            )
-            t_wol_dup = self.db.execute(
-                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('Wolverhampton Wanderers FC', 'ENG', false) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team','opta','op_wol_real',%s,true)",
-                (t_wol_dup,),
-            )
-
-            # 3) Unlinked Leicester (PitchAPI without Opta key + Opta-only duplicate)
-            t_lei_canon = self.db.execute(
-                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('Leicester City', 'ENG', false) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team','pitchapi','t_lei_pa',%s,true)",
-                (t_lei_canon,),
-            )
-            t_lei_dup = self.db.execute(
-                "INSERT INTO core.teams(name, country_code, is_national) VALUES ('Leicester City FC', 'ENG', false) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('team','opta','op_lei_real',%s,true)",
-                (t_lei_dup,),
-            )
-
-            # 4) Seed duplicate matches for Wolves (2 overlapping PL matches -> proves schedule overlap >= 2!)
-            # Match A: Wolves vs Arsenal (2025-12-01, 1-2)
-            m_wol_ars_pa = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
-                   VALUES (%s, 2025, '2025-12-01', 'finished', %s, %s, 1, 2, 'pitchapi') RETURNING id""",
-                (seed["ed_epl"], t_wol_canon, seed["t_ars"]),
-            ).fetchone()[0]
-            m_wol_ars_op = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, home_score_ht, away_score_ht, source)
-                   VALUES (%s, 2025, '2025-12-01', 'finished', %s, %s, 1, 2, 0, 1, 'opta') RETURNING id""",
-                (seed["ed_epl"], t_wol_dup, seed["t_ars"]),
-            ).fetchone()[0]
-            # Match B: Liverpool vs Wolves (2025-12-08, 3-0)
-            m_liv_wol_pa = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
-                   VALUES (%s, 2025, '2025-12-08', 'finished', %s, %s, 3, 0, 'pitchapi') RETURNING id""",
-                (seed["ed_epl"], t_liv, t_wol_canon),
-            ).fetchone()[0]
-            m_liv_wol_op = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
-                   VALUES (%s, 2025, '2025-12-08', 'finished', %s, %s, 3, 0, 'opta') RETURNING id""",
-                (seed["ed_epl"], t_liv, t_wol_dup),
-            ).fetchone()[0]
-            # Match C: Shifted LaLiga match (in dup comp ed_ll_dup vs canon ed_ll_canon, 2 days apart!)
-            t_elche = self.db.execute("INSERT INTO core.teams(name, country_code, is_national) VALUES ('Elche CF', 'ESP', false) RETURNING id").fetchone()[0]
-            t_sev = self.db.execute("INSERT INTO core.teams(name, country_code, is_national) VALUES ('Sevilla FC', 'ESP', false) RETURNING id").fetchone()[0]
-            m_elche_pa = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
-                   VALUES (%s, 2025, '2026-12-13', 'not_started', %s, %s, 'pitchapi') RETURNING id""",
-                (ed_ll_canon, t_elche, t_sev),
-            ).fetchone()[0]
-            m_elche_op = self.db.execute(
-                """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
-                   VALUES (%s, 2025, '2026-12-11', 'not_started', %s, %s, 'opta') RETURNING id""",
-                (ed_ll_dup, t_elche, t_sev),
-            ).fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('match','pitchapi','m_wa_pa',%s,true), ('match','opta','op_wa',%s,true),
-                          ('match','pitchapi','m_lw_pa',%s,true), ('match','opta','op_lw',%s,true),
-                          ('match','pitchapi','m_el_pa',%s,true), ('match','opta','op_el',%s,true)""",
-                (m_wol_ars_pa, m_wol_ars_op, m_liv_wol_pa, m_liv_wol_op, m_elche_pa, m_elche_op),
-            )
-            # 5) Seed duplicate Wolves player (Cunha) + Opta match_actions & xMetrics on m_wol_ars_op!
-            p_cunha_pa = self.db.execute("INSERT INTO core.players(name) VALUES ('Matheus Cunha') RETURNING id").fetchone()[0]
-            p_cunha_op = self.db.execute("INSERT INTO core.players(name) VALUES ('Matheus Cunha') RETURNING id").fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('player','pitchapi','p_cunha_pa',%s,true), ('player','opta','op_cunha',%s,true)""",
-                (p_cunha_pa, p_cunha_op),
-            )
-            self.db.execute(
-                """INSERT INTO core.lineups(season_id, match_id, team_id, side, confirmed)
-                   VALUES (2025, %s, %s, 'home', true), (2025, %s, %s, 'home', true)""",
-                (m_wol_ars_pa, t_wol_canon, m_wol_ars_op, t_wol_dup),
-            )
-            self.db.execute(
-                """INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
-                   VALUES (2025, %s, %s, %s, true, 10), (2025, %s, %s, %s, true, 10)""",
-                (m_wol_ars_pa, t_wol_canon, p_cunha_pa, m_wol_ars_op, t_wol_dup, p_cunha_op),
-            )
-            self.db.execute(
-                """INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches)
-                   VALUES (2025, %s, %s, %s, 90, 1, 55), (2025, %s, %s, %s, 90, 1, 55)""",
-                (m_wol_ars_pa, t_wol_canon, p_cunha_pa, m_wol_ars_op, t_wol_dup, p_cunha_op),
-            )
-            self.db.execute(
-                """INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id, xg, xa)
-                   VALUES (2025, %s, %s, %s, 0.72, 0.21)""",
-                (m_wol_ars_op, t_wol_dup, p_cunha_op),
-            )
-            self.db.execute(
-                """INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, type_code, team_id, player_id, minute, second, x, y)
-                   VALUES (2025, %s, 1, 9001, 16, %s, %s, 42, 10, 91.5, 48.0)""",
-                (m_wol_ars_op, t_wol_dup, p_cunha_op),
-            )
-            # Also seed an agg.match_grade_arrivals / agg.team_elo row on dup match/team to verify calc_conn cleans them
-            self.db.execute(
-                "INSERT INTO agg.match_grade_arrivals(season_id, match_id, stats_at, run_id, players) VALUES (2025, %s, now(), %s, 22)",
-                (m_wol_ars_op, run_id),
-            )
-            self.db.execute(
-                "INSERT INTO agg.team_elo(match_id, team_id, season_id, elo_before, elo_after, expected, result, run_id) VALUES (%s, %s, 2025, 1500.0, 1495.0, 0.5, 0, %s)",
-                (m_wol_ars_op, t_wol_dup, run_id),
-            )
-
-        # Execute repair_duplicate_entities with separate vega_collect & vega_calc connections (EXACT prod setup!)
-        with psycopg.connect(DSN, autocommit=True) as collect_conn, psycopg.connect(DSN, autocommit=True) as calc_conn:
-            collect_conn.execute("SET ROLE vega_collect")
-            calc_conn.execute("SET ROLE vega_calc")
-            try:
-                dry = repair_duplicate_entities(collect_conn, calc_conn=calc_conn, dry_run=True)
-                self.assertEqual(dry["competitions_found"], 1, dry)
-                self.assertEqual(dry["teams_found"], 2, dry)
-                self.assertEqual(dry["teams_hijacked_found"], 1, dry)
-                self.assertEqual(dry["matches_found"], 3, dry)
-                self.assertEqual(dry["competitions_merged"], 0)
-                self.assertEqual(dry["teams_merged"], 0)
-                self.assertEqual(dry["matches_merged"], 0)
-
-                real = repair_duplicate_entities(collect_conn, calc_conn=calc_conn, dry_run=False)
-                self.assertEqual(real["competitions_merged"], 1, real)
-                self.assertEqual(real["teams_merged"], 2, real)
-                self.assertEqual(real["teams_unhijacked"], 1, real)
-                self.assertEqual(real["matches_merged"], 3, real)
-
-                # Replay dry-run is cleanly 0!
-                after_dry = repair_duplicate_entities(collect_conn, calc_conn=calc_conn, dry_run=True)
-                self.assertEqual(after_dry["competitions_found"], 0, after_dry)
-                self.assertEqual(after_dry["teams_found"], 0, after_dry)
-                self.assertEqual(after_dry["matches_found"], 0, after_dry)
-
-                # Now run repair_duplicate_players -> unlocks & merges Matheus Cunha cleanly!
-                p_real = repair_duplicate_players(collect_conn, calc_conn=calc_conn, dry_run=False)
-                self.assertEqual(p_real["merged"], 1, p_real)
-                self.assertEqual(repair_duplicate_players(collect_conn, calc_conn=calc_conn, dry_run=True)["pairs_found"], 0)
-            finally:
-                collect_conn.execute("RESET ROLE")
-                calc_conn.execute("RESET ROLE")
-
-        # Verify final post-repair database state!
-        # 1) Duplicate LaLiga competition deleted, canonical LaLiga now holds Opta 'La_Liga' key!
-        self.assertIsNone(self.db.execute("SELECT 1 FROM core.competitions WHERE id=%s", (c_laliga_dup,)).fetchone())
-        self.assertEqual(
-            self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='competition' AND provider='opta' AND provider_key='La_Liga'").fetchone(),
-            (c_laliga_canon,),
-        )
-        # 2) Wolves un-hijacked, real name restored, Leicester merged, legacy IDs redirect via api.internal_id!
-        self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id=%s", (t_wol_canon,)).fetchone()[0], "Wolverhampton Wanderers FC")
-        self.assertEqual(self.db.execute("SELECT merged_into FROM core.teams WHERE id=%s", (t_wol_dup,)).fetchone(), (t_wol_canon,))
-        self.assertEqual(self.db.execute("SELECT merged_into FROM core.teams WHERE id=%s", (t_lei_dup,)).fetchone(), (t_lei_canon,))
-        self.assertEqual(
-            self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND entity_id=%s AND is_current", (t_wol_canon,)).fetchone(),
-            ("op_wol_real",),
-        )
-        wol_dup_pub = self.db.execute("SELECT api.public_id('team', %s)", (t_wol_dup,)).fetchone()[0]
-        self.assertEqual(self.db.execute("SELECT api.internal_id('team', %s)", (wol_dup_pub,)).fetchone()[0], t_wol_canon)
-        # 3) All 3 duplicate matches deleted, Opta match keys & match_actions & xMetrics moved onto canonical PitchAPI matches!
-        for dup_m in (m_wol_ars_op, m_liv_wol_op, m_elche_op):
-            self.assertIsNone(self.db.execute("SELECT 1 FROM core.matches WHERE id=%s", (dup_m,)).fetchone())
-        self.assertEqual(
-            self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='op_wa'").fetchone(),
-            (m_wol_ars_pa,),
-        )
-        self.assertEqual(
-            self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='op_el'").fetchone(),
-            (m_elche_pa,),
-        )
-        # Opta match_actions and xMetrics preserved on canonical match & canonical player!
-        self.assertEqual(
-            self.db.execute("SELECT team_id, player_id FROM core.match_actions WHERE season_id=2025 AND match_id=%s", (m_wol_ars_pa,)).fetchone(),
-            (t_wol_canon, p_cunha_pa),
-        )
-        self.assertAlmostEqual(
-            self.db.execute("SELECT xg FROM core.opta_player_xmetrics WHERE season_id=2025 AND match_id=%s AND player_id=%s", (m_wol_ars_pa, p_cunha_pa)).fetchone()[0],
-            0.72,
-            places=2,
-        )
-        self.assertEqual(
-            self.db.execute("SELECT count(*) FROM core.lineup_players WHERE season_id=2025 AND match_id=%s", (m_wol_ars_pa,)).fetchone()[0],
-            1,
-        )
-        self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_cunha_op,)).fetchone(), (p_cunha_pa,))
-        # Stale agg rows purged cleanly
-        self.assertEqual(self.db.execute("SELECT count(*) FROM agg.team_elo WHERE team_id=%s", (t_wol_dup,)).fetchone()[0], 0)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM agg.league_levels WHERE competition_id=%s", (c_laliga_dup,)).fetchone()[0], 0)
-
         # --- Hardening regressions (Astra + Fable + Codex review findings) ---
         from vega.panna.reconcile import _name_keys
         # 1) SC Wolves / AFC Liverpool must NEVER leak aliases to Wolverhampton / Liverpool
         self.assertNotIn("wolverhamptonwanderers", _name_keys("SC Wolves")[0])
         self.assertNotIn("liverpoolfc", _name_keys("AFC Liverpool")[0])
-        # 2) repair_duplicate_entities(dry_run=False) as vega_collect WITHOUT calc_conn must fail fast!
-        with psycopg.connect(DSN, autocommit=True) as collect_only:
-            collect_only.execute("SET ROLE vega_collect")
-            try:
-                with self.assertRaisesRegex(RuntimeError, "CALC_CONN_REQUIRED_FOR_AGG_CLEANUP"):
-                    repair_duplicate_entities(collect_only, calc_conn=None, dry_run=False)
-            finally:
-                collect_only.execute("RESET ROLE")
-        # 3) Store._match_opta_only_match must NOT attach a new upcoming match to a finished match 18 days earlier!
+        # 2) Store._match_opta_only_match must NOT attach a new upcoming match to a finished match 18 days earlier!
         with self.db.transaction():
             m_fin_18d = self.db.execute(
                 """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
@@ -2645,232 +2034,9 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             self.db.execute("RESET ROLE")
 
     # ------------------------------------------------------------------
-    # PN-47: Player un-hijack with hijacker isolation + slot equivalence + brother veto
+    # PN-48: PitchAPI-vs-PitchAPI duplicate match prevention & historical redirects
     # ------------------------------------------------------------------
-    def test_pn47_player_unhijack_isolation_and_brother_veto(self):
-        from vega.panna.reconcile import repair_duplicate_players
-
-        self._reset_data()
-        seed = self._seed_pitchapi_world()
-        with self.db.transaction():
-            self.db.execute("INSERT INTO core.countries(code, name_fr) VALUES ('EGY', 'Égypte'), ('KSA', 'Arabie saoudite') ON CONFLICT DO NOTHING")
-            t_liv = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Liverpool FC', 'ENG') RETURNING id").fetchone()[0]
-            t_masry = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Al Masry SC', 'EGY') RETURNING id").fetchone()[0]
-            t_nantes = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('FC Nantes', 'FRA') RETURNING id").fetchone()[0]
-            t_riyadh = self.db.execute("INSERT INTO core.teams(name, country_code) VALUES ('Al Riyadh SC', 'KSA') RETURNING id").fetchone()[0]
-
-            # 1) Hijacked Mohamed Salah (p_salah_pa overwritten by Salah Mohsen + polluted with 2 Al Masry Opta matches!)
-            p_salah_pa = self.db.execute(
-                "INSERT INTO core.players(name, birth_date, country_code, height_cm) VALUES ('Salah Mohsen', '1998-09-01', 'EGY', 184) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('player','pitchapi','p_1reWwN',%s,true), ('player','opta','op_salah_mohsen',%s,true)""",
-                (p_salah_pa, p_salah_pa),
-            )
-            self.db.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('player', %s, 'Mohamed Salah', 'mohamed salah', 'source_spelling', 'pitchapi'),
-                          ('player', %s, 'Salah Mohsen', 'salah mohsen', 'source_spelling', 'opta')""",
-                (p_salah_pa, p_salah_pa),
-            )
-            p_salah_dup = self.db.execute(
-                "INSERT INTO core.players(name, birth_date, country_code, height_cm) VALUES ('Mohamed Salah', '1992-06-15', 'EGY', 175) RETURNING id"
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','opta','op_mo_salah',%s,true)",
-                (p_salah_dup,),
-            )
-
-            # 3 Liverpool matches (PitchAPI on p_salah_pa + Opta on p_salah_dup, exact same shirt #11, starter, 90 min!)
-            liv_mids = []
-            for d_off in (1, 8, 15):
-                mid = self.db.execute(
-                    """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
-                       VALUES (%s, 2025, %s, 'finished', %s, %s, 'pitchapi') RETURNING id""",
-                    (seed["ed_epl"], date(2025, 9, d_off), t_liv, seed["t_ars"]),
-                ).fetchone()[0]
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','pitchapi',%s,%s,true), ('match','opta',%s,%s,true)",
-                    (f"m_liv_pa_{d_off}", mid, f"op_liv_{d_off}", mid),
-                )
-                self.db.execute("INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s, 'lineups', 'pitchapi')", (mid,))
-                self.db.execute(
-                    """INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, shirt_number, is_starter)
-                       VALUES (2025, %s, %s, %s, 11, true), (2025, %s, %s, %s, 11, true)""",
-                    (mid, t_liv, p_salah_pa, mid, t_liv, p_salah_dup),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025, %s, %s, %s, 90)",
-                    (mid, t_liv, p_salah_dup),
-                )
-                self.db.execute(
-                    """INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, xg)
-                       VALUES (2025, %s, %s, %s, 90, 1, NULL), (2025, %s, %s, %s, 90, 1, 0.72)""",
-                    (mid, t_liv, p_salah_pa, mid, t_liv, p_salah_dup),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id, xg) VALUES (2025, %s, %s, %s, 0.72)",
-                    (mid, t_liv, p_salah_dup),
-                )
-                liv_mids.append(mid)
-
-            # 2 Al Masry SC Opta-only CAF matches currently polluting p_salah_pa!
-            masry_mids = []
-            for d_off in (3, 10):
-                mid = self.db.execute(
-                    """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
-                       VALUES (%s, 2025, %s, 'finished', %s, %s, 'opta') RETURNING id""",
-                    (seed["ed_epl"], date(2025, 10, d_off), t_masry, seed["t_ars"]),
-                ).fetchone()[0]
-                self.db.execute(
-                    "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','opta',%s,%s,true)",
-                    (f"op_masry_{d_off}", mid),
-                )
-                self.db.execute("INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s, 'lineups', 'opta'), (%s, 'player_stats', 'opta')", (mid, mid))
-                self.db.execute(
-                    "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, shirt_number, is_starter) VALUES (2025, %s, %s, %s, 9, true)",
-                    (mid, t_masry, p_salah_pa),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025, %s, %s, %s, 85)",
-                    (mid, t_masry, p_salah_pa),
-                )
-                self.db.execute(
-                    "INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, xg) VALUES (2025, %s, %s, %s, 85, 1, 0.55)",
-                    (mid, t_masry, p_salah_pa),
-                )
-                self.db.execute(
-                    "INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id, xg) VALUES (2025, %s, %s, %s, 0.55)",
-                    (mid, t_masry, p_salah_pa),
-                )
-                self.db.execute(
-                    "INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, player_id, event_id, type_code, minute, x, y) VALUES (2025, %s, 1, %s, %s, %s, 1, 10, 50.0, 50.0)",
-                    (mid, t_masry, p_salah_pa, 9000 + d_off),
-                )
-                masry_mids.append(mid)
-
-            # 2) Transliteration duplicate: Ali Youssef (PitchAPI) vs Ali Youssif (Opta) on 2 Nantes matches #24
-            p_yous_pa = self.db.execute("INSERT INTO core.players(name) VALUES ('Ali Youssef') RETURNING id").fetchone()[0]
-            p_yous_op = self.db.execute("INSERT INTO core.players(name) VALUES ('Ali Youssif') RETURNING id").fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','pitchapi','p_2zmGFX',%s,true), ('player','opta','op_youssif',%s,true)",
-                (p_yous_pa, p_yous_op),
-            )
-            for d_off in (5, 12):
-                mid = self.db.execute(
-                    "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2025, %s, 'finished', %s, %s, 'pitchapi') RETURNING id",
-                    (seed["ed_epl"], date(2025, 11, d_off), t_nantes, seed["t_ars"]),
-                ).fetchone()[0]
-                self.db.execute(
-                    "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, shirt_number, is_starter) VALUES (2025, %s, %s, %s, 24, true), (2025, %s, %s, %s, 24, true)",
-                    (mid, t_nantes, p_yous_pa, mid, t_nantes, p_yous_op),
-                )
-
-            # 3) Brother/teammate HARD VETO: Abdulelah Al Khaibari (#8) vs Abdulmalik Al Khaibari (#33) co-listed on same Al Riyadh Opta sheet!
-            p_abdulmalik = self.db.execute("INSERT INTO core.players(name) VALUES ('Abdulmalik Al Khaibari') RETURNING id").fetchone()[0]
-            p_abdulelah = self.db.execute("INSERT INTO core.players(name) VALUES ('Abdulelah Al Khaibari') RETURNING id").fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('player','pitchapi','p_2SFz1a',%s,true), ('player','opta','op_abdulelah',%s,true)",
-                (p_abdulelah, p_abdulelah),
-            )
-            m_riyadh = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2025, '2025-11-20', 'finished', %s, %s, 'pitchapi') RETURNING id",
-                (seed["ed_epl"], t_riyadh, seed["t_ars"]),
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, shirt_number, is_starter) VALUES (2025, %s, %s, %s, 8, true), (2025, %s, %s, %s, 33, false)",
-                (m_riyadh, t_riyadh, p_abdulelah, m_riyadh, t_riyadh, p_abdulmalik),
-            )
-            self.db.execute(
-                "INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played) VALUES (2025, %s, %s, %s, 90), (2025, %s, %s, %s, 0)",
-                (m_riyadh, t_riyadh, p_abdulelah, m_riyadh, t_riyadh, p_abdulmalik),
-            )
-
-        with psycopg.connect(DSN, autocommit=True) as calc_conn:
-            calc_conn.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
-                dry = repair_duplicate_players(self.db, calc_conn=calc_conn, dry_run=True)
-                self.assertEqual(dry["unhijack_found"], 1)
-                self.assertEqual(dry["pairs_found"], 2)  # Salah + Ali Youssif; NEVER Al Khaibari!
-
-                res = repair_duplicate_players(self.db, calc_conn=calc_conn, dry_run=False)
-                self.assertEqual(res["unhijack_repaired"], 1)
-                self.assertEqual(res["merged"], 2)
-
-                # Verify Mohamed Salah (p_salah_pa) restored cleanly with 0 Al Masry matches!
-                self.assertEqual(
-                    self.db.execute("SELECT name, birth_date FROM core.players WHERE id=%s", (p_salah_pa,)).fetchone(),
-                    ("Mohamed Salah", date(1992, 6, 15)),
-                )
-                self.assertEqual(
-                    self.db.execute(
-                        "SELECT provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current",
-                        (p_salah_pa,),
-                    ).fetchone()[0],
-                    "op_mo_salah",
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.lineup_players WHERE player_id=%s AND team_id=%s", (p_salah_pa, t_masry)).fetchone()[0],
-                    0,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.opta_player_xmetrics WHERE player_id=%s AND team_id=%s", (p_salah_pa, t_liv)).fetchone()[0],
-                    3,
-                )
-                # Verify Salah Mohsen isolated onto a clean new player row holding ALL 2 Al Masry matches + actions!
-                h_pid = self.db.execute(
-                    "SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND provider_key='op_salah_mohsen' AND is_current"
-                ).fetchone()[0]
-                self.assertNotIn(h_pid, (p_salah_pa, p_salah_dup))
-                self.assertEqual(
-                    self.db.execute("SELECT name, birth_date FROM core.players WHERE id=%s", (h_pid,)).fetchone(),
-                    ("Salah Mohsen", date(1998, 9, 1)),
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.lineup_players WHERE player_id=%s AND team_id=%s", (h_pid, t_masry)).fetchone()[0],
-                    2,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.match_actions WHERE player_id=%s AND team_id=%s", (h_pid, t_masry)).fetchone()[0],
-                    2,
-                )
-                # Verify redirect & api.search cleanliness (merged player excluded even via entity_names, Salah Mohsen alias removed from Salah!)
-                self.assertEqual(
-                    self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_salah_dup,)).fetchone()[0],
-                    p_salah_pa,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_yous_op,)).fetchone()[0],
-                    p_yous_pa,
-                )
-                # Verify Al Khaibari brothers stayed distinct!
-                self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_abdulelah,)).fetchone()[0])
-                self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_abdulmalik,)).fetchone()[0])
-
-                # Second dry-run MUST be 0/0!
-                dry2 = repair_duplicate_players(self.db, calc_conn=calc_conn, dry_run=True)
-                self.assertEqual(dry2["unhijack_found"], 0)
-                self.assertEqual(dry2["pairs_found"], 0)
-            finally:
-                self.db.execute("RESET ROLE")
-
-        # Verify api.search excludes merged players on entity_names branch AND does not leak Salah Mohsen on p_salah_pa!
-        self.assertEqual(
-            self.db.execute("SELECT count(*) FROM api.search WHERE entity_type='player' AND entity_id=%s", (p_salah_dup,)).fetchone()[0],
-            0,
-        )
-        self.assertEqual(
-            self.db.execute("SELECT count(*) FROM api.search WHERE entity_type='player' AND entity_id=%s AND normalized='salah mohsen'", (p_salah_pa,)).fetchone()[0],
-            0,
-        )
-
-    # ------------------------------------------------------------------
-    # PN-48: PitchAPI-vs-PitchAPI duplicate match prevention, Stage 3a repair, & historical redirects
-    # ------------------------------------------------------------------
-    def test_pn48_pitchapi_duplicate_matches_prevention_redirects_and_stage3a(self):
-        from vega.panna.reconcile import repair_duplicate_entities
+    def test_pn48_pitchapi_duplicate_matches_prevention_and_redirects(self):
         from vega.store import Store
 
         self._reset_data()
@@ -2937,73 +2103,18 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         finally:
             self.db.execute("RESET ROLE")
 
-        # 2) Stage 3a in repair_duplicate_entities: PitchAPI-vs-PitchAPI + blocked Opta + keyless archive + redirects!
-        with self.db.transaction():
-            # Saudi mirror: 2 identical PitchAPI rows + 1 Opta row on same day -> MUST collapse to 1 row in ONE run!
-            m_s1 = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2025, '2026-04-10', 'not_started', %s, %s, 'pitchapi') RETURNING id",
-                (seed["ed_epl"], seed["t_ars"], seed["t_psg"]),
-            ).fetchone()[0]
-            m_s2 = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2025, '2026-04-10', 'not_started', %s, %s, 'pitchapi') RETURNING id",
-                (seed["ed_epl"], seed["t_ars"], seed["t_psg"]),
-            ).fetchone()[0]
-            m_so = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2025, '2026-04-10', 'not_started', %s, %s, 'opta') RETURNING id",
-                (seed["ed_epl"], seed["t_ars"], seed["t_psg"]),
-            ).fetchone()[0]
-            self.db.execute(
-                """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
-                   VALUES ('match','pitchapi','m_saudi_1',%s,true), ('match','pitchapi','m_saudi_2',%s,true), ('match','opta','op_saudi_1',%s,true)""",
-                (m_s1, m_s2, m_so),
-            )
-            # Keyless archive row vs PitchAPI row on same day with exact score -> collapses to PitchAPI winner!
-            m_arch = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source) VALUES (%s, 2025, '2026-03-01', 'finished', %s, %s, 2, 0, 'pitchapi') RETURNING id",
-                (seed["ed_epl"], seed["t_ars"], seed["t_psg"]),
-            ).fetchone()[0]
-            m_arch_pa = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source) VALUES (%s, 2025, '2026-03-01', 'finished', %s, %s, 2, 0, 'pitchapi') RETURNING id",
-                (seed["ed_epl"], seed["t_ars"], seed["t_psg"]),
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','pitchapi','m_arch_pa',%s,true)",
-                (m_arch_pa,),
-            )
-
-        with psycopg.connect(DSN, autocommit=True) as calc_conn:
-            calc_conn.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
-                res = repair_duplicate_entities(self.db, calc_conn=calc_conn, dry_run=False)
-                self.assertEqual(res["pitch_dup_matches_merged"], 2)  # m_s2 -> m_s1 and m_arch -> m_arch_pa
-                self.assertEqual(res["matches_merged"], 1)  # m_so -> m_s1 unlocked in the SAME pass!
-                # Verify 1 single Saudi match remains with both PitchAPI keys + Opta key
-                self.assertEqual(
-                    self.db.execute("SELECT count(*) FROM core.matches WHERE match_date='2026-04-10' AND home_team_id=%s", (seed["t_ars"],)).fetchone()[0],
-                    1,
-                )
-                self.assertEqual(
-                    self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='op_saudi_1'").fetchone()[0],
-                    m_s1,
-                )
-                dry2 = repair_duplicate_entities(self.db, calc_conn=calc_conn, dry_run=True)
-                self.assertEqual(dry2["pitch_dup_matches_found"], 0)
-                self.assertEqual(dry2["matches_found"], 0)
-            finally:
-                self.db.execute("RESET ROLE")
-
-        # Verify historical PitchAPI key AND retired m_v* native ID both resolve via api.internal_id under vega_read!
+        # 2) A historical PitchAPI key AND a retired m_v* native ID both resolve via api.internal_id under vega_read!
+        self.db.execute("INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (9_000_001, %s)", (canon_m,))
         with psycopg.connect(DSN, autocommit=True) as read_conn:
             read_conn.execute("SET ROLE vega_read")
-            self.assertEqual(read_conn.execute("SELECT api.internal_id('match', 'm_saudi_2')").fetchone()[0], m_s1)
-            self.assertEqual(read_conn.execute("SELECT api.internal_id('match', %s)", (f"m_v{m_so:07d}",)).fetchone()[0], m_s1)
+            self.assertEqual(read_conn.execute("SELECT api.internal_id('match', 'm_dup_b')").fetchone()[0], canon_m)
+            self.assertEqual(read_conn.execute("SELECT api.internal_id('match', 'm_v9000001')").fetchone()[0], canon_m)
 
     # ------------------------------------------------------------------
     # PN-49: Tier 5 edition regularity sweep for long-range reschedules (> 21d) + split/cup/suspended guards
     # ------------------------------------------------------------------
     def test_pn49_long_range_reschedule_tier5_regularity_and_split_guard(self):
-        from vega.panna.reconcile import reconcile_matches, repair_duplicate_entities
+        from vega.panna.reconcile import reconcile_matches
 
         self._reset_data()
         seed = self._seed_pitchapi_world()
@@ -3106,32 +2217,6 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE competition_season_id=%s", (ed_split,)).fetchone()[0], 2)
         finally:
             self.db.execute("RESET ROLE")
-
-        # Also verify repair_duplicate_entities Stage 3b Tier 5 merges an already-existing 56-day duplicate in a regular edition!
-        with self.db.transaction():
-            self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='op_ned_m_0_1'")
-            self.db.execute("UPDATE core.matches SET match_date='2026-12-12', source='pitchapi' WHERE id=%s", (m_twente_pa,))
-            m_twente_op = self.db.execute(
-                "INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source) VALUES (%s, 2026, '2027-02-06', 'not_started', %s, %s, 'opta') RETURNING id",
-                (ed_ned, teams[0], teams[1]),
-            ).fetchone()[0]
-            self.db.execute(
-                "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match','opta','op_ned_m_0_1',%s,true)",
-                (m_twente_op,),
-            )
-
-        with psycopg.connect(DSN, autocommit=True) as calc_conn:
-            calc_conn.execute("SET ROLE vega_calc")
-            self.db.execute("SET ROLE vega_collect")
-            try:
-                res = repair_duplicate_entities(self.db, calc_conn=calc_conn, dry_run=False)
-                self.assertEqual(res["matches_merged"], 1)
-                self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE competition_season_id=%s", (ed_ned,)).fetchone()[0], 30)
-                self.assertEqual(self.db.execute("SELECT match_date FROM core.matches WHERE id=%s", (m_twente_pa,)).fetchone()[0], date(2027, 2, 6))
-                # Split edition stays untouched (2 matches)
-                self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE competition_season_id=%s", (ed_split,)).fetchone()[0], 2)
-            finally:
-                self.db.execute("RESET ROLE")
 
     def test_pn52_dual_pitchapi_keys_migration197_and_prevention(self):
         """PN-52: Dual PitchAPI keys (P_vs_PO & hijacked PO_vs_PO), Migration 197 historical player redirects, and loader prevention."""

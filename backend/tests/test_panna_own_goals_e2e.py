@@ -202,25 +202,17 @@ class OwnGoalsTest(OptaFilesCase):
         self.sync(events=events, shots=shots)
         self.assertEqual(([m for _t, m, _p, _w in self.events(mid)], self.goals(mid)[-1]), (order, (106, H, "a1", True)))
 
-    def test_every_other_writer_keeps_the_credit(self):
-        """PN-146: the comparison with the file, the replay of a match's facts, the repair of the halves."""
+    def test_the_repair_of_the_halves_keeps_the_credit(self):
+        """PN-146."""
         from vega.panna.halves import repair_opta_halves
-        from vega.panna.ingest import repair_opta_events
-        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
 
         mid, score = self.match("om", score=(2, 1)), self.match("score", score=(0, 1), days=400)
         self.sync(events=[*self.EVENTS, goal("score", 30, H, "h1")], shots=self.SHOTS)
-        events, shots = self.dir / "run1/opta_events.parquet", self.dir / "run1/opta_shot_events.parquet"
-        credited = (self.CREDITED, [(30, A, "h1", True)])
         before = self.state(mid, score)
-        self.assertEqual(repair_opta_events(self.db, events)["matches_repaired"], 0)
+        self.assertEqual((self.goals(mid), self.goals(score)), (self.CREDITED, [(30, A, "h1", True)]))
         raw = raw_file(self.dir / "events_Ligue_1.parquet", [("other", 9, CARD, 1, 20, 0, H, "h1")])
         self.assertEqual(repair_opta_halves(self.db, [raw])["matches"], 0)
         self.assertEqual(self.state(mid, score), before)
-        _replay_opta_match_facts_from_parquets(
-            self.db, [(2026, mid, "om"), (2026, score, "score")], replay_actions=False, replay_events=True, replay_shots=True, allow_remote=False,
-            opta_events_path=events, opta_shot_events_path=shots)
-        self.assertEqual((self.goals(mid), self.goals(score)), credited)
 
     def test_the_separation_of_two_players_writes_each_goal_once(self):
         """PN-146: h_pid already holds his own goal; the pair's rows come back from the file, uncredited."""

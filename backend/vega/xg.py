@@ -374,43 +374,7 @@ def refresh(conn, season):
             conn.execute("DELETE FROM agg.shot_xg")
         else:
             conn.execute("DELETE FROM agg.shot_xg WHERE season_id = %s", (scope,))
-        written = conn.execute(SCORE, params).rowcount  # a shot gone from another season: prune_orphan_shot_xg()
+        written = conn.execute(SCORE, params).rowcount
         conn.execute("DELETE FROM agg.xg_models m WHERE NOT EXISTS (SELECT 1 FROM agg.shot_xg x WHERE x.model_id = m.id) AND m.id <> %s", (model[0],))
     return written
 
-
-def prune_orphan_shot_xg(conn, *, chunk_size: int = 200) -> int:
-    """Bounded LIMIT-chunked PK-ordered deletion of cross-season orphan `agg.shot_xg` rows (PN-80 / P2-5a / R2-P2-2b)."""
-    has_agg = bool(
-        conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'agg' AND has_schema_privilege(oid, 'USAGE'))"
-        ).fetchone()[0]
-    )
-    if not has_agg or not conn.execute("SELECT to_regclass('agg.shot_xg') IS NOT NULL").fetchone()[0]:
-        return 0
-    deleted = 0
-    step = max(1, int(chunk_size))
-    while True:
-        with conn.transaction():
-            res = conn.execute(
-                """WITH doomed AS (
-                     SELECT v.season_id, v.match_id, v.shot_no
-                     FROM agg.shot_xg v
-                     WHERE NOT EXISTS (
-                       SELECT 1 FROM core.shots s
-                       WHERE s.season_id = v.season_id AND s.match_id = v.match_id AND s.shot_no = v.shot_no
-                     )
-                     ORDER BY v.season_id, v.match_id, v.shot_no
-                     LIMIT %s
-                     FOR UPDATE
-                   )
-                   DELETE FROM agg.shot_xg tgt
-                   USING doomed d
-                   WHERE tgt.season_id = d.season_id AND tgt.match_id = d.match_id AND tgt.shot_no = d.shot_no""",
-                (step,),
-            )
-            cnt = int(res.rowcount or 0)
-            deleted += cnt
-            if cnt == 0:
-                break
-    return deleted

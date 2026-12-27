@@ -1590,7 +1590,7 @@ class Store:
             self._dirty_queue.clear()
             self._unknown(family, batch)
             # PN-48: Acquire shared edition lock FIRST (BEFORE locking any core.matches row) to prevent
-            # AB/BA deadlocks against Opta reconcile_matches and repair_duplicate_entities!
+            # AB/BA deadlocks against Opta reconcile_matches and _execute_match_merges!
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                 (f"fixture_ed:{competition_season_id}",),

@@ -2,8 +2,7 @@
 
 Verifies:
 - LG-04: PannaData catalog + reconcile_competitions attach Icelandic_Premier, Irish_Premier, and
-  UAE_Pro_League to existing PitchAPI competitions without creating duplicates, and
-  repair_duplicate_entities safely merges pre-existing duplicate rows with zero match loss.
+  UAE_Pro_League to existing PitchAPI competitions without creating duplicates.
 - LG-02 / LG-03 / LG-06: vega.artwork links certified World Cup family artwork, per-edition
   tournament emblems (both cup_key and native_family_season), and competition logos;
   curated.cup_logos() safely handles nations-results:* and media.vega.invalid without inserting

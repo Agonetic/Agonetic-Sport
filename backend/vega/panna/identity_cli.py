@@ -1760,7 +1760,7 @@ def unhijack_team(
     agg_target = calc_conn if calc_conn is not None else conn
     agg_ok = True
     t_agg_rep = purge_merged_team_agg(
-        conn, agg_target, team_ids=[d_id], dry_run=False, rebuild_historical=False,
+        conn, agg_target, team_ids=[d_id], dry_run=False,
     )
     plan["agg_rows_deleted"] += int(t_agg_rep.get("rows_deleted", 0))
     if t_agg_rep.get("status") != "ok":
@@ -2457,7 +2457,7 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     rows_rekeyed = 0
 
     t_agg_rep = purge_merged_team_agg(
-        conn, agg_target, team_ids=[d_id], dry_run=False, rebuild_historical=False,
+        conn, agg_target, team_ids=[d_id], dry_run=False,
     )
     rows_deleted += int(t_agg_rep.get("rows_deleted", 0))
     if t_agg_rep.get("status") != "ok":

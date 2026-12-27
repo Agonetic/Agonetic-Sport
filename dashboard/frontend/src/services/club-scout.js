@@ -1100,6 +1100,12 @@ const STATS = {
   walking: "physical_metrics_walking",
   sprints: "physical_metrics_number_of_sprints",
 };
+const STAT_NAMES = new Map(
+  Object.entries(STATS).map(([name, key]) => [key, name]),
+);
+const EMPTY_STATS = Object.fromEntries(
+  Object.keys(STATS).map((name) => [name, null]),
+);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** One row per finished match: score, both sides' statistics, timeline. */
@@ -1124,17 +1130,20 @@ export function teamRows(matches, clubId, leagueId = null) {
         other = side === "home" ? "away" : "home";
       const reliable =
         m.coverage?.teamStatsReliable !== false && m.stats?.length;
-      const read = (s) =>
-        Object.fromEntries(
-          Object.entries(STATS).map(([name, key]) => {
-            const row = reliable && m.stats.find((stat) => stat.key === key);
-            return [name, row ? num(row[s]) : null];
-          }),
-        );
+      const own = reliable ? { ...EMPTY_STATS } : null,
+        opp = reliable ? { ...EMPTY_STATS } : null;
+      if (reliable) {
+        // Read both sides together, backwards so the first entry wins even when null.
+        for (let i = m.stats.length - 1; i >= 0; i--) {
+          const stat = m.stats[i];
+          const name = STAT_NAMES.get(stat?.key);
+          if (!name) continue;
+          own[name] = num(stat[side]);
+          opp[name] = num(stat[other]);
+        }
+      }
       const gf = m[side].score,
         ga = m[other].score;
-      const own = reliable ? read(side) : null,
-        opp = reliable ? read(other) : null;
       const chances = matchChances(m, side, own?.xg, opp?.xg);
       return {
         match: m,

@@ -1,15 +1,8 @@
 import { json } from "./resources.js";
 import { apiUrl } from "../data-url.js";
 import { publicApiFetch } from "./public-api-fetch.js";
+import { archiveQuery } from "./archive-read.js";
 
-export const archiveQuery = (params) =>
-  new URLSearchParams(
-    Object.entries(params)
-      .filter(
-        ([, value]) => value !== undefined && value !== null && value !== "",
-      )
-      .sort(([a], [b]) => a.localeCompare(b)),
-  ).toString();
 const load = (path, params, options) =>
   json(path + "?" + new URLSearchParams(params), options);
 export const archiveIndex = (kind, options) =>

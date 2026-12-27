@@ -7,7 +7,7 @@ with its id and all that hangs on it (docs/audits/2026-12-24/FAILURE_MODES_LEAGU
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-from ..open_matchday_restore import IDS as RESTORED
+from .open_matchday_history import WITHDRAWN_IDS
 
 # A club of the copy is a club of the league under another identity when this many of its results are the league's, three
 # quarters of those that can be compared, and no other club has half as many: the two sources sometimes give two scores of
@@ -134,7 +134,7 @@ def settle(conn, key, copy_id, league_id, today, report):
 
     incoming, left = [], set()
     for m in copy:
-        if m["id"] in RESTORED or twin(m, meetings) or (m["status"] == "not_started" and m["day"] < today - timedelta(days=1)):
+        if m["id"] in WITHDRAWN_IDS or twin(m, meetings) or (m["status"] == "not_started" and m["day"] < today - timedelta(days=1)):
             continue
         aside = {m["home"], m["away"]} & unknown
         if aside:

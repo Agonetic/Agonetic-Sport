@@ -6,6 +6,7 @@
  * message, retry } }.
  */
 
+import { applyChanges, CHANGES_TYPE } from "../services/account-changes.js";
 import { sessionTokenCoalescer } from "./session-jwt-cache.js";
 
 /** The account routes: path under /api/account → methods. "" is /api/account itself. */
@@ -41,6 +42,8 @@ const CODES = {
   ORIGIN_REFUSED: [403, false, "Origine non autorisée."],
   UNSUPPORTED_MEDIA_TYPE: [415, false, "Corps JSON attendu."],
   BODY_TOO_LARGE: [413, false, "Corps trop volumineux."],
+  CHANGES_REFUSED: [422, false, "Listes entières attendues."],
+  STALE: [409, false, "Les préférences ont changé depuis cette version."],
   SESSION_REQUIRED: [401, false, "Session requise."],
   AUTH_UNAVAILABLE: [503, true, "Connexion momentanément indisponible."],
   SYNC_UNAVAILABLE: [
@@ -56,11 +59,12 @@ const BASE_HEADERS = {
   "x-content-type-options": "nosniff",
 };
 
-function failure(code, headers = {}, message) {
+function failure(code, headers = {}, message, extra) {
   const [status, retry, text] = CODES[code];
   return new Response(
     JSON.stringify({
       ok: false,
+      ...extra,
       error: { code, message: message ?? text, retry },
     }),
     {
@@ -114,6 +118,7 @@ export function decideAccountRequest(request) {
     };
   if (url.search) return { refuse: failure("INVALID_REQUEST") };
   const headers = request.headers;
+  let changes = false;
   if (WRITES.has(request.method)) {
     const site = headers.get("sec-fetch-site");
     const origin = headers.get("origin");
@@ -123,7 +128,9 @@ export function decideAccountRequest(request) {
         ? site === "same-origin" && (origin === null || origin === own)
         : origin === own;
     if (!sameOrigin) return { refuse: failure("ORIGIN_REFUSED") };
-    if (!JSON_TYPE.test(headers.get("content-type") ?? ""))
+    changes =
+      path === "preferences" && headers.get("content-type") === CHANGES_TYPE;
+    if (!changes && !JSON_TYPE.test(headers.get("content-type") ?? ""))
       return { refuse: failure("UNSUPPORTED_MEDIA_TYPE") };
   }
   let ifMatch;
@@ -138,12 +145,15 @@ export function decideAccountRequest(request) {
         ),
       };
   }
+  if (changes && ifMatch === undefined)
+    return { refuse: failure("CHANGES_REFUSED") };
   return {
     path: path ? `/account/${path}` : "/account",
     method: request.method,
     withBody:
       request.method === "PUT" || path === "checkout" || path === "portal",
     ifMatch,
+    changes,
   };
 }
 
@@ -203,6 +213,45 @@ async function forwardUpstream({
   return { response, text };
 }
 
+/** The account API's answer, as it is. */
+function passed({ response, text }) {
+  const out = { ...BASE_HEADERS };
+  for (const name of PASSED_HEADERS) {
+    const value = response.headers.get(name);
+    if (value) out[name] = value;
+  }
+  return new Response(text, { status: response.status, headers: out });
+}
+
+/**
+ * What changed in long lists (account-changes.js) → the whole document, from the one the account holds: { body }, or
+ * { refuse }. The save that follows carries the same If-Match: a write that comes in between is still refused there.
+ */
+async function wholeBody(exchange) {
+  const { decision, body } = exchange;
+  const result = await forwardUpstream({
+    ...exchange,
+    decision: { path: decision.path, method: "GET" },
+    body: undefined,
+  });
+  if (result.error) return { refuse: result.error };
+  if (result.response.status !== 200) return { refuse: passed(result) };
+  const { contract, revision } = JSON.parse(result.text) ?? {};
+  if (revision !== Number(decision.ifMatch.replaceAll('"', "")))
+    return {
+      refuse: failure("STALE", {}, undefined, { revision: revision ?? null }),
+    };
+  const { validateContract } = await import("../services/user-preferences.js");
+  let whole = null;
+  try {
+    // Cleaned as the browser cleaned it: the fingerprint is of that writing.
+    whole = applyChanges(validateContract(contract).lists, JSON.parse(body));
+  } catch {}
+  return whole
+    ? { body: JSON.stringify(whole) }
+    : { refuse: failure("CHANGES_REFUSED") };
+}
+
 /**
  * The whole exchange. `features`: accountFeatures(); `upstream`: the account API's origin; `getToken()`:
  * { token } | { error: "missing" | "unavailable" } (rejecting counts as unavailable); `tokenCoalescer`:
@@ -243,25 +292,23 @@ export async function handleAccountRequest(
     );
   }
 
-  const result = await forwardUpstream({
+  const exchange = {
     upstream,
     decision,
     token: found.token,
     body,
     fetchImpl,
     timeoutMs: timeoutMs ?? (isSlow(decision) ? 25_000 : 8000),
-  });
+  };
+  if (decision.changes) {
+    const whole = await wholeBody(exchange);
+    if (whole.refuse) return whole.refuse;
+    exchange.body = whole.body;
+  }
+  const result = await forwardUpstream(exchange);
   if (decision.method === "DELETE") tokenCoalescer?.evict(cookieHeader);
   if (result.error) return result.error;
   if (result.response.status === 410) tokenCoalescer?.evict(cookieHeader);
 
-  const out = { ...BASE_HEADERS };
-  for (const name of PASSED_HEADERS) {
-    const value = result.response.headers.get(name);
-    if (value) out[name] = value;
-  }
-  return new Response(result.text, {
-    status: result.response.status,
-    headers: out,
-  });
+  return passed(result);
 }

@@ -124,6 +124,52 @@ Measured on the base rebuilt as below, these calculations run before the read, t
 
 219 gone, no match shown twice any more, and a second read writes nothing. Not read: production's own reasons (`ops.parse_failures`).
 
+## F. A match report linked to the row that leaves (27 December)
+
+The read of 27 December took out 54 of the 61 rows of the KNVB Beker. Six ties still show twice: each was recognised, then left.
+
+Since 25 December the reader of match reports links each game of a competition's list to one of our matches (`ops.provider_games`, PN-173). It chose among all the rows of the cup, the source's own
+included, and a club is known by its link or by three results. For these six the game went to the source's row. Something then named that row, so it stayed. The report never reached Opta's row, the only
+one it is read for.
+
+Production's reasons, read on 27 December: the six, `MATCH_HAS_DEPENDENTS`, held by `ops.provider_games.match_id`, at 01:03:52 UTC. The night before, the same rows were held by `agg.dated_player_state`:
+a reason names one holder, the first by name, so taking that one off (E) showed this one.
+
+19. A game is linked to a match Opta has: its report is read for no other. Never to the source's own row beside it.
+20. A link, a report and its rows follow the address of a match that left for another: into the match that stays when it has none, else they go. The report is applied there. This holds for a league match held
+    twice too (`panna/fixture_doubles.py`), and for the links left on rows already gone. The reader never makes a match: a game without its link waits for the next list.
+21. What a report says holds a match withdrawn without another beside it: the source may be wrong (7).
+22. The files give a match under two names. What says they are one club can be Opta's rows alone, under the source's names, once the source's own rows are gone: else the second name comes back as a match at
+    the next read.
+23. A row left as it was is said in the log, with what holds it: « ok » hid these six for a day.
+
+Measured on the cup rebuilt row by row as the site showed it on 27 December (111 rows, the fifteen rows read in production found there one by one), the games linked by production's code, under the
+collector's own role:
+
+| Next read | Rows | Gone |
+|---|---|---|
+| by the code online | 111 → 111 | none, six held by `ops.provider_games.match_id` |
+| with this change | 111 → 105 | matches 5404, 5432, 5452, 5459, 5463 and 5491; six addresses to Opta's rows and six games moved there; no other row written |
+
+A second and a third read write nothing. Over the 68 folders the site shows (12,119 rows), these six are the only rows of the source recognised as a match Opta has.
+
+### What can hold a match
+
+`ops.archive_match_dependents` looks at every column of `core`, `agg`, `ops` and `ml_shadow` that names a match: 102 on 27 December. For a row of a cup that only the source has:
+
+- **Written about every match, already let go**: the eight of `LAPSING`. **Now**: the three of the match reports.
+- **Never on such a row**: whatever needs players, line-ups, shots, actions or a key of Opta or PitchAPI; rounds, odds and videos (leagues alone); likely line-ups, live following and the private trials (they need a
+  kick-off time, which the source does not give).
+- **Written by hand, and rightly holding**: attested finals, sides corrected.
+- **The next ones**: `ops.provider_links`, once a match still to play has changed its day (`fixture_identity.add_date`), and `ops.data_warnings`, when PitchAPI has the same two clubs within a day
+  (`sources/identity.duplicates`). Neither holds the six: a holder that comes before `ops.provider_games` by name would have been the one written, and the only one after it that can name a row
+  the source alone has is `ops.provider_links`, whose rows go with a second key: the six have one key each.
+
+### The clubs stay twice
+
+At least 171 clubs have two identities, the source's and Opta's (told by the matches both gave on 25 December). For 107 the source's has no match left. For 64 the matches are split: the league under one, the
+cup under the other (CE Europa 25 and 4). Not touched here.
+
 ## Measured on production's situation rebuilt locally
 
 `save` writes the version each copy was read from last, then what production serves on 25 December is laid over it: Opta's results, days and keys, its own

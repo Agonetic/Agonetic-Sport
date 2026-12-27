@@ -120,8 +120,8 @@ def _released_roster_vetoes(conn):
 def _native_evidence_checkpoint(conn, handler, asset):
     """A bounded wake-up signal, never proof of ownership.
 
-    Check the release season and its predecessor for late reports across the
-    summer boundary. Hash actual evidence, not collection times or attempts.
+    Check the seasons being played and their predecessor for late reports across
+    the summer boundary. Hash actual evidence, not collection times or attempts.
     The loader still evaluates the complete verified file and all vetoes.
     """
     from .native_identity import independent_lineup_rows
@@ -129,9 +129,9 @@ def _native_evidence_checkpoint(conn, handler, asset):
     stamp = asset.get("updated_at") or datetime.now(timezone.utc)
     if isinstance(stamp, str):
         stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    season = stamp.year - int(stamp.month < 7)
     rows = []
-    for sid in (season, season - 1):
+    # Until July, the calendar-year leagues play the year's own season and the others last year's.
+    for sid in range(stamp.year, stamp.year - 2 - int(stamp.month < 7), -1):
         if handler == "opta_fixtures":
             from .reconcile import direct_pitch_results
 

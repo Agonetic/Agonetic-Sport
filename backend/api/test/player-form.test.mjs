@@ -148,9 +148,51 @@ test("the limit cuts each list", { skip }, async () => {
   assert.deepEqual(ids(data.up), ["p_aaab28"]);
 });
 
+// docs/audits/2026-12-26/FAILURE_MODES_PLAYER_FORM.md
+test("one list alone: its part of the whole answer, by its statement alone", { skip }, async () => {
+  const sent = [];
+  const handle = createHandler({ clock: () => context.now, read: (sql, values, options) => (sent.push(sql), context.reader.read(sql, values, options)) });
+  const ask = async (query) => {
+    sent.length = 0;
+    const response = await handle(new Request(`https://api.test/api/player-form?season=2025/2026${query}`));
+    assert.equal(response.status, 200, query);
+    return { data: (await response.json()).data, views: ["grades", "minutes"].filter((view) => sent.some((sql) => sql.includes(`api.player_form_${view}`))) };
+  };
+  for (const scope of ["&leagues=l_3FJFUl", "&leagues=l_3FJFUl,l_9ligu2", ""]) {
+    const { up, down, minutes, ...rest } = (await ask(scope)).data;
+    const grades = await ask(`${scope}&list=grades`), time = await ask(`${scope}&list=minutes`);
+    assert.deepEqual([grades.views, time.views], [["grades"], ["minutes"]]);
+    assert.deepEqual([grades.data.up, grades.data.down, grades.data.minutes], [up, down, undefined], scope);
+    assert.deepEqual([time.data.up, time.data.down, time.data.minutes], [undefined, undefined, minutes], scope);
+    // The day comes with the players: a list without any has none, as the whole answer when all three are empty.
+    for (const { data } of [grades, time]) assert.ok(!data.as_of || data.as_of === rest.as_of, scope);
+  }
+  assert.deepEqual((await ask("&leagues=none&list=minutes")).data, { season: "2025/2026", minutes: [] });
+  assert.deepEqual((await ask("&leagues=none&list=grades")).data, { season: "2025/2026", up: [], down: [] });
+});
+
+// Every player of the scope had his club's ten matches written out, played or not, sorted twice: 1.8 of the 2.7 s of the answer over
+// every competition, for twenty players shown.
+test("playing time: the statement makes no row for the matches a player missed, but for the players shown", { skip }, async () => {
+  const sent = [];
+  const handle = createHandler({ clock: () => context.now, read: (sql, values, options) => (sent.push([sql, values]), context.reader.read(sql, values, options)) });
+  assert.equal((await handle(new Request("https://api.test/api/player-form?season=2025/2026&leagues=l_3FJFUl"))).status, 200);
+  const [sql, values] = sent.find(([text]) => text.includes("api.player_form_minutes"));
+  const [row] = await context.reader.read(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values);
+  const nodes = [], walk = (node) => (nodes.push(node), (node.Plans || []).forEach(walk));
+  walk(row["QUERY PLAN"][0].Plan);
+  const rows = (node) => node["Actual Rows"] * node["Actual Loops"];
+  const [{ read }] = await context.reader.read("SELECT count(*)::int AS read FROM api.player_form_minutes WHERE season_id=2025");
+  // His ten matches for each of the players who played: more rows than the season has. Counted where they are sorted and added up,
+  // the same whatever the plan: a join's own rows depend on its order, and a base without statistics multiplies them.
+  const taken = nodes.filter((node) => /Sort|Aggregate/.test(node["Node Type"])).flatMap((node) => node.Plans.map(rows));
+  assert.ok(taken.length && Math.max(...taken) <= read, `${Math.max(...taken)} rows sorted or added up for ${read} appearances`);
+});
+
 test("malformed parameters are refused", { skip }, async () => {
   for (const path of ["/api/player-form", "/api/player-form?season=25", "/api/player-form?season=2025/2026&leagues=x",
-    "/api/player-form?season=2025/2026&limit=0", "/api/player-form?season=2025/2026&limit=51", "/api/player-form?season=2025/2026&kind=up"])
+    "/api/player-form?season=2025/2026&limit=0", "/api/player-form?season=2025/2026&limit=51", "/api/player-form?season=2025/2026&kind=up",
+    "/api/player-form?season=2025/2026&list=up", "/api/player-form?season=2025/2026&list="])
     assert.equal((await get(path)).response.status, 400, path);
   const { response, body } = await get("/api/player-form?season=2030/2031");
   assert.equal(response.status, 200);

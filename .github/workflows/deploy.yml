@@ -194,7 +194,8 @@ jobs:
           LIVE_DAILY_BUDGET: ${{ vars.V2_LIVE_DAILY_BUDGET }}
           LIVE_QUOTA_RESERVE: ${{ vars.V2_LIVE_QUOTA_RESERVE }}
           LIVE_STREAM: ${{ vars.V2_LIVE_STREAM }}
-          LIVE_SPARE_SHARE: ${{ vars.V2_LIVE_SPARE_SHARE }}
+          # On at 25 % unless the variable says otherwise (0 turns it off): backend/README.md, PL-84.
+          LIVE_SPARE_SHARE: ${{ vars.V2_LIVE_SPARE_SHARE || '25' }}
           # gh's token (actions: read only), to ask whether the run holding the Deploy's state has ended.
           GH_TOKEN: ${{ github.token }}
           SMOKE_PUBLIC_SEASON: ${{ vars.V2_PUBLIC_SMOKE_SEASON }}

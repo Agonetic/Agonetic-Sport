@@ -38,7 +38,7 @@ const named = (read) =>
   Object.defineProperty(read, "toString", { value: () => "page-read" });
 
 /** Lets a read end once the page is sent: the hosting stops a function that has answered. */
-function finishAfterPage(read) {
+export function finishAfterPage(read) {
   try {
     if (process.env.NEXT_RUNTIME) after(() => read);
   } catch {
@@ -51,12 +51,13 @@ function finishAfterPage(read) {
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),
  * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
  * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
- * answer is kept for the next making of the page. `revalidate`: as pageReader.
+ * answer is kept for the next making of the page. `revalidate`: as pageReader. `onBare`: called when nothing is kept, before
+ * the page waits for the API. `now`, given to the function returned: what is kept is used without waiting for the API.
  */
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate },
+  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate, onBare },
 ) {
   let answer, readAt;
   const read = fetchJson(path, {
@@ -75,11 +76,14 @@ export function readBeside(
   const late = delay(waitMs);
   const tooLate = delay(bareMs);
   const kept = fetchJson.kept?.(path, keptS);
-  return async () => {
-    await Promise.race([read, late]);
+  return async ({ now = false } = {}) => {
+    if (!now) await Promise.race([read, late]);
     if (answer !== undefined) return answer;
     const last = await kept;
-    if (last === undefined) await Promise.race([read, tooLate]);
+    if (last === undefined) {
+      onBare?.();
+      await Promise.race([read, tooLate]);
+    }
     if (answer !== undefined) return answer;
     finishAfterPage(read);
     return last;
@@ -89,6 +93,25 @@ export function readBeside(
 /** Outside Next (the tests), nothing is kept. */
 const nextKeep = (read, key, options) =>
   process.env.NEXT_RUNTIME ? unstable_cache(read, key, options) : read;
+
+/**
+ * Whether the site in service has made `page` (its name, one per language) before: it is then made again behind the one
+ * it serves, and nobody waits for it. A site just published starts without its pages, and somebody does. False where
+ * the hosting does not say which publication this is.
+ */
+export async function madeBefore(
+  page,
+  { site = process.env.VERCEL_DEPLOYMENT_ID, keep = nextKeep } = {},
+) {
+  if (!page || !site) return false;
+  let first = false;
+  await keep(
+    named(async () => (first = true)),
+    ["made-1", site, page],
+    { revalidate: false },
+  )().catch(() => (first = true));
+  return !first;
+}
 
 /**
  * A page's reader: `(path, { revalidate, signal, onHeaders, onKept })` gives the answer's body, or null on a 404.

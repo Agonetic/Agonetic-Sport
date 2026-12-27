@@ -67,7 +67,7 @@ ZONES = {
     # templates/scripts: any backend file except Node test suites, pure PannaData/REEP E2E tests, plus infra/aws/.
     "python": (
         r"backend/(?!api/test/|account/test/|tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep))",
-        r"infra/aws/", r"infra/ml_matchnet/",
+        r"infra/aws/",
     ),
     # Dedicated PannaData/REEP suite (~67% of Python test time): runs only when Panna/REEP, SQL schema, core store/
     # worker/model modules imported by Panna, or Panna test/requirement files change.
@@ -78,10 +78,10 @@ ZONES = {
         r"backend/sql/",
         r"backend/requirements\.txt$",
         r"backend/vega/__init__\.py$",
-        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|open_matchday_restore|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
+        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
-        r"backend/tests/(?:template_base|test_deploy_migrations|panna_harness|prerequisites)\.py$",
+        r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",
         r"backend/ci/durations\.json$",
     ),
     # What deploy.sh runs or ships (infra/aws/*.py, the migrations, the API bundles, the image) and its tests.
@@ -103,7 +103,7 @@ ZONES = {
         r"backend/tests/(template_base|archive_fixtures|cup_samples|test_open_matchday)\.py$",
         r"backend/ci/durations\.json$",
     ),
-    "infra": (r"infra/aws/", r"infra/ml_matchnet/", r"backend/tests/test_deploy_state\.py$"),
+    "infra": (r"infra/aws/", r"backend/tests/test_deploy_state\.py$"),
     # Matches backend/Dockerfile.dockerignore: only inputs actually copied into the worker image rebuild it.
     "image": (
         r"backend/Dockerfile", r"backend/requirements\.txt$", r"backend/vega/", r"backend/sql/",

@@ -6,9 +6,9 @@
  *   STRIPE_SECRET_KEY=sk_test_... node backend/account/scripts/stripe-setup.mjs <account API address> [file for the webhook's secret]
  *
  * The key is read from the environment and never written; the webhook's secret, which Stripe gives once, goes to a file
- * only its owner can read. Tests: test/stripe.test.mjs, P1.
+ * only its owner can read, made before Stripe is asked. Tests: test/stripe.test.mjs, P1 and P2.
  */
-import { writeFileSync } from "node:fs";
+import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { PRICES } from "../../../dashboard/shared/plan-access.js";
 import { BILLING_EVENTS, encodeForm, STRIPE_VERSION } from "../src/stripe.mjs";
@@ -113,11 +113,24 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [accountApi, file = "stripe-webhook-secret.txt"] = process.argv.slice(2);
   try {
     if (!accountApi) throw new Error("the account API's address is missing (output FrontUrl of the stack vega-v2-account)");
-    const { webhookSecret } = await setUpStripe({ secretKey: process.env.STRIPE_SECRET_KEY, accountApi });
-    if (webhookSecret) {
-      writeFileSync(file, webhookSecret, { mode: 0o600, flag: "wx" });
-      console.log(`the webhook's secret is in ${file}: put it in SSM (DEPLOYMENT.md, section 7), then delete the file`);
+    // Stripe gives the secret once: its file is made before the webhook, and only where none was. An older one holds
+    // the test mode's secret, with which the site would refuse every real payment's event.
+    let kept;
+    try {
+      kept = openSync(file, "wx", 0o600);
+    } catch (error) {
+      if (error.code === "EEXIST") throw new Error(`${file} already exists: store the secret it holds, delete it, then run this again. Nothing was asked of Stripe`);
+      throw error;
     }
+    let webhookSecret = null;
+    try {
+      ({ webhookSecret } = await setUpStripe({ secretKey: process.env.STRIPE_SECRET_KEY, accountApi }));
+      if (webhookSecret) writeSync(kept, webhookSecret);
+    } finally {
+      closeSync(kept);
+      if (!webhookSecret) rmSync(file);
+    }
+    if (webhookSecret) console.log(`the webhook's secret is in ${file}: put it in SSM (DEPLOYMENT.md, section 7), then delete the file`);
     console.log("done");
   } catch (error) {
     console.error(error.message);

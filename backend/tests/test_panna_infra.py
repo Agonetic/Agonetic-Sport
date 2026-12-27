@@ -4,8 +4,8 @@ templates and scripts changed).
 One switch, SSM /vega/v2/panna-deploy (on or off), read by deploy.sh before anything changes. Off or absent, nothing of
 panna is touched: no secret, no parameter of a stack. On: secrets.sh creates the login's password and its URL; the
 worker stack's migrate task gets the password (and so applies backend/panna/sql and sets vega_v2_panna); the
-connections alarm counts the login's 4 connections. The worker image holds backend/panna/sql, nothing else of the
-loader (pyarrow stays out of it). secrets.sh runs here for real against a stand-in `aws` that records its calls.
+connections alarm counts the login's 4 connections. The worker image holds backend/panna/sql, nothing else of
+backend/panna. secrets.sh runs here for real against a stand-in `aws` that records its calls.
 """
 
 import json
@@ -101,13 +101,12 @@ class PannaDeployWiringTest(unittest.TestCase):
             self.assertNotIn("PANNA", block(WORKER, service))
             self.assertNotIn("EnableExecuteCommand", block(WORKER, service))
 
-    def test_the_image_holds_the_panna_sql_and_nothing_else_of_the_loader(self):
+    def test_the_image_holds_the_panna_sql_and_nothing_else_of_backend_panna(self):
         self.assertIn("COPY backend/panna/sql panna/sql", DOCKERFILE)
         self.assertIn("!backend/panna/sql\n!backend/panna/sql/**\n", IGNORE)
         self.assertNotRegex(IGNORE, r"!backend/panna(/\*\*)?\n")
         # Native ECS Fargate sync (backend/vega/panna) streams Parquets ephemerally using pyarrow.
         self.assertIn("pyarrow", (ROOT / "backend/requirements.txt").read_text())
-        self.assertIn("pyarrow", (ROOT / "backend/panna/requirements.txt").read_text())
 
 
 if __name__ == "__main__":

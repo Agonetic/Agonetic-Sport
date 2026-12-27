@@ -671,14 +671,18 @@ const ENTITY = {
   match: (id) => `/api/matches/${id}`,
 };
 
-const quiet = (promise) => promise.catch(() => null);
-
 /** A report, or null (404) for an id of no kind, a season the site does not publish or an entity the
- * API does not know: the season is checked first, then the entity is read, and only then the rest. */
+ * API does not know: the season is checked first, then the entity is read, and only then the rest.
+ * A part that cannot be read is left out, and `missed` is told. */
 export async function loadReport(
   id,
-  { season = null, get = apiGet, today = new Date() } = {},
+  { season = null, get = apiGet, today = new Date(), missed = () => {} } = {},
 ) {
+  const quiet = (promise) =>
+    promise.catch(() => {
+      missed();
+      return null;
+    });
   const kind = reportKind(id);
   if (!kind) return null;
   let s = currentSeason(today);
@@ -714,6 +718,8 @@ export async function loadReport(
         season: s,
         team: id,
         leagues: "all",
+        // The light form of the players' matches: all the report reads, half the weight.
+        detail: "preview",
         include: "appearances",
         limit: "100",
       }),
@@ -744,4 +750,42 @@ export async function loadReport(
     { id, match: entity, stats, grades, live, forecast },
     today,
   );
+}
+
+/** The report as the page and its six images share it: the page always has it made (`fresh`), and it is kept a minute in this
+ * process for the images, where each used to read the whole of it again. Only a whole report is kept: a 404, a failure or a
+ * report without one of its parts is asked again. Whoever was waiting for a read that fails makes their own, unless it
+ * already waited for the API's time-out (FAILURE_MODES_REPORT.md, RS-1 to RS-6). */
+const KEPT_MS = 60_000,
+  KEPT_MOST = 30;
+const kept = new Map();
+export async function sharedReport(
+  id,
+  { season = null, fresh = false, now = Date.now, load = loadReport } = {},
+) {
+  const key = `${id} ${season || ""}`,
+    held = kept.get(key);
+  if (!fresh && held && now() - held.at < KEPT_MS) {
+    try {
+      return await held.report;
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw error;
+      return load(id, { season });
+    }
+  }
+  let whole = true;
+  const missed = () => {
+    whole = false;
+  };
+  const entry = { at: now(), report: load(id, { season, missed }) },
+    forget = () => {
+      if (kept.get(key) === entry) kept.delete(key);
+    };
+  kept.delete(key);
+  if (kept.size >= KEPT_MOST) kept.delete(kept.keys().next().value);
+  kept.set(key, entry);
+  entry.report.then((report) => {
+    if (!report || !whole) forget();
+  }, forget);
+  return entry.report;
 }

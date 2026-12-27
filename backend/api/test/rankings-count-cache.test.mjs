@@ -3,7 +3,7 @@
  * - Publication-keyed LRU total-count cache in levelRanking & awardRanking
  * - Zero redundant correlated count(*) scans on warm repeat/page-2 reads
  * - Instant atomic invalidation when (version, computedAt) changes on a new publication
- * - Raised LONG_RANKING_PATHS edge TTL (600 s) while keeping /api/rankings/index at 120 s & /api/forecasts/live at 60 s
+ * - Raised LONG_RANKING_PATHS edge TTL (600 s) while keeping /api/rankings/associations at 120 s & /api/forecasts/live at 60 s
  */
 import assert from "node:assert/strict";
 import test from "node:test";

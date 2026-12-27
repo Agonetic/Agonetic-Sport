@@ -847,6 +847,7 @@ function ProductionTimeline({
                         name={g.opponent.name}
                         url={g.opponent.imageUrl}
                         kind="club"
+                        afterCode="phone"
                       />
                     ) : (
                       shortDate(g.date, locale)
@@ -862,6 +863,7 @@ function ProductionTimeline({
                 kind="club"
                 name={selected.opponent.name}
                 url={selected.opponent.imageUrl}
+                afterCode="phone"
               />
             )}
             {href ? (
@@ -987,6 +989,7 @@ function PerformanceTables({ subject, matches, onTab, chosen }) {
                           name={g.opponent.name}
                           url={g.opponent.imageUrl}
                           kind="club"
+                          afterCode="phone"
                         />
                       )}
                       <span>{g.opponent?.name || "—"}</span>

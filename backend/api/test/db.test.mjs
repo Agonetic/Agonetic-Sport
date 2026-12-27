@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
+import net from "node:net";
 import { createReader } from "../src/db.mjs";
 import { seasonPlan } from "../src/publication.mjs";
 import { gate, lose, standIn, until } from "./pg-stand-in.mjs";
@@ -298,4 +299,64 @@ test("GH140-k: a count that throws takes no statement with it", async (t) => {
   assert.deepEqual(await reader.read("SELECT 2", [], { opened: broken }), [{ n: 1 }]);
   // Both on the one connection, given back after each.
   assert.deepEqual(base.sent, [...PLANNED, "SELECT 1", "COMMIT", "SELECT 2"].map((sql) => [1, sql]));
+});
+
+/** A base that says nothing from some point on: to the connection itself, or to the statements after it. */
+async function silentBase(t, { connects }) {
+  const base = { connections: 0, statements: 0 }, sockets = new Set();
+  const server = net.createServer((socket) => {
+    base.connections++;
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      if (!connects) return;
+      socket.on("data", () => base.statements++);
+      // AuthenticationOk, ReadyForQuery.
+      socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  return { base, url: `postgresql://reader@127.0.0.1:${server.address().port}/base` };
+}
+
+test("a base that never opens the connection is waited for as long as a statement, once", async (t) => {
+  const { base, url } = await silentBase(t, { connects: false });
+  const reader = createReader(url, { max: 1, timeoutMs: 200 });
+  t.after(() => reader.end());
+  const started = performance.now();
+  await assert.rejects(reader.read("SELECT 1"), /timeout expired/);
+  const waited = performance.now() - started;
+  assert.ok(waited >= 190 && waited < 1500, `${waited} ms`);
+  assert.equal(base.connections, 1);
+});
+
+test("a connection that went silent is waited for 2 s past the base's own limit, then dropped", async (t) => {
+  for (const plan of [[], ["hashJoins"]]) {
+    const { base, url } = await silentBase(t, { connects: true });
+    const reader = createReader(url, { max: 1, timeoutMs: 100 });
+    t.after(() => reader.end());
+    const started = performance.now();
+    await assert.rejects(reader.read("SELECT 1", [], { plan }), /Query read timeout/);
+    const waited = performance.now() - started;
+    assert.ok(waited >= 2050 && waited < 4000, `${waited} ms`);
+    // Not sent again: the base may still be running it.
+    assert.equal(base.connections, 1);
+    // The next statement asks for a connection of its own.
+    await assert.rejects(reader.read("SELECT 2"), /Query read timeout/);
+    assert.equal(base.connections, 2);
+  }
+});
+
+test("a statement waiting for its turn behind a long one is not cut", async (t) => {
+  const held = gate();
+  const { Pool } = standIn(async (sql) => (sql === "SELECT 1" && (await held), [{ sql }]));
+  const reader = createReader("postgresql://reader@localhost/base", { Pool, max: 1, timeoutMs: 20 });
+  t.after(() => reader.end());
+  const both = Promise.all([reader.read("SELECT 1"), reader.read("SELECT 2")]);
+  setTimeout(held.open, 200);
+  assert.deepEqual(await both, [[{ sql: "SELECT 1" }], [{ sql: "SELECT 2" }]]);
 });

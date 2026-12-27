@@ -136,8 +136,11 @@ export default function WithdrawalForm({ copy }) {
     account: field("account", "email", "email"),
   };
   return (
+    // « dialog »: tapped before this code runs, the button does nothing. By default the browser would send the form
+    // itself, to this page: the name and the e-mails in its address, and nothing to us.
     <form
       ref={form}
+      method="dialog"
       className={s.form}
       onInput={edit}
       onSubmit={send}

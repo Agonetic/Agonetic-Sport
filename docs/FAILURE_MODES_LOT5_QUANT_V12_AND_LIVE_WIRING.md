@@ -1,5 +1,7 @@
 # Failure Modes & Acceptance Invariants — Lot 5 (Quantitative Upgrades v12 & Complete Live Wiring)
 
+Moved to Agonetic-Research, never wired: L5-1, L5-3, L5-4, L5-5, L5-6 and the edition metadata of the season race (L5-7).
+
 1. **L5-1 — Possession-Adjusted Defence (PAdj)**:
    - *Failure mode*: Raw defensive counts (`tackles`, `interceptions`, `clearances`) penalize `CB`/`DM` playing in dominant 68% possession teams versus 40% possession teams.
    - *Expected invariant*: `unified_engine.possession_adjusted_defence(count, team_possession)` returns exact `count` at `team_possession == 0.50` or `None`, scales strictly up for `team_possession > 0.50` and strictly down for `team_possession < 0.50`, and clamps extreme possession smoothly inside `[0.25, 0.78]`.

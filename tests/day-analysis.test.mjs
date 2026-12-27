@@ -16,6 +16,8 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { compileSource } from "./support/compile.mjs";
 import * as models from "../dashboard/frontend/src/services/analysis-models.js";
+import * as resources from "../dashboard/frontend/src/services/resources.js";
+import * as forecasts from "../dashboard/frontend/src/services/forecasts.js";
 import * as pools from "../dashboard/frontend/src/services/pool.js";
 import * as zones from "../dashboard/frontend/src/services/standings-zones.js";
 
@@ -81,7 +83,7 @@ const dayOf = (leagues) =>
   }));
 
 /** The hook's own code; React, the football context and the reads are stubs. Gives the loader it hands to useResource. */
-function loaderOf(leagues, read = async (value) => value) {
+function loaderOf(leagues, read = async (value) => value, groups) {
   const asked = [];
   let loader;
   const answer = (key, value) => [key, () => value];
@@ -112,13 +114,23 @@ function loaderOf(leagues, read = async (value) => value) {
       loadMatchNav: (f, { league }) => ({ matches: leagues[league].matches }),
     },
     "../services/resources.js": {
-      primeResource: async (key, load) => {
+      primeResource: async (key, load, options = {}) => {
         asked.push(key);
-        return read(load({}), key);
+        return read(load(options), key);
       },
       useResource: (key, load) => ((loader = load), {}),
     },
   };
+  const reads = stubs["../services/resources.js"];
+  reads.primeHeldResource = reads.primeResource;
+  reads.json = async () => ({ matches: {} });
+  if (groups) {
+    stubs["../services/resources.js"] = {
+      ...resources,
+      useResource: reads.useResource,
+    };
+    stubs["../services/forecasts.js"] = forecasts;
+  }
   const module = { exports: {} };
   vm.runInThisContext(
     `(function(require,module,exports){${compileSource(fs.readFileSync(file, "utf8"), file)}})`,
@@ -128,7 +140,7 @@ function loaderOf(leagues, read = async (value) => value) {
     module,
     module.exports,
   );
-  module.exports.default(dayOf(leagues));
+  module.exports.default(groups ?? dayOf(leagues));
   return { loader, asked };
 }
 const leaguesOf = (...ids) =>
@@ -271,4 +283,233 @@ test("a calculation that fails says so", async () => {
     throw new Error("no season");
   })();
   await assert.rejects(inSlices(steps), { message: "no season" });
+});
+
+// Use the site's real cache and transport. Only the season's navigation is already here.
+const idsOf = (n) => Array.from({ length: n }, (_, i) => "m_d" + (41000 + i));
+const keyOf = (id) => forecasts.winProbabilityResource(id)[0];
+const curve = (match) => ({
+  match,
+  status: "finished",
+  model: { version: "inplay-v3" },
+  inplay: { profile: [0.2, 0.2, 0.2, 0.1, 0.1, 0.1, 0.1] },
+  rates: { home: 1.4, away: 1.1 },
+  points: [
+    { minute: 0, home: Number(match.slice(-2)) / 100 },
+    { minute: 90, score: [1, 0] },
+  ],
+  events: [{ kind: "goal", side: "home", minute: 19 }],
+});
+function finishedDay(t, reply) {
+  resources.rereadResources((key) => key.startsWith("match-win-probability:"));
+  resources.updateResource("match-nav:l_day:2026/2027:1", { matches: [] });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (input, { signal } = {}) => {
+    const params = new URL(input, "https://api.test").searchParams;
+    const ids = params.has("matches")
+      ? params.get("matches").split(",")
+      : [params.get("match")];
+    calls.push({ ids, signal });
+    const answer =
+      ids.length === 1
+        ? curve(ids[0])
+        : { matches: Object.fromEntries(ids.map((id) => [id, curve(id)])) };
+    return (await reply?.(ids, signal, answer)) ?? Response.json(answer);
+  });
+  const load = (ids, signal = new AbortController().signal) =>
+    loaderOf({}, undefined, [
+      {
+        id: "l_day",
+        entries: ids.map((id) => ({ fixture: { id, status: "finished" } })),
+      },
+    ]).loader({ signal });
+  return { calls, load };
+}
+
+test("a full Saturday keeps 80 complete curves in day order for offline selection", async (t) => {
+  const { calls, load } = finishedDay(t);
+  const ids = idsOf(80);
+  const day = await load(idsOf(130));
+  assert.deepEqual(
+    day.map((m) => m.id),
+    ids,
+  );
+  assert.deepEqual(
+    day.map((m) => m.before),
+    ids.map((id) => curve(id).points[0]),
+  );
+  assert.deepEqual(
+    calls.map((r) => r.ids.length),
+    [16, 16, 16, 16, 16],
+  );
+  for (const id of ids)
+    assert.deepEqual(
+      await resources.primeResource(...forecasts.winProbabilityResource(id)),
+      curve(id),
+    );
+  assert.equal(calls.length, 5);
+});
+
+test("only misses travel, including on an overlapping read and a one-match day", async (t) => {
+  const { calls, load } = finishedDay(t);
+  const [a, b, c, d, e] = idsOf(5);
+  resources.updateResource(keyOf(a), curve(a));
+  resources.updateResource(keyOf(b), null);
+  const held = Promise.withResolvers();
+  const reading = resources.primeResource(keyOf(c), () => held.promise);
+  const pending = load([a, b, c, d, d, e]);
+  await turn();
+  held.resolve(curve(c));
+  await reading;
+  assert.deepEqual(
+    (await pending).map((m) => m.before),
+    [a, null, c, d, d, e].map((id) => id && curve(id).points[0]),
+  );
+  resources.rereadResources((key) => key === keyOf(d));
+  await load([a, d]);
+  assert.deepEqual(
+    calls.map((r) => r.ids),
+    [[d, e], [d]],
+  );
+});
+
+test("a partial or old answer never puts someone else's curve under a match", async (t) => {
+  const [a, b, c, d, e] = idsOf(5);
+  const { load, calls } = finishedDay(t, (ids) => {
+    if (ids.length > 1)
+      return Response.json({
+        matches: {
+          [a]: curve(a),
+          [b]: null,
+          [c]: curve(d),
+          [e]: { match: e, points: [] },
+        },
+      });
+  });
+  const day = await load([a, b, c, d, e]);
+  assert.deepEqual(
+    day.map((m) => m.before),
+    [a, null, c, d, e].map((id) => id && curve(id).points[0]),
+  );
+  assert.deepEqual(
+    calls.map((r) => r.ids),
+    [[a, b, c, d, e], [c], [d], [e]],
+  );
+});
+
+test("unsupported groups fall back, refusals and outages never multiply or seed false absences", async (t) => {
+  const ids = idsOf(12);
+  for (const status of [200, 400, 404, 401, 403, 409, 429, 500, 503]) {
+    const { load, calls } = finishedDay(t, (asked) => {
+      if (asked.length > 1)
+        return Response.json(curve(asked[0]), {
+          status,
+          headers: { "Retry-After": "30" },
+        });
+    });
+    const day = await load(ids);
+    const old = [200, 400, 404].includes(status);
+    assert.equal(
+      day.filter((m) => m.before).length,
+      old ? ids.length : 0,
+      String(status),
+    );
+    assert.equal(calls.length, old ? 1 + ids.length : 1, String(status));
+    if (!old) {
+      assert.equal(resources.cachedResource(keyOf(ids[0])), undefined);
+      assert.deepEqual(
+        await resources.primeResource(
+          ...forecasts.winProbabilityResource(ids[0]),
+        ),
+        curve(ids[0]),
+      );
+    }
+  }
+});
+
+test("a day left mid-read relinquishes both groups but a shared match continues", async (t) => {
+  const pending = Promise.withResolvers(),
+    left = new AbortController();
+  const { load, calls } = finishedDay(t, () => pending.promise);
+  const ids = idsOf(80);
+  const started = load(ids, left.signal);
+  await turn();
+  assert.equal(calls.length, 2);
+  const shared = resources.primeResource(
+    ...forecasts.winProbabilityResource(ids[0]),
+  );
+  left.abort();
+  await turn();
+  assert.deepEqual(
+    calls.map((r) => r.signal.aborted),
+    [false, true],
+  );
+  // A new visit owns a newer answer. The first group's late response cannot replace it.
+  const newer = { ...curve(ids[1]), status: "in_play" };
+  resources.updateResource(keyOf(ids[1]), newer);
+  pending.resolve();
+  await assert.rejects(started, { name: "AbortError" });
+  assert.deepEqual(await shared, curve(ids[0]));
+  assert.deepEqual(resources.cachedResource(keyOf(ids[1])), newer);
+  assert.equal(resources.cachedResource(keyOf(ids[2])), undefined);
+  assert.equal(calls.length, 2);
+});
+
+test("an invalid fixture id stays out of the comma-separated request", async (t) => {
+  const { calls, load } = finishedDay(t, (ids) =>
+    ids.length === 1 ? Response.json({}, { status: 400 }) : undefined,
+  );
+  const [a, b, c] = idsOf(3);
+  const bad = a + "," + c;
+  const day = await load([a, bad, b]);
+  assert.deepEqual(
+    day.map((m) => m.before),
+    [curve(a).points[0], null, curve(b).points[0]],
+  );
+  assert.deepEqual(
+    calls.map((r) => r.ids),
+    [[a, b], [bad]],
+  );
+});
+
+test("the next day read retries only the failed group", async (t) => {
+  const ids = idsOf(40);
+  let failed = false;
+  const { calls, load } = finishedDay(t, (asked) => {
+    if (!failed && asked.includes(ids[0])) {
+      failed = true;
+      return Response.json({}, { status: 500 });
+    }
+  });
+  const first = await load(ids);
+  assert.deepEqual(
+    first.filter((m) => !m.before).map((m) => m.id),
+    ids.slice(0, 16),
+  );
+  const next = await load(ids);
+  assert.deepEqual(
+    next.map((m) => m.before),
+    ids.map((id) => curve(id).points[0]),
+  );
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls.at(-1).ids, ids.slice(0, 16));
+});
+
+test("abandoning an old API's fallback stops the queue of single reads", async (t) => {
+  const left = new AbortController(),
+    pending = Promise.withResolvers();
+  const { calls, load } = finishedDay(t, (asked) =>
+    asked.length > 1 ? Response.json({}, { status: 400 }) : pending.promise,
+  );
+  const started = load(idsOf(80), left.signal);
+  await turn();
+  const singles = calls.filter((r) => r.ids.length === 1);
+  assert.equal(singles.length, 8);
+  assert.equal(calls.length, 10);
+  left.abort();
+  await turn();
+  pending.resolve();
+  await assert.rejects(started, { name: "AbortError" });
+  assert.ok(singles.every((r) => r.signal.aborted));
+  assert.equal(calls.length, 10);
 });

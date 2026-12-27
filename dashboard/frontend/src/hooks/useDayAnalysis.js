@@ -12,7 +12,12 @@ import {
 } from "../services/forecasts.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { inSlices, pool } from "../services/pool.js";
-import { primeResource, useResource } from "../services/resources.js";
+import {
+  json,
+  primeHeldResource,
+  primeResource,
+  useResource,
+} from "../services/resources.js";
 import { projectionZones } from "../services/standings-zones.js";
 
 // A busy Saturday has 145 matches in 35 competitions: the first ones in the page's order.
@@ -20,6 +25,84 @@ const LEAGUES = 14,
   MATCHES = 80;
 /** Fewer replays than the club's page: several leagues are played at once. */
 const RUNS = 2000;
+
+// A partial response must not replace the match page's curve. An explicit null means a 404.
+const answered = (id, value) =>
+  value === null ||
+  (value?.match === id &&
+    value.model &&
+    value.inplay &&
+    value.rates &&
+    Array.isArray(value.events) &&
+    Array.isArray(value.points) &&
+    (value.status !== "finished" ||
+      value.points.at(-1)?.minute === (value.extraTime ? 120 : 90)));
+
+/**
+ * Two reads at once, each for at most sixteen played matches. Only the cache's loaders
+ * join a group: fresh values and pending reads already have an answer. Keep each whole
+ * curve under its usual key for the card and the match page.
+ */
+function playedMatches(ids, signal, before) {
+  let legacy = false;
+  async function together(misses) {
+    const needed = misses.filter(
+      (m) => !m.signal.aborted && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(m.id),
+    );
+    if (legacy || needed.length < 2) return;
+    // A card on another page may still hold a member of this group.
+    const controller = new AbortController();
+    const leave = () => {
+      if (needed.every((m) => m.signal.aborted)) controller.abort();
+    };
+    for (const m of needed) m.signal.addEventListener("abort", leave);
+    try {
+      const result = await json(
+        "/api/forecasts/live?" +
+          new URLSearchParams({ matches: needed.map((m) => m.id).join() }),
+        { signal: controller.signal },
+      );
+      if (result?.matches) return result.matches;
+    } catch (error) {
+      // An older API refuses the parameter. Never multiply a throttle or a server failure.
+      if (![400, 404].includes(error.status)) throw error;
+    } finally {
+      for (const m of needed) m.signal.removeEventListener("abort", leave);
+    }
+    legacy = true;
+  }
+  return async () => {
+    while (ids.length && !signal.aborted) {
+      const misses = [];
+      let group;
+      // On an older API, four concurrent single reads per group at most.
+      const slots = Array(4).fill(Promise.resolve());
+      await Promise.all(
+        ids.splice(0, 16).map(async (id) => {
+          const [key, single] = winProbabilityResource(id);
+          const load = async ({ signal }) => {
+            misses.push({ id, signal });
+            // All loaders started in this turn join before the request leaves.
+            group ??= Promise.resolve().then(() => together(misses));
+            const value = (await group)?.[id];
+            if (answered(id, value)) return value;
+            const answer = slots.shift().then(() => {
+              signal.throwIfAborted();
+              return single({ signal });
+            });
+            slots.push(answer.catch(() => {}));
+            return answer;
+          };
+          const answer = await primeHeldResource(key, load, { signal }).catch(
+            () => null,
+          );
+          const first = answer?.points?.[0];
+          if (first && !(first.minute > 1)) before.set(id, first);
+        }),
+      );
+    }
+  };
+}
 
 /** What the day's coming matches of one league change for their clubs: Map(match → [stake]).
  * In steps, as leagueStakesSteps. */
@@ -92,6 +175,14 @@ export default function useDayAnalysis(groups) {
       const open = (group) =>
         group.entries.filter((e) => e.fixture.rates).map((e) => e.fixture.id);
       const missed = () => null;
+      const played = playedMatches(
+        kept
+          .flatMap((group) => group.entries)
+          .filter((e) => e.fixture.status === "finished")
+          .map((e) => e.fixture.id),
+        signal,
+        before,
+      );
       await pool(
         [
           ...kept.map((group) => async () => {
@@ -116,16 +207,7 @@ export default function useDayAnalysis(groups) {
                 ).catch(missed),
               );
             }),
-          ...kept
-            .flatMap((group) => group.entries)
-            .filter((e) => e.fixture.status === "finished")
-            .map(({ fixture }) => async () => {
-              const answer = await primeResource(
-                ...winProbabilityResource(fixture.id),
-              ).catch(missed);
-              const first = answer?.points?.[0];
-              if (first && !(first.minute > 1)) before.set(fixture.id, first);
-            }),
+          ...Array(2).fill(played),
         ],
         // A day already left asks for nothing more, and is not calculated.
         (read) => signal.aborted || read(),

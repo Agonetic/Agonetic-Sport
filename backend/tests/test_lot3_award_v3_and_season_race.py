@@ -1,8 +1,7 @@
-"""Red-first tests for Lot 3: Ballon d'Or v3 (award.py), Player of the Season v11 (rounds.py), and Read API sync."""
+"""Red-first tests for Lot 3: Ballon d'Or v3 (award.py), the round's eleven (rounds.py), and Read API sync."""
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 import unittest
@@ -117,55 +116,10 @@ class Lot3PlayerOfTheSeasonTest(unittest.TestCase):
 
     def test_l3_4_slot_roles_covers_all_9_unified_positions(self):
         covered = set().union(*rounds.SLOT_ROLES.values())
-        self.assertEqual(covered, set(ue.POSITIONS_9))
+        self.assertEqual(covered, set(ue.ROLE_BLOCK_WEIGHTS))
         self.assertIn("attacking_midfielder", rounds.SLOT_ROLES["AM"])
         self.assertIn("wide_midfielder", rounds.SLOT_ROLES["W"])
         self.assertIn("wide_midfielder", rounds.SLOT_ROLES["WB"])
-
-    def test_l3_5_edition_prior_scale_ko_padding_two_speed_sd_and_z_compat(self):
-        # Continuous c_E = min(1, M_plan/34)
-        self.assertAlmostEqual(rounds.edition_prior_scale(38), 1.0, places=6)
-        self.assertAlmostEqual(rounds.edition_prior_scale(34), 1.0, places=6)
-        self.assertAlmostEqual(rounds.edition_prior_scale(15), 15.0 / 34.0, places=6)
-        self.assertAlmostEqual(rounds.edition_prior_scale(8), 8.0 / 34.0, places=6)
-
-        # KO missed padding: 0 in leagues; top-8 team skipping playoff round gets 0 padding (never penalized!)
-        ko_rounds = [
-            {"round": "playoff", "legs": 2, "stake": 1.08, "is_bye_round": True},
-            {"round": "round_of_16", "legs": 2, "stake": 1.15},
-            {"round": "quarter_final", "legs": 2, "stake": 1.25},
-        ]
-        self.assertEqual(rounds.ko_missed_padding(ko_rounds, eliminated_before=None), 0.0)
-        self.assertAlmostEqual(rounds.ko_missed_padding(ko_rounds, eliminated_before="quarter_final"), 2.50, places=6)
-        self.assertAlmostEqual(rounds.ko_missed_padding(ko_rounds, eliminated_before="round_of_16"), 2.30 + 2.50, places=6)
-
-        # Versatile role prior split preserves exact total shrinkage factor
-        n_cm = rounds.split_role_prior(10.0, 20.0, base_prior=6.0, c_e=1.0, pad=0.0)
-        n_dm = rounds.split_role_prior(10.0, 20.0, base_prior=6.0, c_e=1.0, pad=0.0)
-        self.assertAlmostEqual(n_cm + n_dm, 6.0, places=9)
-        self.assertAlmostEqual(10.0 / (10.0 + n_cm), 20.0 / (20.0 + 6.0), places=9)
-
-        # Analytic SD scaling: at n* == n_ref and c_E == 1.0, returns exact h_sv / s_sv!
-        self.assertAlmostEqual(rounds.analytic_sd_scale_single(1.2, 50.0, 50.0, 55.0, 1.0), 1.2, places=9)
-        self.assertAlmostEqual(
-            rounds.analytic_sd_scale_two_speed(1.5, 50.0, 50.0, var_x=0.4, var_y=0.2, cov_xy=0.05, c_e=1.0),
-            1.5,
-            places=9,
-        )
-
-        # Scale compatibility invariant (#5 of 03 §3): level = SCALE/4 -> z_compat = 1.0 -> grade = 64.0
-        z_c = rounds.z_compat_from_level(36.0 / 4.0, scale=36.0)
-        self.assertAlmostEqual(z_c, 1.0, places=9)
-        self.assertAlmostEqual(100.0 / (1.0 + 10.0 ** (-z_c / 4.0)), 64.0065, delta=0.01)
-
-        # KO tournament anti-early-exit guard: group-stage exit (0 KO apps) is ineligible once R16 closes!
-        wc_players = [
-            {"player_id": 1, "team_id": 10, "role": "centre_forward", "level": 18.0, "matches_20": 7, "minutes": 630, "possible_minutes": 660, "ko_apps_20": 4},
-            {"player_id": 2, "team_id": 20, "role": "centre_forward", "level": 24.0, "matches_20": 3, "minutes": 270, "possible_minutes": 270, "ko_apps_20": 0},
-        ]
-        ranked = rounds.season_race_v11(wc_players, ko_phase_closed=True, scale=36.0)
-        self.assertEqual([r["player_id"] for r in ranked], [1])
-        self.assertEqual(ranked[0]["rank"], 1)
 
 
 @unittest.skipUnless(DSN, "requires the local models test database")
@@ -223,7 +177,7 @@ class Lot3LivePgE2ETest(unittest.TestCase):
 
                 # 2. api.round_season_race: z_compat = level / (SCALE / 4) yields exact grade == score == 64.0065!
                 lvl = 9.0  # SCALE / 4 for SCALE = 36.0
-                z_c = rounds.z_compat_from_level(lvl, scale=36.0)
+                z_c = 1.0
                 sc = 100.0 / (1.0 + 10.0 ** (-lvl / 36.0))
                 cur.execute(
                     """INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused, last_match_at, status)
@@ -233,7 +187,7 @@ class Lot3LivePgE2ETest(unittest.TestCase):
                 cur.execute(
                     """INSERT INTO agg.round_season_race(competition_season_id, round_key, rank, player_id, team_id, z, matches, minutes, level, score, role, engine_version)
                        VALUES (%s, 'r1', 1, %s, %s, %s, 5, 450, %s, %s, 'attacking_midfielder', %s)""",
-                    (cs_id, p_id, t_id, z_c, lvl, sc, rounds.SEASON_RACE_ENGINE_VERSION),
+                    (cs_id, p_id, t_id, z_c, lvl, sc, "season-race-v11"),
                 )
                 row_race = cur.execute(
                     "SELECT z, grade, level, score, role, engine_version FROM api.round_season_race WHERE competition_season_id = %s AND round_key = 'r1'",

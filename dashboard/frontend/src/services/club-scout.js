@@ -158,15 +158,15 @@ function releaseOldPublications() {
     if (!kept.has(publicationOfKey(key))) savedInputs.delete(key);
 }
 
-// Across both publications, 1.5 MiB fits a full season with all team stats
-// or about twelve such seasons after gzip. A Uint8Array stays readable
+// Across both publications, 2.25 MiB fits roughly 90 small seasons after
+// gzip, or about twenty with every team statistic. A Uint8Array stays readable
 // during compression. Only a smaller gzip ArrayBuffer can replace it.
 const savedInputs = new Map();
 const MIB = 1024 * 1024;
 let compressing = null;
 let nextLarge = null;
 function trimInputs() {
-  let room = 1.5 * MIB;
+  let room = 2.25 * MIB;
   for (const [key, data] of [...savedInputs].reverse()) {
     if (data === compressing || key === nextLarge) continue;
     if (data.byteLength > room) savedInputs.delete(key);

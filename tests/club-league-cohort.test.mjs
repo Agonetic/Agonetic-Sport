@@ -172,7 +172,8 @@ test("two seasons and several leagues of one publication are all kept", async ()
 
 const publication = { season: "2027/2028", generation: "61", whole: true };
 const capacity = EUROPE_FOCUS_COUNTRIES.size + 1;
-const choices = Array.from({ length: capacity + 1 }, (_, i) => ({ ...LIGUE_1, id: `l_${String(i).padStart(6, "0")}` }));
+const leagueChoices = (length) => Array.from({ length }, (_, i) => ({ ...LIGUE_1, id: `l_${String(i).padStart(6, "0")}` }));
+const choices = leagueChoices(capacity + 1);
 
 test("the comparison picker and direct reads share the most recently used leagues of each publication", async () => {
   const reads = [];
@@ -352,19 +353,23 @@ test("a full season with all team statistics can reopen without compression supp
   assert.equal(reads.length, count);
 });
 
-test("twenty comparisons in the same order avoid evicting each other when twelve smaller inputs fit", async () => {
-  const leagues = Array.from({ length: capacity + 12 }, (_, i) => ({ ...LIGUE_1, id: `l_${String(i).padStart(6, "0")}` }));
-  const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(115_000) }));
-  const reads = [];
-  const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
-  const load = (league) => scout.referentialLoad([league], { ...publication, played: true }).promise;
-  for (const league of leagues) await load(league);
-  const count = reads.length;
-  for (const league of leagues) await load(league);
-  assert.equal(reads.length, count);
-});
+// Match the packed sizes of a full-stat season and a smaller one. Using raw
+// bytes here keeps the eviction boundary independent of the browser's gzip.
+for (const [older, bytes] of [[12, 115_000], [92, 23_000]]) {
+  test(`reopening ${capacity + older} comparisons in order avoids a second round of reads`, async () => {
+    const leagues = leagueChoices(capacity + older);
+    const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(bytes) }));
+    const reads = [];
+    const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
+    const load = (league) => scout.referentialLoad([league], { ...publication, played: true }).promise;
+    for (const league of leagues) await load(league);
+    const count = reads.length;
+    for (const league of leagues) await load(league);
+    assert.equal(reads.length, count);
+  });
+}
 
-test("a full season larger than the reserve can fit once compressed", async () => {
+test("compressing a full season avoids a second raw copy", async () => {
   const packing = hold(CompressionStream);
   const matches = [{ ...MATCHES[0], extra: "x".repeat(1_750_000) }];
   let copied = 0;
@@ -397,7 +402,9 @@ test("reopening nine full seasons keeps the next league available even while com
 
 test("only one more large season can wait for gzip and it expires with the publication", async () => {
   const packing = hold(CompressionStream);
-  const leagues = [...choices, LIGUE_1, { ...LIGUE_1, id: CUP }];
+  // Of four displaced seasons, one is compressing, one fits as raw bytes,
+  // and only the most recent waits for gzip.
+  const leagues = leagueChoices(capacity + 4);
   const matches = leagues.map(({ id }) => ({ ...MATCHES[0], leagueId: id, extra: "x".repeat(1_750_000) }));
   const reads = [];
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: packing.stream });
@@ -410,17 +417,17 @@ test("only one more large season can wait for gzip and it expires with the publi
   assert.equal(reads.length, count);
   await load(choices[1]);
   assert.equal(reads.length, count + 2);
-  await load(choices[4], "62");
-  await load(choices[4], "63");
+  await load(choices[5], "62");
+  await load(choices[5], "63");
   await packing.finish();
-  await load(choices[4]);
+  await load(choices[5]);
   assert.equal(reads.length, count + 8);
 });
 
 test("the byte limit drops the oldest inputs and a third publication releases the rest", async () => {
   const reads = [];
   const matches = choices.slice(0, 3).map((league) => ({
-    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(600_000),
+    ...MATCHES[0], leagueId: league.id, extra: "x".repeat(900_000),
   }));
   const scout = loadClubScout(reads, undefined, undefined, undefined, { matches, CompressionStream: null });
   const load = (league, generation = publication.generation) =>

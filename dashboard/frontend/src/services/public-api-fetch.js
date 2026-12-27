@@ -46,10 +46,6 @@ export const CUT_PAUSES = [200, 500, 1000, 2000, 3000];
 const CUT_TRIES = 2;
 /** For how long a line found down is not asked again: a page that reads at once a second time hears it at once. */
 const DOWN_MS = 5000;
-const online = () =>
-  new Promise((resolve) => {
-    globalThis.addEventListener?.("online", resolve, { once: true });
-  });
 
 function retryAfter(response, now) {
   const raw = response.headers?.get?.("retry-after")?.trim();
@@ -87,23 +83,74 @@ export function createPublicApiTransport({
     down = -DOWN_MS;
   const waiting = [];
 
-  /** Whether the line came back: one request asks, whatever the number of reads that wait for it. */
-  function reconnected(input, fetcher) {
-    if (now() - down < DOWN_MS) return false;
-    line ??= (async () => {
-      for (const pause of CUT_PAUSES) {
-        await Promise.race([sleep(pause * (0.75 + random() / 2)), online()]);
-        try {
-          await fetcher(input, { method: "HEAD" });
-          return true;
-        } catch {}
+  async function probe(input, fetcher, signal) {
+    for (const pause of CUT_PAUSES) {
+      // Only this pause listens for "online". Whichever wins, release the other.
+      const timer = new AbortController();
+      let wake;
+      const early = new Promise((resolve) => {
+        wake = resolve;
+      });
+      signal.addEventListener("abort", wake);
+      globalThis.addEventListener?.("online", wake);
+      try {
+        await Promise.race([
+          sleep(pause * (0.75 + random() / 2), timer.signal),
+          early,
+        ]);
+      } finally {
+        signal.removeEventListener("abort", wake);
+        globalThis.removeEventListener?.("online", wake);
+        timer.abort();
       }
-      down = now();
-      return false;
-    })().finally(() => {
-      line = null;
+      if (signal.aborted) return false;
+      try {
+        await fetcher(input, { method: "HEAD", signal });
+        return true;
+      } catch {
+        if (signal.aborted) return false;
+      }
+    }
+    down = now();
+    return false;
+  }
+
+  /** One probe for all the reads that wait. Each read may leave on its own, even during a slow HEAD. */
+  function reconnected(input, fetcher, signal) {
+    if (now() - down < DOWN_MS) return false;
+    const group = (line ??= {
+      readers: new Set(),
+      controller: new AbortController(),
     });
-    return line;
+    const wait = new Promise((resolve, reject) => {
+      const leave = () => {
+        group.readers.delete(finish);
+        resolve(false); // read() gives the caller its own abort reason.
+        if (!group.readers.size) {
+          line = null;
+          group.controller.abort();
+        }
+      };
+      const finish = (back, error) => {
+        signal?.removeEventListener("abort", leave);
+        if (error) reject(error);
+        else resolve(back);
+      };
+      group.readers.add(finish);
+      signal?.addEventListener("abort", leave, { once: true });
+    });
+    if (group.readers.size === 1) {
+      const settle = (back, error) => {
+        // A cancelled probe may finish after another page started its own.
+        if (line !== group) return;
+        line = null;
+        for (const finish of group.readers) finish(back, error);
+      };
+      probe(input, fetcher, group.controller.signal).then(settle, (error) =>
+        settle(false, error),
+      );
+    }
+    return wait;
   }
 
   function pump() {
@@ -171,7 +218,8 @@ export function createPublicApiTransport({
       } catch (error) {
         // The browser's word for a lost connection, in every browser.
         if (!(error instanceof TypeError) || signal?.aborted) throw error;
-        const back = tried < CUT_TRIES && (await reconnected(input, fetcher));
+        const back =
+          tried < CUT_TRIES && (await reconnected(input, fetcher, signal));
         aborted(signal);
         if (!back) throw Object.assign(error, { final: true });
       }

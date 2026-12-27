@@ -12,6 +12,10 @@ import psycopg
 FIRST_SEASON = 2021
 LOOK = 2000
 ROUND_EVERY = 6 * 3600
+# A season's run moves the grade of nearly all its matches: 10,000 wait at once, and at one page every fifteen seconds they waited
+# forty minutes, for seven seconds of work, while the lists filtered by venue, role or result read the season's rows whole. A pass
+# takes the queue's pages one after the other for this long.
+DRAIN_SECONDS = 2.0
 _TOP = (32767, 0)
 _round = {"below": _TOP, "from": 0.0, "prepared": 0}
 
@@ -134,21 +138,26 @@ def _round_page(conn, limit, now):
 
 
 def drain(conn, *, limit=64, clock=time.monotonic):
-    """Take one bounded page without blocking other calculator work: the oldest corrections, else the round's."""
-    step = "queue"
-    try:
-        with conn.transaction():
-            conn.execute("SET LOCAL lock_timeout='1s'")
-            conn.execute("SET LOCAL statement_timeout='5s'")
-            done = _drain_page(conn, limit)
-            if done is None:
-                step = "round"
-                done = _round_page(conn, limit, clock())
+    """The oldest corrections, page after page for DRAIN_SECONDS, else one page of the round: the matches prepared. Each page is
+    a transaction of its own, which blocks no other calculator work. A page with nothing prepared ends the pass."""
+    done, stop = 0, time.monotonic() + DRAIN_SECONDS
+    while True:
+        step = "queue"
+        try:
+            with conn.transaction():
+                conn.execute("SET LOCAL lock_timeout='1s'")
+                conn.execute("SET LOCAL statement_timeout='5s'")
+                page = _drain_page(conn, limit)
+                if page is None and not done:
+                    step = "round"
+                    return _round_page(conn, limit, clock())
+        except psycopg.Error as error:
+            # A queue lookup or retry failure must not abort the worker's cohort pass.
+            print(f"dated_player_{step} error={type(error).__name__}", flush=True)
             return done
-    except psycopg.Error as error:
-        # A queue lookup or retry failure must not abort the worker's cohort pass.
-        print(f"dated_player_{step} error={type(error).__name__}", flush=True)
-        return 0
+        done += page or 0
+        if not page or time.monotonic() >= stop:
+            return done
 
 
 _WINDOW = """

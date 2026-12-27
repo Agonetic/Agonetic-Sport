@@ -275,13 +275,13 @@ class DatedPlayers(unittest.TestCase):
         dated_players.start_round()
         self.addCleanup(dated_players.start_round)
 
-    def drain(self, limit=64):
-        """A pass of the calculator, under its role: what it prepared and what it said."""
+    def drain(self, limit=64, seconds=600):
+        """A pass of the calculator, under its role: what it prepared and what it said. Its time is long enough for any machine."""
         from vega import dated_players
 
         self.x("SET LOCAL ROLE vega_calc")
         said = StringIO()
-        with redirect_stdout(said):
+        with redirect_stdout(said), mock.patch.object(dated_players, "DRAIN_SECONDS", seconds):
             done = dated_players.drain(self.db, limit=limit, clock=lambda: self.now)
         self.x("RESET ROLE")
         return done, said.getvalue()
@@ -304,6 +304,41 @@ class DatedPlayers(unittest.TestCase):
         self.assertEqual(self.ready(), [7])
         self.drain(limit=2)
         self.assertEqual(self.ready(), [7, 319, 320])
+
+    # The queue (docs/audits/2026-12-27/FAILURE_MODES_FILTERED_PLAYERS.md).
+    def regraded(self):
+        """A season's run: the grade of nearly every match moves, and all of them wait."""
+        self.unqueued()
+        self.refresh(*range(1, 129)), self.refresh(*range(129, 257)), self.refresh(*range(257, 321))
+        self.x("""INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,role,minutes,z,first_z,run_id)
+                  SELECT 2025,m,1,2025,'GK',45,0.5,0.5,1 FROM generate_series(4,320) m""")
+        self.assertEqual(self.ready(), [1, 2, 3])
+
+    def test_FP1_a_regraded_season_is_ready_after_one_pass(self):
+        self.regraded()
+        self.assertEqual(self.drain(), (317, ""))
+        self.assertEqual(self.ready(), list(range(1, 321)))
+        self.assertEqual(self.x("SELECT count(*) FROM agg.dated_player_facts WHERE season_id=2025 AND match_id>3 AND player_id=1 AND grade_z=0.5").fetchone(), (317,))
+        self.parity()
+
+    def test_FP2_a_pass_ends_with_its_time_and_the_next_goes_on(self):
+        self.regraded()
+        self.assertEqual([self.drain(seconds=0) for _ in range(5)], [(64, "")] * 4 + [(61, "")])
+        self.assertEqual(self.ready(), list(range(1, 321)))
+
+    def test_FP3_a_page_with_nothing_prepared_ends_the_pass(self):
+        from vega import dated_players
+
+        self.regraded()
+        # Another calculator holds the season.
+        with mock.patch.object(dated_players, "_refresh", return_value=0) as asked:
+            self.assertEqual(self.drain(), (0, ""))
+        self.assertEqual(asked.call_count, 1)
+        # A time limit on the second page: the first one's matches stay ready, the others wait a minute, whole.
+        self.refuse("RAISE EXCEPTION USING ERRCODE='query_canceled'", 100)
+        self.assertEqual(self.drain(), (64, "dated_player_refresh error=QueryCanceled matches=64\n"))
+        self.assertEqual(self.ready(), list(range(1, 68)))
+        self.assertEqual(self.x("SELECT count(*) FROM ops.dated_player_pending WHERE due_at>statement_timestamp()").fetchone(), (64,))
 
     def test_D3_nothing_left_nothing_written_and_a_new_round_after_six_hours(self):
         self.unqueued()
@@ -350,9 +385,9 @@ class DatedPlayers(unittest.TestCase):
         self.unqueued()
         self.x("INSERT INTO ops.dated_player_pending(season_id,match_id) SELECT 2025,m FROM generate_series(10,90) m")
         self.refuse("RAISE EXCEPTION 'refused'", 12, 40)
-        self.assertEqual(self.drain(), (62, "dated_player_refresh error=RaiseException matches=64\ndated_player_refresh refused=2 first=[12, 40]\n"))
+        # The first page's 62 and the 17 behind it, in one pass.
+        self.assertEqual(self.drain(), (79, "dated_player_refresh error=RaiseException matches=64\ndated_player_refresh refused=2 first=[12, 40]\n"))
         self.assertEqual(self.x("SELECT match_id FROM ops.dated_player_pending WHERE due_at>statement_timestamp() ORDER BY 1").fetchall(), [(12,), (40,)])
-        self.assertEqual(self.drain(), (17, ""))
         self.assertEqual(self.ready(), [match for match in range(10, 91) if match not in (12, 40)])
 
     def test_D4_a_time_limit_is_no_match_s_fault_the_page_waits_whole(self):

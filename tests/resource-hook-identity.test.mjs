@@ -87,8 +87,6 @@ async function withResourceHook(run, bootstrap = null) {
           await import("../dashboard/frontend/src/services/public-api-fetch.js"),
         "./resource-bootstrap.js": { useResourceBootstrap: () => bootstrap },
         "./media-registry.js": { acceptMediaPayload: () => {} },
-        "./acceptance-bridge.js":
-          await import("../dashboard/frontend/src/services/acceptance-bridge.js"),
         "./resource-cache.js": {
           createResourceCache: (options) =>
             (cache = createResourceCache(options)),

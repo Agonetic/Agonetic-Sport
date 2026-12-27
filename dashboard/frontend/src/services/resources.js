@@ -4,12 +4,11 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
 import { acceptMediaPayload } from "./media-registry.js";
-import { recordAcceptanceCacheRead } from "./acceptance-bridge.js";
 import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "./bootstrap-manifest.js";
-const cache = createResourceCache({ onRead: recordAcceptanceCacheRead });
+const cache = createResourceCache();
 const unavailable = Object.freeze({ loading: true });
 const COMPACT_COHORT_LIMIT = 4;
 /**

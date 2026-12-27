@@ -1,4 +1,3 @@
-// Same clock, restarts and possession boundaries as prepare-match-sequences.py.
 // Send each event once. Shot windows and defensive markers share that timeline.
 import { createHash } from "node:crypto";
 import { reject, send } from "./http.mjs";

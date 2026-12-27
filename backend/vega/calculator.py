@@ -410,8 +410,27 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
 
-_TABLE = """
-WITH played AS (
+# Whether a match counts in its edition's table, one rule for the whole pass, the pass by club and the night's check
+# (docs/audits/2026-12-27/FAILURE_MODES_MATCH_WITHOUT_ROUND.md). Its round says it. A match without a round is told by the
+# week around it: out when the rounds the edition plays then are known and none is a league round. In doubt it counts.
+LEAGUE_ROUND = "r.stage IN ('regular', 'group') AND r.name !~* '(final|bronze|third place|3rd place)'"
+
+
+def weeks(editions):
+    """The CTE COUNTS reads: per edition and day, whether a league round is played, and whether another is."""
+    return f"""weeks AS MATERIALIZED (
+  SELECT m.competition_season_id AS edition, m.match_date AS day, bool_or({LEAGUE_ROUND}) AS league, bool_or(NOT ({LEAGUE_ROUND})) AS other
+  FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
+  WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL GROUP BY 1, 2
+)"""
+
+
+COUNTS = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
+         ELSE NOT coalesce((SELECT bool_or(w.other) AND NOT bool_or(w.league) FROM weeks w
+                            WHERE w.edition = m.competition_season_id AND w.day BETWEEN m.match_date - 7 AND m.match_date + 7), false) END"""
+
+_TABLE = f"""
+WITH {weeks("= %(cs)s")}, played AS (
   SELECT CASE WHEN r.stage = 'group' THEN 'group' END AS stage, m.group_name, x.team_id, x.gf, x.ga
   FROM core.matches m
   LEFT JOIN core.rounds r ON r.id = m.round_id
@@ -419,7 +438,7 @@ WITH played AS (
                              (m.away_team_id, m.away_score, m.home_score)) AS x(team_id, gf, ga)
   WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
     AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND x.team_id IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+    AND {COUNTS}
 ), totals AS (
   SELECT stage, group_name, team_id, count(*) AS played,
     count(*) FILTER (WHERE gf > ga) AS won, count(*) FILTER (WHERE gf = ga) AS drawn,
@@ -445,7 +464,8 @@ WHERE (target.position, target.played, target.won, target.drawn, target.lost, ta
       (EXCLUDED.position, EXCLUDED.played, EXCLUDED.won, EXCLUDED.drawn, EXCLUDED.lost, EXCLUDED.goals_for, EXCLUDED.goals_against, EXCLUDED.points)
 """
 
-STANDINGS_STALE_SQL = """
+STANDINGS_STALE_SQL = f"""
+WITH {weeks("= %(cs)s")}
 DELETE FROM agg.standings s
 WHERE s.competition_season_id = %(cs)s
   AND NOT EXISTS (
@@ -454,7 +474,7 @@ WHERE s.competition_season_id = %(cs)s
     LEFT JOIN core.rounds r ON r.id = m.round_id
     WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
       AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-      AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+      AND {COUNTS}
       AND (CASE WHEN r.stage = 'group' THEN 'group' END) IS NOT DISTINCT FROM s.stage
       AND m.group_name IS NOT DISTINCT FROM s.group_name
       AND s.team_id IN (m.home_team_id, m.away_team_id)

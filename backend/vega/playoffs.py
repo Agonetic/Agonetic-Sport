@@ -5,8 +5,9 @@ from collections import Counter, namedtuple
 
 # `named`: a league round says that the match counts. `day`: a date.
 Match = namedtuple("Match", "id day home away named")
-FEWEST = 3  # matches of every club before its season can have play-offs: a cup has none
+FEWEST = 3  # matches of every club in a season that can have play-offs: in a cup some have fewer
 REST = 10  # days without a match for the clubs that are not in the play-offs between two tournaments
+LATELY = 5  # the last matches of a club that tell which clubs it still plays: the groups a league ends in
 
 
 class Tie:
@@ -41,24 +42,31 @@ def _phases(ties):
     return phases
 
 
+def _both_go_on(ties):
+    return [tie for tie in ties if len(tie.then) == 2]
+
+
+def _has_third_place(ties):
+    """Two ties that lead to a final and a third place, the last matches of all four clubs."""
+    if len(both := _both_go_on(ties)) != 2:
+        return False
+    first, second = ({id(after) for after in tie.then.values()} for tie in both)
+    return first == second and len(first) == 2 and not any(after.then for after in both[0].then.values())
+
+
 def _nobody_out(ties):
-    """How many ties let both clubs go on. Two that lead to a final and a third place, the last matches of all four, are not counted."""
-    both = [tie for tie in ties if len(tie.then) == 2]
-    if len(both) == 2:
-        first, second = ({id(after) for after in tie.then.values()} for tie in both)
-        if first == second and len(first) == 2 and not any(after.then for after in both[0].then.values()):
-            return 0
-    return len(both)
+    """How many ties let both clubs go on, but for the two before a final and a third place."""
+    return 0 if _has_third_place(ties) else len(_both_go_on(ties))
 
 
-def _is_knockout(ties):
-    return sum(len(tie.then) == 1 for tie in ties) >= 2 and _nobody_out(ties) <= 1
+def _is_knockout(ties, level=False):
+    return (sum(len(tie.then) == 1 for tie in ties) >= 2 or level and _has_third_place(ties)) and _nobody_out(ties) <= 1
 
 
 def _are_playoffs(ties, level):
     """A knockout phase and nothing else, or one tie beside it (who goes down) when every club is `level` without them."""
     phases = _phases(ties)
-    beside = [phase for phase in phases if not _is_knockout(phase)]
+    beside = [phase for phase in phases if not _is_knockout(phase, level)]
     return len(beside) < len(phases) and (not beside or level and len(beside) == 1 and len(beside[0]) == 1)
 
 
@@ -135,7 +143,7 @@ def _from_level(matches, clubs, count):
 
 
 def _at_the_end(matches):
-    """2. The season ends with them, two days at least after everything else."""
+    """2. The season ends with them, two days at least after everything else, or when every club has the same number of matches before."""
     before, inside, found = _played(matches), set(), set()
     clubs = set(before)
     for i in range(len(matches) - 1, 0, -1):
@@ -144,17 +152,66 @@ def _at_the_end(matches):
         before.subtract((match.home, match.away))
         if match.named or len(inside) * 4 > len(clubs) * 3:
             break
+        level = _level(before, clubs)
         # Fewer matches than three quarters of another club's: the base misses too many to tell a shape.
-        if (match.day - matches[i - 1].day).days < 2 or min(before.values()) < max(FEWEST, max(before.values()) * 3 / 4):
+        if not level and (match.day - matches[i - 1].day).days < 2 or min(before.values()) * 4 < max(before.values()) * 3:
             continue
-        if _are_playoffs(_ties(matches[i:]), _level(before, clubs)):
+        if _are_playoffs(_ties(matches[i:]), level):
             found = set(matches[i:])
+    return found
+
+
+def _groups(matches):
+    """{club: its group}: the clubs that still play each other in their last matches are together."""
+    seen, group = Counter(), {}
+    for match in reversed(matches):
+        one, other = (group.setdefault(club, {club}) for club in (match.home, match.away))
+        if min(seen[match.home], seen[match.away]) < LATELY and one is not other:
+            one |= other
+            group.update(dict.fromkeys(other, one))
+        seen.update((match.home, match.away))
+    return group
+
+
+def _met_once_more(matches, i, group):
+    """Whether the two clubs of this match met more often than any other two of their group, and more than twice."""
+    clubs = frozenset((matches[i].home, matches[i].away))
+    met = Counter(frozenset((match.home, match.away)) for match in matches)
+    return met[clubs] > max([2, *(n for pair, n in met.items() if pair != clubs and pair <= group[matches[i].home])])
+
+
+def _by_who_met(matches):
+    """4. The last match of the season, between two groups or two clubs that met once more than any others; and the one that led to it."""
+    *before, final = matches
+    group = _groups(before)
+    if final.named or final.home not in group or final.away not in group:
+        return set()
+    if group[final.home] is group[final.away] and not _met_once_more(matches, len(matches) - 1, group):
+        return set()
+    found = {final}
+    for club in (final.home, final.away):
+        i = max(i for i, match in enumerate(before) if club in (match.home, match.away))
+        if not before[i].named and _met_once_more(before, i, group):
+            found.add(before[i])
+    return found
+
+
+def _two_legs_between_tournaments(matches):
+    """5. A final in two legs, while no other club plays."""
+    found = set()
+    for first, second, after in zip(matches, matches[1:], matches[2:]):
+        if first.named or second.named or (first.home, first.away) != (second.away, second.home):
+            continue
+        if (second.day - first.day).days < REST <= (after.day - first.day).days:
+            found |= {first, second}
     return found
 
 
 def playoffs(matches):
     """The ids of the matches of one edition that are its play-offs. `matches`: those its table counts, in the order they were played."""
     matches, found = list(matches), set()
-    for rule in (_after_their_rounds, _between_two_tournaments, _at_the_end):
+    if min(_played(matches).values(), default=0) < FEWEST:
+        return found
+    for rule in (_after_their_rounds, _between_two_tournaments, _two_legs_between_tournaments, _at_the_end, _by_who_met):
         found |= rule([match for match in matches if match not in found])
     return {match.id for match in found}

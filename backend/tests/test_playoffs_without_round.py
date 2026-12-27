@@ -1,4 +1,4 @@
-"""The play-offs of a past season are no league matches (docs/audits/2026-12-28/FAILURE_MODES_PLAYOFFS_WITHOUT_ROUND.md, PO-1 to PO-16).
+"""The play-offs of a past season are no league matches (docs/audits/2026-12-28/FAILURE_MODES_PLAYOFFS_WITHOUT_ROUND.md, PO-1 to PO-23).
 
 A disposable PostgreSQL 18, the calculator that makes the tables and the night's step that asks for a past one. Written before the code."""
 
@@ -116,6 +116,11 @@ class PastSeason(Base):
                 self.tournament(start=end + timedelta(days=14), places=range(4), named=named and 11)
                 self.assertEqual(self.made(), [13] * 4 + [7] * 4)
 
+    def test_po5_four_clubs_go_on(self):
+        """The last two days of a group of four look like two semi-finals, a third place and a final."""
+        self.tournament(start=self.tournament() + timedelta(days=7), places=range(4))
+        self.assertEqual(self.made(), [10] * 4 + [7] * 4)
+
     def test_po5_a_group_without_rounds_that_misses_its_last_matches(self):
         last = self.tournament(named=1)
         *first, end = days(range(6))
@@ -223,6 +228,101 @@ class PastSeason(Base):
         with mock.patch("vega.calculator.queue_edition") as whole:
             self.table(self.edition)
         self.assertEqual((self.played(), whole.call_count), ([7] * 8, 0))
+
+
+class OneMatch(Base):
+    """A play-off alone, or two: what tells it is who met whom, and how often."""
+
+    def split(self, *late):
+        """Every club met once, then two groups of four that meet twice: thirteen matches a club. `late`: a match of the groups left for the end."""
+        last = self.tournament()
+        for start in (7, 28):
+            for places in (range(4), range(4, 8)):
+                for n, pairs in enumerate(days(places)):
+                    for home, away in pairs:
+                        if (start, home, away) not in late:
+                            self.play(last + timedelta(days=start + 7 * n), home, away)
+        return last + timedelta(days=42)
+
+    def test_po17_a_final_between_two_groups(self):
+        last = self.split()
+        self.play(last + timedelta(days=5), 0, 4)
+        self.assertEqual(self.made(), [13] * 8)
+
+    def test_po17_a_semi_final_in_a_group_then_the_final(self):
+        last = self.tournament(start=self.split() + timedelta(days=7), places=range(4))  # the first group meets once more than the other
+        self.play(last + timedelta(days=1), 4, 5)
+        self.play(last + timedelta(days=7), 0, 4)
+        self.assertEqual(self.made(), [16] * 4 + [13] * 4)
+
+    def test_po18_a_match_of_a_group_put_off_to_the_end(self):
+        home, away = next(iter(days(range(4))))[0]
+        last = self.split((28, home, away))
+        self.play(last + timedelta(days=5), home, away)
+        self.assertEqual(self.made(), [13] * 8)
+
+    def test_po19_two_clubs_that_meet_once_more_than_any_other(self):
+        last = self.tournament(start=self.tournament() + timedelta(days=7))
+        self.play(last + timedelta(days=9), 2, 5)
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_po19_a_last_match_whose_round_is_known(self):
+        last = self.tournament(start=self.tournament() + timedelta(days=7))
+        self.play(last + timedelta(days=9), 2, 5, "15")
+        self.assertEqual(self.made(), [15 if club in (2, 5) else 14 for club in range(8)])
+
+    def test_po20_the_base_stops_when_the_second_half_starts(self):
+        last = self.tournament()
+        self.play(last + timedelta(days=7), 2, 5)
+        self.assertEqual(self.made(), [8 if club in (2, 5) else 7 for club in range(8)])
+
+    def test_po21_a_final_in_two_legs_between_two_tournaments(self):
+        last = self.tournament()
+        self.play(last + timedelta(days=5), 0, 1)
+        self.play(last + timedelta(days=9), 1, 0)
+        self.tournament(start=last + timedelta(days=25))
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_po22_the_same_two_clubs_before_and_after_the_winter(self):
+        *first, late = days(range(8))
+        for n, pairs in enumerate(first):
+            for home, away in pairs:
+                self.play(START + timedelta(days=7 * n), home, away)
+        for home, away in late[1:]:
+            self.play(START + timedelta(days=42), home, away)
+        home, away = late[0]
+        self.play(START + timedelta(days=43), home, away)
+        self.play(START + timedelta(days=113), away, home)
+        for n, pairs in enumerate(days(range(8), home=1)):
+            for one, other in pairs:
+                if {one, other} != {home, away}:
+                    self.play(START + timedelta(days=124 + 7 * n), one, other)
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_po22_the_same_two_clubs_two_weeks_in_a_row(self):
+        """The last match of the first half and the first of the second: the others play the next days."""
+        first, second = list(days(range(8))), list(days(range(8), home=1))
+        for n, pairs in enumerate(first):
+            for i, (home, away) in enumerate(reversed(pairs)):
+                self.play(START + timedelta(days=7 * n + (i == 3)), home, away)
+        home, away = first[-1][0]
+        self.play(START + timedelta(days=48), away, home)
+        for n, pairs in enumerate(second):
+            for one, other in pairs:
+                if {one, other} != {home, away}:
+                    self.play(START + timedelta(days=50 + 7 * n), one, other)
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_po22_a_tie_in_two_legs_of_a_cup(self):
+        for after, home, away in ((0, 0, 7), (0, 1, 6), (0, 2, 5), (0, 3, 4), (30, 0, 3), (34, 3, 0), (60, 1, 2), (64, 2, 1), (90, 0, 1)):
+            self.play(START + timedelta(days=after), home, away)
+        self.assertEqual(self.made(), [4, 4, 3, 3, 1, 1, 1, 1])
+
+    def test_po23_two_semi_finals_the_third_place_and_the_final(self):
+        last = self.tournament()
+        for after, home, away in ((1, 0, 3), (2, 1, 2), (6, 3, 2), (6, 6, 7), (7, 0, 1)):
+            self.play(last + timedelta(days=after), home, away)
+        self.assertEqual(self.made(), [7] * 8)
 
 
 class UnderWay(Base):

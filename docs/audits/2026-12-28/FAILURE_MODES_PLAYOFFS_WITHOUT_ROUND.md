@@ -22,7 +22,18 @@ round is left out when it belongs to such a phase, and the phase is in one of th
 3. it is played between two tournaments: the other clubs do not play for ten days from its first match, and without it every club has
    the same number of matches later.
 
-Only a season over for thirty days is looked at, where every club has three matches at least before its play-offs. In doubt a match counts, as before. No stored match and no stored round changes.
+A play-off that makes no such phase is told by who met whom (added on 28 December, PO-17 to PO-23):
+
+4. it is the last match of the season, between two groups that no longer play each other (each club's last five opponents tell its
+   group), or between two clubs that then met once more than any other two, three times at least. The match before it of each of its
+   clubs goes too when its two clubs met once more than any other two of their group;
+5. it is a tie in two legs, less than ten days apart, while no other club plays for ten days: a final between two tournaments.
+
+When every club has the same number of matches before it, a phase can start the day after the last league match, and can be two
+semi-finals, a third place and a final.
+
+Only a season over for thirty days is looked at, where every club played three matches at least. In doubt a match counts, as before. No
+stored match and no stored round changes.
 
 ## Failure modes
 
@@ -44,8 +55,15 @@ Only a season over for thirty days is looked at, where every club has three matc
 | PO-14 | One league match of a season has no round | Counts |
 | PO-15 | The pass by club uses another rule than the whole pass | One rule for both |
 | PO-16 | A past table is made only when it is asked for | The night asks for it once; the next night asks for nothing |
+| PO-17 | The league splits in groups; a final between two groups ends the season, after a semi-final inside one (Romania, Bulgaria) | Neither is in the table |
+| PO-18 | A match of a group, put off, ends the season | Counts |
+| PO-19 | Two clubs level on points meet a third time, when every other two met twice (Malta 2022/23) | Not in the table, unless a league round says that it counts |
+| PO-20 | The base stops at the start of the second half: its last match is the first return match | Counts |
+| PO-21 | A final in two legs between two tournaments (Colombia) | Not in the table |
+| PO-22 | The same two clubs play the last match before the winter and the first after it (Armenia 2024/25), or two weeks in a row; a tie of a cup | They count |
+| PO-23 | Two semi-finals, a third place and a final, the day after the last league match (Malta 2024/25) | Not in the table |
 
-## What changes
+## What changed on 27 December
 
 Every table of the 703 editions was made in a local base with the rule of 27 December and with this one: 42 change, the 661 others are
 the same to the row. 386 matches are left out. The site shows our own table for 38 of the 42; the official one stays for USL Championship,
@@ -75,10 +93,27 @@ deceive the rule: 112 such breaks in 227 leagues, and one league match day left 
 The night's check of every past edition takes 0.8 s for the 703 editions, where the first version took 12.6 s: the days around a match
 are worked out once an edition (`weeks`), no more for each match.
 
+## The play-offs of one or two matches (28 December)
+
+The same 703 editions, with the rule of the day before and with points 4 and 5: 12 change, 691 are the same to the row. 20 more matches
+are left out. Each one was looked up and is a play-off by the press, a club or a results site, among them
+[Hibernians - Balzan](https://www.maltafootball.com/2023/05/01/balzan-secure-europa-conference-league-spot-after-extra-time),
+[Melita - Naxxar](https://www.maltafootball.com/2025/05/09/naxxar-lions-condemn-melita-to-challenge-league/),
+[Botev Plovdiv - Beroe](https://www.worldfootball.net/report/parva-liga-2021-2022-ecl-playoff-finale-botev-plovdiv-pfc-beroe/liveticker/),
+[Levski - Arda](https://en.bulgarian-football.com/season-2022-2023/stats/acfl.html),
+[CSKA - CSKA 1948](https://en.bulgarian-football.com/season-2023-2024/stats/acfl.html),
+[Ludogorets - Lokomotiv Plovdiv](https://www.ludogorets.com/en/news/?i=7547) and
+[U Cluj - Universitatea Craiova](https://global.espn.com/football/match/_/gameId/702644/universitatea-cluj-universitatea-craiova).
+
+| Editions | Matches left out |
+|---|---|
+| Liga I 2021/22, 2022/23, 2023/24 | the European final; from 2022/23 with the semi-final the base has |
+| First League (Bulgaria) 2021/22 to 2025/26 | the European final, one a season |
+| Maltese Premier 2022/23 | Hibernians - Balzan, for fourth place: both are at 46 points again |
+| Maltese Premier 2024/25 | two semi-finals, the third place, the final and a relegation match |
+| Primera A (Colombia) 2024, 2025 | the final of the first tournament |
+
 ## Not solved here
 
-- A play-off alone in a season without rounds: Liga I 2021/22 to 2023/24, First League (Bulgaria) 2021/22 to 2025/26, Maltese Premier
-  2022/23 and 2024/25. One or two matches too many for two to four clubs. Nothing in the matches tells them from a league match put off.
-- The final of the first tournament of Primera A (Colombia) 2024 and 2025: two matches of two clubs that play a second tournament later.
 - 1. Liga (Czechia) 2021/22 to 2023/24, Super League 1 (Greece) 2021/22 to 2023/24, Ekstraklasa 2021/22 to 2024/25: the base misses many
   matches, the table is wrong for that reason first.

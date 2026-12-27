@@ -13,6 +13,14 @@
 //     kept for « back »: its timers stop); an answer read after such a sleep is not written.
 //  S7 Whatever the feed says of a match, the script writes a score only if the page would show that same score, of a match
 //     under way (match-live.js), and it never writes one of a match over, stopped, not started or in a shoot-out.
+//  F1 A page kept since before a match and opened after its end: its final score is written where a place takes it, with the
+//     word for a base that has it (« Terminé ») or not yet (« Résultat provisoire »), never « En direct ». A place that
+//     takes only a match under way (the calendar's) stays empty.
+//  F2 A match over whose score is not the whole story (shoot-out, stopped, postponed, awarded) stays for the page.
+//  F3 The scores are asked as long after the kick-off as a final one is of use there, no longer: past it, the page would
+//     take the match off the strip and the score with it. A match under way is still judged by the live window.
+//  F4 A final score does not get old: it stays without the page's code, and after a sleep.
+//  F5 Whatever the feed says, a final score is written only if the page would show that same score, of a match over.
 //  S8 Nothing the page puts in the script can close it.
 //  S9 A score is never read from the browser's own cache, by the script or by the page: on « back », Chrome gives the last
 //     visit's answer, however old, to every read made while the page loads.
@@ -30,13 +38,14 @@
 //     is over, it has neither places nor script.
 //  M2 A page drawn before the kick-off is kept, and given once more to whoever opens it during the match: it has its
 //     places and its script too. They take no room and change nothing on screen until the script writes a score.
+//  H2 So does the home's strip, whose matches to come were drawn without.
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { compile, React, renderToStaticMarkup, root, src } from "./support/render-component.mjs";
-import { liveFirstScript } from "../dashboard/frontend/src/services/live-first.js";
+import { FINAL_SPAN_MS, liveFirstScript } from "../dashboard/frontend/src/services/live-first.js";
 import * as live from "../dashboard/frontend/src/services/live-client.js";
 import { liveStatus, liveTickState } from "../dashboard/frontend/src/services/match-live.js";
 
@@ -50,9 +59,9 @@ const ON = { enabled: true, http: "h", realtime: "r", key: "k" };
 
 /** Runs the inline script in a page of its own: { places, reads, window, later, wake } (later: the timers, by delay; wake:
  * the page seen again `ms` after it opened). */
-function page({ kickoffs = [NOW - 40 * MIN], drawn, search = "", hidden = false, answer = {}, window = {}, fetcher, places = [["m_live01", "home"], ["m_live01", "away"], ["m_live01", "both"], ["m_live01", null]] } = {}) {
-  const made = places.map(([id, side]) => ({
-    hidden: true, textContent: side ? "" : "words", getAttribute: (name) => (name === "data-live-first" ? id : side),
+function page({ kickoffs = [NOW - 40 * MIN], drawn, finalSpan, search = "", hidden = false, answer = {}, window = {}, fetcher, places = [["m_live01", "home"], ["m_live01", "away"], ["m_live01", "both"], ["m_live01", null]] } = {}) {
+  const made = places.map(([id, side, when = null]) => ({
+    hidden: true, textContent: side ? "" : when || "words", getAttribute: (name) => ({ "data-live-first": id, "data-live-side": side, "data-live-when": when })[name],
   }));
   const reads = [], later = new Map(), heard = [];
   let now = NOW;
@@ -73,7 +82,7 @@ function page({ kickoffs = [NOW - 40 * MIN], drawn, search = "", hidden = false,
       return { ok: true, status: 200, json: async () => { if (body === "cut") throw new SyntaxError("cut"); return body; } };
     },
   };
-  vm.runInNewContext(liveFirstScript(kickoffs, drawn), sandbox);
+  vm.runInNewContext(liveFirstScript(kickoffs, drawn, finalSpan), sandbox);
   const wake = (ms, type) => { now = NOW + ms; for (const [name, fn] of heard) if (name === type) fn(); };
   return { places: made, reads, window, later, wake, shown: () => made.filter((p) => !p.hidden).map((p) => p.textContent) };
 }
@@ -189,6 +198,93 @@ test("S7 the script never writes a score the page would not show", async () => {
     assert.ok(["live", "pause"].includes(match.tone) && !card.isOver, says);
   });
   assert.ok(seen.written > 20 && seen.left > 20, JSON.stringify(seen));
+});
+
+const ANY = "live final provisional";
+const KEPT = [["m_live01", null], ["m_live01", null, "final"], ["m_live01", null, "provisional"], ["m_live01", "home", ANY], ["m_live01", "away", ANY], ["m_live01", "both"]];
+const over = (more) => ({ status: "finished", minute: 90, period: "second_half", kickoffAt: new Date(NOW - 120 * MIN).toISOString(), freshAt: new Date(NOW - 6 * MIN).toISOString(), families: { score: "core" }, ...more });
+
+test("F1 a page kept since before a match and opened after its end shows its final score", async () => {
+  for (const [name, state, shown] of [
+    ["the base has it", over(), ["final", 2, 1]],
+    ["the feed's still", over({ families: { score: "live" }, provisional: true }), ["provisional", 2, 1]],
+    ["after extra time", over({ minute: 120, period: "extra_time" }), ["final", 2, 1]],
+    ["under way", { kickoffAt: new Date(NOW - 40 * MIN).toISOString() }, ["words", 2, 1, "2 – 1"]],
+  ]) {
+    const p = page({ kickoffs: [NOW - 120 * MIN], places: KEPT, answer: { state } });
+    await tick();
+    assert.deepEqual(p.shown(), shown, name);
+    assert.equal(p.reads.length, 2, "no read of its own");
+  }
+});
+
+test("F2 a match over whose score is not the whole story stays for the page", async () => {
+  for (const [name, state] of Object.entries({
+    "shoot-out": over({ period: "penalties", penalties: { home: 4, away: 3 } }),
+    "shoot-out, without its period": over({ penalties: { home: 4, away: 3 } }),
+    "shoot-out not told yet": over({ period: "penalties" }),
+    abandoned: over({ status: "abandoned", statusReason: "abandoned" }),
+    postponed: over({ status: "abandoned", statusReason: "postponed", score: { home: null, away: null } }),
+    awarded: over({ status: "abandoned", statusReason: "awarded", score: { home: 3, away: 0 } }),
+    "no score": over({ score: { home: null, away: null } }),
+  })) {
+    const p = page({ places: KEPT, answer: { state } });
+    await tick();
+    assert.deepEqual(p.shown(), [], name);
+  }
+});
+
+test("F3 the scores are asked as long as a final one is of use, no longer", async () => {
+  const at = (hours) => NOW - hours * 60 * MIN, kickoffAt = (hours) => new Date(at(hours)).toISOString();
+  for (const [name, hours, finalSpan, state, reads, shown] of [
+    ["the match page, the same evening", 6, FINAL_SPAN_MS, over({ kickoffAt: kickoffAt(6) }), 2, 3],
+    ["the match page, two days later", 48, FINAL_SPAN_MS, over({ kickoffAt: kickoffAt(48) }), 0, 0],
+    ["the match page, a feed that never ended", 6, FINAL_SPAN_MS, { kickoffAt: kickoffAt(6) }, 2, 0],
+    ["the strip, past the live window", 6, undefined, over({ kickoffAt: kickoffAt(6) }), 0, 0],
+  ]) {
+    const p = page({ kickoffs: [at(hours)], finalSpan, places: KEPT, answer: { state } });
+    await tick();
+    assert.deepEqual([p.reads.length, p.shown().length], [reads, shown], name);
+  }
+  // Asked for another match of the strip: this one leaves the strip with the page's code, it does not get its score.
+  const p = page({ kickoffs: [at(6), at(2)], places: KEPT, answer: { state: over({ kickoffAt: kickoffAt(6) }) } });
+  await tick();
+  assert.deepEqual([p.reads.length, p.shown().length], [2, 0]);
+});
+
+test("F4 a final score stays", async () => {
+  for (const later of [(p) => p.later.get(60_000)(), (p) => p.wake(10 * MIN, "visibilitychange"), (p) => p.wake(60 * MIN, "pageshow")]) {
+    const p = page({ places: KEPT, answer: { state: over() } });
+    await tick();
+    later(p);
+    assert.deepEqual(p.shown(), ["final", 2, 1]);
+  }
+});
+
+test("F5 the script never writes a final score the page would not show", async () => {
+  const all = [];
+  for (const status of ["in_play", "half_time", "scheduled", "finished", "abandoned", "suspended", undefined])
+    for (const period of [null, "second_half", "extra_time", "penalties"])
+      for (const suspended of [false, true])
+        for (const score of ["live", "core", undefined])
+          for (const [home, away, penalties] of [[0, 0], [3, 1], [null, null], ["1", 0], [2, 2, { home: 3, away: 2 }]])
+            all.push(over({ status, period, suspended, penalties: penalties ?? null, families: score && { score }, score: { home, away } }));
+  const p = page({ places: all.flatMap((_, i) => [["m_" + i, "home", "final provisional"], ["m_" + i, null, "final"], ["m_" + i, null, "provisional"]]), answer: { scores: { matches: Object.fromEntries(all.map((one, i) => ["m_" + i, one])) } } });
+  await tick();
+  let written = 0;
+  all.forEach((one, i) => {
+    const [home, final, provisional] = p.places.slice(3 * i, 3 * i + 3), says = JSON.stringify(one);
+    const card = liveTickState(one, { isLive: true, now: NOW }), match = liveStatus(one, NOW);
+    assert.equal(!home.hidden, Boolean(card.isOver && card.scores && !card.penalties && one.period !== "penalties" && !one.suspended), says);
+    assert.equal(home.hidden, final.hidden && provisional.hidden, says);
+    if (home.hidden) return;
+    written += 1;
+    assert.equal(home.textContent, card.scores[0], says);
+    // The page says « Résultat provisoire » until the base has the score.
+    assert.equal(!provisional.hidden, match?.label === "Résultat provisoire", says);
+    assert.equal(final.hidden, !provisional.hidden, says);
+  });
+  assert.ok(written > 10, String(written));
 });
 
 test("S8 nothing the page puts in the script can close it", () => {
@@ -307,24 +403,29 @@ test("C5 what the script asked long ago is not taken", async () => {
   });
 });
 
-test("H1 the home's strip: places on the matches in play, the script after them, the anchor's right after the strip", async () => {
-  const LiveFirst = await compile("components/LiveFirst.jsx", { "../services/live-first.js": { liveFirstScript } });
+test("H1 H2 the home's strip: places on the matches in play and to come, the script after them, the anchor's right after the strip", async () => {
+  const LiveFirst = await compile("components/LiveFirst.jsx", { "../services/live-first.js": { FINAL_SPAN_MS, liveFirstScript } });
   const Link = ({ prefetch, ...props }) => React.createElement("a", props);
   const team = (name) => ({ id: "t_" + name, name, image_url: null });
-  const one = (id, tick) => ({ id, tick, time: NOW - 40 * MIN, fixture: { id, status: tick === "live" ? "in_play" : "not_started", home_team: team(id + "h"), away_team: team(id + "a"), league: { id: "l", name: "League" } } });
+  const one = (id, tick) => ({ id, tick, time: tick === "live" ? NOW - 40 * MIN : NOW + 60 * MIN, fixture: { id, status: tick === "live" ? "in_play" : "not_started", home_team: team(id + "h"), away_team: team(id + "a"), league: { id: "l", name: "League" } } });
   const { HomeTicker } = await compile("components/HomeMatchday.jsx", {
     "next/link": { __esModule: true, default: Link },
     "./Icon.jsx": { __esModule: true, default: () => null }, "./PhoneFold.jsx": {}, "./UI.jsx": { Media: () => null }, "./NationalFlag.jsx": {}, "../services/national-flags.js": {}, "./Hint.jsx": {},
     "./LiveFirst.jsx": LiveFirst,
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/", manifest: {} }) }, "../hooks/useCrestColours.js": {},
     "../hooks/useLiveMatch.js": { __esModule: true, default: () => null },
-    "../services/match-live.js": { liveTickState: () => ({ tone: "live", showDot: true, clock: "En direct", scores: null }) },
+    "../services/match-live.js": { liveTickState: (_, { isLive, kickoffText }) => (isLive ? { tone: "live", showDot: true, clock: "En direct", scores: null } : { tone: null, clock: kickoffText || "18:00", scores: null }) },
     "../services/forecasts.js": { liveForecast: () => null }, "../services/resources.js": {}, "../services/format.js": {}, "../services/grades.js": {}, "../services/match-shots.js": {},
     "../services/home-insights.js": { scoreboardTicker: () => ({ days: [{ day: "2026-12-26", matches: [one("m_live01", "live"), one("m_later1", "upcoming")] }], anchor: "m_live01", ahead: true }), leagueOf: () => "l", shortCompetition: () => "L", weekPeriodLabel: () => "", tickForecast: () => null },
     "./HomeCommon.jsx": { shortDay: () => "sam.", clubLabel: (name) => name, matchHref: () => "/m", fixtureHref: () => "/f" },
   });
   const html = renderToStaticMarkup(React.createElement(HomeTicker, { results: [], competitions: new Map(), now: NOW }));
-  assert.deepEqual([...html.matchAll(/<b hidden="" data-live-first="(\w+)" data-live-side="(\w+)"><\/b>/g)].map((m) => m.slice(1)), [["m_live01", "home"], ["m_live01", "away"]]);
+  assert.deepEqual([...html.matchAll(/<b hidden="" data-live-first="(\w+)" data-live-side="(\w+)" data-live-when="live final provisional"><\/b>/g)].map((m) => m.slice(1)), [["m_live01", "home"], ["m_live01", "away"], ["m_later1", "home"], ["m_later1", "away"]]);
+  // The words that take the clock's place: over; and, for a match to come, under way too.
+  assert.deepEqual([...html.matchAll(/<span[^>]* data-live-first="(\w+)"(?: data-live-when="([^"]+)")?>(?:<i[^>]*><\/i><span>)?([^<]+)</g)].map((m) => m.slice(1)), [["m_live01", "final provisional", "Terminé"], ["m_later1", undefined, "En direct"], ["m_later1", "final provisional", "Terminé"]]);
+  assert.ok(html.includes(`[${NOW - 40 * MIN},${NOW + 60 * MIN}]`), "asked once one of them has started, the page being kept");
+  const css = await fs.readFile(path.join(root, "dashboard/frontend/src/home.css"), "utf8");
+  assert.match(css, /\.home-tick-top > \[data-live-first\]:not\(\[hidden\]\) ~ span:not\(\[data-live-first\]\),\s*\.home-tick-live\[hidden\] \{\s*display: none;/);
   assert.match(html, /<\/nav><div hidden=""><script>\(function\(n,a\)/, "the anchor script finds the strip right before it");
   assert.ok(html.indexOf("__vegaLiveFirst") > html.lastIndexOf("data-live-first=\""));
   // In the browser React draws the same element without the script: it would never run.
@@ -345,7 +446,7 @@ async function matchHeader(match, now) {
     ...stubs,
     "next/link": { __esModule: true, default: ({ prefetch, ...props }) => React.createElement("a", props) },
     "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + match.id) },
-    "./LiveFirst.jsx": await compile("components/LiveFirst.jsx", { "../services/live-first.js": { liveFirstScript } }),
+    "./LiveFirst.jsx": await compile("components/LiveFirst.jsx", { "../services/live-first.js": { FINAL_SPAN_MS, liveFirstScript } }),
     "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
     "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
     "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
@@ -364,7 +465,7 @@ test("M1 the match page has its places from the kick-off, also while the base sa
   const match = { id: "m_live01", season: "2026/2027", leagueId: "l_live01", date: "2026-12-26", timeUtc: new Date(NOW - 40 * MIN).toISOString(), home: side("t_home01"), away: side("t_away01"), shots: [], stats: [] };
   for (const status of ["not_started", "in_play"]) {
     const html = await matchHeader({ ...match, status }, NOW);
-    assert.deepEqual(sides(html), ["m_live01", "home", "m_live01", "away"], status);
+    assert.deepEqual(sides(html), ["m_live01", "m_live01", "m_live01", "home", "m_live01", "away"], status);
     assert.match(html, /__vegaLiveFirst/, status);
     assert.match(html, status === "in_play" ? /scoreboard-upcoming">—</ : /scoreboard-upcoming">\d\d:\d\d</, "what shows until the score comes");
   }
@@ -379,7 +480,8 @@ test("M2 the match page drawn before the kick-off: places that take no room, the
   assert.match(html, /scoreboard-upcoming">\d\d:\d\d</);
   assert.match(html, /<em>À venir<\/em>/);
   const places = [...html.matchAll(/<(?:em|span|strong)[^>]*data-live-first="m_live01"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(places.length, 4);
+  assert.equal(places.length, 6);
+  assert.deepEqual([...html.matchAll(/data-live-when="([^"]+)"[^>]*>([^<]*)</g)].map((m) => m.slice(1)), [["final", "Terminé"], ["provisional", "Résultat provisoire"], [ANY, ""], [ANY, "–"], [ANY, ""]]);
   assert.ok(places.every((place) => place.includes("hidden") && place.includes("data-ahead")), "hidden, and marked as ahead of the match");
   assert.match(html, new RegExp(`\\(.*__vegaLiveFirst[^]*\\[${NOW + MIN}\\]`));
   // No kick-off known: as before.

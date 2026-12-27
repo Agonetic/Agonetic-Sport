@@ -315,6 +315,41 @@ class StoreTest(unittest.TestCase):
         thread.join(20)
         self.assertEqual(found, [(ids[0], False)])
 
+    def test_a_key_moved_while_its_lock_was_awaited_goes_one_by_one(self):
+        """KR11: the key now leads to a row that this match never locked: entity() locks it, then writes."""
+        import threading, time
+        with self.db.transaction():
+            for n in (1, 2, 3):
+                self.store.entity("player", f"p_{n:06d}", {"name": f"Player {n}"})
+        ids = [self.store.resolve("player", f"p_{n:06d}") for n in (1, 2, 3)]
+        from vega.store import connect_local
+        batch = SimpleNamespace(references=[SimpleNamespace(
+            entity_type="player", provider_key=f"p_{n:06d}", natural_name=None, fields={"name": f"Player {n}"}) for n in (2, 3)])
+        found = []
+
+        def match():
+            with connect_local(DSN) as other:
+                store = self.Store(other)
+                entity, alone = store.entity, []
+                store.entity = lambda kind, key, fields: (alone.append(key), entity(kind, key, fields))[1]
+                with other.transaction(), store._tx_cache():
+                    store.references(batch)
+                    found.append((alone, store.resolve("player", "p_000002")))
+
+        with self.db.transaction():
+            self.db.execute("SELECT 1 FROM core.players WHERE id=%s FOR UPDATE", (ids[1],))
+            thread = threading.Thread(target=match)
+            thread.start()
+            for _ in range(200):
+                if self.db.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()[0]:
+                    break
+                time.sleep(0.02)
+            self.db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider_key='p_000001'")
+            self.db.execute("UPDATE core.provider_ids SET entity_id=%s WHERE provider_key='p_000002'", (ids[0],))
+            self.db.execute("UPDATE core.players SET name='Player 2' WHERE id=%s", (ids[0],))
+        thread.join(20)
+        self.assertEqual(found, [(["p_000002"], ids[0])])
+
     def test_a_finished_match_queues_its_edition_for_a_score_and_not_for_a_referee(self):
         x = self.db.execute
         self.store.save_references(self.normalize("league", {

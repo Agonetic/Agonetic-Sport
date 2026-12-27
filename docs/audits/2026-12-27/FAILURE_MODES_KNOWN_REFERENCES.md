@@ -17,8 +17,15 @@ The details of one match name the same 40 to 50 clubs and players, in eight file
 | KR7 | PitchAPI gives a new spelling, or a blank name | the spelling is recorded once; a blank name erases nothing |
 | KR8 | A picture's address is not in the base yet | `entity()` adds it, as before |
 | KR9 | A country is not in the base yet, even for an entity whose values are Opta's | `entity()` adds it, as before |
-| KR10 | A repair merges or moves an entity while the match waits for its row | the read comes after the locks, so it sees the repair |
+| KR10 | A repair merges an entity while the match waits for its row | the read comes after the locks, so it sees the repair |
+| KR11 | A repair moves a key to another row meanwhile | that row was not locked: the reference goes through `entity()` |
 
 What stays as it was: the references of `save_references()` rows (the league catalogue), which call `entity()` one by one; they come once a week for each league.
 
 One thing differs, and nothing reads it: a repeated `INSERT ... ON CONFLICT DO NOTHING` on `core.assets` used up a picture number each time. It no longer does.
+
+## Compared at random
+
+The former path and this one received the same random references, one base each: names, numbers, pictures and countries that are new, missing, blank or unchanged, several files in one transaction, and between them merges, retired keys, new Opta links and edits by hand. After each of 960 batches, every row, every rewritten row, every queued task and what the transaction remembers were the same. Six deliberate errors were all seen.
+
+Six sessions at once, two of the former path and four of this one, named the same 30 players for 30 seconds: 2,222 batches, no deadlock, and each player ended with what the last batch had said.

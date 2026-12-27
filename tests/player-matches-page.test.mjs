@@ -103,7 +103,7 @@ const prepared = (data = read(), season = SEASON) => async (kind, search) => {
   assert.equal(kind, "player");
   assert.equal(search.get("season"), SEASON);
   return {
-    now: NOW, createdAt: NOW - 1000, state: { season }, media: null,
+    now: NOW, createdAt: NOW - 1000, state: { season },
     resources: { manifest, ...(data && { "compact-actor:player:x": data }), "player-record:x": { id: ID } },
   };
 };
@@ -196,7 +196,6 @@ async function layoutWaits(address, segments) {
     "services/resources.js": { seedBootstrapResources() {} },
     "shared-modules.js": {},
     ...Object.fromEntries(["AccountOnboarding", "AccountSync", "DetailsSeed", "LoadingPage", "PreferencesSync", "ResourceBootstrap", "WebVitalsReporter"].map((name) => [`components/${name}.jsx`, none])),
-    "components/MediaContext.jsx": { MediaProvider: none.default },
   });
   renderToStaticMarkup(React.createElement(load("../app/providers.jsx").default));
   return told;

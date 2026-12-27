@@ -86,7 +86,8 @@ test("2026-12-25 B7: a text in chosen leagues, whatever the planner expects: the
     assert.equal(temp, 0, name);
     assert.ok(most < league * 10, `${name}: a step of ${most} rows for the ${league} of the leagues`);
     // Without nested loops, a joined view is read whole: every season's matches, every player's name and photo.
-    for (const table of ["matches", "players", "assets"]) assert.ok(rowsOf(nodes, table) <= 2 * LIMIT, `${name}: ${rowsOf(nodes, table)} rows of ${table}`);
+    // One or two letters read the names of the leagues' players once (PL7).
+    for (const table of ["matches", "players", "assets"]) assert.ok(rowsOf(nodes, table) <= (table === "players" && /q=la&/.test(`${query}&`) ? league : 2 * LIMIT), `${name}: ${rowsOf(nodes, table)} rows of ${table}`);
   }
 });
 test("2026-12-25 B8: a deep page with a position and a grade: the list read once, not once per player before it", { skip }, async () => {
@@ -158,11 +159,70 @@ test("2026-12-26 PL5: a text in many leagues: the same answer as in the two that
     const { statements } = await ask(`${FOUR}&${query}&limit=${LIMIT}`), { sql } = statements.find((s) => /players:rollup/.test(s.sql));
     assert.equal(/\bcandidates AS\b/.test(sql), first, `${query}: the players found ${first ? "first" : "by their text"}`);
   }
-  for (const query of [...roles, "q=egal&group=O&ranking=goals", "q=egal%207", "q=31012&ranking=score", "q=ligue&gmin=20", "q=club%20large%2031012&gmin=20"]) for (const known of ["", UNKNOWN]) {
+  for (const query of [...roles, "q=egal&group=O&ranking=goals", "q=egal%207", "q=31012&ranking=score", "q=ligue&gmin=20", "q=club%20large%2031012&gmin=20", "q=egal%207&group=O&ranking=score", "q=club%20large&smin=1", "q=ligue%20large&pos=A"]) for (const known of ["", UNKNOWN]) {
     const { nodes, temp } = await plan(`${FOUR}&${query}&limit=${LIMIT}`, "4MB", /players:rollup/, known), name = `${query}, ${known ? "nothing known" : "known"}`;
     const most = Math.max(...nodes.map((n) => n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0) + (n["Rows Removed by Join Filter"] ?? 0))));
     assert.equal(temp, 0, name);
     assert.ok(most < league * 10, `${name}: a step of ${most} rows for the ${league} of the leagues`);
     for (const table of ["matches", "assets"]) assert.ok(rowsOf(nodes, table) <= 2 * LIMIT, `${name}: ${rowsOf(nodes, table)} rows of ${table}`);
+  }
+});
+test("2026-12-27 PL6: several words in chosen leagues: the players whose text holds them, across two fields too, and no other's name or photo read", { skip }, async () => {
+  for (const [scope, where] of [[FOUR, "a.competition_season_id IN(31000,31001)"], ["leagues=l_wideBB", "a.competition_season_id=31001"]]) {
+    const everyone = await plain(where, false), named = everyone.filter((r) => r.text.includes(" ")), texts = new Set(["club large 31012", "egal 7", "large 3", "ligue large", "zzzz yyyy"]);
+    // Pieces of the texts themselves, of every length, from any letter: the end of a name with the start of a club, a club with a competition.
+    for (let i = 0; i < 40; i++) {
+      const text = fold(named[(i * 397) % named.length].text), from = (i * 7) % Math.max(1, text.length - 6), piece = text.slice(from, from + 6 + (i * 5) % 30);
+      if (piece.trim().includes(" ")) texts.add(piece.trim());
+    }
+    assert.ok(texts.size > 25, `${texts.size} texts`);
+    for (const text of texts) {
+      const wanted = identity(everyone.filter((r) => fold(r.text).includes(text))), answer = await ask(`${scope}&minutes=0&limit=${LIMIT}&q=${encodeURIComponent(text)}`);
+      assert.deepEqual([answer.total, identity(answer.players)], [wanted.length, wanted.slice(0, LIMIT)], `${scope}, ${text}`);
+    }
+    for (const [text, most] of [["zzzz yyyy", 0], ["egal 700", 60]]) {
+      const { nodes } = await plan(`${scope}&minutes=0&limit=${LIMIT}&q=${encodeURIComponent(text)}`, "4MB", /players:rollup/);
+      const named = nodes.filter((n) => n["Function Name"] === "player_keys_of"), read = named.reduce((sum, n) => sum + n["Actual Loops"] * n["Actual Rows"], 0);
+      assert.ok(named.length && read <= most, `${scope}, ${text}: ${read} players' names and photos`);
+    }
+  }
+});
+test("2026-12-27 PL7: one or two letters in chosen leagues: the players whose text holds them, and only the names of those leagues read", { skip }, async () => {
+  const LETTERS = [..."abcdefghijklmnopqrstuvwxyz0123456789"], short = [...LETTERS, ...["la", "eg", "31", "ég", "ub", "rg", "ue", "jo", "ur", "zz", "-", ".", "%", "_"]];
+  const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
+  for (const [scope, where] of [[FOUR, "a.competition_season_id IN(31000,31001)"], ["leagues=l_wideBB", "a.competition_season_id=31001"]]) {
+    const everyone = await plain(where, false);
+    for (const text of short) {
+      const wanted = identity(everyone.filter((r) => fold(r.text).includes(fold(text)))), answer = await ask(`${scope}&minutes=0&limit=${LIMIT}&q=${encodeURIComponent(text)}`);
+      assert.deepEqual([answer.total, identity(answer.players)], [wanted.length, wanted.slice(0, LIMIT)], `${scope}, ${text}`);
+    }
+    for (const known of ["", UNKNOWN]) for (const text of ["eg", "3", "zz"]) {
+      const { nodes, temp } = await plan(`${scope}&minutes=0&limit=${LIMIT}&ranking=score&q=${text}`, "4MB", /players:rollup/, known), name = `${scope}, ${text}, ${known ? "nothing known" : "known"}`;
+      const read = nodes.filter((n) => n["Function Name"] === "player_keys_of").reduce((sum, n) => sum + n["Actual Loops"] * n["Actual Rows"], 0);
+      assert.ok(read <= 2 * LIMIT, `${name}: names, photos and public ids of ${read} players`);
+      assert.ok(rowsOf(nodes, "assets") <= 2 * LIMIT, `${name}: ${rowsOf(nodes, "assets")} photos`);
+      const most = Math.max(...nodes.map((n) => n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0) + (n["Rows Removed by Join Filter"] ?? 0))));
+      // One league with nothing known: the page's clubs are read again for each of its players, with a text or without one, as before.
+      if (scope === FOUR) assert.ok(most < league * 10, `${name}: a step of ${most} rows for the ${league} of the leagues`);
+      assert.equal(temp, 0, name);
+    }
+  }
+});
+test("2026-12-27 PL8: a longer word in chosen leagues: the rows of the few players found, or one walk of the leagues, whatever the order", { skip }, async () => {
+  const season = async (query, known) => {
+    const { nodes, temp } = await plan(`${FOUR}&minutes=0&limit=${LIMIT}&${query}`, "4MB", /players:rollup/, known);
+    assert.equal(temp, 0, query);
+    const rows = (list) => list.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0), reads = scans(nodes, "player_list_editions");
+    return { table: rows(reads.filter((n) => n["Node Type"] !== "Index Only Scan")), index: rows(reads.filter((n) => n["Node Type"] === "Index Only Scan")) };
+  };
+  const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
+  const everyone = await plain("a.competition_season_id IN(31000,31001)", false), holds = (word) => everyone.filter((r) => fold(r.text).includes(word)).length;
+  assert.ok(holds("33003") < 5 && holds("31012") > 100, `${holds("33003")} and ${holds("31012")} players`);
+  // The numbers an order by goals compares are out of the covering index: the leagues' whole rows were read for a name one player has.
+  for (const known of ["", UNKNOWN]) for (const order of ["sort=goals", "ranking=goals&basis=total", "sort=xg&direction=asc"]) for (const word of ["33003", "31012", "zzzz"]) {
+    const { table, index } = await season(`${order}&q=${word}`, known), name = `${order}, ${word}, ${known ? "nothing known" : "known"}`;
+    // A word hundreds have: the leagues are walked, once.
+    assert.ok(table <= (word === "31012" ? league : 0) + 6 * LIMIT, `${name}: ${table} rows of the season for ${holds(word)} players`);
+    if (word !== "31012" && !known) assert.ok(index <= league, `${name}: ${index} rows of the index for ${holds(word)} players, the leagues have ${league}`);
   }
 });

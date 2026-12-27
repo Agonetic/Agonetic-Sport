@@ -1681,6 +1681,9 @@ def award_year(season):
     return date(season, 8, 1), date(season + 1, 8, 1)
 
 
+_FLOATS = (700, 701)  # the types `real` and `double precision` (pg_type.oid)
+
+
 def _num(v):
     return None if v is None else float(v)
 
@@ -1833,10 +1836,96 @@ def fit_poisson(obs, iterations=25):
     return a, b
 
 
-def references(rows):
+class Columns:
+    """The player-matches of one group, a field at a time: a season is computed on whole columns, to the last bit of the
+    row-by-row formulas (fit_poisson, and _block_scores, which a match graded alone still uses). Three rules keep
+    the bits: exp, log and ** are Python's, asked once per distinct value (numpy's differ in the last digit from a
+    processor to the next); a sum built by `+=` is accumulated in the rows' order (_running); a sum() stays sum(),
+    which carries its own correction."""
+
+    def __init__(self, rows):
+        self.rows, self._fields, self._codes = rows, {}, {}
+
+    def field(self, name):
+        """(values, known): a field as floats, and whether each row has it."""
+        import numpy as np
+        if name not in self._fields:
+            values = [r.get(name) for r in self.rows]
+            column = np.array(values, dtype=float)  # None reads nan
+            known = ~np.isnan(column)
+            if len(values) - values.count(None) != int(known.sum()):
+                known = np.array([v is not None for v in values], dtype=bool)  # a nan of the source is a value
+            self._fields[name] = column, known
+        return self._fields[name]
+
+    def nineties(self):
+        """Minutes / 90."""
+        return self.field("minutes_played")[0] / 90
+
+    def codes(self, name):
+        """(distinct values in the order they come, each row's index in them)."""
+        import numpy as np
+        if name not in self._codes:
+            seen = {}
+            at = np.array([seen.setdefault(r.get(name), len(seen)) for r in self.rows], dtype=np.int64)
+            self._codes[name] = list(seen), at
+        return self._codes[name]
+
+    def volume(self, alpha, beta):
+        """expectation("volume", alpha, beta) of every row."""
+        import numpy as np
+        deltas, at = self.codes("delta")
+        return self.nineties() * np.array([exp(alpha + beta * d) for d in deltas], dtype=float)[at]
+
+
+def _running(values, room=None):
+    """The sum of an array as `total += value` makes it, in its order. `room`: an array of its size to work in."""
+    import numpy as np
+    return float(np.add.accumulate(values, out=room)[-1]) + 0.0
+
+
+def _fit_columns(x, w, deltas, at, iterations=25):
+    """fit_poisson on columns: counts, minutes / 90, and Δ as its distinct values and each row's index in them."""
+    import numpy as np
+    sx, sw = sum(x.tolist()), sum(w.tolist())
+    if sx <= 0 or sw <= 0:
+        return None
+    a, b = log(sx / sw), 0.0
+    d = np.array(deltas, dtype=float)[at]
+    if len(x) < MIN_FIT or not d.any():
+        return a, 0.0
+    mu, miss, room = np.empty(len(x)), np.empty(len(x)), np.empty(len(x))  # written again at each round
+    for _ in range(iterations):
+        np.take(np.array([exp(a + b * v) for v in deltas], dtype=float), at, out=mu, mode="clip")
+        np.multiply(w, mu, out=mu)
+        np.subtract(x, mu, out=miss)
+        ga, haa = _running(miss, room), _running(mu, room)
+        gb = _running(np.multiply(miss, d, out=miss), room)
+        hab = _running(np.multiply(mu, d, out=mu), room)
+        hbb = _running(np.multiply(mu, d, out=mu), room)
+        det = haa * hbb - hab * hab
+        if det <= 1e-12:
+            return log(sx / sw), 0.0
+        da = (hbb * ga - hab * gb) / det
+        db = (haa * gb - hab * ga) / det
+        a, b = a + da, max(-3.0, min(3.0, b + db))
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return a, b
+
+
+def group_columns(rows, key):
+    """{group: Columns of its rows}, the groups in the order they come."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[r[key]].append(r)
+    return {group: Columns(items) for group, items in groups.items()}
+
+
+def references(rows, columns=None):
     """Per role and indicator: how to expect a value, and the dispersion s (§§ 5–6). Each expectation carries its
     parameters (`expect.params`: kind, alpha, beta, rate), what agg.player_contribution_refs keeps (§69)."""
-    return group_references(rows, "role")
+    return group_references(rows, "role", columns)
 
 
 def expectation(kind, alpha=None, beta=None, rate=None, attempts=None):
@@ -1853,43 +1942,44 @@ def expectation(kind, alpha=None, beta=None, rate=None, attempts=None):
     return expect
 
 
-def group_references(rows, key):
+def group_references(rows, key, columns=None, wanted=None):
     """references() for the groups the rows' field `key` names: the roles, or the level's
-    reference groups (level.py), each read with the blocks of its kind."""
-    by_role = defaultdict(list)
-    for r in rows:
-        by_role[r[key]].append(r)
+    reference groups (level.py), each read with the blocks of its kind. `columns`: group_columns(rows, key), when the
+    caller reads them again; `wanted`: the (group, indicator) pairs to fit, all of them when not given."""
     refs = {}
-    for role, items in by_role.items():
+    for role, cols in (columns or group_columns(rows, key)).items():
         for indicators in blocks_of(role).values():
             for spec in indicators:
                 name, kind = spec[0], spec[1]
+                if wanted is not None and (role, name) not in wanted:
+                    continue
+                attempts = spec[3] if kind == "conditional" else None
+                x, known = cols.field(name)
+                if attempts is not None:
+                    known = known & cols.field(attempts)[1]
+                n = int(known.sum())
+                if n < MIN_REFERENCE:
+                    continue
+                x = x[known]
                 if kind == "volume":
-                    obs = [(r[name], r["minutes_played"] / 90, r["delta"]) for r in items if r[name] is not None]
-                    if len(obs) < MIN_REFERENCE:
-                        continue
-                    fit = fit_poisson(obs)
+                    deltas, at = cols.codes("delta")
+                    fit = _fit_columns(x, cols.nineties()[known], deltas, at[known])
                     if fit is None:
                         continue
-                    a, b = fit
-                    params = (kind, a, b, None)
+                    params = (kind, *fit, None)
+                    expected = cols.volume(*fit)[known]
                 elif kind == "conditional":
-                    attempts = spec[3]
-                    obs = [r for r in items if r[name] is not None and r[attempts] is not None]
-                    made, tried = sum(r[name] for r in obs), sum(r[attempts] for r in obs)
-                    if len(obs) < MIN_REFERENCE or tried <= 0:
+                    tries = cols.field(attempts)[0][known]
+                    made, tried = sum(x.tolist()), sum(tries.tolist())
+                    if tried <= 0:
                         continue
                     params = (kind, None, None, made / tried)
+                    expected = tries * (made / tried)
                 else:
-                    obs = [r for r in items if r[name] is not None]
-                    if len(obs) < MIN_REFERENCE:
-                        continue
-                    params = (kind, None, None, None)
-                expect = expectation(*params, attempts=spec[3] if kind == "conditional" else None)
-                values = [r for r in items if r[name] is not None and (kind != "conditional" or r[spec[3]] is not None)]
-                s = sqrt(sum((r[name] - expect(r)) ** 2 for r in values) / len(values))
+                    params, expected = (kind, None, None, None), 0.0
+                s = sqrt(sum([miss ** 2 for miss in (x - expected).tolist()]) / n)
                 if s > 1e-9:
-                    refs[(role, name)] = (expect, s)
+                    refs[(role, name)] = (expectation(*params, attempts=attempts), s)
     return refs
 
 
@@ -1944,24 +2034,75 @@ def _block_scores(r, refs):
             cs.append(direction * (r[name] - expect(r)) / s)
         if cs:
             scores[block] = sum(cs) / len(cs)
-    if role == "goalkeeper" and "shot_stopping" not in scores:
+    return _faced_nothing(r, scores) if role == "goalkeeper" else scores
+
+
+def _faced_nothing(r, scores):
+    """A goalkeeper's block scores, with the neutral 0.0 of one who faced no shot on target."""
+    if "shot_stopping" not in scores:
         sot_faced = r.get("shots_on_target_faced")
         if sot_faced == 0 or (sot_faced is None and r.get("saves") == 0 and r.get("goals_conceded") == 0):
             scores["shot_stopping"] = 0.0
     return scores
 
 
-def block_covariances(rows, refs, *, min_minutes=60, min_pairs=MIN_REFERENCE):
+def season_block_scores(rows, refs, columns=None):
+    """_block_scores of every row of a season, computed on columns (Columns), role by role."""
+    columns = columns or group_columns(rows, "role")
+    by_role = {}
+    for role, cols in columns.items():
+        blocks = []
+        for block, indicators in blocks_of(role).items():
+            parts, whole = [], True
+            for spec in indicators:
+                name, direction = spec[0], spec[2]
+                ref = refs.get((role, name))
+                if ref is None:
+                    continue
+                (kind, alpha, beta, rate), s = ref[0].params, ref[1]
+                x, known = cols.field(name)
+                if kind == "volume":
+                    expected = cols.volume(alpha, beta)
+                elif kind == "conditional":
+                    tries, tried = cols.field(spec[3])
+                    known, expected = known & tried, tries * rate
+                else:
+                    expected = 0.0
+                values = (direction * (x - expected) / s).tolist()
+                if not known.all():
+                    whole = False
+                    values = [v if k else None for v, k in zip(values, known.tolist())]
+                parts.append(values)
+            if not parts:
+                continue
+            if whole:
+                blocks.append((block, [sum(cs) / len(cs) for cs in zip(*parts)]))
+            else:
+                seen = ([v for v in cs if v is not None] for cs in zip(*parts))
+                blocks.append((block, [sum(cs) / len(cs) if cs else None for cs in seen]))
+        by_role[role] = iter(_named_scores(cols.rows, blocks, role))
+    return [next(by_role[r["role"]]) for r in rows]
+
+
+def _named_scores(rows, blocks, role):
+    names = [block for block, _ in blocks]
+    for r, values in zip(rows, zip(*(v for _, v in blocks)) if blocks else ((),) * len(rows)):
+        scores = {name: v for name, v in zip(names, values) if v is not None}
+        yield _faced_nothing(r, scores) if role == "goalkeeper" else scores
+
+
+def block_covariances(rows, refs, *, min_minutes=60, min_pairs=MIN_REFERENCE, scores_of=None):
     """Empirical within-role block covariance matrices Σ_r from full matches (>= min_minutes)
-    for correlation-aware variance normalization (w^T Σ w) on partial-block rows."""
+    for correlation-aware variance normalization (w^T Σ w) on partial-block rows. `scores_of`: season_block_scores of
+    these rows, when the caller has them."""
     by_role = defaultdict(list)
-    for r in rows:
+    for i, r in enumerate(rows):
         if r is None or (r.get("minutes_played") or 0) < min_minutes:
             continue
         role = r.get("role")
         if role not in WEIGHTS:
             continue
-        scores = _block_scores(r, refs)
+        scores = _block_scores(r, refs) if scores_of is None else scores_of[i]
         if scores:
             by_role[role].append(scores)
     out = {}
@@ -2027,12 +2168,14 @@ def _discipline_penalty(r):
     return penalty
 
 
-def match_contribution(r, refs, *, block_cov=None):
-    """Block scores and C of one player-match; None when no block can be measured.
+def match_contribution(r, refs, *, block_cov=None, scores=None):
+    """Block scores and C of one player-match; None when no block can be measured. `scores`: its block scores, when the
+    caller has them (season_block_scores).
     When `block_cov` supplies role covariance Σ_r and only a subset M of blocks is observed,
     normalizes variance by sqrt((w^T Σ w) / (w_M^T Σ_MM w_M)) instead of naive 1 / sum(w_M)."""
     role = r["role"]
-    scores = _block_scores(r, refs)
+    if scores is None:
+        scores = _block_scores(r, refs)
     full_w = WEIGHTS[role]
     weights = {b: w for b, w in full_w.items() if b in scores}
     if not weights:
@@ -2180,9 +2323,18 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # year's rows are held once, as the dicts below, never a second time as the result.
     with conn.transaction():
         with conn.cursor(name="power_player_matches") as cur:
+            cur.itersize = 2000  # rows a round trip: psycopg asks 100, 3,700 round trips for a season
             cur.execute(PLAYER_MATCHES, ([season, season + 1], start, end))
             names = [d.name for d in cur.description]
-            rows = [{k: (_num(v) if k not in _KEPT else v) for k, v in zip(names, row)} for row in cur]
+            # A statistic is a float; a `real` one already is.
+            counts = [d.name for d in cur.description if d.name not in _KEPT and d.type_code not in _FLOATS]
+            rows = []
+            for row in cur:
+                r = dict(zip(names, row))
+                for name in counts:
+                    if r[name] is not None:
+                        r[name] = float(r[name])
+                rows.append(r)
         # The leagues: measured or not, a top division or not (TIERS), a women's league or not.
         leagues = {league: (on_scale, is_top, women) for league, on_scale, is_top, women in conn.execute(
             """SELECT l.competition_id, l.linked, coalesce(l.tier, 1) = 1 AND l.universe = 'men', l.universe = 'women'
@@ -2231,8 +2383,11 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     excluded += [(r["edition"], r["match_id"], r["player_id"], "role_undetermined") for r in rows if not r["role"]]
     rows = [r for r in rows if r["role"]]
     del unmeasured
-    refs = references(rows)  # kept with the ranking (step 3) for the grades of the matches that arrive after it (§69)
-    block_cov = block_covariances(rows, refs)
+    columns = group_columns(rows, "role")
+    refs = references(rows, columns)  # kept with the ranking (step 3) for the grades of the matches that arrive after it (§69)
+    block_scores = season_block_scores(rows, refs, columns)
+    del columns
+    block_cov = block_covariances(rows, refs, scores_of=block_scores)
     count = len(rows)
     linked, top, women, clubs = team_leagues(rows, leagues)
     centre = level_centres(rows)
@@ -2244,7 +2399,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     editions = []  # the edition's season of each player-match: where its grade is kept
     own_elos = []  # frozen pre-match own team Elo for Match Grade v2 metadata
     for i, r in enumerate(rows):
-        scores, c = match_contribution(r, refs, block_cov=block_cov)
+        scores, c = match_contribution(r, refs, block_cov=block_cov, scores=block_scores[i])
         level = None if r["own_elo"] is None else r["minutes_played"] / 90 * (r["own_elo"] - centre[bool(r.get("national"))]) / 400
         weight = weights.get(r["match_id"], 1.0)
         graded.append((r["role"], r.get("competition_id"), r["minutes_played"], c))
@@ -2252,7 +2407,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         own_elos.append(r["own_elo"])
         matches.append((r["match_id"], r["player_id"], r["team_id"], r["role"], int(r["minutes_played"]), r["opponent_elo"],
                         *[scores.get(b) for b in BLOCK_COLUMNS], c, level, weight))
-        rows[i] = None  # the match's row is its tuple from here on: the year is not held twice
+        rows[i] = block_scores[i] = None  # the match's row is its tuple from here on: the year is not held twice
     del rows
     scored, threshold = levels.season_players(
         () if partial else matches, linked=linked, top=top, women=women, clubs=clubs, eligibility=eligibility,
@@ -2510,6 +2665,9 @@ def write_match_grades(conn, season, grades, ref_season, run):
     Only a grade that moved (or whose match changed) is rewritten, so changed_at and first_z show
     the drift between runs; a player-match no longer graded this year is removed, unless its grade
     changed after the run started: the grade arrival_grades gave a match whose rows came after the run's read (§69)."""
+    from . import dated_players
+
+    alone = dated_players.nothing_marked(conn)
     conn.execute("""CREATE TEMP TABLE grades_now (season_id smallint, match_id integer, player_id integer, team_id integer,
                       role text, minutes smallint, z real, elo_own_pre real, elo_opp_pre real) ON COMMIT DROP""")
     with conn.cursor().copy("COPY grades_now(season_id, match_id, player_id, team_id, role, minutes, z, elo_own_pre, elo_opp_pre) FROM STDIN") as copy:
@@ -2538,6 +2696,8 @@ def write_match_grades(conn, season, grades, ref_season, run):
     # The editions this year reads (its seasons and the next): each player's sums over his
     # matches of GRADE_SEASON_MINUTES or more, from both award years' grades.
     editions = [season, season + 1]
+    if alone:  # the prepared rows take the grades now: no match waits for them
+        dated_players.carry_grades(conn, editions)
     conn.execute("DELETE FROM agg.player_grade_editions WHERE season_id = ANY(%s)", (editions,))
     conn.execute(
         """INSERT INTO agg.player_grade_editions(season_id, competition_season_id, player_id, grade_count, grade_minutes, zm_sum)

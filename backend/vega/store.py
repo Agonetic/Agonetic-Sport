@@ -33,12 +33,14 @@ FAMILY_TABLES = {
 # What the calculator reads of each family (calculator.PLAYER_SQL, TEAM_SQL and the game states, preview_insights,
 # agg.refresh_match_zeros, agg.refresh_player_list): a family queues the rows it can change and no other. Momentum, passing
 # networks, halves and head-to-heads feed no edition aggregate. The versions of the match, its clubs and players still move.
-_CLUBS, _BOTH = frozenset({"team_season"}), frozenset({"team_season", "player_season"})
+_NONE, _CLUBS, _BOTH = frozenset(), frozenset({"team_season"}), frozenset({"team_season", "player_season"})
 CALCULATED = {
     "shots": _CLUBS, "events": _CLUBS, "team_stats": _CLUBS, "advanced": _CLUBS, "heatmaps": _CLUBS,
     "lineups": _BOTH, "player_stats": _BOTH, "advanced_players": _BOTH,
     "momentum": frozenset(), "network": frozenset(), "player_halves": frozenset(), "h2h": frozenset(),
 }
+# The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
+COUNTED_STATUSES = ("finished", "awarded")
 # The tables that say who played a match: at the final whistle these players' seasons count it.
 PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
@@ -94,6 +96,12 @@ ENTITY_TABLE = {
     "referee": "referees",
     "venue": "venues",
     "match": "matches",
+}
+# The picture that a reference gives with its image_url: kind of asset, column of the entity.
+ENTITY_ASSET = {
+    "competition": ("logo", "logo_asset_id"),
+    "team": ("crest", "crest_asset_id"),
+    "player": ("photo", "photo_asset_id"),
 }
 FOREIGN_KIND = {
     "team_id": "team",
@@ -959,24 +967,19 @@ class Store:
         except StoreError:
             return False
 
-    def _write_player_spellings(self, spellings):
+    def _write_player_spellings(self, spellings, kind="player"):
         ids, names = zip(*spellings)
         self.conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT 'player', id, name, lower(name), 'source_spelling', 'pitchapi'
+               SELECT %s, id, name, lower(name), 'source_spelling', 'pitchapi'
                FROM unnest(%s::integer[], %s::text[]) AS observed(id, name)
                ON CONFLICT DO NOTHING""",
-            (list(ids), list(names)),
+            (kind, list(ids), list(names)),
         )
 
-    def entity(self, kind, key, fields):
-        if kind == "match":
-            return
+    def _reference_row(self, kind, key, fields):
+        """The columns that a provider reference gives its entity, its picture aside."""
         table = ENTITY_TABLE[kind]
-        self.conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("pitchapi:" + kind + ":" + key,),
-        )
         row = {
             k: v
             for k, v in fields.items()
@@ -993,6 +996,17 @@ class Store:
         for name in ("shirt_number", "position_id"):
             if name in row:
                 row[name] = number(row[name], "smallint")
+        return row
+
+    def entity(self, kind, key, fields):
+        if kind == "match":
+            return
+        table = ENTITY_TABLE[kind]
+        self.conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("pitchapi:" + kind + ":" + key,),
+        )
+        row = self._reference_row(kind, key, fields)
         if row.get("country_code"):
             cc = row["country_code"]
             if not self._cache_has_country(cc):
@@ -1002,11 +1016,7 @@ class Store:
                 )
                 self._cache_add_country(cc)
         if fields.get("image_url") and kind in ("competition", "team", "player"):
-            asset_kind, col = {
-                "competition": ("logo", "logo_asset_id"),
-                "team": ("crest", "crest_asset_id"),
-                "player": ("photo", "photo_asset_id"),
-            }[kind]
+            asset_kind, col = ENTITY_ASSET[kind]
             url = fields["image_url"]
             hit, aid = self._cache_get("assets", url)
             if not hit:
@@ -1233,13 +1243,16 @@ class Store:
         # Acquire per-key advisory locks in sorted (kind, key) order first, then pre-lock existing
         # entity rows in ascending numeric id order per kind to prevent AB/BA deadlocks against repair.
         keys_by_kind = {}
-        for (kind, key), fields in items:
+        if items:
+            # One statement: unnest hands the keys over, and so locks them, in that order.
             self.conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                ("pitchapi:" + kind + ":" + key,),
+                "SELECT count(pg_advisory_xact_lock(hashtextextended(k,0))) FROM unnest(%s::text[]) AS u(k)",
+                (["pitchapi:" + kind + ":" + key for (kind, key), _ in items],),
             )
+        for (kind, key), fields in items:
             if fields:
                 keys_by_kind.setdefault(kind, []).append(key)
+        locked = {}
         for kind, kind_keys in sorted(keys_by_kind.items()):
             table = ENTITY_TABLE.get(kind)
             if not table:
@@ -1279,8 +1292,92 @@ class Store:
                     ),
                     (resolved_ids,),
                 )
+                locked[kind] = set(resolved_ids)
+        known = self._known_references(items, locked)
         for (kind, key), fields in items:
-            self.entity(kind, key, fields)
+            if (kind, key) not in known:
+                self.entity(kind, key, fields)
+
+    def _known_references(self, items, locked):
+        """The references that say nothing new, read together: entity() has nothing to write for them.
+
+        Every detail of a match names the same clubs and players, nearly always as they already
+        stand. Call it with the keys and rows of references() locked: what it reads after them
+        cannot change before the commit. Any doubt (new, retired or merged key, value or picture
+        that differs) leaves the reference to entity().
+        """
+        by_kind = {}
+        for (kind, key), fields in items:
+            by_kind.setdefault(kind, {})[key] = fields
+        urls = sorted({
+            fields["image_url"]
+            for (kind, _), fields in items
+            if kind in ENTITY_ASSET and isinstance(fields.get("image_url"), str) and fields["image_url"]
+        })
+        assets = dict(self.conn.execute(
+            "SELECT source_url, id FROM core.assets WHERE source_url = ANY(%s)", (urls,)
+        ).fetchall()) if urls else {}
+        for url, aid in assets.items():
+            self._cache_set("assets", url, aid)
+        known = set()
+        for kind, refs in sorted(by_kind.items()):
+            table = ENTITY_TABLE[kind]
+            check_opta = kind in ("team", "player") and self._has_provenance
+            rows = {}
+            for key, fields in refs.items():
+                row = self._reference_row(kind, key, fields)
+                if fields.get("image_url") and kind in ENTITY_ASSET:
+                    if fields["image_url"] not in assets:
+                        continue
+                    row[ENTITY_ASSET[kind][1]] = assets[fields["image_url"]]
+                rows[key] = row
+            cols = sorted({col for row in rows.values() for col in row})
+            merges = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
+            held = self.conn.execute(
+                sql.SQL(
+                    """SELECT p.provider_key, p.entity_id, {opta}{cols}
+                       FROM core.provider_ids p JOIN core.{table} e ON e.id = p.entity_id
+                       WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key = ANY(%s)
+                         AND p.is_current{live}"""
+                ).format(
+                    opta=sql.SQL(
+                        """EXISTS(SELECT 1 FROM core.provider_ids o
+                                  WHERE o.entity_type = p.entity_type AND o.entity_id = p.entity_id
+                                    AND o.provider = 'opta' AND o.is_current)"""
+                        if check_opta else "false"
+                    ),
+                    cols=sql.SQL("").join(sql.SQL(", e.{}").format(sql.Identifier(col)) for col in cols),
+                    table=sql.Identifier(table),
+                    live=sql.SQL(" AND e.merged_into IS NULL" if merges else ""),
+                ),
+                (kind, list(rows)),
+            ).fetchall() if rows else ()
+            spellings = []
+            for key, ident, is_opta, *values in sorted(held):
+                row = rows[key]
+                if row and ident not in locked.get(kind, ()):
+                    continue
+                now = dict(zip(cols, values))
+                name = row.pop("name", None)
+                if name is not None and not is_opta and name != now["name"]:
+                    continue
+                # Opta's values prevail over PitchAPI's, which only fill the empty ones.
+                if any(value != now[col] and not (is_opta and now[col] is not None and col != "country_code")
+                       for col, value in row.items()):
+                    continue
+                known.add((kind, key))
+                self._cache_set("resolve", (kind, key), ident)
+                self._cache_set("key_current", (kind, key), True)
+                if check_opta:
+                    self._cache_set("opta", (kind, ident), is_opta)
+                if isinstance(name, str) and name.strip() and (is_opta or kind == "player"):
+                    if is_opta or not self._cache_stack:
+                        spellings.append((ident, name.strip()))
+                    else:
+                        self._cache_stack[-1]["player_spellings"][(ident, name.strip())] = None
+            if spellings:
+                self._write_player_spellings(spellings, kind)
+        return known
 
     def season(self, label):
         """Create an Agonetic season ("YYYY/YYYY+1", id = start year) and its partitions."""
@@ -2228,12 +2325,16 @@ class Store:
                     "UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s",
                     (mid,),
                 )
+                # The line-ups of a match to come are read up to nine times (planner._lineups), and no figure counts them
+                # before it ends: their readers are told, nothing is recalculated. The final whistle queues the clubs
+                # and these players (save_matches), whatever was queued before.
+                counted = family != "lineups" or status in COUNTED_STATUSES
                 self._dirty(
                     mid,
                     eid,
                     scopes | self._scopes(mid, tables, season_id=sid),
                     edition_wide=False,
-                    kinds=CALCULATED[family],
+                    kinds=CALCULATED[family] if counted else _NONE,
                 )
             self.conn.execute(
                 "INSERT INTO ops.family_state(match_id,family,fingerprint,status,last_success_at,last_attempt_at) VALUES(%s,%s,%s,%s,now(),now()) ON CONFLICT(match_id,family) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,status=EXCLUDED.status,last_success_at=now(),last_attempt_at=now(),updated_at=now()",

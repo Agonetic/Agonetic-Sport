@@ -67,13 +67,21 @@ def _table_columns(conn, schema: str, table: str) -> list[str]:
     ]
 
 
+def _match_column(batch):
+    keys = batch.column("match_id")
+    return keys.dictionary_decode() if pa.types.is_dictionary(keys.type) else keys
+
+
+def _match_keys(batch) -> list:
+    """The raw match keys of `batch`, each once: a file of actions has some 1,600 rows a match."""
+    return pc.unique(_match_column(batch)).to_pylist()
+
+
 def _only_matches(batch, wanted):
     """The rows of `batch` whose match `wanted(key)` accepts, in their order. The consolidated files hold every match since
     2021 (9.7 million rows, 293 columns at most): a row must be known to be of use before it becomes Python objects."""
-    keys = batch.column("match_id")
-    if pa.types.is_dictionary(keys.type):
-        keys = keys.dictionary_decode()
-    kept = [key for key in pc.unique(keys).to_pylist() if wanted(safe_str(key))]
+    keys = _match_column(batch)
+    kept = [key for key in _match_keys(batch) if wanted(safe_str(key))]
     return batch.filter(pc.is_in(keys, value_set=pa.array(kept, type=keys.type)))
 
 
@@ -2653,7 +2661,7 @@ def load_shot_aggregates(
         n = batch.num_rows
         total_rows += n
         if candidate_settled:
-            raw_mids = batch.column("match_id").to_pylist()
+            raw_mids = _match_keys(batch)
             _probe_batch_settled_presence(conn, "opta_shot_aggregates", raw_mids, match_map, candidate_settled, checked_present)
             if not any((omid := safe_str(m)) and omid in match_map and not checked_present.get(match_map[omid][0]) for m in raw_mids):
                 continue
@@ -2704,7 +2712,7 @@ def _record_stats_candidates(conn, pf, matches, teams, pmap):
         return
     unknown = set()
     for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=fields):
-        cols = batch.to_pydict()
+        cols = _only_matches(batch, matches.__contains__).to_pydict()
         for mid, team, raw in zip(*(cols[k] for k in fields)):
             key = safe_str(raw)
             if key and key not in pmap and safe_str(mid) in matches and safe_str(team) in teams:
@@ -2825,7 +2833,7 @@ def load_player_stats(
         n = batch.num_rows
         total_rows += n
         if skip_mids:
-            raw_mids = batch.column("match_id").to_pylist()
+            raw_mids = _match_keys(batch)
             if not any((omid := safe_str(m)) and omid in match_map for m in raw_mids):
                 continue
         batch = _only_matches(batch, match_map.__contains__)
@@ -3324,7 +3332,7 @@ def load_xmetrics(
         n = batch.num_rows
         total_rows += n
         if candidate_settled:
-            raw_mids = batch.column("match_id").to_pylist()
+            raw_mids = _match_keys(batch)
             _probe_batch_settled_presence(conn, "opta_player_xmetrics", raw_mids, match_map, candidate_settled, checked_present)
             if not any((omid := safe_str(m)) and omid in match_map and not checked_present.get(match_map[omid][0]) for m in raw_mids):
                 continue
@@ -3835,7 +3843,7 @@ def load_match_actions(
         n = batch.num_rows
         total_rows += n
         if candidate_settled:
-            raw_mids = batch.column("match_id").to_pylist()
+            raw_mids = _match_keys(batch)
             _probe_batch_settled_presence(conn, "match_actions", raw_mids, match_map, candidate_settled, checked_present)
             if not any((omid := safe_str(m)) and omid in match_map and not checked_present.get(match_map[omid][0]) for m in raw_mids):
                 continue
@@ -5579,19 +5587,6 @@ def repair_opta_events(
                 conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
             except Exception:
                 pass
-
-
-def collect_opta_f9(conn, body):
-    """Read one complete UTF-8 snapshot from the dedicated Opta transport.
-    The existing bulk historical Parquet path never supplies a live XI.
-    """
-    from datetime import datetime, timezone
-    from ..ml_observations import capture_opta_lineup
-    raw = body.read(1024 * 1024 + 1)
-    received = datetime.now(timezone.utc)
-    if len(raw) > 1024 * 1024:
-        raise ValueError("Oversized Opta lineup")
-    return capture_opta_lineup(conn, json.loads(raw), collector_received_at=received)
 
 
 def pin_opta_calendar(conn, fixtures, *, asset_sha256, published, competitions=None):

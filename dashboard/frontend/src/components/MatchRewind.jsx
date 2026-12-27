@@ -6,7 +6,6 @@ import { minuteOutcome } from "../../../shared/inplay.js";
 import { shareTriplet } from "../services/forecasts.js";
 import { eventLens, windowOf, bySide, clock } from "../services/match-lens.js";
 import { useEventWindows } from "./MatchPhases.jsx";
-import { useLocalMarket } from "./MatchModels.jsx";
 import { Momentum } from "./MatchLens.jsx";
 import { studioStyles } from "./match-studio-styles.js";
 import { lensStyles } from "./match-lens-styles.js";
@@ -32,7 +31,6 @@ function projected(past, minute, h, a, reds) {
 export default function MatchRewind({ match, review, past, teamColours }) {
   const { td, t } = useI18n();
   const { data, loading } = useEventWindows(match, review?.rows);
-  const local = useLocalMarket(match.id);
   const lens = useMemo(() => eventLens(data), [data]);
   const [minute, set] = useState(0),
     [running, play] = useState(false);
@@ -79,9 +77,6 @@ export default function MatchRewind({ match, review, past, teamColours }) {
     minute < end && end === 90
       ? projected(past, minute, goals("home"), goals("away"), red)
       : null;
-  const observed = local?.observations
-    ?.filter((s) => s.minute <= minute)
-    .at(-1);
   return (
     <section
       className="match-detail vx-replay"
@@ -164,11 +159,7 @@ export default function MatchRewind({ match, review, past, teamColours }) {
                 {t("filters.result.draw")} <b>{p.draw}</b> 2 <b>{p.away}</b>
               </div>
             )}
-            <span>
-              {observed
-                ? observed.minute + "′ · " + observed.prices.join(" · ")
-                : td("match.vx.noOdds")}
-            </span>
+            <span>{td("match.vx.noOdds")}</span>
           </div>
           {!!minute && (
             <Momentum

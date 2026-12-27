@@ -562,12 +562,56 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertGreater(len(seen), 5)
         self.assertEqual([tx for tx, n in Counter(seen).items() if n > 1], [])
 
+    def test_a_settled_match_costs_its_key_not_its_rows(self):
+        """N20: hundreds of rows of a settled match before those of the recent ones, one of which moved."""
+        from vega.panna import ingest
+
+        old, whole, read = self.match("old", days=100), ingest.safe_str, Counter()
+        theirs = {k: [("old", *r[1:]) for r in v if r[0] == "m1"] for k, v in FILES.items()}
+        for _ in range(2):  # the first pass of a file is always whole
+            self.night(**{k: theirs[k] + v for k, v in FILES.items()})
+        moved = {**FILES, "raw": changed(RAW, ("m2", 9), ("m2", 9, CARD, 1, 31, 0, A, "a1")),
+                 "xmetrics": changed(XMETRICS, ("m2", H, "h2"), ("m2", H, "h2", 0.75, None))}
+        rows = self.rows(old, but=("player_match_stats",))
+
+        def count(value):
+            read[value] += 1
+            return whole(value)
+
+        with mock.patch.object(ingest, "safe_str", count):
+            self.night(**{k: theirs[k] * 100 + v for k, v in moved.items()})
+        self.assertEqual(self.rows(old, but=("player_match_stats",)), rows)
+        self.assertEqual(self.db.execute(
+            """SELECT (SELECT minute FROM core.match_actions WHERE season_id = 2026 AND match_id = %(m)s AND event_id = 9),
+                      (SELECT xg::text FROM core.opta_player_xmetrics WHERE season_id = 2026 AND match_id = %(m)s AND player_id = %(p)s)""",
+            {"m": self.m2, "p": self.player["h2"]}).fetchone(), (31, "0.75"))
+        self.assertLess(read["old"], 40)
+
+    def test_the_unknown_players_of_the_figures(self):
+        """N20: those of the matches to load, at a club of ours, and no other."""
+        from vega.panna import ingest
+
+        lines = [("old", H, "seen"), ("old", H, "new0")] * 100 + [("m1", H, "new1"), ("m1", "?", "new2"), ("m2", A, "new3"), ("m1", H, "seen"), (None, H, "new4")]
+        path, whole, read = self.dir / "figures.parquet", ingest.safe_str, Counter()
+        pq.write_table(pa.table({k: pa.array(v, pa.string()) for k, v in zip(("match_id", "team_id", "player_id"), zip(*lines))}), path)
+
+        def count(value):
+            read[value] += 1
+            return whole(value)
+
+        self.db.execute("SELECT set_config('vega.native_identity_batch', gen_random_uuid()::text, false)")
+        with mock.patch.object(ingest, "safe_str", count):
+            ingest._record_stats_candidates(self.db, pq.ParquetFile(path), {"m1": (1, 2026), "m2": (2, 2026)}, {H: 1, A: 2}, {"seen": 1})
+        self.assertEqual(self.db.execute("SELECT provider_key, reason FROM ops.native_identity_candidates ORDER BY 1").fetchall(),
+                         [("new1", "unconfirmed_lineup"), ("new3", "unconfirmed_lineup")])
+        self.assertLess(sum(read.values()), 40)
+
 
 @unittest.skipUnless(pq, "pyarrow not installed")
 class FilterBeforeConversionTest(unittest.TestCase):
     def test_the_same_rows_in_the_same_order(self):
         """N15."""
-        from vega.panna.ingest import _only_matches, safe_str
+        from vega.panna.ingest import _match_keys, _only_matches, safe_str
 
         keys = ["m2", None, "m1", " m1 ", "", "other", "m2", "nan"]
         wanted = {"m1", "m2"}
@@ -578,6 +622,8 @@ class FilterBeforeConversionTest(unittest.TestCase):
                 self.assertEqual(kept.column("n").to_pylist(), [i for i, k in enumerate(keys) if safe_str(k) in wanted])
                 self.assertEqual(kept.schema, batch.schema)
                 self.assertEqual(_only_matches(batch, lambda key: False).num_rows, 0)
+                self.assertEqual({safe_str(key) for key in _match_keys(batch)}, {safe_str(key) for key in keys})
+                self.assertLess(len(_match_keys(batch)), len(keys))
 
 
 if __name__ == "__main__":

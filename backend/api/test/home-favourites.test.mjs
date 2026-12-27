@@ -16,7 +16,7 @@
 //  GH220-i His latest appearance for another club in a competition of country WORLD: his club stays the league one, his
 //          latest club (« Vos joueurs ») is the other one.
 //  GH220-j A player who changed club this season: this season's club.
-//  GH220-l media=1: the media map, private; If-None-Match: 304 in one statement; a stale generation: 409.
+//  GH220-l If-None-Match: 304 in one statement; a stale generation: 409.
 //  GH220-m The statement the route runs, with 100 000 line-up rows and 80 000 statistics rows of other players in the
 //          season (the order at which the planner takes production's plan): the appearance scans look at the followed
 //          player's rows only.
@@ -203,7 +203,7 @@ test("GH220-i GH220-j a guest match of country WORLD, a club change", { skip }, 
   assert.deepEqual(all.yourPlayers.map((p) => p.playerId).sort(), ["p_moved1", "p_nulltm"]);
 });
 
-test("GH220-l media, the validator and a stale publication", { skip }, async () => {
+test("GH220-l the validator and a stale publication", { skip }, async () => {
   const path = `${favourites}&personalPlayers=p_nulltm&personalTeams=t_aaaaa3`;
   const first = await get(path);
   assert.equal(first.response.status, 200);
@@ -211,10 +211,6 @@ test("GH220-l media, the validator and a stale publication", { skip }, async () 
   const again = await get(path, { "if-none-match": first.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
   assert.equal(queries(again.response), 1);
-  const media = await get(path + "&media=1");
-  assert.equal(media.response.status, 200);
-  assert.match(media.response.headers.get("cache-control"), /^private/);
-  assert.deepEqual(media.body.data.yourPlayers, first.body.data.yourPlayers);
   const stale = await get(path + "&generation=1");
   assert.deepEqual([stale.response.status, stale.body.error.code], [409, "PUBLICATION_CHANGED"]);
 });

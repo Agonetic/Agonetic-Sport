@@ -3,7 +3,7 @@
  * per page load directly from CloudFront `/data/*` with CORS (`Access-Control-Allow-Origin: *`),
  * with cache-safe CORS retry and `/api/crest/…` same-origin fallback via `crest-loader.js`. */
 import { useEffect, useState } from "react";
-import { useResolvedMedia } from "../components/MediaContext.jsx";
+import { directMediaCopy } from "../services/resolved-media.js";
 
 // One file for every page that colours its teams, asked for as soon as such a page's code runs: the crests are only
 // read after the first paint.
@@ -17,8 +17,8 @@ if (typeof window !== "undefined") load().catch(() => {});
  */
 export default function useCrestColours(home, away, { charts = true } = {}) {
   // A provider address resolves to its copy; an address already on the copies' host is kept.
-  const homeUrl = useResolvedMedia(home?.imageUrl) || home?.imageUrl || "";
-  const awayUrl = useResolvedMedia(away?.imageUrl) || away?.imageUrl || "";
+  const homeUrl = directMediaCopy(home?.imageUrl) || home?.imageUrl || "";
+  const awayUrl = directMediaCopy(away?.imageUrl) || away?.imageUrl || "";
   const [vars, setVars] = useState({});
   useEffect(() => {
     let live = true;

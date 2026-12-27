@@ -1,4 +1,5 @@
 import { readWithPlan } from "./plan-access.js";
+import { fetchAhead } from "./reads-ahead.js";
 
 /**
  * How many reads one page sends at once. Four was for the previous backend's capacity;
@@ -245,9 +246,14 @@ export function createPublicApiTransport({
 }
 
 const publicTransport = createPublicApiTransport();
-export const publicApiFetch = (input, options, fetcher, kind) =>
+export const publicApiFetch = (input, options, fetcher = fetch, kind) =>
   readWithPlan(input, options, (sent) =>
-    publicTransport.read(input, sent, fetcher, kind),
+    publicTransport.read(
+      input,
+      sent,
+      fetcher === fetch ? fetchAhead : fetcher,
+      kind,
+    ),
   );
 export const acquirePublicImage = (options) =>
   publicTransport.imagePermit(options);

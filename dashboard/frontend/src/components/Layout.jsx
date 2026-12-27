@@ -20,6 +20,7 @@ import SiteFooter from "./SiteFooter.jsx";
 import TabBar from "./TabBar.jsx";
 import { SectionSegments } from "./SiteNavigation.jsx";
 import PageWorkspace from "./PageWorkspace.jsx";
+import { usePageThere } from "./PageDraw.jsx";
 import NavigationPrefetch from "./NavigationPrefetch.jsx";
 import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
 import SeasonFilter from "./SeasonFilter.jsx";
@@ -393,6 +394,7 @@ export default function Layout({
   loader,
   children,
 }) {
+  usePageThere();
   const f = useFootball();
   const { t } = useI18n();
   const research = useResearch();

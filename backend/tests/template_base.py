@@ -40,7 +40,6 @@ _DISPOSABLE_TEST_PREFIXES = (
     "vega_v2_tb_",
     "vega_v2_tc_",
     "vega_v2_td_",
-    "vega_v2_open_matchday_restore_",
 )
 
 

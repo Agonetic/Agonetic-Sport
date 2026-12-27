@@ -13,7 +13,7 @@ player at his position. The match grades use the same observations independently
              over the positions the player has acquired (shrunk); the defence talent is kept
              within ± DEFENCE_BOUND;
   level      V_r = Σ_b price(r, b) · ẑ(b, r), centred on the position, weighted by the
-             minutes at each position, plus E_STARTS · (start share − the position's mean)
+             minutes at each position, plus 13.4 · (start share − the position's mean)
              and PSI · the club's Elo above the mean, in units of 400 (levels);
   score      100 / (1 + 10^(−(level − median) / SCALE)).
 
@@ -59,7 +59,6 @@ DEFENCE = BLOCKS.index("defence")
 R_REF = 1500.0  # fixed inter-season Elo reference (no moving seasonal mean)
 SCORE_ANCHOR = 0.0  # fixed inter-season /100 score anchor (no moving seasonal median)
 E = 9.1  # Elo points for one standard deviation of a position's composition (study: 13.8 ± 1.7 per composition sd)
-E_STARTS = 13.4  # legacy v9.1 reference constant kept for diagnostics
 START_SHARE_SIGMA = 2.0  # Elo points per probit SD Φ⁻¹(start_share) centered on position's minute-weighted mean
 START_SHARE_CAP = 2.5  # v11: maximum ±2.5 Elo contribution from start share (01 §4.3)
 START_SHARE_CLIP = (0.05, 0.95)
@@ -1140,50 +1139,74 @@ def situations(rows, judged, team_passes=None):
         r["situation"] = shared.setdefault(situation, situation)
 
 
-def _volume(obs, nf, ctx_key="situation"):
-    """A volume indicator's expectation in its situation: obs [(x, minutes / 90, context,
-    competition-season)] -> (expect(row), s, stabilised s), or None. Two rounds: the
-    regression on the contexts, then each competition-season's own effect, drawn towards
-    1 while it has counted few events."""
-    if len(obs) < power.MIN_REFERENCE:
+def _component(cols, name):
+    """component_value on columns (power.Columns): (values, known)."""
+    if name == "finishing_execution":
+        (goals, scored), (npxg, expected) = cols.field("np_goals"), cols.field("npxg")
+        return goals - npxg, scored & expected
+    return cols.field(name)
+
+
+def _first_seen(at):
+    """The distinct indices of `at`, in the order they come."""
+    import numpy as np
+    present, first = np.unique(at, return_index=True)
+    return present[np.argsort(first)].tolist()
+
+
+def _centres(e):
+    """stabilised_centre on a column."""
+    import numpy as np
+    table = np.array(_CENTRES)
+    high = e >= _TOP
+    x = np.where(high, 0.0, e) / _STEP
+    i = x.astype(np.int64)
+    out = table[i] + (x - i) * (table[i + 1] - table[i])
+    if high.any():
+        out[high] = 2 * np.sqrt(e[high] + 0.375) - 0.25 / np.sqrt(e[high])
+    return out
+
+
+def _volume(cols, name, nf, ctx_key):
+    """A volume indicator's expectation in its situation, from its rows (power.Columns): (expect(rows' columns), s,
+    stabilised s), or None. Two rounds: the regression on the contexts (the field `ctx_key`), then each
+    competition-season's own effect, drawn towards 1 while it has counted few events."""
+    import numpy as np
+    x, known = _component(cols, name)
+    counted = known & (x >= 0.0)
+    if int(counted.sum()) < power.MIN_REFERENCE:
         return None
-    own, rate, theta = {}, {}, None
+    (contexts, f), (editions, c) = cols.codes(ctx_key), cols.codes("competition_season_id")
+    x, w, f, c = x[counted], cols.nineties()[counted], f[counted], c[counted]
+    seen_contexts, seen_editions = _first_seen(f), _first_seen(c)
+    counts = np.bincount(f, weights=x, minlength=len(contexts)).tolist()
+    events = np.bincount(c, weights=x, minlength=len(editions)).tolist()
+    own, rate, theta = np.ones(len(editions)), np.zeros(len(contexts)), None
     for _ in range(2):
-        cells = {}
-        for x, w, f, cs in obs:
-            c = cells.get(f)
-            if c is None:
-                c = cells[f] = [0.0, 0.0]
-            c[0] += x
-            c[1] += w * own.get(cs, 1.0)
-        fit = poisson(cells, nf)
+        exposures = np.bincount(f, weights=w * own[c], minlength=len(contexts)).tolist()
+        fit = poisson({contexts[k]: [counts[k], exposures[k]] for k in seen_contexts}, nf)
         if fit is None:
             return None
         theta = fit[0]
-        rate = {f: exp(theta[0] + sum(a * b for a, b in zip(theta[1:], f))) for f in cells}
-        seen = {}
-        for x, w, f, cs in obs:
-            o = seen.get(cs)
-            if o is None:
-                o = seen[cs] = [0.0, 0.0]
-            o[0] += x
-            o[1] += w * rate[f]
-        own = {cs: (o + COMPETITION_EVENTS) / (e + COMPETITION_EVENTS) for cs, (o, e) in seen.items()}
+        for k in seen_contexts:
+            rate[k] = exp(theta[0] + sum(a * b for a, b in zip(theta[1:], contexts[k])))
+        expected = np.bincount(c, weights=w * rate[f], minlength=len(editions)).tolist()
+        for k in seen_editions:
+            own[k] = (events[k] + COMPETITION_EVENTS) / (expected[k] + COMPETITION_EVENTS)
+    e = w * rate[f] * own[c]
     linear = stabilised = 0.0
-    for x, w, f, cs in obs:
-        e = w * rate[f] * own[cs]
-        linear += (x - e) ** 2
-        stabilised += w * (2 * sqrt(max(x, 0.0) + 0.375) - stabilised_centre(e)) ** 2
-    s, s_stabilised = sqrt(linear / len(obs)), sqrt(stabilised / len(obs))
+    for miss in (x - e).tolist():
+        linear += miss ** 2
+    for t, miss in zip(w.tolist(), (2 * np.sqrt(x + 0.375) - _centres(e)).tolist()):
+        stabilised += t * miss ** 2
+    s, s_stabilised = sqrt(linear / len(x)), sqrt(stabilised / len(x))
     if s <= 1e-9 or s_stabilised <= 1e-9:
         return None
-    def _predict(r, rate=rate, own=own, theta=theta, ck=ctx_key):
-        f = r[ck]
-        base = rate.get(f)
-        if base is None:
-            base = exp(theta[0] + sum(a * b for a, b in zip(theta[1:], f)))
-        return r["minutes_played"] / 90 * base * own.get(r.get("competition_season_id"), 1.0)
-    return _predict, s, s_stabilised
+    # A context no counted row has (its own value is below zero or unknown) is read from the regression.
+    for k in set(range(len(contexts))).difference(seen_contexts):
+        rate[k] = exp(theta[0] + sum(a * b for a, b in zip(theta[1:], contexts[k])))
+    codes, at = cols.codes(ctx_key)[1], cols.codes("competition_season_id")[1]
+    return cols.nineties() * rate[codes] * own[at], s, s_stabilised
 
 
 def _gap(situation):
@@ -1191,151 +1214,116 @@ def _gap(situation):
     return max(-4, min(4, round(situation[0] / 0.25)))
 
 
-def _conditional(obs, attempts, ctx_key="prematch_ctx"):
-    """A success rate's expectation: obs [(made, tried, gap class, competition-season)] ->
-    (expect(row), s, None), or None. The rate with the opponent's effect, then the
-    competition-season's, both drawn towards 1; never more than the attempts."""
-    made, tried = sum(o[0] for o in obs), sum(o[1] for o in obs)
-    if len(obs) < power.MIN_REFERENCE or tried <= 0 or made <= 0:
+def _conditional(cols, name, attempts, ctx_key="prematch_ctx"):
+    """A success rate's expectation, from its rows (power.Columns): (expected successes of each row, s, None), or None.
+    The rate with the opponent's effect (his gap class), then the competition-season's, both drawn towards 1; never
+    more than the attempts."""
+    import numpy as np
+    (x, known), (tries, tried) = _component(cols, name), cols.field(attempts)
+    counted = known & tried & (tries > 0)
+    if int(counted.sum()) < power.MIN_REFERENCE:
         return None
-    p = made / tried
-    seen = defaultdict(lambda: [0.0, 0.0])
-    for m, t, g, _ in obs:
-        o = seen[g]
-        o[0] += m
-        o[1] += t * p
-    gap = {g: (o + COMPETITION_EVENTS) / (e + COMPETITION_EVENTS) for g, (o, e) in seen.items()}
-    seen = defaultdict(lambda: [0.0, 0.0])
-    for m, t, g, cs in obs:
-        o = seen[cs]
-        o[0] += m
-        o[1] += t * p * gap[g]
-    own = {cs: (o + COMPETITION_EVENTS) / (e + COMPETITION_EVENTS) for cs, (o, e) in seen.items()}
-    s = sqrt(sum((m - min(t, t * p * gap[g] * own[cs])) ** 2 for m, t, g, cs in obs) / len(obs))
-    if s <= 1e-9:
+    contexts, at = cols.codes(ctx_key)
+    g = np.array([_gap(context) + 4 for context in contexts], dtype=np.int64)[at]
+    editions, c = cols.codes("competition_season_id")
+    m, t, gs, cs = x[counted], tries[counted], g[counted], c[counted]
+    made, total = sum(m.tolist()), sum(t.tolist())
+    if total <= 0 or made <= 0:
         return None
-    return (
-        lambda r, p=p, gap=gap, own=own, ck=ctx_key: min(
-            r[attempts],
-            r[attempts] * p * gap.get(_gap(r[ck]), 1.0) * own.get(r.get("competition_season_id"), 1.0),
-        )
-    ), s, None
+    p = made / total
+
+    def effect(k, exposure, size):
+        """Each class's successes over its expected ones, drawn towards 1; 1 for a class without a counted row."""
+        seen, expected = np.bincount(k, weights=m, minlength=size), np.bincount(k, weights=exposure, minlength=size)
+        out = (seen + COMPETITION_EVENTS) / (expected + COMPETITION_EVENTS)
+        out[np.bincount(k, minlength=size) == 0] = 1.0
+        return out
+
+    gap = effect(gs, t * p, 9)
+    own = effect(cs, t * p * gap[gs], len(editions))
+    expected = np.minimum(tries, tries * p * gap[g] * own[c])
+    s = sqrt(sum([miss ** 2 for miss in (m - expected[counted]).tolist()]) / len(m))
+    return (expected, s, None) if s > 1e-9 else None
 
 
-def expectations(judged):
-    """Pre-match context expectations across all 5 v10 blocks, per reference group:
-    {(group, block, indicator_name): (expect(row), s, stabilised_s_or_None)}.
+def expectations(columns):
+    """Pre-match context expectations across all 5 v10 blocks, per reference group (power.group_columns of the outfield rows):
+    {(group, block, indicator_name): (each row's expected value, s, stabilised_s_or_None)}.
     Strictly pre-match features only (no realized possession)."""
-    groups = defaultdict(list)
-    for r in judged:
-        if r["position"] != GOALKEEPER:
-            groups[r["group"]].append(r)
     out = {}
-    for group, items in groups.items():
+    for group, cols in columns.items():
         nf_def = 4 if group == CENTRE_BACK else 3
         for block in BLOCKS:
             for spec in V10_OUTFIELD_BLOCKS[block]:
                 name, kind, _, attempts = spec[:4]
-                if kind == "execution":
-                    continue
+                fit = None
                 if kind == "volume":
-                    ctx_key = "situation" if block == "defence" else "prematch_ctx"
-                    nf = nf_def if block == "defence" else 2
-                    fit = _volume(
-                        [(component_value(r, name), r["minutes_played"] / 90, r[ctx_key], r.get("competition_season_id"))
-                         for r in items if component_value(r, name) is not None and component_value(r, name) >= 0.0],
-                        nf,
-                        ctx_key=ctx_key,
-                    )
-                    if fit:
-                        out[(group, block, name)] = fit
+                    fit = _volume(cols, name, nf_def if block == "defence" else 2, "situation" if block == "defence" else "prematch_ctx")
                 elif kind == "conditional":
-                    fit = _conditional(
-                        [(component_value(r, name), float(r[attempts]), _gap(r["prematch_ctx"]), r.get("competition_season_id"))
-                         for r in items if component_value(r, name) is not None and r.get(attempts) is not None and float(r[attempts]) > 0],
-                        attempts,
-                        ctx_key="prematch_ctx",
-                    )
-                    if fit:
-                        out[(group, block, name)] = fit
+                    fit = _conditional(cols, name, attempts)
+                if fit:
+                    out[(group, block, name)] = fit
     return out
 
 
-def match_blocks(r, refs, fits, comp_acc=None):
-    """The five v10 block values of an outfield player-match against its reference group (None:
-    not measured in this match). Uses V10_OUTFIELD_BLOCKS (no -big_chances_missed; finishing
-    separates chance generation from execution) and pre-match context expectations across all
-    5 blocks. When `comp_acc` is provided, accumulates per-component sufficient statistics
-    [obs, exp, var_exp, minutes] for 2-season conjugate pooling."""
-    group, out = r["group"], []
-    minutes = r["minutes_played"]
-    for block in BLOCKS:
-        weighted_sum, weight_total = 0.0, 0.0
-        for spec in V10_OUTFIELD_BLOCKS[block]:
-            name, kind, direction, denom_col, weight = spec
-            x = component_value(r, name)
-            if x is None:
-                continue
-            if kind == "execution":
-                npxg = r.get(denom_col)
-                if npxg is None or float(npxg) <= 0.0:
-                    continue
-                npxg_f = float(npxg)
-                # Normalize execution residual by Bernoulli-like SD sqrt(0.85 * npxg + 0.25)
-                score = direction * x / sqrt(0.85 * npxg_f + 0.25)
-                if comp_acc is not None:
-                    slot = comp_acc.setdefault(name, [0.0, 0.0, 0.0, 0.0])
-                    slot[0] += x
-                    slot[1] += npxg_f
-                    slot[2] += 0.85 * npxg_f
-                    slot[3] += minutes
-                weighted_sum += weight * score
-                weight_total += weight
-                continue
-            if kind == "conditional":
-                tried = r.get(denom_col)
-                if tried is None or float(tried) <= 0.0:
-                    continue
-                fit = fits.get((group, block, name))
-                ref = refs.get((group, name))
-                if fit is not None:
-                    expected = fit[0](r)
-                    score = deviation(x, expected, minutes, direction, fit[1], None)
-                elif ref is not None:
-                    expected = ref[0](r)
-                    score = direction * (x - expected) / ref[1]
+def match_blocks(columns, refs, fits):
+    """The five v10 block values of every outfield player-match against its reference group (None: not measured in this
+    match), by group: {group: [five values per row]}, and the season's per-component sufficient statistics of the club
+    matches, for 2-season conjugate pooling: {(player, position, team): {component: [obs, exp, var_exp, minutes]}}.
+    Uses V10_OUTFIELD_BLOCKS (no -big_chances_missed; finishing separates chance generation from execution) and
+    pre-match context expectations across all 5 blocks. Computed on columns (power.Columns): each formula is `deviation`'s
+    or the one written beside it, each sum follows the rows' order."""
+    import numpy as np
+    values, components = {}, defaultdict(dict)
+    for group, cols in columns.items():
+        minutes, nineties = cols.field("minutes_played")[0], cols.nineties()
+        club = np.array([not r.get("national") for r in cols.rows], dtype=bool)
+        keys = {}
+        key_of = np.array([keys.setdefault((r["player_id"], r["position"], r["team_id"]), len(keys)) for r in cols.rows], dtype=np.int64)
+        blocks = []
+        for block in BLOCKS:
+            weighted_sum, weight_total = np.zeros(len(minutes)), np.zeros(len(minutes))
+            for name, kind, direction, denom_col, weight in V10_OUTFIELD_BLOCKS[block]:
+                x, known = _component(cols, name)
+                fit, ref = fits.get((group, block, name)), refs.get((group, name))
+                if kind == "execution":
+                    npxg, read = cols.field(denom_col)
+                    known = known & read & (npxg > 0.0)
+                    # Normalize execution residual by Bernoulli-like SD sqrt(0.85 * npxg + 0.25)
+                    score = direction * x / np.sqrt(0.85 * np.where(known, npxg, 0.0) + 0.25)
+                    kept = x, npxg, 0.85 * npxg
                 else:
-                    continue
-                if comp_acc is not None:
-                    slot = comp_acc.setdefault(name, [0.0, 0.0, 0.0, 0.0])
-                    slot[0] += x
-                    slot[1] += expected
-                    slot[2] += float(tried)
-                    slot[3] += minutes
-                weighted_sum += weight * score
-                weight_total += weight
-                continue
-            # Volume component
-            fit = fits.get((group, block, name))
-            ref = refs.get((group, name))
-            if fit is not None:
-                expected = fit[0](r)
-                score = deviation(x, expected, minutes, direction, fit[1], fit[2] if block == "defence" else None)
-            elif ref is not None:
-                expected = max(0.0, ref[0](r))
-                score = direction * (x - expected) / ref[1]
-            else:
-                continue
-            if comp_acc is not None:
-                slot = comp_acc.setdefault(name, [0.0, 0.0, 0.0, 0.0])
-                slot[0] += x
-                slot[1] += expected
-                slot[2] += expected
-                slot[3] += minutes
-            weighted_sum += weight * score
-            weight_total += weight
-        out.append(weighted_sum / weight_total if weight_total > 0.0 else None)
-    return out
+                    if fit is None and ref is None:
+                        continue
+                    tries = None
+                    if kind == "conditional":
+                        tries, read = cols.field(denom_col)
+                        known = known & read & (tries > 0.0)
+                    if fit is not None:
+                        expected, s, s_stabilised = fit
+                    else:
+                        _, alpha, beta, rate = ref[0].params
+                        expected = tries * rate if kind == "conditional" else np.maximum(0.0, cols.volume(alpha, beta))
+                        s, s_stabilised = ref[1], None
+                    if s_stabilised is None or block != "defence":
+                        score = direction * (x - expected) / s
+                    else:
+                        score = direction * np.sqrt(nineties) * (2 * np.sqrt(np.where(x > 0.0, x, 0.0) + 0.375) - _centres(expected)) / s_stabilised
+                    kept = x, expected, expected if tries is None else tries
+                weighted_sum[known] += (weight * score)[known]
+                weight_total[known] += weight
+                rows = known & club
+                at = key_of[rows]
+                sums = [np.bincount(at, weights=column[rows], minlength=len(keys)).tolist() for column in (*kept, minutes)]
+                seen = np.bincount(at, minlength=len(keys)).tolist()
+                for key, k in keys.items():
+                    if seen[k]:
+                        components[key][name] = [total[k] for total in sums]
+            measured = weight_total > 0.0
+            block_values = (weighted_sum / np.where(measured, weight_total, 1.0)).tolist()
+            blocks.append(block_values if measured.all() else [v if m else None for v, m in zip(block_values, measured.tolist())])
+        values[group] = [list(row) for row in zip(*blocks)]
+    return values, components
 
 
 def start_shares(rows):
@@ -1469,8 +1457,15 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
         for cs, keepers in cs_keepers.items()
     }
     outfield = [r for r in judged if r["position"] != GOALKEEPER]
-    refs = power.group_references(outfield, "group")
-    fits = expectations(outfield)
+    columns = power.group_columns(outfield, "group")
+    fits = expectations(columns)
+    # The Poisson references stand in where the context gave no expectation, and are fitted there alone.
+    unfitted = {(group, spec[0]) for group in columns for block, specs in V10_OUTFIELD_BLOCKS.items() for spec in specs
+                if spec[1] != "execution" and (group, block, spec[0]) not in fits}
+    refs = power.group_references(outfield, "group", columns, unfitted) if unfitted else {}
+    block_values, statistics = match_blocks(columns, refs, fits)
+    block_values = {group: iter(of_group) for group, of_group in block_values.items()}
+    del columns
     cells, components = {}, {}
     club = defaultdict(lambda: [0.0, 0.0])
     league_acc = defaultdict(lambda: [0.0, 0.0])
@@ -1510,6 +1505,7 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
     award_matches = [] if stakes is not None else None
     for idx, r in enumerate(judged):
         national = bool(r.get("national"))
+        scores = None if r["position"] == GOALKEEPER else next(block_values[r["group"]])
         if national and award_matches is None:
             continue
         player, position, minutes = r["player_id"], r["position"], r["minutes_played"]
@@ -1552,8 +1548,8 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
                     "stakes": weight,
                 })
             continue
-        comp_acc = components.setdefault(key, {}) if not national else None
-        scores = match_blocks(r, refs, fits, comp_acc=comp_acc)
+        if not national and key not in components:
+            components[key] = statistics.get(key, {})
         if all(x is None for x in scores):
             continue
         if not national:

@@ -1,4 +1,4 @@
-/* The phone's app shell (GH #422, phase 1; validated on docs/maquettes/mobile-app-a-b.html, 5–6 Dec 2026):
+/* The phone's app shell (GH #422, phase 1; validated 5–6 Dec 2026):
    a tab bar of liquid glass with its lens, a top bar whose back button and actions are glass too, and a
    section's pages as segments. Under 640px only: wider screens keep the header and its menus. */
 

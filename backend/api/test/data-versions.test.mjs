@@ -73,18 +73,17 @@ const versionOnly = (r) => r.statements.length === 1 && /api\.data_version\(/.te
 
 // Answers of the seed, one or more per family of the manifest (the others: the route test files, strict).
 const ANSWERS = [
-  "/api/rankings/power?kind=players&season=2025/2026", "/api/rankings/power?kind=clubs&season=2025/2026",
-  "/api/rankings/power/player?season=2025/2026&player=p_aaaab1", "/api/rankings/power/history?player=p_aaaab1",
+  "/api/rankings/power?kind=clubs&season=2025/2026",
   "/api/rankings/level?season=2025/2026", "/api/rankings/level/player?season=2025/2026&player=p_aaaab1",
   "/api/rankings/level/history?player=p_aaaab1",
   "/api/rankings/award?season=2025/2026", "/api/rankings/award/player?season=2025/2026&player=p_aaaab1",
   "/api/rankings/leagues", "/api/rankings/breakouts?season=2025/2026", "/api/rankings/match?match=m_aaaaa1",
   "/api/rankings/rounds?competition=l_3FJFUl&season=2025/2026", "/api/rankings/round?competition=l_3FJFUl&season=2025/2026",
-  "/api/rankings/fates?competition=l_3FJFUl&season=2025/2026", "/api/rankings/index", "/api/rankings/edition?kind=uefa-clubs&edition=2026",
-  "/api/rankings/associations?year=2026", "/api/rankings/club?club=t_aaaaa1", "/api/club-links?club=t_aaaaa1",
+  "/api/rankings/fates?competition=l_3FJFUl&season=2025/2026",
+  "/api/rankings/associations?year=2026", "/api/rankings/club?club=t_aaaaa1",
   "/api/forecasts/live?match=m_aaaaa1", "/api/forecasts/odds?match=m_aaaaa6", "/api/forecasts/season?competition=l_3FJFUl&season=2025/2026",
   "/api/forecasts/swap?season=2025/2026&out=p_aaaab1&in=p_aaaab2",
-  "/api/archives/index?kind=results", "/api/archives/index?kind=goals", "/api/archives/details",
+  "/api/archives/index?kind=results", "/api/archives/index?kind=goals",
   "/api/cups/index", "/api/cup-index?kind=supplemental", "/api/cup-snapshot?kind=native&competition=l_3FJFUl&season=2025/2026",
   "/api/cup-snapshot?kind=standings&competition=l_3FJFUl&season=2025/2026",
   "/api/player-honours?id=p_aaaab1", "/api/club-facts?club=t_aaaaa1", "/api/coach-portrait?name=coach%20un", "/api/stadium?club=t_aaaaa1",
@@ -95,9 +94,9 @@ const ANSWERS = [
   "/api/nations?season=2025%2F2026", "/api/nations/lines?season=2025/2026&nations=t_aaaaa1", "/api/player-form?season=2025/2026", "/api/matches/m_aaaaa1/players/display", MATCH_PLAYERS,
 ];
 const ERRORS = [
-  ["/api/rankings/power?kind=players&season=bad", 400], ["/api/rankings/power?season=2030/2031", 404], ["/api/players/p_zzzzzz", 404],
+  ["/api/rankings/power?kind=clubs&season=bad", 400], ["/api/rankings/power?kind=clubs&season=2030/2031", 404], ["/api/players/p_zzzzzz", 404],
   ["/api/standings?competition=l_zzzzzz", 404], ["/api/matchdays?competition=l_3FJFUl", 400], ["/api/worldcup/matches?edition=1974", 404],
-  ["/api/archives/details?match=r:nowhere:1", 404], ["/api/nations/t_zzzzzz?season=2025/2026", 404], ["/api/rankings/index?x=1", 400],
+  ["/api/nations/t_zzzzzz?season=2025/2026", 404], ["/api/rankings/associations?year=2026&x=1", 400],
   ["/api/league-history?competition=l_3FJFUl&season=2015/2016", 404], ["/api/matches/m_aaaaa6/players/display", 404], ["/api/matches/m_aaaaa6/players", 404],
   ["/api/players/facts-coverage", 404],
 ];
@@ -116,7 +115,7 @@ test("GH137A-a, b: every answer of the manifest, then its tag: 304 in one statem
 });
 
 test("GH137A-c: HEAD builds; HEAD with the tag is a 304 in one statement", { skip }, async () => {
-  const path = "/api/rankings/power?kind=players&season=2025/2026";
+  const path = "/api/rankings/level?season=2025/2026";
   const get = await fresh().ask(path);
   const head = await fresh().ask(path, {}, "HEAD");
   assert.deepEqual([head.status, head.etag, head.text], [200, get.etag, ""]);
@@ -127,7 +126,7 @@ test("GH137A-c: HEAD builds; HEAD with the tag is a 304 in one statement", { ski
 });
 
 test("GH137A-d: former, other, forged and listed tags", { skip }, async () => {
-  const path = "/api/rankings/index";
+  const path = "/api/rankings/associations?year=2026";
   const first = await fresh().ask(path);
   const [, family, check, content] = V2.exec(first.etag);
   assert.equal(family, "catalog");
@@ -154,7 +153,7 @@ test("GH137A-d: former, other, forged and listed tags", { skip }, async () => {
 });
 
 test("GH137A-e: errors are never a 304, whatever is held", { skip }, async () => {
-  const tag = (await fresh().ask("/api/rankings/index")).etag;
+  const tag = (await fresh().ask("/api/rankings/associations?year=2026")).etag;
   for (const [path, status] of ERRORS)
     for (const held of [null, "*", tag]) {
       const r = await fresh().ask(path, held ? { "if-none-match": held } : {});
@@ -172,7 +171,7 @@ async function held(path, tag) {
 }
 
 test("GH137A-f, g, h: committed changes build again; rollbacks and changes that are none do not", { skip }, async () => {
-  const path = "/api/rankings/index";
+  const path = "/api/rankings/associations?year=2026";
   const base = await fresh().ask(path);
   // A rollback, a savepoint rolled back: no mark.
   await owner.query("BEGIN");
@@ -208,7 +207,7 @@ test("GH137A-f, g, h: committed changes build again; rollbacks and changes that 
   // GH137A-v: the 304 gave the current tag; its holder's next revalidation is a 304 in one statement.
   assert.deepEqual(await held(path, same.etag), { status: 304, fast: true, etag: same.etag }, "the next revalidation");
   // A committed change of the answer: 200 with it, for whoever holds the former tag.
-  await owner.query("UPDATE core.ranking_editions SET source_url = 'https://example.test/changed' WHERE id = (SELECT min(id) FROM core.ranking_editions)");
+  await owner.query("UPDATE core.ranking_editions SET source_url = 'https://example.test/changed' WHERE kind = 'uefa_associations'");
   const changed = await fresh().ask(path, { "if-none-match": base.etag });
   assert.equal(changed.status, 200);
   assert.match(changed.text, /example\.test\/changed/);
@@ -301,7 +300,7 @@ test("GH137A-j: the base's day is part of a version for a read of current_date, 
 test("GH137A-k: an undeclared read is an error in strict mode, the former tag otherwise", { skip }, async () => {
   const spec = { family: "catalog", reads: ["api.ranking_editions"], ttl: 60 };
   const build = async (read) => (await read("SELECT count(*)::int AS n FROM api.club_links"))[0];
-  const req = () => new Request("https://api.test/api/rankings/index");
+  const req = () => new Request("https://api.test/api/rankings/associations?year=2026");
   const strict = createDataVersions(context.reader.read, { strict: true, warn: () => {} });
   await assert.rejects(strict(req(), new URLSearchParams(), spec, build), /undeclared.*api\.club_links/);
   const lines = [];
@@ -317,7 +316,7 @@ test("GH137A-l: a base without the versions keeps the former tags and outcomes",
     if (/api\.data_version\(/.test(sql)) throw Object.assign(new Error("function api.data_version(text[]) does not exist"), { code: "42883" });
     return context.reader.read(sql, ...rest);
   };
-  const path = "/api/rankings/index";
+  const path = "/api/rankings/associations?year=2026";
   const first = await fresh(missing).ask(path);
   assert.equal(first.status, 200);
   assert.match(first.etag, /^W\/"catalog-v1-[a-f0-9]{64}"$/);
@@ -458,16 +457,16 @@ test("GH137A-s: a leaf truncated directly changes the version (the review's nine
 });
 
 test("GH137A-t: no fast 304 for a tag of a related route, of other parameters, or with a right check and another content", { skip }, async () => {
-  const players = await fresh().ask("/api/rankings/power?kind=players&season=2025/2026");
-  const clubs = await fresh().ask("/api/rankings/power?kind=clubs&season=2025/2026", { "if-none-match": players.etag });
-  assert.equal(clubs.status, 200, "other parameters");
-  assert.ok(!versionOnly(clubs));
-  const index = await fresh().ask("/api/rankings/index");
-  const cups = await fresh().ask("/api/cups/index", { "if-none-match": index.etag });
+  const first = await fresh().ask("/api/rankings/power?kind=clubs&season=2025/2026");
+  const shorter = await fresh().ask("/api/rankings/power?kind=clubs&season=2025/2026&limit=1", { "if-none-match": first.etag });
+  assert.equal(shorter.status, 200, "other parameters");
+  assert.ok(!versionOnly(shorter));
+  const associations = await fresh().ask("/api/rankings/associations?year=2026");
+  const cups = await fresh().ask("/api/cups/index", { "if-none-match": associations.etag });
   assert.equal(cups.status, 200, "another route of the family");
   assert.ok(!versionOnly(cups));
-  const [, , check] = V2.exec(index.etag);
-  const forged = await fresh().ask("/api/rankings/index", { "if-none-match": `W/"catalog-v2-${check}-${"f".repeat(64)}"` });
+  const [, , check] = V2.exec(associations.etag);
+  const forged = await fresh().ask("/api/rankings/associations?year=2026", { "if-none-match": `W/"catalog-v2-${check}-${"f".repeat(64)}"` });
   assert.equal(forged.status, 200, "the right check, another content");
   assert.ok(!versionOnly(forged));
 });
@@ -479,7 +478,7 @@ test("GH137A-u: an answer over its size limit is a 413 without tag, for GET and 
   const content = sha(JSON.stringify(await build(context.reader.read)));
   for (const method of ["GET", "HEAD"])
     for (const held of [null, "*", `W/"catalog-v1-${content}"`]) {
-      const req = new Request("https://api.test/api/rankings/index", { method, headers: held ? { "if-none-match": held } : {} });
+      const req = new Request("https://api.test/api/rankings/associations?year=2026", { method, headers: held ? { "if-none-match": held } : {} });
       const response = await serve(req, new URLSearchParams(), spec, build);
       assert.equal(response.status, 413, `${method} ${held}`);
       assert.equal(response.headers.get("etag"), null, `${method} ${held}: no tag`);
@@ -504,7 +503,7 @@ test("GH137A-w: a day passing without any write: another check for a route readi
     }
   };
   // Twelve hours behind and fourteen ahead of UTC: two different days, the same data.
-  const dated = "/api/players/p_aaaab1", timeless = "/api/rankings/index";
+  const dated = "/api/players/p_aaaab1", timeless = "/api/rankings/associations?year=2026";
   const west = await inZone("Etc/GMT+12", dated), east = await inZone("Etc/GMT-14", dated);
   assert.deepEqual([west.status, east.status], [200, 200]);
   assert.notEqual(V2.exec(west.etag)[2], V2.exec(east.etag)[2], "another day, another check");
@@ -518,15 +517,15 @@ test("GH137A-w: a day passing without any write: another check for a route readi
 
 test("GH137A-y: a request its parameters already refuse is refused before any statement, the base reachable or not", { skip }, async () => {
   const REFUSED = [
-    ["/api/rankings/power?kind=players&season=bad", 400], ["/api/rankings/power?season=2025/2026&x=1", 400], ["/api/rankings/index?x=1", 400],
-    ["/api/rankings/edition?kind=bad&edition=2026", 400], ["/api/rankings/level/player?season=2025/2026&player=bad", 400],
+    ["/api/rankings/power?kind=players&season=2025/2026", 400], ["/api/rankings/power?kind=clubs&season=2025/2026&x=1", 400],
+    ["/api/rankings/associations?year=2026&x=1", 400], ["/api/rankings/level/player?season=2025/2026&player=bad", 400],
     ["/api/forecasts/live?match=1", 400], ["/api/forecasts/signing?player=bad", 400], ["/api/forecasts/swap?season=2025/2026&out=p_aaaab1&in=p_aaaab1", 400],
     ["/api/players/p_aaaab1?x=1", 400], ["/api/players/p_aaaab1/similar?season=bad", 400], ["/api/players/p_aaaab1/similar?season=2025/2026&limit=999", 400],
     ["/api/teams/t_aaaaa1/similar?season=2025/2026&league=bad", 400], ["/api/teams/t_aaaaa1/absences?x=1", 400], ["/api/competitions?x=1", 400],
     ["/api/cups/edition?competition=l_3FJFUl", 400], ["/api/cup-snapshot?kind=bad&competition=l_3FJFUl&season=2025", 400], ["/api/cup-index?kind=worker", 404],
     ["/api/standings?season=2025/2026", 400], ["/api/club-facts?club=bad", 400], ["/api/coach-portrait", 400], ["/api/player-honours?id=bad", 400],
     ["/api/nations?season=bad", 400], ["/api/nations/t_aaaaa1?season=bad", 400], ["/api/worldcup/matches?edition=bad", 400],
-    ["/api/worldcup/matches/bad-key", 400], ["/api/archives/details?match=a%20b", 400], ["/api/archives/index?kind=other", 400],
+    ["/api/worldcup/matches/bad-key", 400], ["/api/archives/index?kind=other", 400],
     ["/api/player-form?season=bad", 400], ["/api/matches/m_aaaaa1/players/display?x=1", 400], ["/api/matchdays?competition=l_3FJFUl", 400],
     ["/api/league-history?competition=l_3FJFUl&season=2015/2016&x=1", 400],
     // Checked after the edition's statement before the versions (one statement then); their form alone refuses them.

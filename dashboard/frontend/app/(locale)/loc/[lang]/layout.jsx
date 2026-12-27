@@ -3,7 +3,9 @@ import Providers from "../../../providers.jsx";
 import ShellFallback from "../../../shell-fallback.jsx";
 import { apiUrl } from "../../../../src/data-url.js";
 import { codeRetryScript } from "../../../../src/services/code-retry.js";
+import { earlyTapScript } from "../../../../src/services/early-tap.js";
 import { routeSkeletonScript } from "../../../../src/services/route-skeleton.js";
+import { pageShownScript } from "../../../../src/services/route-skeleton.js";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_META,
@@ -124,6 +126,14 @@ export default async function LocaleRootLayout({ params, children }) {
           id="vega-code-retry"
           dangerouslySetInnerHTML={{ __html: codeRetryScript }}
         />
+        {/* A tap made before the code is there is answered once it is (services/early-tap.js). VEGA_EARLY_TAPS=off in
+            the site's settings, at the next build, takes it away. */}
+        {process.env.VEGA_EARLY_TAPS !== "off" && (
+          <script
+            id="vega-early-tap"
+            dangerouslySetInnerHTML={{ __html: earlyTapScript }}
+          />
+        )}
         {/* The reads go to the API's distribution: open both CORS (fetch) and no-CORS (images) connections. */}
         {apiOrigin && (
           <link rel="preconnect" href={apiOrigin} crossOrigin="anonymous" />
@@ -149,6 +159,11 @@ export default async function LocaleRootLayout({ params, children }) {
         <script
           id="vega-route"
           dangerouslySetInnerHTML={{ __html: routeSkeletonScript }}
+        />
+        {/* The page takes its place when its HTML is read, not 300 ms later. */}
+        <script
+          id="vega-page-shown"
+          dangerouslySetInnerHTML={{ __html: pageShownScript }}
         />
         <noscript>
           <meta name="theme-color" content={themeColors.dark} />

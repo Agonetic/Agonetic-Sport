@@ -27,6 +27,7 @@ import useFantasySquads from "../hooks/useFantasySquads.js";
 import { FixtureFantasyBadges } from "./FantasyBadge.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
 import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { FINAL_SPAN_MS } from "../services/live-first.js";
 import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { liveTickState } from "../services/match-live.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
@@ -81,6 +82,8 @@ import { localizeCountry } from "../i18n/countries.js";
 const DayAnalysis = lazy(() => import("./DayAnalysis.jsx"));
 const ForecastRecord = lazy(() => import("./tools/ForecastRecord.jsx"));
 const LIVE_LEAD_MS = 30 * 60_000;
+// The states whose score the page's inline script may write before its code (LiveFirst.jsx).
+const AWAITS_SCORE = new Set(["upcoming", "live", "stale"]);
 const MAX_TIMEOUT_MS = 2_147_483_647;
 function nextParisMidnightMs(now) {
   const cur = parisDay(now);
@@ -357,6 +360,47 @@ function ProbabilityBar({ view, id }) {
   );
 }
 
+/**
+ * The places of a score written before the page's code (LiveFirst.jsx), above what the row says meanwhile: the page is
+ * kept, and since it was drawn the match may have started (`mayStart`) or ended. They stay until the row has the score.
+ */
+function EarlyScore({ id, mayStart }) {
+  const { t } = useI18n();
+  const goals = (side) => (
+    <LiveFirstPlace
+      id={id}
+      side={side}
+      when="final provisional"
+      data-side={side}
+    />
+  );
+  return (
+    <>
+      {mayStart && (
+        <LiveFirstPlace
+          className="calendar-mid calendar-live"
+          id={id}
+          data-tone="live"
+        >
+          <i aria-hidden="true" />
+          <LiveFirstPlace className="calendar-live-score" id={id} side="both" />
+          <span className="calendar-live-clock">{t("common.live")}</span>
+        </LiveFirstPlace>
+      )}
+      <LiveFirstPlace
+        className="calendar-mid calendar-scoreline"
+        id={id}
+        when="final provisional"
+      >
+        <strong>
+          {goals("home")} – {goals("away")}
+        </strong>
+        <span>{t("calendar.ft")}</span>
+      </LiveFirstPlace>
+    </>
+  );
+}
+
 /** Its props are all that a row reads from the list: a live message changes `live` for one match, and only that row is
  * drawn again. `now` turns every 30 s. */
 const Row = memo(function Row({
@@ -389,6 +433,7 @@ const Row = memo(function Row({
     scores,
     shares,
   } = view;
+  const [drawnAs] = useState(rowState);
   const id = useId();
   const team = (info, side) => (
     <span className="calendar-team" title={info.name}>
@@ -449,6 +494,9 @@ const Row = memo(function Row({
       <span className="calendar-pair">
         {team(home, "home")}
         <span className="calendar-outcome" id={`${id}-outcome`}>
+          {!scores && kickoff !== null && AWAITS_SCORE.has(rowState) && (
+            <EarlyScore id={fixture.id} mayStart={drawnAs !== "live"} />
+          )}
           {rowState === "live" ? (
             <strong
               className="calendar-mid calendar-live"
@@ -1148,9 +1196,14 @@ export default function CalendarPage({ saved = false, record = false }) {
         {/* The static page's HTML is this day's whatever the address asks. */}
         <LiveFirstScript
           kickoffs={entries
-            .filter((e) => fixtureState(e.fixture, e.kickoff, now) === "live")
+            .filter(
+              (e) =>
+                e.kickoff !== null &&
+                AWAITS_SCORE.has(fixtureState(e.fixture, e.kickoff, now)),
+            )
             .map((e) => e.kickoff)}
           drawn={{ season: f.season, focus: f.focus, day }}
+          finalSpan={FINAL_SPAN_MS}
         />
       </>
     );

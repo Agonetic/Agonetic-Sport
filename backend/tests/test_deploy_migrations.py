@@ -281,12 +281,6 @@ UNITS = [
     ("values", "70005", "HTTP_404", False, "kept"),  # another kind
 ]
 NATIONS = (9611, 9612)
-# agg.power_runs on main 0302d45 (after 167): no migration of the national Elo changes it (§53, 53a).
-POWER_RUN_COLUMNS = ["id", "kind", "season_id", "method_version", "elo_initial", "elo_k", "elo_home_advantage", "regularisation_minutes",
-                     "eligibility_minutes", "total_weight", "rate_weight", "min_reference_matches", "matches", "players", "status", "started_at",
-                     "finished_at", "seed_rounds", "link_matches", "level_prior_matches", "eligibility_share", "level_share", "level_weight",
-                     "score_scale", "year_start", "year_end", "linked_leagues", "level_exchange", "tier_gap", "tier_gap_sd", "top_sd", "pair_sd",
-                     "dispersion", "measured_se"]
 FRIENDLY = 9621
 
 
@@ -522,12 +516,8 @@ class DeploymentMigrationsTest(unittest.TestCase):
             self.assertEqual(x("SELECT player_key, measured FROM api.player_levels WHERE season_id = 2026 ORDER BY rank").fetchall(),
                              [(player, True), (player + 1, False)])
 
-    def test_53a_the_power_runs_keep_main_s_columns_and_the_national_settings_have_their_own_table(self):
-        # §53: the Open Matchday restore compares the reviewed run's whole row (open_matchday_restore.verify_elo).
+    def test_53a_the_national_settings_have_their_own_table(self):
         x = self.db.execute
-        columns = [c for (c,) in x("""SELECT column_name FROM information_schema.columns
-                                      WHERE table_schema = 'agg' AND table_name = 'power_runs' ORDER BY ordinal_position""").fetchall()]
-        self.assertEqual(columns, POWER_RUN_COLUMNS)  # red before §53: the four nation_* columns of 168
         self.assertEqual([c for (c,) in x("""SELECT column_name FROM information_schema.columns
                                              WHERE table_schema = 'agg' AND table_name = 'nation_elo_runs' ORDER BY ordinal_position""").fetchall()],
                          ["run_id", "version", "k", "start_date", "seed_edition", "national_teams", "national_teams_md5"])  # 55g

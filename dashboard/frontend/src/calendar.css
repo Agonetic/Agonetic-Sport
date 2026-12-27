@@ -469,6 +469,13 @@
 .calendar-live > [data-live-first][hidden]::before {
   content: "\200b";
 }
+/* In a page kept since before the match, the score takes the place of the dash, of the forecast and of its columns. */
+.calendar-outcome > [data-live-first][hidden],
+.calendar-outcome > [data-live-first]:not([hidden]) ~ *,
+.calendar-outcome:has(> [data-live-first]:not([hidden]))
+  ~ .calendar-probability {
+  display: none;
+}
 .calendar-live-clock {
   font-weight: 500;
 }
@@ -493,42 +500,6 @@
 }
 .calendar-saved-list {
   padding-top: 10px;
-}
-.calendar-skeleton {
-  display: grid;
-  gap: 14px;
-}
-.calendar-skeleton-card {
-  display: grid;
-  gap: 18px;
-}
-.calendar-skeleton-grouphead,
-.calendar-skeleton-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  min-height: 44px;
-}
-.calendar-skeleton-head {
-  display: grid;
-  grid-template-columns: 1fr 2fr 1fr;
-  align-items: center;
-  height: 54px;
-  gap: 12px;
-}
-.calendar-skeleton-head > :last-child {
-  justify-self: end;
-}
-.calendar-skeleton-row {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr;
-  min-height: 64px;
-  border-bottom: 1px solid var(--border);
-}
-.calendar-skeleton-mid {
-  width: 52px;
-  height: 15px;
 }
 @container week (max-width: 414px) {
   .calendar-day {
@@ -691,7 +662,9 @@
     padding-inline: 5px;
     min-height: 62px;
   }
-  .calendar-row[data-state="upcoming"] {
+  .calendar-row[data-state="upcoming"]:not(
+      :has(.calendar-outcome > [data-live-first]:not([hidden]))
+    ) {
     --outcome-width: clamp(32px, 14%, 70px);
   }
   .calendar-probability {

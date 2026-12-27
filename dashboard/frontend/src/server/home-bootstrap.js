@@ -194,7 +194,6 @@ export async function prepareHomeBootstrap(
         ...(versionedHome ? { versioned: 1 } : {}),
         // The common read takes no favourites: they have their own read, client side.
       };
-      const media = manifest.capabilities.resolvedMedia ? { media: 1 } : {};
       // The visitor's country (VI-48): its common read, beside the home's; never in the way of the home.
       const localParams =
         result.homeCountry &&
@@ -212,7 +211,6 @@ export async function prepareHomeBootstrap(
         return compactQuery({
           ...rest,
           ...(isVersioned ? { generation: undefined } : {}),
-          ...media,
         });
       };
       const exactHomeQuery = httpQuery(params, versionedHome);
@@ -278,10 +276,6 @@ export async function prepareHomeBootstrap(
         ] = local;
       }
       result.homeReady = true;
-      result.media =
-        summary.media || local?.media
-          ? { ...summary.media, ...local?.media }
-          : null;
       result.homeKey = compactQuery(params);
       return result;
     },

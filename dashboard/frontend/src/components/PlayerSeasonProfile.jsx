@@ -36,6 +36,8 @@ import {
   ResearchTabs,
 } from "./ResearchUI.jsx";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import { ToolLink } from "./ToolLink.jsx";
 import PlayerHonours, { usePlayerHonours } from "./PlayerHonours.jsx";
 import PlayerOverviewRadar from "./PlayerOverviewRadar.jsx";
@@ -49,14 +51,11 @@ import PlayerScoutRail, {
   usePlayerScoutData,
 } from "./PlayerScoutRail.jsx";
 import BackLink from "./BackLink.jsx";
-const PlayerAdvancedStats = lazy(() => import("./PlayerAdvancedStats.jsx"));
 import PlayerScoutOverview, {
   PlayerGames,
   PlayerScoutCompare,
   PlayerScoutStats,
 } from "./PlayerScoutOverview.jsx";
-const PlayerScoutCareer = lazy(() => import("./PlayerScoutCareer.jsx"));
-const PlayerPhysical = lazy(() => import("./PlayerPhysical.jsx"));
 import SettingsPicker from "./SettingsPicker.jsx";
 import PlayerPresenceCard from "./PlayerPresenceCard.jsx";
 const PlayerContextCompare = lazy(() => import("./PlayerContextCompare.jsx"));
@@ -105,9 +104,21 @@ import {
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 
-const Similarity = lazy(() => import("./PlayerSimilarity.jsx"));
-const Projection = lazy(() => import("./PlayerProjection.jsx"));
-const PlayerAnalysis = lazy(() => import("./PlayerAnalysis.jsx"));
+/** The code of the tabs that are not drawn with the page. */
+const TAB_CODE = {
+  analysis: codeOf(() => import("./PlayerAnalysis.jsx")),
+  advanced: codeOf(() => import("./PlayerAdvancedStats.jsx")),
+  similar: codeOf(() => import("./PlayerSimilarity.jsx")),
+  evolution: codeOf(() => import("./PlayerScoutCareer.jsx")),
+  physical: codeOf(() => import("./PlayerPhysical.jsx")),
+  projection: codeOf(() => import("./PlayerProjection.jsx")),
+};
+const PlayerAnalysis = part(TAB_CODE.analysis);
+const PlayerAdvancedStats = part(TAB_CODE.advanced);
+const Similarity = part(TAB_CODE.similar);
+const PlayerScoutCareer = part(TAB_CODE.evolution);
+const PlayerPhysical = part(TAB_CODE.physical);
+const Projection = part(TAB_CODE.projection);
 const SeasonShots = lazy(() => import("./SeasonShots.jsx"));
 const SeasonStats = lazy(() => import("./PlayerSeasonStats.jsx"));
 const CareerStats = lazy(() => import("./PlayerCareerStats.jsx"));
@@ -901,7 +912,8 @@ export default function PlayerSeasonProfile({
             aria-label={tabs.find(([key]) => key === view)[1]}
           >
             {view === "similar" && !similarLocked && sample}
-            <Suspense
+            <Apart
+              code={TAB_CODE[view]}
               fallback={
                 <Skeleton
                   data-page-loading=""
@@ -1131,7 +1143,7 @@ export default function PlayerSeasonProfile({
                   ready={comparisonsReady}
                 />
               )}
-            </Suspense>
+            </Apart>
           </div>
         </ProfileLayout>
         {rankingKey && (

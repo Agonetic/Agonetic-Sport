@@ -853,8 +853,6 @@ def _live_predictions(active, gaps):
     timeout=180,
 )
 def pulse():
-    from vega.sport_stream import trial_due
-
     now = datetime.now(UTC)
     rows = read_state("rolling").get("rows", {})
     # Match the rolling calendar. Keep delayed games eligible while fresh
@@ -878,18 +876,7 @@ def pulse():
         raise
     _log_gaps(active, live, gaps, now)
     _keep_play(live)
-    # Also collect the first empty pulse after a delayed fixture so the last
-    # live row clears promptly when the scoreboard reports full time.
-    was_live = bool(read_state("pulse").get("rows")) if not live else False
-    result = publish("pulse", stats, live)
-    if trial_due(now, rows.values(), live=bool(live) or was_live):
-        try:
-            modal.Function.from_name(
-                "vega-sport-trial", "collect", environment_name="main"
-            ).spawn()
-        except Exception as exc:
-            print("Trial dispatch deferred", type(exc).__name__)
-    return result
+    return publish("pulse", stats, live)
 
 
 def current():

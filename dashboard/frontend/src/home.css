@@ -259,7 +259,10 @@ html[data-theme="light"] {
 }
 /* A score written before the page's code (LiveFirst.jsx): no pre-match shares beside a live score (GH #409). */
 .home-tick:has([data-live-first]:not([hidden]))
-  :is(.home-tick-draw, .home-tick-prob) {
+  :is(.home-tick-draw, .home-tick-prob),
+/* « En direct » or « Terminé » in the place of the hour. */
+.home-tick-top > [data-live-first]:not([hidden]) ~ span:not([data-live-first]),
+.home-tick-live[hidden] {
   display: none;
 }
 .home-tick-team.is-lost,

@@ -27,6 +27,5 @@ export async function preparePlayerMatches(
     resourceUntil: { [key]: made.now + SHOWN_FOR_MS },
     now: made.now,
     createdAt: made.createdAt,
-    media: made.media,
   };
 }

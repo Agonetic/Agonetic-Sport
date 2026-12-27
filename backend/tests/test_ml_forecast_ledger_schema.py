@@ -86,13 +86,6 @@ def grid(n, *, home=0.5, draw=0.3, away=0.2):
     return dict(grid_rows=n, grid_cols=n, grid_payload=payload, grid_sha256=hashlib.sha256(payload).digest())
 
 
-class LedgerMigrationContractTest(unittest.TestCase):
-    def test_the_restore_tool_knows_the_ledger_s_match_tables(self):
-        from vega import open_matchday_restore
-
-        self.assertLessEqual({"ml_shadow." + t for t in MATCH_TABLES}, open_matchday_restore.ADDED_DEPENDENCIES)
-
-
 @required(DSN and psycopg, "requires disposable local agg DB (VEGA_V2_AGG_TEST_DSN) and psycopg")
 class MlForecastLedgerSchemaPgTest(ReleaseFixture):
     @classmethod

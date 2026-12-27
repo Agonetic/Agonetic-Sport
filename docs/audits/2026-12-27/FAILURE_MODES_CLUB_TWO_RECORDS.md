@@ -47,6 +47,12 @@ each club are another case: `docs/audits/2026-12-26/FAILURE_MODES_LEAGUE_MATCH_D
 - **CD-10** Every night after Opta's import, before the matches held twice. Under the collector's and the calculator's own roles. An error is
   counted and the import stands. A second night writes nothing. `V2_FIXTURE_DOUBLES=off` leaves it out too.
 - **CD-11** More than ten clubs in one run: the reading is wrong, or a provider changed its keys. Nothing goes and the alarm rings.
+- **CD-13** A table still late is asked for again, every night. In production, on 27 December, the 113 rows left and four of the five tables
+  followed; Conference League 2023/24 kept its six matches too many (Maccabi Tel Aviv 8 matches and 21 points for 6 and 15). The
+  request for a past table was made once, after the clean-up and only if that one ended well; the calculator worked on the same rows
+  then. Which of the two failed was not seen: the clean-up run again found nothing left. So the state decides, not the memory of a
+  request: a table is late when a club has more matches there than the base, and never more than the rows that left explain. Any other
+  gap is left as it is: an older table can hold clubs whose matches the base no longer has. `tables` says them, a dry run too.
 - **CD-12** `--mode repair-club-doubles --dry-run` says the same pairs and writes nothing.
 
 ## Measured
@@ -61,6 +67,9 @@ score can tell two clubs apart.
 | Matches | 123,400 | 123,287: 113 rows left, 113 addresses lead on |
 | Süper Lig 2021/22 | 448 rows, 22 clubs, 35 to 42 matches each; Trabzonspor 84 points | 380 rows, 20 clubs, 38 matches each; Trabzonspor 81, Fenerbahçe 73, Konyaspor 68 |
 | Keys of the archive | 357 | 357 |
+
+With every request for a table then thrown away, the next run finds the five late tables and no other, and asks for them again; one more
+run finds none.
 
 The search takes 0.2 s and the whole step 3.3 s. A second run writes nothing, and the next step of the night finds nothing left.
 

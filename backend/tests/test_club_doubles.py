@@ -1,4 +1,4 @@
-"""A club stored under two records becomes one, with its matches (docs/audits/2026-12-27/FAILURE_MODES_CLUB_TWO_RECORDS.md, CD-1 to CD-12).
+"""A club stored under two records becomes one, with its matches (docs/audits/2026-12-27/FAILURE_MODES_CLUB_TWO_RECORDS.md, CD-1 to CD-13).
 
 A disposable PostgreSQL 18, the collector's and the calculator's own roles, the night's own command, the store that reads the
 calendars and the calculator that makes the tables. Written before the code."""
@@ -295,6 +295,52 @@ class Archive(Base):
         self.assertNothing()
 
 
+class PastTable(Archive):
+    """CD-13: production, 27 December 2026. The rows had left, and the table of Conference League 2023/24 still counted them: a past season's
+    table is asked for once, at the very end, and nothing asked again."""
+
+    test_cd5_cd6_cd9_two_clubs_and_the_archive_s_rows = None  # Archive's own
+
+    def setUp(self):
+        super().setUp()
+        self.dirty(self.edition)
+        self.late = self.table(self.edition)
+
+    def forget(self):
+        """The clubs are joined; the request for the table is lost."""
+        self.assertEqual(self.settle()["joined"], 2)
+        self.x("DELETE FROM ops.dirty_scopes")
+        self.assertEqual(self.table(self.edition)[self.clubs[0]], self.late[self.clubs[0]])
+
+    def asked(self):
+        return [edition for (edition,) in self.x("SELECT competition_season_id FROM ops.dirty_scopes WHERE scope_kind = 'competition_season'").fetchall()]
+
+    def test_cd13_the_next_run_asks_for_a_table_left_late(self):
+        self.forget()
+        plan = self.settle(dry_run=True)
+        self.assertEqual(([t["edition"] for t in plan["tables"]], plan["tables"][0]["league"], self.asked()), ([self.edition], "Super Lig 2021/2022", []), plan)
+        done = self.settle()
+        self.assertEqual((done["found"], [t["edition"] for t in done["tables"]], self.asked()), (0, [self.edition], [self.edition]), done)
+        self.assertEqual({played for played, _ in self.table(self.edition).values()}, {10})
+        self.assertEqual(set(self.table(self.edition)), {*self.clubs, *self.stay})
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
+
+    def test_cd13_a_cleaning_that_does_not_end(self):
+        with patch("vega.panna.identity_cli._rekey_and_purge_rotated_team_agg", return_value={"ok": False, "rows_deleted": 0, "rows_rekeyed": 0, "residual_agg_tables": ["team_index.team_id"]}):
+            done = self.settle()
+        self.assertEqual((done["joined"], [t["edition"] for t in done["tables"]]), (2, [self.edition]), done)
+        self.assertEqual({club: played for club, (played, _) in self.table(self.edition).items()}, dict.fromkeys([*self.clubs, *self.stay], 10))
+
+    def test_cd13_a_table_the_rows_that_left_do_not_explain_stays(self):
+        self.forget()
+        lost = self.one("SELECT id FROM core.matches WHERE home_team_id = %s AND away_team_id = %s", *self.clubs[:2])
+        self.x("SET vega.identity_correction = 'on'")
+        self.x("UPDATE core.matches SET status = 'canceled', home_score = NULL, away_score = NULL WHERE home_team_id = ANY(%s) AND away_team_id = ANY(%s)", self.clubs, self.clubs)
+        self.assertIsNotNone(lost)
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
+        self.assertEqual(self.table(self.edition)[self.clubs[0]], self.late[self.clubs[0]])
+
+
 class Nightly(Rovers):
     """CD-10 to CD-12: the night's own command."""
 
@@ -313,7 +359,7 @@ class Nightly(Rovers):
 
     def test_cd10_after_the_import(self):
         code, out, result = self.run_cli("--mode", "sync")
-        self.assertEqual((code, result["errors"], result["club_doubles"]), (0, 0, {"status": "ok", "found": 1, "joined": 1, "matches": 6, "held": 0}), out)
+        self.assertEqual((code, result["errors"], result["club_doubles"]), (0, 0, {"status": "ok", "found": 1, "joined": 1, "matches": 6, "held": 0, "tables": 0}), out)
         self.assertIn('"event": "club_doubles"', out)
         before = self.state()
         self.assertEqual(self.run_cli("--mode", "sync")[2]["club_doubles"]["found"], 0)

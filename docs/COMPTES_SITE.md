@@ -387,6 +387,7 @@ The statement is the form: one sentence (`letter` in `i18n/subscription-server.j
 | L8 | The terms' page changes shape, and the confirmation e-mail no longer finds their text. | Its marks are checked. |
 | L9 | The form is sent with something missing, or the receipt goes to a mistyped address. | Nothing leaves: each missing blank turns red in its place. The receipt follows the subscription's address until another one is typed (E2E `tests/e2e/accounts-redesign.e2e.mjs`). |
 | L10 | The receipt cannot be sent. | The page says so, with the time of the statement, to be kept. |
+| L11 | « Confirm » is tapped before the page's code is there (4 to 7 s on a slow phone). | Nothing happens and what is typed stays: the visitor taps again. The browser no longer sends the form itself, to this page, with the name and the e-mails in its address. |
 
 The e-mails of the site (withdrawal) use the variables of the feedback form (`RESEND_API_KEY`, `FEEDBACK_TO_EMAILS`,
 `FEEDBACK_FROM_EMAIL`); those of a subscription are sent by the account API.

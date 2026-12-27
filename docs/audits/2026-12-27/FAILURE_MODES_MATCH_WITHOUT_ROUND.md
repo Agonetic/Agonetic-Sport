@@ -34,7 +34,7 @@ leaves out 22 finished matches, each one a knockout match:
 |---|---|---|
 | NR-1 | The return leg of a knockout tie has no round | Not in the table |
 | NR-2 | A match of the last league day has no round, and the knockout starts six days later | Counts: league rounds are played that week |
-| NR-3 | No round is known in the edition (most past leagues) | Every match counts, as before |
+| NR-3 | No round is known in the edition (most past leagues) | Every match counts, as before, even two months late; the play-offs are told since by their shape and by who met whom (`docs/audits/2026-12-28`) |
 | NR-4 | Two tournaments in a season (Liga MX): the second, without rounds, comes after the knockout of the first | Its matches count: a date after the first knockout match proves nothing |
 | NR-5 | A round named « bronze » or « 8th Finals » is stored as a league round | Not in the table; « Clausura - Round 10 » counts |
 | NR-6 | A league match put off to a knockout week, with its round | Counts, and so does a match without a round that week |

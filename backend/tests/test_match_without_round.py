@@ -62,8 +62,8 @@ class OneTable(Base):
 
     def test_nr3_no_round_known(self):
         last = self.phase(name=None)
-        self.play(self.four[0], self.four[1], last + timedelta(days=60), (3, 1))
-        self.assertEqual(self.made(), {self.four[0]: 7, self.four[1]: 7, self.four[2]: 6, self.four[3]: 6})
+        self.x("UPDATE core.matches SET match_date = %s WHERE id = (SELECT max(id) FROM core.matches WHERE competition_season_id = %s)", last + timedelta(days=60), self.edition)
+        self.assertEqual(self.made(), self.every(6))
 
     def test_nr4_two_tournaments_a_season(self):
         last = self.phase()

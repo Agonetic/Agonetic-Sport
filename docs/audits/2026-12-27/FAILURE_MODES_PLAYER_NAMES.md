@@ -14,4 +14,5 @@ one. The players a field of whom can hold the words are now found first, by the 
   score and a grade.
 - **What does not change.** One or two letters, a text with clubs chosen, one word in fewer than four leagues.
 
-What gets slower: words a whole league has read up to 6 % more pages, in no more time.
+What gets slower: with one or two leagues chosen, 40 to 50 ms more in memory (a full name in one league: 54 ms, then 91), and the name of a
+competition reads up to 30 % more pages. A player's name reads fewer pages whatever the leagues: from disk, one league 2,365, then 1,336.

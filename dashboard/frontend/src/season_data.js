@@ -289,17 +289,7 @@ export async function readPages(
 
 export function decodePartition(data) {
   if (!data.format) return data;
-  const decoded = decodeTables(data);
-  for (const [name, table] of Object.entries(data.tables)) {
-    const constants = table.constants || {};
-    if (Object.hasOwn(constants, "__proto__")) {
-      const descriptors = Object.getOwnPropertyDescriptors(constants);
-      for (const row of decoded[name])
-        Object.defineProperties(row, descriptors);
-    } else if (Object.keys(constants).length) {
-      for (const row of decoded[name]) Object.assign(row, constants);
-    }
-  }
+  const decoded = decodeTables(data, { withConstants: true });
   const { shots, stats, matches, ...tables } = decoded;
   let shotOffset = 0,
     statOffset = 0;

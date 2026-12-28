@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  buildCohorts,
+  rankMetric,
+} from "../dashboard/frontend/src/services/scouting.js";
+
+const stat = (sum) => ({ sum, count: 5, minutes: 450 });
+const player = (id, sum) => ({
+  id,
+  role: { group: "D" },
+  minutes: 450,
+  matches: 5,
+  stats: { goals: stat(sum) },
+  ratios: {},
+});
+
+test("large distributions keep exact numeric order without a JS comparison per pair", () => {
+  const players = Array.from({ length: 1024 }, (_, i) =>
+    player(i, ((i * 43) % 97) / 7),
+  );
+  for (const p of players) {
+    if (p.id % 3) p.stats.xg = stat((p.id * 17) % 19);
+  }
+  const expected = {};
+  for (const key of ["goals", "xg"]) {
+    expected[key] = players
+      .filter((p) => p.stats[key])
+      .map((p) => (90 * p.stats[key].sum) / 450)
+      .sort((a, b) => a - b);
+  }
+
+  const sort = Array.prototype.sort;
+  let comparisons = 0,
+    cohorts;
+  Array.prototype.sort = function (compare) {
+    return sort.call(
+      this,
+      compare &&
+        ((a, b) => {
+          comparisons++;
+          return compare(a, b);
+        }),
+    );
+  };
+  try {
+    cohorts = buildCohorts(players);
+  } finally {
+    Array.prototype.sort = sort;
+  }
+  assert.deepEqual(cohorts.groups.get("D").distributions, expected);
+  assert.equal(comparisons, 0);
+});
+
+test("stable signed zeros, eligibility and role membership survive large cohorts", () => {
+  const sums = [0, -0, -5, 0, 5, -0];
+  const players = Array.from({ length: 720 }, (_, i) =>
+    player(i, sums[i % sums.length]),
+  );
+  const cohorts = buildCohorts([
+    ...players,
+    { ...player(720, 20), role: { group: "G" } },
+    { ...player(721, 25), minutes: 449 },
+    { ...player(722, 30), matches: 6 },
+    { ...player(723, 35), minutes: 451 },
+    player(724, Infinity),
+    { ...player(725, 40), stats: {} },
+  ]);
+  const defenders = cohorts.groups.get("D");
+  assert.deepEqual(
+    defenders.distributions.goals,
+    players.map((p) => p.stats.goals.sum / 5).sort((a, b) => a - b),
+  );
+  assert.equal(defenders.profiles.length, players.length + 4);
+  assert.deepEqual(cohorts.groups.get("G").distributions.goals, [4]);
+  const rank = rankMetric(players[0], "goals", cohorts);
+  assert.equal(rank.peers, players.length);
+  assert.equal(rank.median, 0);
+  assert.equal(rank.percentile, 50);
+});

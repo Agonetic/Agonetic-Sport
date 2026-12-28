@@ -22,6 +22,11 @@ judgement, and judged step by step until seven are found.
 - **A5.** What the name leaves to the club or the league must be answered in one match of the season. A name whose missing terms no
   club and no league hold together is dropped early; no other is.
 - **A6.** A word that hundreds of names hold: the names judged are those of the first steps, not all of them.
+- **A7.** A letter and a word that only a club's name holds ("i daf"), when that club has few players this season, or none: every name
+  with the letter was checked against the season, 3 to 8 s in production and sometimes a 503. A term that at most 400 matches answer
+  gives its players first. The same players, whether the club plays at home or away and whether the term is a club's or a league's.
+- **A8.** A club with more matches than that, or one term of each kind: the names are checked one by one as before, and the answer is
+  the same.
 
 ## B. One word in the directory, over every competition (`q`)
 

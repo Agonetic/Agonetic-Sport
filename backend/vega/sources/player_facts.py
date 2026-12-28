@@ -7,6 +7,9 @@ unknown counts as none), and the base has the player in that club's line-ups. In
 one person on Wikidata and that person one player of the base, and the birth date must
 give him a footballer's age at his first and last line-ups. Anything else stays
 unlinked: a missing age is shown as missing, a wrong one would be shown as a fact.
+A person who left the club years ago is often listed without an end date: the date of a
+player whom the base or Transfermarkt already dates is never replaced by a namesake's
+(docs/audits/2026-12-28/FAILURE_MODES_NAMESAKE_BIRTH_DATES.md).
 
 Each run reads BATCH clubs, the ones never read first and the best ranked first among
 them; a club is read again after PERIOD.
@@ -130,6 +133,11 @@ def plausible(birth, first, last):
     return bool(birth and first and last) and years_between(birth, first) >= MIN_AGE and years_between(birth, last) <= MAX_AGE
 
 
+def two_people(birth, other):
+    """Two birth dates too far apart to be one man's, as two sources write them: another day of the year, and over two years."""
+    return abs((birth - other).days) > 730 and (birth.month, birth.day) != (other.month, other.day)
+
+
 def _due(conn, now):
     # Among the clubs never read, the best placed of a current ranking first: their players
     # are the most looked at.
@@ -165,8 +173,11 @@ def squad_of(conn, team):
 
 def save(conn, squad, found):
     """Link and write one club's players; returns (players written, players left without a link)."""
-    held = {player: (birth, url) for player, birth, url in conn.execute(
-        "SELECT id, birth_date, birth_date_source_url FROM core.players WHERE id = ANY(%s)", (list(squad),)).fetchall()}
+    held = {player: (birth, url, dated) for player, birth, url, dated in conn.execute(
+        """SELECT p.id, p.birth_date, p.birth_date_source_url, coalesce(p.birth_date, t.birth_date) FROM core.players p
+           LEFT JOIN core.provider_ids i ON i.entity_type='player' AND i.provider='transfermarkt' AND i.entity_id=p.id AND i.is_current
+           LEFT JOIN core.provider_players t ON t.provider=i.provider AND t.provider_key=i.provider_key
+           WHERE p.id = ANY(%s)""", (list(squad),)).fetchall()}
     linked = dict(conn.execute(
         "SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type='player' AND provider='wikidata' AND is_current AND entity_id = ANY(%s)",
         (list(squad),),
@@ -178,6 +189,10 @@ def save(conn, squad, found):
         _, first, last = squad[player]
         if linked.get(player) not in (None, qid) or not plausible(birth, first, last):
             continue
+        stored, url, dated = held.get(player, (None, None, None))
+        if dated is not None and two_people(dated, birth):
+            failure_once(conn, "BIRTH_DATE_CONFLICT", f"player {player}: {dated}; wikidata {qid}: {birth}, a namesake's")
+            continue
         if player not in linked:
             owner = conn.execute(
                 "SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='wikidata' AND provider_key=%s", (qid,)
@@ -186,7 +201,6 @@ def save(conn, squad, found):
                 continue
             conn.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player','wikidata',%s,%s)", (qid, player))
             linked[player] = qid
-        stored, url = held.get(player, (None, None))
         if url is not None and stored is not None and stored != birth:
             # A date with a recorded provenance (the Transfermarkt snapshot) keeps its value and its URL; Wikidata's
             # other date is traced once, never written under that URL (FAILURE_MODES.md §44, 40w).

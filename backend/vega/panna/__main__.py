@@ -29,8 +29,9 @@ from .identity_cli import (
     rotate_team_key,
     unhijack_team,
 )
-from . import club_doubles, fixture_doubles, replaced_ties
+from . import club_doubles, fixture_doubles, player_doubles, replaced_ties
 from ..match_reports import settle_match_reports
+from ..transfermarkt import Reader as TransfermarktReader
 from .extra_time import repair_opta_extra_time
 from .shoot_outs import repair_shoot_outs
 from .goal_figures import refresh_goal_figures
@@ -248,11 +249,11 @@ def main(argv=None) -> int:
         "--mode",
         choices=(
             "sync", "dated-player-backfill", "backfill", "identity", "dry-run", "status", "review", "resolve-reviews",
-            "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "repair-club-doubles", "rotate-team-key",
+            "resolve-item", "entity-alias", "unhijack-team", "repair-match-pairs", "repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles", "rotate-team-key",
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports",
+            "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -324,7 +325,7 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
-    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10); above, it writes nothing")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120); above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
@@ -609,12 +610,13 @@ def main(argv=None) -> int:
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary.get("status", "ok") == "ok" else 1
 
-        if args.mode in ("repair-fixture-doubles", "repair-club-doubles"):
+        if args.mode in ("repair-fixture-doubles", "repair-club-doubles", "repair-player-doubles"):
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if not args.dry_run and not (_check_calc_privilege_ephemeral(calc_url) if calc_url else _has_agg_delete_privilege(conn)):
                 return _fail_missing_agg_privilege(args.mode, is_calc_conn=bool(calc_url))
             with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
-                settle = fixture_doubles.settle_fixture_doubles if args.mode == "repair-fixture-doubles" else club_doubles.settle_club_doubles
+                settle = {"repair-fixture-doubles": fixture_doubles.settle_fixture_doubles, "repair-club-doubles": club_doubles.settle_club_doubles,
+                          "repair-player-doubles": player_doubles.settle_player_doubles}[args.mode]
                 summary = settle(conn, calc_conn, dry_run=args.dry_run, at_most=args.at_most)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary["status"] == "ok" and not summary["held"] else 1
@@ -787,6 +789,12 @@ def main(argv=None) -> int:
             summary = score_repairs[args.mode](conn, dry_run=args.dry_run)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary["status"] == "ok" else 1
+
+        if args.mode == "settle-namesakes":
+            with conn.transaction():
+                summary = TransfermarktReader(conn, log=lambda *line, **options: None).settle_namesakes(dry_run=args.dry_run)
+            print(json.dumps(summary, indent=2))
+            return 0
 
         if args.mode == "repair-phase3-cleanup":
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
@@ -1135,10 +1143,11 @@ def main(argv=None) -> int:
                 replay_squads=args.replay_squads,
             )
             if args.mode == "sync" and not (args.dry_run or only) and isinstance(result, dict) and result.get("status") != "locked":
-                # The clubs first: their matches held twice go with them.
+                # The clubs first: their matches held twice go with them. The players last: two rows of one match hide their numbers.
                 club_doubles.after_import(conn, sync_calc_conn, result)
                 fixture_doubles.after_import(conn, sync_calc_conn, result)
                 replaced_ties.after_import(conn, result)
+                player_doubles.after_import(conn, sync_calc_conn, result)
         if isinstance(result, dict):
             if eff_with_reep:
                 load_state = get_last_reep_load_state()

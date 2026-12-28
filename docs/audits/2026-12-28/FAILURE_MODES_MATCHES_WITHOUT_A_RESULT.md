@@ -34,5 +34,7 @@ Opta's list keeps the tie of the first draw beside the one played in its place: 
 11. A tie another source gives too, or that any other fact names, stays, and the log says what holds it.
 12. The source keeps it in its list: the import does not create it again.
 13. More than 20 in one night is a broken list: nothing goes and the import reports an error.
+14. The list of the matches of a round names every match with a day (`agg.league_round_matches`): it holds nothing (`snapshot.LAPSING`), whatever the
+    source that withdraws a match. On 28 December 2026 it kept both ties. The calculator takes the line of a match gone out of its list.
 
 Tests: `backend/tests/test_panna_native_sync_e2e.py`, the whole import driven from its command.

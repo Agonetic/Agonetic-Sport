@@ -142,9 +142,12 @@ def _claim(conn, provider, expected):
 # eight competitions on 26 December 2026 went (FAILURE_MODES_FROZEN_CUPS.md, E). The strengths (032) are worked out again
 # when one of their matches is gone (worker.elo_due). The mark of a match whose players' figures are prepared (249) goes with
 # it; the figures themselves, where there are any, hold it. The calendar as it was known (233) is a log no page reads: it stays.
+# The matches a round lists (109) are every match with a day, whoever gives it: with it, neither of the two ties never played of the
+# Slovenian Cup went on 28 December 2026. The calculator takes the line of a match gone out of its list (rounds.refresh); what a round
+# publishes of a match, its team of the round (agg.round_teams), holds it.
 LAPSING = ("agg.match_forecasts.match_id", "core.international_goals.match_id", "agg.match_forecast_log.match_id",
            "agg.match_forecast_terms.match_id", "core.market_odds.match_id", "agg.team_elo.match_id",
-           "agg.dated_player_state.match_id", "ml_shadow.fixture_schedule_revisions.match_id")
+           "agg.dated_player_state.match_id", "agg.league_round_matches.match_id", "ml_shadow.fixture_schedule_revisions.match_id")
 # A match's own fields that no snapshot writes (COLUMNS): another authority's facts on the parent.
 PARENT_FIELDS = ("kickoff_at", "venue_id", "referee_id", "attendance")
 

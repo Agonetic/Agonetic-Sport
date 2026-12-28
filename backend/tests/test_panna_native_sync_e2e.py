@@ -706,6 +706,11 @@ class NativeSync(unittest.TestCase):
                   fixture("izola", "Izola", "Rence", "Played", ("1", "1")), fixture("yesterday2", "Zarica", "Sava", "Played", ("1", "1"), on=late),
                   fixture("mali", "Morocco", "Mali", "Played", ("1", "1"), "Intl_Friendlies"), fixture("lviv", "Kyiv", "Lviv", "Played", ("1", "1"), "Ukrainian_Premier_League")]
         gone = [self._match(key)[0] for key in ("drawn", "cancelled")]
+        # The calculator had listed them in their round, as it does every match with a day: that holds nothing (28 December 2026, both stayed).
+        edition, season = self.db.execute("SELECT competition_season_id, season_id FROM core.matches WHERE id=%s", (gone[0],)).fetchone()
+        self.db.execute("""INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused, last_match_at, status)
+                           VALUES (%s, 'w1', %s, '1', now(), now(), 3, 0, 0, now(), 'open')""", (edition, season))
+        self.db.execute("INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id) SELECT %s, 'w1', unnest(%s::int[])", (edition, gone))
         publish([*first, *drawn, *played])
         self.assertEqual(self.invoke(collect=True), 0, [r for r in self.records if "replaced" in r.get("event", "")])
         self.assertEqual({key for key in kept if self._match(key)}, kept - {"drawn", "cancelled"}, [r for r in self.records if "replaced" in r.get("event", "")])

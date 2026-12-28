@@ -10650,6 +10650,9 @@ def _repair_duplicate_entities_impl(
             with conn.transaction():
                 with conn.cursor() as cur:
                     cur.execute("SET LOCAL lock_timeout = '10s'")
+                    # A league that leaves is deleted: unlike a player, a club or a match, nothing says where it went. Recorded as an approved
+                    # correction (251), or the next Opta import stops on its key (identity_guard.require_preserved).
+                    cur.execute("SELECT set_config('vega.identity_correction', 'repair-entities', true)")
                     for dup_cid, canon_cid in live_comp_pairs:
                         _rebind_provider_ids(cur, "competition", dup_cid, canon_cid)
                     if dup_cs_all:

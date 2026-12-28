@@ -272,7 +272,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 282 adds api.batch_internal_ids for multi-key activity maps and favourites (-- vega:online).
          "282_batch_internal_ids.sql",
          # 283 adds api.player_passes and a last column to api.match_analysis_actions (-- vega:online).
-         "283_player_passes.sql"]
+         "283_player_passes.sql",
+         "284_joined_leagues_recorded.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

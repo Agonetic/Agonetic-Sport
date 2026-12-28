@@ -273,7 +273,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "282_batch_internal_ids.sql",
          # 283 adds api.player_passes and a last column to api.match_analysis_actions (-- vega:online).
          "283_player_passes.sql",
-         "284_joined_leagues_recorded.sql"]
+         "284_joined_leagues_recorded.sql",
+         # 285 adds ops.missing_match_data (-- vega:brief-lock); 286 writes the last six months' refusals there (-- vega:online).
+         "285_missing_match_data.sql", "286_missing_match_data_past.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

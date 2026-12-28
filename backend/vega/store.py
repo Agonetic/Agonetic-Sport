@@ -2351,6 +2351,8 @@ class Store:
                 "INSERT INTO ops.family_state(match_id,family,fingerprint,status,last_success_at,last_attempt_at) VALUES(%s,%s,%s,%s,now(),now()) ON CONFLICT(match_id,family) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,status=EXCLUDED.status,last_success_at=now(),last_attempt_at=now(),updated_at=now()",
                 (mid, family, fingerprint, batch.coverage),
             )
+            if status == "finished":
+                self._note_missing(mid, family, "unavailable" if batch.coverage != "ok" else None if any(batch.rows.values()) else "empty")
             if self._has_provenance and batch.coverage == "ok":
                 self.conn.execute(
                     "INSERT INTO ops.family_provenance(match_id,family,provider,updated_at) VALUES(%s,%s,'pitchapi',now()) ON CONFLICT(match_id,family) DO UPDATE SET provider='pitchapi',updated_at=now()",
@@ -2371,6 +2373,24 @@ class Store:
                         batch=batch, resolve=self.resolve, received_at=receipt,
                     )
             return changed
+
+    def _note_missing(self, mid, family, reason):
+        """What a finished match still lacks after this answer, and when it is asked for again; None: it has the family."""
+        from .jobs import ASK_AGAIN, ASK_AGAIN_FOR, EXPECTED_FAMILIES
+
+        if family not in EXPECTED_FAMILIES:
+            return
+        if reason is None:
+            self.conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=%s AND family=%s", (mid, family))
+            return
+        self.conn.execute(
+            """INSERT INTO ops.missing_match_data AS d (match_id,family,reason,requests,next_request_at)
+               SELECT m.id, %(family)s, %(reason)s, 1, CASE WHEN m.kickoff_at > now() - %(for)s THEN now() + (%(waits)s::interval[])[1] END
+               FROM core.matches m WHERE m.id=%(mid)s
+               ON CONFLICT(match_id,family) DO UPDATE SET reason=EXCLUDED.reason, requests=d.requests+1, last_request_at=now(),
+                 next_request_at=CASE WHEN EXCLUDED.next_request_at IS NOT NULL THEN now() + (%(waits)s::interval[])[d.requests+1] END""",
+            {"mid": mid, "family": family, "reason": reason, "for": ASK_AGAIN_FOR, "waits": list(ASK_AGAIN)},
+        )
 
     def record_failure(self, mid, family, code, *, lease=None):
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
@@ -2397,6 +2417,19 @@ class Store:
             )
             # An attempt failure belongs to ops; core coverage describes the last
             # committed facts. Neither successful data nor its cache version changes.
+            from .jobs import EXPECTED_FAMILIES
+
+            if family in EXPECTED_FAMILIES:
+                # Missing, unless its rows are there. No date: the job has its own retries.
+                self.conn.execute(
+                    sql.SQL(
+                        """INSERT INTO ops.missing_match_data(match_id,family,reason,requests)
+                           SELECT m.id,%s,'error',0 FROM core.matches m
+                           LEFT JOIN core.match_coverage c ON c.season_id=m.season_id AND c.match_id=m.id
+                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok' ON CONFLICT DO NOTHING"""
+                    ).format(sql.Identifier(family)),
+                    (family, mid),
+                )
 
     def log_attempt(
         self,

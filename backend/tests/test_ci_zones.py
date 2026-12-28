@@ -229,8 +229,6 @@ class ZonesTest(unittest.TestCase):
                 self.assertEqual(needed(path), {"panna"})
         # Panna source edits trigger panna (plus python/image where relevant).
         self.assertTrue({"panna", "python", "image"} <= needed("backend/vega/panna/reconcile.py"))
-        self.assertIn("panna", needed("backend/panna/loader.py"))
-        self.assertIn("panna", needed("backend/panna/requirements.txt"))
         self.assertIn("panna", needed("backend/panna/sql/001_panna_schema.sql"))
         # AST contract: every local Python module imported by any panna test or backend/vega/panna/ MUST trigger panna.
         backend_dir = ROOT / "backend"
@@ -282,11 +280,6 @@ class ZonesTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertIn("deploy", needed(path))
         self.assertEqual(needed("infra/aws/deploy.sh") & {"site", "api", "package", "image", "panna"}, set())
-
-    def test_matchnet_runtime_is_separate_from_the_worker_image(self):
-        for name in ("Dockerfile", "requirements.txt", "entrypoint.py"):
-            self.assertEqual(needed("infra/ml_matchnet/" + name), {"python", "infra"})
-        self.assertEqual(needed("infra/aws/ml_matchnet_shadow.yaml"), {"python", "deploy", "infra"})
 
     def test_f2_the_api_s_inputs_outside_backend_run_its_suites_and_package(self):
         # Codex's review of #247: infra/aws/transport.mjs is bundled by api-index.mjs and tested by edge.test.mjs.
@@ -636,7 +629,6 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("part: ${{ fromJSON(needs.changes.outputs.parts) }}", CI)
         self.assertIn("if: needs.changes.outputs.parts != '[]'", CI)
         self.assertIn("if: startsWith(matrix.part, 'deploy-')", CI)
-        self.assertIn("if: startsWith(matrix.part, 'panna-')", CI)
         for zone in ("site", "infra", "image", "package"):
             self.assertIn(f"if: needs.changes.outputs.{zone} == 'true'", CI)
         site = re.split(r"^  [\w-]+:", CI.split("\n  site:\n", 1)[1], maxsplit=1, flags=re.M)[0]
@@ -710,7 +702,6 @@ class WorkflowTest(unittest.TestCase):
             self.assertLess(len(subset), len(test_databases.PYTHON_KEYS), f"python-{i} should create only its own DBs")
             py_union |= set(subset)
         self.assertIn("VEGA_V2_STORE_TEST_DSN", py_union)
-        self.assertNotIn("VEGA_V2_PANNA_S1_TEST_DSN", py_union, "python shards should not create Panna-S1-only DBs")
 
         panna_union = set()
         for i in range(1, changed_suites.PARTS["panna"] + 1):
@@ -773,10 +764,9 @@ class WorkflowTest(unittest.TestCase):
         servers = CI + " ".join(command)
         self.assertNotIn("synchronous_commit=off", servers, "synchronous_commit=off defers WAL flush and blocks immediate VACUUM visibility-map marking")
         self.assertNotIn("docker restart", servers, "docker restart wipes --tmpfs and erases postgresql.auto.conf")
-        # Pip & npm caching + conditional pyarrow install + per-part DB creation.
+        # Pip & npm caching + per-part DB creation.
         self.assertIn("cache: 'pip'", CI)
         self.assertIn("cache: 'npm'", CI)
-        self.assertIn("backend/panna/requirements.txt", CI)
         self.assertIn("--suite", CI)
         self.assertIn("--part", CI)
         self.assertIn("cache-from: type=gha,scope=worker", CI)

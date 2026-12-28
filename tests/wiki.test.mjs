@@ -13,6 +13,7 @@ import {
 import { buildWikiData, wikiCopy } from "../dashboard/frontend/src/i18n/wiki-server.js";
 import {
   countWikiByCategory,
+  createWikiSearch,
   currentWikiTerm,
   filterWikiEntries,
   normalizeWikiText,
@@ -156,7 +157,7 @@ test("WIKI-5: links and searches from before the brand's new name still find the
 });
 
 /** The wiki page in a browser at `address`: its state is kept from one drawing to the next, and its effects run. */
-async function openWiki(t, address, writeText) {
+async function openWiki(t, address, writeText, data = buildWikiData("fr")) {
   const { hash, search, origin } = new URL(address, "https://site.example");
   const quiet = { addEventListener() {}, removeEventListener() {} };
   const visited = [];
@@ -191,8 +192,7 @@ async function openWiki(t, address, writeText) {
     "lucide-react": new Proxy({}, { get: () => () => null }),
     "../services/wiki-search.js": await import("../dashboard/frontend/src/services/wiki-search.js"),
   });
-  const { categories, entries, quickQueries } = buildWikiData("fr");
-  const copy = wikiCopy("fr");
+  const { categories, entries, quickQueries, copy } = data;
   const Page = () => ((slot = 0), WikiExplorer({ categories, entries, quickQueries, copy }));
   const draw = () => renderToStaticMarkup(React.createElement(Page));
   draw();
@@ -225,3 +225,57 @@ for (const [address, target] of [["/wiki#100%", null], ["/wiki#score%2Dagonetic"
     assert.match(html, /id="score-agonetic"/);
     assert.equal(html.match(/id="([^"]*)" class="wiki-entry is-target"/)?.[1] ?? null, target);
   });
+
+test("WIKI-8: the explorer reads search fields only once for both the ranking and the category counts", async (t) => {
+  const data = buildWikiData("fr");
+  let reads = 0;
+  data.entries = data.entries.map(({ aliases, ...entry }) => ({
+    ...entry,
+    get aliases() {
+      reads += 1;
+      return aliases;
+    },
+  }));
+  const page = await openWiki(t, "/wiki?q=xG", null, data);
+  assert.equal(reads, 0, "opening the unfiltered glossary should not prepare a search");
+  const html = page.draw();
+  assert.match(html, /<mark class="wiki-mark">xG<\/mark>/);
+  assert.equal(reads, data.entries.length);
+});
+
+test("WIKI-9: consecutive searches reuse the catalog and preserve ranked identities, ties and category totals", () => {
+  let reads = 0;
+  const entries = ["first", "second", "third"].map((id, i) => ({
+    id,
+    title: i === 2 ? "goals" : "buts",
+    category: i === 1 ? "b" : "a",
+    get aliases() {
+      reads += 1;
+      return ["goals", "buts"];
+    },
+  }));
+  const search = createWikiSearch(entries);
+  assert.equal(search(" + "), entries);
+  assert.equal(reads, 0);
+  const hits = search("goals");
+  assert.deepEqual(hits.map((e) => e.id), ["third", "first", "second"]);
+  assert.equal(hits[0], entries[2]);
+  assert.deepEqual(countWikiByCategory(hits), { all: 3, a: 2, b: 1 });
+  assert.deepEqual(filterWikiEntries(hits, { category: "a" }).map((e) => e.id), ["third", "first"]);
+  assert.equal(search(""), entries);
+  assert.deepEqual(search("absent"), []);
+  assert.equal(search("buts")[0], entries[0]);
+  assert.equal(reads, entries.length);
+});
+
+test("WIKI-10: highlighting keeps original offsets across accents, expanded letters and non-Latin text", () => {
+  const marked = (text, query) => {
+    const segments = splitHighlightSegments(text, query);
+    assert.equal(segments.map((s) => s.text).join(""), text);
+    return segments.filter((s) => s.match).map((s) => s.text);
+  };
+  assert.deepEqual(marked("Buts e\u0301vite\u0301s et œuvres", "evites oeuvres"), ["e\u0301vite\u0301s", "œuvres"]);
+  assert.deepEqual(marked("Être et être", "etre"), ["Être", "être"]);
+  assert.deepEqual(marked("ΟΔΥΣΣΕΥΣ", "ευσ"), ["ΕΥΣ"]);
+  assert.deepEqual(marked("xG + xA ⚽ 🥅", "xg + xa"), ["xG", "xA"]);
+});

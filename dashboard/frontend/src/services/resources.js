@@ -1,15 +1,20 @@
-import { publicApiFetch } from "./public-api-fetch.js";
+import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { isExplicitPublication } from "./publication-change.js";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
-import { acceptMediaPayload } from "./media-registry.js";
-import { recordAcceptanceCacheRead } from "./acceptance-bridge.js";
 import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "./bootstrap-manifest.js";
-const cache = createResourceCache({ onRead: recordAcceptanceCacheRead });
+const cache = createResourceCache();
 const unavailable = Object.freeze({ loading: true });
 const COMPACT_COHORT_LIMIT = 4;
 /**
@@ -23,11 +28,10 @@ export async function json(url, options) {
   if (!response.ok) {
     const error = new Error(`Données indisponibles (HTTP ${response.status})`);
     error.status = response.status;
+    error.throttled = wasPublicApiThrottle(response);
     throw error;
   }
-  const body = await response.json();
-  acceptMediaPayload(url, body);
-  return body;
+  return response.json();
 }
 /** Whether the page's HTML is too old to stand for this read's answer (`resourceUntil`, server/shown-until.js). */
 const outOfDate = (bootstrap, key) =>
@@ -41,16 +45,12 @@ export function seedBootstrapResources(bootstrap) {
     cache.seed(key, value, {
       updatedAt: bootstrap.resourceTimes?.[key] ?? updatedAt,
     });
-    if (key === "manifest")
-      acceptMediaPayload("/api/dashboard/manifest", value);
   }
   const catKey = compactCatalogueSeedKey(bootstrap.compactCatalogueSeed);
   if (catKey && !Object.hasOwn(bootstrap.resources, catKey)) {
     const derived = resolveBootstrapResource(bootstrap, catKey);
     if (derived !== undefined) cache.seed(catKey, derived, { updatedAt });
   }
-  if (bootstrap.media)
-    acceptMediaPayload("/api/read/home", { media: bootstrap.media });
 }
 /** When a resource's value was made: its answer's time, or the page's own for a value its HTML brought. */
 export function resourceTime(key) {
@@ -155,7 +155,7 @@ class ResourceRead {
     return this.revalidate().catch(() => {});
   }
 }
-export function useResource(key, loader, enabled = true) {
+function useRead(key, loader, enabled) {
   const bootstrap = useResourceBootstrap();
   const read = useMemo(
     () => new ResourceRead(key, loader, enabled),
@@ -196,13 +196,7 @@ export function useResource(key, loader, enabled = true) {
       getServerSnapshot: () => (enabled ? seeded || unavailable : unavailable),
       subscribe(listener) {
         if (!enabled) return () => {};
-        if (kept) {
-          cache.seed(key, seeded.value, { updatedAt });
-          acceptMediaPayload(
-            key === "manifest" ? "/api/dashboard/manifest" : "",
-            seeded.value,
-          );
-        }
+        if (kept) cache.seed(key, seeded.value, { updatedAt });
         if (key.startsWith("compact-cohort:")) {
           const others = [...cache.keys()].filter(
             (old) => old.startsWith("compact-cohort:") && old !== key,
@@ -227,9 +221,17 @@ export function useResource(key, loader, enabled = true) {
   const { retry, revalidate } = read;
   useEffect(() => {
     if (!enabled) return;
-    const refreshIfStale = () => {
+    let reconnect;
+    const refreshIfStale = (event) => {
+      // A hidden tab waits for visibility. Remember only the failed snapshot,
+      // so a later failure cannot use an earlier connection event.
+      if (event?.type === "online") {
+        const state = cache.peek(key);
+        reconnect = state?.error ? state : undefined;
+      }
       if (document.visibilityState === "hidden") return;
-      read.load().catch(() => {});
+      read.load(reconnect && { reconnect }).catch(() => {});
+      reconnect = undefined;
     };
     const reread = (test) => {
       if (test(key)) void retry();
@@ -251,6 +253,52 @@ export function useResource(key, loader, enabled = true) {
     ...result,
     retry,
     revalidate,
+  };
+}
+/** A newer publication's read that failed is asked again after this, as the season's rows (FootballContext.jsx). */
+const AGAIN_MS = 60_000;
+/**
+ * A shared read. `publication`: the one its key names, if it names one. What the publication before gave then stays on
+ * screen until the newer answer is there, as useCompactRead does: one comes every five minutes while matches are collected
+ * and seldom changes what a page shows, whose blocks went grey, then came back the same. Another player, season or
+ * competition is another key once the publication is left out: it starts from nothing. So does a publication the link asks
+ * for (`?v=`): its own answer or none. `whileOff`: what is shown stays too while `enabled` is false, for a block that asks
+ * once it is near the screen. docs/audits/2026-12-27/FAILURE_MODES_PLAYER_KEPT.md
+ */
+export function useResource(
+  key,
+  loader,
+  enabled = true,
+  { publication = "", whileOff = false } = {},
+) {
+  const read = useRead(key, loader, enabled);
+  const subject = publication ? key.split(publication).join("") : null;
+  const shown = useRef(null);
+  const has = enabled && read.value !== undefined;
+  useEffect(() => {
+    if (has && subject) shown.current = { subject, value: read.value };
+  }, [has, read.value, subject]);
+  const kept =
+    Boolean(subject) &&
+    (enabled || whileOff) &&
+    !has &&
+    shown.current?.subject === subject &&
+    !isExplicitPublication(publication);
+  const failed = Boolean(kept && read.error);
+  const { retry } = read;
+  useEffect(() => {
+    if (!failed) return undefined;
+    const timer = setTimeout(retry, AGAIN_MS);
+    return () => clearTimeout(timer);
+  }, [failed, retry]);
+  if (!kept) return read;
+  return {
+    ...read,
+    value: shown.current.value,
+    loading: false,
+    refreshing: enabled && read.loading,
+    refreshError: read.error,
+    error: undefined,
   };
 }
 export function download(name, body, type = "application/json") {

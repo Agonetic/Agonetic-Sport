@@ -3,7 +3,6 @@ export function createResourceCache({
   maxAge = 5 * 60_000,
   maxEntries = 96,
   now = Date.now,
-  onRead,
 } = {}) {
   const entries = new Map();
   function entry(key) {
@@ -42,24 +41,33 @@ export function createResourceCache({
   function load(
     key,
     loader,
-    { force = false, age = maxAge, retain = false, keepError = 0 } = {},
+    {
+      force = false,
+      age = maxAge,
+      retain = false,
+      keepError = 0,
+      reconnect,
+    } = {},
   ) {
     const item = entry(key);
     // Revalidation is also coalesced: focus, a timer and several components
     // asking for one resource share the same network request.
     if (item.pending) {
-      onRead?.("pending");
       item.retained ||= retain;
       return item.pending;
     }
-    if (!force && fresh(item, age)) {
-      onRead?.("fresh");
-      return Promise.resolve(item.snapshot.value);
-    }
-    if (!force && item.failure && now() < item.failure.until)
+    if (!force && fresh(item, age)) return Promise.resolve(item.snapshot.value);
+    // An online event can retry only the cut read it saw. If that retry also
+    // fails, even another online event must respect the hold (§ 95, LC-13).
+    const reconnecting = reconnect === item.snapshot;
+    if (
+      !force &&
+      item.failure &&
+      now() < item.failure.until &&
+      !(reconnecting && item.failure.retryOnline)
+    )
       return Promise.reject(item.failure.error);
     item.failure = null;
-    onRead?.("loader");
     const controller = new AbortController();
     item.controller = controller;
     item.retained = retain;
@@ -85,7 +93,17 @@ export function createResourceCache({
             item.pending = null;
             item.controller = null;
             if (keepError > 0 && !item.hasValue && error?.name !== "AbortError")
-              item.failure = { error, until: now() + keepError };
+              item.failure = {
+                error,
+                until: now() + keepError,
+                // public-api-fetch marks a GET that exhausted its connection
+                // checks. An HTTP answer or an application error does not qualify.
+                retryOnline:
+                  !reconnecting &&
+                  error instanceof TypeError &&
+                  error.final === true &&
+                  error.status == null,
+              };
             publish(item, {
               key,
               ...(item.hasValue ? { value: item.snapshot.value } : {}),

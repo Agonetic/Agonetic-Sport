@@ -1,0 +1,24 @@
+diff --git a/dist/compiled/react-dom/cjs/react-dom-client.development.js b/dist/compiled/react-dom/cjs/react-dom-client.development.js
+--- a/dist/compiled/react-dom/cjs/react-dom-client.development.js
++++ b/dist/compiled/react-dom/cjs/react-dom-client.development.js
+@@ -18434,7 +18434,7 @@
+         didAttemptEntireTree[index] = -1;
+         lanes &= ~lane;
+       }
+-      0 !== spawnedLane &&
++      0 !== spawnedLane && 0 !== (suspendedLanes & 261930) &&
+         markSpawnedDeferredLane(root, spawnedLane, suspendedLanes);
+     }
+     function flushSyncWork$1() {
+diff --git a/dist/compiled/react-dom/cjs/react-dom-client.production.js b/dist/compiled/react-dom/cjs/react-dom-client.production.js
+--- a/dist/compiled/react-dom/cjs/react-dom-client.production.js
++++ b/dist/compiled/react-dom/cjs/react-dom-client.production.js
+@@ -12402,7 +12402,7 @@
+     didAttemptEntireTree[index$6] = -1;
+     lanes &= ~lane;
+   }
+-  0 !== spawnedLane &&
++  0 !== spawnedLane && 0 !== (suspendedLanes & 261930) &&
+     markSpawnedDeferredLane(root, spawnedLane, suspendedLanes);
+ }
+ function flushSyncWork$1() {

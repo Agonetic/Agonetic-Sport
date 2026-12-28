@@ -31,6 +31,7 @@ itself (pressure, chances), of substitutions or of injuries
 """
 
 from collections import defaultdict
+from itertools import batched
 from math import log
 
 from .forecast import poisson, rates, tau
@@ -48,6 +49,8 @@ MAX_RED = 2  # dismissals a side's factor counts
 STATE_FROM = 60  # the minute from which the score changes the rates
 STATE_MINUTES = (60, 75, 85)  # where a match's result is read to fit AHEAD and BEHIND
 STATE_SAMPLE = 5000  # matches read for that fit
+STATE_BATCH = 1024  # columns at once, 136 KiB per 17-row score matrix
+STATE_SCALAR_MINUTES = 320  # eight states at minute 85 cost about as much as a cold NumPy import
 STATE_MIN_CASES = 500  # match-minutes with a side ahead, below which the two factors stay at 1
 STATE_TILTS = [step / 40 for step in range(17)]  # 0 to 0.4 by 0.025: the tilts tried
 STATE_REFIT = 1.1  # the base holds this many times the matches of the factors' last fit: fit them again
@@ -190,9 +193,14 @@ def _ctmc_propagate(rate_home, rate_away, start_min, end_min, score_diff, reds_h
                 nxt[min(size - 1, idx + 1)] += mass * ph
                 nxt[max(0, idx - 1)] += mass * pa
             p = nxt
-    win = sum(p[idx] for idx in range(d_max + 1, size))
-    draw = p[d_max]
-    loss = sum(p[idx] for idx in range(0, d_max))
+    return _ctmc_result(p)
+
+
+def _ctmc_result(p):
+    """Normalise one distribution at one possible final whistle."""
+    win = sum(p[CTMC_MAX_DIFF + 1:])
+    draw = p[CTMC_MAX_DIFF]
+    loss = sum(p[:CTMC_MAX_DIFF])
     total = win + draw + loss
     return (win / total, draw / total, loss / total) if total > 0.0 else (1 / 3, 1 / 3, 1 / 3)
 
@@ -250,11 +258,58 @@ def timeline(rate_home, rate_away, events, model, rho=0.0, last=90, extra=False)
     return points
 
 
+def _ctmc_fit_outcomes(minute, states, model):
+    """ctmc_outcome for the distinct states of one fitting minute, with no added time played.
+
+    Each column follows one score distribution. The four possible whistles share the
+    same path up to each whistle, so read the probabilities there and keep advancing.
+    """
+    import numpy as np
+
+    limit = CTMC_MAX_DIFF
+    p = np.zeros((2 * limit + 1, len(states)))
+    base_rates = np.empty((2, 1, len(states)))
+    for i, (h, a, diff, rh, ra) in enumerate(states):
+        fh, fa = factors(rh, ra, model["down"], model["up"])
+        base_rates[:, 0, i] = h * fh, a * fa
+        p[max(-limit, min(limit, diff)) + limit, i] = 1.0
+    shifts = [state_factors(d, 0, model["ahead"], model["behind"]) for d in range(-limit, limit + 1)]
+    late_rates = base_rates * np.asarray(shifts).T[:, :, None]
+
+    result = [(0.0, 0.0, 0.0)] * len(states)
+    start = min(90, max(0, int(minute)))
+    for stop, weight in STOPPAGE_MIX:
+        for m in range(start, 90 + stop):
+            ds = _minute_share(model["profile"], m)
+            if ds <= 0.0:
+                continue
+            step = (late_rates if m >= STATE_FROM else base_rates) * (ds / CTMC_SUBSTEPS)
+            ph, pa = np.minimum(0.45, np.fmax(0.0, step))
+            stay = np.maximum(0.0, 1.0 - ph - pa)
+            for _ in range(CTMC_SUBSTEPS):
+                home, away = p * ph, p * pa
+                # Add in _ctmc_propagate's order, folding goals at either limit back onto it.
+                nxt = np.zeros_like(p)
+                nxt[1:] = home[:-1]
+                nxt += p * stay
+                nxt[-1] += home[-1]
+                nxt[0] += away[0]
+                nxt[:-1] += away[1:]
+                p = nxt
+        start = 90 + stop
+        # Keep Python's sum and the scalar normalisation at each whistle, including rounding.
+        for i, column in enumerate(p.T):
+            h, d, a = _ctmc_result(column.tolist())
+            hw, dw, aw = result[i]
+            result[i] = hw + weight * h, dw + weight * d, aw + weight * a
+    return dict(zip(states, result))
+
+
 def fit_state(matches, model, rho=0.0):
     """(AHEAD, BEHIND) = (1 − t, 1 + t) for the tilt t of STATE_TILTS that makes the results
     of `matches` the most likely, read at STATE_MINUTES with the score and the dismissals
     of that minute; (1, 1) when fewer than STATE_MIN_CASES match-minutes have a side ahead.
-    Uses `ctmc_outcome` when `model["version"] == MODEL_VERSION` (with state memoization)."""
+    Batches the current model's CTMC when there are enough distinct states."""
     use_ctmc = isinstance(model, dict) and model.get("version") == MODEL_VERSION
     cases = []
     for rate_home, rate_away, events in matches[::max(1, len(matches) // STATE_SAMPLE)]:
@@ -270,18 +325,33 @@ def fit_state(matches, model, rho=0.0):
     if len(cases) < STATE_MIN_CASES:
         return 1.0, 1.0
 
+    if use_ctmc:
+        states = defaultdict(set)
+        observations = []
+        for rh, ra, minute, _, a, b, c, d, result in cases:
+            key = (round(rh, 2), round(ra, 2), a - b, c, d)
+            states[minute].add(key)
+            observations.append((minute, key, result))
+        # The scalar path advances to each whistle separately, even the less likely ones.
+        minutes = sum((90 + stop - minute) * len(keys) for minute, keys in states.items() for stop, _ in STOPPAGE_MIX)
+        scalar = minutes <= STATE_SCALAR_MINUTES
+
     def loss(ahead, behind):
         trial = {"profile": model["profile"], "down": model["down"], "up": model["up"], "ahead": ahead, "behind": behind}
         if use_ctmc:
-            cache = {}
+            cache = defaultdict(dict)
+            for minute, keys in states.items():
+                if scalar:
+                    for key in keys:
+                        h, a, diff, rh, ra = key
+                        cache[minute][key] = ctmc_outcome(h, a, minute, max(diff, 0), max(-diff, 0), rh, ra, trial)
+                else:
+                    for batch in batched(keys, STATE_BATCH):
+                        cache[minute].update(_ctmc_fit_outcomes(minute, batch, trial))
+            # Keep the original accumulation order, including repeated states with different results.
             total = 0.0
-            for rh, ra, minute, _, a, b, c, d, result in cases:
-                key = (round(rh, 2), round(ra, 2), minute, a - b, c, d)
-                probs = cache.get(key)
-                if probs is None:
-                    probs = ctmc_outcome(key[0], key[1], minute, a, b, c, d, trial)
-                    cache[key] = probs
-                total -= log(max(probs[result], 1e-9))
+            for minute, key, result in observations:
+                total -= log(max(cache[minute][key][result], 1e-9))
             return total
         return -sum(log(max(outcome(rh, ra, share, a, b, c, d, trial, rho)[result], 1e-9)) for rh, ra, _, share, a, b, c, d, result in cases)
 

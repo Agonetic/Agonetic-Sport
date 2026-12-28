@@ -217,8 +217,8 @@ class Copy(CopyBase):
     def test_b9_a_restored_match_never_moves(self):
         self.as_on_24_december()
         protected = self.one("SELECT entity_id FROM core.provider_ids WHERE entity_type = 'match' AND provider = 'opta' AND provider_key LIKE 'opta-%%' AND entity_id IN (SELECT id FROM core.matches WHERE competition_season_id = %s) ORDER BY 1 LIMIT 1", self.copy_id())
-        self.addCleanup(setattr, opta_leagues, "RESTORED", opta_leagues.RESTORED)
-        opta_leagues.RESTORED = (protected,)
+        self.addCleanup(setattr, opta_leagues, "WITHDRAWN_IDS", opta_leagues.WITHDRAWN_IDS)
+        opta_leagues.WITHDRAWN_IDS = (protected,)
         self.read()
         self.assertEqual(self.one("SELECT competition_season_id FROM core.matches WHERE id = %s", protected), self.copy_id())
 

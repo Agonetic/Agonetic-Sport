@@ -20,8 +20,8 @@ import {
   routeExists,
   routeNeedsSeason,
 } from "../src/services/route-data.js";
+import { SIGN_IN_PATH } from "../src/services/account-links.js";
 import ResourceBootstrap from "../src/components/ResourceBootstrap.jsx";
-import { MediaProvider } from "../src/components/MediaContext.jsx";
 import PreferencesSync from "../src/components/PreferencesSync.jsx";
 import AccountSync from "../src/components/AccountSync.jsx";
 import AccountOnboarding from "../src/components/AccountOnboarding.jsx";
@@ -29,6 +29,7 @@ import WebVitalsReporter from "../src/components/WebVitalsReporter.jsx";
 import { useBackMemory } from "../src/services/back-navigation.js";
 import { seedBootstrapResources } from "../src/services/resources.js";
 import LoadingPage from "../src/components/LoadingPage.jsx";
+import PageDraw from "../src/components/PageDraw.jsx";
 import DetailsSeed from "../src/components/DetailsSeed.jsx";
 import * as shared from "../src/shared-modules.js";
 
@@ -179,9 +180,7 @@ function BootstrapSeed({ children, rawPathname, pathname, bootstrap }) {
   }
   if (bootstrap) {
     return (
-      <ResourceBootstrap bootstrap={bootstrap}>
-        <MediaProvider media={bootstrap.media}>{children}</MediaProvider>
-      </ResourceBootstrap>
+      <ResourceBootstrap bootstrap={bootstrap}>{children}</ResourceBootstrap>
     );
   }
   return children;
@@ -196,25 +195,30 @@ function DataProviders({
 }) {
   const params = useStaticQuery(useSearchParams());
   const segments = useSelectedLayoutSegments();
+  // Only the optional club picker needs a season. Check the selected page too:
+  // a changed address alone must not open another page without its data.
+  const signIn =
+    persistent &&
+    pathname === SIGN_IN_PATH &&
+    `/${segments[0]}` === SIGN_IN_PATH;
   const deferToPageBootstrap =
     persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
     <ResourceBootstrap bootstrap={bootstrap}>
-      <MediaProvider media={bootstrap?.media}>
-        <FootballProvider
-          loadData={routeNeedsSeason(pathname, params)}
-          initialState={bootstrap?.state}
-          passthroughWhileBootstrapping={deferToPageBootstrap}
-        >
-          <ResearchProvider initialState={bootstrap?.state}>
-            {persistent && <PreferencesSync />}
-            {persistent && <AccountSync />}
-            {persistent && <AccountOnboarding />}
-            {persistent && <WebVitalsReporter />}
-            {children}
-          </ResearchProvider>
-        </FootballProvider>
-      </MediaProvider>
+      <FootballProvider
+        loadData={routeNeedsSeason(pathname, params)}
+        initialState={bootstrap?.state}
+        allowWithoutManifest={signIn}
+        passthroughWhileBootstrapping={deferToPageBootstrap}
+      >
+        <ResearchProvider initialState={bootstrap?.state}>
+          {persistent && <PreferencesSync />}
+          {persistent && <AccountSync />}
+          {persistent && <AccountOnboarding />}
+          {persistent && <WebVitalsReporter />}
+          {persistent ? <PageDraw>{children}</PageDraw> : children}
+        </ResearchProvider>
+      </FootballProvider>
     </ResourceBootstrap>
   );
 }

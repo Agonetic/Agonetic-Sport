@@ -74,3 +74,47 @@ test("standings: a league that splits, from its matches", { skip }, async () => 
   assert.equal((await get("/api/standings?competition=l_v0000286&season=2019-2020")).response.status, 404);
   assert.equal((await get("/api/standings?competition=l_v0000286")).body.season, "2025-2026");
 });
+
+// docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md, GT-1, GT-5, GT-11: Slovakia, twelve clubs, a double round-robin, then two groups of six.
+test("standings: a finished season played in groups, from its matches, once none is missing", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  const url = "/api/standings?competition=l_4MU9Yh&season=2025-2026";
+  try {
+    await db.query(`INSERT INTO core.countries(code) VALUES ('SVK') ON CONFLICT DO NOTHING;
+      INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9490,'1. liga','SVK','league');
+      INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current) VALUES ('competition','pitchapi','l_4MU9Yh',9490,true);
+      INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (9490,9490,2025,'2025-2026');
+      INSERT INTO core.teams(id,name) SELECT 94900+g,'Slovak '||lpad(g::text,2,'0') FROM generate_series(1,12) g;
+      INSERT INTO agg.standings(competition_season_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,points)
+        SELECT 9490,94900+g,g,32,12-g,0,20+g,20,20,3*(12-g) FROM generate_series(1,12) g;`);
+    const pairs = (from, size) => Array.from({ length: size }, (_, h) => Array.from({ length: size }, (_, a) => [from + h, from + a])).flat().filter(([h, a]) => h !== a);
+    const games = [...pairs(1, 12).map((p, i) => [i, ...p]), ...[...pairs(1, 6), ...pairs(7, 6)].map((p, i) => [150 + i, ...p])];
+    // The lower number wins, at home and away.
+    for (const [day, h, a] of games.slice(0, -1))
+      await db.query(
+        `INSERT INTO core.matches(competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+         VALUES (9490,2025,'pitchapi','finished',$1,$2,$3,$4,date '2025-07-01'+$5::int)`,
+        [94900 + h, 94900 + a, h < a ? 2 : 0, h < a ? 0 : 2, day],
+      );
+    await db.query("SELECT ops.refresh_editions()");
+    const before = (await get(url)).body;
+    assert.deepEqual([before.source, before.format, before.tables.map((t) => [t.name, t.rows.length])], ["Vega", undefined, [["1. liga", 12]]], "one match is missing");
+    const [day, h, a] = games.at(-1);
+    await db.query(
+      `INSERT INTO core.matches(competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+       VALUES (9490,2025,'pitchapi','finished',$1,$2,0,2,date '2025-07-01'+$3::int)`,
+      [94900 + h, 94900 + a, day],
+    );
+    await db.query("SELECT ops.refresh_editions()");
+  } finally {
+    await db.end();
+  }
+  const { response, body } = await get(url);
+  assert.equal(response.status, 200);
+  assert.deepEqual([body.source, body.format, body.season, body.competition], ["Vega", "split", "2025-2026", "1. liga"]);
+  assert.deepEqual(body.tables.map((t) => [t.stage, t.name, t.rows.length]), [["playoffs", "Championship Round", 6], ["playoffs", "Relegation Round", 6], ["regular", "", 12]]);
+  assert.deepEqual(body.tables[1].rows.map((r) => [r.position, r.name, r.played]).at(0), [7, "Slovak 07", 32]);
+  assert.equal((await get("/api/standings?competition=l_4MU9Yh&season=2019-2020")).response.status, 404);
+});
+

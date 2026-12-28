@@ -6,14 +6,16 @@ scope was being computed; a newer correction therefore always triggers another p
 """
 
 import contextlib
+from itertools import groupby
 import re
 import time
+from itertools import batched
 
 import psycopg
 from psycopg import pq
 
 from .club_indicators import PAIRED, paired_columns
-from . import dated_players, opta_pass_links, preview_insights
+from . import dated_players, opta_pass_links, playoffs, preview_insights
 from .schema_contract import PLAYER_STATS_COLUMNS
 from .store import dirty_scope_order
 from .metric_catalog import (
@@ -410,8 +412,55 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
 
-_TABLE = """
-WITH played AS (
+# Whether a match counts in its edition's table, one rule for the whole pass, the pass by club and the night's check
+# (docs/audits/2026-12-27/FAILURE_MODES_MATCH_WITHOUT_ROUND.md). Its round says it. A match without a round is told by the
+# week around it: out when the rounds the edition plays then are known and none is a league round. In doubt it counts.
+LEAGUE_ROUND = "r.stage IN ('regular', 'group') AND r.name !~* '(final|bronze|third place|3rd place)'"
+
+
+def weeks(editions):
+    """The CTE COUNTS reads: per edition, the days around which rounds are known and none is a league round."""
+    return f"""weeks AS MATERIALIZED (
+  SELECT d.edition, d.day + n AS day FROM (
+    SELECT DISTINCT m.competition_season_id AS edition, m.match_date AS day, {LEAGUE_ROUND} AS league
+    FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
+    WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL
+  ) d CROSS JOIN generate_series(-7, 7) n GROUP BY 1, 2 HAVING NOT bool_or(d.league)
+)"""
+
+
+_BY_ROUND = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
+         ELSE coalesce((m.competition_season_id, m.match_date) NOT IN (SELECT w.edition, w.day FROM weeks w), true) END"""
+# `playoffs`: the matches playoffs_in finds, of the editions the statement reads.
+COUNTS = f"({_BY_ROUND}) AND m.id <> ALL(%(playoffs)s::integer[])"
+
+# The matches the tables of finished seasons would count, where one has no round. A season is over when it had no match for 30 days and
+# has none to come (docs/audits/2026-12-28/FAILURE_MODES_PLAYOFFS_WITHOUT_ROUND.md).
+_FINISHED_SEASONS = f"""
+WITH over AS MATERIALIZED (
+  SELECT cs.id FROM core.competition_seasons cs
+  WHERE (cs.id = %(cs)s OR %(cs)s::integer IS NULL AND cs.season_id >= 2021) AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+    AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.match_date > current_date - 30 AND m.status <> 'canceled')
+    AND EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.round_id IS NULL AND m.status IN ('finished', 'awarded'))
+), {weeks("IN (SELECT id FROM over)")}
+SELECT m.competition_season_id, m.id, m.match_date, m.home_team_id, m.away_team_id, r.id IS NOT NULL
+FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
+WHERE m.competition_season_id IN (SELECT id FROM over) AND m.status IN ('finished', 'awarded') AND m.match_date IS NOT NULL
+  AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL AND {_BY_ROUND}
+ORDER BY m.competition_season_id, coalesce(m.kickoff_at, m.match_date::timestamptz), m.id
+"""
+
+
+def playoffs_in(conn, cs=None):
+    """The matches that are the play-offs of this edition, or of every one since 2021: no league match, whatever the base says of them."""
+    found = []
+    for _, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
+        found += playoffs.playoffs(playoffs.Match(*row[1:]) for row in rows)
+    return sorted(found)
+
+
+_TABLE = f"""
+WITH {weeks("= %(cs)s")}, played AS (
   SELECT CASE WHEN r.stage = 'group' THEN 'group' END AS stage, m.group_name, x.team_id, x.gf, x.ga
   FROM core.matches m
   LEFT JOIN core.rounds r ON r.id = m.round_id
@@ -419,7 +468,7 @@ WITH played AS (
                              (m.away_team_id, m.away_score, m.home_score)) AS x(team_id, gf, ga)
   WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
     AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND x.team_id IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+    AND {COUNTS}
 ), totals AS (
   SELECT stage, group_name, team_id, count(*) AS played,
     count(*) FILTER (WHERE gf > ga) AS won, count(*) FILTER (WHERE gf = ga) AS drawn,
@@ -445,7 +494,8 @@ WHERE (target.position, target.played, target.won, target.drawn, target.lost, ta
       (EXCLUDED.position, EXCLUDED.played, EXCLUDED.won, EXCLUDED.drawn, EXCLUDED.lost, EXCLUDED.goals_for, EXCLUDED.goals_against, EXCLUDED.points)
 """
 
-STANDINGS_STALE_SQL = """
+STANDINGS_STALE_SQL = f"""
+WITH {weeks("= %(cs)s")}
 DELETE FROM agg.standings s
 WHERE s.competition_season_id = %(cs)s
   AND NOT EXISTS (
@@ -454,12 +504,20 @@ WHERE s.competition_season_id = %(cs)s
     LEFT JOIN core.rounds r ON r.id = m.round_id
     WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
       AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-      AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+      AND {COUNTS}
       AND (CASE WHEN r.stage = 'group' THEN 'group' END) IS NOT DISTINCT FROM s.stage
       AND m.group_name IS NOT DISTINCT FROM s.group_name
       AND s.team_id IN (m.home_team_id, m.away_team_id)
   )
 """
+
+
+def make_table(conn, cs):
+    """The whole table of an edition, from its matches."""
+    args = {"cs": cs, "playoffs": playoffs_in(conn, cs)}
+    conn.execute(STANDINGS_SQL, args)
+    conn.execute(STANDINGS_STALE_SQL, args)
+
 
 # What a pass by club finds wrong in the stored table of an edition of our own where a match of these clubs has just ended:
 # the rows a result moved, and among them those no queued club explains (another club's result, a row left without a match).
@@ -560,13 +618,13 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute(TEAM_SQL, team_args)
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
-        conn.execute(STANDINGS_SQL, {"cs": cs})
-        conn.execute(STANDINGS_STALE_SQL, {"cs": cs})
+        make_table(conn, cs)
     elif teams:
         # A final whistle queues its two clubs, not its edition (store.save_matches): the table follows here.
-        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, team_args).fetchone()
+        table_args = team_args | {"playoffs": playoffs_in(conn, cs)}
+        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, table_args).fetchone()
         if behind:
-            conn.execute(STANDINGS_SQL, {"cs": cs})
+            conn.execute(STANDINGS_SQL, table_args)
         if unexplained:
             queue_edition(conn, cs)
     if full or teams:
@@ -656,6 +714,16 @@ def flush_deferred_rollups(
     return flushed
 
 
+def _write_in_order(conn, query, rows):
+    """Keep the collector's lock order. Wait for replies in bounded groups inside the edition transaction."""
+    for group in batched(rows, 128):
+        # Exiting each pipeline checks all replies before the next group, cohorts or in-memory bookkeeping.
+        pipeline = len(group) > 1 and psycopg.Pipeline.is_supported()
+        with conn.pipeline() if pipeline else contextlib.nullcontext():
+            for params in group:
+                conn.execute(query, params)
+
+
 def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
     """Drain ops.dirty_scopes; returns the number of scopes processed.
 
@@ -723,13 +791,12 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                         (cs,),
                     )
             # In the collector's order of marking (store.dirty_scope_order), never oldest first.
-            for ident, kind, player, team, _, revision in sorted(
-                work["rows"], key=lambda row: dirty_scope_order(row[1], row[2], row[3])
-            ):
-                # Cleared only if no newer correction arrived meanwhile.
-                conn.execute(
-                    "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s", (ident, revision)
-                )
+            work["rows"].sort(key=lambda row: dirty_scope_order(row[1], row[2], row[3]))
+            # Cleared only if no newer correction arrived meanwhile.
+            _write_in_order(
+                conn, "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s",
+                ((ident, revision) for ident, _, _, _, _, revision in work["rows"]),
+            )
             # The edition's cohorts (its league, Europe) are recalculated next, debounced.
             from .models import mark_cohorts
 
@@ -737,13 +804,13 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
             published = {("competition_season", cs)} | {("team", t) for t in work["teams"]} | {
                 ("player", p) for p, _ in work["players"]
             }
-            for kind, ident in sorted(published):
-                conn.execute(
-                    """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
-                       VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
-                       DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
-                    (kind, ident),
-                )
+            _write_in_order(
+                conn,
+                """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
+                   VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
+                   DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
+                sorted(published),
+            )
             processed += len(work["rows"])
             whole += work["full"]
             if deferred_rollups is not None:

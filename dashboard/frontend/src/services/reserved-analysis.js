@@ -2,7 +2,9 @@
  * A reserved analysis, worked out by the site's own server for the plans that open it (server/reserved-analyses.js).
  * `question` null: not asked. Its answer is null when the plan does not open it or the server cannot say.
  */
+import { useMemo } from "react";
 import { useResource } from "./resources.js";
+import { compactRankings } from "./similar-rankings.js";
 
 /** A short name for a question, so the same one is not asked twice (FNV-1a, 53 bits). */
 function nameOf(text) {
@@ -29,13 +31,18 @@ export async function askAnalysis(kind, body, signal) {
     error.status = response.status;
     throw error;
   }
-  return (await response.json()).data;
+  const { data } = await response.json();
+  return kind === "similar-profiles" ? compactRankings(data) : data;
 }
 
 export function useReservedAnalysis(kind, question) {
-  const body = question ? JSON.stringify(question) : "";
+  // Both callers keep the same question while the visitor explores its answer.
+  const { body, name } = useMemo(() => {
+    const body = question ? JSON.stringify(question) : "";
+    return { body, name: nameOf(body) };
+  }, [question]);
   return useResource(
-    `analysis:${kind}:${nameOf(body)}`,
+    `analysis:${kind}:${name}`,
     ({ signal } = {}) => askAnalysis(kind, body, signal),
     Boolean(body),
   );

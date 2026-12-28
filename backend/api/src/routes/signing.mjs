@@ -34,13 +34,17 @@ const READS = ["api.signing_models", "api.signing_runs", "api.signing_players", 
 const SPEC = { family: "signing", reads: [...READS, "api.internal_id"], ttl: 600 };
 
 const PLAYER_ROW = `SELECT p.* FROM api.signing_players p WHERE p.player_key = api.internal_id('player', $1)`;
-/** The dearest player of each club outside the five leagues, the dearest of them first: he is the example. */
+/** The dearest player of each club outside the five leagues, the dearest of them first: he is the example. `among`: of whom. */
 const IDEAS = 9;
-const IDEA_ROWS = `SELECT x.* FROM (
+const ideaRows = (among) => `SELECT x.* FROM (
     SELECT DISTINCT ON (p.team_key) p.* FROM api.signing_players p
-    WHERE NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
+    WHERE ${among}NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
     ORDER BY p.team_key, p.market_value_eur DESC NULLS LAST, p.player_key) x
   ORDER BY x.market_value_eur DESC NULLS LAST, (x.data->>'elo')::float8 DESC, x.player_key LIMIT ${IDEAS}`;
+/** Among all, the last value of each of thousands of players is read, a page of the disk at a time: among those the worker kept
+ * beside the model when it wrote the day (`dearest`), a hundred pages. Nine clubs found among them are the nine dearest. */
+const IDEA_ROWS = ideaRows(`p.player_key = ANY(ARRAY(SELECT jsonb_array_elements_text(m.payload->'ideas'->'players')::integer
+      FROM api.signing_models m JOIN api.signing_runs r ON r.as_of = m.payload->'ideas'->>'asOf')) AND `), EVERY_IDEA_ROWS = ideaRows("");
 const MODEL = `SELECT m.id, m.payload, r.as_of FROM api.signing_models m CROSS JOIN api.signing_runs r ORDER BY m.id DESC LIMIT 1`;
 
 const person = (r) => put({ id: r.player_id, name: r.name }, "imageUrl", r.image_url);
@@ -50,24 +54,34 @@ const club = (id, name, image) => put({ id, name }, "imageUrl", image);
 const arrival = (r) => put(put({ player: person(r), from: club(r.from_id, r.from_name, r.from_image_url), to: club(r.team_id, r.team, r.team_image_url),
   openedOn: r.opened_on, share: share(r.share) }, "fee", r.fee), "said", r.said === null ? null : percent(Math.log(r.said / (1 - r.said))));
 
+/** The arrivals chosen by `keys` alone, then named, each in its place: the names and the pictures of years of them were read to show eight. */
+const named = (keys) => `SELECT a.* FROM (${keys}) k
+  JOIN api.signing_arrivals a ON a.model_id = k.model_id AND a.player_key = k.player_key AND a.team_key = k.team_key AND a.opened_on = k.opened_on
+  ORDER BY k.place`;
+const KEYS = "a.model_id, a.player_key, a.team_key, a.opened_on";
 /** The largest fee of each club in the last two windows forecast, the largest of them first. */
-const PAST_SQL = `SELECT x.* FROM (
-    SELECT DISTINCT ON (a.team_key) a.* FROM api.signing_arrivals a
+const PAST_SQL = named(`SELECT x.*, row_number() OVER (ORDER BY x.fee DESC NULLS LAST, (c.data->>'elo')::float8 DESC NULLS LAST, x.player_key) AS place FROM (
+    SELECT DISTINCT ON (a.team_key) ${KEYS}, a.fee FROM api.signing_arrivals a
     WHERE a.model_id = $1 AND a.said IS NOT NULL
       AND a.opened_on IN (SELECT DISTINCT w.opened_on FROM api.signing_arrivals w WHERE w.model_id = $1 AND w.said IS NOT NULL ORDER BY 1 DESC LIMIT 2)
     ORDER BY a.team_key, a.fee DESC NULLS LAST, a.before_share DESC, a.player_key) x
   LEFT JOIN api.signing_clubs c ON c.team_key = x.team_key
-  ORDER BY x.fee DESC NULLS LAST, (c.data->>'elo')::float8 DESC NULLS LAST, x.player_key LIMIT ${PAST}`;
-/** The nearest arrivals of his line: the same chance first, then the same playing time, age and step up. */
-const NEAR_SQL = `SELECT a.* FROM api.signing_arrivals a WHERE a.model_id = $1 AND a.line = $2
-  ORDER BY power(a.logit - $3::float8, 2) * 25 + power(a.before_share - $4::float8, 2) * 13.7 + power((a.age - $5::float8) / 4, 2)
-    + power(a.gap - $6::float8, 2) * 0.27 + CASE WHEN (extract(month FROM a.opened_on::date) = 1) = $7::boolean THEN 0 ELSE 0.64 END, a.player_key, a.opened_on DESC LIMIT 60`;
+  ORDER BY place LIMIT ${PAST}`);
+/** The nearest arrivals of his line: the same chance first, then the same playing time, age and step up. One a player among the
+ * sixty nearest, never the one shown ($8). */
+const NEAR_SQL = named(`SELECT o.* FROM (SELECT DISTINCT ON (n.player_key) n.* FROM (
+    SELECT ${KEYS}, row_number() OVER (ORDER BY power(a.logit - $3::float8, 2) * 25 + power(a.before_share - $4::float8, 2) * 13.7 + power((a.age - $5::float8) / 4, 2)
+      + power(a.gap - $6::float8, 2) * 0.27 + CASE WHEN (extract(month FROM a.opened_on::date) = 1) = $7::boolean THEN 0 ELSE 0.64 END, a.player_key, a.opened_on DESC) AS place
+    FROM api.signing_arrivals a WHERE a.model_id = $1 AND a.line = $2 ORDER BY place LIMIT 60) n
+    WHERE n.player_key <> $8 ORDER BY n.player_key, n.place) o ORDER BY o.place LIMIT ${NEAREST}`);
 
 async function wanted(read, params, example) {
   validateParams(params, example ? ["club"] : ["player", "club"]);
   const id = params.get("player"), to = params.get("club");
   if ((!example && !PLAYER.test(id ?? "")) || (to !== null && !TEAM.test(to))) reject(400, "Paramètre invalide.");
-  const [[model], ideas, [asked]] = await Promise.all([read(MODEL), example || to === null ? read(IDEA_ROWS) : [], example ? [] : read(PLAYER_ROW, [id])]);
+  // Fewer than nine: no day written with them yet, or some have left. All the players are looked through, as before.
+  const dearest = async () => { const rows = await read(IDEA_ROWS); return rows.length < IDEAS ? read(EVERY_IDEA_ROWS) : rows; };
+  const [[model], ideas, [asked]] = await Promise.all([read(MODEL), example || to === null ? dearest() : [], example ? [] : read(PLAYER_ROW, [id])]);
   if (!model) reject(404, "Donnée indisponible.");
   return { model, row: example ? ideas[0] : asked, ideas, to };
 }
@@ -121,9 +135,7 @@ async function oneClub(read, { model, row, to }) {
   const winter = isWinter(model.as_of), { payload } = model, { data } = row;
   const z = logit(payload, data, there.data, winter);
   // The neighbours are looked for at a usual price; the player himself is no neighbour of his.
-  const found = await read(NEAR_SQL, [model.id, data.line, z + price(payload.fee, USUAL_FEE), data.share, data.age, (there.data.elo - data.elo) / 100, winter]);
-  const seen = new Set([row.player_id]);
-  const near = found.filter((r) => !seen.has(r.player_id) && seen.add(r.player_id)).slice(0, NEAREST);
+  const near = await read(NEAR_SQL, [model.id, data.line, z + price(payload.fee, USUAL_FEE), data.share, data.age, (there.data.elo - data.elo) / 100, winter, row.player_key]);
   const low = percent(z + price(payload.fee, 0)), high = percent(z + price(payload.fee, TOP_FEE)), dots = {};
   for (let pc = Math.max(LEAST, Math.min(low, high)); pc <= Math.min(MOST, Math.max(low, high)); pc++) dots[pc] = payload.dots[pc];
   return { near: near.map(arrival).sort((a, b) => a.share - b.share), dots };

@@ -12,6 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
+import { playedInGroups, groupTables } from "../group-tables.mjs";
 import { SPLIT_LEAGUES, splitTables } from "../split-tables.mjs";
 
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -43,9 +44,9 @@ export async function standings(req, p, read) {
   return respond(req, await standingsBody(read, competition, season), "support");
 }
 
-/** The tables of a league that splits (split-tables.mjs), from the matches of the season asked for, else of the last one with a result. */
-async function splitBody(read, competition, season) {
-  const matches = await read(
+/** The matches of a season of a league, else of its last one with a result, and what the season is called. */
+async function seasonMatches(read, competition, season) {
+  const played = await read(
     `WITH edition AS (
        SELECT e.competition_season_id,e.season,e.native_label,e.league_name FROM api.editions e
        WHERE e.league_id=$1 AND e.finished_count>0 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
@@ -58,10 +59,16 @@ async function splitBody(read, competition, season) {
     [competition, season ?? null],
   );
   const side = (r, at) => ({ id: r[`${at}_team_id`], name: r[`${at}_name`], imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
-  const tables = splitTables(competition, matches.map((r) => ({ id: r.id, day: r.day, status: r.status, home: side(r, "home"), away: side(r, "away") })), new Date().toISOString().slice(0, 10));
+  return { label: played[0], matches: played.map((r) => ({ id: r.id, day: r.day, status: r.status, home: side(r, "home"), away: side(r, "away") })) };
+}
+
+/** The tables of a league that splits (split-tables.mjs). */
+async function splitBody(read, competition, season) {
+  const { label, matches } = await seasonMatches(read, competition, season);
+  const tables = splitTables(competition, matches, new Date().toISOString().slice(0, 10));
   if (!tables) missing();
   // `format`: worked out phase by phase, so the site shows it as it is.
-  return { competition: matches[0].league_name, season: season ?? matches[0].native_label ?? matches[0].season, source: "Vega", format: "split", fetchedAt: null, tables };
+  return { competition: label.league_name, season: season ?? label.native_label ?? label.season, source: "Vega", format: "split", fetchedAt: null, tables };
 }
 
 /** The standings body of a competition (and season), or a 404. */
@@ -118,13 +125,17 @@ export async function standingsBody(read, competition, season) {
   }
   const sources = [...new Set(rows.map((r) => SOURCE_NAMES[r.source] ?? r.source))];
   const fetched = rows.map((r) => iso(r.as_of)).filter(Boolean).sort();
-  return {
+  const body = {
     competition: rows[0].league_name,
     season: season ?? rows[0].native_label ?? rows[0].season,
     source: sources.length === 1 ? sources[0] : sources.join(","),
     fetchedAt: fetched.at(-1) ?? null,
     tables: [...tables.values()],
   };
+  // The base's own list of a season played in groups: one table a group, when the calendar holds every match (group-tables.mjs).
+  if (body.source !== SOURCE_NAMES.vega || !playedInGroups(competition, rows[0].season)) return body;
+  const grouped = groupTables(competition, rows[0].season, (await seasonMatches(read, competition, rows[0].season)).matches, new Set(rows.map((r) => r.id)));
+  return grouped ? { ...body, format: "split", tables: grouped } : body;
 }
 
 export async function matchdays(req, p, read) {

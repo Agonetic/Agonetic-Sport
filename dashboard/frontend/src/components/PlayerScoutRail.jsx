@@ -196,6 +196,7 @@ export function usePlayerScoutData({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     historyReady,
+    { publication: generation },
   );
   const nation = useMemo(
     () => selection(history.value, td, t, lang, locale),
@@ -249,6 +250,7 @@ export function usePlayerScoutData({
     ({ signal }) =>
       loadPlayerHalfMinutes(f.client, missing, id, timeTeam.id, signal),
     canRecover,
+    { publication: generation },
   );
   const time =
     canRecover && halfMinutes.value?.size

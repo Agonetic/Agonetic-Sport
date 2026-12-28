@@ -444,8 +444,7 @@ def repair_uefa_qualifying_rounds(
                 # Phase 2: agg standings refresh on calc_conn under (92002, cs) lock.
                 def _apply_agg(cs_=cs_i):
                     agg.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs_,))
-                    agg.execute(calculator.STANDINGS_SQL, {"cs": cs_})
-                    agg.execute(calculator.STANDINGS_STALE_SQL, {"cs": cs_})
+                    calculator.make_table(agg, cs_)
                     _bump_resource_versions(agg, [("competition_season", cs_), ("home", 1)])
 
                 _run_tx_with_retry(agg, _apply_agg, label=f"repair_uefa_agg:{cs_i}")

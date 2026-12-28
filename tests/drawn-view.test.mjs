@@ -132,6 +132,7 @@ async function club(seen) {
       "../hooks/useDrawnView.js": await src("hooks/useDrawnView.js"),
       "../hooks/FootballContext.jsx": { useFootballData: () => ({}) },
       "../services/club-scout.js": {
+        clubFirstDossiers: nothing,
         useClubStart: nothing,
         useClubDossier: (id) => (id ? ready : waits),
         useEuropePool: () => waits,

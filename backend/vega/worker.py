@@ -2304,22 +2304,14 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
         allowed = _active_season_editions(calc_conn, season, active_regions) if schedule_windows else None
         if schedule_windows and not allowed:
             continue
-        raw_rows = calc_conn.execute(rounds.MATCHES, (season,)).fetchall()
+        raw_rows = rounds.match_rows(calc_conn, season, allowed)
         by_edition = rounds.season_rounds(raw_rows)
         if allowed is not None:
             by_edition = {e: v for e, v in by_edition.items() if e in allowed}
         if not by_edition:
             continue
         runs = rounds.ranked_at(calc_conn, season)
-        known = {
-            (e, k): (s, p, m, ex, lm, lb, ws, we)
-            for e, k, s, p, m, ex, lm, lb, ws, we in calc_conn.execute(
-                """SELECT competition_season_id, round_key, status, played, matches, excused,
-                          last_match_at, label, window_start, window_end
-                     FROM agg.league_rounds WHERE season_id = %s""",
-                (season,),
-            ).fetchall()
-        }
+        known = rounds.known_rounds(calc_conn, season, allowed)
         closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
         pending_by_round = rounds.pending_round_matches(raw_rows, by_edition, closed_keys=closed_keys)
         known_matches = {
@@ -2963,21 +2955,6 @@ def retry_standings(argv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--restore-fixture-date", metavar="DIGEST", help="restore one reviewed fixture key after a historic date change")
-    if any(arg.startswith("--restore-fixture-date") for arg in argv):
-        from .sources.fixture_identity import restore_date
-
-        status = "error"
-        try:
-            if (len(argv) == 2 and argv[0] == "--restore-fixture-date" and len(argv[1]) == 64
-                    and all(c in "0123456789abcdef" for c in argv[1])):
-                with connect(os.environ["V2_DATABASE_URL"]) as conn:
-                    if try_acquire_daily_lock(conn):
-                        status = restore_date(conn, argv[1])
-        except Exception:
-            status = "error"
-        print(json.dumps({"event": "fixture_date_restore", "status": status}), flush=True)
-        return 1 if status == "error" else 0
     parser.add_argument("--retry-standings", metavar="SCOPE", help="retry one failed, due SportScore table or sportscore_ids")
     if any(arg.startswith("--retry-standings") for arg in argv):
         try:

@@ -16,7 +16,7 @@
 //  GH220-i His latest appearance for another club in a competition of country WORLD: his club stays the league one, his
 //          latest club (« Vos joueurs ») is the other one.
 //  GH220-j A player who changed club this season: this season's club.
-//  GH220-l media=1: the media map, private; If-None-Match: 304 in one statement; a stale generation: 409.
+//  GH220-l If-None-Match: 304 in one statement; a stale generation: 409.
 //  GH220-m The statement the route runs, with 100 000 line-up rows and 80 000 statistics rows of other players in the
 //          season (the order at which the planner takes production's plan): the appearance scans look at the followed
 //          player's rows only.
@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { context, get, skip } from "./context.mjs";
+import { context, counting, get, skip } from "./context.mjs";
 import { homeFavouritesQuery, parseHomeRead } from "../src/routes/home.mjs";
 import { resolveEditions } from "../src/publication.mjs";
 
@@ -180,6 +180,22 @@ test("GH220-e GH220-f the bench, a key never seen, malformed keys and too many",
   assert.deepEqual(await followed("p_nulltm,p_nulltm"), await followed("p_nulltm"));
 });
 
+test("only distinct batches of favourites use the batch lookup, separately for clubs and players", { skip }, async () => {
+  const ask = counting();
+  for (const [players, teams, batch] of [
+    ["p_nulltm,p_nulltm", "t_aaaaa3", []],
+    ["p_nulltm,p_moved1", "t_aaaaa3", ["player"]],
+    ["p_nulltm", "t_aaaaa3,t_aaaaa2", ["team"]],
+    ["p_nulltm,p_moved1", "t_aaaaa3,t_aaaaa2", ["player", "team"]],
+  ]) {
+    const { status, statements } = await ask(`${favourites}&personalPlayers=${players}&personalTeams=${teams}`);
+    assert.equal(status, 200);
+    for (const kind of ["team", "player"]) {
+      assert.equal(statements.some((sql) => sql.includes(`api.batch_internal_ids('${kind}'`)), batch.includes(kind));
+    }
+  }
+});
+
 test("GH220-g GH220-h the national team within three seasons, the latest club within two", { skip }, async () => {
   assert.deepEqual((await followed("p_natin1")).favourites, [{ teamId: "t_natio1", strength: 3, reason: "player_nation", players: ["p_natin1"] }]);
   assert.deepEqual((await followed("p_natin1")).yourPlayers, []);
@@ -203,7 +219,7 @@ test("GH220-i GH220-j a guest match of country WORLD, a club change", { skip }, 
   assert.deepEqual(all.yourPlayers.map((p) => p.playerId).sort(), ["p_moved1", "p_nulltm"]);
 });
 
-test("GH220-l media, the validator and a stale publication", { skip }, async () => {
+test("GH220-l the validator and a stale publication", { skip }, async () => {
   const path = `${favourites}&personalPlayers=p_nulltm&personalTeams=t_aaaaa3`;
   const first = await get(path);
   assert.equal(first.response.status, 200);
@@ -211,10 +227,6 @@ test("GH220-l media, the validator and a stale publication", { skip }, async () 
   const again = await get(path, { "if-none-match": first.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
   assert.equal(queries(again.response), 1);
-  const media = await get(path + "&media=1");
-  assert.equal(media.response.status, 200);
-  assert.match(media.response.headers.get("cache-control"), /^private/);
-  assert.deepEqual(media.body.data.yourPlayers, first.body.data.yourPlayers);
   const stale = await get(path + "&generation=1");
   assert.deepEqual([stale.response.status, stale.body.error.code], [409, "PUBLICATION_CHANGED"]);
 });

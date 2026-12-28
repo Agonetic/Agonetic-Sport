@@ -1,6 +1,7 @@
 "use client";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useStaticQuery } from "./useStaticRender.js";
+import { keptState } from "./useEntryState.js";
 import React, {
   createContext,
   useCallback,
@@ -202,6 +203,7 @@ export function FootballProvider({
   children,
   loadData = true,
   initialState,
+  allowWithoutManifest = false,
   passthroughWhileBootstrapping = false,
 }) {
   // On a static page, the query its HTML was made with while it hydrates (none; the id alone on a competition's
@@ -308,7 +310,11 @@ export function FootballProvider({
       else url.searchParams.set(key, String(value));
     }
     // The hash stays: an anchor followed to this page (/compte#preferences) still has to land.
-    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    window.history.replaceState(
+      keptState(),
+      "",
+      url.pathname + url.search + url.hash,
+    );
   }
   function setFilters(action) {
     // History updates are synchronous; Next's search-parameter render may follow
@@ -428,8 +434,10 @@ export function FootballProvider({
   useEffect(() => {
     const raw = currentManifest.value;
     if (requestedVersion || slimHydratedRef.current === raw) return;
+    // A club's own page names no country (views/ClubsPage.jsx).
     const clubs =
-      pathname.startsWith("/clubs") || pathname.startsWith("/competitions");
+      (pathname.startsWith("/clubs") && !openClub) ||
+      pathname.startsWith("/competitions");
     if (!slimManifestLacks(raw, { season: chosen, clubs })) return;
     slimHydratedRef.current = raw;
     manifestRead.hold(raw);
@@ -440,6 +448,7 @@ export function FootballProvider({
     currentManifest.value,
     chosen,
     pathname,
+    openClub,
     requestedVersion,
     refreshCurrentManifest,
   ]);
@@ -1337,7 +1346,8 @@ export function FootballProvider({
   // Keep the same tree while the page seeds the shared manifest. Inserting a
   // loading boundary after hydration remounts the page and discards early input.
   const passthrough =
-    passthroughWhileBootstrapping && !manifest.value && !manifest.error;
+    allowWithoutManifest ||
+    (passthroughWhileBootstrapping && !manifest.value && !manifest.error);
   const pageResource = passthrough
     ? {}
     : manifest.loading || manifest.error

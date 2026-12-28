@@ -1905,6 +1905,18 @@ def _has_any_score_phase(r: tuple) -> bool:
     return any(r[idx] is not None for idx in _SCORE_PHASE_INDICES if idx < len(r))
 
 
+def choose_two_sources_keeper(c_rec: tuple, d_rec: tuple, told: dict[int, set[str]]) -> tuple[tuple, tuple, str]:
+    """`(row to leave, row that stays, rule)` of one match told by two sources, one row each (FAILURE_MODES_CLUB_TWO_RECORDS.md, CD-5):
+    PitchAPI's row stays, else Opta's: an archive's row, which has no provider's key, holds a score and its scorers. `told`:
+    {match: the providers whose current key it has}. Two rows of one source, or two scores, are refused."""
+    rank = lambda r: 2 if "pitchapi" in told.get(r[0], ()) else 1 if told.get(r[0]) else 0  # noqa: E731
+    if rank(c_rec) == rank(d_rec):
+        raise ValueError(f"ONE_SOURCE_GAVE_BOTH_ROWS: canon match={c_rec[0]} vs dup match={d_rec[0]}")
+    if not _score_phases_compatible(c_rec, d_rec):
+        raise ValueError(f"CONFLICTING_OVERLAPPING_PLAYED_FIXTURES: canon match={c_rec[0]} ({c_rec[6]}-{c_rec[7]}) vs dup match={d_rec[0]} ({d_rec[6]}-{d_rec[7]})")
+    return (*sorted((c_rec, d_rec), key=rank), "one_match_two_sources")
+
+
 def choose_rotation_overlap_keeper(
     c_rec: tuple,
     d_rec: tuple,
@@ -2005,6 +2017,7 @@ def _preflight_match_merge_pairs(
     conflicts BEFORE any write (PN-109 / PN-110).
     """
     from .reconcile import (
+        _ONE_OWNER_TABLES,
         _PITCH_DUP_COALESCIBLE_TABLES,
         _PRE_MATCH_GHOST_TABLES,
         _SAME_DAY_KNOCKOUT_ROUND_RE,
@@ -2013,7 +2026,7 @@ def _preflight_match_merge_pairs(
         _load_core_match_table_cols,
         _starters_match_both_teams,
     )
-    from ..open_matchday_restore import IDS as _OMD_PROTECTED_IDS
+    from ..sources.open_matchday_history import WITHDRAWN_IDS as _OMD_PROTECTED_IDS
 
     if not merge_pairs:
         return []
@@ -2103,6 +2116,8 @@ def _preflight_match_merge_pairs(
             skip_tables = _PITCH_DUP_COALESCIBLE_TABLES
         elif rule == "team_rotation_ghost":
             skip_tables = _PRE_MATCH_GHOST_TABLES
+        elif rule == "one_match_two_sources":
+            skip_tables = _ONE_OWNER_TABLES
         else:
             skip_tables = frozenset()
         fk_conflict = _find_fk_table_conflict(
@@ -2216,7 +2231,7 @@ def _preflight_match_merge_pairs(
             blocked_reason = "AGG_NOT_INSPECTED"
         elif round_team_conflict:
             blocked_reason = "CONFLICTING_ROUND_TEAM_SELECTION"
-        elif first_z_conflict and rule != "pitch_same_day_result":
+        elif first_z_conflict and rule not in ("pitch_same_day_result", "one_match_two_sources"):
             blocked_reason = "CONFLICTING_PUBLISHED_FIRST_GRADE"
         elif loser_flog and not allow_loser_forecasts:
             blocked_reason = "DUAL_PUBLISHED_FORECAST_LOG" if keeper_flog else "LOSER_RETAINED_FORECAST_LOG"
@@ -2851,6 +2866,7 @@ def rotate_team_key(
     promote_dup_key: bool = True,
     canon_name: str | None = None,
     allow_loser_forecasts: bool = False,
+    two_sources: bool = False,
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
@@ -2876,6 +2892,9 @@ def rotate_team_key(
         with 0 remaining `dup_id` matches): drain `_fixture_agg_pending`, rekey retained surviving-match
         grades/awards/rollups (`team_id: d_id -> c_id`, preserving `first_z`), purge rebuildable `d_id`
         agg tables, audit 0 residual `d_id` references across all `agg.*`, and enqueue `ops.dirty_scopes`.
+
+    `two_sources` (club_doubles.py): each record has another source's rows of the same matches, played ones included. The record to
+    leave may have no `provider` key (an archive's); past seasons' tables are asked for there (`club_doubles.tables_late`).
     """
     from collections import defaultdict
     from .reconcile import (
@@ -3013,12 +3032,14 @@ def rotate_team_key(
                WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
             (prov, d_id),
         ).fetchone()
-        if canon_pk is None or dup_pk is None:
+        if canon_pk is None or (dup_pk is None and not two_sources):
             raise ValueError(
                 f"Both canon id={c_id} and dup id={d_id} must hold current {prov} keys "
                 f"(found canon={canon_pk[0] if canon_pk else None!r}, dup={dup_pk[0] if dup_pk else None!r})"
             )
-        canon_key, dup_key = str(canon_pk[0]), str(dup_pk[0])
+        canon_key, dup_key = str(canon_pk[0]), str(dup_pk[0]) if dup_pk else None
+        if dup_key is None and promote_dup_key:
+            raise ValueError(f"Duplicate team id={d_id} has no {prov} key to promote")
         if canon_key == dup_key:
             raise ValueError(f"Teams {c_id} and {d_id} share identical {prov} key {canon_key!r}")
 
@@ -3044,8 +3065,9 @@ def rotate_team_key(
             ).fetchall():
                 opp_root[int(tid)] = int(m_into) if m_into is not None else int(tid)
 
-        c_slots: dict[tuple[int, str, int], list[tuple]] = defaultdict(list)
-        d_slots: dict[tuple[int, str, int], list[tuple]] = defaultdict(list)
+        c_slots: dict[tuple, list[tuple]] = defaultdict(list)
+        d_slots: dict[tuple, list[tuple]] = defaultdict(list)
+        on = lambda r: (r[3],) if two_sources else ()  # noqa: E731  two sources agree on the day; what they do not, the night's next step joins
         dup_match_rows: list[tuple[int, int, int | None]] = []
         planned_match_identity: dict[int, tuple] = {}
         all_lock_ed_ids: set[int] = set(ts_eds)
@@ -3059,13 +3081,13 @@ def rotate_team_key(
             if ed_id is None:
                 continue
             if r[4] == c_id and r[5] is not None:
-                c_slots[(int(ed_id), "H", opp_root.get(int(r[5]), int(r[5])))].append(r)
+                c_slots[(int(ed_id), "H", opp_root.get(int(r[5]), int(r[5])), *on(r))].append(r)
             elif r[5] == c_id and r[4] is not None:
-                c_slots[(int(ed_id), "A", opp_root.get(int(r[4]), int(r[4])))].append(r)
+                c_slots[(int(ed_id), "A", opp_root.get(int(r[4]), int(r[4])), *on(r))].append(r)
             elif r[4] == d_id and r[5] is not None:
-                d_slots[(int(ed_id), "H", opp_root.get(int(r[5]), int(r[5])))].append(r)
+                d_slots[(int(ed_id), "H", opp_root.get(int(r[5]), int(r[5])), *on(r))].append(r)
             elif r[5] == d_id and r[4] is not None:
-                d_slots[(int(ed_id), "A", opp_root.get(int(r[4]), int(r[4])))].append(r)
+                d_slots[(int(ed_id), "A", opp_root.get(int(r[4]), int(r[4])), *on(r))].append(r)
 
         shared_slots = sorted(set(c_slots) & set(d_slots))
         probe_sid_mids: list[tuple[int, int]] = []
@@ -3082,12 +3104,19 @@ def rotate_team_key(
         played_fact_mids = (
             _find_played_fact_mids(conn, probe_sid_mids, ignore_pre_match=True) if probe_sid_mids else set()
         )
+        told: dict[int, set[str]] = defaultdict(set)
+        if two_sources:
+            for mid, by in conn.execute(
+                "SELECT entity_id, provider::text FROM core.provider_ids WHERE entity_type = 'match' AND is_current AND entity_id = ANY(%s)",
+                ([mid for _, mid in probe_sid_mids],),
+            ).fetchall():
+                told[int(mid)].add(by)
         overlap_specs: list[tuple[int, int, int, str, tuple, tuple]] = []
         max_date_diff = 0
         for slot in shared_slots:
             c_rec = c_slots[slot][0]
             d_rec = d_slots[slot][0]
-            loser_rec, keeper_rec, rule = choose_rotation_overlap_keeper(
+            loser_rec, keeper_rec, rule = choose_two_sources_keeper(c_rec, d_rec, told) if two_sources else choose_rotation_overlap_keeper(
                 c_rec, d_rec, played_fact_mids=played_fact_mids, promote_dup_key=promote_dup_key
             )
             if loser_rec[1] != keeper_rec[1]:
@@ -3222,7 +3251,7 @@ def rotate_team_key(
                        WHERE entity_type = 'team' AND provider = %s AND entity_id = %s AND is_current""",
                     (prov, d_id),
                 ).fetchone()
-                if (not lk_canon_pk or str(lk_canon_pk[0]) != canon_key) or (not lk_dup_pk or str(lk_dup_pk[0]) != dup_key):
+                if (not lk_canon_pk or str(lk_canon_pk[0]) != canon_key) or (str(lk_dup_pk[0]) if lk_dup_pk else None) != dup_key:
                     raise RuntimeError("CONCURRENT_PROVIDER_KEY_CHANGE_RETRY: team provider keys changed before lock")
 
                 # 1a) Repoint ALL dup_id matches (including overlapping fixtures & historical archive matches) -> canon_id
@@ -3235,11 +3264,11 @@ def rotate_team_key(
                     dup_by_season: dict[int, list[int]] = defaultdict(list)
                     for mid, sid, ed_id in live_dup_match_rows:
                         dup_by_season[sid].append(mid)
-                        if ed_id and sid >= 2025:
+                        if ed_id and (sid >= 2025 or two_sources):
                             touched_editions.add(ed_id)
                     _repoint_team_on_matches(conn, d_id, c_id, dup_by_season)
                 for _d, _c, sid, _r, _dr, cr in overlap_specs:
-                    if cr[2] is not None and sid >= 2025:
+                    if cr[2] is not None and (sid >= 2025 or two_sources):
                         touched_editions.add(int(cr[2]))
 
                 # 1b) Collect dup keys before rebinding, then perform two-step provider_ids rotation
@@ -3480,7 +3509,7 @@ def rotate_team_key(
                     reason="SAME_PROVIDER_TEAM_SPLIT",
                     resolved_entity_id=c_id,
                     provider=prov,
-                    provider_keys=[canon_key, dup_key],
+                    provider_keys=[key for key in (canon_key, dup_key) if key],
                     exact_candidate_pair=[c_id, d_id],
                 )
                 conn.execute("DELETE FROM ops.dirty_scopes WHERE team_id = %s", (d_id,))
@@ -3507,6 +3536,8 @@ def rotate_team_key(
                     }
                     touched_matches: set[int] = set()
                     touched_teams: set[int] = set()
+                    archived = conn.execute("SELECT id, archive_key, archive_position FROM core.matches WHERE id = ANY(%s) AND archive_key IS NOT NULL",
+                                            ([d for d, *_ in overlap_specs],)).fetchall()
                     merged_ov = _execute_match_merges(
                         conn,
                         agg_target,
@@ -3525,11 +3556,16 @@ def rotate_team_key(
                             f"ATOMIC_OVERLAP_MERGE_INCOMPLETE: expected {len(overlap_specs)} overlapping fixture merges, "
                             f"got {merged_ov}; rolling back team rotation atomically"
                         )
+                    # The next load of the archives finds its match on the row that stays, and does not create it again (CD-5).
+                    stays = {d_mid: c_mid for d_mid, c_mid, *_ in overlap_specs}
+                    for mid, key, position in archived:
+                        conn.execute("UPDATE core.matches SET archive_key = %s, archive_position = %s WHERE id = %s AND archive_key IS NULL", (key, position, stays[mid]))
         except BaseException:
             _rollback_unmerged_copied_forecasts(agg_target, copied_flog_rot, copied_lf_rot, set(), core_conn=conn)
             raise
 
         plan["overlapping_fixtures_merged"] = int(merged_ov)
+        plan["merged_pairs"] = [(d_mid, c_mid, sid) for d_mid, c_mid, sid, *_ in overlap_specs]
         plan["reviews_closed"] = int(reviews_closed)
 
         # === BEAT 3 (POST-COMMIT): Drain _fixture_agg_pending + rekey/purge ALL team agg.* + residual audit ===

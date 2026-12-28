@@ -9,6 +9,7 @@ Failure modes: docs/FAILURE_MODES_NIGHTLY_COLLECTION.md.
 """
 
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import threading
@@ -112,6 +113,50 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertEqual(self.published(), published)
         self.night(fixtures=[(*fixtures[0][:5], (0, 1), "Ligue_1"), fixtures[1]])
         self.assert_published(published, self.m1)
+
+    def test_a_venue_a_referee_or_an_attendance_does_not_calculate_an_old_season_again(self):
+        """OM1 to OM4: told to the pages and read again whole, but not dated: the worker leaves the season's models alone."""
+        from vega.worker import due_seasons
+
+        old = str(date.today() - timedelta(days=400))
+        self.db.execute("UPDATE core.matches SET match_date = %s", (old,))
+        ground = {"venue_id": "v1", "venue_name": "Old Ground", "referee_id": "r1", "referee_name": "A. Referee", "attendance": "10000"}
+        first = [(m, old, H, A, (1, 1), (1, 0), "Ligue_1", "Played", ground) for m in TWO]
+        self.settled(fixtures=first)
+        self.night(fixtures=first)
+        fact = {"venue": "venue_id", "referee": "referee_id", "attendance": "attendance"}
+
+        def night(files=FILES, **moved):
+            """The night after a daily pass of the season: (is it due again, does the match's date move, was it published)."""
+            self.db.execute("DELETE FROM agg.calc_runs")
+            self.db.execute("""INSERT INTO agg.calc_runs(kind, model_version, cohort_definition, status, started_at)
+                               VALUES ('levels', 'test', 'season:2026', 'published', now())""")
+            read = lambda: self.db.execute("SELECT updated_at, revision FROM core.matches WHERE id = %s", (self.m1,)).fetchone()  # noqa: E731
+            before, published = read(), self.published()
+            row = dict(zip(("score", "ht", "competition", "status", "ground"), first[0][4:]), **moved)
+            self.night(**{**files, "fixtures": [(*first[0][:4], *row.values()), first[1]]})
+            after = read()
+            told = ("match", self.m1) in self.published() - published
+            self.assertEqual(told, after[1] > before[1])
+            return bool(due_seasons(self.db, datetime.now(timezone.utc) + timedelta(hours=13))), after[0] != before[0], told
+
+        for name, new in {"attendance": {"attendance": "10012"}, "referee": {"referee_id": "r2", "referee_name": "B. Referee"},
+                          "venue": {"venue_id": "v2", "venue_name": "New Ground"}}.items():
+            with self.subTest(name):
+                self.assertEqual(night(ground={**ground, **new}), (False, False, True))
+                stored = self.db.execute(f"SELECT {fact[name]} FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0]
+                self.assertIsNotNone(stored)
+                self.assertEqual(night(ground={**ground, **new}), (False, False, False))
+                self.assertEqual(night(ground=ground), (False, False, True))
+                self.assertNotEqual(self.db.execute(f"SELECT {fact[name]} FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0], stored)
+        for name, new in {"score": {"score": (2, 1)}, "half time": {"ht": (1, 1)}}.items():
+            with self.subTest(name):
+                self.assertEqual(night(**new), (True, True, True))
+                self.assertEqual(night(), (True, True, True))
+        with self.subTest("an attendance, and a card that the other files correct"):
+            events = changed(EVENTS, ("m1", "yellow_card"), ("m1", "yellow_card", 31, 0, A, "a1", None))
+            self.assertEqual(night({**FILES, "events": events}), (False, False, False))  # an old match, as before
+            self.assertEqual(night({**FILES, "events": events}, ground={**ground, "attendance": "10013"}), (True, True, True))
 
     def test_only_the_match_that_moved_is_written_and_published(self):
         """N2, N3, N7, R1, R3: a value, a row less, a row more, nothing that becomes zero."""
@@ -562,12 +607,56 @@ class UnchangedFilesTest(OptaFilesCase):
         self.assertGreater(len(seen), 5)
         self.assertEqual([tx for tx, n in Counter(seen).items() if n > 1], [])
 
+    def test_a_settled_match_costs_its_key_not_its_rows(self):
+        """N20: hundreds of rows of a settled match before those of the recent ones, one of which moved."""
+        from vega.panna import ingest
+
+        old, whole, read = self.match("old", days=100), ingest.safe_str, Counter()
+        theirs = {k: [("old", *r[1:]) for r in v if r[0] == "m1"] for k, v in FILES.items()}
+        for _ in range(2):  # the first pass of a file is always whole
+            self.night(**{k: theirs[k] + v for k, v in FILES.items()})
+        moved = {**FILES, "raw": changed(RAW, ("m2", 9), ("m2", 9, CARD, 1, 31, 0, A, "a1")),
+                 "xmetrics": changed(XMETRICS, ("m2", H, "h2"), ("m2", H, "h2", 0.75, None))}
+        rows = self.rows(old, but=("player_match_stats",))
+
+        def count(value):
+            read[value] += 1
+            return whole(value)
+
+        with mock.patch.object(ingest, "safe_str", count):
+            self.night(**{k: theirs[k] * 100 + v for k, v in moved.items()})
+        self.assertEqual(self.rows(old, but=("player_match_stats",)), rows)
+        self.assertEqual(self.db.execute(
+            """SELECT (SELECT minute FROM core.match_actions WHERE season_id = 2026 AND match_id = %(m)s AND event_id = 9),
+                      (SELECT xg::text FROM core.opta_player_xmetrics WHERE season_id = 2026 AND match_id = %(m)s AND player_id = %(p)s)""",
+            {"m": self.m2, "p": self.player["h2"]}).fetchone(), (31, "0.75"))
+        self.assertLess(read["old"], 40)
+
+    def test_the_unknown_players_of_the_figures(self):
+        """N20: those of the matches to load, at a club of ours, and no other."""
+        from vega.panna import ingest
+
+        lines = [("old", H, "seen"), ("old", H, "new0")] * 100 + [("m1", H, "new1"), ("m1", "?", "new2"), ("m2", A, "new3"), ("m1", H, "seen"), (None, H, "new4")]
+        path, whole, read = self.dir / "figures.parquet", ingest.safe_str, Counter()
+        pq.write_table(pa.table({k: pa.array(v, pa.string()) for k, v in zip(("match_id", "team_id", "player_id"), zip(*lines))}), path)
+
+        def count(value):
+            read[value] += 1
+            return whole(value)
+
+        self.db.execute("SELECT set_config('vega.native_identity_batch', gen_random_uuid()::text, false)")
+        with mock.patch.object(ingest, "safe_str", count):
+            ingest._record_stats_candidates(self.db, pq.ParquetFile(path), {"m1": (1, 2026), "m2": (2, 2026)}, {H: 1, A: 2}, {"seen": 1})
+        self.assertEqual(self.db.execute("SELECT provider_key, reason FROM ops.native_identity_candidates ORDER BY 1").fetchall(),
+                         [("new1", "unconfirmed_lineup"), ("new3", "unconfirmed_lineup")])
+        self.assertLess(sum(read.values()), 40)
+
 
 @unittest.skipUnless(pq, "pyarrow not installed")
 class FilterBeforeConversionTest(unittest.TestCase):
     def test_the_same_rows_in_the_same_order(self):
         """N15."""
-        from vega.panna.ingest import _only_matches, safe_str
+        from vega.panna.ingest import _match_keys, _only_matches, safe_str
 
         keys = ["m2", None, "m1", " m1 ", "", "other", "m2", "nan"]
         wanted = {"m1", "m2"}
@@ -578,6 +667,8 @@ class FilterBeforeConversionTest(unittest.TestCase):
                 self.assertEqual(kept.column("n").to_pylist(), [i for i, k in enumerate(keys) if safe_str(k) in wanted])
                 self.assertEqual(kept.schema, batch.schema)
                 self.assertEqual(_only_matches(batch, lambda key: False).num_rows, 0)
+                self.assertEqual({safe_str(key) for key in _match_keys(batch)}, {safe_str(key) for key in keys})
+                self.assertLess(len(_match_keys(batch)), len(keys))
 
 
 if __name__ == "__main__":

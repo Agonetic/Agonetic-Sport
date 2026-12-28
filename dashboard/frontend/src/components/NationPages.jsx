@@ -7,8 +7,7 @@ import { CompetitionPicker } from "./CompetitionPicker.jsx";
  * Everything comes from /api/nations: a fact the base lacks (a coach, a score of an old final)
  * is left out, never filled in. */
 import React, {
-  lazy,
-  Suspense,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -17,6 +16,8 @@ import React, {
 } from "react";
 import BackLink from "./BackLink.jsx";
 import NationSkeleton from "./NationSkeleton.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import IfOld from "./IfOld.jsx";
 import Link from "next/link";
 import { Empty, Media, Pager, Segments, Skeleton } from "./UI.jsx";
@@ -279,6 +280,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
   const board = useBoard(ordered, [scope, sort, direction, target].join("|"), {
     size,
     preferred,
+    keep: `nations:${f.season}`,
   });
   const selected = board.selected;
   const current = useNation(selected?.id, f.season);
@@ -565,7 +567,8 @@ function DirectoryHistory({ nation, season }) {
 
 /* ----------------------------------------------------------------- page */
 
-const NationAnalysis = lazy(() => import("./NationAnalysis.jsx"));
+const loadAnalysis = codeOf(() => import("./NationAnalysis.jsx"));
+const NationAnalysis = part(loadAnalysis);
 
 const NATION_TAB_SPECS = [
   ["overview", "nation.tab.overview"],
@@ -1082,6 +1085,36 @@ function MatchTile({ match, id }) {
   );
 }
 
+/** Scrolling changes the controls, while the match groups keep the same contents. */
+const MatchGroups = memo(function MatchGroups({ groups, id }) {
+  const { td, lang } = useI18n();
+  return groups.map((group, i) => (
+    <div key={group.key} className={s.group} data-group={i}>
+      <div className={s.groupLabel}>
+        <b>{localizeNationCompetition(group.label, td)}</b>
+        {[
+          group.stage ? localizeRunStage(group.stage, td, lang) : null,
+          td(pluralKey("absence.matchesCount", group.matches.length), {
+            count: group.matches.length,
+          }),
+        ]
+          .filter(Boolean)
+          .map((part) => ` · ${part}`)
+          .join("")}
+      </div>
+      <div className={s.tiles}>
+        {group.matches.map((match, j) => (
+          <MatchTile
+            key={match.id || `${match.date}-${j}`}
+            match={match}
+            id={id}
+          />
+        ))}
+      </div>
+    </div>
+  ));
+});
+
 /** Every played match of the nation, newest first, one group per competition edition (mock-up B, 20 Nov 2026):
  * arrows, swipe, and the row of editions to jump to. */
 function MatchCarousel({ nation }) {
@@ -1092,18 +1125,21 @@ function MatchCarousel({ nation }) {
   const update = useCallback(() => {
     const t = track.current;
     if (!t) return;
+    const { scrollLeft, offsetLeft } = t;
     const parts = [...t.querySelectorAll("[data-group]")];
     const group = Math.max(
       0,
       parts.findLastIndex(
-        (part) => part.offsetLeft - t.offsetLeft <= t.scrollLeft + 8,
+        (part) => part.offsetLeft - offsetLeft <= scrollLeft + 8,
       ),
     );
-    setAt({
-      group,
-      start: t.scrollLeft < 4,
-      end: t.scrollLeft + t.clientWidth >= t.scrollWidth - 4,
-    });
+    const start = scrollLeft < 4;
+    const end = scrollLeft + t.clientWidth >= t.scrollWidth - 4;
+    setAt((prev) =>
+      prev.group === group && prev.start === start && prev.end === end
+        ? prev
+        : { group, start, end },
+    );
   }, []);
   useEffect(() => {
     update();
@@ -1164,31 +1200,7 @@ function MatchCarousel({ nation }) {
       )}
       <div className={s.rail}>
         <div className={s.track} ref={track} onScroll={update}>
-          {groups.map((group, i) => (
-            <div key={group.key} className={s.group} data-group={i}>
-              <div className={s.groupLabel}>
-                <b>{localizeNationCompetition(group.label, td)}</b>
-                {[
-                  group.stage ? localizeRunStage(group.stage, td, lang) : null,
-                  td(pluralKey("absence.matchesCount", group.matches.length), {
-                    count: group.matches.length,
-                  }),
-                ]
-                  .filter(Boolean)
-                  .map((part) => ` · ${part}`)
-                  .join("")}
-              </div>
-              <div className={s.tiles}>
-                {group.matches.map((match, j) => (
-                  <MatchTile
-                    key={match.id || `${match.date}-${j}`}
-                    match={match}
-                    id={nation.id}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
+          <MatchGroups groups={groups} id={nation.id} />
         </div>
       </div>
     </Card>
@@ -1722,14 +1734,14 @@ export function NationProfile({ id }) {
               <Overview key={history.season} nation={history} onTab={openTab} />
             )}
             {tab === "analysis" && (
-              <Suspense fallback={<Skeleton lines={8} />}>
+              <Apart code={loadAnalysis} fallback={<Skeleton lines={8} />}>
                 <NationAnalysis
                   key={`${value.id}:${history.season}`}
                   nation={history}
                   matches={value.matches}
                   nameOf={(name) => displayNation(name, lang)}
                 />
-              </Suspense>
+              </Apart>
             )}
             {tab === "matches" && (
               <div className={s.stack}>

@@ -4,6 +4,7 @@ import "../team-pages.css";
 /** /nations/: national teams ranked in the Power Ranking Club design; /nations/?id=: one nation's page. */
 import React, { useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useItemTop } from "../hooks/useItemTop.js";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
 import Layout from "../components/Layout.jsx";
 import Icon from "../components/Icon.jsx";
@@ -17,6 +18,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 export default function NationsPage() {
   const f = useFootballData();
   const { t } = useI18n();
+  useItemTop();
   // The directory's static page is made without its query: the index until it has hydrated, then the nation
   // (GH #443). A nation's own page (/nations?id= alone) is made with the id and draws the nation at once; the
   // rest of the address (season, nationView) is never known while it hydrates.

@@ -491,6 +491,7 @@ export default {
   "competitions.splitGroup.relegationPlayoffs": "Degradatiegroep",
   "competitions.splitGroup.europePlayoffs": "Europagroep",
   "competitions.splitGroup.group": "Groep {name}",
+  "competitions.halvedPoints": "Punten van de eerste fase gehalveerd",
   "competitions.standingsTempUnavailable":
     "De stand is tijdelijk niet beschikbaar.",
   "competitions.noSeasonStandings":

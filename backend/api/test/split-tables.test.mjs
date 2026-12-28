@@ -29,6 +29,40 @@ test("D1 Malta 2025/26: the opening round and its groups, and the closing round 
   assert.equal(splitTables(MALTA, season("malta-2025-26"), "2026-12-24"), null, "twelve results are missing: no table for that season");
 });
 
+// Before 2024/25 Malta had no opening nor closing round. RSSSF: tablesm/malt2022.html, malt2023.html, malt2024.html; clubs level on points in any order.
+const lines = (rows) => rows.map((r) => `${r.played} ${r.wins}-${r.draws}-${r.losses} ${r.goalsFor}:${r.goalsAgainst} ${r.points}`).sort();
+
+test("D8 Malta 2021/22: twenty-two matches, then two groups of six, as published", () => {
+  const tables = splitTables(MALTA, season("malta-2021-22"), TODAY);
+  assert.deepEqual(tables.map((t) => [t.stage, t.name, t.rows.length, t.rows[0].name]), [
+    ["playoffs", "Championship Round", 6, "Paola Hibernians FC"], ["playoffs", "Relegation Round", 6, "Valletta FC"], ["regular", "", 12, "Paola Hibernians FC"]]);
+  assert.deepEqual(lines(tables[0].rows), ["27 15-9-3 46:23 54", "27 14-9-4 38:21 51", "27 13-6-8 33:24 45", "27 12-7-8 46:38 43", "27 10-11-6 35:27 41", "27 10-2-15 29:35 32"].sort());
+  assert.deepEqual(tables[1].rows.map((r) => [r.position, r.played, r.points]), [[7, 27, 36], [8, 27, 34], [9, 27, 32], [10, 27, 30], [11, 27, 27], [12, 27, 18]]);
+  assert.deepEqual(tables[2].rows.map((r) => r.points), [47, 45, 36, 35, 33, 29, 27, 26, 25, 23, 22, 12]);
+});
+
+test("D8 Malta 2022/23: one table of twenty-six matches, without the match that settled fourth place", () => {
+  const [table, ...others] = splitTables(MALTA, season("malta-2022-23"), TODAY);
+  assert.equal(others.length, 0);
+  assert.deepEqual(lines(table.rows), ["26 22-3-1 45:10 69", "26 14-8-4 50:20 50", "26 14-6-6 46:19 48", "26 14-4-8 45:37 46", "26 14-4-8 37:32 46", "26 14-4-8 47:33 46", "26 10-7-9 30:26 37",
+    "26 9-10-7 37:23 37", "26 8-9-9 25:32 33", "26 8-5-13 28:39 29", "26 5-10-11 28:38 25", "26 4-3-19 20:49 15", "26 4-2-20 21:58 14", "26 3-3-20 22:65 12"].sort());
+});
+
+test("D8 Malta 2023/24: one table of twenty-six matches, as published", () => {
+  const [table, ...others] = splitTables(MALTA, season("malta-2023-24"), TODAY);
+  assert.equal(others.length, 0);
+  assert.deepEqual(table.rows.slice(0, 3).map((r) => [r.name, r.points]), [["Hamrun Spartans FC", 62], ["Floriana FC", 57], ["Sliema Wanderers FC", 50]]);
+  assert.deepEqual(lines(table.rows), ["26 19-5-2 61:16 62", "26 18-3-5 53:19 57", "26 14-8-4 34:12 50", "26 12-7-7 40:23 43", "26 9-9-8 28:27 36", "26 9-8-9 29:28 35", "26 9-8-9 32:35 35",
+    "26 8-10-8 26:28 34", "26 9-6-11 38:33 33", "26 7-10-9 19:32 31", "26 8-6-12 25:41 30", "26 6-9-11 26:31 27", "26 3-7-16 17:50 16", "26 0-6-20 14:67 6"].sort());
+});
+
+test("D2 the first day of the groups, not yet whole: the opening round stays", () => {
+  const matches = season("malta-2026-27"), days = [...new Set(matches.map((m) => m.day))].sort();
+  const split = days.find((day) => splitTables(MALTA, matches.filter((m) => m.day <= day), day)?.length === 2);
+  const [table, ...others] = splitTables(MALTA, matches.filter((m) => m.day <= days[days.indexOf(split) - 1]), split);
+  assert.deepEqual([others.length, table.stage, table.rows.length, table.rows[0].played], [0, "apertura", 12, 11]);
+});
+
 test("D2 Malta 2026/27 on 24 December: the opening round alone, its groups drawn", () => {
   const tables = splitTables(MALTA, season("malta-2026-27"), TODAY);
   assert.deepEqual(tables.map((t) => [t.stage, t.name, t.rows.length, t.rows[0].name, t.rows[0].points]), [["apertura", "Championship Round", 6, "Valletta FC", 32], ["apertura", "Relegation Round", 6, "Zabbar Saint Patrick FC", 27]]);

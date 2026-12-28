@@ -1,0 +1,96 @@
+"""The minute planner leaves work that is already queued to the collector."""
+
+from datetime import datetime, timedelta, timezone
+import os
+import unittest
+from unittest.mock import Mock
+
+from prerequisites import required
+from template_base import fresh
+from vega import jobs, planner
+
+DSN = os.environ.get("VEGA_V2_WORKER_TEST_DSN")
+
+
+@required(DSN, "requires dedicated local vega_v2_worker_test DB")
+class PendingJobsTest(unittest.TestCase):
+    def setUp(self):
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.x = self.db.execute
+        self.now = datetime(2030, 9, 10, 7, tzinfo=timezone.utc)
+        self.x("""INSERT INTO core.seasons(id,label) VALUES (2030,'2030/2031');
+                  SELECT core.ensure_season_partitions(2029), core.ensure_season_partitions(2030);
+                  INSERT INTO core.competitions(id,name) VALUES (1,'League');
+                  INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (1,1,2030)""")
+        self.x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, kickoff_at)
+                  SELECT id, 1, 2030, 'pitchapi', 'not_started', %s + minutes * interval '1 minute'
+                  FROM (VALUES (1,120),(2,120),(3,120),(4,62),(5,180),(6,10),(7,10),(8,180)) t(id, minutes)""", (self.now,))
+        self.x("INSERT INTO ops.match_watch(match_id,kickoff_at) SELECT id,kickoff_at FROM core.matches")
+        self.x("""INSERT INTO ops.fetch_jobs(lane, family, entity_type, entity_id, state, run_after, attempts,
+                                            lease_token, lease_until, priority, last_error_code)
+                  SELECT 'backfill', family::ops.fetch_family, 'match', id, state::ops.job_state, %(now)s + interval '1 hour', 2,
+                         CASE WHEN state='leased' THEN gen_random_uuid() END, %(now)s + minutes * interval '1 minute',
+                         12, 'DAILY_QUOTA_EXCEEDED'
+                  FROM (VALUES (1,'pending',NULL),(2,'leased',5),(3,'leased',-5),(4,'failed',NULL),(5,'done',NULL)) t(id,state,minutes)
+                  CROSS JOIN unnest('{lineups,h2h}'::text[]) family""", {"now": self.now})
+        self.x("INSERT INTO ops.family_state(match_id,family,status) VALUES (8,'h2h','unavailable')")
+
+    def test_only_due_jobs_reach_enqueue_and_a_failed_lineup_is_revived(self):
+        # Replay the original enqueue calls for these fixtures in a savepoint. Conflicting
+        # inserts consume sequence numbers, so compare job order and every field but id.
+        queue = "SELECT row_number() OVER (ORDER BY id), to_jsonb(j) - 'id' AS job FROM ops.fetch_jobs j"
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            with self.db.transaction(force_rollback=True):
+                for mid in (6, 7, 4, 1, 2, 3, 5, 8):
+                    target = dict(entity_type="match", entity_id=mid, run_after=self.now)
+                    jobs.enqueue_or_revive(self.db, "details", "lineups", priority=9 if mid in (6, 7, 4) else 5, **target)
+                for mid in (6, 7, 4, 1, 2, 3, 5):
+                    jobs.enqueue(self.db, "details", "h2h", entity_type="match", entity_id=mid, run_after=self.now, priority=1)
+                expected = self.x(f"SELECT jsonb_agg(r)::text FROM ({queue}) r").fetchone()[0]
+
+            counted = Mock(wraps=self.db)
+            self.assertEqual(planner._lineups(counted, self.now), 5)
+            self.assertEqual(planner._h2h(counted, self.now), 3)
+            self.assertEqual(self.x(f"""WITH wanted AS (SELECT value FROM jsonb_array_elements(%s::jsonb)),
+                                            actual AS (SELECT to_jsonb(r) FROM ({queue}) r)
+                                       (TABLE wanted EXCEPT ALL TABLE actual) UNION ALL
+                                       (TABLE actual EXCEPT ALL TABLE wanted)""", (expected,)).fetchall(), [])
+            # Two reads, seven new jobs, one failed lineup (insert attempt and revive).
+            self.assertEqual(counted.execute.call_count, 11)
+
+    def test_waiting_jobs_take_one_read_per_rule_even_with_completed_history(self):
+        self.x("""INSERT INTO ops.fetch_jobs(lane,family,entity_type,entity_id,state)
+                  SELECT 'details', f::ops.fetch_family, 'match', i, 'done'
+                  FROM generate_series(1,10000) i CROSS JOIN unnest('{lineups,h2h}'::text[]) f""")
+        # A check at T-10 with no outstanding job must still consult this season's confirmed lineups.
+        self.x("INSERT INTO ops.family_state(match_id,family,status,last_attempt_at) VALUES (6,'lineups','ok',%s)", (self.now,))
+        planner._lineups(self.db, self.now)
+        planner._h2h(self.db, self.now)
+        self.x("ANALYZE ops.fetch_jobs, ops.match_watch, core.matches, ops.family_state")
+        self.x("SET ROLE vega_collect; SET random_page_cost = 1.1; SET work_mem = '16MB'; SET max_parallel_workers_per_gather = 0")
+        snapshot = "SELECT j.*, xmin::text FROM ops.fetch_jobs j WHERE state <> 'done' ORDER BY id"
+        before = self.x(snapshot).fetchall()
+
+        def nodes(node):
+            yield node
+            for child in node.get("Plans", ()):
+                yield from nodes(child)
+
+        for rule in (planner._lineups, planner._h2h):
+            with self.subTest(rule=rule.__name__):
+                counted = Mock(wraps=self.db)
+                self.assertEqual(rule(counted, self.now), 0)
+                self.assertEqual(counted.execute.call_count, 1)
+                sql, params = counted.execute.call_args.args
+                plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                self.assertIn("fetch_jobs_active_target", {n.get("Index Name") for n in nodes(plan)})
+                for n in nodes(plan):
+                    if n.get("Relation Name") == "fetch_jobs":
+                        self.assertLess((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"], 50)
+                if rule == planner._lineups:
+                    self.assertEqual({n["Relation Name"] for n in nodes(plan)
+                                      if n.get("Relation Name", "").startswith("lineups") and n["Actual Loops"]}, {"lineups_s2030"})
+        self.assertEqual(self.x(snapshot).fetchall(), before)

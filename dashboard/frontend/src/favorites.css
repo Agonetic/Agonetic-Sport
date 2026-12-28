@@ -208,6 +208,8 @@
 
 .favorites-rows {
   display: grid;
+  /* Let the browser reuse the rows' paint while the list name changes. */
+  isolation: isolate;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 28px;
   row-gap: 0;
@@ -222,6 +224,14 @@
   gap: 8px;
   min-width: 0;
   border-top: 1px solid var(--border);
+}
+
+/* A row far from the screen keeps its place and its text (find in page, screen readers), but costs nothing: opening a
+   menu recalculates the whole page's styles. The margin leaves room for the focus ring that the row would cut. */
+.favorites-rows > li:nth-child(n + 41) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58.25px;
+  overflow-clip-margin: 6px;
 }
 
 .favorites-rows > li:nth-child(-n + 2) {

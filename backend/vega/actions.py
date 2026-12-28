@@ -109,6 +109,25 @@ def refresh(conn, season):
     return players, placed
 
 
+_OPTA_BATCH_SIZE = 2048
+_OPTA_FIELDS = (
+    "competition_id", "role", "minutes", "chain_xg_p90", "xpass_overperf_p90", "placement_added_p90",
+    "aerial_woe_p90", "takeon_woe_p90", "tackle_poss_woe_p90", "source", "version",
+)
+# Send the same float8 values as the scalar insert. EXCLUDED compares the stored real values,
+# so an unchanged result keeps its computed_at. action_value_runs dates the whole pass.
+_OPTA_UPSERT = f"""
+INSERT INTO agg.player_opta_xmetrics AS old (season_id, player_id, {", ".join(_OPTA_FIELDS)})
+SELECT %s, batch.*, %s, %s
+FROM unnest(%b::integer[], %b::integer[], %s::text[], %b::integer[],
+            %b::float8[], %b::float8[], %b::float8[], %b::float8[], %b::float8[], %b::float8[]) batch
+ON CONFLICT (season_id, player_id) DO UPDATE SET
+  {", ".join(f"{col} = EXCLUDED.{col}" for col in _OPTA_FIELDS)}, computed_at = EXCLUDED.computed_at
+WHERE ({", ".join(f"old.{col}" for col in _OPTA_FIELDS)})
+  IS DISTINCT FROM ({", ".join(f"EXCLUDED.{col}" for col in _OPTA_FIELDS)})
+"""
+
+
 def refresh_opta_xmetrics(conn, season):
     """Populate agg.player_opta_xmetrics with empirical-Bayes-regularized Opta native xMetrics,
     explicitly labelled `source = 'opta_xmetrics'` (never blended with PitchAPI VAEP/PV/xT)."""
@@ -147,19 +166,20 @@ def refresh_opta_xmetrics(conn, season):
         role: [90.0 * acc[i + 1] / acc[0] if acc[0] > 0 else 0.0 for i in range(6)]
         for role, acc in role_totals.items()
     }
+    players = sorted(best)
     with conn.transaction():
-        conn.execute("DELETE FROM agg.player_opta_xmetrics WHERE season_id = %s", (season,))
-        for pid, comp_id, role, mins, *vals in sorted(best.values()):
-            pr = priors.get(role or "unknown", [0.0] * 6)
-            shrunk = [eb_shrink(v, mins, pr[i]) for i, v in enumerate(vals)]
-            conn.execute(
-                """INSERT INTO agg.player_opta_xmetrics(
-                     season_id, player_id, competition_id, role, minutes, source,
-                     chain_xg_p90, xpass_overperf_p90, placement_added_p90,
-                     aerial_woe_p90, takeon_woe_p90, tackle_poss_woe_p90, version)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (season, pid, comp_id, role, int(round(mins)), OPTA_SOURCE_LABEL, *shrunk, MODEL_VERSION),
-            )
+        conn.execute(
+            "DELETE FROM agg.player_opta_xmetrics WHERE season_id = %s AND player_id <> ALL(%s::integer[])",
+            (season, players),
+        )
+        for start in range(0, len(players), _OPTA_BATCH_SIZE):
+            batch = []
+            for pid in players[start:start + _OPTA_BATCH_SIZE]:
+                _, comp_id, role, mins, *vals = best[pid]
+                pr = priors[role or "unknown"]
+                shrunk = [eb_shrink(v, mins, pr[i]) for i, v in enumerate(vals)]
+                batch.append((pid, comp_id, role, int(round(mins)), *shrunk))
+            conn.execute(_OPTA_UPSERT, (season, OPTA_SOURCE_LABEL, MODEL_VERSION, *map(list, zip(*batch))))
     return len(best)
 
 

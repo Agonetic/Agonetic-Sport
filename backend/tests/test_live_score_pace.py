@@ -293,8 +293,8 @@ class SettingTest(unittest.TestCase):
     def components(self, *args):
         return subprocess.run([sys.executable, str(REPO / "infra/aws/deploy_components.py"), *args], capture_output=True, text=True, check=True).stdout.strip()
 
-    def test_the_variable_reaches_the_task_and_is_zero_unless_set(self):
-        self.assertIn("LIVE_SPARE_SHARE: ${{ vars.V2_LIVE_SPARE_SHARE }}", (REPO / ".github/workflows/deploy.yml").read_text())
+    def test_the_variable_reaches_the_task_and_is_25_unless_set(self):
+        self.assertIn("LIVE_SPARE_SHARE: ${{ vars.V2_LIVE_SPARE_SHARE || '25' }}", (REPO / ".github/workflows/deploy.yml").read_text())
         deploy = (REPO / "infra/aws/deploy.sh").read_text()
         self.assertEqual(deploy.count('LiveSpareShare="${LIVE_SPARE_SHARE:-0}"'), deploy.count('LiveStream="${LIVE_STREAM:-auto}"'))
         self.assertEqual(deploy.count('--live-spare-share "${LIVE_SPARE_SHARE:-}"'), deploy.count('--live-stream "${LIVE_STREAM:-}"'))

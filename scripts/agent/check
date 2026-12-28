@@ -79,7 +79,7 @@ PY = f"PYTHONPATH=backend:backend/tests {python} -m unittest "
 steps = [("SQL guardrails", lambda: sh("python3 backend/ci/db_guardrails.py"))] if touched("backend/") else []
 if touched("backend/sql/"): steps.append(("New migrations: number free, named in ADDED", migrations))
 if touched("backend/", "tests/", ".github/"): steps.append(("CI's own lists (zones, durations)", lambda: sh(PY + "test_ci_zones test_db_guardrails")))
-if (FULL or any(f.endswith(".py") for f in files)) and shutil.which("uvx"): steps.append(("ruff", lambda: sh("uvx ruff@0.17.5 check --select E9,F63,F7,F82 backend/ infra/aws/*.py infra/ml_matchnet/*.py")))
+if (FULL or any(f.endswith(".py") for f in files)) and shutil.which("uvx"): steps.append(("ruff", lambda: sh("uvx ruff@0.17.5 check --select E9,F63,F7,F82 backend/ infra/aws/*.py")))
 if touched("backend/api/"): steps.append(("Read API routes", lambda: sh("node --test backend/api/test/route-neutrality.test.mjs")))
 front = [f for f in files if re.match(r"dashboard/(frontend/(src|app)|shared)/.*\.(js|jsx|css|mjs|json)$", f)]
 if touched("dashboard/", "tests/"):

@@ -70,10 +70,8 @@ SUITES = {
     "VEGA_V2_DATA_VERSIONS_TEST_DSN": "vega_v2_data_versions_test",
     # The bases cloned from a template instead of the migrations replayed (test_template_base.py).
     "VEGA_V2_CLONE_TEST_DSN": "vega_v2_clone_test",
-    # PannaData's loader, its schema and its login (test_panna.py, backend/panna/FAILURE_MODES.md GH278).
+    # PannaData's own schema, its login and the governed half-time pair (test_panna_schema.py, backend/panna/FAILURE_MODES.md).
     "VEGA_V2_PANNA_TEST_DSN": "vega_v2_panna_test",
-    # PannaData's S1: the half-time pair of one Agonetic match (test_panna_s1.py, backend/panna/FAILURE_MODES.md section 8).
-    "VEGA_V2_PANNA_S1_TEST_DSN": "vega_v2_panna_s1_test",
     # Native PannaData A+B+C+D multi-provider E2E suite (test_pannadata_native_e2e.py, backend/vega/panna/FAILURE_MODES.md).
     "VEGA_V2_PANNADATA_E2E_DSN": "vega_v2_pannadata_e2e",
     # Global speed pass DB & worker suite (test_gh394_speed_and_worker.py, docs/FAILURE_MODES_GH394_SPEED.md).

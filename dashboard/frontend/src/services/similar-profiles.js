@@ -26,22 +26,37 @@ export function similarQuestion(profile, cohorts) {
   };
 }
 
-/** The players closest to him for `role` ("" for his whole profile), each with the figures compared, closest first. */
-export function similarShown(answer, role, profile, cohorts) {
-  const players = new Map(
-    (cohorts.groups.get(profile.role?.group)?.profiles || []).map((p) => [
-      p.id,
-      p,
-    ]),
-  );
-  return ((role ? answer?.roles[role] : answer?.all) || []).flatMap(
-    ([id, similarity, parts]) => {
-      const peer = players.get(id);
-      return peer
-        ? [{ profile: peer, similarity, parts: parts.map((i) => KEYS[i]) }]
-        : [];
-    },
-  );
+/** Rank among players in this cohort. Global neighbours also show their local figures below the cutoff. */
+export function similarShown(
+  answer,
+  role,
+  profile,
+  cohorts,
+  limit = Infinity,
+  extraIds = [],
+) {
+  const rows = role ? answer?.roles[role] : answer?.all;
+  if (!rows?.length) return [];
+  const players = new Map();
+  for (const player of cohorts.groups.get(profile.role?.group)?.profiles || [])
+    players.set(player.id, player);
+  const visible = new Set(extraIds);
+  const shown = [];
+  let rank = 0;
+  for (const [id, similarity, parts] of rows) {
+    const peer = players.get(id);
+    if (!peer) continue;
+    rank++;
+    if (rank <= limit) visible.add(id);
+    if (visible.has(id))
+      shown.push({
+        profile: peer,
+        rank,
+        similarity,
+        parts: parts.map((i) => KEYS[i]),
+      });
+  }
+  return shown;
 }
 
 export function useSimilarProfiles(profile, cohorts) {

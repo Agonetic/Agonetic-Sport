@@ -23,24 +23,6 @@ const time = (iso, locale) =>
       })
     : "—";
 
-function reliability(band) {
-  const n = band.n,
-    p = band.wins / n,
-    z = 1.96;
-  const scale = 1 + (z * z) / n,
-    center = p + (z * z) / (2 * n),
-    margin = z * Math.sqrt((p * (1 - p) + (z * z) / (4 * n)) / n);
-  return (
-    percent(p) +
-    " (n=" +
-    n +
-    ", 95 % · " +
-    percent(Math.max(0, (center - margin) / scale)) +
-    " – " +
-    percent(Math.min(1, (center + margin) / scale)) +
-    ")"
-  );
-}
 function gridMetrics(grid) {
   if (!grid?.length) return {};
   let over = 0,
@@ -75,30 +57,8 @@ function consensus(books, opening) {
       )
     : null;
 }
-export function useLocalMarket(id) {
-  const [values, set] = useState(null);
-  useEffect(() => {
-    if (
-      process.env.NEXT_PUBLIC_MATCH_EVENT_PREVIEW !== "1" ||
-      !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-    )
-      return;
-    const c = new AbortController();
-    fetch("/api/local-review?match=" + encodeURIComponent(id), {
-      signal: c.signal,
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!c.signal.aborted) set({ id, data });
-      })
-      .catch(() => {});
-    return () => c.abort();
-  }, [id]);
-  return values?.id === id ? values.data : null;
-}
 export function ModelPanel({ match, past, answer, canReplay }) {
   const { td, t, locale } = useI18n();
-  const local = useLocalMarket(match.id);
   const odds = useMatchOdds(match.id, isUpcomingForOdds(match));
   useEffect(() => {
     if (!past && answer && location.hash === "#vega-market")
@@ -119,20 +79,10 @@ export function ModelPanel({ match, past, answer, canReplay }) {
       ? scoreGrid(past.rates.home, past.rates.away, past.rho ?? 0)
       : null);
   const vega = { ...forecast, ...gridMetrics(grid) };
-  const open = consensus(odds?.bookmakers, true) ?? local?.opening;
-  const close = local?.closing;
-  const latest =
-    odds?.market ?? consensus(odds?.bookmakers, false) ?? local?.latest;
-  const stage =
-    which === "latest" && !latest
-      ? close
-        ? "close"
-        : open
-          ? "opening"
-          : "latest"
-      : which;
-  const observed =
-    stage === "opening" ? open : stage === "close" ? close : latest;
+  const open = consensus(odds?.bookmakers, true);
+  const latest = odds?.market ?? consensus(odds?.bookmakers, false);
+  const stage = which === "latest" && !latest && open ? "opening" : which;
+  const observed = stage === "opening" ? open : latest;
   const labels = [
     clubLabel(match.home.name),
     t("filters.result.draw"),
@@ -152,9 +102,6 @@ export function ModelPanel({ match, past, answer, canReplay }) {
     values.forEach((n, i) => (custom[set[i]] = n));
   }
   const market = manual ? custom : observed;
-  const sample = local?.models;
-  const band =
-    local?.bands?.[Math.min(9, Math.floor(sample?.current?.[0] * 10))];
   function rewind() {
     const url = new URL(location.href);
     url.searchParams.set("rewind", "1");
@@ -167,7 +114,7 @@ export function ModelPanel({ match, past, answer, canReplay }) {
     .filter(Boolean)
     .sort()
     .at(-1);
-  if (!forecast && !odds && !sample && !canReplay) return null;
+  if (!forecast && !odds && !canReplay) return null;
   return (
     <section className="vx-models" id="vega-market">
       <style href="vega-match-lens" precedence="match-summary">
@@ -179,7 +126,6 @@ export function ModelPanel({ match, past, answer, canReplay }) {
           {[
             [open, "opening"],
             [latest, "latest"],
-            [close, "close"],
           ].map(
             ([value, k]) =>
               value && (
@@ -296,7 +242,7 @@ export function ModelPanel({ match, past, answer, canReplay }) {
             </div>
           )}
         </section>
-        {(past || sample || open || latest || close || xi) && (
+        {(past || open || latest || xi) && (
           <section>
             <table className="vx-table">
               <thead>
@@ -311,7 +257,6 @@ export function ModelPanel({ match, past, answer, canReplay }) {
                 {[
                   [open, "opening"],
                   [latest, "latest"],
-                  [close, "close"],
                 ]
                   .filter(([obj]) => obj)
                   .map(([obj, k]) => (
@@ -323,7 +268,6 @@ export function ModelPanel({ match, past, answer, canReplay }) {
                     </tr>
                   ))}
                 {past &&
-                  !sample &&
                   past.points
                     ?.filter((p) => p.minute % 15 === 0 && p.minute <= 90)
                     .map((p) => (
@@ -344,49 +288,8 @@ export function ModelPanel({ match, past, answer, canReplay }) {
                     ))}
                   </tr>
                 )}
-                {sample &&
-                  Object.entries(sample).map(([k, p]) => (
-                    <tr key={k} data-models={k}>
-                      <td>
-                        {
-                          {
-                            current: "Agonetic",
-                            lem: "Agonetic LEM",
-                            matchnet: "MatchNet",
-                          }[k]
-                        }
-                      </td>
-                      {p.map((v, i) => (
-                        <td key={i}>{percent(v)}</td>
-                      ))}
-                    </tr>
-                  ))}
-                {sample && Object.keys(sample).length > 1 && (
-                  <tr>
-                    <td>{td("match.vx.spread")}</td>
-                    {[0, 1, 2].map((i) => {
-                      const ps = Object.values(sample).map((p) => p[i]);
-                      return (
-                        <td key={i}>
-                          {number(100 * (Math.max(...ps) - Math.min(...ps)), 1)}{" "}
-                          pts
-                        </td>
-                      );
-                    })}
-                  </tr>
-                )}
               </tbody>
             </table>
-            {sample && (
-              <div className="vx-key">
-                {td("match.vx.snapshot")} · {time(local.at, locale)}
-              </div>
-            )}
-            {band?.n >= 30 && (
-              <div className="vx-key">
-                {td("match.vx.reliability")} · {reliability(band)}
-              </div>
-            )}
           </section>
         )}
       </div>

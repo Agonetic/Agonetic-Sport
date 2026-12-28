@@ -247,6 +247,94 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertRunGrades(self.grades(self.M))
         self.assertEqual(self.grades(self.M)[self.home * 100][5], self.year_run[0])
 
+    def season_read(self, conn, season):
+        """What refresh_players reads, in the order it computes it, and the cursor's columns."""
+        start, end = self.power.award_year(season)
+        with conn.transaction():
+            for name, value in self.power.SEASON_PLAN.items():
+                conn.execute(f"SET LOCAL {name} = {value}")
+            cur = conn.execute(self.power.SEASON_MATCHES, {"seasons": [season, season + 1], "start": start, "end": end})
+        at = {d.name: i for i, d in enumerate(cur.description)}
+        rows = sorted(cur.fetchall(), key=lambda r: [r[at[k]] for k in ("edition", "day", "match_id", "player_id")])
+        kept = [i for name, i in at.items() if name != "day"]
+        return [(cur.description[i].name, cur.description[i].type_code) for i in kept], [tuple(r[i] for i in kept) for r in rows]
+
+    def test_a_season_s_read_gives_the_rows_of_the_read_by_match(self):
+        """RN1, RN2 (docs/audits/2026-12-27/FAILURE_MODES_NIGHT_RANKING.md): SEASON_MATCHES joins PLAYER_MATCHES' tables another way,
+        and counts the events once. Same columns, types and rows, in the order of the matches, on tables with holes."""
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            events = ["goal", "goal", "goal", "red_card", "second_yellow", "yellow_card"]
+            x("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, player_id, team_id, period, is_penalty, is_own_goal)
+                 SELECT season_id, match_id, row_number() OVER (PARTITION BY match_id ORDER BY player_id, k), (%s::text[])[1 + (player_id + match_id * k) %% 6]::core.event_type,
+                   CASE WHEN (player_id + match_id) %% 9 > 0 THEN player_id END, team_id,
+                   (ARRAY['first_half', 'second_half', 'penalties', NULL])[1 + (player_id * k + match_id) %% 4]::core.period,
+                   (ARRAY[true, true, false, NULL])[1 + (player_id + match_id * k) %% 4], (ARRAY[false, NULL, true])[1 + (player_id * k + match_id) %% 3]
+                 FROM core.player_match_stats CROSS JOIN generate_series(1, 3) k WHERE (player_id + match_id) %% 3 = 0""", (events,))
+            x("UPDATE core.match_coverage SET events = (CASE WHEN match_id % 5 > 0 THEN 'ok' ELSE 'pending' END)::core.coverage_status")
+            x("DELETE FROM core.match_coverage WHERE match_id % 13 = 0")
+            x("DELETE FROM core.lineup_players WHERE (match_id + player_id) % 7 = 0")
+            x("DELETE FROM core.player_match_advanced WHERE (match_id + player_id) % 8 = 0")
+            x("DELETE FROM agg.team_elo WHERE match_id % 11 = 0")
+            x("UPDATE core.player_match_stats SET minutes_played = CASE WHEN player_id % 2 = 0 THEN 0 END WHERE (match_id + player_id) % 17 = 0")
+            x("UPDATE core.matches SET match_date = match_date - 200 WHERE id % 10 = 3")
+            x("""INSERT INTO core.opta_player_match_extra(season_id, match_id, player_id, red_card, second_yellow)
+                 SELECT season_id, match_id, player_id, CASE WHEN player_id % 2 = 0 THEN 1 END, CASE WHEN player_id % 3 = 0 THEN 1 END
+                 FROM core.player_match_stats WHERE (match_id + player_id) % 6 = 0""")
+            for season in (2025, 2026):
+                start, end = self.power.award_year(season)
+                cur = x(self.power.PLAYER_MATCHES, ([season, season + 1], start, end))
+                at = {d.name: i for i, d in enumerate(cur.description)}
+                day = dict(x("SELECT id, match_date FROM core.matches").fetchall())
+                expected = sorted(cur.fetchall(), key=lambda r: (r[at["edition"]], day[r[at["match_id"]]], r[at["match_id"]], r[at["player_id"]]))
+                columns, rows = self.season_read(self.db, season)
+                self.assertEqual(columns, [(d.name, d.type_code) for d in cur.description])
+                self.assertEqual(rows, expected)
+                for name in ("red_card", "second_yellow"):
+                    self.assertGreater(len({r[at[name]] for r in rows}), 2, name)
+                self.assertFalse(all(r[at["in_match"]] for r in rows) and season == 2026)
+
+    def test_a_season_s_read_looks_nothing_up_by_row(self):
+        """RN3, RN4: each table read once, those of the seasons asked for alone, no lookup a row."""
+        start, end = self.power.award_year(2025)
+        with self.db.transaction(force_rollback=True):
+            for name, value in {**self.power.SEASON_PLAN, "max_parallel_workers_per_gather": 0}.items():
+                self.db.execute(f"SET LOCAL {name} = {value}")
+            # A third season: this base holds the two that are asked for.
+            tables = [t for (t,) in self.db.execute("""SELECT relname FROM pg_class
+                WHERE relkind = 'p' AND relnamespace = 'core'::regnamespace AND strpos(%s, 'core.' || relname || ' ') > 0""", (self.power.SEASON_MATCHES,))]
+            self.assertGreater(len(tables), 6)
+            for table in tables:
+                self.db.execute(f"CREATE TABLE core.{table}_s2024 PARTITION OF core.{table} FOR VALUES IN (2024)")
+            plan = self.db.execute("EXPLAIN (FORMAT JSON) " + self.power.SEASON_MATCHES,
+                                   {"seasons": [2025, 2026], "start": start, "end": end}).fetchone()[0][0]["Plan"]
+        nodes, waiting = [], [plan]
+        while waiting:
+            node = waiting.pop()
+            nodes.append(node)
+            waiting += node.get("Plans", [])
+        self.assertFalse([n for n in nodes if n["Node Type"] == "Nested Loop"])
+        self.assertFalse([n for n in nodes if n.get("Subplan Name", "").startswith("SubPlan")])
+        read = [n["Relation Name"] for n in nodes if "Relation Name" in n]
+        self.assertEqual([name for name in read if name.endswith("_s2024")], [])
+        self.assertEqual(sorted(name for name in read if name != "team_elo"), sorted({name for name in read if name != "team_elo"}))
+        self.assertIn("match_events_s2025", read)
+
+    def test_the_run_takes_the_planner_s_settings_back(self):
+        """RN5: the settings of the season's read last its cursor's opening, not the reads after it."""
+        seen, original = {}, self.power.match_stakes
+
+        def look(conn, *args):
+            seen.update((name, conn.execute(f"SHOW {name}").fetchone()[0]) for name in self.power.SEASON_PLAN)
+            raise InterruptedError
+
+        before = {name: self.calc.execute(f"SHOW {name}").fetchone()[0] for name in self.power.SEASON_PLAN}
+        with mock.patch.object(self.power, "match_stakes", look), self.assertRaises(InterruptedError):
+            self.power.refresh_players(self.calc, 2026)
+        self.assertEqual(seen, before)
+        self.assertIs(self.power.match_stakes, original)
+        self.assertNotEqual(before, {name: value for name, value in self.power.SEASON_PLAN.items()})
+
     def test_69m_the_due_matches_are_the_former_query_s_found_by_index(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
@@ -289,6 +377,92 @@ class GradesOnArrivalTest(unittest.TestCase):
         got = self.grades(self.M)
         self.assertEqual(got[SUB][1], "winger")
         self.assertRunGrades(got)
+
+    def assertStatPlan(self, sql, params, bound):
+        plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"], 0)
+        nodes = [plan]
+        for node in nodes:
+            nodes.extend(node.get("Plans", ()))
+            relation = node.get("Relation Name", "")
+            if sql == self.step.EDITION_ZEROS:
+                self.assertNotEqual(relation, "team_elo")
+                if node["Node Type"] == "Sort":
+                    # The whole fixture has under 130 matches. Never sort all of their players.
+                    self.assertLessEqual(node["Actual Rows"], 130)
+            if relation.startswith("player_match_stats_") and node["Actual Loops"]:
+                self.assertTrue(relation.endswith(("_s2026", "_s2027")), relation)
+                self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], bound)
+
+    def test_arriving_together_reads_the_year_once_and_keeps_each_editions_zeros(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            # M's edition reports assists. This league has none, including in its earlier match.
+            edition(x, 4, 2026, "2026/2027", "l_BLANK")
+            for mid, days in ((4000, 10), (4001, 2), (4002, 1)):
+                match(x, 4, 2026, mid, 12, 13, NOW - timedelta(days=days), assists=False)
+            x("UPDATE core.player_match_stats SET updated_at = clock_timestamp() WHERE season_id=2026 AND match_id=%s", (self.M,))
+            x("DELETE FROM agg.player_match_grades WHERE season_id=2026 AND match_id=%s", (self.M,))
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            db = mock.Mock(wraps=self.db)
+            with mock.patch.object(self.power, "restore_zeros", wraps=self.power.restore_zeros) as restore:
+                self.assertEqual(self.step.refresh(db, NOW), {"matches": 3, "players": len(self.graded) + 44})
+            grades = self.grades(self.M)
+            self.assertEqual({p: g[1:6] for p, g in grades.items()},
+                             {p: (*g[1:5], self.year_run[0]) for p, g in self.graded.items()})
+            for player, grade in grades.items():
+                self.assertAlmostEqual(grade[0], self.graded[player][0], delta=1e-4)
+            seen = {(r["match_id"], r["assists"]) for call in restore.call_args_list for r in call.args[0] if r["measured"]}
+            self.assertEqual(seen, {(self.M, 0.0), (4001, None), (4002, None)})
+            queries = [call.args[0] for call in db.execute.call_args_list]
+            self.assertEqual(queries.count(self.step.EDITION_ZEROS), 1)
+            reads = [call.args for call in db.execute.call_args_list if call.args[0].startswith(self.power.PLAYER_MATCHES)]
+            self.assertEqual(len(reads), 1)
+            sql, params = reads[0]
+            old = " UNION ALL ".join([self.power.PLAYER_MATCHES + " AND s.match_id = %s"] * 3)
+            args = [v for mid in (self.M, 4001, 4002) for v in ([2026, 2027], *self.power.award_year(2026), mid)]
+            self.assertEqual(x(f"""WITH former AS ({old}), actual AS ({sql})
+                                 (TABLE former EXCEPT ALL TABLE actual)
+                                 UNION ALL (TABLE actual EXCEPT ALL TABLE former)""", [*args, *params]).fetchall(), [])
+            self.assertStatPlan(sql, params, 3 * 25)
+            versions = """SELECT xmin::text, * FROM ops.resource_versions
+                          WHERE resource_kind='match' AND resource_id IN (2055,4001,4002) ORDER BY 2,3"""
+            before = x(versions).fetchall()
+            self.assertEqual(self.step.refresh(self.db, NOW), {"matches": 0, "players": 0})
+            self.assertEqual(x(versions).fetchall(), before)
+
+    def test_edition_coverage_matches_the_runs_player_rows_without_reading_ratings(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            edition(x, 4, 2026, "2026/2027", "l_PENS")
+            match(x, 4, 2026, 4000, 12, 13, NOW - timedelta(days=1), assists=False)
+            match(x, 4, 2026, 4001, 12, 13, NOW - timedelta(days=160))  # outside this award year
+            x("UPDATE core.match_coverage SET events='ok' WHERE season_id=2026 AND match_id=4000")
+            x("UPDATE core.player_match_stats SET goals=(player_id=1200)::integer WHERE season_id=2026 AND match_id=4000")
+            x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, player_id, event_type, period, is_penalty)
+                 VALUES(2026,4000,12,1,1200,'goal','first_half',true)""")
+            x(STATS, player_row(2026, 4000, 99, THIRD, 62, 90, False))
+            x("UPDATE core.player_match_stats SET assists=2 WHERE season_id=2026 AND match_id=4000 AND team_id=99")
+            x("SET LOCAL ROLE vega_calc")
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            db = mock.Mock(wraps=self.db)
+            scope = [2, 3, 4]
+            flags = self.step._edition_zeros(db, 2026, scope, {})
+            self.assertEqual(flags[4], set())  # penalty only, assists outside the match or the year
+            self.assertEqual(flags[3], set())  # cup
+            self.assertIn("assists", flags[2])
+            sql, params = db.execute.call_args.args
+            x(f"""CREATE TEMP TABLE expected_zeros AS
+                  SELECT q.competition_season_id, {', '.join(f'bool_or(q.{k} > 0) AS {k}' for k in self.power.ZERO_IN_EDITION)}
+                  FROM ({self.power.PLAYER_MATCHES} AND m.competition_season_id = ANY(%s)) q
+                  WHERE q.in_match GROUP BY 1""", ([2026, 2027], *self.power.award_year(2026), scope))
+            self.assertEqual(x(f"""WITH actual AS ({sql})
+                                 (TABLE expected_zeros EXCEPT ALL TABLE actual)
+                                 UNION ALL (TABLE actual EXCEPT ALL TABLE expected_zeros)""", params).fetchall(), [])
+            self.assertStatPlan(sql, params, 1600)
 
     def test_69d_the_matches_the_step_leaves_alone(self):
         for mid in (self.LIVE, self.PENDING, self.OLD):
@@ -479,6 +653,35 @@ class GradesOnArrivalTest(unittest.TestCase):
             with self.db.transaction():
                 self.db.execute("UPDATE core.player_match_stats SET minutes_played = %s WHERE season_id=2026 AND match_id=%s AND player_id=%s",
                                 (minutes, self.M, player))
+            self.power.refresh_players(self.calc, 2026)
+            type(self).year_run = self.one("SELECT id, started_at FROM agg.power_runs WHERE kind='players' AND season_id=2026 AND status='published'")
+            type(self).graded = self.grades(self.M)
+
+    def test_RG6_a_run_leaves_every_prepared_match_ready(self):
+        """The season's run after a corrected match: its references move, so do most grades, and only the corrected match waits
+        (docs/audits/2026-12-27/FAILURE_MODES_REGRADE.md)."""
+        from vega import dated_players
+
+        ids = [i for (i,) in self.db.execute("SELECT id FROM core.matches WHERE season_id=2026 AND status='finished' ORDER BY id").fetchall()]
+        dated_players._refresh(self.calc, 2026, ids)
+        ready = lambda: [i for (i,) in self.db.execute("SELECT match_id FROM agg.dated_player_ready WHERE season_id=2026 ORDER BY 1").fetchall()]
+        grades = lambda: dict(((m, p), z) for m, p, z in self.db.execute("SELECT match_id, player_id, z FROM agg.player_match_grades WHERE season_id=2026").fetchall())
+        self.assertEqual(ready(), ids)
+        before, fixed = grades(), ids[0]
+        saved = self.db.execute("SELECT player_id, tackles FROM core.player_match_stats WHERE season_id=2026 AND match_id=%s", (fixed,)).fetchall()
+        self.db.execute("UPDATE core.player_match_stats SET tackles = 9 WHERE season_id=2026 AND match_id=%s", (fixed,))
+        try:
+            self.power.refresh_players(self.calc, 2026)
+            after = grades()
+            moved = {m for (m, p), z in after.items() if m != fixed and z != before[(m, p)]}
+            self.assertGreater(len(moved), 40)
+            self.assertEqual(ready(), ids[1:])
+            self.assertEqual(self.db.execute("""SELECT count(*) FROM agg.dated_player_facts f JOIN agg.dated_player_ready r USING (season_id, match_id)
+                                                LEFT JOIN agg.player_match_grades g USING (season_id, match_id, player_id)
+                                                WHERE f.grade_z IS DISTINCT FROM g.z""").fetchone(), (0,))
+        finally:
+            for player, tackles in saved:
+                self.db.execute("UPDATE core.player_match_stats SET tackles = %s WHERE season_id=2026 AND match_id=%s AND player_id=%s", (tackles, fixed, player))
             self.power.refresh_players(self.calc, 2026)
             type(self).year_run = self.one("SELECT id, started_at FROM agg.power_runs WHERE kind='players' AND season_id=2026 AND status='published'")
             type(self).graded = self.grades(self.M)

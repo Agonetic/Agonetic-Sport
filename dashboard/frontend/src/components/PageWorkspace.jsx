@@ -35,11 +35,7 @@ export default function PageWorkspace({ className = "", loader, children }) {
     try {
       performance.mark("vega:content");
     } catch {}
-    if (
-      !isMeasurementGranted() ||
-      new URLSearchParams(window.location.search).get("acceptance") === "1"
-    )
-      return;
+    if (!isMeasurementGranted()) return;
     const ms = measureContentReadyMs(
       performance.now(),
       mountedAtRef.current,

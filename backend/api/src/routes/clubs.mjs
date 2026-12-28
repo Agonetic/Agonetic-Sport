@@ -59,11 +59,8 @@ const RECORD_SQL = `jsonb_build_object(
 export function parseClubRead(params) {
   validateParams(params, [
     "season", "league", "leagues", "generation", "q", "country", "competition",
-    "analysis", "sort", "direction", "page", "limit", "media", "v",
+    "analysis", "sort", "direction", "page", "limit", "v",
   ]);
-  // `media=1` is answered above this route (media.mjs); any other value would be read as if it were absent, under an
-  // address of its own.
-  if (params.has("media") && params.get("media") !== "1") reject(400, "Paramètres invalides.");
   const scope = parseReadScope(params),
     page = readPageArgs(params, 24),
     q = (params.get("q") || "").trim();

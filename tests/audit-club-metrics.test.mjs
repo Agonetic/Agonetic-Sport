@@ -312,6 +312,33 @@ const fixture = (id, leagueId, home, away, hs, as, xg) => ({
   coverage: { teamStatsReliable: true },
   stats: [{ key: "total_shots", home: 10, away: 8 }, ...(xg ? [{ key: "expected_goals", home: xg[0], away: xg[1] }] : [])],
 });
+
+test("one pass over a match's statistics gives both sides, keeping the first occurrence of each key", () => {
+  const m = fixture("m1", "l_one", OPP, CLUB, 1, 0, [0.8, 0]);
+  let reads = 0;
+  m.stats = [
+    { key: "total_shots", home: "9", away: 0 },
+    { key: "passes", home: null },
+    { key: "__proto__", home: 7, away: 8 },
+    ...m.stats,
+    { key: "passes", home: 50, away: 90 },
+    { key: "expected_goals", home: 2, away: 3 },
+    { key: "physical_metrics_number_of_sprints", home: Infinity, away: 120 },
+  ].map(({ key, ...values }) => ({ ...values, get key() { reads++; return key; } }));
+  const [away] = teamRows([m], CLUB);
+  assert.equal(reads, m.stats.length);
+  const names = [...NAMES, "distance", "running", "sprinting", "walking", "sprints"];
+  for (const side of [away.own, away.opp]) assert.deepEqual(Object.keys(side), names);
+  assert.deepEqual([away.own.shots, away.own.passes, away.own.xg, away.own.sprints], [0, null, 0, 120]);
+  assert.deepEqual([away.opp.shots, away.opp.passes, away.opp.xg, away.opp.sprints], [null, null, 0.8, null]);
+  assert.deepEqual(away.chances, outcomeChances(0, 0.8));
+  const [home] = teamRows([m], OPP);
+  assert.deepEqual([home.own, home.opp], [away.opp, away.own]);
+  away.own.shots++;
+  assert.equal(home.opp.shots, 0);
+  assert.equal(m.stats[0].away, 0);
+});
+
 const club = (id) => ({ id, name: id, imageUrl: null, country: "FRA" });
 const LEAGUES = {
   l_one: {

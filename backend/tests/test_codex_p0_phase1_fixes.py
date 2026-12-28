@@ -9,7 +9,6 @@ from pathlib import Path
 import unittest
 
 from vega import level, probable, returns, team_fit
-from tools import evaluate_level
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -123,38 +122,6 @@ class TestCodexPR412(unittest.TestCase):
             rows.append({"match_id": m, "team_id": 2, "player_id": 1, "minutes_played": 90.0, "is_starter": False, "national": False})
         shares = level.start_shares(rows)
         self.assertAlmostEqual(shares[1], 0.5, places=4)
-
-    def test_cb_412_4_evaluate_level_splits_by_season_not_row_count(self):
-        self.assertIn("a.season_id", evaluate_level.DB_PANEL_SQL)
-        # Single-season panel: NO earlier season exists, so walk-forward must NOT fit beta_scale on future/same-season rows.
-        single_season = {
-            "schema": evaluate_level.SCHEMA,
-            "provenance": {"kind": "synthetic"},
-            "players": [
-                {
-                    "season_id": 2024,
-                    "player_id": i,
-                    "position": "centre_forward",
-                    "team_id": str(i % 4),
-                    "moved": False,
-                    "s1": {"own": float(i - 5), "league_elo": 1650.0, "club_elo": 1700.0, "start_share": 0.8, "minutes": 1800.0},
-                    "s2": {"own": float(i - 5), "league_elo": 1650.0, "club_elo": 1700.0, "start_share": 0.8, "minutes": 1800.0, "target_level": float(i) * 3.0},
-                }
-                for i in range(1, 11)
-            ],
-        }
-        rep = evaluate_level.report(single_season)
-        # With only 1 season in panel, beta_scale cannot leak from same-season split -> must be 0.0 and evaluate all 10 rows.
-        self.assertEqual(rep["walk_forward"]["v10_scale_challenger"]["beta_scale"], 0.0)
-        self.assertEqual(rep["walk_forward"]["v10"]["n"], 10)
-
-        # Synthetic multi-season generator must emit multiple distinct season_id values and split strictly by season_id.
-        syn = evaluate_level.synthetic(seed=42, n_players=120)
-        seasons = {p["season_id"] for p in syn["players"]}
-        self.assertGreaterEqual(len(seasons), 2)
-        rep_syn = evaluate_level.report(syn)
-        self.assertGreater(rep_syn["walk_forward"]["v10"]["n"], 0)
-        self.assertLess(rep_syn["walk_forward"]["v10"]["n"], len(syn["players"]))
 
     def test_cb_412_5_cup_matches_preserve_domestic_league_context(self):
         # Real Madrid (team 1, Elo 1950) plays in La Liga (comp 10, Elo 1650) AND Champions League (comp 99, not in league_elos).

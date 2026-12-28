@@ -358,9 +358,9 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_deferred_reconciliation_sees_settled_history_without_rewriting_facts** *local*
 - **test_native_changed_pending_files_recover_identities_without_replacing_history** — Recovery lost a provisional player who appeared only in the match statistics. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51038823574) · [fix](https://github.com/Agonetic/Vega-Sport/commit/eabc060c1eda6b27b21279e5bf29115bdc30ace0)
 
-## `backend/tests/test_panna_s1.py`
+## `backend/tests/test_panna_schema.py`
 
-- **test_GH278_S1_d_pitch_after_opta_keeps_the_pair_and_opta_after_pitch_changes_nothing** — A later provider update overwrote a verified 1–1 half-time score with 0–3. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/0670ef6a3e242db841901764fc6224e4a6dc6e29)
+- **test_GH278_S1_d_the_pitch_writer_leaves_a_governed_pair_alone** — A later provider update overwrote a verified 1–1 half-time score with 0–3. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/0670ef6a3e242db841901764fc6224e4a6dc6e29)
 
 ## `backend/tests/test_perf_bdd_worker.py`
 

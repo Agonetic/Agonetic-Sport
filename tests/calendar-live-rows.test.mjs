@@ -44,7 +44,7 @@ async function calendar(t, matches) {
   const links = new Map(),
     asked = {};
   let drawn = [];
-  const week = { matches, complete: true };
+  let week = { matches, complete: true };
   const load = tree({
     "next/link": byDefault((props) => {
       if (props.className?.includes("is-today"))
@@ -117,6 +117,10 @@ async function calendar(t, matches) {
   return {
     asked,
     change,
+    replaceWeek: (matches) => {
+      week = { matches, complete: true };
+      return change({ football: { ...state.football } });
+    },
     squads,
     state: () => state,
     tick: async (ms) => ((drawn = []), await page.act(() => t.mock.timers.tick(ms)), drawn),
@@ -181,6 +185,14 @@ test("the hidden calendar keeps its live subscriptions current for its return", 
   assert.deepEqual(asked.ids, ["m_now"], "provisional window ended");
   await tick(60_000);
   assert.deepEqual(asked.ids, ["m_next", "m_now"], "another match kicked off");
+});
+
+test("a new week arriving in the background sees the last tick even if no row was drawn", async (t) => {
+  const { asked, replaceWeek, tick, visibility } = await calendar(t, inPlay());
+  await visibility("hidden");
+  assert.deepEqual(await tick(30_000), []);
+  await replaceWeek([fixture("m_next", "26T16:00")]);
+  assert.deepEqual(asked.ids, ["m_next"]);
 });
 
 test("the day still changes at Paris midnight while the live calendar is hidden", async (t) => {

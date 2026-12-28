@@ -142,25 +142,21 @@ test("a cached season, narrowed by competition or dates, never brings an unfinis
 test("compatibility: the match logs' groups keep every played observation (PlayerMatchesPage)", async () => {
   // A characterization of the current logs, written before the history change: it must stay green.
   const entries = await loadPlayerHistory(manifest, P, { season, fetcher: api() });
+  const [entry] = entries;
+  assert.deepEqual(ids(seasonHistory.playerSeasonLog(entry, P).rows).sort(), [...RAW_PLAYED].sort());
   const [group] = seasonHistory.playerSeasonGroups(entries, P, { log: true });
   assert.deepEqual(ids(group.profile.rows).sort(), [...RAW_PLAYED].sort());
   assert.equal(group.profile.unknownMinutes, 1);
   assert.deepEqual(byCompetition(group), { [LEAGUE]: 8, [CUP]: 1 });
-  const [narrowed] = seasonHistory.playerSeasonGroups(seasonHistory.playerHistoryInPeriod(entries, P, { from: "2026-09-01", to: "2026-09-30" }), P, { log: true });
+  const [period] = seasonHistory.playerHistoryInPeriod(entries, P, { from: "2026-09-01", to: "2026-09-30" });
+  assert.deepEqual(ids(seasonHistory.playerSeasonLog(period, P).rows).sort(), ["m1", "m2", "m3", "m4", "m5"]);
+  const [narrowed] = seasonHistory.playerSeasonGroups([period], P, { log: true });
   assert.deepEqual(ids(narrowed.profile.rows).sort(), ["m1", "m2", "m3", "m4", "m5"]);
   const career = playerCareerGroups(entries, P, { log: true });
   assert.deepEqual(ids(career.clubs[0].profile.rows).sort(), [...RAW_PLAYED].sort());
   assert.deepEqual(ids(career.competitions.find((c) => c.key === LEAGUE).profile.rows).sort(), RAW_PLAYED.filter((m) => m !== "m10").sort());
-});
-
-test("the season's whole log, no group selected, keeps every played observation (§14.2)", async () => {
-  const { playerSeasonLog } = seasonHistory;
-  const [entry] = await loadPlayerHistory(manifest, P, { season, fetcher: api() });
-  assert.deepEqual(ids(playerSeasonLog(entry, P).rows).sort(), [...RAW_PLAYED].sort());
-  const [september] = seasonHistory.playerHistoryInPeriod([entry], P, { from: "2026-09-01", to: "2026-09-30" });
-  assert.deepEqual(ids(playerSeasonLog(september, P).rows).sort(), ["m1", "m2", "m3", "m4", "m5"]);
   // No read (an empty season): its profile's rows.
-  assert.deepEqual(playerSeasonLog({ season, data: null, profile: aggregateSeason([], P) }, P).rows, []);
+  assert.deepEqual(seasonHistory.playerSeasonLog({ season, data: null, profile: aggregateSeason([], P) }, P).rows, []);
 });
 
 test("the UEFA snapshot's matches say they were played (§14.2)", async () => {

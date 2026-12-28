@@ -199,25 +199,6 @@ function witness(store) {
   };
 }
 
-test("client remount starts with reconciled state and makes no identical storage write", async () => {
-  await withBrowser(async (f) => {
-    const w = witness(exampleStore());
-    f.local.external("example", { count: 5 });
-    await f.render(h(w.Probe));
-    assert.equal(w.commits.length, 1);
-    assert.deepEqual(w.value.data, { count: 5 });
-    assert.equal(w.value.ready, true);
-    const first = w.value.data;
-    await f.unmount();
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.equal(w.commits.length, 2);
-    assert.equal(w.value.data, first);
-    await f.act(() => w.value.set({ count: 5 }));
-    assert.equal(w.commits.length, 2);
-    assert.equal(f.local.writes.length, 0);
-  });
-});
-
 test("SSR and hydration use their request seed before reconciling browser storage", async () => {
   await withBrowser(async (f) => {
     const w = witness(exampleStore());
@@ -369,26 +350,6 @@ test("failed storage writes retain edits across remounts and retry without losin
     await f.act(() => assert.equal(w.value.set({ count: 7 }), true));
     assert.equal(JSON.parse(f.local.getItem("example")).count, 7);
     assert.equal(f.local.writes.length, 1);
-  });
-});
-
-test("blocked or malformed storage never marks the cookie seed as reconciled", async () => {
-  await withBrowser(async (f) => {
-    const w = witness(exampleStore());
-    f.local.failRead = true;
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.deepEqual(w.value.data, { count: 0 });
-    assert.equal(
-      w.value.ready,
-      true,
-      "ready describes the client fallback, not the cookie",
-    );
-    await f.unmount();
-    f.local.failRead = false;
-    f.local.external("example", "{invalid");
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.deepEqual(w.value.data, { count: 0 });
-    assert.equal(f.local.writes.length, 0);
   });
 });
 

@@ -320,23 +320,31 @@ test("React retains refresh, error and retry notifications after a warm subscrip
 
 test("React ignores an older bootstrap and accepts a newer committed bootstrap", async () => {
   await withHook(async (f) => {
-    const loader = () => {
-      throw Error("must not load");
+    let loads = 0;
+    const loader = () => { loads++; throw Error("must not load"); };
+    const home = "compact:home:generation=43";
+    const oldHome = "compact:home:generation=42";
+    const older = {
+      createdAt: 800,
+      resources: { manifest: { publicationVersion: "42" }, [oldHome]: { marker: "stale" } },
     };
-    f.cache.seed("A", { marker: "cache" }, { updatedAt: 900 });
-    await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 800, resources: { A: { marker: "older" } } } },
-    );
+    f.cache.seed("manifest", { publicationVersion: "43" }, { updatedAt: 900 });
+    f.cache.seed(home, { marker: "current" }, { updatedAt: 900 });
+    await f.render({ resourceKey: "manifest", loader }, { bootstrap: older });
     assert.equal(f.renders.length, 1);
-    assert.equal(f.value.value.marker, "cache");
+    assert.equal(f.value.value.publicationVersion, "43");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "43");
+    await f.render({ resourceKey: home, loader }, { bootstrap: older });
+    assert.equal(f.value.value.marker, "current");
+    assert.equal(f.cache.peek(oldHome), undefined);
     await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 1000, resources: { A: { marker: "newer" } } } },
+      { resourceKey: "manifest", loader },
+      { bootstrap: { createdAt: 1000, resources: { manifest: { publicationVersion: "44" } } } },
     );
-    assert.equal(f.value.value.marker, "newer");
-    assert.equal(f.cache.peek("A").value.marker, "newer");
-    assert.ok(f.renders.every((entry) => entry.value.marker !== "older"));
+    assert.equal(f.value.value.publicationVersion, "44");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "44");
+    assert.ok(f.renders.every((entry) => entry.value.publicationVersion !== "42" && entry.value.marker !== "stale"));
+    assert.equal(loads, 0);
   });
 });
 

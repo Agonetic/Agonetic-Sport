@@ -560,7 +560,7 @@ for (const [name, matches] of Object.entries(SEASONS))
       );
     const options = { club: "t_1", runs: 700 };
     const scenarios = outlookScenarios(matches, options);
-    for (const shift of [0, 0.7, -3, 0.7]) {
+    for (const shift of [0, 0.7, -3]) {
       const expected = plainOutlook(matches, { ...options, shift });
       assert.deepEqual(outlook(matches, { ...options, shift }), expected);
       assert.deepEqual(scenarios.at(shift), expected, `scenario ${shift}`);
@@ -621,16 +621,13 @@ test("any season gives the plain replays' figures, digit for digit", () => {
       plainStakes(matches, options),
       `season ${k}`,
     );
-    assert.deepEqual(
-      outlook(matches, future),
-      plainOutlook(matches, future),
-      `season ${k}, outlook`,
-    );
+    const expected = plainOutlook(matches, future);
+    assert.deepEqual(outlook(matches, future), expected, `season ${k}, outlook`);
     const scenarios = outlookScenarios(matches, { club, official, runs, seed });
-    for (const shift of [future.shift, -future.shift, 0])
+    for (const shift of new Set([future.shift, -future.shift, 0]))
       assert.deepEqual(
         scenarios.at(shift),
-        outlook(matches, { ...future, shift }),
+        shift === future.shift ? expected : outlook(matches, { ...future, shift }),
         `season ${k}, scenario ${shift}`,
       );
   }

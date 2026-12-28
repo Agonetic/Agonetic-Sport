@@ -44,9 +44,7 @@ test("secondary-nav: smooth scroll down sticks under topbar then triggers takeov
   assert.deepEqual({ stuck: beforeHandoff.stuck, takeover: beforeHandoff.takeover }, { stuck: true, takeover: false });
   assert.deepEqual({ stuck: handoff.stuck, takeover: handoff.takeover }, { stuck: true, takeover: true });
   assert.deepEqual({ stuck: deep.stuck, takeover: deep.takeover }, { stuck: true, takeover: true });
-});
-
-test("secondary-nav: fast wheel flick down engages takeover immediately", () => {
+  // A fast wheel flick skips the gradual handoff and engages takeover at once.
   const [, jumped] = runSteps(320, [0, 520]);
   assert.equal(jumped.takeover, true);
   assert.equal(jumped.stuck, true);

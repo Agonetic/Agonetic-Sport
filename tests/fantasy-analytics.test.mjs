@@ -195,40 +195,24 @@ const fixture = (id, round_name, time_utc, home, away, score_home = null, score_
   home_team: { id: `t_${home}`, name: home }, away_team: { id: `t_${away}`, name: away },
 });
 
-test("#5 estimateLiveFantasyFromVega scores live goals/assists/CS/cards", () => {
+test("#5 estimateLiveFantasyFromVega does not award a clean sheet when the score is unknown", () => {
   const squad = {
     gameweek: 16,
     players: [
-      { externalId: "1", name: "Kylian Mbappé", webName: "Mbappé", position: "F", isCaptain: true, isBench: false, vegaPlayerId: "p_km", vegaTeamId: "t_rma" },
-      { externalId: "2", name: "Bench Def", webName: "Def", position: "D", isCaptain: false, isBench: true, vegaPlayerId: "p_def", vegaTeamId: "t_rma" },
+      { externalId: "2", name: "Bench Def", position: "D", isBench: true, vegaPlayerId: "p_def", vegaTeamId: "t_rma" },
     ],
   };
   const clubFixtures = new Map([["t_rma", fixture("m_live1", null, "2026-12-20T20:00:00Z", "rma", "sev")]]);
-  const live = (score) =>
-    estimateLiveFantasyFromVega({
-      providerId: "laliga_fantasy",
-      squad,
-      clubFixtures,
-      liveScores: {
-        m_live1: {
-          status: "in_play",
-          minute: 68,
-          score,
-          events: [
-            { seq: 1, type: "goal", player: "p_km", relatedPlayer: "p_def", period: "first_half", cancelled: false },
-            { seq: 2, type: "yellow_card", player: "p_def", relatedPlayer: null, period: "second_half", cancelled: false },
-          ],
-        },
-      },
-    });
-  const won = live({ home: 2, away: 0 });
-  assert.equal(won.isLive, true);
-  assert.equal(won.playingCount, 1);
-  // Mbappé: 2 (68m) + 4 (F goal) = 6 * 2 (captain) = 12
-  assert.equal(won.liveTotal, 12);
-  // Bench Def: 2 (68m) + 3 (assist) + 4 (CS) - 1 (YC) = 8
-  assert.equal(won.benchTotal, 8);
-  assert.equal(live({ home: null, away: null }).benchTotal, 4, "no clean sheet from a score nobody knows");
+  const live = estimateLiveFantasyFromVega({
+    providerId: "laliga_fantasy",
+    squad,
+    clubFixtures,
+    liveScores: {
+      m_live1: { status: "in_play", minute: 68, score: { home: null, away: null }, events: [] },
+    },
+  });
+  assert.equal(live.benchTotal, 2, "minutes count, but an unknown score gives no clean sheet");
+  assert.deepEqual([live.liveTotal, live.playingCount], [0, 0], "the bench stays out of the starting total");
 });
 
 test("#5 a club's match is the one in play, else its match of the current matchday, else its next one", () => {
@@ -373,20 +357,15 @@ test("the market finds a player whose name is written without ł, ı or đ", () 
   assert.equal(found("Đorđe", "AFC Bournemouth"), "Dorde Petrovic");
 });
 
-test("the market tells two namesakes apart by their club, Nott'm Forest included", () => {
-  const found = inMarket([
-    { name: "Elliot Anderson", webName: "Anderson", clubName: "Nott'm Forest" },
-    { name: "Mikael Anderson", webName: "Anderson", clubName: "Fulham" },
-  ]);
-  assert.equal(found("E. Anderson", "Nottingham Forest"), "Elliot Anderson");
-  assert.equal(found("M. Anderson", "Fulham"), "Mikael Anderson");
-});
-
 test("the market tells two namesakes apart between the two Manchester clubs", () => {
   const found = inMarket([
     { name: "Bernardo Mota Veiga de Carvalho e Silva", webName: "Silva", clubName: "Man City" },
     { name: "Thiago Silva", webName: "Silva", clubName: "Man Utd" },
+    { name: "Elliot Anderson", webName: "Anderson", clubName: "Nott'm Forest" },
+    { name: "Mikael Anderson", webName: "Anderson", clubName: "Fulham" },
   ]);
   assert.equal(found("B. Silva", "Manchester City FC"), "Bernardo Mota Veiga de Carvalho e Silva");
   assert.equal(found("T. Silva", "Manchester United FC"), "Thiago Silva");
+  assert.equal(found("E. Anderson", "Nottingham Forest"), "Elliot Anderson");
+  assert.equal(found("M. Anderson", "Fulham"), "Mikael Anderson");
 });

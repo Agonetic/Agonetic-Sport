@@ -61,15 +61,6 @@ function site(at, start = performance.now()) {
 }
 const seen = () => ({ skeletons: [], tries: 0 });
 
-test("PD-1: a page whose code comes 100 ms after its skeleton is drawn then, once", async (t) => {
-  const at = seen();
-  drawn(t, site(at)("a", 100));
-  await wait(450);
-  assert.equal(at.a.length, 1);
-  assert.ok(at.a[0] < 220, `drawn after ${Math.round(at.a[0])} ms`);
-  assert.equal(at.tries, 2, "the skeleton, then the page: the router is asked once");
-});
-
 test("PD-2: a page that takes longer than 300 ms is not asked for: drawn by React, as before", async (t) => {
   const at = seen();
   drawn(t, site(at)("a", 400));
@@ -109,16 +100,18 @@ test("PD-4: another page opened during the skeleton: that one is drawn, once, an
   assert.deepEqual(errors, []);
 });
 
-test("PD-5: an open page, its state and its effects are left alone", async (t) => {
+test("PD-1, PD-5: an early page is drawn once and keeps its state and effects", async (t) => {
   const at = seen(), to = site(at);
   let draws = 0;
-  const { page } = drawn(t, to("a", 60, () => { draws++; return h("p"); }));
-  await wait(200);
+  const { page } = drawn(t, to("a", 100, () => { draws++; return h("p"); }));
+  await wait(250);
   assert.equal(at.a.length, 1);
+  assert.ok(at.a[0] < 220, "drawn after " + Math.round(at.a[0]) + " ms");
+  assert.equal(at.tries, 2, "the skeleton, then the page");
   const before = draws;
   await wait(200);
   assert.equal(draws, before);
-  page.render(to("a", 60));
+  page.render(to("a", 100));
   await wait(60);
   assert.equal(at.a.length, 1);
 });

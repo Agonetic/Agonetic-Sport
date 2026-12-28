@@ -24,6 +24,11 @@ test("BT-2 following the plan is worth at least any single plan", () => {
     for (let minute = 0; minute < 96; minute += 7) for (let diff = -3; diff <= 3; diff++)
       for (const plan of PLANS) assert.ok(b.best(minute, diff).value >= b.kept(plan, minute, diff).value - 1e-12, `${worth} ${minute} ${diff} ${plan}`);
   }
+  const redCards = make({ reds: [1, 1] });
+  for (const minute of [0, 45, 90, 97]) for (let diff = -8; diff <= 8; diff++) {
+    near(redCards.best(minute, diff).chances.reduce((x, y) => x + y, 0), 1);
+    for (const plan of PLANS) near(redCards.kept(plan, minute, diff).chances.reduce((x, y) => x + y, 0), 1);
+  }
 });
 
 test("BT-2 behind late in the game one opens up, ahead one closes", () => {
@@ -45,12 +50,4 @@ test("BT-4 a draw is worth a third in a league, half in a tie", () => {
   const chances = make().kept("usual", 70, 0).chances;
   near(make().kept("usual", 70, 0).value, 3 * chances[0] + chances[1], 1e-12);
   near(make({ worth: "cup" }).kept("usual", 70, 0).value, chances[0] + chances[1] / 2, 1e-12);
-});
-
-test("BT-6 the chances add up to one, for every plan", () => {
-  const b = make({ reds: [1, 1] });
-  for (const minute of [0, 45, 90, 97]) for (let diff = -8; diff <= 8; diff++) {
-    near(b.best(minute, diff).chances.reduce((x, y) => x + y, 0), 1);
-    for (const plan of PLANS) near(b.kept(plan, minute, diff).chances.reduce((x, y) => x + y, 0), 1);
-  }
 });

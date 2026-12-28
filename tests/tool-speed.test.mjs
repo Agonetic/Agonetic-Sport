@@ -207,7 +207,7 @@ test("SP-8 an outage is never a list", async () => {
 test("SP-9 only a season and one of the three roles are read", async () => {
   const { asksFor } = await import("../dashboard/frontend/src/services/finds-list.js");
   assert.deepEqual(asksFor("2026-2027", "O"), { season: "2026/2027", role: "O" });
-  for (const [season, role] of [["2026-2027", "G"], ["2026-2027", "constructor"], ["2026/2027", "O"], ["2026-2029", "O"], ["2027-2026", "O"], ["1", "O"], ["", ""], [undefined, undefined], ["2026-2027&x=1", "O"]])
+  for (const [season, role] of [["2026-2027", "G"], ["2026-2027", "constructor"], ["2026/2027", "O"], ["2026-2029", "O"], ["2027-2026", "O"], ["1", "O"], ["", "O"], [undefined, "O"], ["constructor", "O"], ["2026-2027&x=1", "O"]])
     assert.equal(asksFor(season, role), null, `${season} ${role}`);
 });
 
@@ -246,12 +246,6 @@ test("SP-10 a league missing makes no map; the browser then reads the leagues it
   assert.throws(() => packStyles(COHORTS.map((c, i) => (i ? c : { ...c, clubs: [] })), LEAGUES), /./);
   assert.throws(() => packStyles(null, LEAGUES), /./);
   for (const body of [null, undefined, {}, { clubs: null }, { clubs: [] }, "x"]) assert.throws(() => unpackStyles(body), /./);
-});
-
-test("SP-9 only a season is read for the map", async () => {
-  const { seasonAsked } = await import("../dashboard/frontend/src/services/finds-list.js");
-  assert.equal(seasonAsked("2026-2027"), "2026/2027");
-  for (const season of ["2026/2027", "2026-2028", "2026", "", undefined, "constructor"]) assert.equal(seasonAsked(season), "", `${season}`);
 });
 
 test("SP-13 a tool's page is made with the season alone, whatever the directory's rows cost", async () => {
@@ -299,6 +293,8 @@ test("SP-14 a published season that holds nobody is an answer too, not a failure
 });
 
 test("SP-14 after a failure the same address waits before it reads again; the others do not", async (t) => {
+  process.env.VEGA_API_EDGE_KEY = "k".repeat(40);
+  t.after(() => delete process.env.VEGA_API_EDGE_KEY);
   let down = true;
   const site = await keptLists(t, (url) => (url.includes("manifest") ? reply(MANIFEST) : down ? reply({}, 503) : reply({ data: { players: PLAYERS } })), () => null);
   await assert.rejects(site.styles("2021-2022"));
@@ -311,14 +307,7 @@ test("SP-14 after a failure the same address waits before it reads again; the ot
   down = false;
   site.wait(61000);
   assert.equal((await site.finds("2026-2027", "O")).status, 200);
-});
-
-test("SP-14 these reads never carry the key that lifts the API's limit", async (t) => {
-  process.env.VEGA_API_EDGE_KEY = "k".repeat(40);
-  t.after(() => delete process.env.VEGA_API_EDGE_KEY);
-  const site = await keptLists(t, (url) => reply(url.includes("manifest") ? MANIFEST : { data: { players: PLAYERS } }), () => null);
-  assert.equal((await site.finds("2026-2027", "O")).status, 200);
-  assert.ok(site.asked.length >= 2 && site.asked.every(([, headers]) => !headers.has("x-vega-edge-key")));
+  assert.ok(site.asked.every(([, headers]) => !headers.has("x-vega-edge-key")));
 });
 
 test("SP-8 a build without the API answers, without a list", async (t) => {

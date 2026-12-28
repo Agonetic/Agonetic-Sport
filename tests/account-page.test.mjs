@@ -21,21 +21,6 @@ import fr from "../dashboard/frontend/src/i18n/messages/fr.js";
 
 const syncNote = (sync, syncOn) => localizeSyncNote(sync, syncOn, (key) => fr[key]);
 
-test("C2 a credential account has a password; Google alone has none", () => {
-  assert.equal(
-    hasPassword({ data: [{ providerId: "credential", accountId: "x" }] }),
-    true,
-  );
-  assert.equal(
-    hasPassword({
-      data: [{ providerId: "google" }, { providerId: "credential" }],
-    }),
-    true,
-  );
-  assert.equal(hasPassword({ data: [{ providerId: "google" }] }), false);
-  assert.equal(hasPassword({ data: [] }), false);
-});
-
 test("C2 an error, a missing or a strange answer is unknown: the row stays hidden", () => {
   for (const answer of [
     undefined,
@@ -142,6 +127,10 @@ test("authProviders extracts deduplicated providers alongside password flag", ()
   assert.deepEqual(authProviders({ data: [{ providerId: "google" }] }), {
     hasPassword: false,
     providers: ["google"],
+  });
+  assert.deepEqual(authProviders({ data: [] }), {
+    hasPassword: false,
+    providers: [],
   });
   assert.deepEqual(authProviders({ error: { status: 500 } }), {
     hasPassword: null,

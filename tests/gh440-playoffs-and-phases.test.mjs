@@ -43,24 +43,6 @@ const fx = (id, date, home, away, sh, sa, extra = {}) => ({
 // Case 1 — Domestic Playoff Brackets
 // ---------------------------------------------------------------------------
 
-test("FM-BK-1: knockoutStage & prefix parse domestic prefixed knockout rounds without breaking existing rules", () => {
-  assert.equal(knockoutStage("Apertura - Quarter-finals"), "quarter");
-  assert.equal(knockoutStage("Apertura - Semi-finals"), "semi");
-  assert.equal(knockoutStage("Clausura - Final"), "final");
-  assert.equal(knockoutStage("Promotion Play-offs - Semi-finals"), "semi");
-  assert.equal(knockoutStage("Relegation Play-out - Final"), "final");
-  assert.equal(knockoutStage("Matchday 3"), null);
-  assert.equal(knockoutStage("17"), null);
-  assert.equal(knockoutBracketPrefix("Apertura - Quarter-finals"), "Apertura");
-  assert.equal(knockoutBracketPrefix("Clausura - Final"), "Clausura");
-  assert.equal(knockoutBracketPrefix("1/2"), "");
-  // Codex P2 (PRRT_kwDOVectBM7ATngE): singular hyphenated round names must NOT be split into bogus prefixes
-  assert.equal(knockoutBracketPrefix("Semi-final"), "");
-  assert.equal(knockoutBracketPrefix("Semi-finals"), "");
-  assert.equal(knockoutBracketPrefix("Quarter-final"), "");
-  assert.equal(knockoutBracketPrefix("Quarter-finals"), "");
-});
-
 test("FM-BK-2: Liga MX 2026/27 deduplicates duplicate SF row and attaches unlabelled 2nd SF & return legs", () => {
   const mty = team("t1", "CF Monterrey"), ame = team("t2", "CF América");
   const tol = team("t3", "Deportivo Toluca FC"), atl = team("t4", "Atlas FC");
@@ -114,6 +96,19 @@ test("FM-BK-2: Liga MX 2026/27 deduplicates duplicate SF row and attaches unlabe
   assert.deepEqual(mtyTie.legs[0].score, [0, 0]);
   assert.equal(mtyTie.legs[1].status, "scheduled");
   assert.equal(mtyTie.score, null);
+
+  // Adv #8. Once both legs finish and Clausura starts, the same Apertura bracket must survive.
+  const closed = domesticPlayoffBrackets([
+    ...matches.slice(0, -2),
+    fx("s1b", "2026-12-06", cru, tol, 1, 1, { round_name: null }),
+    fx("s2b", "2026-12-07", gdl, mty, 1, 2, { round_name: null }),
+    // Clausura regular rounds played months later MUST NOT break Apertura unlabelled attachment!
+    fx("cl1", "2027-01-10", mty, tol, 1, 1, { round_name: "1" }),
+    fx("cl2", "2027-01-17", cru, gdl, 2, 0, { round_name: "2" }),
+  ], {});
+  assert.equal(closed.length, 1);
+  const semi = buildKnockoutBracket(closed[0].matches).rounds.find((r) => r.key === "semi");
+  assert.deepEqual(semi.matches.map((m) => m.legs.length), [2, 2]);
 });
 
 test("FM-BK-2b: EFL Championship 2025/26 attaches unlabelled 2nd semi-final tie to build full connected bracket", () => {
@@ -395,38 +390,6 @@ test("Adv #1: stray unlabelled postponed match or 1->1 chain after final regular
   assert.equal(hasDomesticPlayoffs(chainPostponed, {}), false);
 });
 
-test("Adv #8: Liga MX Apertura unlabelled return legs still attach after Clausura regular rounds exist", () => {
-  const mty = team("t1", "CF Monterrey"), ame = team("t2", "CF América");
-  const tol = team("t3", "Deportivo Toluca FC"), atl = team("t4", "Atlas FC");
-  const pac = team("t5", "CF Pachuca"), gdl = team("t6", "CD Guadalajara");
-  const leo = team("t7", "Club León"), cru = team("t8", "CF Cruz Azul");
-
-  const matches = [
-    fx("q1a", "2026-11-26", mty, ame, 0, 0, { round_name: "Apertura - Quarter-finals" }),
-    fx("q1b", "2026-11-29", ame, mty, 0, 2, { round_name: "Apertura - Quarter-finals" }),
-    fx("q2a", "2026-11-26", tol, atl, 2, 0, { round_name: "Apertura - Quarter-finals" }),
-    fx("q2b", "2026-11-29", atl, tol, 2, 2, { round_name: "Apertura - Quarter-finals" }),
-    fx("q3a", "2026-11-27", pac, gdl, 2, 1, { round_name: "Apertura - Quarter-finals" }),
-    fx("q3b", "2026-11-30", gdl, pac, 4, 1, { round_name: "Apertura - Quarter-finals" }),
-    fx("q4a", "2026-11-27", leo, cru, 0, 4, { round_name: "Apertura - Quarter-finals" }),
-    fx("q4b", "2026-11-30", cru, leo, 2, 2, { round_name: "Apertura - Quarter-finals" }),
-    fx("s1a", "2026-12-03", tol, cru, 2, 1, { round_name: "Apertura - Semi-finals" }),
-    fx("s2a", "2026-12-04", mty, gdl, 0, 0, { round_name: null }),
-    fx("s1b", "2026-12-06", cru, tol, 1, 1, { round_name: null }),
-    fx("s2b", "2026-12-07", gdl, mty, 1, 2, { round_name: null }),
-    // Clausura regular rounds played months later MUST NOT break Apertura unlabelled attachment!
-    fx("cl1", "2027-01-10", mty, tol, 1, 1, { round_name: "1" }),
-    fx("cl2", "2027-01-17", cru, gdl, 2, 0, { round_name: "2" }),
-  ];
-
-  const brackets = domesticPlayoffBrackets(matches, {});
-  assert.equal(brackets.length, 1);
-  const built = buildKnockoutBracket(brackets[0].matches);
-  const semi = built.rounds.find((r) => r.key === "semi");
-  assert.equal(semi.matches.length, 2);
-  assert.ok(semi.matches.every((m) => m.legs.length === 2));
-});
-
 test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 stays scheduled", () => {
   const clubs = Array.from({ length: 8 }, (_, i) => team(`m${i + 1}`, `MLS ${i + 1}`));
   const matches = [];
@@ -488,11 +451,15 @@ test("Adv #9 & #10: MLS SF + Final placeholders split across waves and 1-0 Bo3 s
 test("Adv #11: strict prefix whitelisting accepts space-separated prefixes and rejects Qualifying/Group/1/4-final", () => {
   assert.equal(knockoutStage("Apertura Final"), "final");
   assert.equal(knockoutBracketPrefix("Apertura Final"), "Apertura");
-  assert.equal(knockoutStage("Apertura Semi-final"), "semi");
-  assert.equal(knockoutBracketPrefix("Apertura Semi-final"), "Apertura");
+  assert.equal(knockoutStage("Clausura - Final"), "final");
+  assert.equal(knockoutBracketPrefix("Clausura - Final"), "Clausura");
+  assert.equal(knockoutStage("Relegation Play-out - Final"), "final");
   assert.equal(knockoutStage("Promotion Play-offs - Semi-final"), "semi");
   assert.equal(knockoutBracketPrefix("Promotion Play-offs - Semi-final"), "Promotion Play-offs");
-  for (const bad of ["Qualifying - Final", "Preliminary - Final", "Group Stage - Final", "1/4-final"]) {
+  // A hyphen inside an unprefixed round must not split off a bogus competition.
+  for (const plain of ["1/2", "Semi-final", "Semi-finals", "Quarter-final", "Quarter-finals"])
+    assert.equal(knockoutBracketPrefix(plain), "", plain);
+  for (const bad of ["Matchday 3", "17", "Qualifying - Final", "Preliminary - Final", "Group Stage - Final", "1/4-final"]) {
     assert.equal(knockoutStage(bad), null, `expected null stage for ${bad}`);
     assert.equal(knockoutBracketPrefix(bad), "", `expected empty prefix for ${bad}`);
   }

@@ -93,12 +93,14 @@ test("an upcoming match draws its preview and its strip at once, when the foreca
     { forecast: SETTLED, context: PENDING, open: true },
     { forecast: PENDING, context: SETTLED, open: true },
   ]) {
-    const { preview, strip } = await heldPreview(state);
+    const { preview, strip, askedByPreview } = await heldPreview(state);
     // The loading mark the panel keeps its height on, and nothing of the preview yet.
     assert.match(preview, /data-page-loading=""/);
     assert.doesNotMatch(preview, /data-preview/);
     assert.match(strip, /data-reserved/);
     assert.doesNotMatch(strip, /data-strip/);
+    if (state.forecast === PENDING && state.context === PENDING)
+      assert.deepEqual([...askedByPreview].sort(), ["absences", "context", "forecast", "insights", "odds", "probability"]);
   }
   for (const state of [
     { forecast: SETTLED, context: SETTLED, open: true },
@@ -125,11 +127,6 @@ test("the preview waits for its insights, which decide how its style card opens;
     { ...waiting, open: false },
   ])
     assert.match((await heldPreview(state)).preview, /data-preview/);
-});
-
-test("the preview's reads all leave from the first render, none later for being waited on", async () => {
-  const { askedByPreview } = await heldPreview({ forecast: PENDING, context: PENDING, insights: PENDING, open: true });
-  assert.deepEqual([...askedByPreview].sort(), ["absences", "context", "forecast", "insights", "odds", "probability"]);
 });
 
 async function kpis(state) {

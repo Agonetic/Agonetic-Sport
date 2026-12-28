@@ -103,13 +103,8 @@ class ZonesTest(unittest.TestCase):
         # Shared curated JSON/JS read by vega.sources.curated (used by worker + panna):
         for path in ("dashboard/shared/cup-logos.json", "dashboard/shared/league-rules.json", "dashboard/shared/player-aliases.js"):
             with self.subTest(curated_shared=path):
-                self.assertTrue({"site", "python", "panna", "deploy", "image"} <= needed(path), needed(path))
-
-    def test_a3_pure_ui_services_and_hooks_run_only_the_site(self):
-        for path in ("dashboard/frontend/src/services/match-nav.js", "dashboard/frontend/src/services/home-upcoming.js",
-                     "dashboard/frontend/src/hooks/useSeason.js"):
-            with self.subTest(path):
-                self.assertEqual(needed(path), {"site"})
+                zones = needed(path)
+                self.assertTrue({"site", "python", "panna", "deploy", "image"} <= zones, zones)
 
     def test_a4_site_service_imported_by_embedded_python_test_runs_python(self):
         # Codex P2 on PR #301: ServedHistoryTest in test_transfermarkt_history.py imports career-moves.js
@@ -119,6 +114,10 @@ class ZonesTest(unittest.TestCase):
     def test_a5_frontend_i18n_server_config_and_routes_run_site_only(self):
         # FM-CI-1 (GH #461): pure-frontend files outside the old SITE_ONLY allowlist never trigger backend jobs.
         pure_frontend = (
+            "dashboard/frontend/src/components/MatchNav.jsx",
+            "dashboard/frontend/src/services/match-nav.js",
+            "dashboard/frontend/src/services/archive.js",
+            "dashboard/frontend/src/hooks/useSeason.js",
             "dashboard/frontend/src/i18n/messages/en.js",
             "dashboard/frontend/src/i18n/messages/fr.js",
             "dashboard/frontend/src/i18n/engine.js",
@@ -146,15 +145,7 @@ class ZonesTest(unittest.TestCase):
         )
         for path in pure_frontend:
             with self.subTest(path):
-                self.assertEqual(needed(path), {"site"}, f"{path} leaked into backend: {needed(path)}")
-
-    def test_a6_matchnav_and_bare_filenames_never_leak_across_trees(self):
-        # FM-CI-3 (GH #461): MatchNav.jsx and dashboard/frontend/src/services/archive.js are pure frontend;
-        # EVIDENCE.md and docs README.md are pure docs notes and must trigger nothing.
-        self.assertEqual(needed("dashboard/frontend/src/components/MatchNav.jsx"), {"site"})
-        self.assertEqual(needed("dashboard/frontend/src/services/archive.js"), {"site"})
-        self.assertEqual(needed("docs/audits/2026-12-06/preuves/gh450-alerts-anti-flap/EVIDENCE.md"), set())
-        self.assertEqual(needed("docs/audits/2026-11-17/README.md"), set())
+                self.assertEqual(needed(path), {"site"}, path)
 
     def test_b_the_read_api_runs_its_suites_the_python_ones_and_the_deploy_s(self):
         self.assertEqual(needed("backend/api/src/routes/home.mjs"), {"python", "deploy", "api", "package"})
@@ -170,7 +161,8 @@ class ZonesTest(unittest.TestCase):
         self.assertEqual(sorted(shared), ["archive_fixtures", "cup_samples", "template_base", "test_open_matchday"])
         for name in shared:
             with self.subTest(name):
-                self.assertTrue({"python", "api"} <= needed(f"backend/tests/{name}.py"), needed(f"backend/tests/{name}.py"))
+                zones = needed(f"backend/tests/{name}.py")
+                self.assertTrue({"python", "api"} <= zones, zones)
 
     def test_d_the_worker_runs_the_python_and_panna_suites_not_the_api_s_nor_the_deploy_s(self):
         self.assertEqual(needed("backend/vega/worker.py"), {"python", "panna", "image"})
@@ -199,30 +191,24 @@ class ZonesTest(unittest.TestCase):
             "backend/account/package.json",
             "infra/aws/alerts.yaml",
             "infra/aws/alerts-edge.yaml",
-            "backend/vega/award.py",
             "backend/tests/fixtures/cfn-handlers.json",
             "backend/tests/fixtures/openligadb/dfb-2026.json",
-            "backend/tests/fixtures/match_m_08LEIz/events.json",
-            "backend/ci/durations.json",
         ):
             with self.subTest(path):
-                self.assertNotIn("site", needed(path), f"{path} should not trigger site: {needed(path)}")
+                self.assertNotIn("site", needed(path), path)
 
     def test_d4_panna_zone_isolation_and_ast_import_contract(self):
         # FM-CI-5 (GH #461): non-Panna backend edits must skip the ~1,120s PannaData suite.
         for path in (
             "infra/aws/alerts.yaml",
             "infra/aws/api.yaml",
-            "backend/api/src/routes/home.mjs",
             "backend/account/src/front.mjs",
-            "backend/vega/award.py",
-            "backend/vega/live/ingestor.py",
             "backend/vega/artwork.py",
             "backend/tests/test_alerts.py",
             "backend/tests/test_deploy_flow.py",
         ):
             with self.subTest(non_panna=path):
-                self.assertNotIn("panna", needed(path), f"{path} should not trigger panna: {needed(path)}")
+                self.assertNotIn("panna", needed(path), path)
         # Panna-only test edits run ONLY panna.
         for path in ("backend/tests/test_panna_phase3_and_track3_e2e.py", "backend/tests/test_reep_bridge_e2e.py"):
             with self.subTest(panna_test_only=path):
@@ -275,7 +261,8 @@ class ZonesTest(unittest.TestCase):
 
     def test_f_a_deploy_file_runs_the_deploy_s_suites(self):
         for path in ("infra/aws/deploy.sh", "infra/aws/run_lock.py", "backend/vega/migrate.py", "backend/Dockerfile",
-                     ".github/workflows/deploy.yml", "backend/tests/test_deploy_flow.py", "backend/tests/deploy_repo.py"):
+                     ".github/workflows/deploy.yml", "backend/tests/test_deploy_flow.py", "backend/tests/deploy_repo.py",
+                     "backend/tests/deploy_programs.py"):
             with self.subTest(path):
                 self.assertIn("deploy", needed(path))
         self.assertEqual(needed("infra/aws/deploy.sh") & {"site", "api", "package", "image", "panna"}, set())
@@ -306,7 +293,9 @@ class ZonesTest(unittest.TestCase):
 
     def test_h_notes_nobody_reads_run_nothing(self):
         self.assertEqual(needed("WORKLOG.md", "docs/calculs/09-audit-2026-11/FAILURE_MODES_OPTIMISATIONS.md",
-                                "docs/calculs/09-audit-2026-11/reviews/ci-zones.txt"), set())
+                                "docs/calculs/09-audit-2026-11/reviews/ci-zones.txt",
+                                "docs/audits/2026-12-06/preuves/gh450-alerts-anti-flap/EVIDENCE.md",
+                                "docs/audits/2026-11-17/README.md"), set())
 
     def test_h2_a_file_a_test_reads_by_name_runs_that_test_s_suite(self):
         # Astra's review of #247 (fddd7fd): genuine named test inputs still trigger their suites.
@@ -321,7 +310,8 @@ class ZonesTest(unittest.TestCase):
         }
         for path, zones in cases.items():
             with self.subTest(path):
-                self.assertTrue(zones <= needed(path), needed(path))
+                found = needed(path)
+                self.assertTrue(zones <= found, found)
 
     def test_h2b_a_shared_fixture_runs_backend_suites_that_read_fixtures(self):
         # Codex's review of #247 (af2b636): match-families.test.mjs reads match_m_08LEIz/${name}, a path no literal names.
@@ -444,14 +434,27 @@ class ZonesTest(unittest.TestCase):
         self.assertEqual(len({lanes.container(n) for n in range(1, lanes.LANES + 1)}), lanes.LANES)
         kept = {name: getattr(lanes, name) for name in ("wait_ready", "environment", "command")}
         self.addCleanup(lambda: [setattr(lanes, name, value) for name, value in kept.items()])
-        lanes.wait_ready, lanes.environment = lambda lane: None, lambda part, lane, count: dict(os.environ)
+        lanes.wait_ready = lambda lane: None
+        lanes.environment = lambda part, lane, count: {**os.environ, "TEST_LANE": str(lane)}
         for codes, expected in (((0, 0, 0), 0), ((0, 3, 0), 1)):
-            lanes.command = lambda part, lane, count, codes=codes: [sys.executable, "-c", f"print('output {lane}'); raise SystemExit({codes[lane - 1]})"]
+            lanes.command = lambda part, lane, count, codes=codes: [sys.executable, "-c",
+                f"import os; print('output {lane}', os.environ['TEST_LANE']); raise SystemExit({codes[lane - 1]})"]
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(lanes.run("python-1", 3), expected)
             for n in (1, 2, 3):
-                self.assertIn(f"output {n}", out.getvalue())
+                self.assertIn(f"output {n} {n}", out.getvalue())
         self.assertRegex(out.getvalue(), r"::error::lane 2/3 of python-1: exit 3")
+
+        # A failed setup must stop the job before it leaves any suite running unattended.
+        def prepare(part, lane, count):
+            if lane == 2:
+                raise SystemExit("setup failed")
+            return dict(os.environ)
+
+        lanes.environment = prepare
+        lanes.command = lambda *args: self.fail("a suite started before its peers were ready")
+        with self.assertRaisesRegex(SystemExit, "setup failed"):
+            lanes.run("python-1", 3)
 
     def test_i6_durations_reads_a_ci_log(self):
         log = [
@@ -614,26 +617,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("parts: ${{ steps.zones.outputs.parts }}", CI)
         self.assertIn("part: ${{ fromJSON(needs.changes.outputs.parts) }}", CI)
         self.assertIn("if: needs.changes.outputs.parts != '[]'", CI)
-        self.assertNotIn("matrix.suite", CI)
         self.assertIn("if: startsWith(matrix.part, 'deploy-')", CI)
         for zone in ("site", "infra", "image", "package"):
             self.assertIn(f"if: needs.changes.outputs.{zone} == 'true'", CI)
+        site = re.split(r"^  [\w-]+:", CI.split("\n  site:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+        self.assertLess(site.index("run: bun run build\n"), site.index("run: python3 tests/support/bundle_budget.py dashboard/frontend/.next\n"))
         self.assertIn("run: python backend/ci/lanes.py ${{ matrix.part }}", CI)
         self.assertEqual(set(json.loads(re.search(r'suites=(\[.*\])', changed_suites.outputs(set(changed_suites.ZONES))).group(1))),
                          set(changed_suites.SUITES))
 
-    def test_k_ci_yml_dead_triggers_conditional_setup_and_guards(self):
-        # #205: dead legacy branch pattern removed.
-        self.assertNotIn("claude/v2-", CI)
-        # Conditional heavy setup: npm ci skipped on deploy-* and panna-*.
-        self.assertIn("panna-[0-9]+", CI)
-        self.assertRegex(CI, r"startsWith\(matrix\.part,\s*'panna-'\)")
-        self.assertIn("--suite", CI)
-        self.assertIn("shared_preload_libraries=pg_stat_statements", lanes.INITDB_ARGS)
-        # #209: shellcheck and Lambda ZIP size budget.
         self.assertIn("shellcheck", CI)
-        # #200: Docker Buildx GHA layer cache in image job.
-        self.assertIn("type=gha", CI)
 
     def test_l_test_databases_supports_suite_filtering(self):
         import test_databases
@@ -663,10 +656,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertTrue(files, f"{name} runs nothing")
             seen.update(files)
         self.assertEqual(seen, Counter(all_files))
-        # 100% isolated per-file template cloning in context.mjs (no shared mutable DB marker).
+        # Each file can use the template prepared by the API runner.
         ctx_src = (ROOT / "backend/api/test/context.mjs").read_text()
         self.assertIn("VEGA_API_SEED_KEY", ctx_src)
-        self.assertNotIn("VEGA_API_SEED_MARKER", ctx_src)
         # Measured balance across api shards (< 1.25x mean).
         weights = json.loads(python_suites.DURATIONS.read_text())
         units = [f"api/{f.name}" for f in all_files]
@@ -727,13 +719,20 @@ class WorkflowTest(unittest.TestCase):
         # did not hold test_worker (Codex's review of #668).
         import test_databases
 
+        # Locate all four modules in one traversal of the matrix.
+        places = []
+        for i in range(1, changed_suites.PARTS["python"] + 1):
+            part = f"python-{i}"
+            chosen = list(python_suites.tests(python_suites.part(part)))
+            for n in range(1, lanes.LANES + 1):
+                lane = (n, lanes.LANES)
+                modules = {t.id().split(".", 1)[0] for t in python_suites.lane(chosen, lane)}
+                places.append((part, lane, modules))
         for module, key in (("test_missed_matches", "VEGA_V2_WORKER_TEST_DSN"), ("test_dfb_periods", "VEGA_V2_SNAPSHOTS_TEST_DSN"),
                             ("test_worker", "VEGA_V2_WORKER_TEST_DSN"), ("test_ml_registry", "VEGA_V2_AGG_TEST_DSN")):
             with self.subTest(module):
                 self.assertIn(key, test_databases.named(ROOT / "backend/tests" / f"{module}.py"))
-                (place,) = [(part, (n, lanes.LANES)) for part in (f"python-{i}" for i in range(1, changed_suites.PARTS["python"] + 1))
-                            for chosen in [list(python_suites.tests(python_suites.part(part)))] for n in range(1, lanes.LANES + 1)
-                            if any(t.id().startswith(module + ".") for t in python_suites.lane(chosen, (n, lanes.LANES)))]
+                (place,) = [(part, lane) for part, lane, modules in places if module in modules]
                 self.assertIn(key, test_databases.selected("python", part=place[0]))
                 self.assertIn(key, test_databases.selected("python", part=place[0], lane=place[1]))
 
@@ -764,7 +763,9 @@ class WorkflowTest(unittest.TestCase):
         # Pip & npm caching + per-part DB creation.
         self.assertIn("cache: 'pip'", CI)
         self.assertIn("cache: 'npm'", CI)
+        self.assertIn("--suite", CI)
         self.assertIn("--part", CI)
+        self.assertIn("cache-from: type=gha,scope=worker", CI)
         # Deploy workflow exposes GHA cache runtime credentials before inline docker buildx (DEP-5 / Codex P1).
         deploy_yml = (ROOT / ".github/workflows/deploy.yml").read_text()
         # Both builders must use the Node 24 releases in CI and deployment.
@@ -809,7 +810,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("if:", node_block.group(0))
 
     def test_q_ci_yml_lint_and_vi45_hygiene_guards(self):
-        self.assertIn("ruff check --select E9,F63,F7,F82 backend/ infra/aws/*.py", CI)
+        lint = re.split(r"^  [\w-]+:", CI.split("\n  lint:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+        self.assertIn("ruff check --select E9,F63,F7,F82 backend/ infra/aws/*.py", lint)
+        self.assertIn("run: python3 backend/ci/db_guardrails.py\n", lint)
         self.assertIn("8398d327ee", CI)
         self.assertIn("git ls-files data/ dashboard/data/ dashboard/outputs/", CI)
         self.assertIn("prettier --check", CI)

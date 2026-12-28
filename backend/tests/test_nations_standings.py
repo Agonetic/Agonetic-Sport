@@ -58,8 +58,7 @@ class NationsStandingsTest(unittest.TestCase):
         for _ in range(3):
             expected.random()
         self.assertEqual(rng.getstate(), expected.getstate())
-
-    def test_a_draw_for_each_team_even_when_the_access_list_decides(self):
+        # The access list also decides this tie, but all four clubs still draw.
         rank = {1: 4, 2: 2, 3: 1, 4: 3}
         results = [(h, a, 1, 1) for h in rank for a in rank if h != a]
         rng, expected = random.Random(6), random.Random(6)

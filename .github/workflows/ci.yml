@@ -36,6 +36,11 @@ jobs:
       # A pull request's tested commit is its merge commit (first parent = base); a push to main walks up to 50
       # first-parent commits to diff against the newest verified-green main ancestor (backend/ci/main_base.py).
       - uses: actions/checkout@v7
+        # A stalled fetch held up whole runs for 4–11 minutes. Let checkout retry the transfer
+        # if Git receives less than 1 KiB/s for 45 seconds. Keep the limit off the test steps.
+        env: &checkout-network
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           fetch-depth: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 50 || 2 }}
       # The changed files from git (both sides of a rename); manual runs, forced pushes, a missing verified green
@@ -104,6 +109,7 @@ jobs:
       PYTHONPATH: backend
     steps:
       - uses: actions/checkout@v7
+        env: *checkout-network
       # In the background: the servers start while the next steps install what the suites need.
       - name: Start the lanes' databases
         run: nohup python3 backend/ci/lanes.py start > "$RUNNER_TEMP/databases.log" 2>&1 &
@@ -174,6 +180,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        env: *checkout-network
       # The version dashboard/package.json names (packageManager): it wrote bun.lock.
       - uses: oven-sh/setup-bun@v2
         with: {bun-version: '1.4.4'}
@@ -209,6 +216,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        env: *checkout-network
       - uses: actions/setup-python@v7
         with: {python-version: '3.14'}
       - run: pip install cfn-lint==1.43.0
@@ -233,6 +241,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        env: *checkout-network
       # Exercise the worker runner setup without AWS credentials or a registry login.
       - name: Verify the ECR helper on the deployment architecture
         env:
@@ -273,6 +282,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        env: *checkout-network
       - uses: oven-sh/setup-bun@v2
         with: {bun-version: '1.4.4'}
       - uses: actions/setup-node@v7
@@ -298,6 +308,7 @@ jobs:
     steps:
       # Full history ensures VI-45 ancestor detection catches any pre-rewrite history merge (repo is ~34 MB).
       - uses: actions/checkout@v7
+        env: *checkout-network
         with: {fetch-depth: 0}
       - name: VI-45 repository hygiene (no data dumps or pre-rewrite history)
         run: |

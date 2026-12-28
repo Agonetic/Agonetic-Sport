@@ -336,12 +336,6 @@ class Rows(Base):
         self.assertEqual([self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", i) for i in gone], kept)
         self.again(games)
 
-    def test_04_a_new_round(self):
-        games = [*FIRST, *PLAYED, ("2027-01-09", "Barnet", "Arsenal", None, "3")]
-        self.assertEqual(self.read(games), [])
-        self.assertEqual(self.shown(), sorted(games))
-        self.again(games)
-
 
 class Opta(Base):
     """B. Opta's matches."""
@@ -380,22 +374,6 @@ class Opta(Base):
         self.assertEqual(self.shown(), sorted([*FIRST, *PLAYED, (*tie[:3], (1, 1), "3"), other]))  # its names and round, Opta's score
         self.assertEqual((self.row(mine), self.row(coming)), (("2026-12-12", "finished", 1, 1, "opta"), ("2027-01-09", "not_started", None, None, "opta")))
         self.again(games, ["SCORES_DIFFER"])
-
-    def test_07_the_source_s_own_match_beside_opta_s_goes(self):
-        """Two of them, one not played yet for the source, one with the same score; the file repeats them, or no longer has them."""
-        own = [self.stored(*SECOND[0]), self.stored(*FIRST[1])]
-        kept = [self.beside(SECOND[0], self.club("Bristol Rovers"), "Wycombe Wanderers FC", (2, 0)), self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))]
-        self.seal()
-        games = [*FIRST, *PLAYED]
-        self.assertEqual(self.read(games), [])
-        self.assertEqual(self.shown(), sorted(games))
-        self.assertEqual([self.one("SELECT count(*) FROM core.matches WHERE id = %s", i) for i in (*own, *kept)], [0, 0, 1, 1])
-        self.assertEqual([self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", i) for i in own], kept)
-        from vega.panna.identity_guard import check_snapshot
-        with self.db.transaction():
-            self.db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            self.assertTrue(check_snapshot(self.db)["ok"])
-        self.again(games)
 
     def test_07_three_names_for_one_club(self):
         """Deportivo: the source writes it two ways, Opta a third. What the first read decides, the next one repeats."""
@@ -447,6 +425,12 @@ class Opta(Base):
         self.assertEqual(self.read(games), [])
         self.assertEqual(self.shown(), sorted(games))
         self.assertEqual([self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", i) for i in (own, coming)], kept)
+        # Only the two Opta rows remain, with the frozen identities intact.
+        self.assertEqual([self.one("SELECT count(*) FROM core.matches WHERE id = %s", i) for i in (own, coming, *kept)], [0, 0, 1, 1])
+        from vega.panna.identity_guard import check_snapshot
+        with self.db.transaction():
+            self.db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            self.assertTrue(check_snapshot(self.db)["ok"])
         from vega.worker import elo_due
         self.assertTrue(elo_due(self.db))  # the strengths are worked out again without it
         elo, players, _ = self.night().values()
@@ -586,13 +570,6 @@ class Opta(Base):
         with contextlib.redirect_stdout(out):
             open_matchday.run(self.db, None, "europe", NOW, prepared=({"season": "2627"}, [({"league": "Cup"}, CUP, files([*FIRST, *SECOND]))], None))
         self.assertIn(f"source=open_matchday scope=europe folder={CUP} outcome=left MATCH_HAS_DEPENDENTS=1 held_by=core.matches.attendance", out.getvalue())
-
-    def test_07_something_else_holds_it(self):
-        own = self.stored(*FIRST[1])
-        self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
-        self.db.execute("UPDATE core.matches SET attendance = 4000 WHERE id = %s", (own,))
-        report = self.read([*FIRST, *SECOND])
-        self.assertEqual([code for code, _ in report], ["MATCH_HAS_DEPENDENTS"])
         self.assertEqual(self.row(own), ("2026-11-07", "finished", 0, 2, "open_matchday"))
         self.assertIsNone(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", own))
         self.again([*FIRST, *SECOND], ["MATCH_HAS_DEPENDENTS"])
@@ -630,14 +607,6 @@ class ExtraTime(Base):
     def scores(self, found=None):
         return self.db.execute("""SELECT home_score, away_score, home_score_90, away_score_90, home_score_et, away_score_et, home_penalty_score, away_penalty_score
                                   FROM core.matches WHERE id = %s""", (found or self.opta,)).fetchone()
-
-    def test_01_a_reviewed_tie_is_one_row(self):
-        with self.review():
-            self.assertEqual(self.read([*FIRST, *SECOND]), [])
-            self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
-            self.assertEqual(self.scores(), (3, 3, 2, 2, 3, 3, 4, 5))
-            self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", self.own), self.opta)
-            self.again([*FIRST, *SECOND])
 
     def test_01_neither_club_is_known(self):
         grimsby = self.one("INSERT INTO core.teams(name) VALUES ('Grimsby Town FC') RETURNING id")
@@ -684,8 +653,14 @@ class ExtraTime(Base):
             self.again(PLAYED)
 
     def test_04_opta_s_import_puts_its_score_back(self):
-        with self.review():
-            self.read([*FIRST, *SECOND])
+        # The second review has no matching Opta row. It cannot change that match.
+        with self.review(), self.review(tie=FIRST[0], at_90=(0, 0), score=(9, 9)):
+            self.assertEqual(self.read([*FIRST, *SECOND]), [])
+            self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
+            self.assertEqual(self.scores(), (3, 3, 2, 2, 3, 3, 4, 5))
+            self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", self.own), self.opta)
+            self.again([*FIRST, *SECOND])
+            self.assertEqual(self.row(self.stored(*FIRST[0]))[2:4], (1, 0))
             for games in ([*FIRST, *PLAYED], PLAYED):  # with the tie in the files, then without it
                 self.db.execute("""UPDATE core.matches SET home_score = 2, away_score = 2, home_score_90 = NULL, away_score_90 = NULL, home_score_et = NULL, away_score_et = NULL,
                                      home_penalty_score = NULL, away_penalty_score = NULL, revision = revision + 1 WHERE id = %s""", (self.opta,))
@@ -706,11 +681,6 @@ class ExtraTime(Base):
         self.assertEqual((self.scores()[:4], self.row(self.own)[2:4]), ((2, 2, None, None), (3, 3)))
         self.again([*FIRST, *SECOND], ["SCORES_DIFFER"])
 
-    def test_07_opta_does_not_have_it(self):
-        with self.review(tie=FIRST[0], at_90=(0, 0), score=(9, 9)), self.review():
-            self.read([*FIRST, *SECOND])
-            self.assertEqual(self.row(self.stored(*FIRST[0]))[2:4], (1, 0))
-
     def test_08_the_initials_of_a_club(self):
         tie, other = ("2026-12-01", "TOGB", "Katwijk", (3, 2), "2"), ("2026-12-01", "Quick Boys", "AFC", (1, 6), "2")
         self.read([*FIRST, *SECOND, tie, other], declared=8)
@@ -729,14 +699,6 @@ class ExtraTime(Base):
         self.db.execute("DELETE FROM core.matches WHERE id = %s", (self.opta,))
         self.link(self.TIE, score)
         self.seal()
-
-    def test_09_opta_took_the_row(self):
-        self.alone()
-        with self.review():
-            self.assertEqual(self.read([*FIRST, *SECOND]), [])
-            self.assertEqual(self.scores(self.own), (3, 3, 2, 2, 3, 3, 4, 5))
-            self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
-            self.again([*FIRST, *SECOND])
 
     def test_09_on_another_day_in_the_files(self):
         self.alone()
@@ -766,7 +728,10 @@ class ExtraTime(Base):
     def test_10_opta_writes_again(self):
         self.alone()
         with self.review():
-            self.read([*FIRST, *SECOND])
+            self.assertEqual(self.read([*FIRST, *SECOND]), [])
+            self.assertEqual(self.scores(self.own), (3, 3, 2, 2, 3, 3, 4, 5))
+            self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
+            self.again([*FIRST, *SECOND])
             for score, shown, codes in (((2, 2), (3, 3), []), ((2, 1), (2, 1), ["SCORES_DIFFER"])):  # its score put back, then corrected
                 self.db.execute("""UPDATE core.matches SET home_score = %s, away_score = %s, home_score_90 = NULL, away_score_90 = NULL, home_score_et = NULL, away_score_et = NULL,
                                      home_penalty_score = NULL, away_penalty_score = NULL, revision = revision + 1 WHERE id = %s""", (*score, self.own))
@@ -828,15 +793,6 @@ class Withdrawn(Base):
         for score in (None, (0, 0)):
             self.refused("SNAPSHOT_DROPS_RESULT", [*self.without(self.GONE), (later, *self.GONE[1:3], score, self.GONE[4])])
 
-    def test_10_a_match_abandoned_and_played_again(self):
-        """Caernarfon - Haverfordwest: the score of the first evening goes, the match of the second comes."""
-        games = [*self.without(self.GONE), (str(date.fromisoformat(self.GONE[0]) + timedelta(days=17)), *self.GONE[1:3], (0, 0), self.GONE[4])]
-        with patch.dict(snapshot.RETRACTIONS, {("open_matchday", self.key): "test: reviewed"}):
-            self.assertEqual(self.read(games), [])
-            self.assertEqual(self.shown(), sorted(games))
-            self.again(games)
-            self.refused("SNAPSHOT_DROPS_RESULT", [g for g in games if g != WALES[40]])  # that match alone
-
     def test_10_after_a_night_of_our_calculations(self):
         """Caernarfon - Haverfordwest was still shown on 26 December: they held it too."""
         games = [*self.without(self.GONE), (str(date.fromisoformat(self.GONE[0]) + timedelta(days=17)), *self.GONE[1:3], (0, 0), self.GONE[4])]
@@ -846,6 +802,7 @@ class Withdrawn(Base):
             self.assertEqual(self.read(games), [])
             self.assertEqual(self.shown(), sorted(games))
             self.again(games)
+            self.refused("SNAPSHOT_DROPS_RESULT", [g for g in games if g != WALES[40]])  # that match alone
 
     def test_10_and_the_window_slides(self):
         games = [*(g for g in self.without(self.GONE) if g[0] > WALES[5][0]), (str(date.fromisoformat(self.GONE[0]) + timedelta(days=17)), *self.GONE[1:3], (0, 0), self.GONE[4])]

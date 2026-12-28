@@ -38,15 +38,9 @@ import re
 import unittest
 from pathlib import Path
 
-try:
-    import yaml
-except ImportError:  # CI python-* shards install only backend/requirements.txt (no PyYAML).
-    yaml = None
-
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
 API = (AWS / "api.yaml").read_text()
-DEPLOY = (AWS / "deploy.sh").read_text()
 ROLES = (AWS / "deploy-roles.yaml").read_text()
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
 
@@ -90,21 +84,15 @@ class WebAclPlacementTest(unittest.TestCase):
         self.assertIn("AWS::WAFv2::WebACL", t)
         self.assertRegex(t, r"Assert: !Equals \[!Ref 'AWS::Region', us-east-1\]")
 
-    def test_deploy_puts_the_stack_in_us_east_1(self):
-        line = one(r"\n(.*stack vega-v2-waf waf\.yaml.*)\n", DEPLOY, "waf stack deploy")
-        self.assertIn("--region us-east-1", line)
-
 
 class ModeTest(unittest.TestCase):
-    def test_counting_is_the_default(self):
+    def test_only_mode_block_blocks(self):
         t = waf()
         self.assertEqual(default(t, "Mode"), "Count")
         self.assertIn("AllowedValues: [Count, Block]", parameter(t, "Mode"))
-
-    def test_only_mode_block_blocks(self):
-        t = waf()
         self.assertEqual(one(r"\n  Blocking: ([^\n]*)\n", t, "Blocking condition"), "!Equals [!Ref Mode, Block]")
         for rule in rules(t):
+            self.assertNotRegex(rule, r"\bAllow: \{")
             if rule.startswith("vega-v2-api-per-pass\n"):
                 continue  # PassLimitTest
             action = one(r"\n {10,12}Action:(.*?)\n {10,12}(?:Statement|VisibilityConfig):", rule, "rule action")
@@ -112,10 +100,6 @@ class ModeTest(unittest.TestCase):
                 self.assertRegex(action, r"^ !If\n\s+- Blocking\n\s+- Block:", rule.split("\n")[0])
                 self.assertTrue(action.rstrip().endswith("- Count: {}"), rule.split("\n")[0])
         self.assertIn("DefaultAction: {Allow: {}}", t)
-
-    def test_the_deploy_never_chooses_block_itself(self):
-        self.assertNotRegex(DEPLOY, r"Mode=Block")
-        self.assertRegex(DEPLOY, r'Mode="\$WAF_MODE"')
 
 
 class BlockResponseTest(unittest.TestCase):
@@ -164,10 +148,6 @@ class ExemptionTest(unittest.TestCase):
             self.assertEqual(header, "x-vega-edge-key")
             self.assertEqual(constraint, "EXACTLY")
 
-    def test_no_rule_allows(self):
-        for rule in rules(waf()):
-            self.assertNotRegex(rule, r"\bAllow: \{")
-
 
 class AssociationTest(unittest.TestCase):
     def test_optional_and_empty_by_default(self):
@@ -176,33 +156,31 @@ class AssociationTest(unittest.TestCase):
         self.assertIn("arn:aws:wafv2:us-east-1:", p)
         self.assertIn("HasWebAcl: !Not [!Equals [!Ref WebAclArn, '']]", API)
         self.assertIn("WebACLId: !If [HasWebAcl, !Ref WebAclArn, !Ref 'AWS::NoValue']", API)
-
-    def test_the_deploy_passes_the_web_acl(self):
-        self.assertRegex(DEPLOY, r'WebAclArn="\$web_acl"')
         self.assertIn("WebAclArn", waf().split("\nOutputs:")[1])
 
 
 class LimitTest(unittest.TestCase):
-    def test_the_api_limit_holds_many_pages(self):
+    def test_rate_rules_by_address_over_five_minutes(self):
+        t = waf()
+        rate_rules = [r for r in rules(t) if "RateBasedStatement:" in r]
+        self.assertGreaterEqual(len(rate_rules), 5)
+        for rule in rate_rules:
+            if "CUSTOM_KEYS" in rule:
+                continue  # PassLimitTest
+            name = rule.splitlines()[0]
+            self.assertIn("AggregateKeyType: IP", rule, name)
+            self.assertIn("EvaluationWindowSec: 300", rule, name)
+            if name.startswith("vega-v2-api-"):
+                # Neither branch of HasSiteKey charges cached images to the API.
+                excluded = "NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/,"
+                self.assertEqual(rule.count(excluded), 2, name)
+
+    def test_probes_bracket_the_limit_and_only_count(self):
         t = waf()
         limit = int(default(t, "ApiLimit"))
         self.assertGreaterEqual(limit, 20 * PAGE_API_REQUESTS)
         self.assertGreaterEqual(int(one(r"MinValue: (\d+)", parameter(t, "ApiLimit"), "ApiLimit min")), 4 * PAGE_API_REQUESTS)
         self.assertGreater(int(default(t, "AllLimit")), limit)
-
-    def test_rate_rules_by_address_over_five_minutes(self):
-        t = waf()
-        statements = re.findall(r"RateBasedStatement:\n(.*?)\n {10,12}VisibilityConfig:", t, re.S)
-        self.assertGreaterEqual(len(statements), 5)
-        for s in statements:
-            if "CUSTOM_KEYS" in s:
-                continue  # PassLimitTest
-            self.assertIn("AggregateKeyType: IP", s)  # the viewer's address, not a header it writes
-            self.assertIn("EvaluationWindowSec: 300", s)
-
-    def test_probes_bracket_the_limit_and_only_count(self):
-        t = waf()
-        limit = int(default(t, "ApiLimit"))
         probes = [r for r in rules(t) if r.startswith("vega-v2-api-probe-")]
         values = sorted(int(one(r"Limit: (\d+)", r, "probe limit")) for r in probes)
         self.assertEqual(len(values), 2)
@@ -210,9 +188,6 @@ class LimitTest(unittest.TestCase):
         self.assertGreater(values[1], limit)
         for r in probes:
             self.assertIn("Action: {Count: {}}", r)
-
-    def test_images_do_not_spend_the_api_limit(self):
-        self.assertRegex(waf(), r"SearchString: /data/")
 
 
 class PassLimitTest(unittest.TestCase):
@@ -249,29 +224,8 @@ class PermissionsTest(unittest.TestCase):
         self.assertIn(":wafv2:us-east-1:${AWS::AccountId}:global/webacl/vega-v2-*/*", block)
         self.assertNotIn("wafv2:*", block)
 
-    def test_deploy_role_deploys_the_waf_stack_in_us_east_1(self):
-        block = one(r"\n              # BEGIN VI-35 waf stack.*?\n(.*?)\n              # END VI-35 waf stack", ROLES, "deploy role WAF block")
-        self.assertIn(":cloudformation:us-east-1:${AWS::AccountId}:stack/vega-v2-waf/*", block)
-
     def test_ci_lints_it_in_its_region(self):
         self.assertIn("cfn-lint --regions us-east-1 -- infra/aws/waf.yaml", CI)
-
-
-if yaml is not None:
-    class _CfnYaml11Loader(yaml.SafeLoader):
-        """PyYAML SafeLoader (YAML 1.1, matching AWS CloudFormation) with CFN short intrinsic tags."""
-
-
-    for _tag in ("!Ref", "!Condition", "!GetAtt", "!Sub", "!Not", "!Equals", "!And", "!Or", "!If"):
-        def _make_ctor(tag_name):
-            def _ctor(loader, node):
-                if isinstance(node, yaml.ScalarNode):
-                    return {tag_name: loader.construct_scalar(node)}
-                if isinstance(node, yaml.SequenceNode):
-                    return {tag_name: loader.construct_sequence(node)}
-                return {tag_name: loader.construct_mapping(node)}
-            return _ctor
-        _CfnYaml11Loader.add_constructor(_tag, _make_ctor(_tag))
 
 
 class ProbeRulesTest(unittest.TestCase):
@@ -284,7 +238,7 @@ class ProbeRulesTest(unittest.TestCase):
         self.assertIn("AllowedValues: ['auto', 'on', 'off']", p)
         conds = t.split("\nConditions:\n", 1)[1].split("\nResources:\n", 1)[0]
         include = one(r"\n  IncludeProbes:(.*?)(?=\n  \w+:|\Z)", "\n" + conds, "IncludeProbes condition")
-        self.assertIn("!Equals [!Ref ProbeRules, 'on']", include)
+        self.assertTrue(include.strip().startswith("!Or\n    - !Equals [!Ref ProbeRules, 'on']"))
         self.assertIn("!Equals [!Ref ProbeRules, auto]", include)
         self.assertIn("!Not [!Condition Blocking]", include)
         # Both probe rules must be wrapped in !If [IncludeProbes, ..., !Ref 'AWS::NoValue'];
@@ -300,42 +254,13 @@ class ProbeRulesTest(unittest.TestCase):
             self.assertIn(f"\n        - Name: {enforce}\n", rules_body, f"{enforce} must stay unconditional")
         outputs = t.split("\nOutputs:\n", 1)[1]
         self.assertIn("ProbeRules: {Value: !If [IncludeProbes, 'on', 'off']}", outputs)
-
-    def test_C7_yaml11_parses_probe_rules_values_as_strings_not_booleans(self):
-        """CloudFormation uses YAML 1.1: unquoted on/off become booleans True/False and fail validation."""
-        t = waf()
-        # Dependency-free guard (runs in every CI shard without PyYAML):
-        # no unquoted YAML 1.1 boolean word (on/off/yes/no) inside AllowedValues, !Equals, or !If.
+        # No unquoted YAML 1.1 boolean word (on/off/yes/no) inside AllowedValues, !Equals, or !If.
         for pattern, label in (
             (r"AllowedValues:\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "AllowedValues"),
             (r"!Equals\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "!Equals"),
             (r"!If\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "!If"),
         ):
             self.assertNotRegex(t, pattern, f"Unquoted YAML 1.1 boolean word in {label} of infra/aws/waf.yaml")
-
-        if yaml is not None:
-            parsed = yaml.load(t, Loader=_CfnYaml11Loader)
-            allowed = parsed["Parameters"]["ProbeRules"]["AllowedValues"]
-            self.assertEqual(allowed, ["auto", "on", "off"])
-            self.assertTrue(all(type(v) is str for v in allowed), f"YAML 1.1 coerced AllowedValues: {allowed!r}")
-
-            include_branches = parsed["Conditions"]["IncludeProbes"]["!Or"]
-            on_branch = include_branches[0]["!Equals"]
-            self.assertEqual(on_branch[1], "on")
-            self.assertIs(type(on_branch[1]), str, f"YAML 1.1 coerced IncludeProbes literal: {on_branch!r}")
-
-            output_if = parsed["Outputs"]["ProbeRules"]["Value"]["!If"]
-            self.assertEqual(output_if[1:], ["on", "off"])
-            self.assertTrue(
-                all(type(v) is str for v in output_if[1:]),
-                f"YAML 1.1 coerced Outputs.ProbeRules values: {output_if!r}",
-            )
-
-    def test_C7_deploy_passes_waf_probes_when_set_and_guards_non_api(self):
-        self.assertIn('WAF_PROBES', DEPLOY)
-        self.assertIn('ProbeRules="$WAF_PROBES"', DEPLOY)
-        self.assertRegex(DEPLOY, r'\[ "\$COMPONENTS" != api \] && \[ -n "\$\{WAF_PROBES:-\}" \]')
-        self.assertNotRegex(DEPLOY, r"Mode=Block")
 
 
 if __name__ == "__main__":

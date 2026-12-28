@@ -293,14 +293,6 @@ test("GH220-t the followed players' matches of the week read the week's fixtures
 const BASE_X = "c12b6ebe6fa24de5b373ff3d58f7d5303ffb74066c936820572879bd14661217";
 const bulkBrief = (d) => brief(d.yourPlayers).sort((a, b) => a.playerId.localeCompare(b.playerId));
 
-test("GH220-u GH220-w two followed players in one match; the week's first day kept, the day before not", { skip }, async () => {
-  const d = await followed("p_bulk01,p_bulk02");
-  assert.deepEqual(bulkBrief(d), [
-    { playerId: "p_bulk01", teamId: "t_bk0001", matches: [["m_wk0001", "t_bk0002", [2, 1]], ["m_wk0002", "t_bk0003", [0, 0]]], next: null },
-    { playerId: "p_bulk02", teamId: "t_bk0002", matches: [["m_wk0004", "t_bk0004", [2, 0]], ["m_wk0001", "t_bk0001", [1, 2]]], next: null },
-  ]);
-});
-
 test("GH220-v a match of the week outside the leagues asked (his national team) is still his", { skip }, async () => {
   const d = (await get("/api/read/home-favourites?season=2025/2026&leagues=l_3FJFUl&personalPlayers=p_bulk03")).body.data;
   assert.deepEqual(bulkBrief(d), [
@@ -318,8 +310,11 @@ test("GH220-x the three followed players and their clubs together: the base comm
   ]);
   // The whole answer, byte for byte, as the base commit (e401480) gave it on this base.
   assert.equal(createHash("sha256").update(JSON.stringify(d)).digest("hex"), BASE_X, JSON.stringify(d));
-  assert.deepEqual(bulkBrief(d), [
-    ...bulkBrief(await followed("p_bulk01,p_bulk02")),
-    ...bulkBrief(await followed("p_bulk03")),
+  // GH220-u,w: two followed players in the same game, including the first day of the week and excluding the day before.
+  const pair = bulkBrief(await followed("p_bulk01,p_bulk02"));
+  assert.deepEqual(pair, [
+    { playerId: "p_bulk01", teamId: "t_bk0001", matches: [["m_wk0001", "t_bk0002", [2, 1]], ["m_wk0002", "t_bk0003", [0, 0]]], next: null },
+    { playerId: "p_bulk02", teamId: "t_bk0002", matches: [["m_wk0004", "t_bk0004", [2, 0]], ["m_wk0001", "t_bk0001", [1, 2]]], next: null },
   ]);
+  assert.deepEqual(bulkBrief(d), [...pair, ...bulkBrief(await followed("p_bulk03"))]);
 });

@@ -89,7 +89,7 @@ class PublishedTermsTest(unittest.TestCase):
             def copy(self, sql): self._sink.setdefault(sql, []); return FakeCopy(self._sink[sql])
 
         class FakeConn:
-            def __init__(self, probable=()): self.copies = {}; self.statements = []; self.probable = probable
+            def __init__(self, probable=()): self.copies = {}; self.statements = []; self.probable = probable; self.version = None
             @contextmanager
             def transaction(self): yield
             def cursor(self): return FakeCursor(sink=self.copies)
@@ -105,7 +105,9 @@ class PublishedTermsTest(unittest.TestCase):
                 if "FROM agg.lineup_models" in s: return FakeCursor([(45.0,)] if self.probable else [])
                 if "FROM agg.lineup_usuals" in s: return FakeCursor([(1, 10, 20.0)])
                 if "FROM agg.match_probable_lineup_players" in s: return FakeCursor(self.probable)
-                if "INSERT INTO agg.forecast_models" in s: return FakeCursor([(99,)])
+                if "INSERT INTO agg.forecast_models" in s:
+                    self.version = params[0]
+                    return FakeCursor([(99,)])
                 return FakeCursor([])
 
         fake_identity = types.SimpleNamespace(pairs=lambda _conn: ([],))
@@ -124,6 +126,7 @@ class PublishedTermsTest(unittest.TestCase):
             ad = forecast.fit_attack_defense(
                 [(r[9], r[5], r[6], r[2], r[3], r[4], r[10], r[7], r[8]) for r in observed], as_of=now.date(),
                 ridge=forecast.AD_CLUB_RIDGE, scope="clubs", xg_weight=forecast.AD_XG_WEIGHT)
+        self.assertEqual(conn.version, "forecast-v4")
         (sql, staged), = [(sql, rows) for sql, rows in conn.copies.items() if "_mf_stage" in sql]
         self.assertIn("model_id, rho, home_scale, away_scale", " ".join(sql.split()))
         rows = {row[0]: row for row in staged}

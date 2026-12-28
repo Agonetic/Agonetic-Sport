@@ -240,6 +240,12 @@ async function competition(seen, { initialView, race }) {
         AsyncState: says(seen, "matches"),
       },
       "./CompetitionStandings.jsx": says(seen, "standings"),
+      "./CompetitionSkeleton.jsx": {
+        CompetitionHighlightsSkeleton: () => {
+          React.useLayoutEffect(() => void (seen.loadingHighlights = true), []);
+          return null;
+        },
+      },
       "./LeagueRace.jsx": says(seen, "players"),
     }),
   );
@@ -272,6 +278,8 @@ test("a click on a competition's tab moves the bar first", async () => {
       assert.deepEqual(shown(), ["standings: standings"]);
       await act(() => seen.click("players"));
       assert.deepEqual(shown(), ["players: standings", "players: players"]);
+      await act(() => seen.click("matches"));
+      assert.equal(seen.loadingHighlights, true, "reserve the highlights column while fixtures load");
     },
   );
 });

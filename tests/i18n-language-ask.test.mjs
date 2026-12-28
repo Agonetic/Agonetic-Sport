@@ -39,7 +39,7 @@ import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-pr
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 
-const { LANG_ASK_COOKIE, LANG_COOKIE, languageCorrection, languageToAdopt, resolveLanguage } = i18nConfig;
+const { LANG_ASK_COOKIE, LANG_COOKIE, languageCorrection, resolveLanguage } = i18nConfig;
 const SITE = "https://app.agonetic.com";
 
 async function loadProxy() {
@@ -97,22 +97,6 @@ test("I18N-ASK-1: the proxy tells the page when a cookie and the browser disagre
   assert.equal(written(first, LANG_COOKIE)[0]?.value, "fr", "a first visit writes the browser's language");
 });
 
-test("I18N-ASK-2: the page adopts the asked language only in place of a cookie nobody chose", () => {
-  // A cookie the proxy wrote: nothing stored, storage works.
-  assert.equal(languageToAdopt({ asked: "fr", current: "nl", stored: null, canStore: true }), "fr");
-  assert.equal(languageToAdopt({ asked: "pt-BR", current: "en", stored: null, canStore: true }), "pt");
-  // A4
-  assert.equal(languageToAdopt({ asked: "fr", current: "nl", stored: "nl", canStore: true }), null, "a choice is kept");
-  assert.equal(languageToAdopt({ asked: "fr", current: "nl", stored: "de", canStore: true }), null, "any stored choice is kept");
-  assert.equal(languageToAdopt({ asked: "fr", current: "nl", stored: null, canStore: false }), null, "nothing can be stored");
-  // A5
-  assert.equal(languageToAdopt({ asked: "nl", current: "nl", stored: null, canStore: true }), null);
-  assert.equal(languageToAdopt({ asked: "ja", current: "nl", stored: null, canStore: true }), null);
-  assert.equal(languageToAdopt({ asked: "", current: "nl", stored: null, canStore: true }), null);
-  assert.equal(languageToAdopt({ asked: null, current: "nl", stored: null, canStore: true }), null);
-  assert.equal(languageToAdopt(), null);
-});
-
 test("I18N-ASK-3: a stored choice comes back when the page's language is not it", () => {
   // A6: the cookie was rewritten by the proxy (page nl, choice en), or is absent.
   assert.equal(languageCorrection({ current: "nl", stored: "en", asked: null, canStore: true }), "en");
@@ -121,7 +105,12 @@ test("I18N-ASK-3: a stored choice comes back when the page's language is not it"
   assert.equal(languageCorrection({ current: "fr", stored: "xx", asked: null, canStore: true }), null, "a stored value outside the 8");
   // Nothing stored: the adoption rule (A1-A5).
   assert.equal(languageCorrection({ current: "nl", stored: null, asked: "fr", canStore: true }), "fr");
+  assert.equal(languageCorrection({ current: "en", stored: null, asked: "pt-BR", canStore: true }), "pt");
+  assert.equal(languageCorrection({ current: "nl", stored: "de", asked: "fr", canStore: true }), "de", "any stored choice wins");
   assert.equal(languageCorrection({ current: "nl", stored: null, asked: "fr", canStore: false }), null);
+  assert.equal(languageCorrection({ current: "nl", stored: null, asked: "nl", canStore: true }), null);
+  assert.equal(languageCorrection({ current: "nl", stored: null, asked: "ja", canStore: true }), null);
+  assert.equal(languageCorrection({ current: "nl", stored: null, asked: "", canStore: true }), null);
   assert.equal(languageCorrection({ current: "nl", stored: null, asked: null, canStore: true }), null);
   assert.equal(languageCorrection(), null);
 });

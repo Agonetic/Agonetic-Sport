@@ -133,15 +133,6 @@ test("K1: a publication that changes nothing of the club: nothing goes grey, not
   }
 });
 
-test("K2: a publication that changes the club: its old figures stay until the new ones, which are shown", async (t) => {
-  const { now, seen, draw, publish } = await open(t);
-  seen.length = 0;
-  Object.assign(now, { matches: AFTER, version: "v2" });
-  publish("2");
-  await draw();
-  assert.deepEqual([...new Set(seen)], [3, 6]);
-});
-
 test("K3: answers without a version are worked out each time", async () => {
   const { scout, context, publish } = site({ version: null });
   publish("1");

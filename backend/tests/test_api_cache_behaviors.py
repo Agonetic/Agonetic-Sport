@@ -38,7 +38,8 @@ def block(name):
 
 def settings(text):
     """A behaviour's settings, one per line, as key -> value."""
-    pairs = (line.strip().removeprefix("- ").split(": ", 1) for line in text.splitlines() if ": " in line)
+    pairs = (line.strip().removeprefix("- ").split(": ", 1) for line in text.splitlines()
+             if ": " in line and not line.lstrip().startswith("#"))
     return {key: value for key, value in pairs}
 
 
@@ -50,83 +51,28 @@ def behaviours():
     return [settings(i) for i in items], settings(default)
 
 
-def ttls(policy):
-    """MinTTL, DefaultTTL and MaxTTL of a cache policy of the template."""
-    text = block(policy)
-    return tuple(int(re.search(rf"\n        {name}: (\d+)\n", text).group(1)) for name in ("MinTTL", "DefaultTTL", "MaxTTL"))
-
-
-def key(policy):
-    return block(policy).split("ParametersInCacheKeyAndForwardedToOrigin:\n", 1)[1]
-
-
-class LeagueHistoryEdgeCacheTest(unittest.TestCase):
-    def test_its_own_policy_an_hour_at_most(self):
-        policy = block("LeagueHistoryCache")
-        self.assertIn("Name: vega-v2-api-league-history", policy)
-        self.assertEqual(key("LeagueHistoryCache"), key("Cache"))
-
-    def test_one_behaviour_for_exactly_the_route_as_the_default_one(self):
-        listed, default = behaviours()
-        mine = [b for b in listed if b.get("CachePolicyId") == "!Ref LeagueHistoryCache"]
-        self.assertEqual(len(mine), 1, "one behaviour uses the policy")
-        self.assertEqual(mine[0]["PathPattern"], "api/league-history")
-        self.assertEqual(default["CachePolicyId"], "!Ref Cache")
-        # The default behaviour runs the paywall's gate while it is on (EdgeGate); this route is public and never does.
-        self.assertIn("!If [PaywallOn, ", default["FunctionAssociations"])
-        expected = {**default, "CachePolicyId": "!Ref LeagueHistoryCache", "PathPattern": "api/league-history",
-                    "FunctionAssociations": mine[0]["FunctionAssociations"]}
-        self.assertIn("!GetAtt EdgeFamily.", expected["FunctionAssociations"])
-        self.assertEqual(mine[0], expected)
-        for other in listed:
-            self.assertFalse(re.search(r"league-history|^\*|^api/\*", other["PathPattern"]) and other is not mine[0], other)
-
-
 class OriginDecidesTest(unittest.TestCase):
-    """GH145: the ceilings no longer cut what the read API says; live match states keep their bound."""
-
-    def test_the_default_policy_lets_the_origin_decide(self):
-        default = block("Cache")
-        self.assertIn("        Name: vega-v2-api\n", default)
-        # An answer without freshness is still kept by no one; a year is the longest the read API's helper may say.
-        self.assertEqual(ttls("Cache"), (0, 0, YEAR))
-
-    def test_the_default_cache_key_is_unchanged(self):
-        self.assertEqual(
-            key("Cache"),
-            "          CookiesConfig: {CookieBehavior: none}\n"
-            "          HeadersConfig: {HeaderBehavior: none}\n"
-            "          QueryStringsConfig: {QueryStringBehavior: all}\n"
-            "          EnableAcceptEncodingBrotli: true\n"
-            "          EnableAcceptEncodingGzip: true\n",
-        )
-
-    def test_live_match_states_keep_their_policy(self):
-        live = block("LiveCache")
-        self.assertIn("        Name: vega-v2-live\n", live)
-        self.assertEqual(
-            key("LiveCache"),
-            "          CookiesConfig: {CookieBehavior: none}\n"
-            "          HeadersConfig: {HeaderBehavior: none}\n"
-            "          QueryStringsConfig: {QueryStringBehavior: none}\n"
-            "          EnableAcceptEncodingBrotli: true\n"
-            "          EnableAcceptEncodingGzip: true\n",
-        )
-
-    def test_live_config_has_its_own_minute(self):
-        config = block("LiveConfigCache")
-        self.assertIn("        Name: vega-v2-live-config\n", config)
-        self.assertEqual(key("LiveConfigCache"), key("LiveCache"))
-
-    def test_one_behaviour_for_exactly_live_config_before_live_matches(self):
-        listed, _ = behaviours()
-        patterns = [b["PathPattern"] for b in listed]
-        self.assertIn("live/config", patterns)
-        self.assertLess(patterns.index("live/config"), patterns.index("live/*"), "the first matching pattern wins")
-        mine = [b for b in listed if b.get("CachePolicyId") == "!Ref LiveConfigCache"]
-        self.assertEqual([b["PathPattern"] for b in mine], ["live/config"], "one behaviour uses the policy")
-        matches = listed[patterns.index("live/*")]
-        self.assertEqual(mine[0], {**matches, "PathPattern": "live/config", "CachePolicyId": "!Ref LiveConfigCache"})
+    def test_the_cache_key_and_freshness_of_each_policy(self):
+        # The API varies by query. Live reads never do. No cookies or headers fragment either cache.
+        for resource, name, queries, ttl in (
+            ("Cache", "vega-v2-api", "all", (0, 0, YEAR)),
+            ("LeagueHistoryCache", "vega-v2-api-league-history", "all", (0, 0, 3600)),
+            ("LiveCache", "vega-v2-live", "none", (0, 2, 2)),
+            ("LiveConfigCache", "vega-v2-live-config", "none", (0, 2, 60)),
+        ):
+            with self.subTest(policy=resource):
+                policy, key = block(resource).split("ParametersInCacheKeyAndForwardedToOrigin:\n", 1)
+                self.assertIn(f"        Name: {name}\n", policy)
+                fields = settings(policy)
+                self.assertEqual(tuple(int(fields[k]) for k in ("MinTTL", "DefaultTTL", "MaxTTL")), ttl)
+                self.assertEqual(
+                    key,
+                    "          CookiesConfig: {CookieBehavior: none}\n"
+                    "          HeadersConfig: {HeaderBehavior: none}\n"
+                    f"          QueryStringsConfig: {{QueryStringBehavior: {queries}}}\n"
+                    "          EnableAcceptEncodingBrotli: true\n"
+                    "          EnableAcceptEncodingGzip: true\n",
+                )
 
     def test_the_behaviours_and_their_policies_are_unchanged(self):
         listed, default = behaviours()
@@ -143,10 +89,33 @@ class OriginDecidesTest(unittest.TestCase):
         )
         self.assertEqual((default["CachePolicyId"], default["TargetOriginId"]), ("!Ref Cache", "api"))
         self.assertNotIn("OriginRequestPolicyId", default, "GH #152: public routes omit Validators so Miss populates edge cache")
-        fav = listed[[b["PathPattern"] for b in listed].index("api/read/home-favourites")]
-        self.assertEqual(fav["OriginRequestPolicyId"], "!Ref Validators")
-        ops = listed[[b["PathPattern"] for b in listed].index("api/ops/*")]
-        self.assertEqual(ops["OriginRequestPolicyId"], "!Ref OpsHeaders")
+        by_path = {b["PathPattern"]: b for b in listed}
+        self.assertEqual(by_path["api/read/home-favourites"]["OriginRequestPolicyId"], "!Ref Validators")
+        # Cached images have their own headers. The other routes and the default all use ViewerHeaders.
+        self.assertEqual(default["ResponseHeadersPolicyId"], "!Ref ViewerHeaders")
+        for pattern, behaviour in by_path.items():
+            headers = "!Ref MediaHeaders" if pattern == "data/*" else "!Ref ViewerHeaders"
+            self.assertEqual(behaviour["ResponseHeadersPolicyId"], headers, pattern)
+        self.assertEqual(by_path["data/*"]["AllowedMethods"], "[GET, HEAD, OPTIONS]")
+        self.assertEqual(by_path["api/ops/*"], {
+            "PathPattern": "api/ops/*", "TargetOriginId": "api", "ViewerProtocolPolicy": "https-only",
+            "AllowedMethods": "[GET, HEAD]", "CachedMethods": "[GET, HEAD]", "Compress": "false",
+            "CachePolicyId": CACHING_DISABLED, "OriginRequestPolicyId": "!Ref OpsHeaders",
+            "FunctionAssociations": "[{EventType: viewer-request, FunctionARN: !GetAtt EdgeFamily.FunctionMetadata.FunctionARN}]",
+            "ResponseHeadersPolicyId": "!Ref ViewerHeaders",
+        })
+        # First match wins. Config must precede live/* and inherit everything except its minute-long policy.
+        self.assertEqual(by_path["live/config"], {
+            **by_path["live/*"], "PathPattern": "live/config", "CachePolicyId": "!Ref LiveConfigCache",
+        })
+        # League history is public. It inherits the API defaults except for the gate and its one-hour policy.
+        self.assertIn("!If [PaywallOn, ", default["FunctionAssociations"])
+        history = by_path["api/league-history"]
+        self.assertIn("!GetAtt EdgeFamily.", history["FunctionAssociations"])
+        self.assertEqual(history, {
+            **default, "PathPattern": "api/league-history", "CachePolicyId": "!Ref LeagueHistoryCache",
+            "FunctionAssociations": history["FunctionAssociations"],
+        })
 
     def test_errors_are_never_kept(self):
         distribution = block("Distribution")

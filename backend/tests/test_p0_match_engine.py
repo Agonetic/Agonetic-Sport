@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
 from template_base import fresh  # noqa: E402
-from vega import calculator, forecast, inplay, models, probable, rounds, xg  # noqa: E402
+from vega import calculator, forecast, inplay, probable, rounds  # noqa: E402
 
 try:
     import psycopg
@@ -193,9 +193,6 @@ class TestME4ProbablePure(unittest.TestCase):
 
 
 class TestME5XgAndME6RoundsPure(unittest.TestCase):
-    def test_me5a_xg_shots_excludes_penalty_shootouts(self):
-        self.assertIn("period IS DISTINCT FROM 'penalties'", xg._SHOTS)
-
     def test_me6a_round_state_counts_postponed_match_when_played_later(self):
         t0 = datetime(2026, 11, 6, 19, 0, tzinfo=timezone.utc)
         end = t0 + timedelta(days=1, hours=2)

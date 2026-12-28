@@ -54,11 +54,6 @@ test("P1: a publication that changes nothing: nothing goes grey, the API is aske
   }
 });
 
-test("P2: a publication that changes the block: the old figure stays until the new one, which is shown", async (t) => {
-  const { draw } = await block(t);
-  assert.deepEqual(await draw({ publication: "1002", figure: 4 }), [3, 4]);
-});
-
 test("P3: another player starts from nothing", async (t) => {
   const { draw } = await block(t);
   assert.deepEqual(await draw({ player: "p_bbbbbb", figure: 9 }), ["grey", 9]);

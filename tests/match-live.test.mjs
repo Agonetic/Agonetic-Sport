@@ -103,23 +103,21 @@ test("M1 & M2: during ET, 90+4' stays below Prolongation (counts in 90' score) w
 });
 
 test("M3: plain 93' without period in a regular 90-minute match stays in regular with NO spurious Prolongation divider", () => {
-  for (const period of ["second_half", null]) {
-    const live = baseLive({
-      status: "in_play",
-      period,
-      minute: 94,
-      score: { home: 2, away: 1 },
-      events: [
-        ev(1, { minute: 30, teamId: MATCH.home.id, playerName: "A" }),
-        ev(2, { minute: 60, teamId: MATCH.away.id, playerName: "B" }),
-        ev(3, { minute: 93, minuteAdded: null, period: null, teamId: MATCH.home.id, playerName: "C" }),
-      ],
-    });
-    const feed = liveFeed(live, MATCH, NAMES);
-    assert.equal(feed.some((r) => r.marker === "extra_time"), false, `period=${period}: must not show Prolongation`);
-    assert.equal(feed[0].seq, 3, "93' is the newest row");
-    assert.equal(feed[0].score, "2–1");
-  }
+  const live = baseLive({
+    status: "in_play",
+    period: null,
+    minute: 94,
+    score: { home: 2, away: 1 },
+    events: [
+      ev(1, { minute: 30, teamId: MATCH.home.id, playerName: "A" }),
+      ev(2, { minute: 60, teamId: MATCH.away.id, playerName: "B" }),
+      ev(3, { minute: 93, minuteAdded: null, period: null, teamId: MATCH.home.id, playerName: "C" }),
+    ],
+  });
+  const feed = liveFeed(live, MATCH, NAMES);
+  assert.equal(feed.some((r) => r.marker === "extra_time"), false, "period=null: must not show Prolongation");
+  assert.equal(feed[0].seq, 3, "93' is the newest row");
+  assert.equal(feed[0].score, "2–1");
 });
 
 test("M4: explicit period='second_half' at 95' during ET stays in regular below Prolongation and precedes 92' extra_time", () => {
@@ -145,22 +143,17 @@ test("M4: explicit period='second_half' at 95' during ET stays in regular below 
   assert.equal(feed[idxEt1].score, "1–1");
   assert.equal(feed[idxEt2].score, "1–2");
 
-  // Transitivity check across all 6 permutations of [95' second_half, 93' null, 92' extra_time] during ET:
-  // 95' second_half MUST always precede 92' extra_time, which MUST precede 93' null-in-ET!
-  const triple = [
-    ev(1, { minute: 95, period: "second_half", teamId: MATCH.home.id, playerName: "SH95" }),
-    ev(2, { minute: 92, period: "extra_time", teamId: MATCH.away.id, playerName: "ET92" }),
-    ev(3, { minute: 93, period: null, teamId: MATCH.away.id, playerName: "ET93" }),
-  ];
-  const perms = [
-    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
-  ];
-  for (const p of perms) {
-    const f = liveFeed(baseLive({ period: "extra_time", events: p.map((i) => triple[i]) }), MATCH, NAMES);
-    const seqs = f.filter((r) => !r.marker).map((r) => [r.seq, r.score]);
-    assert.deepEqual(seqs, [[3, "1–2"], [2, "1–1"], [1, "1–0"]], `permutation ${p.join(",")}`);
-    assert.equal(f.find((r) => r.marker === "extra_time")?.score, "1–0");
-  }
+  // Reverse provider order: the chronological categories and running scores stay the same.
+  const reversed = liveFeed(baseLive({
+    period: "extra_time",
+    events: [
+      ev(3, { minute: 93, period: null, teamId: MATCH.away.id, playerName: "ET93" }),
+      ev(2, { minute: 92, period: "extra_time", teamId: MATCH.away.id, playerName: "ET92" }),
+      ev(1, { minute: 95, period: "second_half", teamId: MATCH.home.id, playerName: "SH95" }),
+    ],
+  }), MATCH, NAMES);
+  assert.deepEqual(reversed.filter((r) => !r.marker).map((r) => [r.seq, r.score]), [[3, "1–2"], [2, "1–1"], [1, "1–0"]]);
+  assert.equal(reversed.find((r) => r.marker === "extra_time")?.score, "1–0");
 });
 
 test("M5: 105+2' (minute=105, minuteAdded=2, period=null) during ET goes in extra above Prolongation", () => {

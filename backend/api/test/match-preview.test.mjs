@@ -7,7 +7,6 @@ import {
   buildMatchup,
   buildPlayerInsights,
   buildPreviewPayload,
-  buildStyleAndTraits,
   buildXPos,
 } from "../src/routes/match-preview.mjs";
 
@@ -182,36 +181,12 @@ function makeFixtureBundle(overrides = {}) {
   };
 }
 
-test("buildMatchup normalizes shares to 100 and hides xT when uncollected", () => {
-  const m = buildMatchup(makeFixtureBundle());
-  assert.ok(m);
-  assert.equal(m.attacking.home.channels.left.share + m.attacking.home.channels.centre.share + m.attacking.home.channels.right.share, 100);
-  assert.equal(m.attacking.away.channels.left.share + m.attacking.away.channels.centre.share + m.attacking.away.channels.right.share, 100);
-  assert.deepEqual(m.availableMetrics, ["gi", "xg"]);
-  assert.equal(m.defensive.home.xt, null);
-  assert.equal(m.defensive.away.xt, null);
-});
-
 test("buildMatchup exposes xT only when both sides have >= 3 xT matches", () => {
   const bundle = makeFixtureBundle();
   bundle.defensive_weak_spots = bundle.defensive_weak_spots.map((r) => ({ ...r, xt: 0.85, xt_matches: 6 }));
   const m = buildMatchup(bundle);
   assert.deepEqual(m.availableMetrics, ["gi", "xg", "xt"]);
   assert.ok(m.defensive.home.xt.LW > 0);
-});
-
-test("buildStyleAndTraits builds 8 axes and non-empty vsSimilarSides", () => {
-  const { style, similarSides } = buildStyleAndTraits(makeFixtureBundle());
-  assert.ok(style);
-  assert.equal(style.axes.length, 8);
-  assert.equal(style.settled, true);
-  assert.ok(similarSides);
-  assert.ok(similarSides.home.length >= 1);
-  assert.ok(similarSides.away.length >= 1);
-  for (const row of [...similarSides.home, ...similarSides.away]) {
-    assert.ok(row.matches >= 2);
-    assert.ok(row.ppg >= 0 && row.ppg <= 3);
-  }
 });
 
 test("buildPlayerInsights computes rotation, EB probabilities, and excludes absent/departed players", () => {
@@ -350,7 +325,21 @@ test("GET /api/matches/{id}/preview serves payload with ETag and 304 support", a
   const json = await res.json();
   assert.equal(json.data.match_id, "m_2FVfvL");
   assert.ok(json.data.matchup);
+  const matchup = json.data.matchup;
+  assert.equal(matchup.attacking.home.channels.left.share + matchup.attacking.home.channels.centre.share + matchup.attacking.home.channels.right.share, 100);
+  assert.equal(matchup.attacking.away.channels.left.share + matchup.attacking.away.channels.centre.share + matchup.attacking.away.channels.right.share, 100);
+  assert.deepEqual(matchup.availableMetrics, ["gi", "xg"]);
+  assert.equal(matchup.defensive.home.xt, null);
+  assert.equal(matchup.defensive.away.xt, null);
   assert.ok(json.data.style);
+  assert.equal(json.data.style.axes.length, 8);
+  assert.equal(json.data.style.settled, true);
+  assert.ok(json.data.similarSides.home.length >= 1);
+  assert.ok(json.data.similarSides.away.length >= 1);
+  for (const row of [...json.data.similarSides.home, ...json.data.similarSides.away]) {
+    assert.ok(row.matches >= 2);
+    assert.ok(row.ppg >= 0 && row.ppg <= 3);
+  }
   assert.ok(json.data.players["home:p_000001"]);
 
   const res304 = await handle(

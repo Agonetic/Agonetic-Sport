@@ -27,6 +27,8 @@ test("GT-1 GT-3 Scotland, Bulgaria, Serbia: two or three groups, every point kep
   same("l_1LMdEO|Premiership|2024/2025", phases(12, [TITLE, 6], [DOWN, 6]));
   same("l_v0000270|Bulgarian First League|2025-2026", phases(16, [TITLE, 4], [EUROPE, 4], [DOWN, 8]));
   same("l_2xBPKk|Super Liga|2024/2025", phases(16, [TITLE, 8], [DOWN, 8]));
+  // Israel publishes both post-split tables with the pre-split points retained.
+  same("l_16Sq13|Ligat ha'Al|2023-2024", phases(14, [TITLE, 6], [DOWN, 8]));
 });
 
 test("GT-2 GT-3 Austria, Belgium, Romania, Greece: the points halved, and the table says it", () => {
@@ -34,10 +36,6 @@ test("GT-2 GT-3 Austria, Belgium, Romania, Greece: the points halved, and the ta
   assert.deepEqual(halved(same("l_3zsMpo|Bundesliga|2022/2023", phases(12, [TITLE, 6], [DOWN, 6]))), [true, true, false]);
   assert.deepEqual(halved(same("l_0kSJLz|Liga I|2025/2026", phases(16, [TITLE, 6], [DOWN, 10]))), [true, true, false]);
   assert.deepEqual(halved(same("l_3xwVF2|Super League 1|2024/2025", phases(14, [TITLE, 4], [EUROPE, 4], [DOWN, 6]))), [false, true, false, false]);
-});
-
-test("GT-3 Israel: points taken before the split", () => {
-  same("l_16Sq13|Ligat ha'Al|2023-2024", phases(14, [TITLE, 6], [DOWN, 8]));
 });
 
 test("GT-4 GT-6 GT-8 Belgium with sixteen clubs, then with eighteen", () => {

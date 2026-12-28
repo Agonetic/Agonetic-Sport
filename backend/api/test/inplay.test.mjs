@@ -97,11 +97,8 @@ const TILT = { ...MODEL, ahead: 0.85, behind: 1.15 };
 const goal = (minute, side, added = 0) => ({ minute, added, kind: "goal", side });
 const three = (p) => [p.home, p.draw, p.away];
 
-test("extra time: the share of goals still to come after the 90th", () => {
-  close([90, 91, 105, 119, 120].map(extraRemaining), [1 / 3, 0.322222, 1 / 6, 0.011111, 0]);
-});
-
 test("extra time: level at the 90th, decided at the 104th", () => {
+  close([90, 91, 105, 119, 120].map(extraRemaining), [1 / 3, 0.322222, 1 / 6, 0.011111, 0]);
   const regulation = [goal(23, "home"), goal(45, "away", 3)];
   const points = timeline(1.6, 1.1, [...regulation, goal(104, "home")], TILT, RHO, 120, true);
   assert.equal(points.length, 121);

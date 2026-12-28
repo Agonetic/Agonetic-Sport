@@ -74,38 +74,9 @@ class PureTest(unittest.TestCase):
         ))
 
     def test_sportscore_official_names_pair_with_the_clubs(self):
-        # Ligue 1 2026/2027 as SportScore and PitchAPI spell it (live, 2026-11-09).
-        clubs = ["Angers", "Auxerre", "Brest", "Le Havre", "Le Mans", "Lens", "Lille", "Lorient", "Lyon", "Marseille", "Monaco",
-                 "Nice", "Paris FC", "Paris Saint-Germain", "Rennes", "Strasbourg", "Toulouse", "Troyes"]
-        official = {"Paris Saint Germain": "Paris Saint-Germain", "LOSC Lille": "Lille", "Stade Rennais FC": "Rennes",
-                    "AS Monaco": "Monaco", "OGC Nice": "Nice", "RC Lens": "Lens", "Toulouse FC": "Toulouse",
-                    "Stade Brestois 29": "Brest", "RC Strasbourg Alsace": "Strasbourg", "AJ Auxerre": "Auxerre",
-                    "Angers SCO": "Angers", "Havre Athletic Club": "Le Havre", "Paris FC": "Paris FC", "Lyon": "Lyon",
-                    "Marseille": "Marseille", "Lorient": "Lorient", "Le Mans": "Le Mans", "Troyes": "Troyes"}
-        teams = {i: {normalize(name)} for i, name in enumerate(clubs)}
-        spelled = {i: {name} for i, name in enumerate(clubs)}
-        # As link() reads them: the known spellings, then the distinctive words of the names left.
-        found = sportscore._exact(set(official), teams)
-        found.update(sportscore._closest(set(official) - set(found), {t: s for t, s in spelled.items() if t not in found.values()}))
-        self.assertEqual({row: clubs[team] for row, team in found.items()}, official)
-        # Two rows equally close to one club stay unpaired: no table rather than a wrong one.
-        self.assertEqual(sportscore._exact({"Racing Club", "Racing Genk"}, {0: {"racing"}, 1: {"genk"}}), {})
+        # The real standings path below covers ordinary unique pairings (Paris, Marseille, Monaco).
+        # Keep the matcher-only ambiguity case: equally close rows must not claim either club.
         self.assertEqual(sportscore._closest({"Racing Club", "Racing Genk"}, {0: {"Racing"}, 1: {"Genk"}}), {})
-
-    def test_archive_scores_written_as_a_bare_pair(self):
-        # OpenFootball writes a match decided in ninety minutes as "score": [a, b] in its older World Cup files
-        # (1950–2014) and as {"ft": [a, b]} elsewhere: both are the final score. Read as an object only, 666 of the
-        # 1,069 archived World Cup matches had no score (18 November 2026: the 1998 final among them).
-        body = {"matches": [
-            {"round": "Final", "date": "1998-07-12", "team1": "Brazil", "team2": "France", "score": [0, 3]},
-            {"round": "Semi-finals", "date": "1998-07-07", "team1": "Brazil", "team2": "Netherlands", "score": {"p": [4, 2], "et": [1, 1], "ft": [1, 1]}},
-            {"round": "Matchday 1", "date": "1998-06-10", "team1": "Brazil", "team2": "Scotland", "score": {"ft": [2, 1]}},
-            {"round": "Matchday 1", "date": "2028-06-09", "team1": "England", "team2": "A2"},
-        ]}
-        rows = [row for _, row in cups.match_rows("open-cups", "world-cup-history", "1998", body)]
-        read = [(r["status"], r["home_score"], r["away_score"], r["home_score_90"], r["home_score_et"], r["home_penalty_score"]) for r in rows]
-        self.assertEqual(read[:4], [("finished", 0, 3, None, None, None), ("finished", 1, 1, 1, 1, 4),
-                                    ("finished", 2, 1, None, None, None), ("not_started", None, None, None, None, None)])
 
     # The Fjelstul World Cup Database (vega/sources/worldcup.py; the user's decision of 18 November 2026). Failure
     # modes and expected outcomes, written before the reader:

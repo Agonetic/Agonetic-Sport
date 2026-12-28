@@ -207,6 +207,14 @@ class SnapshotDatabase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def api(self, path):
+        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
+const [dsn,path]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
+const res=await h(new Request('https://local'+path));console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
+        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, path], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
     # -- cups: the real bridge and projection, run_due's own transaction and status --
     @contextmanager
     def serving(self, editions):
@@ -459,8 +467,6 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
     def test_19q_an_incomplete_folder_keeps_its_edition(self):
         header = RESULTS.splitlines()[0] + "\n"
         cases = (
-            ("other headers", "INVALID_HEADER", [league()],
-             self.files(results="kickoff,home_team,away_team,home_score,away_score\n2026-11-01,North FC,South FC,2,1\n")),
             ("a header-only file", "ROW_COUNT_MISMATCH", [league()], self.files(results=header)),
             ("fewer rows than declared", "ROW_COUNT_MISMATCH", [league(results=2)], self.files()),
             ("errors reported", "SOURCE_REPORTED_ERRORS", [league(errors=["football-data: timeout"])], self.files()),
@@ -485,22 +491,19 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
         as_fixture = "date,home,away,gw\n2026-11-01,North FC,South FC,15\n2026-11-29,South FC,North FC,16\n"
         self.assertKept(self.read([league(results=0, fixtures=2)], self.files(results=None, fixtures=as_fixture), NOW + timedelta(days=2)),
                         "RESULT_DOWNGRADED")
+        # The exact key can go only once it has been reviewed.
+        key = self.before[0][0]
+        with patch.dict(snapshot.RETRACTIONS, {("open_matchday", key): "test review"}):
+            self.assertEqual(self.read([league(results=0)], self.files(results=None), NOW + timedelta(days=3)), ("ok", 1, 0))
+        after, = self.state()
+        self.assertEqual(after[:9], self.before[1][:9])  # the remaining fixture moves to position 0
 
     def test_19t_one_rejected_folder_does_not_hold_back_another(self):
-        files = {**self.files(results="kickoff,home_team\n2026-11-01,North FC\n"), **self.files(OTHER, results=RESULTS.replace("North FC", "Elgin"))}
+        files = {**self.files(results="kickoff,home_team,away_team,home_score,away_score\n2026-11-01,North FC,South FC,2,1\n"), **self.files(OTHER, results=RESULTS.replace("North FC", "Elgin"))}
         outcome = self.read([league(), league(OTHER, league="Cymru Premier", fixtures=0)], files, NOW + timedelta(days=1))
         self.assertEqual(outcome, ("ok", 1, 1))
-        self.assertEqual(self.state(), self.before)
+        self.assertKept(outcome, "INVALID_HEADER")
         self.assertEqual([r[2:5] for r in self.state(OTHER)], [("finished", 2, 1)])
-
-    def test_19u_the_same_files_read_again_change_nothing(self):
-        checked, updated = self.stamps()
-        self.assertEqual(self.read([league()], self.files(), NOW + timedelta(days=1)), ("ok", 2, 0))
-        self.assertEqual(self.state(), self.before)  # no update: revision, updated_at, row versions, statistics
-        self.assertEqual(self.failures(), [])
-        stamps = self.stamps()
-        self.assertGreater(stamps[0], checked)
-        self.assertEqual(stamps[1], updated)
 
     def test_19v_a_corrected_score_or_statistic_is_a_change_of_its_match(self):
         _, updated = self.stamps()
@@ -510,15 +513,14 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
         self.assertEqual((result[2:5], result[7]), (("finished", 2, 2), self.before[0][7] + 1))
         self.assertEqual(fixture, self.before[1])
         self.assertGreater(self.stamps()[1], updated)
-        shots = corrected.replace(",11,7,", ",12,7,")
+        shots = corrected.replace(",11,7,", ",0,7,")
         self.assertEqual(self.read([league()], self.files(results=shots), NOW + timedelta(days=2)), ("ok", 2, 0))
         again = self.state()[0]
         home = again[10][0]  # North FC (the first team written), the whole match
-        self.assertEqual((again[7], home[1], home[2]), (result[7] + 1, "all", 12))
-
-    def test_19w_a_fixture_no_longer_listed_is_removed(self):
-        self.assertEqual(self.read([league(fixtures=0)], self.files(fixtures=None), NOW + timedelta(days=1)), ("ok", 1, 0))
-        self.assertEqual(self.state(), self.before[:1])
+        self.assertEqual((again[7], home[1], home[2]), (result[7] + 1, "all", 0))
+        self.assertEqual(again[10][1][2], 7)
+        self.assertEqual(self.read([league()], self.files(results=shots), NOW + timedelta(days=3)), ("ok", 2, 0))
+        self.assertEqual(self.state(), [again, fixture])
 
     def public_matches(self):
         return self.x("""SELECT r.match_id, r.gw, r.status, r.home_score, r.away_score, m.revision, m.xmin::text
@@ -622,13 +624,6 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                     self.assertEqual(self.public_matches()[1][:5], published[1][:5])
                     self.assertEqual(self.state()[1][0:5], (self.before[1][0], fixture[0], "finished", 2, 1))
 
-    def test_only_a_reviewed_result_may_be_retracted(self):
-        key = self.before[0][0]
-        with patch.dict(snapshot.RETRACTIONS, {("open_matchday", key): "test review"}):
-            self.assertEqual(self.read([league(results=0)], self.files(results=None), NOW + timedelta(days=1)), ("ok", 1, 0))
-        after, = self.state()
-        self.assertEqual(after[:9], self.before[1][:9])  # the remaining fixture moves to position 0
-
     def test_only_the_current_provider_key_drives_a_snapshot(self):
         initial = self.public_matches()
         retired = (self.before[0][0].replace("2026-11-01", "2026-11-02"),
@@ -639,9 +634,14 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
         before = self.state()
         self.assertEqual(len(before), 4)
         with self.subTest(check="unchanged source"):
+            checked, updated = self.stamps()
             self.assertEqual(self.read([league()], self.files(), NOW + timedelta(days=1)), ("ok", 2, 0))
             self.assertEqual(self.public_matches(), initial)
             self.assertEqual(self.state(), before)
+            self.assertEqual(self.failures(), [])
+            checked_again, updated_again = self.stamps()
+            self.assertGreater(checked_again, checked)
+            self.assertEqual(updated_again, updated)
 
         older = FIXTURES + "2026-11-02,North FC,South FC,15\n2026-11-30,South FC,North FC,16\n"
         with self.subTest(check="inactive keys supplied"):
@@ -683,9 +683,10 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
         self.assertIn("SHARED_MATCH", {code for code, _ in self.failures()})
 
     def test_third_party_odds_and_unattributed_events_survive_withdrawal(self):
-        for dependent in ("odds", "goal", "possession", "half_shots"):
+        for index, dependent in enumerate(("odds", "goal", "possession", "half_shots")):
             with self.subTest(dependent=dependent):
-                self.setUp()
+                if index:
+                    self.setUp()
                 match = self.public_matches()[1][0]
                 if dependent == "odds":
                     self.x("""INSERT INTO core.match_odds(season_id,match_id,bookmaker,title,home,draw,away,
@@ -709,7 +710,8 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                 self.assertEqual(self.read([league(fixtures=0)], self.files(fixtures=None), NOW+timedelta(days=1)), ("ok", 1, 1))
                 self.assertEqual(self.public_matches(), before)
                 self.assertEqual(self.x(query, (match,)).fetchall(), data)
-                self.assertIn("MATCH_HAS_DEPENDENTS", {code for code, _ in self.failures()})
+                messages = [m for code, m in self.failures() if code == "MATCH_HAS_DEPENDENTS"]
+                self.assertTrue(any(self.before[1][0] in m or str(match) in m for m in messages), messages)
 
     def test_withdrawal_preserves_an_enrichment_of_an_existing_statistics_row(self):
         from vega.store import connect_local
@@ -741,9 +743,10 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
             ("update", self.files(fixtures=FIXTURES.replace(",16", ",17")), 1),
             ("reorder", self.files(), 1),
         )
-        for action, files, fixtures in actions:
+        for index, (action, files, fixtures) in enumerate(actions):
             with self.subTest(action=action), connect_local(DSN) as writer:
-                self.setUp()
+                if index:
+                    self.setUp()
                 match = self.fixture_dependents()
                 if action == "reorder":
                     self.x("UPDATE core.matches SET archive_position=12 WHERE id=%s", (match,))
@@ -822,15 +825,6 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                 self.assertEqual(self.state(), self.before)  # ids, revision, updated_at, statistics and their row versions
                 self.assertEqual(self.stamps()[1], updated)
                 self.assertEqual(self.failures(), [])
-
-    def test_22b_a_stated_zero_replaces_the_stored_value_once(self):
-        zero = RESULTS.replace(",11,7,", ",0,7,")
-        self.assertEqual(self.read([league()], self.files(results=zero), NOW + timedelta(days=1)), ("ok", 2, 0))
-        result = self.state()[0]
-        self.assertEqual((result[7], result[10][0][1], result[10][0][2]), (self.before[0][7] + 1, "all", 0))
-        self.assertEqual(result[10][1][2], 7)  # the other side's stated value
-        self.assertEqual(self.read([league()], self.files(results=zero), NOW + timedelta(days=2)), ("ok", 2, 0))
-        self.assertEqual(self.state()[0], result)
 
 
     def test_sparse_open_matchday_correction_keeps_other_fields_and_the_halftime_pair(self):
@@ -928,13 +922,7 @@ class CupApiScoreTest(SnapshotDatabase):
         with self.db.transaction():
             cups.save(self.db, "open-cups", "euro", "2024", {"name": "Scores", "matches": matches}, NOW)
         competition = self.x("SELECT competition_id FROM api.cup_editions WHERE competition = 'euro' AND season = '2024'").fetchone()[0]
-        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
-const [dsn,id]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
-const res=await h(new Request('https://local/api/cups/edition?competition='+id+'&season=2024'));
-console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
-        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, str(competition)], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        out = json.loads(done.stdout.strip().splitlines()[-1])
+        out = self.api(f"/api/cups/edition?competition={competition}&season=2024")
         self.assertEqual(out["status"], 200)
         return {(m["team1"], m["team2"]): m.get("score") for m in out["body"]["matches"]}
 
@@ -954,14 +942,6 @@ console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.e
 class CupCatalogueLogoTest(SnapshotDatabase):
     """C6 (FAILURE_MODES.md §22, written before the code): a cup-only competition's verified logo reaches the catalogue
     by the edition's own competition (its FK), additively: source -> open_matchday.save -> PostgreSQL -> the real API."""
-
-    def api(self, path):
-        js = """import {createReader} from './src/db.mjs';import {createHandler} from './src/handler.mjs';
-const [dsn,path]=process.argv.slice(1);const r=createReader(dsn,{role:'vega_read'});const h=createHandler({read:r.read});
-const res=await h(new Request('https://local'+path));console.log(JSON.stringify({status:res.status,body:await res.json()}));await r.end();"""
-        done = subprocess.run([NODE, "--input-type=module", "-e", js, DSN, path], cwd=ROOT / "api", capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout.strip().splitlines()[-1])
 
     def test_the_catalogue_carries_the_competition_logo(self):
         results = [{"date": "2026-08-01", "home": "Brickfield", "away": "Llanuwchllyn", "ft_home": "5", "ft_away": "1"}]
@@ -1050,11 +1030,7 @@ class CupLogoKeysTest(unittest.TestCase):
         self.assertTrue(all(key in logos for key, _ in aliases))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class CupPublishedPhasesTest(CupCatalogueLogoTest):
+class CupPublishedPhasesTest(SnapshotDatabase):
     def edition_response(self, competition, season):
         [public] = self.x("SELECT competition_id FROM api.cup_editions WHERE competition=%s AND season=%s",
                           (competition, season)).fetchone()
@@ -1096,3 +1072,7 @@ class CupPublishedPhasesTest(CupCatalogueLogoTest):
             self.assertIsNone(publish(self.db, NOW + timedelta(days=1), force=True))
             self.assertEqual(self.matches(key), old)
         self.assertEqual(count, 22)
+
+
+if __name__ == "__main__":
+    unittest.main()

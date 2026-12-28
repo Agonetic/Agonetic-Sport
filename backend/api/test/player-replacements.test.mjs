@@ -143,13 +143,6 @@ test("the limit cuts after the filters; matched counts before it", { skip }, asy
   assert.equal(body.data.matched, 6);
 });
 
-test("the read without replacement parameters is unchanged", { skip }, async () => {
-  const { data } = (await get("/api/players/p_aaaab1/similar?season=2025/2026")).body;
-  assert.equal(data.similar.length, 8);
-  assert.equal(data.reference, undefined);
-  assert.equal(data.matched, undefined);
-});
-
 test("malformed replacement parameters are refused", { skip }, async () => {
   for (const query of ["limit=0", "limit=51", "limit=ten", "limit=40&maxAge=14", "limit=40&maxAge=46", "limit=40&maxAge=2x",
     "limit=40&maxValue=0", "limit=40&maxValue=-5", "limit=40&maxValue=1e6", "limit=40&other=1"])

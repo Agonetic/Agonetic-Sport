@@ -84,30 +84,37 @@ const same = async (text) => {
   const { status, body } = await ask(text), { rows } = wanted(text);
   assert.equal(status, 200, text);
   assert.deepEqual([body.players.map((p) => [p.id, p.rank]), body.playersHasMore], [rows.slice(0, 6), rows.length > 6], JSON.stringify(text));
-  return rows.length;
+  return body.players;
 };
 
 const TERMS = ["al", "ali", "li", "lin", "lina", "alin", "fernand", "fernande", "fernandinho", "zz", "al+", "(li", "li|m", "ligue", "coupe", "club", "stade", "sporting", "pibe", "li9", "rei"];
 test("A1, A4: one term, special characters included, by the rules", { skip }, async () => {
   let found = 0;
-  for (const text of [...TERMS, ...PIECES, "a+", "m*", "^a", "a$", "\\m", "?n", "{2}", "[al", "i|m", "a%", "_n", "--", "l'", "sansnom", "rnand", "nandez"]) found += (await same(text)) > 0;
+  for (const text of [...TERMS, ...PIECES, "a+", "m*", "^a", "a$", "\\m", "?n", "{2}", "[al", "i|m", "a%", "_n", "--", "l'", "rnand", "nandez"]) found += (await same(text)).length > 0;
   assert.ok(found > 35, `${found} texts with an answer`);
 });
 test("A1-A3, A5: two and three terms, in the name, an alias, the club or the league", { skip }, async () => {
-  let found = 0, asked = 0;
-  for (let i = 0; i < TERMS.length; i++) for (let j = i % 3; j < TERMS.length; j += 3) if (i !== j) (asked++, found += (await same(`${TERMS[i]} ${TERMS[j]}`)) > 0);
-  for (let i = 0; i < 60; i++) (asked++, found += (await same([TERMS[(i * 5) % 21], TERMS[(i * 11 + 2) % 21], TERMS[(i * 4 + i / 21 | 0) % 21]].join(i % 2 ? " " : "-"))) > 0);
-  assert.ok(found > asked / 3, `${found} texts of ${asked} with an answer`);
+  const texts = [
+    // Whole words and fragments in either order, repeated terms, punctuation and aliases.
+    "al li", "li al", "lin ali", "ali lin", "lina alin", "al al", "fernand fernande",
+    "fernandinho zz", "zz fernandinho", "al+ (li", "li|m al", "pibe al", "o rei", "li9 al",
+    // The rest of the terms have to fit the same club or competition.
+    "ligue al", "lin club", "li stade", "sporting ali", "coupe fernand", "al club ligue",
+    "li-stade-ligue", "lin alin club", "zz union ligue", "fernand-zz-coupe", "fernand fernande al",
+    "li al lin", "li-al-lin", "lin ali lin", "pibe li9 al", "al zz sporting", "club stade coupe",
+  ];
+  let found = 0;
+  for (const text of texts) found += (await same(text)).length > 0;
+  assert.ok(found > texts.length / 3, `${found} texts of ${texts.length} with an answer`);
 });
 test("A1: the larger share of its word first, whichever term each name holds", { skip }, async () => {
   assert.equal(wanted("zo abdelkadi").rows.length, SHARES.length);
-  const { body } = await ask("zo abdelkadi");
-  assert.equal(body.players[0].name, "Abdelkadirou", "9 letters of 11, before 2 of 3");
-  await same("zo abdelkadi");
+  const players = await same("zo abdelkadi");
+  assert.equal(players[0].name, "Abdelkadirou", "9 letters of 11, before 2 of 3");
 });
 test("A3: a player without a name is found by his alias alone, or with his club", { skip }, async () => {
-  assert.equal((await ask("sansnom")).body.players.length, 1);
-  for (const text of ["sansnom zz", "sansnom lin", "sansnom fernand", "lin club"]) await same(text);
+  assert.equal((await same("sansnom")).length, 1);
+  for (const text of ["sansnom zz", "sansnom lin", "sansnom fernand"]) await same(text);
 });
 
 test("A6: a common word judges the names shown, not every name that holds it", { skip }, async () => {

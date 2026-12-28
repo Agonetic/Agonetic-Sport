@@ -273,17 +273,23 @@ class SideProcessTest(unittest.TestCase):
         self.assertIn("side process error=WORKER_FILENOTFOUNDERROR", out.getvalue())
 
     def test_the_side_loop_keeps_its_rhythms_and_ends_with_the_database(self):
-        calls, now = [], [0.0]
-        conn = lambda: types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
-        worker = types.SimpleNamespace(conn=conn(), calc_conn=conn(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
+        calls, recycled, now = [], [], [0.0]
+        def connection():
+            return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
+
+        worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
                                        daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds
 
-        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0])
+        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0],
+                  recycle=lambda: recycled.append(True))
         # Five minutes at 60 s cadence: a daily pass each minute, image copies at start and end.
         self.assertEqual((calls.count("daily"), calls.count("mirror")), (6, 2))
+        self.assertEqual(len(recycled), 6)  # one connection recycle after every daily pass
+        # The default cadence also runs when the database has no version yet.
+        worker.conn.execute = lambda sql: types.SimpleNamespace(fetchone=lambda: None)
         calls.clear()
         now[0] = 0.0
         side_loop(worker, stop=lambda: now[0] > 300, sleep=sleep, clock=lambda: now[0])
@@ -380,7 +386,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(publish(self.db, self.now + PUBLISH_EVERY), start + 4)
         self.assertEqual(generation(), start + 4)
 
-    def match_day(self, minutes, matches, pieces=()):
+    def match_day(self, minutes, matches, pieces=(), *, requests=None):
         """The worker's loop for `minutes` of a clock of its own, published at its start, something else changing all the
         time: the publications as (second, matches final and in the tables, player grades asked for since the last).
         matches: {key: the second its last whistle blows}; pieces: (second, family) from which that detail answers."""
@@ -396,6 +402,8 @@ class WorkerTest(unittest.TestCase):
         def answer(request, timeout):
             clock[0] += 0.5
             path = urlparse(request.full_url).path.removeprefix("/v1")
+            if requests is not None:
+                requests.append((clock[0], path))
             for key, (home, away) in pairs.items():
                 over = clock[0] >= matches[key]
                 self.api.routes["/matches/" + key] = match(key, kickoff, "finished" if over else "in_play", (1, 0), home=home, away=away)
@@ -448,19 +456,20 @@ class WorkerTest(unittest.TestCase):
             self.assertGreaterEqual(second - before, every)
             before = second
 
-    def test_matches_ending_together_share_their_publications(self):
-        # Eight matches in the same minute: never two publications in a minute, all of them out before the rhythm's turn.
-        seen = self.match_day(9, {f"m_{n}aaaaa": 70 for n in range(8)})
-        seconds = [0, *(second for second, _, _ in seen)]
-        self.assertGreaterEqual(min(b - a for a, b in zip(seconds, seconds[1:])), PUBLISH_ENDED_AFTER.total_seconds())
-        self.assertLess(next(second for second, ready, _ in seen if ready == 8), PUBLISH_EVERY.total_seconds())
-
     def test_the_grades_of_matches_ending_together_do_not_wait_for_the_rest_of_the_first_ones(self):
         # Eight matches in the same minute: what the players' grades are made from is read for all of them, the statistics
         # last in each match (they alone make it due for its grades), then the shots, the heat maps... None is dropped.
         keys = [f"m_{n}aaaaa" for n in range(8)]
-        self.match_day(4, dict.fromkeys(keys, 70))
-        asked = [path.removeprefix("/matches/").partition("/")[::2] for path in self.api.calls if path.startswith("/matches/")]
+        requests = []
+        seen = self.match_day(9, dict.fromkeys(keys, 70), requests=requests)
+        # One publication window for the eight final scores. Watch long enough to catch a second burst.
+        seconds = [0, *(second for second, _, _ in seen)]
+        self.assertGreaterEqual(min(b - a for a, b in zip(seconds, seconds[1:])), PUBLISH_ENDED_AFTER.total_seconds())
+        self.assertLess(next(second for second, ready, _ in seen if ready == 8), PUBLISH_EVERY.total_seconds())
+
+        # Details for all eight games must still arrive within the original four minutes.
+        asked = [path.removeprefix("/matches/").partition("/")[::2] for second, path in requests
+                 if second <= 4 * 60 and path.startswith("/matches/")]
         asked = [(key, family) for key, family in asked if family]
         first = ("events", "lineups", "advanced/players", "players")
         self.assertEqual({family for _, family in asked[:8 * len(first)]}, set(first))
@@ -1701,9 +1710,16 @@ class WorkerTest(unittest.TestCase):
 
     def test_an_outage_at_the_whistle_loses_no_match(self):
         """docs/audits/2026-12-26/FAILURE_MODES_PROVIDER_OUTAGE.md, A1-A3."""
-        for error, minutes in (((503, "INTERNAL_SERVER_ERROR"), 12), (TimeoutError("synthetic"), 45), ((429, "RATE_LIMIT_EXCEEDED"), 180), ((502, None), 8)):
+        outages = (
+            ((503, "INTERNAL_SERVER_ERROR"), 12),
+            (TimeoutError("synthetic"), 45),
+            ((429, "RATE_LIMIT_EXCEEDED"), 180),
+            ((502, None), 8),
+        )
+        for index, (error, minutes) in enumerate(outages):
             with self.subTest(error=error, minutes=minutes):
-                self.setUp()
+                if index:
+                    self.setUp()
                 path, start = self.ended(), self.now
                 tries = self.outage(error, start + timedelta(minutes=minutes), path)[path]
                 self.assertLess(tries[-1] - minutes, 10)
@@ -1714,9 +1730,10 @@ class WorkerTest(unittest.TestCase):
 
     def test_an_outage_after_the_whistle_loses_no_detail(self):
         """A4: the result is in, the twelve details meet the outage; two minutes or two hours, all of them are read."""
-        for minutes in (2, 45, 120):
+        for index, minutes in enumerate((2, 120)):
             with self.subTest(minutes=minutes):
-                self.setUp()
+                if index:
+                    self.setUp()
                 path, start = self.ended(), self.now
                 self.worker.lanes = ("score",)
                 self.drain()

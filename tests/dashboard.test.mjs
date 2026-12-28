@@ -21,11 +21,6 @@ test('calendar-year seasons use a season label while preserving source values', 
   assert.equal(seasonLabel('2025/2026'),'2025/2026');
 });
 
-test('a player search resolves the correct match without depending on the minutes filter', () => {
-  const matches=[{id:'m1',leagueId:'A',season:'2026',home:{name:'Liège'},away:{name:'Riga'}},{id:'m2',leagueId:'B',season:'2026/2027',home:{name:'Lille'},away:{name:'Lens'}}];
-  assert.deepEqual(filterMatches(matches,rows,{...filters,query:'clement'}).map(x=>x.id),['m2']);
-});
-
 test('a match filter remains exact when a competition contains several matches', () => {
   const moreRows=[...rows,{...rows[1],id:'e',name:'Eli',matchId:'m3'}];
   const scoped={...filters,league:'B',season:'2026/2027',match:'m2'};

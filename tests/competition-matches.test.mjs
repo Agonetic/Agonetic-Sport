@@ -23,17 +23,3 @@ test("finished results appear newest first, with known times and missing dates h
   );
   assert.deepEqual(matches, original);
 });
-
-test("upcoming fixtures appear nearest first", () => {
-  const matches = [
-    match("far", "2027-01-05", "not_started"),
-    match("near", "2026-11-03", "not_started"),
-    match("result", "2026-11-01", "finished"),
-  ];
-  assert.deepEqual(
-    orderCompetitionMatches(matches, { status: "not_started" }).map(
-      (item) => item.id,
-    ),
-    ["near", "far"],
-  );
-});

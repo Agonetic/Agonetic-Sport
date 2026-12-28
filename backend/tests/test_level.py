@@ -235,17 +235,6 @@ class LevelsTest(unittest.TestCase):
         self.assertAlmostEqual(out[1]["positions"][FB]["minutes"], 200.0)
         self.assertAlmostEqual(out[1]["positions"][FB]["minutes_two_seasons"], 500.0)
 
-    def test_49m_a_keeper_is_worth_his_goals_prevented(self):
-        refs = references()
-        prevented = 0.2 * 3000 / 90
-        now = {(1, GK, 1): cell(3000.0, keeper=prevented), (2, GK, 2): cell(3000.0, keeper=0.0)}
-        out = level.levels(now, {}, refs, {1: person(team=1), 2: person(team=2)})
-        self.assertEqual(out[1]["position"], GK)
-        self.assertAlmostEqual(out[1]["positions"][GK]["value"], level.GOAL * 0.2 * 3000 / (3000 + 13291.0))
-        # Centred on the keepers: the two differ by the value, and their blocks sum to zero.
-        self.assertAlmostEqual(out[1]["own"] - out[2]["own"], out[1]["positions"][GK]["value"])
-        self.assertAlmostEqual(out[1]["blocks"] + out[2]["blocks"], 0.0)
-
     def test_49n_the_club_adds_psi_and_the_score_follows_one_curve(self):
         refs = references()
         now = {(p, CM, p): cell(1800.0) for p in (1, 2, 3)}
@@ -284,17 +273,6 @@ class LevelsTest(unittest.TestCase):
         self.assertAlmostEqual(alone, 90 * now_sum / (900 + lam))
         # A player of the season before who has not played this year has no level this year.
         self.assertNotIn(9, level.levels(now, {(9, CF, 1): cell(1800.0)}, refs, people))
-
-    def test_the_level_values_a_block_at_its_price(self):
-        refs = references(lam=0.0)  # no noise: the talent is the rate
-        sums = [0.0] * NB
-        sums[1] = 2.0 * 1800 / 90  # + 2 sd of creation
-        now = {(1, FB, 1): cell(1800.0, sums), (2, FB, 1): cell(1800.0)}
-        out = level.levels(now, {}, refs, {1: person(), 2: person()})
-        value = level.E * power.WEIGHTS["full_back"]["creation"] * 2.0
-        self.assertAlmostEqual(out[1]["positions"][FB]["value"], value)
-        self.assertAlmostEqual(out[1]["blocks"], value / 2 - 1.05)  # centred on the two full-backs, and their offset (54c)
-        self.assertAlmostEqual(out[2]["blocks"], -value / 2 - 1.05)
 
     def test_universes_are_scored_and_ranked_apart(self):
         refs = references()

@@ -174,32 +174,30 @@ test("F4 a paged read refused on a next page restarts once from its first page, 
     assert.equal(result.meta.generation, "41");
     assert.equal(result.meta.servedGeneration, "42");
     assert.ok(seen.events.length >= 1);
+
+    const firstPageCalls = [];
+    const firstPageResult = await readCompactPages(
+      "players",
+      { season: "2026/2027", limit: 1, generation: "41" },
+      {
+        fetcher: async (url) => {
+          const q = params(url);
+          firstPageCalls.push([q.get("page"), q.get("generation")]);
+          return q.get("generation") === "41"
+            ? changed()
+            : playersPage(Number(q.get("page")), "42", 2);
+        },
+      },
+    );
+    assert.deepEqual(firstPageCalls, [
+      ["1", "41"],
+      ["1", null],
+      ["2", "42"],
+    ]);
+    assert.equal(firstPageResult.pages.length, 2);
   } finally {
     seen.stop();
   }
-});
-
-test("F5 a paged read refused on its first page restarts from it, unpinned", async () => {
-  const calls = [];
-  const result = await readCompactPages(
-    "players",
-    { season: "2026/2027", limit: 1, generation: "41" },
-    {
-      fetcher: async (url) => {
-        const q = params(url);
-        calls.push([q.get("page"), q.get("generation")]);
-        return q.get("generation") === "41"
-          ? changed()
-          : playersPage(Number(q.get("page")), "42", 2);
-      },
-    },
-  );
-  assert.deepEqual(calls, [
-    ["1", "41"],
-    ["1", null],
-    ["2", "42"],
-  ]);
-  assert.equal(result.pages.length, 2);
 });
 
 test("F6 a paged read refused again after its restart fails with a neutral message, without a loop", async () => {

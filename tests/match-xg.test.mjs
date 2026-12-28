@@ -11,21 +11,22 @@ const same = (key) => key;
 const read = (m) => summary.reviewShots(m, same, same);
 
 test("XG-2 the source's figure for every shot, or Agonetic's for every shot", () => {
+  const td = (key) => (key === "match.xgVega" ? "xG Agonetic" : key);
   const full = read(match());
+  assert.equal(summary.xgName(full, td), "xG");
   assert.equal(full.xgModel, "xg");
   assert.deepEqual(full.rows.map((r) => r.shotXg).sort(), [0.1, 0.1, 0.1, 0.4, 0.5]);
   const holed = read(match(SHOTS.map((s, i) => (i === 2 ? { ...s, xg: null } : s))));
   assert.equal(holed.xgModel, "vega");
   assert.deepEqual(holed.rows.map((r) => r.shotXg).sort(), [0.1, 0.2, 0.3, 0.4, 0.4]);
+  const withoutSource = read(match(SHOTS.map((s) => ({ ...s, xg: null }))));
+  assert.equal(summary.xgName(withoutSource, td), "xG Agonetic");
+  const total = summary.matchXg(withoutSource, summary.replayShots(withoutSource, { home: 2, away: 3 }));
+  assert.deepEqual(total, { home: 0.62, away: 0.31 }, "reliable team totals still take priority");
+
   const none = read(match(SHOTS.map((s, i) => ({ ...s, xg: i ? s.xg : null, vegaXg: i === 1 ? null : s.vegaXg }))));
   assert.equal(none.xgModel, null);
   assert.ok(none.rows.every((r) => r.shotXg === null));
-});
-
-test("XG-3 the name follows the measure", () => {
-  const td = (key) => (key === "match.xgVega" ? "xG Agonetic" : key);
-  assert.equal(summary.xgName(read(match()), td), "xG");
-  assert.equal(summary.xgName(read(match(SHOTS.map((s) => ({ ...s, xg: null })))), td), "xG Agonetic");
 });
 
 test("XG-1 and XG-4 a match's total is the team figure, or the shots' without one", () => {
@@ -37,12 +38,6 @@ test("XG-1 and XG-4 a match's total is the team figure, or the shots' without on
     near(summary.matchXg(other, summary.replayShots(other, counts)), 0.9, 0.3);
   }
   assert.equal(summary.matchXg(read(match([], { home: { id: "a", score: 0 }, away: { id: "b", score: 0 } })), null), null);
-});
-
-test("XG-1 Agonetic's shots never carry the source's total", () => {
-  const review = read(match(SHOTS.map((s) => ({ ...s, xg: null }))));
-  const total = summary.matchXg(review, summary.replayShots(review, { home: 2, away: 3 }));
-  assert.ok(Math.abs(total.home - 0.62) < 1e-9, "the site's figure stays the total");
 });
 
 test("XG-6 the headline compares the totals on show", () => {

@@ -64,10 +64,6 @@ class WaitCiTest(unittest.TestCase):
             calls = [json.loads(line) for line in Path(tmp, "calls").read_text().splitlines()]
             return done.returncode, done.stdout + done.stderr, calls
 
-    def test_w1_a_network_error_is_not_a_verdict(self):
-        code, out, _ = self.wait(checks(a="pending"), NETWORK, {"out": "", "err": "unexpected EOF\n", "code": 1}, checks(a="pass"))
-        self.assertEqual(code, 0, out)
-
     def test_w10_without_graphql_the_verdict_comes_by_rest(self):
         refused = {"err": "HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API\n", "code": 1}
         runs = lambda state, end: {"out": json.dumps({"check_runs": [{"name": "a", "status": state, "conclusion": end, "details_url": "https://github.com/o/r/actions/runs/7/job/100"}]})}
@@ -81,25 +77,20 @@ class WaitCiTest(unittest.TestCase):
         self.assertEqual(sum("checks" in call for call in calls), 0, "never asked when the session knows")
 
     def test_w2_the_first_failed_job_ends_the_wait_with_its_log(self):
-        code, out, calls = self.wait(checks(a="pending", b="pending"), checks(a="pending", b="fail"), checks(a="pass", b="fail"))
+        code, out, calls = self.wait(checks(zones="pass"), checks(zones="pass", b="pending", a="pending"),
+                                     checks(zones="pass", b="fail", a="pending"), checks(zones="pass", b="fail", a="pass"))
         self.assertEqual(code, 1, out)
         self.assertIn("test_the_broken_one", out)
-        self.assertEqual(len([c for c in calls if "/logs" not in " ".join(c)]), 2, "it did not wait for a")
+        self.assertEqual(len([c for c in calls if "/logs" not in " ".join(c)]), 3, "it did not wait for a")
         self.assertTrue(any("actions/jobs/101/logs" in " ".join(c) for c in calls), calls)
-
-    def test_w3_passed_and_skipped_jobs_end_the_wait(self):
-        code, out, _ = self.wait(checks(a="pass", b="skipping"))
-        self.assertEqual(code, 0, out)
 
     def test_w4_no_check_yet_is_waited_for(self):
         none = {"err": "no checks reported on the 'x' branch\n", "code": 1}
-        code, out, calls = self.wait(none, {"out": "[]"}, checks(a="pending"), checks(a="pass"))
+        ready = checks(a="pass", b="skipping")
+        code, out, calls = self.wait(none, {"out": "[]"}, checks(a="pending"), NETWORK,
+                                     {"out": "", "err": "unexpected EOF\n", "code": 1}, ready, ready)
         self.assertEqual(code, 0, out)
-        self.assertGreaterEqual(len(calls), 4)
-
-    def test_w5_green_is_read_twice_in_a_row(self):
-        code, out, _ = self.wait(checks(zones="pass"), checks(zones="pass", suite="pending"), checks(zones="pass", suite="fail"))
-        self.assertEqual(code, 1, out)
+        self.assertEqual(len(calls), 7, "wait for the jobs and two green reads")
 
     def test_w9_no_answer_does_not_undo_a_green_read(self):
         code, out, calls = self.wait(checks(a="pass"), NETWORK, checks(a="pass"), NETWORK, NETWORK, limit="5")

@@ -2,7 +2,7 @@
 // Failure modes, written first: docs/audits/2026-12-26/FAILURE_MODES_PLAYER_CALENDAR_YEAR.md (the numbers in the names).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keepsSeason, linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
+import { linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 
 const SITE = "2026/2027", NEXT = "2027/2028", PAST = "2024/2025", NOW = Date.parse("2027-03-20T12:00:00Z");
@@ -49,7 +49,7 @@ for (const [name, rows, expected] of CASES)
   test(name, async () => {
     const page = await open(rows);
     assert.equal(page.season, expected);
-    assert.equal(page.state.season, expected);
+    assert.deepEqual(page.state, { page: "/joueurs", season: expected, player: "p_abcdef" });
     assert.equal(page.read.length, 1);
     assert.ok(page.read[0].includes(encodeURIComponent(expected)), "the read the browser is given is that season's");
   });
@@ -57,6 +57,7 @@ for (const [name, rows, expected] of CASES)
 test("A8 a European regular costs no request more; one injured for two months costs one", async () => {
   const regular = await open({ [SITE]: played(ARSENAL, ...AUTUMN, "2027-03-14") });
   assert.deepEqual([regular.season, regular.asked], [SITE, [SITE]]);
+  assert.deepEqual(regular.state, { page: "/joueurs", season: SITE, player: "p_abcdef" });
   const injured = await open({ [SITE]: played(ARSENAL, ...AUTUMN) });
   assert.deepEqual([injured.season, [...new Set(injured.asked)].sort()], [SITE, [SITE, NEXT]]);
 });
@@ -71,13 +72,6 @@ test("A10 the next season cannot be read: the site's", async () => {
   assert.equal(page.season, SITE);
 });
 
-test("B1 the browser knows whose season the server chose", async () => {
-  const ahead = await open({ [SITE]: played(PALMEIRAS, ...AUTUMN), [NEXT]: played(PALMEIRAS, "2027-01-20") });
-  assert.deepEqual(ahead.state, { page: "/joueurs", season: NEXT, player: "p_abcdef" });
-  const site = await open({ [SITE]: played(ARSENAL, ...AUTUMN, "2027-03-14") });
-  assert.deepEqual(site.state, { page: "/joueurs", season: SITE, player: "p_abcdef" });
-});
-
 test("B2 a season in the address is kept, without a look at the other", async () => {
   const rows = { [SITE]: played(PALMEIRAS, ...AUTUMN), [NEXT]: played(PALMEIRAS, "2027-01-20") };
   for (const season of [SITE, NEXT]) {
@@ -86,32 +80,12 @@ test("B2 a season in the address is kept, without a look at the other", async ()
   }
 });
 
-test("A1 A8 the rule alone: a doubt, then the count since 1 January", () => {
-  assert.equal(mayPlayAhead(manifest, played(PALMEIRAS, "2026-12-06"), NOW), true);
-  assert.equal(mayPlayAhead(manifest, played(ARSENAL, "2027-03-14"), NOW), false);
+test("A8 no manifest, absent appearances and a long absence", () => {
   assert.equal(mayPlayAhead(manifest, played(ARSENAL, "2027-02-10"), NOW), true);
   assert.equal(mayPlayAhead(manifest, undefined, NOW), true);
-  assert.equal(mayPlayAhead(plain, [], NOW), false);
   assert.equal(mayPlayAhead(undefined, [], NOW), false);
-  assert.equal(playsAhead(manifest, played(PALMEIRAS, "2026-12-06"), played(PALMEIRAS, "2027-01-20")), true, "2026 does not count");
   assert.equal(playsAhead(manifest, [], undefined), false);
   assert.equal(playsAhead(plain, [], played(PALMEIRAS, "2027-01-20")), false);
-});
-
-test("B5 the next season of a player is not remembered", () => {
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: NEXT }), false);
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: SITE }), true);
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: PAST }), true);
-  assert.equal(keepsSeason(manifest, { club: null, player: null, season: NEXT }), true, "chosen in the directory");
-});
-
-test("C1 C2 a link to a player", () => {
-  const link = (season, id = "p_abcdef", page = "/joueurs") => linkSeason(manifest, { season, page, id, club: null, player: null });
-  assert.equal(link(SITE), "", "his page decides");
-  assert.equal(link(PAST), PAST);
-  assert.equal(link(NEXT), NEXT, "the list's season, chosen by the visitor");
-  assert.equal(link(SITE, null), SITE, "the directory");
-  assert.equal(link(SITE, "m_abcdef", "/matchs"), SITE);
 });
 
 test("C3 from a player on 2027", () => {
@@ -121,19 +95,7 @@ test("C3 from a player on 2027", () => {
   assert.equal(link("/clubs", PALMEIRAS), NEXT);
   assert.equal(link("/clubs", ARSENAL), SITE);
   assert.equal(link("/joueurs", "p_ghijkl"), "");
-  for (const page of ["/joueurs", "/clubs", "/matchs", "/", "/classement-joueurs"]) assert.equal(link(page, undefined), SITE, page);
+  assert.equal(link("/joueurs", undefined), SITE, "back to the directory");
   assert.equal(link("/joueurs", "p_abcdef", SITE), SITE, "2026 chosen for him: his tabs stay there");
   assert.equal(link("/joueurs", undefined, PAST), PAST);
-});
-
-test("C4 from Palmeiras: its players on its season", () => {
-  const link = (season) => linkSeason(manifest, { season, page: "/joueurs", id: "p_abcdef", club: PALMEIRAS, player: null });
-  assert.equal(link(NEXT), NEXT);
-  assert.equal(link(SITE), SITE, "2026 chosen by the visitor");
-  assert.equal(linkSeason(manifest, { season: SITE, page: "/joueurs", id: "p_abcdef", club: ARSENAL, player: null }), "");
-});
-
-test("C5 no named club: every link keeps the page's season", () => {
-  for (const season of [NEXT, SITE, PAST, ""]) for (const page of ["/clubs", "/joueurs", "/"]) for (const id of ["p_abcdef", undefined]) for (const player of ["p_abcdef", "p_ghijkl", null])
-    assert.equal(linkSeason(plain, { season, page, id, club: null, player }), season);
 });

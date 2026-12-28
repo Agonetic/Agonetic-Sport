@@ -98,6 +98,7 @@ test("missing, invalid and unplayed data cannot produce expected points or per-g
     const [a] = outlookRows([first, { ...second, xg_home: xg }]);
     assert.equal(a.points, 4);
     assert.equal(a.gf, 1.5);
+    assert.equal(a.log[1].xpts, null);
     for (const key of ["xpts", "xg", "xga", "gap"])
       assert.equal(a[key], null, key);
   }
@@ -110,5 +111,5 @@ test("missing, invalid and unplayed data cannot produce expected points or per-g
     assert.equal(idle[key], null, key);
   // An observed xG of 0 is a value, not a missing one.
   const [zero] = outlookRows([game(1, "a", "b", 1, 0, 0, 0)]);
-  assert.deepEqual([zero.xg, zero.xga], [0, 0]);
+  assert.deepEqual([zero.points, zero.xg, zero.xga, zero.xpts], [3, 0, 0, 1]);
 });

@@ -72,6 +72,8 @@ export class FootballDataClient {
       );
       unavailable.status = response.status;
       if (retryAt !== undefined) unavailable.retryAt = retryAt;
+      // A cut body can follow successful headers on the final attempt.
+      else if (kind === "group-retry" && response.ok) unavailable.retryAt = 0;
       throw unavailable;
     }
     if (!response.ok || body.error) {
@@ -81,12 +83,13 @@ export class FootballDataClient {
       error.code = body.error?.code;
       error.status = response.status;
       if (retryAt !== undefined) error.retryAt = retryAt;
-      // A retry has already spent the extra read. No fallback to singles.
+      // The retry already spent the extra read. Leave fallback to a later visit.
       else if (
         kind === "group-retry" &&
-        (response.status === 404 || response.status === 413)
+        ((response.status === 404 && error.code === "RESOURCE_NOT_FOUND") ||
+          (response.status === 413 && error.code === "PAGE_TOO_LARGE"))
       )
-        error.retryAt = Infinity;
+        error.retryAt = 0;
       else if (
         firstGroupFailure(response) &&
         !response.headers?.has?.("x-amzn-errortype") &&

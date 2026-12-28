@@ -922,26 +922,51 @@ test("a server wait on the second attempt reaches both readers and overlapping s
   assert.equal(calls.length, 5);
 });
 
-test("one extra attempt cannot start throttling retries or fallback to singles", async (t) => {
+test("the one extra attempt never fans out and only retryable failures recover on return", async (t) => {
   let attempt, second;
   const calls = intercept(t, (req) => {
     if (!req.ids.includes(a.id)) return serve(req);
-    return ++attempt === 1 ? unavailable() : second();
+    if (++attempt === 1) return unavailable();
+    return attempt === 2 ? second(req) : serve(req);
   });
-  for (const [i, answer] of [
-    () => unavailable({}, 429),
-    () => unavailable({ "x-amzn-errortype": "TooManyRequestsException" }),
-    () =>
-      Response.json({ error: { code: "RESOURCE_NOT_FOUND" } }, { status: 404 }),
-    () => Response.json({ error: { code: "PAGE_TOO_LARGE" } }, { status: 413 }),
-    () => unavailable(),
+  const many = matches(38);
+  const refusal = (status, code, headers) => () =>
+    Response.json({ error: { code } }, { status, headers });
+  const hold = { "retry-after": "60" };
+  for (const [i, [answer, retry]] of [
+    [() => unavailable({}, 429), false],
+    [
+      () => unavailable({ "x-amzn-errortype": "TooManyRequestsException" }),
+      false,
+    ],
+    [refusal(404, "RESOURCE_NOT_FOUND", hold), false],
+    [refusal(413, "PAGE_TOO_LARGE", hold), false],
+    [refusal(404, "OTHER"), false],
+    [refusal(413, "OTHER"), false],
+    [refusal(404, "RESOURCE_NOT_FOUND"), true],
+    [refusal(413, "PAGE_TOO_LARGE"), true],
+    [() => unavailable(), true],
+    [() => new Response("{"), true],
+    [
+      (req) => {
+        const response = serve(req);
+        response.json = async () => {
+          throw new TypeError("disconnected");
+        };
+        return response;
+      },
+      true,
+    ],
   ].entries()) {
+    const owner = client({ ...manifest, publicationVersion: String(i) });
+    const before = calls.length;
     second = answer;
     attempt = 0;
-    const owner = client({ ...manifest, publicationVersion: String(i) });
-    assert.equal((await cards(owner, matches(38))).size, 25);
-    assert.equal(attempt, 2);
-    assert.equal(calls.length, 4 * (i + 1));
+    assert.equal((await cards(owner, many)).size, 25);
+    assert.equal(calls.length, before + 4);
+    assert.equal((await cards(owner, many)).size, retry ? 38 : 25);
+    assert.equal(calls.length, before + (retry ? 5 : 4));
+    assert.deepEqual(calls.at(-1).ids, calls[before].ids);
   }
 });
 

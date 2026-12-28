@@ -1,0 +1,130 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadSeason, readPages } from "../dashboard/frontend/src/season_data.js";
+
+const season = "2027/2028";
+const league = "l_000001";
+const digest = "0123456789abcdef";
+const manifest = {
+  storage: "aws-relational",
+  capabilities: { versionedPartitions: true },
+  publicationVersion: "7",
+  seasons: [{ id: season, chunks: [{ leagueId: league, sourceDigest: digest }] }],
+};
+const page = (generation, id, nextCursor = null) =>
+  Response.json({
+    data: { fixtures: [{ id }], matches: [], appearances: [] },
+    pagination: { generation, nextCursor },
+  });
+
+test("each page keeps the edition digest in v and accepts either supported generation", async () => {
+  for (const generation of ["7", digest]) {
+    const calls = [];
+    const fetcher = async (path) => {
+      const url = new URL(path, "https://api.test");
+      assert.equal(url.pathname, "/api/seasons/partition");
+      const params = url.searchParams;
+      assert.equal(params.get("season"), season);
+      assert.equal(params.get("league"), league);
+      assert.equal(params.get("v"), digest);
+      calls.push(params.get("cursor"));
+      return params.has("cursor") ? page(generation, "b") : page(generation, "a", "next");
+    };
+    const result = await loadSeason(manifest, season, fetcher);
+    assert.deepEqual(result.fixtures, [{ id: "a" }, { id: "b" }]);
+    assert.deepEqual(await loadSeason(manifest, season, fetcher), result);
+    assert.deepEqual(calls, [null, "next"]);
+  }
+});
+
+test("a stale or incomplete traversal cannot fill the partition cache", async () => {
+  for (const other of ["8", "a".repeat(16), null]) {
+    let calls = 0;
+    const fetcher = async () => {
+      if (++calls === 1) return page("7", "partial", "next");
+      if (calls === 2) return page(other, "wrong");
+      return page("7", "complete");
+    };
+    await assert.rejects(loadSeason(manifest, season, fetcher), /invalide/);
+    assert.equal(calls, 2);
+    const result = await loadSeason(manifest, season, fetcher);
+    assert.deepEqual(result.fixtures, [{ id: "complete" }]);
+    assert.equal(calls, 3);
+  }
+});
+
+test("an unchanged digest cannot join or reuse a read of another publication", async () => {
+  let calls = 0;
+  const fetcher = async () => {
+    const generation = String(7 + calls++);
+    return page(generation, generation);
+  };
+  const load = (publicationVersion) => loadSeason({ ...manifest, publicationVersion }, season, fetcher);
+  const [first, second] = await Promise.all([load("7"), load("8")]);
+  assert.deepEqual(first.fixtures, [{ id: "7" }]);
+  assert.deepEqual(second.fixtures, [{ id: "8" }]);
+  assert.deepEqual((await load("9")).fixtures, [{ id: "9" }]);
+  assert.equal(calls, 3);
+});
+
+test("other readers and manifests without versioned partitions still require the digest", async () => {
+  const fetcher = async () => page("7", "wrong");
+  for (const change of [
+    { storage: "archive" },
+    { capabilities: undefined },
+    { capabilities: {} },
+    { capabilities: { versionedPartitions: false } },
+    { publicationVersion: undefined },
+    { publicationVersion: "8" },
+  ]) {
+    await assert.rejects(loadSeason({ ...manifest, ...change }, season, fetcher), /invalide/);
+  }
+  await assert.rejects(
+    readPages("/api/seasons/partition", { v: digest }, fetcher, { expectedGeneration: "7" }),
+    /invalide/,
+  );
+});
+
+test("the two supported labels cannot be mixed within one traversal", async () => {
+  let calls = 0;
+  const fetcher = async () => {
+    if (++calls % 2 === 1) return page("7", "partial", "next");
+    return page(digest, "other");
+  };
+  await assert.rejects(loadSeason(manifest, season, fetcher), /pendant la lecture/);
+  assert.equal(calls, 4, "one restart from the beginning");
+});
+
+test("a stale digest is never retried without v, even when the publication matches", async () => {
+  const calls = [];
+  const fetcher = async (path) => {
+    const v = new URL(path, "https://api.test").searchParams.get("v");
+    calls.push(v);
+    if (v !== digest) return new Response(null, { status: 409 });
+    return page("7", "ok");
+  };
+  const changed = structuredClone(manifest);
+  const stale = "f".repeat(16);
+  changed.seasons[0].chunks[0].sourceDigest = stale;
+  assert.deepEqual((await loadSeason(manifest, season, fetcher)).fixtures, [{ id: "ok" }]);
+  await assert.rejects(loadSeason(changed, season, fetcher), /HTTP 409/);
+  assert.deepEqual(calls, [digest, stale, stale]);
+});
+
+test("only a well-formed versioned manifest can name the publication separately", async () => {
+  for (const publicationVersion of ["", "007", "9223372036854775808", 7, "arbitrary"]) {
+    await assert.rejects(
+      loadSeason({ ...manifest, publicationVersion }, season, async () => page(publicationVersion, "bad")),
+      /invalide/,
+    );
+  }
+  const older = structuredClone(manifest);
+  older.seasons[0].chunks[0].sourceDigest = "legacy";
+  await assert.rejects(
+    loadSeason(older, season, async () => page("7", "bad")),
+    /invalide/,
+  );
+  assert.deepEqual((await loadSeason(older, season, async () => page("legacy", "ok"))).fixtures, [
+    { id: "ok" },
+  ]);
+});

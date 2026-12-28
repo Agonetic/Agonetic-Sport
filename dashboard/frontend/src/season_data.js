@@ -207,11 +207,16 @@ export function mergeSeason(manifest, selected, parts) {
 
 /** Cursor traversal always returns a complete single generation or throws. `unavailable`: the API has just failed to give
  *  the same rows (503): the small pages at once, as after a first page it could not give. */
-export async function readPages(
+export async function readPages(path, filters, fetcher = fetch, options) {
+  return traversePages(path, filters, fetcher, options);
+}
+
+async function traversePages(
   path,
   filters,
-  fetcher = fetch,
+  fetcher,
   { expectedGeneration, signal, unavailable = false } = {},
+  publication,
 ) {
   // Keep cold RDS reads bounded while several competitions load together.
   let limit = unavailable ? 25 : 50,
@@ -258,7 +263,7 @@ export async function readPages(
       if (
         !page.data ||
         current == null ||
-        (filters.v && current !== filters.v) ||
+        (filters.v && current !== filters.v && current !== publication) ||
         !Object.hasOwn(page.pagination, "nextCursor")
       )
         throw new Error("Page de données invalide.");
@@ -387,6 +392,21 @@ function scheduled(loader, signal) {
   });
 }
 
+// The relational API checks the edition digest (v) on every page, but its
+// pagination and cursor carry the publication. Older pages echo v instead.
+function partitionPublication(manifest, digest) {
+  const version = manifest.publicationVersion;
+  return manifest.storage === "aws-relational" &&
+    manifest.capabilities?.versionedPartitions === true &&
+    typeof digest === "string" &&
+    /^[a-f0-9]{16}$/.test(digest) &&
+    typeof version === "string" &&
+    /^(?:0|[1-9]\d{0,18})$/.test(version) &&
+    BigInt(version) <= 9223372036854775807n
+    ? version
+    : null;
+}
+
 export async function loadSeason(
   manifest,
   selected,
@@ -401,34 +421,32 @@ export async function loadSeason(
     (c) => !leagueIds || leagueIds.has(c.leagueId),
   );
   const parts = await Promise.all(
-    chunks.map((chunk) => {
+    chunks.map(({ leagueId, sourceDigest }) => {
+      const publication = partitionPublication(manifest, sourceDigest);
       const load = (partSignal) =>
         scheduled(
           async () =>
             mergePartition(
-              await readPages(
+              await traversePages(
                 "/api/seasons/partition",
                 {
                   season: selected,
-                  league: chunk.leagueId,
+                  league: leagueId,
                   format: "columns",
-                  // The partition of this very digest: readPages refuses any other.
-                  ...(chunk.sourceDigest ? { v: chunk.sourceDigest } : {}),
+                  ...(sourceDigest ? { v: sourceDigest } : {}),
                 },
                 fetcher,
                 { signal: partSignal },
+                publication,
               ),
             ),
           partSignal,
         );
-      return chunk.sourceDigest
-        ? cachedPart(
-            JSON.stringify([selected, chunk.leagueId, chunk.sourceDigest]),
-            fetcher,
-            load,
-            signal,
-          )
-        : load(signal);
+      if (!sourceDigest) return load(signal);
+      // A publication can change while the edition's digest stays the same.
+      const key = [selected, leagueId, sourceDigest];
+      if (publication !== null) key.push(publication);
+      return cachedPart(JSON.stringify(key), fetcher, load, signal);
     }),
   );
   signal?.throwIfAborted();

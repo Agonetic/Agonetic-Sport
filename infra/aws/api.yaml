@@ -299,7 +299,7 @@ Resources:
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -387,7 +387,7 @@ Resources:
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -445,6 +445,7 @@ Resources:
           ['api/players/*/faced', 2],
           ['api/players/*/halves', 2],
           ['api/players/*/partners', 2],
+          ['api/players/*/passes', 3],
           ['api/players/*/physical', 2],
           ['api/players/*/similar', 2],
           ['api/teams/*/age-profile', 2],

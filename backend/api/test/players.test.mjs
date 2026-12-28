@@ -197,6 +197,51 @@ test("a player's passing partners of a season, the most exchanged first", { skip
   assert.equal((await get("/api/players/p_aaaab1/partners?season=2025")).response.status, 400);
 });
 
+// Where each of his passes started and ended, match by match (283). The source's own marks never leave the API, only what
+// they say; a pass without a place, one of a match not finished and another player's are not his passes.
+test("a player's passes of a season, by match, in order", { skip }, async () => {
+  const path = "/api/players/p_aaaab1/passes?season=2025/2026";
+  assert.equal((await get(path)).response.status, 404);
+  const { default: pg } = await import("pg");
+  const admin = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await admin.connect();
+  try {
+    const { rows: [k] } = await admin.query(`SELECT api.internal_id('player','p_aaaab1') AS player, api.internal_id('player','p_aaaab2') AS other,
+      (SELECT id FROM core.matches WHERE season_id=2025 AND status='finished' AND archive_key IS NULL ORDER BY match_date, id LIMIT 1) AS played,
+      (SELECT id FROM core.matches WHERE season_id=2025 AND status<>'finished' ORDER BY id LIMIT 1) AS next`);
+    const row = (match, ordinal, player, type, spot, outcome, flags) => [2025, match, 9000 + ordinal, player, type, ...spot, outcome, flags, ordinal === 2 ? 47 : ordinal];
+    const written = [
+      row(k.played, 3, k.player, 1, [80, 20.04, 95.55, 50], 1, '{"2":"","210":"16"}'),
+      row(k.played, 1, k.player, 1, [10, 50, 60, 90], 1, '{"1":"","196":""}'),
+      row(k.played, 2, k.player, 1, [99.5, 0, 90, 45], 0, '{"6":"","210":"13"}'),
+      row(k.played, 4, k.player, 1, [50, 50, null, null], 1, "{}"),
+      row(k.played, 9, k.player, 1, [60, 0, 70, 10], 1, '{"107":""}'),
+      row(k.played, 5, k.player, 1, [40, 40, 50, 50], 1, "not json"),
+      row(k.played, 6, k.player, 3, [70, 70, 71, 71], 1, "{}"),
+      row(k.played, 7, k.other, 1, [30, 30, 40, 40], 1, "{}"),
+      row(k.next, 8, k.player, 1, [30, 30, 40, 40], 1, "{}"),
+    ];
+    for (const values of written)
+      await admin.query(`INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,type_code,x,y,end_x,end_y,outcome_code,qualifiers,minute,period_code)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1)`, values);
+    const answer = await get(path);
+    assert.equal(answer.response.status, 200);
+    const { id: match } = (await admin.query("SELECT api.public_id('match',$1) AS id", [k.played])).rows[0];
+    // 1 completed, 2 before a shot, 4 before a goal, 8 cross, 16 through ball, 32 long, 64 switch, 128 set piece, 256 throw-in; 45+3 is the 45th minute.
+    assert.deepEqual(answer.body.data, { id: "p_aaaab1", season: "2025/2026", matches: [{ id: match, passes: [
+      [2, 10, 50, 60, 90, 1 + 32 + 64], [45, 99.5, 0, 90, 45, 2 + 128], [4, 80, 20, 95.6, 50, 1 + 2 + 4 + 8],
+      [6, 40, 40, 50, 50, 1], [10, 60, 0, 70, 10, 1 + 256],
+    ] }] });
+    assert.equal((await get(path, { "if-none-match": answer.response.headers.get("etag") })).response.status, 304);
+    assert.equal((await get("/api/players/p_aaaab1/passes?season=2024/2025")).response.status, 404);
+    assert.equal((await get("/api/players/p_aaaab1/passes")).response.status, 400);
+    assert.equal((await get("/api/players/p_aaaab1/passes?season=2025/2026&x=1")).response.status, 400);
+  } finally {
+    await admin.query("DELETE FROM core.match_actions WHERE season_id=2025 AND ordinal BETWEEN 9001 AND 9009");
+    await admin.end();
+  }
+});
+
 test("the players whose season's profile is the closest to a player's", { skip }, async () => {
   const { data } = (await get("/api/players/p_aaaab1/similar?season=2025/2026")).body;
   assert.deepEqual([data.id, data.season, data.compared], ["p_aaaab1", "2025/2026", 2]);

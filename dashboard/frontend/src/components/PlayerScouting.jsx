@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from "react";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useActorRead from "../hooks/useActorRead.js";
+import { useAccess } from "../hooks/useAccess.js";
 import useWidth from "../hooks/useWidth.js";
 import { actorReadParams } from "../services/actor-reads.js";
 import { clubLabel } from "../services/club-names.js";
@@ -15,20 +16,36 @@ import {
   teamShooters,
   totalsOf,
 } from "../services/player-scouting.js";
-import { Media, Segments, Skeleton } from "./UI.jsx";
+import {
+  PASS_FILTERS,
+  passTotals,
+  passesByMatch,
+  useSeasonPasses,
+} from "../services/player-passes.js";
+import { json, useResource } from "../services/resources.js";
+import { Media, Missing, Segments, Skeleton } from "./UI.jsx";
+import PlanGate, { LockMark } from "./PlanGate.jsx";
+import PlayerPassing from "./PlayerPassing.jsx";
 import Icon from "./Icon.jsx";
 import { DistributionStrip, chartTokens } from "./PlayerScoutCharts.jsx";
-import { useI18n } from "../i18n/I18nProvider.jsx";
+import { formatOrdinal } from "../i18n/engine.js";
 import {
-  formatLocalizedNumber,
   formatShortIsoDate,
   localizePlayerMetricShort,
 } from "../i18n/details-client.js";
-import { FILTER_GROUPS, WORDS } from "./player-scouting-words.js";
+import { Tile, useScoutWords } from "./PlayerScoutingParts.jsx";
 import s from "./PlayerScouting.module.css";
 
 const SEASONS_BACK = 3;
 const QUALITY = [0.1, 0.2, 0.3, 0.4, 0.5];
+const PARTS = ["finishing", "supply", "creating", "passing", "ball"];
+const FILTER_GROUPS = [
+  ["all"],
+  ["left", "right", "head"],
+  ["open", "counter", "dead", "penalty"],
+  ["six", "box", "out"],
+  ["ahead", "level", "behind"],
+];
 const METRICS = {
   finishing: ["goals", "npxg", "xgot", "shots", "shotsOnTarget", "touchesBox"],
   supply: ["npxg", "shots", "touchesBox", "touches"],
@@ -68,35 +85,9 @@ const perMatch = (row, key) => {
   return whole > 0 && Number.isFinite(part) ? (100 * part) / whole : null;
 };
 
-function useWords() {
-  const { lang, locale, t, td } = useI18n();
-  const words = WORDS[lang] || WORDS.en;
-  const number = (value, digits = 0) =>
-    value == null ? "–" : formatLocalizedNumber(value, digits, locale);
-  const signed = (value, digits = 1) =>
-    `${value > 0 ? "+" : value < 0 ? "−" : ""}${number(Math.abs(value), digits)}`;
-  const share = (value) =>
-    value < 0.01 ? "< 1 %" : `${number(100 * value)} %`;
-  return { words, number, signed, share, locale, t, td };
-}
-
-function Tile({ title, aside, className = "", children }) {
-  return (
-    <section className={`${s.tile} ${className}`}>
-      {(title || aside) && (
-        <header>
-          <h3>{title}</h3>
-          {aside && <span>{aside}</span>}
-        </header>
-      )}
-      {children}
-    </section>
-  );
-}
-
 /** One column per match: `whole` behind, `part` in front, a dot per goal. A click keeps the page on that match. */
 function MatchStrip({ games, value, chosen, onChoose, onRead }) {
-  const { words, number } = useWords();
+  const { w, number } = useScoutWords();
   const bars = games.map((game) => ({ game, ...value(game) }));
   const top = Math.max(...bars.map((b) => b.whole ?? b.part ?? 0), 0.01);
   return (
@@ -107,7 +98,7 @@ function MatchStrip({ games, value, chosen, onChoose, onRead }) {
           key={game.id}
           aria-pressed={chosen === game.id}
           aria-label={`${clubLabel(game.opponent.name)} ${game.own.score}–${game.opponent.score}, ${number(part, digits)}`}
-          title={words.keepMatch}
+          title={w("keepMatch")}
           onClick={() => onChoose(chosen === game.id ? null : game.id)}
           onPointerEnter={() => onRead(game.id)}
           onPointerLeave={() => onRead(null)}
@@ -147,7 +138,7 @@ function MatchStrip({ games, value, chosen, onChoose, onRead }) {
 const across = (y) => 68 - y;
 
 function ShotMap({ shots, read, onRead }) {
-  const { words } = useWords();
+  const { w } = useScoutWords();
   const drawn = shots
     .filter((shot) => shot.spot)
     .sort((a, b) => a.goal - b.goal || b.xg - a.xg);
@@ -167,7 +158,7 @@ function ShotMap({ shots, read, onRead }) {
       className={s.map}
       viewBox="0 -2.6 68 51"
       role="group"
-      aria-label={words.shotMap}
+      aria-label={w("shotMap")}
       onPointerLeave={() => onRead(null)}
     >
       <rect className={s.grass} x="0" y="-2.6" width="68" height="51" />
@@ -194,7 +185,7 @@ function ShotMap({ shots, read, onRead }) {
           r={0.55 + 1.45 * Math.sqrt(shot.xg)}
           tabIndex={0}
           role="img"
-          aria-label={`${shot.minute}′ ${shot.goal ? words.goal : words.noGoal}`}
+          aria-label={`${shot.minute}′ ${shot.goal ? w("goal") : w("noGoal")}`}
           onPointerEnter={() => onRead(shot.id)}
           onFocus={() => onRead(shot.id)}
           onClick={() => onRead(shot.id)}
@@ -210,7 +201,7 @@ const TALL = 2.44 / 3;
 
 /** The goal as the shooter sees it: where each shot on target crossed the line. */
 function GoalMouth({ shots, read, onRead }) {
-  const { words } = useWords();
+  const { w } = useScoutWords();
   const framed = shots.filter((shot) => shot.framed && shot.mouth);
   const cells = Array.from({ length: 9 }, () => ({ shots: 0, goals: 0 }));
   const place = (shot) => ({
@@ -231,7 +222,7 @@ function GoalMouth({ shots, read, onRead }) {
       className={s.mouth}
       viewBox="-0.35 -0.32 8.02 3.02"
       role="group"
-      aria-label={words.goalMouth}
+      aria-label={w("goalMouth")}
       onPointerLeave={() => onRead(null)}
     >
       {cells.map((cell, i) => (
@@ -297,7 +288,7 @@ const ChancesKey = () => (
 
 /** Goals in each class against the goals its chances were worth (the line across). */
 function Classes({ shots, classes, of }) {
-  const { words, number } = useWords();
+  const { w, number } = useScoutWords();
   const rows = classes.map((label) => ({ label, shots: 0, goals: 0, xg: 0 }));
   for (const shot of shots) {
     const row = rows[of(shot)];
@@ -312,7 +303,7 @@ function Classes({ shots, classes, of }) {
       {rows.map((row) => (
         <li
           key={row.label}
-          title={`${row.goals} ${words.goals} · ${number(row.xg, 1)} xG · ${row.shots} ${words.shots}`}
+          title={`${row.goals} ${w("goals")} · ${number(row.xg, 1)} xG · ${row.shots} ${w("shots")}`}
         >
           <b>{row.shots ? row.goals : ""}</b>
           <span className={s.well}>
@@ -330,7 +321,7 @@ function Classes({ shots, classes, of }) {
 
 /** Goals minus xG over the seasons, shot after shot. */
 function FinishingRun({ seasons, filter, current }) {
-  const { words, signed } = useWords();
+  const { w, signed } = useScoutWords();
   const [box, width] = useWidth(560);
   const [at, setAt] = useState(null);
   const cuts = [];
@@ -369,7 +360,7 @@ function FinishingRun({ seasons, filter, current }) {
         width={width}
         height={height}
         role="img"
-        aria-label={`${words.overSeasons} ${signed(last.value)}`}
+        aria-label={`${w("overSeasons")} ${signed(last.value)}`}
         onPointerMove={(e) => {
           const { left: edge } = e.currentTarget.getBoundingClientRect();
           const i = Math.round(
@@ -452,7 +443,7 @@ function FinishingRun({ seasons, filter, current }) {
           <ShotLine shot={seen.shot} game={seen.shot.game} />
         ) : (
           <>
-            <i className={s.bandKey} /> {words.bandKey}
+            <i className={s.bandKey} /> {w("bandKey")}
           </>
         )}
       </p>
@@ -461,30 +452,30 @@ function FinishingRun({ seasons, filter, current }) {
 }
 
 function ShotLine({ shot, game }) {
-  const { words, number } = useWords();
+  const { w, number } = useScoutWords();
   return (
     <>
-      <b>{shot.minute}′</b> {clubLabel(game.opponent.name)} · {words[shot.body]}{" "}
-      · {number(shot.xg, 2)} xG ·{" "}
-      <b>{shot.goal ? words.goal : shot.framed ? words.saved : words.noGoal}</b>
+      <b>{shot.minute}′</b> {clubLabel(game.opponent.name)} · {w(shot.body)} ·{" "}
+      {number(shot.xg, 2)} xG ·{" "}
+      <b>{shot.goal ? w("goal") : shot.framed ? w("saved") : w("noGoal")}</b>
     </>
   );
 }
 
 function Peers({ keys, profile, cohorts, ready, className }) {
-  const { words, number, td, t } = useWords();
+  const { w, number, td, t } = useScoutWords();
   const rows = ready
     ? keys.map((key) => advancedMetric(profile, key, cohorts)).filter(Boolean)
     : [];
   if (ready && !rows.length) return null;
   return (
     <Tile
-      title={words.peers}
-      aside={rows.length ? words.ofPeers(rows[0].peers) : null}
+      title={w("peers")}
+      aside={rows.length ? w("ofPeers", { count: rows[0].peers }) : null}
       className={className}
     >
       {!ready ? (
-        <Skeleton label={words.peers} lines={5} />
+        <Skeleton label={w("peers")} lines={5} />
       ) : (
         <ul className={`${s.peers} ${chartTokens}`}>
           {rows.map((metric) => (
@@ -497,7 +488,7 @@ function Peers({ keys, profile, cohorts, ready, className }) {
                 {metric.unit && ` ${metric.unit}`}
               </b>
               <DistributionStrip metric={metric} showLabels={false} />
-              <em>{words.rank(metric.rank)}</em>
+              <em>{formatOrdinal(metric.rank)}</em>
             </li>
           ))}
         </ul>
@@ -507,7 +498,7 @@ function Peers({ keys, profile, cohorts, ready, className }) {
 }
 
 function Filters({ shots, filter, onFilter }) {
-  const { words, number } = useWords();
+  const { w, number } = useScoutWords();
   const total = totalsOf(shots.filter(passes("all"))).xg || 1;
   const row = (key) => {
     const { shots: count, goals, xg } = totalsOf(shots.filter(passes(key)));
@@ -520,7 +511,7 @@ function Filters({ shots, filter, onFilter }) {
         onClick={() => onFilter(filter === key ? "all" : key)}
         style={{ "--share": Math.min(1, xg / total) }}
       >
-        <span>{words.filters[key]}</span>
+        <span>{w(`filter.${key}`)}</span>
         <span>{count}</span>
         <b>{goals}</b>
         <span>{number(xg, 1)}</span>
@@ -531,8 +522,8 @@ function Filters({ shots, filter, onFilter }) {
     <div className={s.filters}>
       <div className={s.filterHead} aria-hidden="true">
         <span />
-        <span>{words.shotsHead}</span>
-        <span>{words.goalsHead}</span>
+        <span>{w("shotsHead")}</span>
+        <span>{w("goalsHead")}</span>
         <span>xG</span>
       </div>
       {FILTER_GROUPS.map((group) => (
@@ -543,7 +534,7 @@ function Filters({ shots, filter, onFilter }) {
 }
 
 function Finishing({ games, scope, profile, cohorts, ready, id }) {
-  const { words, number, signed, share } = useWords();
+  const { w, number, signed, share } = useScoutWords();
   const f = useFootballData();
   const [filter, setFilter] = useState("all");
   const [read, setRead] = useState(null);
@@ -582,20 +573,20 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
         <div className={s.headline}>
           <strong data-down={gap < 0 || undefined}>{signed(gap)}</strong>
           <span>
-            {gap < 0 ? words.gapUnder : words.gap}
+            {gap < 0 ? w("gapUnder") : w("gap")}
             <small>
-              {filter === "all" ? words.noPenalty : words.filters[filter]}
+              {filter === "all" ? w("noPenalty") : w(`filter.${filter}`)}
             </small>
           </span>
         </div>
         <dl>
           {[
-            [words.goalsHead, totals.goals],
+            [w("goalsHead"), totals.goals],
             ["xG", number(totals.xg, 1)],
-            [words.shotsHead, totals.shots],
-            [words.each, number(totals.each, 2)],
+            [w("shotsHead"), totals.shots],
+            [w("each"), number(totals.each, 2)],
             [
-              words.framed,
+              w("framed"),
               totals.shots ? share(totals.framed / totals.shots) : "–",
             ],
           ].map(([label, value]) => (
@@ -606,18 +597,18 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
           ))}
           {average && (
             <div className={s.average}>
-              <dt>{average.above ? words.asMany : words.asFew}</dt>
+              <dt>{average.above ? w("asMany") : w("asFew")}</dt>
               <dd>{share(average.share)}</dd>
             </div>
           )}
         </dl>
       </Tile>
       <Tile
-        title={words.shotMap}
+        title={w("shotMap")}
         aside={
           <span className={s.key}>
-            <i data-goal="" /> {words.goal} <i data-framed="" /> {words.saved}{" "}
-            <i /> {words.noGoal}
+            <i data-goal="" /> {w("goal")} <i data-framed="" /> {w("saved")}{" "}
+            <i /> {w("noGoal")}
           </span>
         }
         className={s.mapTile}
@@ -627,25 +618,27 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
           {reading ? (
             <ShotLine shot={reading} game={gameOf(reading)} />
           ) : (
-            words.size
+            w("size")
           )}
         </p>
       </Tile>
       <Tile
-        title={words.goalMouth}
-        aside={`${totals.goals}/${totals.framed} ${words.onTarget}`}
+        title={w("goalMouth")}
+        aside={`${totals.goals}/${totals.framed} ${w("onTarget")}`}
         className={s.mouthTile}
       >
         <GoalMouth shots={shots} read={read} onRead={setRead} />
       </Tile>
       <Tile
-        title={words.quality}
+        title={w("quality")}
         aside={<ChancesKey />}
         className={s.qualityTile}
       >
         <Classes
           shots={shots}
-          classes={words.qualities}
+          classes={QUALITY.map((edge, i) =>
+            i ? number(QUALITY[i - 1], 1) : `< ${number(edge, 1)}`,
+          ).concat(`${number(QUALITY.at(-1), 1)}+`)}
           of={(shot) => {
             const at = QUALITY.findIndex((edge) => shot.xg < edge);
             return at < 0 ? QUALITY.length : at;
@@ -653,7 +646,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
         />
       </Tile>
       <Tile
-        title={words.minutes}
+        title={w("minutes")}
         aside={<ChancesKey />}
         className={s.minuteTile}
       >
@@ -665,12 +658,12 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
           }
         />
       </Tile>
-      <Tile title={words.breakdown} className={s.filterTile}>
+      <Tile title={w("breakdown")} className={s.filterTile}>
         <Filters shots={mine} filter={filter} onFilter={setFilter} />
       </Tile>
       <Tile
-        title={words.overSeasons}
-        aside={filter === "all" ? null : words.filters[filter]}
+        title={w("overSeasons")}
+        aside={filter === "all" ? null : w(`filter.${filter}`)}
         className={s.runTile}
       >
         <FinishingRun seasons={seasons} filter={filter} current={f.season} />
@@ -716,7 +709,7 @@ function usePastSeason(id, season) {
 }
 
 function Supply({ scope, profile, cohorts, ready }) {
-  const { words, number, share } = useWords();
+  const { w, number, share } = useScoutWords();
   const f = useFootballData();
   const team = teamShooters(scope);
   const all = totalsOf(
@@ -752,10 +745,10 @@ function Supply({ scope, profile, cohorts, ready }) {
           {list.map((part, i) => (
             <li key={part.key}>
               <i data-rank={i} />
-              <span>{words.filters[part.key]}</span>
+              <span>{w(`filter.${part.key}`)}</span>
               <b>{own.xg ? share(part.xg / own.xg) : "–"}</b>
               <small>
-                {number(part.each, 2)} {words.each}
+                {number(part.each, 2)} {w("each")}
               </small>
             </li>
           ))}
@@ -769,17 +762,17 @@ function Supply({ scope, profile, cohorts, ready }) {
         <div className={s.headline}>
           <strong>{all.xg ? share((own.xg || 0) / all.xg) : "–"}</strong>
           <span>
-            {words.ofTeam}
-            <small>{words.whenPlaying}</small>
+            {w("ofTeam")}
+            <small>{w("whenPlaying")}</small>
           </span>
         </div>
         <dl>
           {[
-            [words.shotShare, all.shots ? share(own.shots / all.shots) : "–"],
+            [w("shotShare"), all.shots ? share(own.shots / all.shots) : "–"],
             ["xG", number(own.xg, 1)],
-            [words.teamXg, number(all.xg, 1)],
+            [w("teamXg"), number(all.xg, 1)],
             [
-              words.perMatch,
+              w("perMatch"),
               scope.length ? number(own.xg / scope.length, 2) : "–",
             ],
           ].map(([label, value]) => (
@@ -790,7 +783,7 @@ function Supply({ scope, profile, cohorts, ready }) {
           ))}
         </dl>
       </Tile>
-      <Tile title={words.shooters} aside="xG" className={s.shootersTile}>
+      <Tile title={w("shooters")} aside="xG" className={s.shootersTile}>
         <ol className={s.shooters}>
           {team.slice(0, 9).map((player) => (
             <li key={player.id} data-mine={player.mine || undefined}>
@@ -800,16 +793,16 @@ function Supply({ scope, profile, cohorts, ready }) {
               </span>
               <b>{number(player.xg, 1)}</b>
               <small>
-                {player.shots} {words.shots} · {player.goals} {words.goals}
+                {player.shots} {w("shots")} · {player.goals} {w("goals")}
               </small>
             </li>
           ))}
         </ol>
       </Tile>
-      <Tile title={words.fromWhere} className={s.halfTile}>
+      <Tile title={w("fromWhere")} className={s.halfTile}>
         {row(zones)}
       </Tile>
-      <Tile title={words.howChances} className={s.halfTile}>
+      <Tile title={w("howChances")} className={s.halfTile}>
         {row(sources)}
       </Tile>
       <Peers
@@ -832,7 +825,7 @@ function Figures({
   ready,
   zones,
 }) {
-  const { words, number, t, td } = useWords();
+  const { w, number, t, td } = useScoutWords();
   const rows = keys.map((key) => ({
     key,
     peer: ready ? advancedMetric(profile, key, cohorts) : null,
@@ -841,8 +834,8 @@ function Figures({
   return (
     <>
       <Tile
-        title={words.figures}
-        aside={chosen ? clubLabel(chosen.opponent.name) : words.per90}
+        title={w("figures")}
+        aside={chosen ? clubLabel(chosen.opponent.name) : w("per90")}
         className={s.figuresTile}
       >
         <ul className={`${s.figures} ${chartTokens}`}>
@@ -865,7 +858,7 @@ function Figures({
                     <DistributionStrip metric={peer} showLabels={false} />
                   )}
                 </span>
-                <em>{peer ? words.rank(peer.rank) : ""}</em>
+                <em>{peer ? formatOrdinal(peer.rank) : ""}</em>
               </button>
             </li>
           ))}
@@ -874,6 +867,24 @@ function Figures({
       <div className={`${s.tile} ${s.zonesTile}`}>{zones(chosen?.row)}</div>
     </>
   );
+}
+
+const READ_FOR_LOCK = 3;
+/** Whether the base has this player's passes, said by the public read of a few of his matches: a lock sells no empty view. */
+function usePassesExist(games, asked) {
+  const step = Math.max(1, Math.ceil(games.length / READ_FOR_LOCK));
+  const ids = games.filter((_, i) => i % step === 0).map((game) => game.id);
+  const { value } = useResource(
+    `passes-exist:${ids.join()}`,
+    async () => {
+      const read = await Promise.all(
+        ids.map((id) => json(`/api/matches/${id}/territory`).catch(() => null)),
+      );
+      return read.some((body) => body?.data?.topics?.momentum === true);
+    },
+    asked && ids.length > 0,
+  );
+  return value;
 }
 
 /** The scouting report: every block follows the same filter and the same match. */
@@ -886,7 +897,8 @@ export default function PlayerScouting({
   pending,
   zones,
 }) {
-  const { words, number, locale, t, td } = useWords();
+  const f = useFootballData();
+  const { w, number, locale, t, td, ...texts } = useScoutWords();
   // A defender is first read without the ball.
   const [part, setPart] = useState(
     profile.role?.group === "D" ? "ball" : "finishing",
@@ -901,8 +913,19 @@ export default function PlayerScouting({
     () => scoutingGames(matches, profile.rows, id),
     [matches, profile.rows, id],
   );
-  if (pending) return <Skeleton label={words.scouting} lines={6} />;
-  if (!games.length) return <p className={s.none}>{words.none}</p>;
+  const access = useAccess("passMaps");
+  const passing = part === "passing";
+  const read = useSeasonPasses(
+    f.season,
+    passing && access === "open" ? id : "",
+  );
+  const byMatch = useMemo(() => passesByMatch(read.value), [read.value]);
+  const exist = usePassesExist(games, passing && access === "locked");
+  if (texts.failed)
+    return <Missing read={{ error: true, retry: texts.retry }} />;
+  if (pending || !texts.ready)
+    return <Skeleton label={w("scouting")} lines={6} />;
+  if (!games.length) return <p className={s.none}>{w("none")}</p>;
   const kept = games.find((game) => game.id === chosen);
   const scope = kept ? [kept] : games;
   const told = games.find((game) => game.id === readGame) || kept;
@@ -922,6 +945,17 @@ export default function PlayerScouting({
         part: sumOf(team, (x) => (x.mine ? x.xg : 0)),
       };
     },
+    passing: (game) => {
+      const own = passTotals(
+        (byMatch.get(game.id) || []).filter(PASS_FILTERS.all),
+      );
+      return {
+        whole: own.passes,
+        part: own.done,
+        goals: passTotals(byMatch.get(game.id) || []).assists,
+        digits: 0,
+      };
+    },
   };
   const value =
     strips[part] ||
@@ -930,18 +964,29 @@ export default function PlayerScouting({
       digits: key === "xa" ? 2 : 0,
     }));
   const label = {
-    finishing: words.stripFinishing,
-    supply: words.stripSupply,
+    finishing: w("stripFinishing"),
+    supply: w("stripSupply"),
+    passing: w("stripPassing"),
   }[part];
   const shown = told && value(told);
   return (
     <div className={s.root} data-part={part}>
       <div className={s.bar0}>
         <Segments
-          label={words.scouting}
+          label={w("scouting")}
           value={part}
           onChange={setPart}
-          items={Object.entries(words.parts)}
+          items={PARTS.map((key) => [
+            key,
+            key === "passing" ? (
+              <>
+                {w("part.passing")}
+                <LockMark feature="passMaps" />
+              </>
+            ) : (
+              w(`part.${key}`)
+            ),
+          ])}
         />
         {kept && (
           <button
@@ -960,33 +1005,54 @@ export default function PlayerScouting({
           </button>
         )}
       </div>
-      <Tile
-        title={label || localizePlayerMetricShort(key, t, td, key)}
-        aside={
-          told ? (
-            <>
-              {formatShortIsoDate(told.match.date, locale)} ·{" "}
-              {clubLabel(told.opponent.name)} {told.own.score}–
-              {told.opponent.score} ·{" "}
-              <b>
-                {number(shown.part, shown.digits ?? 2)}
-                {shown.whole != null && ` / ${number(shown.whole, 2)}`}
-              </b>
-            </>
-          ) : (
-            words.matches(games.length)
-          )
-        }
-        className={s.stripTile}
-      >
-        <MatchStrip
-          games={games}
-          value={value}
-          chosen={chosen}
-          onChoose={setChosen}
-          onRead={setReadGame}
-        />
-      </Tile>
+      {passing && !byMatch.size ? (
+        <div className={s.locked}>
+          <PlanGate
+            feature="passMaps"
+            says="passMaps"
+            art="network"
+            title={w("passTitle")}
+            parts={["passMap", "directions", "zones", "byLength"].map((key) =>
+              w(key),
+            )}
+            none={exist === false}
+          >
+            <Missing read={read} title={w("passTitle")} />
+          </PlanGate>
+        </div>
+      ) : (
+        <Tile
+          title={label || localizePlayerMetricShort(key, t, td, key)}
+          aside={
+            told ? (
+              <>
+                {formatShortIsoDate(told.match.date, locale)} ·{" "}
+                {clubLabel(told.opponent.name)} {told.own.score}–
+                {told.opponent.score} ·{" "}
+                <b>
+                  {number(shown.part, shown.digits ?? 2)}
+                  {shown.whole != null &&
+                    ` / ${number(shown.whole, shown.digits ?? 2)}`}
+                </b>
+              </>
+            ) : (
+              w("matches", { count: games.length })
+            )
+          }
+          className={s.stripTile}
+        >
+          <MatchStrip
+            games={games}
+            value={value}
+            chosen={chosen}
+            onChoose={setChosen}
+            onRead={setReadGame}
+          />
+        </Tile>
+      )}
+      {passing && byMatch.size > 0 && (
+        <PlayerPassing {...{ games, scope, byMatch }} />
+      )}
       {part === "finishing" && (
         <Finishing {...{ games, scope, profile, cohorts, ready, id }} />
       )}

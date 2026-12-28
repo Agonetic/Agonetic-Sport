@@ -1,5 +1,12 @@
 "use client";
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useMatchSection from "../hooks/useMatchSection.js";
 import useMatchPlayerStats from "../hooks/useMatchPlayerStats.js";
@@ -20,31 +27,49 @@ import {
   onHalf,
   touchSurface,
 } from "../services/match-board.js";
-import { Grade, Media, Segments, Skeleton } from "./UI.jsx";
+import {
+  ballTrack,
+  goalMoves,
+  lastTouches,
+  legAt,
+  playOn,
+} from "../services/ball-track.js";
+import { matchPhases } from "../services/match-phases.js";
+import { useAccess } from "../hooks/useAccess.js";
+import { Grade, Media, Missing, Segments, Skeleton } from "./UI.jsx";
+import PlanGate, { LockMark } from "./PlanGate.jsx";
+import { BallLayer, GoalMoves } from "./MatchBoardBall.jsx";
 import { lastName } from "./HomeCommon.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatLocalizedNumber } from "../i18n/details-client.js";
-import { WORDS } from "./match-board-words.js";
+import { useTools } from "../i18n/tools.js";
+import { pluralKey } from "../i18n/engine.js";
 import s from "./MatchBoard.module.css";
 
 const SIDES = ["home", "away"];
 // A match minute lasts a fifth of a second; the clock stops while a shot flies.
 const PACE = 5;
 const HOLD = { goal: 1900, shot: 850, card: 350, change: 350 };
+// With the ball followed, a shot is its own flight.
+const BALL_HOLD = { ...HOLD, shot: 250 };
+const SPEEDS = [1, 2, 4];
 
 function useWords() {
-  const { lang, locale } = useI18n();
-  return {
-    words: WORDS[lang] || WORDS.en,
-    number: (value, digits = 0) =>
+  const { locale, td } = useI18n();
+  const { tl, ready, failed, retry } = useTools();
+  const w = useCallback((key, vars) => tl(`board.${key}`, vars), [tl]);
+  const number = useCallback(
+    (value, digits = 0) =>
       value == null ? "–" : formatLocalizedNumber(value, digits, locale),
-  };
+    [locale],
+  );
+  return { w, number, td, ready, failed, retry };
 }
 const minuteText = ({ minute, added }) =>
   `${minute}${added ? `+${added}` : ""}′`;
 
-/** The playhead: a minute, moved by hand or by itself, held a moment at each event. */
-function usePlayhead(moments, end) {
+/** The playhead: a minute, moved by hand or by itself, held a moment at each event. On `track`, it goes at the ball's pace. */
+function usePlayhead(moments, end, track, speed) {
   const [at, setAt] = useState(null);
   const [running, setRunning] = useState(false);
   const now = at ?? end;
@@ -62,11 +87,13 @@ function usePlayhead(moments, end) {
       last = time;
       if (time >= held) {
         const from = clock.current;
-        let to = from + (passed / 1000) * PACE;
+        let to = track
+          ? playOn(track, from, passed * speed)
+          : from + (passed / 1000) * PACE;
         const met = moments.find((m) => m.at > from && m.at <= to);
         if (met) {
           to = met.at;
-          held = time + HOLD[met.kind];
+          held = time + (track ? BALL_HOLD : HOLD)[met.kind];
         }
         clock.current = Math.min(end, to);
         setAt(clock.current);
@@ -79,7 +106,12 @@ function usePlayhead(moments, end) {
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [running, moments, end]);
+  }, [running, moments, end, track, speed]);
+  const play = useCallback((minute) => {
+    clock.current = minute;
+    setAt(minute);
+    setRunning(true);
+  }, []);
   return {
     now,
     running,
@@ -87,6 +119,7 @@ function usePlayhead(moments, end) {
       setRunning(false);
       setAt(Math.max(0, Math.min(end, minute)));
     },
+    play,
     toggle: () => {
       if (!running && clock.current >= end) {
         clock.current = 0;
@@ -229,7 +262,7 @@ const Timeline = memo(function Timeline({ points, moments, end, width }) {
 });
 
 function Controls({ match, points, moments, end, head, score }) {
-  const { words } = useWords();
+  const { w } = useWords();
   const [box, width] = useWidth(1100);
   const place = LEFT + (head.now / end) * (width - LEFT - 6);
   return (
@@ -238,7 +271,7 @@ function Controls({ match, points, moments, end, head, score }) {
         <button
           type="button"
           className={s.play}
-          aria-label={head.running ? words.pause : words.play}
+          aria-label={head.running ? w("pause") : w("play")}
           onClick={head.toggle}
         >
           <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -265,7 +298,7 @@ function Controls({ match, points, moments, end, head, score }) {
           />
         </div>
         <strong>
-          {head.now >= end ? words.fullTime : `${Math.floor(head.now)}′`}
+          {head.now >= end ? w("fullTime") : `${Math.floor(head.now)}′`}
         </strong>
       </div>
       <div className={s.track} ref={box}>
@@ -278,7 +311,7 @@ function Controls({ match, points, moments, end, head, score }) {
           max={end}
           step="0.05"
           value={head.now}
-          aria-label={words.minute}
+          aria-label={w("minute")}
           aria-valuetext={`${Math.floor(head.now)}′, ${score}`}
           style={{ left: LEFT - 8, right: -2 }}
           onChange={(event) => head.go(Number(event.target.value))}
@@ -346,64 +379,107 @@ function Flight({ moment, tall }) {
   );
 }
 
-const Pitch = memo(function Pitch({ elevens, shots, live, onPlayer }) {
-  const [box, width] = useWidth(660);
-  const tall = width < 540;
-  const style = ({ x, y }) =>
-    tall
-      ? { left: `${(100 * y) / 68}%`, top: `${100 - (100 * x) / 105}%` }
-      : { left: `${(100 * x) / 105}%`, top: `${(100 * y) / 68}%` };
-  return (
-    <div ref={box} className={s.pitch} data-tall={tall || undefined}>
-      <PitchLines tall={tall} />
-      {shots.map((shot) => (
-        <i
-          key={shot.id}
-          className={s.shot}
-          data-side={shot.side}
-          data-goal={shot.kind === "goal" || undefined}
-          style={{
-            ...style(onBoard(shot.from, shot.side)),
-            "--size": `${5 + 15 * Math.sqrt(shot.xg || 0)}px`,
-          }}
-        />
-      ))}
-      {SIDES.flatMap((side) =>
-        elevens[side].map((place) => (
-          <button
-            type="button"
-            key={`${place.slot}:${place.player.id}`}
-            className={s.player}
-            data-side={side}
-            data-live={live?.playerId === place.player.id || undefined}
-            data-came={place.since ? "" : undefined}
-            style={style(onHalf(place, side))}
-            onClick={() => onPlayer(place.player.id)}
-          >
-            <span className={s.face}>
-              <Media
-                kind="player"
-                size={40}
-                url={place.player.imageUrl}
-                name={place.player.name}
-              />
-              {place.card && <i className={s.booked} data-card={place.card} />}
-              {place.goals > 0 && (
-                <i className={s.scored}>{place.goals > 1 ? place.goals : ""}</i>
-              )}
-            </span>
-            <span className={s.name}>{lastName(place.player.name)}</span>
-          </button>
-        )),
-      )}
-      <Flight moment={live} tall={tall} />
-    </div>
+const placed = ({ x, y }, tall) =>
+  tall
+    ? { left: `${(100 * y) / 68}%`, top: `${100 - (100 * x) / 105}%` }
+    : { left: `${(100 * x) / 105}%`, top: `${(100 * y) / 68}%` };
+
+const Shots = memo(function Shots({ shots, tall }) {
+  return shots.map((shot) => (
+    <i
+      key={shot.id}
+      className={s.shot}
+      data-side={shot.side}
+      data-goal={shot.kind === "goal" || undefined}
+      style={{
+        ...placed(onBoard(shot.from, shot.side), tall),
+        "--size": `${5 + 15 * Math.sqrt(shot.xg || 0)}px`,
+      }}
+    />
+  ));
+});
+
+/** `touches`: with the ball followed, where each player last touched it; `near`: who is on it. */
+const Players = memo(function Players({
+  elevens,
+  tall,
+  liveId,
+  touches,
+  near,
+  onPlayer,
+}) {
+  return SIDES.flatMap((side) =>
+    elevens[side].map((place) => (
+      <button
+        type="button"
+        key={`${place.slot}:${place.player.id}`}
+        className={s.player}
+        data-side={side}
+        data-live={liveId === place.player.id || undefined}
+        data-near={near?.includes(place.player.id) || undefined}
+        data-came={place.since ? "" : undefined}
+        style={placed(
+          touches?.get(place.player.id) || onHalf(place, side),
+          tall,
+        )}
+        onClick={() => onPlayer(place.player.id)}
+      >
+        <span className={s.face}>
+          <Media
+            kind="player"
+            size={40}
+            url={place.player.imageUrl}
+            name={place.player.name}
+          />
+          {place.card && <i className={s.booked} data-card={place.card} />}
+          {place.goals > 0 && (
+            <i className={s.scored}>{place.goals > 1 ? place.goals : ""}</i>
+          )}
+        </span>
+        <span className={s.name}>{lastName(place.player.name)}</span>
+      </button>
+    )),
   );
 });
 
+function Pitch({ elevens, shots, live, track, now, onPlayer }) {
+  const [box, width] = useWidth(660);
+  const tall = width < 540;
+  const at = track ? legAt(track, now) : -1;
+  const touches = useMemo(
+    () => (track ? lastTouches(track, at) : null),
+    [track, at],
+  );
+  const leg = track?.legs[at];
+  const near = useMemo(
+    () => (leg ? [leg.player, leg.toward].filter(Boolean) : null),
+    [leg],
+  );
+  return (
+    <div
+      ref={box}
+      className={s.pitch}
+      data-tall={tall || undefined}
+      data-ball={track ? "" : undefined}
+    >
+      <PitchLines tall={tall} />
+      <Shots shots={shots} tall={tall} />
+      <Players
+        {...{ elevens, tall, touches, near, onPlayer }}
+        liveId={track ? leg?.player : live?.playerId}
+      />
+      {track ? (
+        <BallLayer track={track} now={now} tall={tall} />
+      ) : (
+        <Flight moment={live} tall={tall} />
+      )}
+    </div>
+  );
+}
+
 /* --------------------------------------------------------------- the curves */
 function Chances({ match, points, now, end }) {
-  const { words, number } = useWords();
+  const { w, number } = useWords();
   const steps = useMemo(
     () => chanceSteps(points && [...points, { ...points.at(-1), minute: end }]),
     [points, end],
@@ -420,13 +496,13 @@ function Chances({ match, points, now, end }) {
   const home = (p) => 100 - scale * share(p, "home"),
     draw = (p) => home(p) - scale * share(p, "draw");
   return (
-    <Tile title={words.chances} className={s.chances}>
+    <Tile title={w("chances")} className={s.chances}>
       <div className={s.trio}>
         {["home", "draw", "away"].map((side) => (
           <span key={side} data-side={side}>
             <b>{number(100 * scale * current[side])}</b>
             <small>
-              {side === "draw" ? words.draw : clubLabel(match[side].name)}
+              {side === "draw" ? w("draw") : clubLabel(match[side].name)}
             </small>
           </span>
         ))}
@@ -449,7 +525,7 @@ function Chances({ match, points, now, end }) {
 }
 
 function Xg({ match, moments, now, end }) {
-  const { words, number } = useWords();
+  const { w, number } = useWords();
   const lines = useMemo(() => {
     const sides = { home: [[0, 0]], away: [[0, 0]] };
     for (const m of moments) {
@@ -468,7 +544,7 @@ function Xg({ match, moments, now, end }) {
       .map(([at, v]) => `${(100 * at) / end} ${100 - (100 * v) / top}`)
       .join("L")}`;
   return (
-    <Tile title={words.xg} className={s.xg}>
+    <Tile title={w("xg")} className={s.xg}>
       <div className={s.trio}>
         {SIDES.map((side) => (
           <span key={side} data-side={side}>
@@ -501,13 +577,13 @@ function Xg({ match, moments, now, end }) {
 
 /* --------------------------------------------------------- the last event */
 function Moment({ match, moment, points, photo, onPlayer }) {
-  const { words, number } = useWords();
+  const { w, number } = useWords();
   if (!moment)
     return (
       <Tile className={s.moment}>
         <div className={s.start}>
           <strong>0′</strong>
-          <span>{words.kickOff}</span>
+          <span>{w("kickOff")}</span>
         </div>
       </Tile>
     );
@@ -521,10 +597,10 @@ function Moment({ match, moment, points, photo, onPlayer }) {
   const who = moment.kind === "change" ? moment.cameOn : null;
   const id = who?.id || moment.playerId;
   const title = {
-    goal: moment.ownGoal ? words.ownGoal : words.goal,
+    goal: moment.ownGoal ? w("ownGoal") : w("goal"),
     shot: moment.outcome,
-    change: words.change,
-    card: words[moment.card],
+    change: w("change"),
+    card: w(moment.card),
   }[moment.kind];
   return (
     <Tile className={s.moment}>
@@ -562,7 +638,7 @@ function Moment({ match, moment, points, photo, onPlayer }) {
         {moment.kind === "goal" && before && after && (
           <div>
             <dt>
-              {words.win} {clubLabel(match[side].name)}
+              {w("win")} {clubLabel(match[side].name)}
             </dt>
             <dd>
               {number(before[side] * scale)} → {number(after[side] * scale)} %
@@ -587,9 +663,9 @@ function Moment({ match, moment, points, photo, onPlayer }) {
 }
 
 function SoFar({ totals }) {
-  const { words, number } = useWords();
+  const { w, number } = useWords();
   return (
-    <Tile title={words.soFar} className={s.soFar}>
+    <Tile title={w("soFar")} className={s.soFar}>
       <ul>
         {["shots", "framed", "box", "xg", "cards"].map((key) => {
           const home = totals.home[key],
@@ -598,7 +674,7 @@ function SoFar({ totals }) {
           return (
             <li key={key}>
               <b>{number(home, key === "xg" ? 2 : 0)}</b>
-              <span>{words[key]}</span>
+              <span>{w(key)}</span>
               <b>{number(away, key === "xg" ? 2 : 0)}</b>
               <div>
                 <i
@@ -778,7 +854,7 @@ function Relief({ surface, side, flat, angle, onAngle }) {
 }
 
 function Zones({ match }) {
-  const { words } = useWords();
+  const { w } = useWords();
   const heat = useMatchSection(match, "heatmaps").data;
   const [view, setView] = useState("relief");
   const [angle, setAngle] = useState(-24);
@@ -806,13 +882,13 @@ function Zones({ match }) {
   if (!teams.length) return null;
   return (
     <Tile
-      title={words.zones}
+      title={w("zones")}
       aside={
         <Segments
-          label={words.zones}
+          label={w("zones")}
           value={view}
           onChange={setView}
-          items={["flat", "relief"].map((key) => [key, words[key]])}
+          items={["flat", "relief"].map((key) => [key, w(key)])}
         />
       }
       className={s.zones}
@@ -833,7 +909,7 @@ function Zones({ match }) {
                 className="crest"
               />
               {clubLabel(match[side].name)}
-              <small>{words.attack} →</small>
+              <small>{w("attack")} →</small>
             </figcaption>
           </figure>
         ))}
@@ -843,7 +919,7 @@ function Zones({ match }) {
 }
 
 function Best({ match, grades, rows, onPlayer }) {
-  const { words } = useWords();
+  const { w, td } = useWords();
   const byId = new Map(rows.map((row) => [row.id, row]));
   const best = [...grades.entries()]
     .filter(([, grade]) => Number.isFinite(grade.grade))
@@ -851,7 +927,7 @@ function Best({ match, grades, rows, onPlayer }) {
     .slice(0, 5);
   if (!best.length) return null;
   return (
-    <Tile title={words.best} className={s.best}>
+    <Tile title={w("best")} className={s.best}>
       <ol>
         {best.map(([id, grade]) => {
           const row = byId.get(id);
@@ -876,11 +952,23 @@ function Best({ match, grades, rows, onPlayer }) {
                     />
                     {row &&
                       [
-                        row.goals > 0 && words.goals(row.goals),
-                        row.assists > 0 && words.assists(row.assists),
-                        row.saves > 0 && words.saves(row.saves),
+                        row.goals > 0 &&
+                          td(pluralKey("report.thread.goals", row.goals), {
+                            count: row.goals,
+                          }),
+                        row.assists > 0 &&
+                          td(pluralKey("report.thread.assists", row.assists), {
+                            count: row.assists,
+                          }),
+                        row.saves > 0 &&
+                          td(pluralKey("match.savesCount", row.saves), {
+                            count: row.saves,
+                          }),
                         row.passesTotal > 0 &&
-                          words.passes(row.passes, row.passesTotal),
+                          w("passes", {
+                            done: row.passes,
+                            total: row.passesTotal,
+                          }),
                       ]
                         .filter(Boolean)
                         .slice(0, 2)
@@ -898,7 +986,7 @@ function Best({ match, grades, rows, onPlayer }) {
 }
 
 function Feed({ moments, now, onGo }) {
-  const { words } = useWords();
+  const { w } = useWords();
   const told = moments.filter((m) => m.kind !== "shot");
   const last = told.findLast((m) => m.at <= now);
   const list = useRef(null);
@@ -911,7 +999,7 @@ function Feed({ moments, now, onGo }) {
       });
   }, [last?.id]);
   return (
-    <Tile title={words.feed} className={s.feed}>
+    <Tile title={w("feed")} className={s.feed}>
       <ol ref={list}>
         {told.map((m) => (
           <li
@@ -932,7 +1020,7 @@ function Feed({ moments, now, onGo }) {
                     {m.cameOn?.name} <small>↔ {m.name}</small>
                   </>
                 ) : (
-                  m.name || words[m.card || m.kind]
+                  m.name || w(m.card || m.kind)
                 )}
               </span>
               {m.kind === "goal" && <strong>{m.score}</strong>}
@@ -947,7 +1035,7 @@ function Feed({ moments, now, onGo }) {
 /** A finished match on one board: the playhead moves every tile. */
 export default function MatchBoard({ match, review, past }) {
   const f = useFootballData();
-  const { words } = useWords();
+  const { w, number, ...texts } = useWords();
   const lineups = useMatchSection(match, "lineups");
   const events = useMatchSection(match, "events");
   const momentum = useMatchSection(match, "momentum");
@@ -970,7 +1058,26 @@ export default function MatchBoard({ match, review, past }) {
     [match, review, told],
   );
   const end = boardEnd(moments, past?.extraTime);
-  const head = usePlayhead(moments, end);
+  const access = useAccess("matchAnalysis");
+  const actions = useMatchSection(
+    match,
+    "advanced/actions",
+    access === "open" && Boolean(review?.rows?.length),
+  );
+  const { track, moves } = useMemo(() => {
+    const phases = matchPhases(actions.data, review?.rows);
+    const track = phases && ballTrack(phases.actions, moments, end);
+    return { track, moves: track ? goalMoves(track, phases.finishes) : [] };
+  }, [actions.data, review?.rows, moments, end]);
+  // A lock sells no ball where the match has no actions: the public read of the match says it.
+  const topics = useMatchSection(match, "territory", access === "locked").data
+    ?.topics;
+  const [picked, setPicked] = useState(null);
+  const [speed, setSpeed] = useState(2);
+  const mode = picked || (track ? "ball" : "teams");
+  const followed = mode === "ball" ? track : null;
+  const head = usePlayhead(moments, end, followed, speed);
+  const field = useRef(null);
   const { now } = head;
   const seen = moments.filter((m) => m.at <= now).length;
   const past_ = useMemo(() => moments.slice(0, seen), [moments, seen]);
@@ -993,13 +1100,26 @@ export default function MatchBoard({ match, review, past }) {
         .filter((p) => Number.isFinite(boardClock(p))),
     [momentum.data],
   );
-  if (lineups.loading || events.loading || review?.loadingShots)
-    return <Skeleton data-page-loading="" label={words.pitch} lines={6} />;
+  const photo = useCallback(
+    (id) => grades.get(id)?.imageUrl || rows.find((r) => r.id === id)?.imageUrl,
+    [grades, rows],
+  );
+  const { play } = head;
+  const onPlay = useCallback(
+    (move) => {
+      setPicked("ball");
+      play(move.from);
+      field.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    },
+    [play],
+  );
+  if (texts.failed)
+    return <Missing read={{ error: true, retry: texts.retry }} />;
+  if (!texts.ready || lineups.loading || events.loading || review?.loadingShots)
+    return <Skeleton data-page-loading="" label={w("pitch")} lines={6} />;
   const goal = past_.findLast((m) => m.kind === "goal");
   const last = past_.at(-1);
   const flying = past_.findLast((m) => m.kind === "shot" || m.kind === "goal");
-  const photo = (id) =>
-    grades.get(id)?.imageUrl || rows.find((r) => r.id === id)?.imageUrl;
   const score = goal?.score || "0–0";
   return (
     <div className={s.root}>
@@ -1008,13 +1128,68 @@ export default function MatchBoard({ match, review, past }) {
         <Chances match={match} points={past?.points} {...{ now, end }} />
         <Xg {...{ match, moments, now, end }} />
       </div>
-      <section className={`${s.tile} ${s.field}`} aria-label={words.pitch}>
-        <Pitch
-          elevens={elevens}
-          shots={shots}
-          live={now < end ? flying : null}
-          onPlayer={open}
-        />
+      <section
+        ref={field}
+        className={`${s.tile} ${s.field}`}
+        aria-label={w("pitch")}
+      >
+        <header>
+          <Segments
+            label={w("pitch")}
+            value={mode}
+            onChange={setPicked}
+            items={[
+              ["teams", w("teams")],
+              [
+                "ball",
+                <>
+                  {w("ball")}
+                  <LockMark feature="matchAnalysis" />
+                </>,
+              ],
+            ]}
+          />
+          {followed && (
+            <Segments
+              label={w("speed")}
+              value={speed}
+              onChange={setSpeed}
+              items={SPEEDS.map((n) => [n, `×${n}`])}
+            />
+          )}
+        </header>
+        {mode === "ball" && !track ? (
+          <PlanGate
+            feature="matchAnalysis"
+            says="ball"
+            art="network"
+            title={w("ballTitle")}
+            parts={[w("ballStep"), w("moves")]}
+            none={topics?.momentum === false}
+          >
+            <Missing
+              read={
+                actions.loading
+                  ? {}
+                  : {
+                      value: null,
+                      error: actions.read.error,
+                      retry: actions.read.retry,
+                    }
+              }
+            />
+          </PlanGate>
+        ) : (
+          <Pitch
+            elevens={elevens}
+            shots={shots}
+            live={now < end ? flying : null}
+            track={now < end ? followed : null}
+            now={now}
+            onPlayer={open}
+          />
+        )}
+        {followed && now < end && <p className={s.told}>{w("lastTouch")}</p>}
       </section>
       <div className={s.side}>
         <Moment
@@ -1026,6 +1201,11 @@ export default function MatchBoard({ match, review, past }) {
         />
         <SoFar totals={boardTotals(past_, Infinity)} />
       </div>
+      {moves.length > 0 && (
+        <Tile title={w("moves")} className={s.movesTile}>
+          <GoalMoves {...{ moves, match, number, w, photo, onPlay }} />
+        </Tile>
+      )}
       <Zones match={match} />
       <Best {...{ match, grades, rows }} onPlayer={open} />
       <Feed moments={moments} now={now} onGo={head.go} />

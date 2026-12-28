@@ -94,7 +94,7 @@ const ANSWERS = [
   "/api/nations?season=2025%2F2026", "/api/nations/lines?season=2025/2026&nations=t_aaaaa1", "/api/player-form?season=2025/2026", "/api/matches/m_aaaaa1/players/display", MATCH_PLAYERS,
 ];
 const ERRORS = [
-  ["/api/rankings/power?kind=clubs&season=bad", 400], ["/api/rankings/power?kind=clubs&season=2030/2031", 404], ["/api/players/p_zzzzzz", 404],
+  ["/api/rankings/power?kind=clubs&season=bad", 400], ["/api/rankings/power?kind=clubs&season=2030/2031", 404], ["/api/players/p_zzzzzz", 404], ["/api/players/p_aaaab1/passes?season=2025/2026", 404],
   ["/api/standings?competition=l_zzzzzz", 404], ["/api/matchdays?competition=l_3FJFUl", 400], ["/api/worldcup/matches?edition=1974", 404],
   ["/api/nations/t_zzzzzz?season=2025/2026", 404], ["/api/rankings/associations?year=2026&x=1", 400],
   ["/api/league-history?competition=l_3FJFUl&season=2015/2016", 404], ["/api/matches/m_aaaaa6/players/display", 404], ["/api/matches/m_aaaaa6/players", 404],

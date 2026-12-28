@@ -211,3 +211,23 @@ Better forecasts and projections from the model already in service (user, 25 Dec
 - The slopes jump on the first night, so the line-ups' factor and the in-play factors are fitted again that night, and the model of « S'il signe là » the next day.
 - AWS: no new task or table, three short reads more in a pass; the calculator's night takes the same time and memory.
 - Linear: not consulted (the user's rule for this folder).
+
+# Scouting tab and match board, with paid views (28 December 2026, `claude/scouting-and-match-board`)
+
+## Goal
+Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built into the real site, then « code everything and merge and deploy if needed but then as me I have a pro version I should see some additional stuff » (28 Dec).
+
+## What changes
+- A player's « Scouting » tab: finishing against an average finisher, chances, creating, without the ball. A match or a filter chosen changes every block. Open to all, from reads already public.
+- A finished match's « Board » tab: one clock moves the pitch, the win probability, the xG, the figures and the events. Open to all.
+- Plus: on the board, the ball action after action and each goal from the first touch (`/advanced/actions`, already Plus).
+- Pro: « Passing » in Scouting, every pass of the season (`/api/players/{id}/passes`, new, refused at the edge below Pro). Migration 283 adds the view it reads.
+- Two rows on `/offres`. The plans of the two views are our proposal, not a choice of hugo's.
+
+## Checks
+- `docs/calculs/05-joueurs/16-scouting-et-tableau-du-match.md` holds the definitions, `docs/COMPTES_SITE.md` P14 and P15 the ways the paid views can fail.
+- The public parts were looked at with production data; the paid views with made-up passes, since a session has no paid account.
+- A visitor and a Plus page never ask for a player's passes.
+
+## Next
+- Deploy with the API and the migration: until then the Pro view says the read failed.

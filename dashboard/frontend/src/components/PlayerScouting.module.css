@@ -583,6 +583,156 @@
   text-align: right;
 }
 
+/* -------------------------------------------------------------- passing */
+.locked {
+  grid-column: 1 / -1;
+}
+.root[data-part="passing"] {
+  grid-template-areas:
+    "bar bar bar"
+    "strip strip strip"
+    "verdict verdict verdict"
+    "passes passes filter"
+    "rose zones length";
+  grid-template-columns: minmax(0, 3fr) minmax(0, 6fr) minmax(0, 3.2fr);
+}
+.root[data-part="passing"] > .bar0 {
+  grid-area: bar;
+}
+.root[data-part="passing"] > .stripTile {
+  grid-area: strip;
+}
+.root[data-part="passing"] > .verdict {
+  grid-area: verdict;
+}
+.root[data-part="passing"] > .locked {
+  grid-row: 2;
+}
+.passTile {
+  grid-area: passes;
+}
+.passTile > header {
+  align-items: center;
+}
+.passFilterTile {
+  grid-area: filter;
+}
+.roseTile {
+  grid-area: rose;
+}
+.zonePair {
+  grid-area: zones;
+}
+.lengthTile {
+  grid-area: length;
+}
+.filters[data-passes] :is(.filterHead, button) {
+  grid-template-columns: minmax(0, 1fr) 52px 58px;
+}
+.passFilterTile .filters {
+  flex: 1;
+  grid-template-rows: auto;
+  grid-auto-rows: auto;
+  align-content: space-between;
+}
+.filters[data-passes] button {
+  min-height: 37px;
+}
+.ahead {
+  fill: var(--muted);
+}
+.comets path,
+.comets circle {
+  fill: var(--tone);
+}
+.comets[data-missed] path {
+  fill: var(--pitch-line);
+}
+.comets:is([data-assist], [data-lit]) :is(path, circle) {
+  fill: var(--ink-strong);
+}
+.landed {
+  fill: var(--tone);
+}
+.landed[data-missed] {
+  fill: var(--pitch);
+  stroke: var(--pitch-line);
+  stroke-width: 0.25;
+}
+.key i[data-missed] {
+  border-color: var(--pitch-line);
+  background: var(--pitch-line);
+}
+.key i[data-assist] {
+  border-color: var(--ink-strong);
+  background: var(--ink-strong);
+}
+.passTile .key i:first-child {
+  margin-left: 0;
+}
+.route {
+  opacity: var(--strength);
+  cursor: pointer;
+}
+.route path {
+  fill: var(--tone);
+}
+.route[data-lit] {
+  opacity: 1;
+}
+.route[data-lit] path {
+  fill: var(--ink-strong);
+}
+.rose {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  margin: auto;
+}
+.ring {
+  fill: none;
+  stroke: var(--rule);
+  stroke-width: 0.5;
+}
+.petal {
+  fill: color-mix(in srgb, var(--tone) 26%, var(--tile));
+}
+.petal[data-done] {
+  fill: var(--tone);
+}
+.rose g:hover .petal[data-done] {
+  fill: var(--ink-strong);
+}
+.zonePair > div {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: center;
+  gap: 12px;
+}
+.zone {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.zone figcaption {
+  color: var(--muted);
+}
+.zone svg {
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+}
+.zone text {
+  fill: var(--ink-strong);
+  font-size: 5px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+.zone text[data-over] {
+  fill: var(--bg);
+}
+
 /* --------------------------------------------------------------- supply */
 .root[data-part="supply"] {
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
@@ -748,6 +898,16 @@
       "run run"
       "peers peers";
   }
+  .root[data-part="passing"] {
+    grid-template-areas:
+      "bar bar"
+      "strip strip"
+      "verdict verdict"
+      "passes passes"
+      "filter filter"
+      "zones zones"
+      "rose length";
+  }
   .shootersTile,
   .supplyPeers,
   .figuresTile,
@@ -775,7 +935,18 @@
       "run"
       "peers";
   }
-  .root:not([data-part="finishing"]) > * {
+  .root[data-part="passing"] {
+    grid-template-areas:
+      "bar"
+      "strip"
+      "verdict"
+      "filter"
+      "passes"
+      "rose"
+      "zones"
+      "length";
+  }
+  .root:not([data-part="finishing"], [data-part="passing"]) > * {
     grid-column: 1;
     grid-row: auto;
   }

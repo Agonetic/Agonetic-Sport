@@ -379,6 +379,7 @@ export default {
   "calendar.canceled": "Отменён",
   "calendar.abandoned": "Прерван",
   "calendar.suspended": "Приостановлен",
+  "calendar.withoutResult": "Нет результата",
   "calendar.awarded": "Тех. победа",
   "calendar.tbd": "Уточняется",
   "calendar.timeTbd": "Время уточняется",

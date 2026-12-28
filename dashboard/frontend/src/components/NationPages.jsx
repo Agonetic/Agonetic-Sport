@@ -50,7 +50,7 @@ import { Term } from "./Hint.jsx";
 import { useTabParam } from "../hooks/useTabParam.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useStaticTime } from "../hooks/useStaticRender.js";
-import { parisDay } from "../services/fixtures.js";
+import { parisDay, withoutResult } from "../services/fixtures.js";
 import { normalizeText, number } from "../services/format.js";
 import {
   competitionLabel,
@@ -599,7 +599,7 @@ function MatchDate({ date }) {
 
 function MatchRow({ match, id, withScorers = false, ...rest }) {
   const f = useFootballData();
-  const { td, lang, locale } = useI18n();
+  const { t, td, lang, locale } = useI18n();
   const side = sideOf(match, id);
   // International Results' scorers, only when the list is complete (§57).
   const scorers = withScorers ? scorerLine(match.scorers) : null;
@@ -607,7 +607,9 @@ function MatchRow({ match, id, withScorers = false, ...rest }) {
     match.homeScore == null
       ? match.status === "finished"
         ? "–"
-        : td("match.upcomingLower")
+        : withoutResult(match)
+          ? t("calendar.withoutResult")
+          : td("match.upcomingLower")
       : `${match.homeScore}–${match.awayScore}`;
   const compText = localizeNationCompetition(competitionLabel(match), td);
   const roundText = localizeRoundLabel(roundLabel(match.round), td, locale);
@@ -1444,7 +1446,7 @@ function EloCard({ nation, wide, directory }) {
 function NationHistory({ nation, directory = false }) {
   const { td } = useI18n();
   const upcoming = nation.matches
-    .filter((m) => m.status === "not_started")
+    .filter((m) => m.status === "not_started" && !withoutResult(m))
     .sort((a, b) => String(a.date || "9").localeCompare(String(b.date || "9")))
     .slice(0, 4);
   // The column beside the chart holds six rows: the coming matches, then the latest results.

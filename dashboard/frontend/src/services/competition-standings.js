@@ -1,4 +1,5 @@
 import { FEATURED_EUROPE_IDS } from "./competition-selector.js";
+import { withoutResult } from "./fixtures.js";
 import { seasonStartYear } from "./standings-zones.js";
 // Preferred first divisions in the available PitchAPI catalogue.
 export const COUNTRY_LEAGUES = {
@@ -214,7 +215,7 @@ export function standingsFromFixtures(
     const h = teamRow(home),
       a = teamRow(away);
     if (!settled(match)) {
-      if (keepLog && match.status === "not_started") {
+      if (keepLog && match.status === "not_started" && !withoutResult(match)) {
         (h.upcoming ??= []).push(match);
         (a.upcoming ??= []).push(match);
       }

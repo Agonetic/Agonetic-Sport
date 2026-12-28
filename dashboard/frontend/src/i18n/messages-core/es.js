@@ -376,6 +376,7 @@ export default {
   "calendar.canceled": "Anulado",
   "calendar.abandoned": "Suspendido",
   "calendar.suspended": "Suspendido",
+  "calendar.withoutResult": "Sin resultado",
   "calendar.awarded": "Adjudicado",
   "calendar.tbd": "Por confirmar",
   "calendar.timeTbd": "Horario por confirmar",

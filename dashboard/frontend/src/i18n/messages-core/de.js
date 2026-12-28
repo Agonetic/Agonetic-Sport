@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Abgesagt",
   "calendar.abandoned": "Abgebrochen",
   "calendar.suspended": "Unterbrochen",
+  "calendar.withoutResult": "Ohne Ergebnis",
   "calendar.awarded": "Gewertet",
   "calendar.tbd": "Offen",
   "calendar.timeTbd": "Anstoß offen",

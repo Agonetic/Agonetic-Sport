@@ -1,7 +1,10 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { outlookRows } from "../dashboard/frontend/src/services/league-outlook.js";
 import { outcomeChances } from "../dashboard/shared/match-outcome.js";
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ["Date"], now: new Date("2026-09-03T12:00:00Z") });
 
 // Failure cases: losing official deductions, counting a postponed game twice,
 // taking the league's last N instead of each club's, or turning a missing xG

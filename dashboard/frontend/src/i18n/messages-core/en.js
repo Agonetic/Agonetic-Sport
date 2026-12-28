@@ -369,6 +369,7 @@ export default {
   "calendar.canceled": "Canceled",
   "calendar.abandoned": "Abandoned",
   "calendar.suspended": "Suspended",
+  "calendar.withoutResult": "No result",
   "calendar.awarded": "Awarded",
   "calendar.tbd": "TBD",
   "calendar.timeTbd": "Kick-off TBD",

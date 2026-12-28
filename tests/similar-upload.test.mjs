@@ -199,10 +199,12 @@ test("leaving before or during compression, or while the old site's refusal arri
   await assert.rejects(askAnalysis(kind, question, before.signal), {
     name: "AbortError",
   });
+  const chunks = [];
   globalThis.CompressionStream = class extends TransformStream {
     constructor() {
       super({
-        transform() {
+        transform(chunk) {
+          chunks.push(chunk.byteLength);
           during.abort();
         },
       });
@@ -212,6 +214,11 @@ test("leaving before or during compression, or while the old site's refusal arri
     name: "AbortError",
   });
   assert.equal(calls.mock.callCount(), 0);
+  assert.equal(chunks.length, 1);
+  assert.ok(
+    chunks[0] > 0 && chunks[0] <= 48 * 1024,
+    `the encoder received ${chunks[0]} bytes at once`,
+  );
   globalThis.CompressionStream = original;
   await assert.rejects(askAnalysis(kind, question, after.signal), {
     name: "AbortError",

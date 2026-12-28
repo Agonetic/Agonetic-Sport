@@ -22,14 +22,29 @@ function nameOf(text) {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${text.length}`;
 }
 
+// Blob.stream() can hand gzip half a megabyte in one turn, blocking input on a phone.
+// Read one slice at a time so the browser can paint and handle keys between them.
+function uploadChunks(source) {
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      const part = source.slice(offset, offset + 48 * 1024);
+      offset += part.size;
+      controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+      if (offset === source.size) controller.close();
+    },
+  });
+}
+
 /** A whole position can cost several seconds of upload. Keep the question and its cache key as JSON. */
 async function compress(body, signal) {
   signal?.throwIfAborted();
   try {
     const source = new Blob([body]);
-    const stream = source
-      .stream()
-      .pipeThrough(new CompressionStream("gzip"), { signal });
+    const stream = uploadChunks(source).pipeThrough(
+      new CompressionStream("gzip"),
+      { signal },
+    );
     const bytes = await new Response(stream).arrayBuffer();
     if (bytes.byteLength && bytes.byteLength < source.size) return bytes;
   } catch {

@@ -2,10 +2,8 @@
 // « Suivi » (docs/COMPTES_SITE.md, section 12): the next matches of the followed clubs, their season as the model
 // projects it and the last grades of the followed players. The names and the stars wait for no read (F4).
 import {
-  createContext,
   memo,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,6 +16,7 @@ import { formatOrdinal, pluralKey } from "../../i18n/engine.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useResearch } from "../../hooks/ResearchContext.jsx";
 import {
+  FollowedOwner,
   useClubSeason,
   useNear,
   usePlayerNotes,
@@ -159,14 +158,6 @@ function MatchRow({ match, href }) {
 
 const UNREAD = { grades: [], settled: false };
 
-// A session refresh can switch accounts without leaving this tab. Reset
-// visited rows for the new person without remounting every link in the list.
-const Owner = createContext(null);
-function AccountReader({ Reader, ...props }) {
-  const owner = useContext(Owner);
-  return <Reader key={owner} {...props} />;
-}
-
 function FirstPlayer({ near, ...props }) {
   const notes = usePlayerNotes(props.entry.id, near);
   return <PlayerLine {...props} notes={notes} />;
@@ -188,20 +179,12 @@ const PlayerRow = memo(function PlayerRow(props) {
   // Keep the link and star mounted even when a removal changes the first six.
   const [initiallyFirst] = useState(() => props.first);
   const [notes, setNotes] = useState(null);
-  if (initiallyFirst)
-    return (
-      <AccountReader Reader={FirstPlayer} {...props} row={row} near={near} />
-    );
+  if (initiallyFirst) return <FirstPlayer {...props} row={row} near={near} />;
   return (
     <>
       <PlayerLine {...props} row={row} notes={notes ?? UNREAD} />
       {(near || notes) && (
-        <AccountReader
-          Reader={PlayerReader}
-          id={props.entry.id}
-          near={near}
-          onRead={setNotes}
-        />
+        <PlayerReader id={props.entry.id} near={near} onRead={setNotes} />
       )}
     </>
   );
@@ -539,7 +522,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
                 <span>{t("follow.lastMatches")}</span>
                 <span>{t("follow.last")}</span>
               </p>
-              <Owner value={page.user?.id}>{playerRows}</Owner>
+              <FollowedOwner value={page.user?.id}>{playerRows}</FollowedOwner>
             </>
           ) : (
             none

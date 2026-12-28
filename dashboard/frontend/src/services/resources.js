@@ -264,10 +264,10 @@ function useRead(key, loader, enabled, stamp) {
  * successful read can still be fresh after the shared cache evicts the body.
  * The row continues to receive replacements, forced reads and focus events.
  */
-export function useRowResource(key, loader, enabled, revision) {
+export function useRowResource(key, loader, enabled, revision, owner) {
   const stamp = useMemo(
     () => (revision == null ? null : { updatedAt: -Infinity, seen: false }),
-    [key, revision],
+    [key, revision, owner],
   );
   const track = stamp && (enabled || stamp.seen);
   useEffect(() => {

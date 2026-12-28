@@ -32,7 +32,7 @@ const Season = React.createContext("2026/2027");
 const Language = React.createContext({ t: (key) => key, formatDate: String, lang: "fr" });
 const asked = new Set();
 let answers = {};
-const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
+const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   "./FootballContext.jsx": {
     useFootballData: () => ({ manifest: { defaultSeason: React.useContext(Season) } }),
   },
@@ -201,6 +201,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
       useResearch: () => research,
     },
     "../../hooks/useFollowed.js": {
+      FollowedOwner,
       useClubSeason: () => assert.fail("no club here"),
       useNear,
       usePlayerNotes: readNotes,
@@ -232,7 +233,7 @@ test("F14 only the first six rows set up reads until another comes near", async 
   assert.match(html, /Player 99/, "every name is there without a read");
 });
 
-test("F14 two accounts following the same player have their own row lifetimes", async (t) => {
+test("F14 switching accounts keeps the same player link and public top grade", async (t) => {
   const { render } = await mount(t);
   const watches = observe(t);
   const element = document.createElement;
@@ -253,7 +254,7 @@ test("F14 two accounts following the same player have their own row lifetimes", 
   assert.equal(best, 71);
   await show("two");
   assert.equal(watches.length, 1, "the same player link stays mounted across an account refresh");
-  assert.equal(best, undefined, "a row the next person did not visit has no grade outside the shared cache");
+  assert.equal(best, 71, "the same public top grade stays displayed until another answer");
 });
 
 test("F14 an offscreen player joins the top on sight, then keeps only the current season's grade", async (t) => {

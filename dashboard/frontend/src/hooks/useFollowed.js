@@ -2,7 +2,9 @@
 // The reads behind what a person follows (docs/COMPTES_SITE.md, section 12): the API's own answers, asked directly so
 // that the sign-in screen does not carry the match pages' code. Each one waits and fails alone (F4).
 import {
+  createContext,
   useCallback,
+  useContext,
   useDeferredValue,
   useMemo,
   useRef,
@@ -21,6 +23,9 @@ import {
 import { searchIdentities } from "../services/global-search-client.js";
 import { json, useResource, useRowResource } from "../services/resources.js";
 
+// A session refresh can switch accounts without leaving this tab. The
+// public results stay displayed but a new account starts with no row times.
+export const FollowedOwner = createContext(null);
 const FIVE_MINUTES = 300_000;
 /** Twice the matches shown: the bench is listed too. */
 const READ = 12;
@@ -70,6 +75,7 @@ function useAnswer(path, params, asked = true) {
   // F14: only player rows keep their own answer while outside the viewport.
   // Never reuse it for another season or publication, even for an unversioned URL.
   const { manifest, season } = useFootballData();
+  const owner = useContext(FollowedOwner);
   const player = Boolean(params?.player || path.startsWith("/api/players/"));
   const revision = player
     ? `${manifest?.defaultSeason || season}:${manifest?.publicationVersion || ""}`
@@ -83,6 +89,7 @@ function useAnswer(path, params, asked = true) {
       }),
     Boolean(asked),
     revision,
+    owner,
   );
   const held = useRef(null);
   if (asked && value !== undefined) held.current = { url, value };

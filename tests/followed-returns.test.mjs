@@ -50,8 +50,12 @@ async function player(t) {
       },
     },
   });
-  const { usePlayerNotes } = load("hooks/useFollowed.js");
-  function Row({ id, near }) {
+  const { usePlayerNotes, FollowedOwner } = load("hooks/useFollowed.js");
+  let owner = "one";
+  function Row(props) {
+    return React.createElement(FollowedOwner, { value: owner }, React.createElement(Notes, props));
+  }
+  function Notes({ id, near }) {
     notes = usePlayerNotes(id, near);
     return null;
   }
@@ -66,6 +70,7 @@ async function player(t) {
     manifest, requests, replies, cache, act, show, evict, unmount: () => render(null),
     get notes() { return notes; },
     at(ms) { time = ms; },
+    owner(id) { owner = id; },
     event: (name) => act(() => win.dispatchEvent(new Event(name))),
     async leave() {
       await show(false);
@@ -283,4 +288,34 @@ test("F14 an older seed cannot borrow the time of an unseen replacement", async 
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
   assert.equal(p.notes.grades[0].grade, 71);
+});
+
+test("F14 changing accounts retires evicted answers even after returning to the first account", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  p.owner("two");
+  await p.show(false);
+  assert.equal(p.notes.grades[0].grade, 71, "the same public grade stays on display");
+  assert.deepEqual([...p.cache.trackedKeys()], []);
+  p.owner("one");
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+  await p.leave();
+  p.owner("two");
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+});
+
+test("F14 switching accounts keeps the public cache but cannot inherit the first account's timestamp", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  p.requests.length = 0;
+  p.owner("two");
+  await p.show(true);
+  assert.deepEqual(p.requests, []);
+  assert.equal(p.notes.grades[0].grade, 71);
+  await p.leave();
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
 });

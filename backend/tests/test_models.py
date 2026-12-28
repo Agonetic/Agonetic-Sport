@@ -3269,6 +3269,33 @@ class LeagueRoundsTest(unittest.TestCase):
         self.assertEqual(self.x("SELECT round_key, player_id, matches, minutes, z FROM agg.round_season_race").fetchall(),
                          [("w2026-05-26", 11, 3, 270, 0.5)])
 
+    def test_a_match_its_source_withdrew_leaves_the_lists_of_the_rounds(self):
+        """A match to come that no source has any more goes from the base (sources/snapshot.py): its line in a round goes with it.
+        Without this, a week still open never equals its matches, and each pass writes it again."""
+        self.match(1, 1, 2, "2026-05-02")
+        self.match(2, 1, 3, "2026-05-03")
+        self.match(3, 2, 3, "2026-05-09")
+        self.match(4, 1, 2, "2026-05-10")
+        self.play(1, 0.5)
+        self.x("UPDATE core.matches SET status = 'canceled' WHERE id = 2")
+        self.refresh("2026-05-05 03:00")
+        self.play(3, 0.5)
+        self.refresh("2026-05-10 03:00")
+        listed = "SELECT round_key, match_id FROM agg.league_round_matches ORDER BY 1, 2"
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-04-28", 2), ("w2026-05-05", 3), ("w2026-05-05", 4)])
+        closed = self.rows("round_key = 'w2026-04-28'")["league_rounds"]
+        self.x("DELETE FROM core.matches WHERE id IN (2, 4)")
+        self.refresh("2026-05-10 03:10", editions={2})
+        self.assertEqual(len(self.x(listed).fetchall()), 4)
+        self.refresh("2026-05-10 03:20", editions={1})
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-05-05", 3)])
+        self.assertEqual(self.x("SELECT matches FROM agg.league_rounds WHERE round_key = 'w2026-05-05'").fetchone()[0], 1)
+        # The week closed before stays as it was published, and the next pass writes nothing.
+        self.assertEqual(self.rows("round_key = 'w2026-04-28'")["league_rounds"], closed)
+        before = self.rows()
+        self.refresh("2026-05-10 03:30")
+        self.assertEqual(self.rows(), before)
+
     def test_a_week_still_open_goes_once_the_rounds_have_names(self):
         """A league whose first results carry no round starts in weeks. Once the source names its rounds, nothing closes a week
         left open: its results waited « to play » in the season projection until the end of the season."""

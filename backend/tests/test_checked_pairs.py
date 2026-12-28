@@ -145,6 +145,48 @@ class Competitions(clubs.Base):
         self.assertEqual(self.one("SELECT count(*) FROM core.competitions WHERE id = %s", self.left["ISL"]), 1)
         self.assertIsNone(self.edition("ISL", 2021))
 
+    def guard(self):
+        """The Opta import's own check before it writes: what it counts, or what stops it."""
+        from vega.panna.identity_guard import IdentityChanged, require_preserved
+        try:
+            report = require_preserved(self.db)
+            self.x("RESET vega.native_identity_batch")
+        except IdentityChanged as stopped:
+            return "stopped", stopped.report["opta_keys_lost"]
+        return "goes on", report["opta_keys_lost"]
+
+    def owner(self, key):
+        return self.x("SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = 'competition' AND provider = 'opta' AND provider_key = %s", key).fetchone()
+
+    def test_the_import_goes_on_after_a_league_is_joined(self):
+        # 28 December 2026: three leagues joined at night, and the next import stopped on their three Opta keys, moved by no merge it knew.
+        from vega.panna.identity_guard import baseline_report
+        baseline_report(self.db, create=True)
+        self.assertEqual(self.guard(), ("goes on", 0))
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual(self.owner("Irish_Premier"), (self.kept["IRL"], True))
+        self.assertEqual(self.guard(), ("goes on", 0))
+        self.assertEqual(self.x("SELECT provider_key, entity_id, is_current, actor FROM ops.identity_corrections").fetchall(), [("Irish_Premier", self.kept["IRL"], True, "repair-entities")])
+        # The same key on another league afterwards is still what the check is there for.
+        self.x("UPDATE core.provider_ids SET entity_id = %s WHERE entity_type = 'competition' AND provider_key = 'Irish_Premier'", self.kept["ISL"])
+        self.assertEqual(self.guard(), ("stopped", 1))
+
+    def test_the_leagues_joined_before_are_recorded_once(self):
+        from vega.panna.identity_guard import baseline_report
+        record = next((ROOT / "sql").glob("*_joined_leagues_recorded.sql")).read_text()
+        baseline_report(self.db, create=True)
+        # As the repair left them until 28 December 2026: joined, and nothing recorded.
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.x("DELETE FROM ops.identity_corrections")
+        self.x("UPDATE core.provider_ids SET entity_id = %s WHERE entity_type = 'competition' AND provider = 'opta' AND provider_key = 'Icelandic_Premier'", self.kept["ISL"])
+        self.assertEqual(self.guard(), ("stopped", 2))
+        for _ in range(2):
+            with self.db.transaction():
+                self.x(record)
+            # The Icelandic key moved while its league is still there: no merge explains it, so it still stops the import.
+            self.assertEqual(self.guard(), ("stopped", 1))
+            self.assertEqual(self.x("SELECT provider_key, entity_id, is_current FROM ops.identity_corrections").fetchall(), [("Irish_Premier", self.kept["IRL"], True)])
+
     def test_no_club_or_match_is_joined_on_the_way(self):
         # Two records of one club, which the next stage of the whole repair joins.
         a, b = self.club("Leicester City", "ENG", pitchapi="t_lei"), self.club("Leicester City FC", "ENG", opta="op_lei")

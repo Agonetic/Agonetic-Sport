@@ -237,3 +237,8 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Seen by hugo an hour after #934: `scout.xxxx` on every card of the new Scouting tab. His browser held a text file from before the tab.
 - Cause: until #708 (25 December) these files were sent with a day of cache and seven more of `stale-while-revalidate`. A copy kept then is still served once, whatever the header says today. Reproduced on the live site by giving the page the file of the day before.
 - The address of each text file now carries a mark of what the files hold (`src/i18n/text-file.js`, `NEXT_PUBLIC_TEXTS_VERSION`): it changes with the texts, so an older copy is never read. `tests/text-file-version.test.mjs`.
+
+# The Opta import stopped after three leagues were joined (28 December 2026, `claude/league-merge-recorded`)
+
+- Seen on a run by hand at 14:50 UTC: the import wrote nothing. Iceland, Ireland and the United Arab Emirates had been joined in the night, and nothing told the import's identity check where their Opta keys went.
+- The repair now records it, migration 284 records these three (CP-9), and a round's list of matches no longer keeps a match its source withdrew.

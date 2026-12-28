@@ -3210,5 +3210,6 @@
   "analysis.stakes.title.direct": "Quanto cambia ogni partita per i primi 8 posti",
   "analysis.stakes.title.playoff": "Quanto cambia ogni partita per i primi 24 posti",
   "match.tab.board": "Lavagna",
-  "player.tab.scouting": "Scouting"
+  "player.tab.scouting": "Scouting",
+  "match.figuresAwaited": "Questi dati arrivano nelle ore dopo la partita. Non sono ancora disponibili."
 }

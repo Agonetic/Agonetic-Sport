@@ -5,6 +5,7 @@ import useMatchTeams from "./useMatchTeams.js";
 import { replayShots, sharedActivity } from "../services/match-summary.js";
 import { paywallMode } from "../services/plan-access.js";
 import {
+  figuresAwaited,
   styleGroups,
   teamStatsByPeriod,
   teamStatsFlagged,
@@ -150,13 +151,19 @@ export default function useMatchAnalysis(match, review) {
         (!!teams?.length && advanced.data.topics?.[key] !== false);
       pending[key] = advanced.loading;
     }
+  const selling = open && Boolean(paywallMode());
+  // Just ended, its figures not there yet: the topics stay and say so.
+  const awaited =
+    selling &&
+    !teams?.length &&
+    !advanced.loading &&
+    !advanced.read.error &&
+    figuresAwaited(match);
   return {
     locked,
+    awaited,
     // A plan that opens them keeps the topics its lock announced: one without figures says so, or that its read failed.
-    sold:
-      open &&
-      Boolean(paywallMode()) &&
-      !!(teams?.length || advanced.read.error),
+    sold: selling && (awaited || !!(teams?.length || advanced.read.error)),
     reads: {
       passes: [network.read],
       impact: [advanced.read, values.read],

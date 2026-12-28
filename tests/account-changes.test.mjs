@@ -105,6 +105,20 @@ test("C2 a fresh snapshot can reuse unchanged entries without serializing them i
   assert.deepEqual(applyChanges(held.lists, changes), to);
 });
 
+test("C2 editing each player sends the changed data without serializing every comparison", (t) => {
+  const held = withPlayers(player(1), player(2, { scope: { leagues: ["l_abc123"] } }), player(3));
+  const to = structuredClone(held);
+  const entries = to.lists[0].entries;
+  entries[0].name = "Équipe 🏆";
+  entries[1].scope.leagues[0] = "l_def456";
+  entries[2].scope.venue = "away";
+  const stringify = t.mock.method(JSON, "stringify");
+  const changes = changesOf(held, to);
+  assert.deepEqual(changes.contract.lists[0].entries, entries);
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind === "players").length, 0);
+  assert.deepEqual(applyChanges(held.lists, changes), to);
+});
+
 test("C2 a reference means exactly the same JSON, including field order and the full scope", () => {
   const held = withPlayers(player(1, { name: "Équipe 🏆", scope: { leagues: ["l_abc123", "l_def456"] } }));
   const [entry] = held.lists[0].entries;

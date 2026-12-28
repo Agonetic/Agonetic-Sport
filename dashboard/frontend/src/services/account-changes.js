@@ -29,10 +29,14 @@ export function fingerprint(text) {
 const checkOf = (lists) => fingerprint(JSON.stringify(lists));
 const keyOf = (entry) => `${entry.kind}:${entry.id}`;
 
-// Most entries are fresh copies of the same plain data. Check every key in JSON order,
-// including nested scopes and league ids. Leave other shapes to the original comparison.
+// Canonical preferences are plain data. Compare keys in JSON order, down to
+// each player's scope and ordered leagues. An uncertain result (undefined)
+// defers to the original serialization of the complete entry or document.
+const scalar = (value) =>
+  value === null || typeof value === "string" || typeof value === "boolean";
 function sameFields(a, b) {
   if (a === b) return true;
+  if (scalar(a) && scalar(b)) return false;
   if (
     !a ||
     !b ||
@@ -41,30 +45,35 @@ function sameFields(a, b) {
     a.toJSON ||
     b.toJSON
   )
-    return false;
+    return undefined;
   if (Array.isArray(a)) {
-    if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++)
-      if (!sameFields(a[i], b[i])) return false;
+    if (!Array.isArray(b)) return undefined;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const match = sameFields(a[i], b[i]);
+      if (match !== true) return match;
+    }
     return true;
   }
   if (
     Object.getPrototypeOf(a) !== Object.prototype ||
     Object.getPrototypeOf(b) !== Object.prototype
   )
-    return false;
+    return undefined;
   const keys = Object.keys(a),
     other = Object.keys(b);
-  if (keys.length !== other.length) return false;
+  if (keys.length !== other.length) return undefined;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    if (key !== other[i] || !sameFields(a[key], b[key])) return false;
+    if (key !== other[i]) return undefined;
+    const match = sameFields(a[key], b[key]);
+    if (match !== true) return match;
   }
   return true;
 }
 
-export const sameEntry = (a, b) =>
-  sameFields(a, b) || JSON.stringify(a) === JSON.stringify(b);
+export const sameSnapshot = (a, b) =>
+  sameFields(a, b) ?? JSON.stringify(a) === JSON.stringify(b);
 
 /** From the contract the account holds to the one to save, both as validateContract gives them. */
 export function changesOf(from, to) {
@@ -76,7 +85,7 @@ export function changesOf(from, to) {
     for (const entry of list.entries) {
       const i = places.get(keyOf(entry));
       const run = entries.at(-1);
-      if (i === undefined || !sameEntry(held[i], entry)) entries.push(entry);
+      if (i === undefined || !sameSnapshot(held[i], entry)) entries.push(entry);
       else if (Array.isArray(run) && run[0] + run[1] === i) run[1]++;
       else entries.push([i, 1]);
     }

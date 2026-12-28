@@ -4,8 +4,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { get, skip } from "./context.mjs";
-import { WORD_SEPARATORS, WORD_SPLIT } from "../src/routes/search.mjs";
+import { context, counting, get, skip } from "./context.mjs";
+import { createSearchRoute, WORD_SEPARATORS, WORD_SPLIT } from "../src/routes/search.mjs";
 import { normalizeText } from "../../../dashboard/frontend/src/model.js";
 
 const search = (q, season = "2025/2026") => get(`/api/search?season=${encodeURIComponent(season)}&q=${encodeURIComponent(q)}`);
@@ -179,4 +179,85 @@ test("a letter Unicode does not decompose is found typed plainly or as it is, wh
 test("search cuts a name into words at the characters that cut the terms", () => {
   const separators = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((c) => WORD_SPLIT.test(c));
   assert.deepEqual([...WORD_SEPARATORS].sort(), separators.sort());
+});
+
+test("search: only=clubs has its own validator, the same limits and no player work", { skip }, async () => {
+  const ask = counting(), path = "/api/search?season=2025%2F2026&q=sud", clubs = path + "&only=clubs";
+  const { response, body } = await get(path);
+  assert.equal(response.headers.get("x-vega-search-only"), "clubs");
+  assert.ok(body.players.length && body.clubs.length);
+  const fullTag = response.headers.get("etag"), narrow = await ask(clubs, { "if-none-match": fullTag });
+  assert.equal(narrow.status, 200);
+  assert.deepEqual(narrow.body, { ...body, players: [], playersHasMore: false });
+  assert.ok(narrow.etag && narrow.etag !== fullTag);
+  assert.equal(narrow.cache, response.headers.get("cache-control"));
+  assert.deepEqual((await ask(path, { "if-none-match": narrow.etag })).body, body);
+  for (const [headers, method, status] of [[{}, "HEAD", 200], [{ "if-none-match": narrow.etag }, "GET", 304]]) {
+    const hit = await ask(clubs, headers, method);
+    assert.deepEqual([hit.status, hit.body, hit.etag, hit.statements.length], [status, null, narrow.etag, 1]);
+  }
+  for (const bad of [path + "&only=", path + "&only=players", clubs + "&only=clubs", clubs + "&extra=1",
+    clubs.replace("sud", "a+b+c+d+e+f+g+h+i"), clubs.replace("sud", "s%00d"), clubs.replace("sud", "a".repeat(101)), clubs.replace("2025", "bad")]) {
+    const denied = await ask(bad);
+    assert.deepEqual([denied.status, denied.statements.length], [400, 0], bad);
+  }
+  assert.deepEqual((await ask(clubs.replace("sud", "s"))).body, (await search("s")).body);
+});
+
+test("clubs alone use the generation that returned the rows, even if it changed after validation", async () => {
+  const path = "/api/search?season=2025%2F2026&q=union&only=clubs";
+  let version = "1", calls = 0;
+  const route = createSearchRoute(async (sql) => {
+    calls++;
+    assert.match(sql, /api\.publication/);
+    if (sql.includes("api.team_keys")) return version ? [{ version, players: [], clubs: [] }] : [];
+    return [{ version: "2", season_id: 2025 }];
+  });
+  const run = (headers) => route(new Request("https://api.test" + path, { headers }), "/api/search", new URLSearchParams(path.split("?")[1]));
+  const first = await run();
+  assert.equal(calls, 1, "the clubs read the season label and the publication directly");
+  version = "3";
+  const moved = await run({ "if-none-match": first.headers.get("etag") });
+  assert.equal((await moved.json()).generation, "3");
+  assert.equal(moved.headers.get("etag"), (await run()).headers.get("etag"));
+  version = null;
+  await assert.rejects(run(), { status: 503 });
+});
+
+test("search: clubs alone keep seasonal membership, ties, limits and order without reading player tables", { skip }, async () => {
+  await owner.query("INSERT INTO core.teams(id,name) SELECT 8000+n,CASE WHEN n<4 THEN 'Étoile' ELSE 'Étoile '||n END FROM generate_series(1,7)n");
+  await owner.query("INSERT INTO core.team_seasons(team_id,competition_season_id) SELECT 8000+n,1 FROM generate_series(2,7)n");
+  const run = async (q, season, only) => {
+    const reads = [];
+    const route = createSearchRoute((sql, values) => {
+      reads.push({ sql, values });
+      return context.reader.read(sql, values);
+    });
+    const params = new URLSearchParams({ q, season, ...(only ? { only: "clubs" } : {}) });
+    const response = await route(new Request("https://api.test/api/search?" + params), "/api/search", params);
+    assert.equal(response.status, 200);
+    if (only) {
+      assert.equal(reads.length, 1);
+      for (const { sql } of reads) assert.doesNotMatch(sql, /api\.player/);
+    }
+    return { body: await response.json(), ...reads.at(-1) };
+  };
+  for (const [q, season = "2025/2026"] of [["Etoile"], ["OLYMPIQUE ÉTÉ"], ["us"], ["ud"], ["s_d"], ["s%d"], ["Etoile", "2024/2025"]]) {
+    const full = await run(q, season, false), narrow = await run(q, season, true);
+    assert.deepEqual(narrow.body, { ...full.body, players: [], playersHasMore: false }, q);
+    if (q === "Etoile" && season === "2025/2026") {
+      assert.equal(narrow.body.clubsHasMore, true);
+      assert.deepEqual(narrow.body.clubs.map((club) => club.rank), [0, 0, 1, 1]);
+    }
+    assert.deepEqual(narrow.values, full.values.slice(0, narrow.values.length));
+    const diff = await context.reader.read(`WITH a AS (SELECT version,clubs::jsonb FROM (${full.sql}) f),
+      b AS (SELECT version,clubs::jsonb FROM (${narrow.sql}) n)
+      (TABLE a EXCEPT ALL TABLE b) UNION ALL (TABLE b EXCEPT ALL TABLE a)`, full.values);
+    assert.deepEqual(diff, [], q);
+    const [report] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + narrow.sql, narrow.values);
+    const plan = report["QUERY PLAN"][0].Plan;
+    assert.equal(plan["Temp Written Blocks"], 0);
+    assert.doesNotMatch(JSON.stringify(plan), /lineup_players|player_match_stats/);
+    assert.ok(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"] < 1000);
+  }
 });

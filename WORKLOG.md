@@ -275,3 +275,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - A tap leaves an iPhone's link « hovered »: the cross came back blue. The colour of a hovered link is now only for a real pointer.
 - The fade fixed under the phone's menu ended where Safari's floating bar begins, and Safari shows the page below it: a dark band, then a bright strip. The fade is gone (`tests/phone-bars.test.mjs`). Anything fixed to `bottom: 0` with a colour of its own will show the same edge.
 - Looked at on his iPhone once online: the band was lighter but still there, drawn by the menu's own shadow, cut at the same edge, 14 px under it. The shadows of the menu and of the consent bar on a phone now end before that edge.
+
+# What hugo saw while deleting a test account (29 December 2026, `claude/offres-sans-trait`)
+
+- `/offres`: « remove this line », the one under the table's titles. The titles that stay in view while scrolling have no line either.
+- `/compte`, « Supprimer mon compte » opened: « c'est degeulasse comme design », the prompt stuck to its field in a red frame. No frame, no label: the field says what to type, the two answers are beside it (under it on a phone), and the red comes once the word is typed.
+- « wtf is this page remove it and automatialy redirect to home page »: the page « Votre compte est supprimé. » is gone, a deleted account lands on the home page.

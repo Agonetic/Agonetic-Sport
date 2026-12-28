@@ -121,10 +121,8 @@ export default {
     "Ce lien est invalide ou a expiré. Demandez-en un nouveau.",
   "account.save": "Enregistrer",
   "account.exportFailed": "L’export a échoué. Réessayez.",
-  "account.deleteConfirmPrompt":
-    "Tapez {word} pour supprimer le compte et ses préférences",
+  "account.deleteConfirmPrompt": "Tapez {word} pour confirmer",
   "account.deletePermanent": "Supprimer définitivement",
-  "account.erased": "Votre compte est supprimé.",
   "account.showMore_one": "Afficher l’autre",
   "account.showMore_other": "Afficher les {count} autres",
   "account.sync.failed": "Synchronisation en échec",

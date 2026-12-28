@@ -704,9 +704,11 @@ class DeployFlowTest(unittest.TestCase):
     def test_GH157_k_a_backfill_stopped_on_purpose_stays_stopped(self):
         first = self.deployed(extra={"BACKFILL_DESIRED_COUNT": "0"})
         self.assertEqual(first.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(first.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         again = self.deploy(first.state)
         self.assert_done(again)
         self.assertEqual(again.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(again.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         state = self.production_state()
         state["denied"] = ["cloudformation:DescribeStacks:vega-v2-worker"]
         refused = self.deploy(state)
@@ -1168,6 +1170,8 @@ class DeployFlowTest(unittest.TestCase):
         run = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "WAF_MODE": "Count", "PITCHAPI_API_KEY_FILE": str(self.tmp / "missing")})
         self.assert_done(run)
         self.assert_only_the_api(run)
+        waf = next(a for a in run.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual([arg for arg in waf if arg.startswith("Mode=")], ["Mode=Count"])
         self.assertEqual(run.state["services"], first.state["services"], "worker and backfill untouched")
         self.assertEqual(run.deploy_state()["deployed"]["api"], self.repo.head)
         self.assert_released(run)
@@ -1530,8 +1534,11 @@ class DeployFlowTest(unittest.TestCase):
         api_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-api")
         self.assertIn(f"ReleaseKey=releases/v2-api/{pkgs['api']['filename']}", api_deploy)
         waf_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual(waf_deploy[waf_deploy.index("--region") + 1], "us-east-1")
         self.assertIn("ProbeRules=off", waf_deploy)
-        self.assertNotIn("Mode=Block", waf_deploy)
+        self.assertFalse(any(arg.startswith("Mode=") for arg in waf_deploy))
+        acl = reused.state["stacks"]["vega-v2-waf"]["outputs"]["WebAclArn"]
+        self.assertIn(f"WebAclArn={acl}", api_deploy)
         self.assert_released(reused)
 
         # 2. Commit mismatch (D10-2) -> falls back to local npm ci + package_api.py build.

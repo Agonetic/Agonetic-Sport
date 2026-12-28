@@ -96,8 +96,7 @@ class UnchangedFilesTest(OptaFilesCase):
                 still = ("player_match_stats",) if not but else ()
                 rows, published, facts = self.rows(self.m1, self.m2, but=still), self.published(), self.facts(self.m1, self.m2)
                 self.night(but)
-                for table, before in rows.items():
-                    self.assertEqual(self.rows(self.m1, self.m2, but=still)[table], before, table)
+                self.assertEqual(self.rows(self.m1, self.m2, but=still), rows)
                 self.assertEqual(self.facts(self.m1, self.m2), facts)
                 self.assertEqual(self.published(), published)
                 self.assertEqual(self.queued(), set())
@@ -174,11 +173,13 @@ class UnchangedFilesTest(OptaFilesCase):
             "xmetrics: a figure": ("xmetrics", changed(XMETRICS, ("m1", H, "h1"), ("m1", H, "h1", 0.2, 0.1))),
             "xmetrics: nothing becomes zero": ("xmetrics", changed(XMETRICS, ("m1", H, "h2"), ("m1", H, "h2", 0.0, 0.0))),
         }
+        # Reuse the two unchanged nights, but let each file prove it alone
+        # can publish a change. Roll it back before the next case.
+        self.settled()
+        mine = ("player_match_stats",)
+        still, facts, own, published = self.rows(self.m2, but=mine), self.facts(self.m2), self.facts(self.m1), self.published()
         for name, (file, rows) in cases.items():
-            with self.subTest(name):
-                self.settled()
-                mine = ("player_match_stats",)
-                still, facts, own, published = self.rows(self.m2, but=mine), self.facts(self.m2), self.facts(self.m1), self.published()
+            with self.subTest(name), self.db.transaction(force_rollback=True):
                 self.night(**{file: rows})
                 self.assertEqual(self.rows(self.m2, but=mine), still)
                 self.assertEqual(self.facts(self.m2), facts)
@@ -283,7 +284,7 @@ class UnchangedFilesTest(OptaFilesCase):
         whole = ingest._publish_matches_tx
         base = [(m, n, CARD, 1 + (n > 4), n, 0, H, "h1") for m in TWO for n in range(1, 9)]
         path = raw_file(self.dir / "deadlock.parquet", base)
-        for fail in range(1, 7):
+        for fail in (1, 3, 6):
             with self.subTest(batch=fail):
                 self.db.execute("DELETE FROM core.match_actions")
                 self.db.execute("DELETE FROM ops.resource_versions")
@@ -392,10 +393,10 @@ class UnchangedFilesTest(OptaFilesCase):
 
     def test_the_teams_are_queued_once_the_change_is_there(self):
         """R1: the calculation reads the figures and the actions; it must be queued by the file that brings them, after them."""
+        self.settled()
         for file, rows in (("figures", changed(FIGURES, ("m1", H, "h2"), ("m1", H, "h2", 0, 1))),
                            ("raw", changed(RAW, ("m1", 9), ("m1", 9, CARD, 1, 31, 0, A, "a1")))):
-            with self.subTest(file):
-                self.settled()
+            with self.subTest(file), self.db.transaction(force_rollback=True):
                 self.night(but=tuple(k for k in FILES if k != file), **{file: rows})
                 self.assertEqual(self.queued(), set(self.team.values()))
 

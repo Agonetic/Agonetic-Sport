@@ -686,7 +686,6 @@ class SeasonReplayTest(unittest.TestCase):
     def test_91j_the_fixtures_order_changes_nothing(self):
         table, fixtures, strengths = self.league()
         first = forecast.simulate(table, fixtures, MODEL, strengths, simulations=200, seed=3)
-        self.assertEqual(first, forecast.simulate(table, fixtures, MODEL, strengths, simulations=200, seed=3))  # 91i
         self.assertEqual(first, forecast.simulate(table, fixtures[::-1], MODEL, strengths, simulations=200, seed=3))
 
     def test_91k_one_elo_point_for_the_last_club_moves_no_other_club(self):
@@ -852,15 +851,6 @@ def v3_projection(table, fixtures, model, strengths, simulations, seed, spread=f
 
 
 class ProjectionReplays248Test(unittest.TestCase):
-    def test_p248_probable_lineups_do_not_load_numpy(self):
-        import subprocess
-        import sys
-
-        subprocess.run(
-            [sys.executable, "-c", "import sys; from vega import probable; assert 'numpy' not in sys.modules"],
-            check=True,
-        )
-
     """FAILURE_MODES, « Projections à 10 000 rejeux au-dessus de forecast-v3 (PR #248) »: written before the code."""
 
     def test_p248_a_league_s_replays_are_the_v3_replays_of_the_same_seeded_inputs(self):

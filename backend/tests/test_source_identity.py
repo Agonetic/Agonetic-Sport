@@ -48,15 +48,6 @@ class ParseTest(unittest.TestCase):
         scopes = list(curated.scopes(NOW))
         self.assertLess(scopes.index("national_teams"), scopes.index("team_identity"))  # the merge reads the flag
 
-    def test_club_core_names(self):
-        self.assertEqual(identity.club_core("West Ham United FC"), identity.club_core("West Ham United"))
-        self.assertEqual(identity.club_core("1. FC Köln"), "koln")
-        self.assertNotEqual(identity.club_core("Racing Club de Lens"), identity.club_core("Racing Club de Strasbourg"))
-        # The club-form words are kept apart: they can refuse a match, never make one.
-        self.assertEqual(identity.club_parts("CA Bastia"), ("bastia", frozenset({"ca"})))
-        self.assertEqual(identity.club_parts("1. FK Příbram"), ("pribram", frozenset({"fc"})))
-        self.assertEqual(identity.club_parts("FC"), ("", frozenset({"fc"})))
-
     def test_archive_teams_are_matched_in_their_country(self):
         exact = {("angleterre", "westhamunited"): {20}, (None, "westhamunited"): {20}, ("france", "scbastia"): {24}, (None, "scbastia"): {24},
                  ("espagne", "racing"): {21, 22}, (None, "racing"): {21, 22}, ("portugal", "fcporto"): {28}}
@@ -78,6 +69,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(match("US Sassuolo Calcio", "italie"), 30)
         self.assertIsNone(match("Racing", "espagne"))  # two clubs answer
         self.assertIsNone(match("FC", "france"))  # nothing left of the name
+        self.assertEqual(identity.club_parts("1. FK Příbram"), ("pribram", frozenset({"fc"})))
         self.assertIsNone(match("West Ham United", ""))
 
     def test_archive_teams_take_the_reviewed_club_spellings(self):

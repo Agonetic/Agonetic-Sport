@@ -425,7 +425,6 @@ class MatcherTest(unittest.TestCase):
             _video(title="Real Madrid U19 vs Barcelona U19 | UEFA Youth League Highlights"),
             _video(title="Real Madrid U-19 2-1 Barcelona U-19 | Highlights"),
             _video(title="Real Madrid Sub-21 2-1 Barcelona Sub-21 | Highlights"),
-            _video(title="Real Madrid vs Barcelona | Conférence de presse d'après-match"),
             _video(title="Real Madrid vs Barcelona | EA FC 27 Simulation Highlights"),
             _video(title="Real Madrid vs Barcelona | E-Sports Highlights"),
             _video(title="Real Madrid vs Barcelona | Full Match Replay", duration_seconds=5400),

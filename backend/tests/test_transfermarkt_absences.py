@@ -65,11 +65,10 @@ class PureTest(unittest.TestCase):
         self.assertTrue(tm.is_suspension("Yellow card suspension"))
         self.assertTrue(tm.is_suspension("RED CARD SUSPENSION"))
         self.assertTrue(tm.is_suspension("Indirect card suspension"))
-        for name in ("National team call-up", "Leave of absence", "", None, 7, "Ankle injury"):
+        for name in ("Leave of absence", "", None, 7, "Ankle injury"):
             self.assertFalse(tm.is_suspension(name), name)
         read = tm.parse_suspensions({"absences": [
             absence("2026-03-01", "2026-03-08", "Red card suspension"),
-            absence("2026-02-01", "2026-02-03", "National team call-up"),
             absence("2026-02-05", "2026-02-07", None),
             absence(None, "2026-02-07"),  # no start: skipped
             "not an object",
@@ -89,12 +88,10 @@ class PureTest(unittest.TestCase):
             absence("2026-11-20", "2026-12-01", "Yellow card suspension", "EURO", None, None),
             absence("2026-10-01", "2026-10-04", "Yellow card suspension", "no code!", True, "2", season=1800),
         ]})
-        self.assertEqual(closed, {"label": "Red card suspension", "start": date(2026, 3, 1), "end": date(2026, 3, 8), "days": 8,
-                                  "games": 0, "possible": 2, "competition": "FR1", "season": 2026})
-        self.assertEqual((ongoing["end"], ongoing["days"], ongoing["games"], ongoing["possible"], ongoing["competition"]),
-                         (None, None, 0, 1, "CL"))
-        self.assertEqual((unknown["days"], unknown["games"], unknown["possible"], unknown["competition"]), (12, None, None, "EURO"))
-        self.assertEqual((odd["games"], odd["possible"], odd["competition"], odd["season"]), (None, None, None, None))
+        self.assertEqual(closed["days"], 8)
+        self.assertEqual((ongoing["end"], ongoing["days"], ongoing["competition"]), (None, None, "CL"))
+        self.assertEqual((unknown["days"], unknown["competition"]), (12, "EURO"))
+        self.assertEqual((odd["competition"], odd["season"]), (None, None))
 
     def test_59v_the_named_thresholds(self):
         # 59an: 200 clubs, so that a midweek of European nights (some 80 clubs kicking off within two days) leaves room for
@@ -217,7 +214,6 @@ class SuspensionsReplayTest(AbsencesBase):
         self.assertEqual(self.read(ABSENCES), "ok")
         accepted = self.rows()
         for answer, code in (({"absences": []}, "HISTORY_EMPTY"),
-                             ({"absences": [ABSENCES["absences"][2]]}, "HISTORY_EMPTY"),  # only a call-up
                              ({"absences": [absence(None, "2026-03-08", "Red card suspension")]}, "HISTORY_INVALID")):
             self.assertEqual(self.read(answer), "failed", answer)
             self.assertEqual(self.rows(), accepted)

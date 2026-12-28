@@ -145,10 +145,10 @@ class Rovers(Base):
             self.match(self.home_league, self.stays, other, DAY + timedelta(days=3 + i), (1, 0), "both")
         self.match(self.home_league, self.others[4], self.others[5], DAY, (1, 1), "both")
 
-    def games(self, n=6, scores=((0, 2), (1, 1), (3, 1), (0, 0), (1, 4), (2, 0))):
+    def games(self, n=6, scores=((0, 2), (1, 1), (3, 1), (0, 0), (1, 4), (2, 0)), *, start=0):
         """The same matches from the two providers, each under its own record of the club: [(PitchAPI's row, Opta's row)]."""
         out = []
-        for i, (other, score) in enumerate(zip(self.others[:n], scores)):
+        for i, (other, score) in enumerate(zip(self.others[start:n], scores[start:n]), start):
             day, home = DAY + timedelta(days=21 * i + 1), i % 2 == 0
             rows = [self.match(self.cup, *((club, other) if home else (other, club)), day, score, by) for club, by in ((self.gone, "pitchapi"), (self.stays, "opta"))]
             out.append(tuple(rows))
@@ -159,13 +159,20 @@ class TwoKeys(Rovers):
     """CD-1 to CD-8."""
 
     def test_cd1_cd3_cd4_cd5_one_club_one_row_a_match(self):
-        games = self.games()
+        games = self.games(2)
+        self.assertNothing()  # Two days alone cannot prove a duplicate club.
+        games += self.games(start=2)
         for ours, theirs in games[:2]:
             for row, minute in ((ours, 12), (theirs, 11)):
                 self.told(row, *self.x("SELECT home_team_id, away_team_id FROM core.matches WHERE id = %s", row).fetchone(), minute)
         self.dirty(self.cup)
         self.assertEqual(self.table(self.cup)[self.others[0]], (2, 6))
+        from vega.panna.identity_guard import baseline_report, require_preserved
+        baseline_report(self.db, create=True)
         done = self.settle()
+        report = require_preserved(self.db)
+        self.x("RESET vega.native_identity_batch")
+        self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
         self.assertEqual((done["status"], done["found"], done["joined"], done["matches"], done["held"]), ("ok", 1, 1, 6, []), done)
         self.assertEqual(self.one("SELECT merged_into FROM core.teams WHERE id = %s", self.gone), self.stays)
         self.assertEqual(self.one("SELECT name FROM core.teams WHERE id = %s", self.stays), "Shamrock Rovers FC")
@@ -184,10 +191,6 @@ class TwoKeys(Rovers):
         self.assertEqual(self.table(self.cup), {self.stays: (6, 5), self.others[0]: (1, 3), self.others[1]: (1, 1), self.others[2]: (1, 0), self.others[3]: (1, 1), self.others[4]: (1, 3), self.others[5]: (1, 3)})
         self.assertNothing()
 
-    def test_cd1_two_days_are_not_enough(self):
-        self.games(2)
-        self.assertNothing()
-
     def test_cd1_the_scores_count(self):
         for i, other in enumerate(self.others[:4]):
             for club, score, by in ((self.gone, (1, 0), "pitchapi"), (self.stays, (2, 0) if i else (1, 0), "opta")):
@@ -195,12 +198,12 @@ class TwoKeys(Rovers):
         self.assertNothing()
 
     def test_cd2_two_clubs(self):
+        self.games(4)
         for label, spoil in {
             "they meet": lambda: self.match(self.home_league, self.stays, self.gone, date(2026, 3, 1), (1, 0), "pitchapi"),
             "one day, two opponents": lambda: [self.match(self.cup, club, other, date(2026, 3, 2), (1, 0), by) for club, other, by in ((self.gone, self.others[4], "pitchapi"), (self.stays, self.others[5], "opta"))],
         }.items():
             with self.subTest(label), self.db.transaction(force_rollback=True):
-                self.games(4)
                 spoil()
                 from vega.panna.club_doubles import find_club_doubles
                 self.assertEqual(find_club_doubles(self.db), [])
@@ -210,19 +213,6 @@ class TwoKeys(Rovers):
         for club, score, by in ((self.gone, (1, 0), "pitchapi"), (self.stays, (1, 2), "opta")):
             self.match(self.cup, club, self.others[5], date(2026, 3, 3), score, by)
         self.assertIn("CONFLICTING", self.assertNothing(held=1)["held"][0]["why"])
-
-    def test_cd3_the_next_calendar_creates_no_club(self):
-        from vega.normalize import EntityRef, NormalizedFamily
-        from vega.store import Store
-        self.games()
-        self.settle()
-        clubs = self.one("SELECT count(*) FROM core.teams")
-        with self.db.transaction():
-            row = {"id": "m_next01", "home_team_id": "t_03vYx2", "away_team_id": "t_club5", "match_date": date(2026, 2, 19), "status": "not_started"}
-            Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [row]}, references=[EntityRef("team", "t_03vYx2", {"name": "Shamrock Rovers"}), EntityRef("team", "t_club5", {"name": "Club 5"})]), self.cup)
-        self.assertEqual(self.one("SELECT count(*) FROM core.teams"), clubs)
-        self.assertEqual(self.one("SELECT m.home_team_id FROM core.matches m JOIN core.provider_ids p ON p.entity_id = m.id AND p.entity_type = 'match' WHERE p.provider_key = 'm_next01'"), self.stays)
-        self.assertEqual(self.one("SELECT is_current FROM core.provider_ids WHERE entity_type = 'team' AND provider_key = 't_4YIcUe'"), True)
 
     def test_cd7_two_rows_of_one_provider(self):
         for i, other in enumerate(self.others[:4]):
@@ -358,12 +348,26 @@ class Nightly(Rovers):
         return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
 
     def test_cd10_after_the_import(self):
+        from vega.normalize import EntityRef, NormalizedFamily
+        from vega.store import Store
+        before = self.state()
+        with patch("vega.panna.club_doubles.AT_MOST", 0):
+            code, out, result = self.run_cli("--mode", "sync")
+        self.assertEqual((code, result["errors"], result["club_doubles"]["status"], self.state()), (1, 1, "too_many", before), out)
         code, out, result = self.run_cli("--mode", "sync")
         self.assertEqual((code, result["errors"], result["club_doubles"]), (0, 0, {"status": "ok", "found": 1, "joined": 1, "matches": 6, "held": 0, "tables": 0}), out)
         self.assertIn('"event": "club_doubles"', out)
         before = self.state()
         self.assertEqual(self.run_cli("--mode", "sync")[2]["club_doubles"]["found"], 0)
         self.assertEqual(self.state(), before)
+        # A later calendar still names the former key. It must not recreate its club.
+        clubs = self.one("SELECT count(*) FROM core.teams")
+        with self.db.transaction():
+            row = {"id": "m_next01", "home_team_id": "t_03vYx2", "away_team_id": "t_club5", "match_date": date(2026, 2, 19), "status": "not_started"}
+            Store(self.db).save_matches(NormalizedFamily(rows={"core.matches": [row]}, references=[EntityRef("team", "t_03vYx2", {"name": "Shamrock Rovers"}), EntityRef("team", "t_club5", {"name": "Club 5"})]), self.cup)
+        self.assertEqual(self.one("SELECT count(*) FROM core.teams"), clubs)
+        self.assertEqual(self.one("SELECT m.home_team_id FROM core.matches m JOIN core.provider_ids p ON p.entity_id = m.id AND p.entity_type = 'match' WHERE p.provider_key = 'm_next01'"), self.stays)
+        self.assertEqual(self.one("SELECT is_current FROM core.provider_ids WHERE entity_type = 'team' AND provider_key = 't_4YIcUe'"), True)
 
     def test_cd10_the_switch_the_access_and_an_error(self):
         before = self.state()
@@ -375,12 +379,6 @@ class Nightly(Rovers):
             code, out, result = self.run_cli("--mode", "sync")
         self.assertEqual((code, result["errors"], result["status"], result["fixture_doubles"]["status"], self.state()), (1, 1, "partial", "ok", before), out)
 
-    def test_cd11_too_many_clubs(self):
-        before = self.state()
-        with patch("vega.panna.club_doubles.AT_MOST", 0):
-            code, out, result = self.run_cli("--mode", "sync")
-        self.assertEqual((code, result["errors"], result["club_doubles"]["status"], self.state()), (1, 1, "too_many", before), out)
-
     def test_cd12_the_command(self):
         before = self.state()
         code, out, _ = self.run_cli("--mode", "repair-club-doubles", "--dry-run")
@@ -389,14 +387,6 @@ class Nightly(Rovers):
         self.assertEqual({k: plan["pairs"][0][k] for k in ("gone", "stays", "matches")}, {"gone": self.gone, "stays": self.stays, "matches": 6})
         code, out, _ = self.run_cli("--mode", "repair-club-doubles")
         self.assertEqual((code, json.loads(out)["joined"]), (0, 1), out)
-
-    def test_cd10_the_import_s_guard_accepts_the_keys_moved(self):
-        from vega.panna.identity_guard import baseline_report, require_preserved
-        baseline_report(self.db, create=True)
-        self.assertEqual(self.settle()["joined"], 1)
-        report = require_preserved(self.db)
-        self.x("RESET vega.native_identity_batch")
-        self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
 
 
 if __name__ == "__main__":

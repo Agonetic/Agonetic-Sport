@@ -26,12 +26,11 @@ class StepsTest(unittest.TestCase):
         # A goal's band: the first half's added time in the third quarter-hour, the 90th minute's in the last.
         self.assertEqual([inplay.band(m, a) for m, a in ((1, 0), (15, 0), (16, 0), (45, 3), (46, 0), (90, 0), (90, 2), (105, 0))], [0, 0, 1, 2, 3, 5, 6, 6])
 
-    def test_at_kick_off_the_probabilities_are_the_forecasts(self):
-        grid = forecast.score_grid(1.6, 1.1, RHO)
-        self.close(inplay.outcome(1.6, 1.1, 1.0, 0, 0, 0, 0, MODEL, RHO), forecast.outcome(grid))
-
     def test_the_state_of_a_match_moves_the_probabilities(self):
-        self.close(inplay.outcome(1.6, 1.1, 1.0, 0, 0, 0, 0, MODEL, RHO), [0.486025, 0.256008, 0.257967])
+        grid = forecast.score_grid(1.6, 1.1, RHO)
+        kickoff = inplay.outcome(1.6, 1.1, 1.0, 0, 0, 0, 0, MODEL, RHO)
+        self.close(kickoff, forecast.outcome(grid))
+        self.close(kickoff, [0.486025, 0.256008, 0.257967])
         self.close(inplay.outcome(1.6, 1.1, 0.39, 1, 0, 0, 0, MODEL, RHO), [0.782823, 0.17635, 0.040828])
         # The side leading a man down: less often a winner.
         self.close(inplay.outcome(1.6, 1.1, 0.39, 1, 0, 1, 0, MODEL, RHO), [0.590557, 0.284731, 0.124712])

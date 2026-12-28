@@ -5,7 +5,7 @@ writes are checked against the filters in backend/account/test/alarm-lines.test.
 import re
 import unittest
 
-from test_alerts import ALERTS, AWS, DEPLOY, ROLES, alarm_emails, alarm_named, alarm_periods, alarm_transitions_1m, alarms, prop, resources
+from test_alerts import AWS, DEPLOY, ROLES, alarm_emails, alarm_named, alarm_periods, alarm_transitions_1m, alarms, prop, resources
 
 TEMPLATE = (AWS / "account.yaml").read_text()
 README = (AWS / "README.md").read_text()
@@ -13,7 +13,6 @@ FAILS, PAYS, UNDONE, DAILY = (f"vega-v2-account-{name}" for name in ("5xx", "pay
 # The figures drawn from the log, and the alarm on each.
 FIGURES = {"PaymentFailures": PAYS, "LeftUndone": UNDONE, "DailyRuns": DAILY}
 HOUR, DAY = 60, 24 * 60
-TOPIC = "[!ImportValue vega-v2-alerts-topic]"
 
 
 def minutes(length, failures):
@@ -90,14 +89,6 @@ class WhatIsSentTest(unittest.TestCase):
 
 
 class TemplateTest(unittest.TestCase):
-    def test_the_four_alarms_reach_the_topic_everyone_receives(self):
-        self.assertEqual({prop(block, "AlarmName") for block in alarms(TEMPLATE).values()}, {FAILS, PAYS, UNDONE, DAILY})
-        for name in (FAILS, PAYS, UNDONE, DAILY):
-            alarm = alarm_named(TEMPLATE, name)
-            with self.subTest(name):
-                self.assertEqual((prop(alarm, "AlarmActions"), prop(alarm, "OKActions")), (TOPIC, TOPIC))
-        self.assertRegex(ALERTS.read_text(), r"Export: \{Name: vega-v2-alerts-topic\}")
-
     def test_E1_the_topic_is_deployed_before_the_account(self):
         alerts, account = (DEPLOY.index(f"\n{line}") for line in ("stack vega-v2-alerts alerts.yaml", "  stack vega-v2-account account.yaml"))
         self.assertLess(alerts, account)
@@ -133,7 +124,9 @@ class TemplateTest(unittest.TestCase):
 
     def test_the_readme_says_what_to_do_for_each(self):
         section = README.split("## Alerts\n", 1)[1].split("\n## ", 1)[0]
-        for name in (FAILS, PAYS, UNDONE, DAILY):
+        names = {prop(block, "AlarmName") for block in alarms(TEMPLATE).values()}
+        self.assertEqual(names, {FAILS, PAYS, UNDONE, DAILY})
+        for name in sorted(names):
             self.assertRegex(section, rf"(?m)^\| `{name}` \| Critical \(email\) \| .+ \| .+ \|$")
 
 

@@ -163,7 +163,12 @@ class TwoSources(Base):
                        SEASON, match, player, SEASON, z, z, run)
         self.x("""INSERT INTO ops.identity_review(entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status)
                   VALUES ('match', 'opta', 'op_final', 'Toluca vs Cruz Azul', %s, 'CROSS_PROVIDER_DUPLICATE_MATCH', 'pending')""", sorted([ours, theirs]))
+        from vega.panna.identity_guard import baseline_report, require_preserved
+        baseline_report(self.db, create=True)
         done = self.settle()
+        report = require_preserved(self.db)
+        self.x("RESET vega.native_identity_batch")
+        self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
         self.assertEqual((done["found"], done["merged"], done["held"]), (1, 1, []), done)
         self.assertGone(theirs, ours)
         # The goals are told once, with their own minutes; so are the shots and the eleven.
@@ -177,20 +182,19 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
         self.assertNothing(self.edition)
 
-    def test_ld3_the_match_report_follows(self):
-        """The provider's game was linked to Opta's row (FAILURE_MODES_FROZEN_CUPS.md, 20)."""
-        ours, theirs = self.final()
-        self.x("""INSERT INTO ops.provider_games(game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score, minutes, shoot_out, match_id)
-                  VALUES ('4700001', 'MEX1', 2026, '2026-12-03', '11', '12', 2, 1, 90, false, %s)""", theirs)
-        self.x("INSERT INTO ops.match_reports(match_id, season_id, game_key, home_score, away_score, minutes, shoot_out) VALUES (%s, 2026, '4700001', 2, 1, 90, false)", theirs)
-        self.assertEqual(self.settle()["merged"], 1)
-        self.assertEqual([self.one("SELECT match_id FROM ops.provider_games"), self.one("SELECT match_id FROM ops.match_reports")], [ours, ours])
-
     def test_ld2_the_row_that_stays_takes_the_families_it_lacks(self):
         ours, theirs = self.final()
         self.told(theirs, self.players("A", "B", "C", "D"), 11)
+        self.x("""INSERT INTO ops.provider_games(game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score, minutes, shoot_out, match_id)
+                  VALUES ('4700001', 'MEX1', 2026, '2026-12-03', '11', '12', 2, 1, 90, false, %s)""", theirs)
+        self.x("INSERT INTO ops.match_reports(match_id, season_id, game_key, home_score, away_score, minutes, shoot_out) VALUES (%s, 2026, '4700001', 2, 1, 90, false)", theirs)
+        self.x("""INSERT INTO agg.match_forecast_log(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, rho, home_elo, away_elo, home_form, away_form,
+                                                     model_version, kickoff_at, first_computed_at, computed_at)
+                  VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2', '2026-12-03T02:00Z', '2026-12-02T12:00Z', '2026-12-03T01:00Z')""", theirs)
         self.assertEqual(self.settle()["merged"], 1)
         self.assertEqual([self.count(table, ours) for table in ("match_events", "shots", "lineup_players", "player_match_stats")], [3, 3, 4, 4])
+        self.assertEqual([self.one("SELECT match_id FROM ops.provider_games"), self.one("SELECT match_id FROM ops.match_reports")], [ours, ours])
+        self.assertEqual(self.x("SELECT match_id, home_win FROM agg.match_forecast_log").fetchall(), [(ours, 0.45)])
 
     def test_ld1_opta_has_the_result_first(self):
         ours = self.match(self.edition, self.home, self.away, date(2026, 12, 3), "not_started")
@@ -211,14 +215,6 @@ class TwoSources(Base):
                 for days, by, score in rows:
                     self.match(edition, teams[0], teams[1], day + timedelta(days=days), score=score, by=by)
                 self.assertNothing(edition)
-
-    def test_ld12_a_forecast_published_for_the_match_goes_with_it(self):
-        ours, theirs = self.final()
-        self.x("""INSERT INTO agg.match_forecast_log(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, rho, home_elo, away_elo, home_form, away_form,
-                                                     model_version, kickoff_at, first_computed_at, computed_at)
-                  VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2', '2026-12-03T02:00Z', '2026-12-02T12:00Z', '2026-12-03T01:00Z')""", theirs)
-        self.assertEqual(self.settle()["merged"], 1)
-        self.assertEqual(self.x("SELECT match_id, home_win FROM agg.match_forecast_log").fetchall(), [(ours, 0.45)])
 
 
 class Postponed(Base):
@@ -468,11 +464,15 @@ class Nightly(Base):
             self.run_cli(*argv, result=result)
             self.assertEqual(self.state(), before)
 
-    def test_ld15_without_the_calculator_s_access(self):
+    def test_ld15_ld18_a_disabled_or_unauthorized_merge_changes_nothing(self):
         before = self.state()
-        with patch("vega.panna.fixture_doubles._can_delete_agg", return_value=False):
-            code, _, result = self.run_cli("--mode", "sync")
-        self.assertEqual((code, result["errors"], result["fixture_doubles"], self.state()), (0, 0, {"status": "no_calculator_access"}, before))
+        for why, guard in (
+            ("off", patch.dict(os.environ, {"V2_FIXTURE_DOUBLES": "off"})),
+            ("no_calculator_access", patch("vega.panna.fixture_doubles._can_delete_agg", return_value=False)),
+        ):
+            with self.subTest(why), guard:
+                code, _, result = self.run_cli("--mode", "sync")
+                self.assertEqual((code, result["errors"], result["fixture_doubles"], self.state()), (0, 0, {"status": why}, before))
 
     def test_ld17_too_many_rows_to_leave(self):
         """More than a night has ever had to take out: a wrong reading, not doubles. Nothing goes, and the alarm rings."""
@@ -487,12 +487,6 @@ class Nightly(Base):
             self.assertEqual(self.run_cli("--mode", "repair-fixture-doubles", "--at-most", "1")[0], 0)
         self.assertGone(self.theirs, self.ours)
 
-    def test_ld18_the_switch(self):
-        before = self.state()
-        with patch.dict(os.environ, {"V2_FIXTURE_DOUBLES": "off"}):
-            code, _, result = self.run_cli("--mode", "sync")
-        self.assertEqual((code, result["errors"], result["fixture_doubles"], self.state()), (0, 0, {"status": "off"}, before))
-
     def test_ld15_an_error_is_counted_and_the_import_stands(self):
         with patch("vega.panna.fixture_doubles.settle_fixture_doubles", side_effect=psycopg.OperationalError("lost")):
             code, out, result = self.run_cli("--mode", "sync")
@@ -506,14 +500,6 @@ class Nightly(Base):
         self.assertEqual((plan["pairs"][0]["gone"], plan["pairs"][0]["stays"], self.state()), (self.theirs, self.ours, before))
         code, out, _ = self.run_cli("--mode", "repair-fixture-doubles")
         self.assertEqual((code, json.loads(out)["merged"]), (0, 1))
-
-    def test_ld15_the_import_s_guard_accepts_the_keys_moved(self):
-        from vega.panna.identity_guard import baseline_report, require_preserved
-        baseline_report(self.db, create=True)
-        self.assertEqual(self.settle()["merged"], 1)
-        report = require_preserved(self.db)
-        self.x("RESET vega.native_identity_batch")
-        self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
 
 
 if __name__ == "__main__":

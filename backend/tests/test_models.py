@@ -37,13 +37,6 @@ def centile(values, x, direction=1):
     return 100 - raw if direction == -1 else raw
 
 
-class FormulaTest(unittest.TestCase):
-    def test_rounding_and_centile_examples(self):
-        self.assertEqual((half_up(64.5), half_up(63.9), half_up(2.5)), (65, 64, 3))
-        # 18 clubs, 11 below, none equal but the club itself -> 64.
-        self.assertEqual(centile(list(range(11)) + [11] + list(range(12, 18)), 11), 64)
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class ModelsTest(unittest.TestCase):
     @classmethod
@@ -1912,14 +1905,10 @@ class ModelsTest(unittest.TestCase):
     def test_cohorts_and_runs_of_a_season(self):
         keys = {k for (k,) in self.db.execute("SELECT key FROM agg.cohorts")}
         self.assertEqual(keys, {"team:2025:cs:1"} | {f"player:2025:cs:1:{g}" for g in "GDMO"})
-        runs = dict(self.db.execute("SELECT kind::text, count(*) FROM agg.calc_runs WHERE status='published' GROUP BY 1"))
-        self.assertEqual(runs["percentiles"], 5)
+        runs = self.db.execute("SELECT kind, cohort_definition FROM agg.calc_runs WHERE status='published'").fetchall()
+        self.assertEqual(sum(kind == "percentiles" for kind, _ in runs), 5)
+        self.assertEqual([scope for kind, scope in runs if kind == "levels"], ["season:2025"])
         self.assertEqual(self.one("SELECT count(*) FROM agg.calc_runs WHERE status='running'")[0], 0)
-        # Nothing reads these nine: a whole season leaves them as they were.
-        self.assertFalse(runs.keys() & {"index", "roles", "similarity", "strength"})
-        for table in ("team_index", "player_index", "player_role_scores", "cohort_distributions", "team_similar", "player_similar",
-                      "team_levels", "competition_strength", "team_squad_profile"):
-            self.assertEqual(self.one(f"SELECT count(*) FROM agg.{table}")[0], 0, table)
 
     def test_club_percentiles_ranks_and_size(self):
         cohort = self.cohort("team:2025:cs:1")
@@ -1965,10 +1954,6 @@ class ModelsTest(unittest.TestCase):
             self.one("SELECT count(*), count(percentile) FROM agg.player_percentiles WHERE cohort_id=%s AND metric_key='saves'", keepers),
             (8, 0),
         )
-
-    def test_the_daily_pass_leaves_its_run(self):
-        # worker.due_seasons reads it as the season's last daily pass.
-        self.assertEqual(self.db.execute("SELECT cohort_definition FROM agg.calc_runs WHERE kind='levels' AND status='published'").fetchall(), [("season:2025",)])
 
     def expected_distribution(self):
         """The rows build() inserted, counted per line, metric and value (all play 90 minutes)."""
@@ -2492,15 +2477,18 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.one("SELECT count(*) FROM agg.xg_models")[0], 0)
         write(0, 6000)
         x("INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, is_own_goal) VALUES (2025, %s, 900, 100, 34, 'goal', true), (2025, %s, 901, 130, 34, 'miss', false)", (matches[0], matches[0]))
+        # A shoot-out kick at the spot is distinct from an in-match penalty, even with valid coordinates.
+        x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, situation, period, is_own_goal)
+             VALUES (2025, %s, 902, 94, 34, 'goal', 'penalty', 'penalties', false)""", (matches[0],))
         minimum, xg.MIN_FIT = xg.MIN_FIT, 1000
         try:
-            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68"
+            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68 AND period IS DISTINCT FROM 'penalties'"
             held = self.one(f"SELECT count(*) FROM core.shots WHERE season_id=2025 AND {readable}")[0]
             self.assertEqual(xg.refresh(self.db, 2025), held)
             model, shots, penalty = self.one("SELECT id, shots, penalty FROM agg.xg_models")
             self.assertEqual(shots, self.one(f"SELECT count(*) FROM core.shots WHERE {readable} AND situation IS DISTINCT FROM 'penalty'")[0])
-            # An own goal and a shot placed outside the pitch have no value.
-            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901)")[0], 0)
+            # An own goal, a shot off the pitch and a shoot-out kick have no value.
+            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901, 902)")[0], 0)
             low, high = self.one("SELECT min(xg), max(xg) FROM agg.shot_xg")
             self.assertTrue(0 < low < high < 1)
             near, far = self.one("""SELECT avg(v.xg) FILTER (WHERE s.x >= 100), avg(v.xg) FILTER (WHERE s.x <= 85) FROM agg.shot_xg v

@@ -18,7 +18,8 @@ function rememberFailure(entry, error) {
     );
 }
 
-function sheet(answer, id, section) {
+function sheet(reply, id, section) {
+  const answer = reply.data[id];
   if (answer?.error?.code === "RESOURCE_NOT_FOUND")
     throw Object.assign(new Error(answer.error.message), {
       code: answer.error.code,
@@ -37,7 +38,9 @@ function sheet(answer, id, section) {
         validSide(data.home) &&
         validSide(data.away))
   )
-    throw new Error("Données indisponibles.");
+    throw Object.assign(new Error("Données indisponibles."), {
+      retryAt: reply.retryAt,
+    });
   return { data, source: "api" };
 }
 
@@ -64,8 +67,11 @@ async function together(client, section, misses, groups) {
         signal: controller.signal,
         kind,
       });
-      if (!response?.data) throw new Error("Données indisponibles.");
-      return response.data;
+      if (!response?.data)
+        throw Object.assign(new Error("Données indisponibles."), {
+          retryAt: response?.retryAt,
+        });
+      return response;
     };
     const first = ask("group");
     groups.pending.add(first);
@@ -130,7 +136,7 @@ function groupLoader(client, section, groups, unsupported) {
       });
     const answers = await group;
     signal.throwIfAborted();
-    if (answers) return sheet(answers[match.id], match.id, section);
+    if (answers) return sheet(answers, match.id, section);
     // One cold key left, an older API or a group over the size limit.
     const next = single.then(() => {
       signal.throwIfAborted();

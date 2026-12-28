@@ -292,6 +292,93 @@ test("only the missing or malformed members are retried on re-entry", async (t) 
   );
 });
 
+const brokenJson = (body = "{", headers = {}, status = 200) =>
+  new Response(body, {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+  });
+
+test("a broken JSON reply waits for another visit, including when it breaks twice", async (t) => {
+  const many = matches(38),
+    left = client(),
+    right = client();
+  const broken = ["{", ""];
+  const calls = intercept(t, (req) =>
+    req.ids.includes(a.id) && broken.length
+      ? brokenJson(broken.shift())
+      : serve(req),
+  );
+  for (const [size, count] of [
+    [25, 3],
+    [25, 4],
+    [38, 5],
+  ]) {
+    const [first, second] = await Promise.all([
+      cards(left, many),
+      cards(right, many),
+    ]);
+    assert.equal(first.size, size);
+    assert.deepEqual(first, second);
+    assert.equal(calls.length, count);
+    if (count > 3) assert.deepEqual(calls.at(-1).ids, calls[0].ids);
+  }
+});
+
+const heldSheet = { "retry-after": "90" };
+for (const [name, status, headers, body] of [
+  ["unreadable", 200, heldSheet, "{"],
+  ["missing envelope", 200, heldSheet, "{}"],
+  ["missing members", 200, heldSheet, '{"data":{}}'],
+  [
+    "provider hold",
+    200,
+    { "x-amzn-errortype": "TooManyRequestsException" },
+    "{",
+  ],
+  ["HTML", 200, { "content-type": "text/html" }, "<error>"],
+  ["refusal", 403, {}, "null"],
+  ["rate limit", 429, heldSheet, "null"],
+  ["busy server", 503, heldSheet, "null"],
+])
+  test("broken replies respect " + name + " on return", async (t) => {
+    const owner = client();
+    let time = Date.now();
+    t.mock.method(Date, "now", () => time);
+    const calls = intercept(t, (req) =>
+      calls.length === 1 ? brokenJson(body, headers, status) : serve(req),
+    );
+    assert.equal((await cards(owner, [a, b, c])).size, 0);
+    time += 89000;
+    assert.equal((await cards(owner, [a, b])).size, 0);
+    assert.equal(calls.length, 1);
+    time += 2000;
+    const expired = status === 429 || status === 503;
+    assert.equal((await cards(owner, [a, b, c])).size, expired ? 3 : 0);
+    assert.equal(calls.length, expired ? 2 : 1);
+  });
+
+test("a wait on an incomplete group keeps valid and explicitly unavailable members intact", async (t) => {
+  const owner = client(),
+    data = { [a.id]: { data: events(a.id) }, [b.id]: absent };
+  const calls = intercept(t, () =>
+    Response.json({ data }, { headers: heldSheet }),
+  );
+  assert.deepEqual([...(await cards(owner, [a, b, c, d])).keys()], [a.id]);
+  assert.equal(
+    (await owner.ensureEndpoint(b, "events")).code,
+    "RESOURCE_NOT_FOUND",
+  );
+  assert.equal((await cards(owner, [c, d])).size, 0);
+  assert.equal(calls.length, 1);
+});
+
+test("a successful individual read retains its complete API envelope", async (t) => {
+  const owner = client(),
+    reply = { ok: true, data: events(a.id), available: true };
+  intercept(t, () => Response.json(reply, { headers: heldSheet }));
+  assert.deepEqual(await owner.request("matches/" + a.id + "/events"), reply);
+});
+
 for (const [status, code, hold = false] of [
   [401, "PLAN_REQUIRED"],
   [403, "FORBIDDEN"],
@@ -947,6 +1034,11 @@ test("the one extra attempt never fans out and only retryable failures recover o
     [refusal(413, "PAGE_TOO_LARGE"), true],
     [() => unavailable(), true],
     [() => new Response("{"), true],
+    [() => brokenJson("{", heldSheet), false],
+    [
+      () => brokenJson("{", { "x-amzn-errortype": "TooManyRequestsException" }),
+      false,
+    ],
     [
       (req) => {
         const response = serve(req);

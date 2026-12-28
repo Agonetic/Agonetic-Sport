@@ -57,13 +57,17 @@ export class FootballDataClient {
       undefined,
       kind,
     );
-    const retryAt = response.ok
-      ? undefined
-      : (publicApiRetryAt(response) ??
-        (response.headers?.has?.("retry-after") ? Infinity : undefined));
+    const grouped = kind === "group" || kind === "group-retry";
+    // A malformed success can still carry a server wait. Keep it on
+    // missing members without discarding the ones that did arrive.
+    const held =
+      ((grouped || !response.ok) && response.headers?.has?.("retry-after")) ||
+      (grouped && response.ok && response.headers?.has?.("x-amzn-errortype"));
+    const retryAt = publicApiRetryAt(response) ?? (held ? Infinity : undefined);
     let body;
     try {
       body = await response.json();
+      if (grouped && body === null) throw new TypeError();
     } catch (error) {
       signal?.throwIfAborted();
       if (error?.name === "AbortError") throw error;
@@ -72,10 +76,21 @@ export class FootballDataClient {
       );
       unavailable.status = response.status;
       if (retryAt !== undefined) unavailable.retryAt = retryAt;
-      // A cut body can follow successful headers on the final attempt.
-      else if (kind === "group-retry" && response.ok) unavailable.retryAt = 0;
+      // Like a missing member, a broken JSON body can recover on a later visit.
+      else if (
+        response.ok &&
+        (kind === "group-retry" ||
+          (kind === "group" &&
+            response.status === 200 &&
+            /^application\/json(?:\s*;|$)/i.test(
+              response.headers?.get?.("content-type"),
+            )))
+      )
+        unavailable.retryAt = 0;
       throw unavailable;
     }
+    if (grouped && response.ok && !body?.error)
+      return { data: body?.data, retryAt };
     if (!response.ok || body.error) {
       const error = new Error(
         body.error?.message || "Les données ne sont pas disponibles.",

@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { openPage } from "./support/drive-component.mjs";
 import { React, compile, src } from "./support/render-component.mjs";
 
 const scouting = await src("services/scouting.js");
 const { buildCohorts, roleAssessments, rankMetric, SCOUT_METRICS } = scouting;
+const details = [];
 const stubs = {
   "./ClubScoutUI.jsx": { clubStyles: {} },
-  react: {
-    ...React,
-    useMemo: (read) => read(),
-    useState: (initial) => [initial === "performance" ? "role" : initial],
+  react: React,
+  "../services/scouting.js": {
+    ...scouting,
+    roleAssessments(profile, cohorts) {
+      details.push(profile.id);
+      return roleAssessments(profile, cohorts);
+    },
   },
-  "../services/scouting.js": scouting,
   "../services/season-player.js": await src("services/season-player.js"),
 };
 const { default: Overview, scoutFamilies } = await compile(
@@ -22,13 +26,12 @@ const { default: Overview, scoutFamilies } = await compile(
   }),
 );
 
+const subtab = ({ props }) => props.items?.[0]?.[0] === "performance";
 // Inspect the data passed to the bars, before the screen rounds each role.
-function bars(node) {
-  if (!node?.props) return [];
-  const { items, children } = node.props;
-  if (Array.isArray(items?.[0]?.keys)) return [items];
-  return React.Children.toArray(children).flatMap(bars);
-}
+const bars = (tab) =>
+  tab
+    .all(({ props }) => Array.isArray(props.items?.[0]?.keys))
+    .map(({ props }) => props.items);
 
 function player(i, group) {
   const stats = {},
@@ -49,7 +52,7 @@ function player(i, group) {
   };
 }
 
-test("unranked scores do not read any peer's statistics", () => {
+test("unranked scores do not read any peer's statistics", async (t) => {
   const players = Array.from({ length: 80 }, (_, i) => player(i, "M"));
   const cohorts = buildCohorts(players);
   let reads = 0;
@@ -63,11 +66,38 @@ test("unranked scores do not read any peer's statistics", () => {
     });
   }
   const profile = { ...player(100, "M"), minutes: 449 };
-  assert.deepEqual(bars(Overview({ profile, cohorts, ready: true })), []);
+  const tab = await openPage(t).mount(Overview, {
+    profile,
+    cohorts,
+    ready: true,
+  });
+  await tab.fire(subtab, "onChange", "role");
+  assert.deepEqual(bars(tab), []);
   assert.equal(reads, 0);
 });
 
-test("every role and family keeps its score, order, ties and eligible total", () => {
+test("only the selected player needs a breakdown, reused across detail tabs", async (t) => {
+  const players = Array.from({ length: 80 }, (_, i) => player(i, "M"));
+  const cohorts = buildCohorts(players);
+  details.length = 0;
+  const tab = await openPage(t).mount(Overview, {
+    profile: players[7],
+    cohorts,
+    ready: true,
+  });
+  await tab.fire(subtab, "onChange", "role");
+  const first = bars(tab);
+  assert.equal(first.length, 2);
+  await tab.fire(subtab, "onChange", "info");
+  await tab.fire(subtab, "onChange", "role");
+  assert.deepEqual(bars(tab), first);
+  await tab.render({ profile: players[8], cohorts, ready: true });
+  assert.notDeepEqual(bars(tab), first);
+  assert.deepEqual(details, [7, 8]);
+});
+
+test("every role and family keeps its score, order, ties and eligible total", async (t) => {
+  const page = openPage(t);
   for (const group of ["G", "D", "M", "O", "F"]) {
     const players = Array.from({ length: 48 }, (_, i) => player(i, group));
     // Missing measures exclude a role, but a family can use its remaining ones.
@@ -99,8 +129,15 @@ test("every role and family keeps its score, order, ties and eligible total", ()
       }),
     ];
     const all = peers.map(scores);
+    const tab = await page.mount(Overview, {
+      profile: players[0],
+      cohorts,
+      ready: true,
+    });
+    await tab.fire(subtab, "onChange", "role");
     for (const profile of [players[0], players[8], player(99, group)]) {
-      const shown = bars(Overview({ profile, cohorts, ready: true }));
+      await tab.render({ profile, cohorts, ready: true });
+      const shown = bars(tab);
       const own = scores(profile);
       assert.equal(shown.length, 2);
       for (const [kind, items] of own.entries()) {

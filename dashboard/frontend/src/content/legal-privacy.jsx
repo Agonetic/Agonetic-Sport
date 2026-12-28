@@ -432,6 +432,12 @@ export const privacy = {
             <li>
               les copies de sauvegarde de notre base AWS, jusqu'à 7 jours ;
             </li>
+            {/* Neon's history window, a setting of the project: change both together. */}
+            <li>
+              l'historique de la base des comptes chez Neon Auth (votre
+              identité, vos sessions et le lien avec Google), gardé pour pouvoir
+              réparer une erreur, jusqu'à 7 jours ;
+            </li>
             <li>
               nos journaux AWS, qui ne contiennent pas l'identifiant du compte,
               jusqu'à 14 jours ;

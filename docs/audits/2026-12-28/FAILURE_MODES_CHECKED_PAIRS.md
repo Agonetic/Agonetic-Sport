@@ -33,7 +33,7 @@ miss them today (six Icelandic clubs show 26 matches of 27 in 2025); they count 
 
 - The old address of a league that leaves answers 404: a league has no redirect. A player's old address leads to the player who stays.
 - Iceland and Ireland have no match after July in 2021, 2022 and 2023: their tables of those years stay incomplete.
-- A new cup round brings new doubles. Nothing joins players at night, as `club_doubles` does for clubs.
+- A new cup round brings new doubles. `player_doubles` joins at night those that the shirt number proves (FAILURE_MODES_PLAYER_TWO_RECORDS.md).
 
 ## The order
 

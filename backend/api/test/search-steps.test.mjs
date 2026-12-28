@@ -9,11 +9,11 @@ import pg from "pg";
 import { context, skip } from "./context.mjs";
 import { createReader } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
-import { WORD_SPLIT } from "../src/routes/search.mjs";
+import { FEW_MATCHES, WORD_SPLIT } from "../src/routes/search.mjs";
 
 const SEASON = "2025/2026", fold = (text) => text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 const PIECES = ["Al", "Ali", "Alin", "Balin", "Li", "Lin", "Lina", "Fernand", "Fernandez", "Fernandes", "O'Lin", "Lin-Al", "Lî", "Al+", "(li", "Li|m", "Fernandinho", "Zz"];
-const CLUBS = ["San Fernando", "Alin Club", "Li Stade", "Mix Al Li", "Sporting", "Union Zz", "Zo Abdelkadi"], LEAGUES = ["Ligue Ali", "Coupe Fernand"];
+const CLUBS = ["San Fernando", "Alin Club", "Li Stade", "Mix Al Li", "Sporting", "Union Zz", "Zo Abdelkadi", "Yago Retraite", "Cent Habitudes"], LEAGUES = ["Ligue Ali", "Coupe Fernand"];
 const NAMES = [
   ...PIECES, ...PIECES.flatMap((a) => PIECES.filter((b) => b !== a).map((b) => `${a} ${b}`)),
   ...PIECES.flatMap((a, i) => PIECES.map((b, j) => `${a} ${PIECES[(i * 5 + j * 7 + 3) % PIECES.length]} ${b}`)).filter((_, i) => i % 3 === 0),
@@ -38,10 +38,14 @@ before(async () => {
   await owner.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
     SELECT 320000+n,32001+n/3,2025,'pitchapi','finished',32001+2*(n%3),32002+2*(n%3),1,0,'2025-10-04','2025-10-04 18:00+00' FROM generate_series(0,5) n`);
   await owner.query(`INSERT INTO core.provider_ids(entity_type,provider,entity_id,provider_key) SELECT 'match','pitchapi',320000+n,'m_step0'||n FROM generate_series(0,5) n`);
+  // The seventh club has one match, the eighth none this season, and the ninth more than the search reads to list a club's players.
+  await owner.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+    SELECT 320006+n,32001,2025,'pitchapi','finished',CASE n WHEN 0 THEN 32007 ELSE 32009 END,32001,1,0,'2025-10-05','2025-10-05 18:00+00' FROM generate_series(0,$1::int) n`, [FEW_MATCHES + 1]);
   // One player in nine did not play this season; the others have one or two matches, for one or two clubs.
   await owner.query(`INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
     SELECT DISTINCT ON(m,p) 2025,320000+m,32001+2*(m%3)+(p/6)%2,40000+p,true FROM generate_series(1,$1::int) p CROSS JOIN LATERAL (VALUES(p%6),((p*5+p/11)%6)) v(m) WHERE p%9>0`, [NAMES.length + 1]);
-  await owner.query("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter) SELECT 2025,320003,32007,40000+p,true FROM generate_series($1::int,$2::int) p", [NAMES.length + 2, EVERYONE.length]);
+  await owner.query("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter) SELECT 2025,320006,32007,40000+p,true FROM generate_series($1::int,$2::int) p", [NAMES.length + 2, EVERYONE.length]);
+  await owner.query("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter) SELECT 2025,320007+p%$2::int,32009,40000+p,false FROM generate_series(1,$1::int,23) p", [NAMES.length, FEW_MATCHES + 1]);
   await owner.query("INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source) SELECT 'player',40001+p,a,a,'alias','vega' FROM unnest($1::int[],$2::text[]) x(p,a)", [ALIASES.map(([p]) => p), ALIASES.map(([, a]) => a)]);
   await owner.query("COMMIT; ANALYZE");
   people = (await owner.query(`SELECT k.player_id,k.public_id id,k.name,k.search_name judged,coalesce(al.search_aliases,'') aliases,row_number() OVER (ORDER BY k.name) place,x.contexts
@@ -117,15 +121,32 @@ test("A3: a player without a name is found by his alias alone, or with his club"
   for (const text of ["sansnom zz", "sansnom lin", "sansnom fernand"]) await same(text);
 });
 
+/** How many names the search of a text judges, one term at a time. */
+async function judged(text) {
+  const { statement } = await ask(text);
+  await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off; SET LOCAL max_parallel_workers_per_gather=0");
+  try {
+    const { rows: [row] } = await owner.query("EXPLAIN (ANALYZE, FORMAT JSON) " + statement.sql, statement.values);
+    let count = 0;
+    (function walk(node) { if (node["Alias"] === "y") count += node["Actual Loops"]; (node.Plans ?? []).forEach(walk); })(row["QUERY PLAN"][0].Plan);
+    return count;
+  } finally { await owner.query("ROLLBACK"); }
+}
 test("A6: a common word judges the names shown, not every name that holds it", { skip }, async () => {
   for (const text of ["li", "al", "ali"]) {
-    const { statement } = await ask(text), matching = people.filter((p) => p.judged?.includes(text)).length;
-    await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api; SET LOCAL jit=off; SET LOCAL max_parallel_workers_per_gather=0");
-    try {
-      const { rows: [row] } = await owner.query("EXPLAIN (ANALYZE, FORMAT JSON) " + statement.sql, statement.values);
-      let judged = 0;
-      (function walk(node) { if (node["Alias"] === "y" || node["Function Name"] === "unnest" && node["Alias"] === "y") judged += node["Actual Loops"]; (node.Plans ?? []).forEach(walk); })(row["QUERY PLAN"][0].Plan);
-      assert.ok(judged > 0 && judged < matching / 2, `${text}: ${judged} names judged of ${matching} that hold it`);
-    } finally { await owner.query("ROLLBACK"); }
+    const count = await judged(text), matching = people.filter((p) => p.judged?.includes(text)).length;
+    assert.ok(count > 0 && count < matching / 2, `${text}: ${count} names judged of ${matching} that hold it`);
   }
+});
+test("A7: a club with few matches this season, or none, is asked for its players, not every name for the club", { skip }, async () => {
+  assert.equal((await same("li yago")).length, 0);
+  assert.equal(await judged("li yago"), 0, "nobody played for the club this season");
+  const played = people.filter((p) => p.contexts.some((context) => context.startsWith("zo abdelkadi\n"))).length;
+  assert.ok((await same("n kadi")).length > 0);
+  const count = await judged("n kadi");
+  assert.ok(count > 0 && count <= 2 * played, `${count} names judged, two terms each, for ${played} players of the club`);
+});
+test("A8: a club with many matches, whose players are not listed first, gives the same answer", { skip }, async () => {
+  for (const text of ["li habitudes", "al habitudes", "fernand habitudes", "li habitudes ligue", "li habitudes coupe", "habitudes yago"]) await same(text);
+  assert.ok(wanted("li habitudes").rows.length > 0);
 });

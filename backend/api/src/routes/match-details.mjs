@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { float } from "../db.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
+import { CAPABILITIES } from "./system.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { finishedMatchTtl, SETTLING_TTL, settling } from "./matches.mjs";
 import { serveMatchPreview } from "./match-preview.mjs";
@@ -71,13 +72,14 @@ const remapTeam = (f, rows, key) =>
     ? rows
     : rows.map((r) => ({ ...r, [key]: canonTeam(f, r[key]) }));
 
-const LINEUPS_BODY_SQL = `SELECT
-  coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.side DESC) FROM api.match_lineup_rows t WHERE t.season_id=$1 AND t.match_id=$2), '[]'::json) AS teams,
+const lineupsSql = (match) => `SELECT
+  coalesce((SELECT json_agg(row_to_json(t) ORDER BY t.side DESC) FROM api.match_lineup_rows t WHERE t.season_id=$1::smallint AND t.match_id=${match}), '[]'::json) AS teams,
   coalesce((SELECT json_agg(row_to_json(p)) FROM (
     SELECT l.*, pp.image_url FROM api.match_lineup_player_rows l
     LEFT JOIN api.player_identities pp ON pp.player_key = api.internal_id('player', l.player_id)
-    WHERE l.season_id=$1 AND l.match_id=$2
+    WHERE l.season_id=$1::smallint AND l.match_id=${match}
   ) p), '[]'::json) AS players`;
+const LINEUPS_BODY_SQL = lineupsSql("$2");
 
 const STATS_BODY_SQL = `SELECT
   coalesce((SELECT json_agg(row_to_json(s)) FROM api.match_team_stat_rows s WHERE s.season_id=$1 AND s.match_id=$2), '[]'::json) AS stats,
@@ -367,8 +369,72 @@ const VERSIONED_FAMILIES = {
   "/players/display": DISPLAY_SPEC,
 };
 
+// The player's history needs the same public sheets as the match page. Resolve each requested
+// name (two can name one match) once, retaining the canonical sides and the raw ids for events.
+const SHEET_FIXTURES = `WITH requested AS MATERIALIZED (
+    SELECT id, api.internal_id('match',id) AS match_id FROM unnest($1::text[]) r(id))
+  SELECT r.id AS requested, f.match_id, f.season_id, f.id, f.status, f.kickoff_at, f.day,
+    f.home_team_id, f.home_raw_team_id, f.home_name, f.home_image_url,
+    f.away_team_id, f.away_raw_team_id, f.away_name, f.away_image_url, c.lineups, c.events
+  FROM requested r
+  JOIN LATERAL (SELECT * FROM api.match_detail_fixtures WHERE match_id=r.match_id LIMIT 1) f ON true
+  LEFT JOIN LATERAL (SELECT lineups, events FROM api.match_family_coverage
+    WHERE season_id=f.season_id AND match_id=f.match_id LIMIT 1) c ON true`;
+
+// Bind the season the fixtures gave, never a label from the page. These are the individual
+// reads' rows: an event's fields are integers, booleans or text and keep their values in JSON.
+const sheetSql = (body) => `SELECT m.id AS match_id, sheet.* FROM unnest($2::int[]) m(id)
+  CROSS JOIN LATERAL (${body}) sheet`;
+const SHEET_SQL = {
+  lineups: sheetSql(lineupsSql("m.id")),
+  events: sheetSql(`SELECT coalesce(json_agg(e ORDER BY e.seq),'[]'::json) AS events
+    FROM api.match_event_rows e WHERE e.season_id=$1::smallint AND e.match_id=m.id`),
+};
+const EVENT_SHEETS_SPEC = {
+  ...LINEUPS_SPEC, family: "match-events",
+  reads: ["api.match_detail_fixtures", "api.match_family_coverage", "api.internal_id", "api.match_event_rows"],
+};
+
+async function matchSheets(read, ids, family, now) {
+  const fixtures = new Map(), seasons = new Map(), sheets = new Map();
+  for (const f of await read(SHEET_FIXTURES, [ids])) {
+    fixtures.set(f.requested, f);
+    if (f[family] !== "ok") continue;
+    if (!seasons.has(f.season_id)) seasons.set(f.season_id, new Set());
+    seasons.get(f.season_id).add(f.match_id);
+  }
+  for (const [season, matches] of seasons)
+    for (const row of await read(SHEET_SQL[family], [season, [...matches]])) sheets.set(row.match_id, row);
+
+  const value = {};
+  let ttl = 3600;
+  for (const id of ids) {
+    const f = fixtures.get(id);
+    if (f?.[family] !== "ok") {
+      // Only a missing fixture or missing coverage is a 404. Keep it out of the browser cache.
+      value[id] = { error: { code: "RESOURCE_NOT_FOUND", message: f ? "Donnée indisponible." : "Match introuvable.", retry: false } };
+      ttl = SETTLING_TTL;
+      continue;
+    }
+    const row = sheets.get(f.match_id);
+    const data = family === "lineups" ? F.lineupsBody(f, row.teams, row.players) : F.eventsBody(f, remapTeam(f, row.events, "team_id"));
+    value[id] = { data, ...(f.id !== id && { aliasOf: f.id }) };
+    ttl = Math.min(ttl, finishedMatchTtl(f.status, f.kickoff_at, f.day, now));
+  }
+  return { value, ttl };
+}
+
 export function createMatchDetailRoute(read, { versioned = createDataVersions(read), clock = Date.now } = {}) {
   return async (req, path, params) => {
+    if (path === "/api/matches/lineups" || path === "/api/matches/events") {
+      validateParams(params, ["ids"]);
+      const ids = (params.get("ids") || "").split(",");
+      if (ids.length < 2 || ids.length > CAPABILITIES.matchSheets || new Set(ids).size !== ids.length ||
+          ids.some((id) => !/^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id))) reject(400, "Paramètre invalide.");
+      const family = path.slice("/api/matches/".length);
+      return versioned(req, params, family === "lineups" ? LINEUPS_SPEC : EVENT_SHEETS_SPEC,
+        (guarded) => matchSheets(guarded, ids, family, clock()));
+    }
     const m = path.match(ROUTE);
     if (!m) return null;
     const [, id, suffix = ""] = m;

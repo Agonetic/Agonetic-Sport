@@ -11,7 +11,8 @@ import { fetchAhead } from "./reads-ahead.js";
  */
 export const PUBLIC_API_CONCURRENCY = 8;
 export const PUBLIC_IMAGE_CONCURRENCY = 4;
-const throttledResponses = new WeakSet();
+const throttledResponses = new WeakMap();
+export const publicApiRetryAt = (response) => throttledResponses.get(response);
 export const wasPublicApiThrottle = (response) =>
   throttledResponses.has(response);
 
@@ -240,7 +241,8 @@ export function createPublicApiTransport({
           await response.body?.cancel().catch(() => {});
           aborted(signal);
         }
-        const after = retryAfter(response, now());
+        const received = now();
+        const after = retryAfter(response, received);
         const awsType = response.headers?.get?.("x-amzn-errortype") || "";
         const throttle =
           response.status === 429 ||
@@ -249,7 +251,13 @@ export function createPublicApiTransport({
               /^(?:TooManyRequestsException|ThrottlingException)(?::|$)/i.test(
                 awsType,
               )));
-        if (throttle) throttledResponses.add(response);
+        // Keep the receipt time even if reading the body takes seconds. A
+        // throttle without a future deadline has exhausted our retry budget.
+        if (throttle)
+          throttledResponses.set(
+            response,
+            after > 0 ? received + after : Infinity,
+          );
         if (!safe || !throttle || attempt >= 2) return response;
         const wait = Math.max(
           after || 0,

@@ -1,4 +1,4 @@
-import { publicApiFetch } from "./public-api-fetch.js";
+import { publicApiFetch, publicApiRetryAt } from "./public-api-fetch.js";
 import { fixtureScope } from "./api-routes.js";
 import { apiUrl } from "../data-url.js";
 import { completeFixtures } from "./fixture-pages.js";
@@ -48,6 +48,10 @@ export class FootballDataClient {
       headers: { Accept: "application/json" },
       signal,
     });
+    const retryAt = response.ok
+      ? undefined
+      : (publicApiRetryAt(response) ??
+        (response.headers?.has?.("retry-after") ? Infinity : undefined));
     let body;
     try {
       body = await response.json();
@@ -58,6 +62,7 @@ export class FootballDataClient {
         "La connexion aux données est momentanément indisponible.",
       );
       unavailable.status = response.status;
+      if (retryAt !== undefined) unavailable.retryAt = retryAt;
       throw unavailable;
     }
     if (!response.ok || body.error) {
@@ -66,6 +71,7 @@ export class FootballDataClient {
       );
       error.code = body.error?.code;
       error.status = response.status;
+      if (retryAt !== undefined) error.retryAt = retryAt;
       throw error;
     }
     return body;
@@ -193,7 +199,12 @@ export class FootballDataClient {
         this.payloadKeys.delete(key);
       }
   }
-  async ensureEndpoint(match, section, force = false, { signal } = {}) {
+  async ensureEndpoint(
+    match,
+    section,
+    force = false,
+    { signal, load, retryFailed, onFailure } = {},
+  ) {
     signal?.throwIfAborted();
     validateMatchPublication(this.manifest, match);
     const key = `${match.id}:${section}`;
@@ -207,6 +218,7 @@ export class FootballDataClient {
       this.payloads.has(key) &&
       this.payloads.get(key).error &&
       this.payloadKeys.get(key) === responseKey &&
+      !retryFailed &&
       !force
     )
       return this.payloads.get(key);
@@ -237,9 +249,11 @@ export class FootballDataClient {
             this.fetcher || fetch,
             responseKey,
             ({ signal: responseSignal }) =>
-              this.endpointResponse(match, section, {
-                signal: responseSignal,
-              }),
+              load
+                ? load(match, responseSignal)
+                : this.endpointResponse(match, section, {
+                    signal: responseSignal,
+                  }),
             { signal: sharedSignal, force },
           );
           sharedSignal.throwIfAborted();
@@ -254,6 +268,8 @@ export class FootballDataClient {
             throw sharedSignal.reason || error;
           }
           const entry = { error: error.message, code: error.code };
+          // Each client owns a different entry even for a shared failed read.
+          onFailure?.(entry, error);
           if (this.payloads.get(key) === pending) this.payloads.set(key, entry);
           this.redraw();
           return entry;

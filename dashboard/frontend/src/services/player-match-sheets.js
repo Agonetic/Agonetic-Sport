@@ -1,0 +1,181 @@
+import { worthAnotherTry } from "./match-resources.js";
+
+const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/;
+
+// A best-effort result can keep its successful rows while being eligible for a
+// new read on the next visit. The marker must not keep a history alive.
+const retryAt = new WeakMap();
+export function canRetrySheets(value) {
+  const deadline = retryAt.get(value);
+  return deadline !== undefined && deadline <= Date.now();
+}
+
+function rememberFailure(entry, error) {
+  if (worthAnotherTry(entry))
+    retryAt.set(
+      entry,
+      error.retryAt ?? (!error.status || error.status >= 500 ? 0 : Infinity),
+    );
+}
+
+function sheet(answer, id, section) {
+  if (answer?.error?.code === "RESOURCE_NOT_FOUND")
+    throw Object.assign(new Error(answer.error.message), {
+      code: answer.error.code,
+    });
+  const data = answer?.data;
+  const validSide = (side) =>
+    !side || (Array.isArray(side.starters) && Array.isArray(side.subs));
+  if (
+    !MATCH.test(data?.match_id) ||
+    data.match_id !== (answer.aliasOf ?? id) ||
+    !(section === "events"
+      ? Array.isArray(data.events) &&
+        data.events.every((e) => e && typeof e === "object")
+      : Object.hasOwn(data.home_team ?? {}, "id") &&
+        Object.hasOwn(data.away_team ?? {}, "id") &&
+        validSide(data.home) &&
+        validSide(data.away))
+  )
+    throw new Error("Données indisponibles.");
+  return { data, source: "api" };
+}
+
+/** A group's members are the cache misses, each still held by its own readers. */
+async function together(client, section, misses) {
+  const active = misses.filter(({ signal }) => !signal.aborted);
+  if (active.length < 2) return null;
+  const controller = new AbortController();
+  const leave = () => {
+    if (active.every(({ signal }) => signal.aborted)) controller.abort();
+  };
+  for (const { signal } of active) signal.addEventListener("abort", leave);
+  try {
+    const ids = active
+      .map(({ id }) => id)
+      .sort()
+      .join();
+    const response = await client.request(`matches/${section}?ids=${ids}`, {
+      signal: controller.signal,
+    });
+    if (!response?.data) throw new Error("Données indisponibles.");
+    return response.data;
+  } finally {
+    for (const { signal } of active) signal.removeEventListener("abort", leave);
+  }
+}
+
+function groupLoader(client, section, unsupported) {
+  const misses = [];
+  let group,
+    single = Promise.resolve();
+  return async (match, signal) => {
+    misses.push({ id: match.id, signal });
+    // Only actual loaders join. Fresh or pending entries already have a source.
+    group ??= Promise.resolve()
+      .then(() => together(client, section, misses))
+      .catch((error) => {
+        // A cached manifest can outlive an API rollback. A throttle, a failed
+        // connection or a busy server must never turn into twenty new reads.
+        if (error.retryAt !== undefined) {
+          // A refusal of the set says nothing about coverage for a member.
+          if (error.code === "RESOURCE_NOT_FOUND")
+            throw Object.assign(new Error(error.message), {
+              retryAt: error.retryAt,
+            });
+          throw error;
+        }
+        if (error.status === 404 && error.code === "RESOURCE_NOT_FOUND")
+          unsupported();
+        else if (error.status !== 413 || error.code !== "PAGE_TOO_LARGE")
+          throw error;
+        return null;
+      });
+    const answers = await group;
+    signal.throwIfAborted();
+    if (answers) return sheet(answers[match.id], match.id, section);
+    // One cold key left, an older API or a group over the size limit.
+    const next = single.then(() => {
+      signal.throwIfAborted();
+      return client.endpointResponse(match, section, { signal });
+    });
+    single = next.catch(() => {});
+    return next;
+  };
+}
+
+/** Visit each complete sheet as it arrives, without keeping a second copy of
+ * the client's match history. Only this read groups the endpoint loaders. */
+export async function visitPlayerSheets(
+  client,
+  rows,
+  section,
+  { signal, result },
+  visit,
+) {
+  const native = rows.filter(({ match }) => MATCH.test(match?.id));
+  const limit = client.manifest?.capabilities?.matchSheets;
+  const readers = section === "events" ? 3 : 2;
+  // Share a long list evenly between the existing readers. One failed request
+  // then leaves fewer gaps, without adding a round trip for a full season.
+  const groups = Math.min(readers, Math.ceil(native.length / 10));
+  let size =
+    Number.isSafeInteger(limit) && limit >= 2 && groups
+      ? Math.min(limit, 20, Math.ceil(native.length / groups))
+      : 1;
+  let index = 0;
+  async function read(row, load) {
+    signal?.throwIfAborted();
+    const { match } = row;
+    const key = `${match.id}:${section}`;
+    try {
+      // Each failed member belongs to its own client entry, even when the
+      // next selection overlaps only part of the old one. A recovered entry
+      // in the shared cache is still usable, so do not force a network read.
+      const retryFailed = canRetrySheets(client.payloads?.get(key));
+      const entry = await client.ensureEndpoint(match, section, false, {
+        signal,
+        load,
+        retryFailed,
+        onFailure: load || retryFailed ? rememberFailure : undefined,
+      });
+      signal?.throwIfAborted();
+      const value = entry ?? client.payloads?.get(key);
+      if (worthAnotherTry(value)) {
+        // A history waits for every group. A narrower selection still observes
+        // each member's own deadline, including an indefinite policy refusal.
+        retryAt.set(
+          result,
+          Math.max(retryAt.get(result) ?? 0, retryAt.get(value) ?? Infinity),
+        );
+      }
+      // Older clients may only have recorded another widget's pending event read.
+      const data =
+        section === "events" && value?.loading
+          ? (await client.request(`matches/${match.id}/events`, { signal }))
+              .data
+          : value?.data;
+      if (data) visit(row, data);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error;
+    }
+  }
+  async function worker() {
+    while (index < native.length) {
+      signal?.throwIfAborted();
+      const chunk = native.slice(index, index + size);
+      index += chunk.length;
+      const load =
+        chunk.length > 1
+          ? groupLoader(client, section, () => {
+              size = 1;
+            })
+          : undefined;
+      await Promise.all(chunk.map((row) => read(row, load)));
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(readers, native.length) }, worker),
+  );
+  signal?.throwIfAborted();
+}

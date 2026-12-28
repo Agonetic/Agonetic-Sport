@@ -13,6 +13,7 @@ import {
   playerHistorySeasons,
   playerRoutes,
 } from "../services/scouting-history.js";
+import usePlayerSheets from "../hooks/usePlayerSheets.js";
 import { loadDisciplineByMatch } from "../services/player-discipline.js";
 import {
   playerHistoryInPeriod,
@@ -427,7 +428,7 @@ function PerformanceRows({
     /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition) &&
     supportsCompactRead(f.manifest, "club"),
   );
-  const fixtures = useResource(
+  const fixtures = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":team-fixtures:" +
       f.client?.id,
@@ -488,7 +489,7 @@ function PerformanceRows({
     nativeMatches.length &&
     (!fixtureEnabled || !fixtures.loading),
   );
-  const discipline = useResource(
+  const discipline = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":cards:" +
       nativeMatches

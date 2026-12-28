@@ -38,7 +38,9 @@ Links (core.provider_ids, how each was made in ops.provider_links):
   sides in the club, listed by the provider in a season he played for us there (or the year
   before), the provider's birth date, when it gives one, making him 15 to 45 at his matches
   for us (the rule of the Wikidata reader). A link whose provider's birth date differs from
-  ours is quarantined: none of its data is shown.
+  ours is quarantined: none of its data is shown;
+- before that, a player of ours holding a namesake's birth date gets his own back, by that same
+  rule of the name and the season (docs/audits/2026-12-28/FAILURE_MODES_NAMESAKE_BIRTH_DATES.md).
 
 Politeness: one request at a time, INTERVAL seconds apart and a jitter. A refusal (a WAF
 challenge, 403, 429) pauses the reader one hour, doubling to a day; a week of refusals, or
@@ -69,6 +71,7 @@ from psycopg.errors import DataError, IntegrityError
 
 from . import match_reports, planner
 from .sources import normalize
+from .sources.player_facts import two_people
 from .sources.tm_history import LEAGUES as TM_LEAGUES
 
 WRITE_REFUSED = (DataError, IntegrityError)  # 59aq: what the base refuses of a unit's write, never a dead reader
@@ -691,6 +694,7 @@ class Reader:
             self.seed_snapshot()
             if link:
                 self.link_clubs()
+                self.settle_namesakes()
                 self.link_players()
             self.quarantine()
             queued = self.enqueue(now)
@@ -834,20 +838,25 @@ class Reader:
                 AND i.provider_key = t.to_provider_club AND t.source = 'transfermarkt' AND t.to_team_id IS NULL""",
         ))
 
-    def link_players(self):
+    def _clubs_played(self):
+        """The clubs linked (not doubted) and, at each, every player of ours with minutes: his seasons, first and last day there."""
         team_q = self._quarantine_anti_join("team", key_expr="c.provider_key", entity_expr="c.entity_id")
-        player_ent_q = self._quarantine_anti_join("player", entity_expr="p.id")
-        player_key_q = self._quarantine_anti_join("player", key_expr="q.player_key")
-        ours, theirs = defaultdict(list), defaultdict(list)
-        for club, player, name, short, birth, seasons, first, last in self.conn.execute(
-            f"""WITH clubs AS (SELECT c.provider_key AS club, c.entity_id AS team FROM core.provider_ids c
+        return f"""clubs AS (SELECT c.provider_key AS club, c.entity_id AS team FROM core.provider_ids c
                               WHERE c.entity_type = 'team' AND c.provider = 'transfermarkt' AND c.is_current
                                 AND {team_q}),
                     played AS (SELECT c.club, s.player_id, array_agg(DISTINCT s.season_id) AS seasons, min(m.match_date) AS first_day,
                                  max(m.match_date) AS last_day
                                FROM core.player_match_stats s JOIN clubs c ON c.team = s.team_id
                                JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
-                               WHERE s.minutes_played > 0 AND m.match_date IS NOT NULL GROUP BY 1, 2)
+                               WHERE s.minutes_played > 0 AND m.match_date IS NOT NULL GROUP BY 1, 2)"""
+
+    def link_players(self):
+        team_q = self._quarantine_anti_join("team", key_expr="c.provider_key", entity_expr="c.entity_id")
+        player_ent_q = self._quarantine_anti_join("player", entity_expr="p.id")
+        player_key_q = self._quarantine_anti_join("player", key_expr="q.player_key")
+        ours, theirs = defaultdict(list), defaultdict(list)
+        for club, player, name, short, birth, seasons, first, last in self.conn.execute(
+            f"""WITH {self._clubs_played()}
                SELECT u.club, p.id, p.name, p.short_name, p.birth_date, u.seasons, u.first_day, u.last_day
                FROM played u JOIN core.players p ON p.id = u.player_id
                WHERE NOT EXISTS (SELECT 1 FROM core.provider_ids i WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt'
@@ -876,6 +885,96 @@ class Reader:
         # Across clubs, a key claimed for two players, or a player for two keys, links nobody.
         return sum(self._link("player", key, player, rule, 1) for key, (player, rule) in found.items()
                    if len(claims[key]) == 1 and len(claims[("player", player)]) == 1)
+
+    def settle_namesakes(self, *, dry_run=False):
+        """A player of ours holding a namesake's birth date gets his own back.
+
+        Wikidata lists everybody who was ever at a club, often without the years. A squad says who was there each season: when it
+        has one member of our player's name in a season he played, neither side has another, and that member was born another year
+        and another day, our date is a namesake's. A date that a squad of any of his clubs confirms is never touched.
+        Returns the players settled and those `left`: proved too, but linked to somebody else on either side."""
+        names = r"regexp_replace(normalize(lower(pp.name), NFD), U&'[\0300-\036F]', '', 'g')"  # core.players.search_name's own expression
+        found = self.conn.execute(
+            f"""WITH {self._clubs_played()},
+                    members AS MATERIALIZED (
+                      SELECT DISTINCT q.club_key AS club, pp.birth_date, {names} AS name FROM core.provider_squads q
+                      JOIN clubs c ON c.club = q.club_key
+                      JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
+                      WHERE q.provider = 'transfermarkt' AND pp.birth_date IS NOT NULL),
+                    confirmed AS (SELECT u.player_id FROM played u JOIN core.players p ON p.id = u.player_id
+                                  JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date)
+               SELECT DISTINCT u.club, p.id, p.birth_date FROM played u JOIN core.players p ON p.id = u.player_id
+               JOIN members m ON m.club = u.club AND m.name = p.search_name
+               WHERE p.birth_date IS NOT NULL AND p.id NOT IN (SELECT player_id FROM confirmed)""").fetchall()
+        doubted, clubs = {player: birth for _, player, birth in found}, sorted({club for club, _, _ in found})
+        ours, theirs = defaultdict(list), defaultdict(list)
+        for club, *player in self.conn.execute(
+            f"""WITH {self._clubs_played()}
+               SELECT u.club, p.id, p.name, p.short_name, p.birth_date, u.seasons, u.first_day, u.last_day
+               FROM played u JOIN core.players p ON p.id = u.player_id WHERE u.club = ANY(%s)""", (clubs,)).fetchall():
+            if player[0] in doubted:
+                player[3] = None
+            ours[club].append(player)
+        people = {}
+        for club, key, name, birth, height, foot, seasons in self.conn.execute(
+            """SELECT q.club_key, q.player_key, pp.name, pp.birth_date, pp.height_cm, pp.preferred_foot::text, array_agg(DISTINCT q.season_year)
+               FROM core.provider_squads q JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
+               WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND q.club_key = ANY(%s) GROUP BY 1, 2, 3, 4, 5, 6""", (clubs,)).fetchall():
+            theirs[club].append((key, name, birth, set(seasons)))
+            people[key] = (birth, height, foot)
+        claims = defaultdict(set)
+        for club in clubs:
+            for key, (player, _) in pick_players(ours[club], theirs[club]).items():
+                if player in doubted and people[key][0] is not None and two_people(doubted[player], people[key][0]):
+                    claims[player].add(key)
+                    claims[key].add(player)
+        proved = {player: next(iter(claims[player])) for player in sorted(doubted) if len(claims[player]) == 1}
+        proved = {player: key for player, key in proved.items() if len(claims[key]) == 1}
+        links = self.conn.execute(
+            """SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'transfermarkt'
+               AND (provider_key = ANY(%s) OR (is_current AND entity_id = ANY(%s)))""", (list(proved.values()), list(proved))).fetchall()
+        elsewhere = {player for player, key in proved.items() if any((player == one) != (key == other) for one, other in links)}
+        said = {"settled": [], "left": []}
+        for player, key in proved.items():
+            birth, height, foot = people[key]
+            row = {"player": player, "was": str(doubted[player]), "is": str(birth), "key": key}
+            said["left" if player in elsewhere else "settled"].append(row)
+            if player in elsewhere or dry_run:
+                continue
+            self._settle(player, key, birth, height, foot)
+            self.log("transfermarkt namesake's birth date " + " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
+        if said["left"]:
+            self.log(f"transfermarkt namesakes left for a person: {[row['player'] for row in said['left']]}", flush=True)
+        return said
+
+    def _settle(self, player, key, birth, height, foot):
+        """His own date, height and foot, and what the namesake's date had brought or hidden."""
+        url = f"https://www.transfermarkt.com/-/profil/spieler/{key}"
+        self.conn.execute(
+            """UPDATE core.players p SET birth_date = %(birth)s, birth_date_source_url = %(url)s, height_cm = coalesce(%(height)s, height_cm),
+                 preferred_foot = coalesce(%(foot)s::core.foot, preferred_foot),
+                 preferred_foot_source_url = CASE WHEN %(foot)s::text IS NULL THEN preferred_foot_source_url ELSE %(url)s END,
+                 -- The namesake's country came the same way: the nation he has played for is his own.
+                 country_code = coalesce((SELECT t.country_code FROM core.player_match_stats s JOIN core.teams t ON t.id = s.team_id AND t.is_national
+                                          JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
+                                          WHERE s.player_id = p.id AND s.minutes_played > 0 ORDER BY m.match_date DESC NULLS LAST LIMIT 1), country_code),
+                 updated_at = now() WHERE id = %(player)s""",
+            {"player": player, "birth": birth, "url": url, "height": height, "foot": foot})
+        # The Wikidata person is the namesake, unless his honours were read there: that reader checks the clubs and their days.
+        self.conn.execute(
+            """DELETE FROM core.provider_ids i USING core.players p WHERE i.entity_type = 'player' AND i.provider = 'wikidata'
+               AND i.entity_id = %s AND p.id = i.entity_id AND p.honours_fetched_at IS NULL""", (player,))
+        self.conn.execute(
+            "DELETE FROM core.player_fact_observations WHERE source = 'transfermarkt_snapshot' AND player_id = %s AND source_player_id <> %s", (player, key))
+        self.conn.execute(
+            """UPDATE ops.provider_links SET quarantined_at = NULL, quarantine_reason = NULL
+               WHERE entity_type = 'player' AND provider = 'transfermarkt' AND provider_key = %s AND entity_id = %s
+                 AND quarantine_reason = 'birth_date_differs'""", (key, player))
+        if self._has_reep_links():
+            self.conn.execute(
+                """UPDATE ops.reep_links SET status = 'active', status_reason = NULL, updated_at = now()
+                   WHERE entity_type = 'player' AND target_provider = 'transfermarkt' AND target_key = %s AND entity_id = %s
+                     AND status = 'quarantined' AND status_reason = 'birth_date_differs'""", (key, player))
 
     def quarantine(self):
         """A link whose provider's birth date differs from ours: doubted, shown nowhere."""

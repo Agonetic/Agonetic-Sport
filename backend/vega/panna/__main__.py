@@ -31,6 +31,7 @@ from .identity_cli import (
 )
 from . import club_doubles, fixture_doubles
 from ..match_reports import settle_match_reports
+from ..transfermarkt import Reader as TransfermarktReader
 from .extra_time import repair_opta_extra_time
 from .shoot_outs import repair_shoot_outs
 from .goal_figures import refresh_goal_figures
@@ -252,7 +253,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports",
+            "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -787,6 +788,12 @@ def main(argv=None) -> int:
             summary = score_repairs[args.mode](conn, dry_run=args.dry_run)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary["status"] == "ok" else 1
+
+        if args.mode == "settle-namesakes":
+            with conn.transaction():
+                summary = TransfermarktReader(conn, log=lambda *line, **options: None).settle_namesakes(dry_run=args.dry_run)
+            print(json.dumps(summary, indent=2))
+            return 0
 
         if args.mode == "repair-phase3-cleanup":
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")

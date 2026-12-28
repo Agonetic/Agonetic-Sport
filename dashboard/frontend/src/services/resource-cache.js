@@ -5,6 +5,17 @@ export function createResourceCache({
   now = Date.now,
 } = {}) {
   const entries = new Map();
+  // Keep only timestamps for mounted rows. Each new read or replacement
+  // retires the previous one, even if the body was evicted between visits.
+  const stamps = new Map();
+  function resetStamps(key, updatedAt = -Infinity) {
+    const held = stamps.get(key);
+    if (!held) return;
+    for (const stamp of held) {
+      stamp.updatedAt = updatedAt;
+      stamp.seen = false;
+    }
+  }
   function entry(key) {
     let item = entries.get(key);
     if (!item) {
@@ -23,6 +34,12 @@ export function createResourceCache({
     return item;
   }
   function publish(item, snapshot) {
+    resetStamps(
+      snapshot.key,
+      item.hasValue && !snapshot.refreshing && !snapshot.refreshError
+        ? item.updatedAt
+        : -Infinity,
+    );
     item.snapshot = snapshot;
     for (const listener of item.listeners) listener(snapshot);
   }
@@ -145,6 +162,17 @@ export function createResourceCache({
       trim();
     },
     load,
+    track(key, stamp) {
+      const held = stamps.get(key) || new Set();
+      stamps.set(key, held);
+      held.add(stamp);
+      return () => {
+        held.delete(stamp);
+        if (!held.size) stamps.delete(key);
+      };
+    },
+    trackedKeys: () => stamps.keys(),
+    stillFresh: (stamp) => stamp.seen && now() - stamp.updatedAt < maxAge,
     peek: (key) => entries.get(key)?.snapshot,
     updatedAt: (key) => entries.get(key)?.updatedAt ?? -Infinity,
     peekSince(key, since) {
@@ -185,6 +213,7 @@ export function createResourceCache({
     // Only unobserved entries may be evicted. A second component may still
     // depend on a shared request even when its first subscriber has left.
     forget(key) {
+      resetStamps(key);
       const item = entries.get(key);
       if (!item || item.listeners.size) return false;
       entries.delete(key);

@@ -99,7 +99,8 @@ const onScreen = new Set();
  * meanwhile, the others are forgotten.
  */
 export function rereadResources(test) {
-  for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
+  for (const key of new Set([...cache.keys(), ...cache.trackedKeys()]))
+    if (test(key)) cache.forget(key);
   for (const reread of [...onScreen]) reread(test);
 }
 const answered = Object.freeze({ loading: false });
@@ -155,7 +156,7 @@ class ResourceRead {
     return this.revalidate().catch(() => {});
   }
 }
-function useRead(key, loader, enabled) {
+function useRead(key, loader, enabled, stamp) {
   const bootstrap = useResourceBootstrap();
   const read = useMemo(
     () => new ResourceRead(key, loader, enabled),
@@ -230,6 +231,7 @@ function useRead(key, loader, enabled) {
         reconnect = state?.error ? state : undefined;
       }
       if (document.visibilityState === "hidden") return;
+      if (stamp && cache.stillFresh(stamp)) return;
       read.load(reconnect && { reconnect }).catch(() => {});
       reconnect = undefined;
     };
@@ -248,12 +250,40 @@ function useRead(key, loader, enabled) {
       window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled, retry]);
+  }, [key, enabled, retry, stamp]);
   return {
     ...result,
     retry,
     revalidate,
   };
+}
+/**
+ * A followed row keeps the last answer it displayed. While mounted, its own
+ * successful read can still be fresh after the shared cache evicts the body.
+ * The row continues to receive replacements, forced reads and focus events.
+ */
+export function useRowResource(key, loader, enabled, revision) {
+  const stamp = useMemo(
+    () => (revision == null ? null : { updatedAt: -Infinity, seen: false }),
+    [key, revision],
+  );
+  useEffect(() => {
+    if (stamp) return cache.track(key, stamp);
+  }, [key, stamp]);
+  // Once settled, keep the row settled during a later refresh. Otherwise
+  // focusing an expired row would cancel and restart its two other reads.
+  const reused = useMemo(
+    () => Boolean(enabled && stamp && cache.stillFresh(stamp)),
+    [enabled, stamp],
+  );
+  const { value, error } = useRead(key, loader, enabled, stamp);
+  // A replacement may arrive as a row leaves the screen. Confirm that the
+  // row actually committed that answer, including a confirmed absence (null).
+  useEffect(() => {
+    if (stamp && value !== undefined && cache.peek(key)?.value === value)
+      stamp.seen = true;
+  });
+  return { value, error, reused };
 }
 /** A newer publication's read that failed is asked again after this, as the season's rows (FootballContext.jsx). */
 const AGAIN_MS = 60_000;

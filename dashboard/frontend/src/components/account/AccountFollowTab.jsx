@@ -433,9 +433,11 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   const [shownPlayers, morePlayers] = useCut(players, PER_KIND);
   const [shownClubs, moreClubs] = useCut(clubs, PER_KIND);
   // The top changes with each incoming grade. The rows and their links do not.
+  // A session refresh can switch accounts without leaving this tab. Keep
+  // each person’s visits separate while sharing the public cache.
   const playerRows = useMemo(
     () => (
-      <ul className="account-favourites">
+      <ul key={page.user?.id} className="account-favourites">
         {shownPlayers.map((entry, index) => (
           <PlayerRow
             key={entry.id}
@@ -448,7 +450,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
         ))}
       </ul>
     ),
-    [shownPlayers, f, onKnown, drop],
+    [shownPlayers, f, onKnown, drop, page.user?.id],
   );
   const jump = (id) =>
     document.getElementById(id)?.scrollIntoView({

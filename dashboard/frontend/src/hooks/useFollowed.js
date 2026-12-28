@@ -19,7 +19,7 @@ import {
   upcomingMatches,
 } from "../services/followed.js";
 import { searchIdentities } from "../services/global-search-client.js";
-import { json, useResource } from "../services/resources.js";
+import { json, useResource, useRowResource } from "../services/resources.js";
 
 const FIVE_MINUTES = 300_000;
 /** Twice the matches shown: the bench is listed too. */
@@ -67,7 +67,14 @@ export const useSeason = () => {
  */
 function useAnswer(path, params, asked = true) {
   const url = `${path}?${new URLSearchParams(params)}`;
-  const { value, error } = useResource(
+  // F14: only player rows keep their own answer while outside the viewport.
+  // Never reuse it for another season or publication, even for an unversioned URL.
+  const { manifest, season } = useFootballData();
+  const player = Boolean(params?.player || path.startsWith("/api/players/"));
+  const revision = player
+    ? `${manifest?.defaultSeason || season}:${manifest?.publicationVersion || ""}`
+    : null;
+  const { value, error, reused } = useRowResource(
     `followed:${url}`,
     ({ signal } = {}) =>
       json(url, { signal }).catch((failure) => {
@@ -75,12 +82,13 @@ function useAnswer(path, params, asked = true) {
         throw failure;
       }),
     Boolean(asked),
+    revision,
   );
   const held = useRef(null);
   if (asked && value !== undefined) held.current = { url, value };
   return {
     value: (held.current?.url === url && held.current.value) || null,
-    settled: !asked || value !== undefined || Boolean(error),
+    settled: !asked || value !== undefined || Boolean(error || reused),
   };
 }
 

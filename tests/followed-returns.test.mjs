@@ -1,0 +1,217 @@
+// F14. Visit a followed player, fill the shared cache with other reads, then return to the same mounted row.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { React } from "./support/render-component.mjs";
+import { mount, tree } from "./support/render-tree.mjs";
+import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
+
+const PLAYER = "p_aaaaa1";
+const SEASON = "2026/2027";
+const GRADES = `followed:/api/read/player?season=2026%2F2027&player=${PLAYER}&leagues=all&limit=12`;
+const SCORE = `followed:/api/rankings/level/player?season=2026%2F2027&player=${PLAYER}`;
+const INJURIES = `followed:/api/players/${PLAYER}/injuries?`;
+const ALL = [GRADES, SCORE, INJURIES];
+const profile = (player, grade) => ({
+  data: {
+    appearances: [{ playerId: player, teamId: "t_1", minutes: 90, grade }],
+    teams: [{ id: "t_1", name: "Club" }],
+    extra: "the complete answer",
+  },
+});
+
+async function player(t) {
+  const { act, render } = await mount(t);
+  const win = new EventTarget();
+  window.addEventListener = win.addEventListener.bind(win);
+  window.removeEventListener = win.removeEventListener.bind(win);
+  const manifest = { defaultSeason: SEASON, publicationVersion: "first" };
+  const requests = [], replies = new Map();
+  let time = 0, cache, notes;
+  const load = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ manifest }) },
+    "services/account-onboarding.js": {},
+    "services/global-search-client.js": {},
+    "data-url.js": { apiUrl: (path) => path },
+    "services/resource-cache.js": {
+      createResourceCache: (options) =>
+        (cache = createResourceCache({ ...options, now: () => time })),
+    },
+    "services/public-api-fetch.js": {
+      wasPublicApiThrottle: () => false,
+      async publicApiFetch(path, { signal }) {
+        const key = `followed:${path}`;
+        requests.push(key);
+        if (replies.has(key)) return replies.get(key)(signal);
+        const url = new URL(path, "https://local.test");
+        const id = url.searchParams.get("player");
+        if (url.pathname === "/api/read/player") return Response.json(profile(id, 71));
+        if (url.pathname === "/api/rankings/level/player") return Response.json({ player: { score: 68 } });
+        return Response.json({ data: { injuries: [] } });
+      },
+    },
+  });
+  const { usePlayerNotes } = load("hooks/useFollowed.js");
+  function Row({ id, near }) {
+    notes = usePlayerNotes(id, near);
+    return null;
+  }
+  const show = (near, id = PLAYER) => render(React.createElement(Row, { id, near }));
+  const evict = () => {
+    for (let i = 0; i < 96; i++) cache.seed(`unrelated:${i}`, i);
+    assert.equal(cache.size(), 96);
+    for (const key of ALL) assert.equal(cache.peek(key), undefined);
+  };
+  return {
+    ...load("services/resources.js"),
+    manifest, requests, replies, cache, act, show, evict,
+    get notes() { return notes; },
+    at(ms) { time = ms; },
+    event: (name) => act(() => win.dispatchEvent(new Event(name))),
+    async leave() {
+      await show(false);
+      evict();
+      requests.length = 0;
+    },
+  };
+}
+
+test("F14 returning before expiry reuses only the mounted row's answers, until the original read expires", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+  assert.equal(p.cachedResource(GRADES).data.extra, "the complete answer");
+  await p.leave();
+  assert.equal(p.notes.settled, false);
+  p.at(299_999);
+  await p.show(true);
+  assert.deepEqual(p.requests, []);
+  assert.equal(p.notes.settled, true);
+  assert.equal(p.notes.grades[0].grade, 71);
+  assert.equal(p.notes.score, 68);
+  assert.deepEqual(p.notes.injuries, []);
+  assert.equal(p.cachedResource(GRADES), undefined, "a row is never a full profile for another reader");
+  await p.event("focus");
+  assert.deepEqual(p.requests, []);
+  p.at(300_000);
+  await p.event("focus");
+  assert.deepEqual(p.requests, ALL);
+});
+
+test("F14 an explicit re-read or replacement wins even when both answers were evicted", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  p.rereadResources((key) => key === SCORE);
+  p.updateResource(GRADES, profile(PLAYER, 90));
+  p.evict();
+  await p.show(true);
+  assert.deepEqual(p.requests, [GRADES, SCORE]);
+  await p.act(() => p.updateResource(GRADES, profile(PLAYER, 82)));
+  assert.equal(p.notes.grades[0].grade, 82);
+  await p.act(() => p.rereadResources((key) => key === GRADES));
+  assert.equal(p.notes.grades[0].grade, 71);
+  assert.deepEqual(p.requests, [GRADES, SCORE, GRADES]);
+});
+
+test("F14 an absent player is an answer, a failure is not, and each read keeps its own time", async (t) => {
+  const p = await player(t);
+  p.replies.set(GRADES, () => new Response(null, { status: 404 }));
+  p.replies.set(SCORE, () => new Response(null, { status: 503 }));
+  await p.show(true);
+  await p.leave();
+  p.at(10_000);
+  p.replies.clear();
+  await p.show(true);
+  assert.deepEqual(p.requests, [SCORE]);
+  assert.deepEqual(p.notes.grades, []);
+  assert.equal(p.notes.score, 68);
+  await p.leave();
+  p.at(300_000);
+  await p.show(true);
+  assert.deepEqual(p.requests, [GRADES, INJURIES]);
+  assert.equal(p.notes.grades[0].grade, 71);
+});
+
+test("F14 a replacement publication, season or player cannot reuse the previous row's reads", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  p.manifest.publicationVersion = "second";
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+  await p.leave();
+  p.manifest.defaultSeason = "2027/2028";
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL.map((key) => key.replace("2026%2F2027", "2027%2F2028")));
+  await p.leave();
+  await p.show(true, "p_other");
+  assert.equal(p.requests.length, 3);
+  assert.ok(p.requests.every((key) => key.includes("p_other")));
+});
+
+test("F14 cancelled and failed refreshes keep the last grade without renewing its lifetime", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  p.at(300_000);
+  let interrupted;
+  p.replies.set(GRADES, (signal) => new Promise((_, reject) => {
+    interrupted = signal;
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  await p.show(true);
+  assert.deepEqual(p.requests, [GRADES]);
+  assert.equal(p.notes.grades[0].grade, 71);
+  assert.equal(p.notes.settled, false);
+  await p.show(false);
+  assert.ok(interrupted.aborted);
+  p.replies.set(GRADES, () => { throw Object.assign(new TypeError("disconnected"), { final: true }); });
+  await p.show(true);
+  assert.equal(p.notes.grades[0].grade, 71);
+  assert.equal(p.notes.settled, true);
+  p.replies.set(GRADES, () => Response.json(profile(PLAYER, 81)));
+  await p.event("online");
+  assert.equal(p.notes.grades[0].grade, 81);
+  assert.equal(p.requests.filter((key) => key === GRADES).length, 3);
+});
+
+test("F14 if a manual replacement races a shared request, the last answer wins after eviction", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  let finish;
+  const shared = p.primeResource(GRADES, () => new Promise((resolve) => { finish = resolve; }));
+  await p.act(() => p.updateResource(GRADES, profile(PLAYER, 90)));
+  await p.show(true);
+  assert.equal(p.notes.grades[0].grade, 90);
+  await p.show(false);
+  finish(profile(PLAYER, 80));
+  await shared;
+  assert.equal(p.cachedResource(GRADES).data.appearances[0].grade, 80);
+  p.evict();
+  await p.show(true);
+  assert.deepEqual(p.requests, [GRADES]);
+  assert.equal(p.notes.grades[0].grade, 71);
+});
+
+test("F14 a warm shared answer from the previous publication cannot renew a row after eviction", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  p.manifest.publicationVersion = "later";
+  await p.show(true);
+  await p.leave();
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+});
+
+test("F14 a second empty answer has its own lifetime", async (t) => {
+  const p = await player(t);
+  p.replies.set(GRADES, () => new Response(null, { status: 404 }));
+  await p.show(true);
+  p.at(100_000);
+  await p.act(() => p.updateResource(GRADES, null));
+  await p.leave();
+  p.at(300_000);
+  await p.show(true);
+  assert.deepEqual(p.requests, [SCORE, INJURIES]);
+});

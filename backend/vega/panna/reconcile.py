@@ -987,9 +987,10 @@ def reconcile_teams(
 ) -> tuple[dict[str, int], dict]:
     """Reconcile all Opta team IDs in `fixtures` against core.teams (PN-35, PN-42, PN-58: Stage 0 + schedule-first & anti-hijack)."""
     from .reep import is_womens_text, load_quarantined_reep_keys, team_age_band_from_names
-    from .native_identity import _bindings, hold_candidates, native_claims, native_holds
+    from .native_identity import _bindings, hold_candidates, native_claims, native_holds, undisputed_keys
 
     native = native_holds(conn, "team")
+    undisputed = undisputed_keys(conn, "team") if native else set()
     if not dry_run and native is None:
         apply_resolved_reviews(conn, "opta")
 
@@ -1008,6 +1009,8 @@ def reconcile_teams(
     # ordered `is_current DESC, updated_at DESC` to match ingest._opta_team_map(), while scoping
     # `used_vega_ids` to teams holding an active `is_current=true` Opta key.
     linked: dict[str, int] = {}
+    # A club held back because of another key keeps its own: no evidence for a claim, but its matches are read (PN-201).
+    held_back: dict[str, int] = {}
     used_vega_ids: set[int] = set()
     for pkey, raw_tid, is_cur in conn.execute(
         """SELECT provider_key, entity_id, is_current
@@ -1020,6 +1023,8 @@ def reconcile_teams(
         root_tid = _active_team_root(raw_tid)
         if native and native.blocked(pkey, root_tid):
             native.blocked_keys.add(pkey)
+            if is_cur and pkey in undisputed:
+                held_back.setdefault(pkey, root_tid)
             continue
         linked.setdefault(pkey, root_tid)
         if is_cur:
@@ -1064,7 +1069,7 @@ def reconcile_teams(
     for opta_tid in sorted(team_keys):
         if opta_tid in quarantined_reep_tids:
             stats["ambiguous"] += 1
-        elif opta_tid in linked:
+        elif opta_tid in linked or opta_tid in held_back:
             stats["already_linked"] += 1
         elif opta_tid in ignored_keys or (native and opta_tid in native.blocked_keys):
             stats["ignored"] += 1
@@ -1072,7 +1077,7 @@ def reconcile_teams(
             unlinked.append(opta_tid)
 
     if not unlinked:
-        return linked, stats
+        return {**held_back, **linked}, stats
 
     # Load all active non-merged Agonetic teams + entity_names
     vega_teams = {}
@@ -1455,7 +1460,7 @@ def reconcile_teams(
         if not dry_run:
             hold_candidates(conn, "team", pending)
         stats.update(newly_linked=len(accepted), ambiguous=len(pending))
-        return linked, stats
+        return {**held_back, **linked}, stats
 
     # Phase 0 (PN-58/PN-59): Reep v1 deterministic Stage 0 team bridge (schedule-first, stub-safe, zero Stage 0 renames).
     remaining = list(unlinked)
@@ -1696,7 +1701,7 @@ def reconcile_teams(
                         "all_names": {canonical_name},
                     }
 
-    return linked, stats
+    return {**held_back, **linked}, stats
 
 
 def _resolve_venue(conn, venue_id: str | None, venue_name: str | None, lat: float | None, lon: float | None, cache: dict[str, int | None]) -> int | None:
@@ -2252,6 +2257,33 @@ def reconcile_matches(
     sprints = {held[league]: (sprint, held.get(sprint.key)) for league, sprint in SPRINTS.items() if league in held}
     unplayed_statuses = {"not_started", "postponed"}
 
+    # A match that has its key keeps it whatever is asked about its clubs: their sides are then those of our row (PN-201).
+    unsided = {fx["match_id"] for fx in fixtures if comp_map.get(fx["competition"])
+               and not (_canon_team(team_map.get(fx["home_team_id"])) and _canon_team(team_map.get(fx["away_team_id"])))}
+    known_sides = {
+        key: (_canon_team(home), _canon_team(away), pitch)
+        for key, home, away, pitch in conn.execute(
+            """SELECT p.provider_key, m.home_team_id, m.away_team_id,
+                      EXISTS (SELECT 1 FROM core.provider_ids x WHERE x.entity_type = 'match' AND x.entity_id = m.id
+                              AND x.provider = 'pitchapi' AND x.is_current)
+               FROM core.provider_ids p JOIN core.matches m ON m.id = p.entity_id
+               WHERE p.entity_type = 'match' AND p.provider = 'opta' AND p.is_current AND p.provider_key = ANY(%s)""",
+            (sorted(unsided),),
+        )
+    } if unsided else {}
+
+    def _sides(key, home, away):
+        """The two clubs of a fixture, those not known taken from our row of it. A row PitchAPI has too can be the other way
+        round: only a club that is known says so."""
+        if (home and away) or key not in known_sides:
+            return home, away
+        ours, theirs, pitch = known_sides[key]
+        if (home == ours or away == theirs) if home or away else not pitch:
+            return ours, theirs
+        if home == theirs or away == ours:
+            return (theirs, ours) if home or away else (home, away)
+        return home, away
+
     # Prepare deduplicated eligible fixtures first so we can acquire shared edition locks in deterministic order!
     prepared: list[dict] = []
     slot_keys: set[int] = set()
@@ -2269,8 +2301,7 @@ def reconcile_matches(
                     stats["sprint_not_open"] += 1
                     continue
                 comp_id = own
-        htid = _canon_team(team_map.get(fx["home_team_id"]))
-        atid = _canon_team(team_map.get(fx["away_team_id"]))
+        htid, atid = _sides(opta_mid, _canon_team(team_map.get(fx["home_team_id"])), _canon_team(team_map.get(fx["away_team_id"])))
         if not comp_id or not htid or not atid:
             stats["skipped_quarantined_team"] += 1
             continue
@@ -2811,6 +2842,9 @@ def reconcile_matches(
         else {}
     )
 
+    from .replaced_ties import replaced
+
+    never_played = replaced(prepared)  # the ties a draw put right left behind: never created (replaced_ties.py)
     rescheduled_watch_updates: list[tuple[date, int]] = []
     corrected_aet: list[int] = []  # their 90-minute score changed: the goals are read again after this file (PN-153)
     for item in prepared:
@@ -2963,7 +2997,7 @@ def reconcile_matches(
                         opta_mid, vega_mid, int(cur[10]), int(c_ht), int(c_at),
                         new_day, final_hs, final_as, f"{fx_i['home_team']} vs {fx_i['away_team']}",
                     ))
-        else:
+        elif opta_mid not in never_played:
             ins_round_id = _qualifying_round_id(ed_id) if _is_uefa_summer_qualifying(ed_id, sid, mday) else None
             inserts.append((ed_id, sid, ins_round_id, mday, status, htid, atid, hs, as_, hs_ht, as_ht, vid, rid, att, status))
             insert_opta_keys.append((opta_mid, sid, ed_id, htid, atid, mday, hs, as_, status))

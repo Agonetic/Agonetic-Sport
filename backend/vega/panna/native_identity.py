@@ -66,6 +66,26 @@ def _identity_holds(conn, kind):
     return NativeHolds(blocked_keys, blocked_entities, provider_keys)
 
 
+def undisputed_keys(conn, kind):
+    """The current Opta keys that nothing disputes, neither themselves nor their owner. An open question about another key holds
+    back every club it names, and the sealed registry withholds the keys these clubs had that day: they are no evidence for a
+    claim, but nothing says that they are wrong. An owner in quarantine, or claimed twice, is another matter: its keys stay out."""
+    return {key for key, in conn.execute(
+        """WITH doubtful AS (
+             SELECT entity_id FROM ops.provider_links WHERE entity_type=%(kind)s AND quarantined_at IS NOT NULL
+             UNION SELECT entity_id FROM ops.reep_links WHERE entity_type=%(kind)s AND status='quarantined'
+             UNION SELECT entity_id FROM ops.provider_link_conflicts WHERE entity_type=%(kind)s)
+           SELECT p.provider_key FROM core.provider_ids p WHERE p.entity_type=%(kind)s AND p.provider='opta' AND p.is_current
+             AND NOT EXISTS (SELECT 1 FROM doubtful d WHERE d.entity_id=p.entity_id)
+           EXCEPT SELECT provider_key FROM ops.identity_guard_blocks WHERE entity_type=%(kind)s AND provider='opta'
+           EXCEPT SELECT provider_key FROM ops.identity_review WHERE entity_type=%(kind)s AND provider='opta' AND status='ignored'
+           EXCEPT SELECT provider_key FROM ops.native_identity_conflicts WHERE entity_type=%(kind)s AND provider='opta'
+           EXCEPT SELECT provider_key FROM ops.native_identity_additions WHERE entity_type=%(kind)s AND provider='opta' AND retired_at IS NOT NULL
+           EXCEPT SELECT provider_key FROM ops.identity_corrected_keys WHERE entity_type=%(kind)s AND provider='opta' AND entity_id IS NULL
+           EXCEPT SELECT provider_key FROM ops.native_identity_candidates
+                  WHERE entity_type=%(kind)s AND reason='contradictory_lineup'""", {"kind": kind})}
+
+
 def pitch_team_spellings(conn, ids):
     """PitchAPI-only candidate pool, including owners without an Opta key."""
     holds = _identity_holds(conn, "team")

@@ -29,7 +29,7 @@ from .identity_cli import (
     rotate_team_key,
     unhijack_team,
 )
-from . import club_doubles, fixture_doubles
+from . import club_doubles, fixture_doubles, replaced_ties
 from ..match_reports import settle_match_reports
 from .extra_time import repair_opta_extra_time
 from .shoot_outs import repair_shoot_outs
@@ -1138,6 +1138,7 @@ def main(argv=None) -> int:
                 # The clubs first: their matches held twice go with them.
                 club_doubles.after_import(conn, sync_calc_conn, result)
                 fixture_doubles.after_import(conn, sync_calc_conn, result)
+                replaced_ties.after_import(conn, result)
         if isinstance(result, dict):
             if eff_with_reep:
                 load_state = get_last_reep_load_state()

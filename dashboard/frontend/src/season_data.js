@@ -8,16 +8,30 @@ const chunkCaches = new WeakMap();
 function abortError() {
   return new DOMException("The operation was aborted.", "AbortError");
 }
+// Keep only the newest complete copy of this edition. Pending reads can
+// finish out of order and still owe their own callers a result.
+function releaseOlderPart(cache, key, entry) {
+  if (!entry.edition || cache.get(key) !== entry) return;
+  for (const [otherKey, other] of cache) {
+    if (other === entry || !other.settled || other.edition !== entry.edition)
+      continue;
+    cache.delete(other.generation < entry.generation ? otherKey : key);
+    break;
+  }
+}
+
 /**
  * Ref-counted LRU cache for immutable season partitions.
  * Supports caller AbortSignals without bypassing the cache: an individual caller aborting
  * rejects only that caller while keeping the shared upstream fetch alive for other waiters,
  * and aborts the shared upstream fetch only if all active callers abort.
  */
-function cachedPart(key, fetcher, loader, signal) {
+function cachedPart(edition, publication, fetcher, loader, signal) {
   if (signal?.aborted) return Promise.reject(signal.reason || abortError());
   if (!chunkCaches.has(fetcher)) chunkCaches.set(fetcher, new Map());
   const cache = chunkCaches.get(fetcher);
+  // A publication can change while the edition's digest stays the same.
+  const key = publication === null ? edition : `${edition}:${publication}`;
   let entry = cache.get(key);
   if (entry) {
     cache.delete(key);
@@ -26,6 +40,8 @@ function cachedPart(key, fetcher, loader, signal) {
     const controller = new AbortController();
     entry = {
       controller,
+      edition: publication === null ? null : edition,
+      generation: publication === null ? null : BigInt(publication),
       waiters: 0,
       unbounded: false,
       settled: false,
@@ -36,6 +52,7 @@ function cachedPart(key, fetcher, loader, signal) {
       .then(
         (value) => {
           entry.settled = true;
+          releaseOlderPart(cache, key, entry);
           return value;
         },
         (error) => {
@@ -45,7 +62,15 @@ function cachedPart(key, fetcher, loader, signal) {
         },
       );
     cache.set(key, entry);
-    while (cache.size > 48) cache.delete(cache.keys().next().value);
+    if (cache.size > 48) {
+      // Do not evict this edition's last complete copy to start its refresh.
+      for (const [oldKey, old] of cache) {
+        if (entry.edition && old.settled && old.edition === entry.edition)
+          continue;
+        cache.delete(oldKey);
+        break;
+      }
+    }
   }
   if (!signal) {
     entry.unbounded = true;
@@ -443,10 +468,8 @@ export async function loadSeason(
           partSignal,
         );
       if (!sourceDigest) return load(signal);
-      // A publication can change while the edition's digest stays the same.
-      const key = [selected, leagueId, sourceDigest];
-      if (publication !== null) key.push(publication);
-      return cachedPart(JSON.stringify(key), fetcher, load, signal);
+      const edition = JSON.stringify([selected, leagueId, sourceDigest]);
+      return cachedPart(edition, publication, fetcher, load, signal);
     }),
   );
   signal?.throwIfAborted();

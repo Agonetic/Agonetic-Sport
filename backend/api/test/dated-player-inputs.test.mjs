@@ -43,6 +43,11 @@ test("only broad reads use the projection, with one season and match set per sou
   }
   const narrow = "season=2025/2026&leagues=l_3FJFUl&from=2025-08-01";
   assert.doesNotMatch(query(narrow), /api\.dated_player_/);
+  const scored = narrow + "&pos=A&sort=score";
+  assert.match(query(scored + "&ranking=score"), /main_role AS MATERIALIZED/);
+  for (const other of [narrow + "&sort=score", narrow + "&pos=A&sort=name", scored + "&teams=t_aaaaa1", scored + "&group=O",
+    scored + "&whole=1", scored + "&q=eli", scored.replace("l_3FJFUl", leagues)])
+    assert.doesNotMatch(query(other), /(?:main_role|page_metrics) AS MATERIALIZED/, other);
   // A venue over several leagues reads as many appearances as a period (December 2026: 4.6 s live, 1 s projected).
   assert.match(query(cohort.replace("&from=2025-08-01&to=2025-08-05", "&venue=home")), /FROM api\.dated_player_facts/);
   // One league's whole season too (240,000 pages asked for live, 3,000 projected); between dates, its few matches stay live.
@@ -94,6 +99,43 @@ async function exactRows(actual, expected, query) {
   [JSON.stringify(actual), JSON.stringify(expected)]);
   assert.equal(delta.rows[0].n, 0, query);
 }
+
+// A single league's dated position filter keeps the live index probes. PostgreSQL can
+// expect one candidate, run the role window once per player and sum the page once per row.
+test("a dated position page computes roles and page totals once, with the same ordered players", { skip }, async () => {
+  const prior = await versions();
+  const scope = "season=2025/2026&leagues=l_v0000109&from=2025-08-01&to=2025-08-05&sort=score&minutes=1";
+  for (const [selection, total, size] of [["pos=A&limit=12", 160, 12], ["group=O&limit=100&page=2", 320, 100]]) {
+    const params = new URLSearchParams(scope + "&" + selection), filters = parsePlayerRead(params);
+    const editions = await resolveEditions(context.reader.read, filters.scope);
+    const { sql, values } = playerRollupQuery(filters, params, editions, { fromAppearances: true, includePower: true });
+    const read = statement => context.reader.read(statement, values);
+    const [report] = await read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql);
+    const root = report["QUERY PLAN"][0].Plan;
+    const walk = n => [n, ...(n.Plans || []).flatMap(walk)];
+    const nodes = walk(root).filter(n => n["Actual Loops"]);
+    assert.equal(root["Temp Written Blocks"], 0);
+    for (const n of nodes) {
+      const partition = n["Relation Name"]?.match(/_s(\d{4})$/);
+      if (partition) assert.equal(partition[1], "2025");
+      // Five days of 16 matches in the league, 20 players per match.
+      if (/^(player_match_stats|lineup_players)_s/.test(n["Relation Name"]))
+        assert.ok(n["Actual Rows"] * n["Actual Loops"] <= 5 * 16 * 20, n["Relation Name"]);
+      if (n["Node Type"] === "WindowAgg") assert.equal(n["Actual Loops"], 1, selection);
+    }
+    const roles = nodes.find(n => n["Subplan Name"] === "CTE main_role");
+    const metrics = nodes.find(n => n["Subplan Name"] === "CTE page_metrics");
+    assert.equal(roles?.["Actual Rows"], 320);
+    assert.equal(metrics?.["Actual Rows"], size);
+    assert.equal(metrics["Actual Loops"], 1);
+    const priorSql = sql.replace(/(main_role|page_metrics) AS MATERIALIZED/g, "$1 AS");
+    const page = await read(sql);
+    assert.equal(page[0].total, total);
+    assert.equal(page[0].players.length, size);
+    await exactRows(page, await read(priorSql), selection);
+  }
+  assert.deepEqual(await versions(), prior);
+});
 
 async function compare(query, label, { liveMatches = 800 } = {}) {
   const params = new URLSearchParams(query);

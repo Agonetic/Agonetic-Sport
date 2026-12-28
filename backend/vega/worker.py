@@ -2952,6 +2952,28 @@ def retry_standings(argv):
         return {"status": "ok"}
 
 
+def read_source(argv):
+    """Read one source now (`--read-source open_matchday`, or one of its scopes, `vega:editorial_lists`), whatever its period
+    and the night window, under the daily lock and without running models."""
+    from . import sources
+    from .sources import http
+
+    if len(argv) != 2 or argv[0] != "--read-source":
+        return {"status": "error"}
+    name, _, scope = argv[1].partition(":")
+    adapter = sources.adapters().get(name)
+    known = adapter.scopes(_now()) if adapter else {}
+    asked = [scope] if scope else list(known)
+    if not asked or any(one not in known for one in asked):
+        return {"status": "error", "code": "UNKNOWN_SOURCE"}
+    with connect(os.environ["V2_DATABASE_URL"]) as conn:
+        if not try_acquire_daily_lock(conn):
+            return {"status": "error", "code": "DAILY_LOCKED"}
+        results = sources.run_due(conn, http.json_getter(), names={name}, scopes=dict.fromkeys(asked, timedelta(0)))
+    outcomes = {one: results.get((name, one), "skipped") for one in asked}
+    return {"status": "ok" if set(outcomes.values()) == {"ok"} else "error", "source": name, "outcomes": outcomes}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -2962,6 +2984,14 @@ def main(argv=None):
         except Exception:
             result = {"status": "error"}
         print(json.dumps({"event": "standings_retry", **result}), flush=True)
+        return 1 if result["status"] == "error" else 0
+    parser.add_argument("--read-source", metavar="SOURCE[:SCOPE]", help="read one source now, at any hour, and exit")
+    if any(arg.startswith("--read-source") for arg in argv):
+        try:
+            result = read_source(argv)
+        except Exception as error:
+            result = {"status": "error", "code": type(error).__name__}
+        print(json.dumps({"event": "source_read", **result}), flush=True)
         return 1 if result["status"] == "error" else 0
     parser.add_argument("--capture-fixture-results", metavar="LEAGUES",
                         help="only capture independent results for 1–8 comma-separated current league keys")

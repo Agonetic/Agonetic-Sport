@@ -425,7 +425,7 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
         self.assertEqual(sp, (1, 1, 0))
 
         # Awarded match 603 counts in STANDINGS_SQL.
-        x(calculator.STANDINGS_SQL, {"cs": 11})
+        x(calculator.STANDINGS_SQL, {"cs": 11, "playoffs": []})
         st = {t: (pl, pts) for t, pl, pts in x("SELECT team_id, played, points FROM agg.standings WHERE competition_season_id = 11").fetchall()}
         self.assertGreaterEqual(st[1][0], 2)  # match 601 + awarded match 603 (postponed 602 excluded)
 

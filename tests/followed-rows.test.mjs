@@ -2,13 +2,11 @@
 // row at once made three reads each: the browser's queue holds 256, so past some 90 players the rest never filled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
+import { mount } from "./support/render-tree.mjs";
 import {
   compile,
   React,
   renderToStaticMarkup,
-  root,
   src,
 } from "./support/render-component.mjs";
 
@@ -30,11 +28,13 @@ const answer = {
   },
 };
 
+const Season = React.createContext("2026/2027");
+const Language = React.createContext({ t: (key) => key, formatDate: String, lang: "fr" });
 const asked = new Set();
 let answers = {};
 const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   "./FootballContext.jsx": {
-    useFootballData: () => ({ manifest: { defaultSeason: "2026/2027" } }),
+    useFootballData: () => ({ manifest: { defaultSeason: React.useContext(Season) } }),
   },
   "../services/account-onboarding.js": {},
   "../services/followed.js": followed,
@@ -95,22 +95,12 @@ test("F14 a row that leaves the screen asks for nothing more and keeps what it r
   assert.equal(notes.team.name, "Club");
 });
 
-/** Hooks on a real root that draws nothing: only the document APIs React asks for an empty output. */
-async function onRoot(t, component) {
-  const quiet = { addEventListener() {}, removeEventListener() {} };
-  const document = { ...quiet, nodeType: 9, activeElement: null };
-  const element = (name) => ({ ...quiet, nodeType: 1, nodeName: name, tagName: name, ownerDocument: document, namespaceURI: "http://www.w3.org/1999/xhtml", style: {}, textContent: "", setAttribute() {}, removeAttribute() {}, getRootNode: () => document });
-  document.createElement = element;
-  document.documentElement = element("HTML");
-  document.body = element("BODY");
-  const names = ["window", "document", "IntersectionObserver", "IS_REACT_ACT_ENVIRONMENT"];
-  const before = names.map((name) => [name, globalThis[name]]);
-  globalThis.window = { ...quiet, document, HTMLIFrameElement: class {}, HTMLElement: class {} };
-  document.defaultView = globalThis.window;
-  Object.assign(globalThis, { document, IS_REACT_ACT_ENVIRONMENT: true });
+function observe(t) {
+  const before = globalThis.IntersectionObserver;
   const watches = [];
   globalThis.IntersectionObserver = class {
-    constructor(tell) {
+    constructor(tell, { rootMargin }) {
+      assert.equal(rootMargin, "200px 0px");
       this.see = (...states) => React.act(() => tell(states.map((isIntersecting) => ({ isIntersecting }))));
       watches.push(this);
     }
@@ -121,27 +111,27 @@ async function onRoot(t, component) {
       this.node = null;
     }
   };
-  const { createRoot } = createRequire(path.join(root, "dashboard/package.json"))("react-dom/client");
-  const renderer = createRoot(element("DIV"));
-  await React.act(() => renderer.render(h(component)));
-  t.after(async () => {
-    await React.act(() => renderer.unmount());
+  t.after(() => {
+    globalThis.IntersectionObserver = before;
     assert.ok(watches.every((watch) => !watch.node), "nothing is watched once the list has gone");
-    for (const [name, value] of before) globalThis[name] = value;
   });
   return watches;
 }
 
-test("F14 near follows the row in and out of the screen: a row scrolled past gives its place up", async (t) => {
-  let near;
+test("F14 attaching a far row needs no second render and the last observation counts", async (t) => {
+  const { render } = await mount(t);
+  const watches = observe(t);
+  let near, renders = 0;
   const Row = () => {
     const [ref, now] = useNear();
     near = now;
-    React.useEffect(() => ref({}), [ref]);
-    return null;
+    renders++;
+    return h("li", { ref });
   };
-  const [watch] = await onRoot(t, Row);
+  await render(h(Row));
   assert.equal(near, false);
+  assert.equal(renders, 1);
+  const [watch] = watches;
   await watch.see(true);
   assert.equal(near, true);
   await watch.see(false);
@@ -151,42 +141,152 @@ test("F14 near follows the row in and out of the screen: a row scrolled past giv
   assert.equal(near, false);
 });
 
-test("F14 the first six rows wait for no look: the best grade of the top needs them", async (t) => {
+test("F14 a delayed observation cannot reach a row after the first six change", async (t) => {
+  const { render } = await mount(t);
+  const watches = observe(t);
+  let near;
+  const Row = ({ first }) => {
+    const [ref, now] = useNear(first);
+    near = now;
+    return h("li", { ref });
+  };
+  const show = (first) => render(h(React.StrictMode, null, h(Row, { first })));
+  await show(false);
+  const past = watches.at(-1);
+  const node = past.node;
+  assert.equal(watches.filter((one) => one.node).length, 1);
+  await show(true);
+  assert.equal(near, true);
+  assert.equal(past.node, null);
+  await show(false);
+  const current = watches.at(-1);
+  assert.equal(current.node, node);
+  await current.see(false);
+  await past.see(true);
+  assert.equal(near, false);
+  await current.see(true);
+  assert.equal(near, true);
+  await render(null);
+  assert.equal(current.node, null);
+});
+
+test("F14 a browser without an observer still fills the list", async (t) => {
+  const { render } = await mount(t);
+  observe(t);
+  globalThis.IntersectionObserver = undefined;
+  let near;
+  const Row = () => {
+    const [ref, now] = useNear();
+    near = now;
+    return h("li", { ref });
+  };
+  await render(h(Row));
+  assert.equal(near, true);
+});
+
+async function expanded(t, players, readNotes, highlights = followed.highlights) {
   // The component relies on the site's JSX runtime; the tests compile to React.createElement.
   globalThis.React = React;
   t.after(() => delete globalThis.React);
-  const rows = [];
   const Nothing = () => null;
-  const players = Array.from({ length: 100 }, (_, i) => ({ kind: "players", id: `p_${i}`, name: `Player ${i}` }));
+  const research = { data: { lists: [{ id: "main", entries: players }] }, update() {} };
   const { default: AccountFollowTab } = await compile("components/account/AccountFollowTab.jsx", {
     // « Afficher les N autres » already pressed.
     react: { ...React, useState: (first) => React.useState(first === false ? true : first) },
     "next/link": { __esModule: true, default: ({ children }) => h("a", null, children) },
     "lucide-react": { Check: Nothing, Plus: Nothing, Search: Nothing, Star: Nothing },
     "../../i18n/engine.js": await src("i18n/engine.js"),
-    "../../i18n/I18nProvider.jsx": { useI18n: () => ({ t: (key) => key, formatDate: String, lang: "fr" }) },
+    "../../i18n/I18nProvider.jsx": { useI18n: () => React.useContext(Language) },
     "../../hooks/ResearchContext.jsx": {
-      useResearch: () => ({ data: { lists: [{ id: "main", entries: players }] }, update() {} }),
+      useResearch: () => research,
     },
     "../../hooks/useFollowed.js": {
       useClubSeason: () => assert.fail("no club here"),
-      useNear: (always) => [Nothing, Boolean(always)],
-      usePlayerNotes: (id, near) => {
-        rows.push([id, near]);
-        return { grades: [], score: null, team: null, absence: null, settled: near };
-      },
+      useNear,
+      usePlayerNotes: readNotes,
       useSuggestions: () => [],
       useUpcoming: () => ({ matches: [], settled: true }),
     },
-    "../../services/followed.js": followed,
+    "../../services/followed.js": { ...followed, highlights },
     "../../services/format.js": await src("services/format.js"),
     "../HomeCommon.jsx": { clubLabel: String },
     "../UI.jsx": { Media: Nothing, Modal: Nothing },
   });
-  const html = renderToStaticMarkup(
-    h(AccountFollowTab, { page: { f: { href: (to) => to }, competitions: [] }, editCompetitions: null }),
-  );
-  assert.equal(rows.length, 100);
-  assert.deepEqual(rows.filter(([, near]) => near).map(([id]) => id), players.slice(0, 6).map(({ id }) => id));
+  return h(AccountFollowTab, { page: { f: { href: (to) => to }, competitions: [] }, editCompetitions: null });
+}
+
+const entries = (n) => Array.from({ length: n }, (_, i) => ({ kind: "players", id: `p_${i}`, name: `Player ${i}` }));
+
+test("F14 only the first six rows set up reads until another comes near", async (t) => {
+  const rows = [];
+  const players = entries(100);
+  const html = renderToStaticMarkup(await expanded(t, players, (id, near) => {
+    rows.push([id, near]);
+    return { grades: near ? [{ id: "m_1", grade: 71, opponent: "Other" }] : [], settled: near };
+  }));
+  assert.equal(rows.length, 6, "unvisited rows do not even set up disabled reads");
+  assert.deepEqual(rows, players.slice(0, 6).map(({ id }) => [id, true]));
+  assert.equal(html.match(/<li class="follow-player"/g)?.length, 100);
+  assert.equal(html.match(/<output>7[,.]1<\/output>/g)?.length, 6, "first grades render immediately");
+  assert.equal(html.match(/<output>–<\/output>/g)?.length, 94);
   assert.match(html, /Player 99/, "every name is there without a read");
+});
+
+test("F14 an offscreen player joins the top on sight, then keeps only the current season's grade", async (t) => {
+  const { render } = await mount(t);
+  const watches = observe(t);
+  // The bars use a CSS custom property.
+  const element = document.createElement;
+  document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
+  const players = [...entries(6), { kind: "players", id: ID, name: "Last" }];
+  const best = [];
+  const tab = await expanded(t, players, usePlayerNotes, (input) => {
+    const top = followed.highlights(input);
+    best.push(top.grade?.match.grade);
+    return top;
+  });
+  const show = (value) => render(h(Season.Provider, { value }, tab));
+  asked.clear();
+  answers = { [GRADES]: { value: answer } };
+  await show("2026/2027");
+  assert.deepEqual(best, [undefined], "unread rows leave the top alone");
+  assert.equal(asked.has(GRADES), false);
+  assert.equal(watches.length, 1);
+  const [watch] = watches;
+  await watch.see(true);
+  assert.equal(best.at(-1), 71);
+  assert.equal(asked.has(GRADES), true);
+  asked.clear();
+  await watch.see(false);
+  assert.equal(asked.has(GRADES), false);
+  assert.equal(best.at(-1), 71);
+  await show("2027/2028");
+  assert.equal(best.at(-1), undefined);
+  assert.equal([...asked].some((key) => key.includes(ID)), false);
+  await show("2026/2027");
+  assert.equal(best.at(-1), 71);
+});
+
+test("F7 changing language the next day rechecks the end of a later player's absence", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T20:00:00Z") });
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const tab = await expanded(t, [...entries(6), { kind: "players", id: ID, name: "Last" }], usePlayerNotes);
+  answers = {
+    [GRADES]: { value: null },
+    [SCORE]: { value: { player: { score: 68.4 } } },
+    [ABSENCES]: { value: { data: { injuries: [{ kind: "injury", start: "2026-12-01", end: "2026-12-20" }] } } },
+  };
+  let caption;
+  const translate = (key) => {
+    if (key === "follow.outUntil" || key === "follow.score") caption = key;
+    return key;
+  };
+  const show = (lang) => render(h(Language.Provider, { value: { t: translate, formatDate: String, lang } }, tab));
+  await show("fr");
+  await watches[0].see(true);
+  assert.equal(caption, "follow.outUntil");
+  t.mock.timers.setTime(Date.parse("2026-12-21T08:00:00Z"));
+  await show("en");
+  assert.equal(caption, "follow.score");
 });

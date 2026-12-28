@@ -1,6 +1,4 @@
-// The media=1 home representation serves the existing overview cards. Keep
-// the complete SQL/projection model separate: it remains the parity reference
-// and is still returned by the plain home endpoint.
+// What the home's cards show of the complete SQL/projection model.
 //
 // Copy values verbatim, including null and false; an absent field stays absent.
 const pick = (value, keys) =>

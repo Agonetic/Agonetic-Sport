@@ -1,6 +1,6 @@
 # Failure modes: a file of the page is late, and React never rests
 
-Written with the code (26 December 2026). Tests: `tests/start-spin.test.mjs` (SP-1 to SP-5).
+Written with the code (26 December 2026). Tests: `tests/start-spin.test.mjs` (SP-1 to SP-6).
 
 A page of the site starts with some seventy files of code, 27 of them wanted by every client component of the layout
 (`dashboard/frontend/app/(locale)/loc/[lang]/layout.jsx`). While one was late or lost, React started the page again from the top, without a
@@ -37,6 +37,12 @@ React does not count or hold back a boundary that holds the page's `<body>`, and
 
 ## What stays
 
-- **Next's own router file** (one file, above the layout) waits outside anything we write: late, it still makes React turn. Next 16.5 ends it, and
-  the whole loop with it: 0 of 8 files on 16.5.3 with the layout of before.
+- **SP-6. Next's own router file** (one file, above the layout) waits outside anything we write. Late, it made React turn as before. Next 16.5
+  ends it; on 16.4.6 one condition of its React does the same (`markRootSuspended`, the line of #38132), written by
+  `dashboard/patches/next@16.4.6.patch`, which `bun install` applies (`patchedDependencies` in `dashboard/package.json`).
+  - Next raised to a version with the correction: `bun install` says that the patch no longer applies and SP-6 stays green. Remove the patch, its line
+    in `package.json` and `dashboard/patches/`.
+  - Next raised to a version without it: the patch is not applied and SP-6 is red.
+  - The patch taken away and Next kept at 16.4.6: Bun leaves an installed `node_modules` as it is, corrected. For the original file,
+    `rm -rf dashboard/node_modules` on a computer, and « Redeploy » without the build cache on Vercel.
 - Once Next is upgraded the boundary is no longer needed against the loop and can go: `tests/start-spin.test.mjs` then keeps SP-2 to SP-5.

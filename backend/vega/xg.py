@@ -47,25 +47,6 @@ def opta_to_meters(x, y):
     return _piecewise(x, _OPTA_X_KNOTS), _piecewise(y, _OPTA_Y_KNOTS)
 
 
-def _iter_qualifier_items(raw_qualifiers):
-    """Yield normalized `(qid, raw_val)` pairs from dict or delimited Opta qualifier string."""
-    if not raw_qualifiers:
-        return
-    if isinstance(raw_qualifiers, dict):
-        for k, v in raw_qualifiers.items():
-            yield str(k).strip(), v
-        return
-    for token in str(raw_qualifiers).replace(";", ",").split(","):
-        part = token.strip()
-        if not part:
-            continue
-        if ":" in part:
-            k, v = part.split(":", 1)
-            yield k.strip(), v.strip()
-        else:
-            yield part, ""
-
-
 # The model's terms, in the order of agg.xg_models' columns (xg-v3 adds monotone log_distance).
 TERMS = ("intercept", "angle", "distance", "distance_sq", "angle_distance", "header", "other_body",
          "from_corner", "set_piece", "fast_break", "free_kick", "throw_in", "individual_play", "header_distance", "log_distance")
@@ -106,8 +87,7 @@ GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
 
 # Every shot of the chosen seasons, scored with the model's coefficients.
-SCORE = f"""
-INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)
+_SCORES = f"""
 SELECT z.season_id, z.match_id, z.shot_no,
   -- The logit bounded at ±30 before the sigmoid, as probability() bounds it.
   CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
@@ -122,6 +102,30 @@ FROM (SELECT s.season_id, s.match_id, s.shot_no, s.situation IS NOT DISTINCT FRO
         coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body, {_GEOMETRY}
       {_SHOTS} AND (%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)) z
 WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
+"""
+
+SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + _SCORES
+
+# Share a snapshot between the count, stale keys and new scores. Inlining lets
+# PostgreSQL skip the geometry for the first two without storing a season of scores.
+# A separate anti-join keeps the delete scoped to one season even for an empty source.
+# Compare at the stored precision (real) so rounding alone never rewrites a score.
+REFRESH_SEASON = f"""
+WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({_SCORES}),
+removed AS (
+  DELETE FROM agg.shot_xg x
+  WHERE x.season_id = %(season)s::smallint
+    AND NOT EXISTS (SELECT 1 FROM scores s WHERE (s.season_id, s.match_id, s.shot_no) = (x.season_id, x.match_id, x.shot_no))
+), published AS (
+  MERGE INTO agg.shot_xg x USING scores s
+  ON (x.season_id, x.match_id, x.shot_no) = (s.season_id, s.match_id, s.shot_no)
+  WHEN MATCHED AND (x.xg, x.model_id) IS DISTINCT FROM (s.xg::real, s.model_id)
+    THEN UPDATE SET xg = s.xg, model_id = s.model_id
+  WHEN NOT MATCHED THEN
+    INSERT (season_id, match_id, shot_no, xg, model_id)
+    VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id)
+)
+SELECT count(*) FROM scores
 """
 
 
@@ -370,13 +374,13 @@ def refresh(conn, season):
             model = (ident, shots, penalty, *coefficients)
             scope = None  # every season, by the new model
         params = {"model": model[0], "penalty": model[2], "season": scope, **dict(zip(TERMS, model[3:]))}
-        if scope is None:
+        if scope is None:  # A refit changes every model_id.
             conn.execute("DELETE FROM agg.shot_xg")
+            scored_count = conn.execute(SCORE, params).rowcount
         else:
-            conn.execute("DELETE FROM agg.shot_xg WHERE season_id = %s", (scope,))
-        written = conn.execute(SCORE, params).rowcount  # a shot gone from another season: prune_orphan_shot_xg()
+            scored_count = conn.execute(REFRESH_SEASON, params).fetchone()[0]
         conn.execute("DELETE FROM agg.xg_models m WHERE NOT EXISTS (SELECT 1 FROM agg.shot_xg x WHERE x.model_id = m.id) AND m.id <> %s", (model[0],))
-    return written
+    return scored_count
 
 
 def prune_orphan_shot_xg(conn, *, chunk_size: int = 200) -> int:

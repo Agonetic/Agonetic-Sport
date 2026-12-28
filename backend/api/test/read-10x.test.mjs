@@ -71,8 +71,6 @@ const RANKINGS = [
   ["level, winger", `/api/rankings/level?season=${S}&position=winger`, "api.player_levels", "universe='men' AND position='winger'", "rank,player_key", "player_level", 50],
   ["level, women", `/api/rankings/level?season=${S}&universe=women`, "api.player_levels", "universe='women'", "rank,player_key", "player_level", 50],
   ["award", `/api/rankings/award?season=${S}`, "api.award_race", "rank IS NOT NULL", "rank,player_key", "player_award", 30],
-  ["power, all", `/api/rankings/power?season=${S}&scope=all`, "api.power_players", "universe='men' AND rank IS NOT NULL", "rank,player_key", "player_power", 30],
-  ["power, one role", `/api/rankings/power?season=${S}&scope=all&role=winger`, "api.power_players", "universe='men' AND rank IS NOT NULL AND role='winger'", "role_rank,player_key", "player_power", 30],
 ];
 for (const [name, path, view, where, order, table, limit] of RANKINGS)
   test(`A1-A4: ${name}: the ranking's order and values, read for the page alone`, { skip }, async () => {
@@ -94,16 +92,6 @@ for (const [name, path, view, where, order, table, limit] of RANKINGS)
     const past = await ask(`${path}&limit=${limit}&page=${last + 1}`);
     assert.deepEqual([past.status, past.body.rows, past.body.total], [200, [], all.length]);
   });
-
-test("A1, A3: the eligible top of the power ranking, with its roles", { skip }, async () => {
-  const wanted = await reference(
-    `SELECT player_id,rank FROM api.power_players WHERE season=$1 AND rank IS NOT NULL AND top_division AND eligible AND linked ORDER BY coalesce(index_season,index) DESC NULLS LAST,rank,player_key LIMIT 40`, [SEASON]);
-  const { body, statements } = await ask(`/api/rankings/power?season=${S}&limit=40`);
-  assert.deepEqual(body.rows.map((r) => [r.playerId, r.powerRank]), wanted.map((r) => [r.player_id, r.rank]));
-  const { tables, temp } = await touched(one(statements, /page_keys/));
-  assert.ok(tables.players <= 80, `players: ${tables.players} rows`);
-  assert.equal(temp, 0);
-});
 
 // B ------------------------------------------------------------------------------------------------------------------
 const DIRECTORY = `/api/read/players?season=${S}&leagues=l_wideAA,l_wideBB&limit=20`;

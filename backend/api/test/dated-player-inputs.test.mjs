@@ -45,7 +45,9 @@ test("only broad reads use the projection, with one season and match set per sou
   assert.doesNotMatch(query(narrow), /api\.dated_player_/);
   // A venue over several leagues reads as many appearances as a period (December 2026: 4.6 s live, 1 s projected).
   assert.match(query(cohort.replace("&from=2025-08-01&to=2025-08-05", "&venue=home")), /FROM api\.dated_player_facts/);
-  assert.doesNotMatch(query("season=2025/2026&leagues=l_3FJFUl&venue=home"), /api\.dated_player_/);
+  // One league's whole season too (240,000 pages asked for live, 3,000 projected); between dates, its few matches stay live.
+  assert.match(query("season=2025/2026&leagues=l_3FJFUl&venue=home"), /FROM api\.dated_player_facts/);
+  assert.doesNotMatch(query("season=2025/2026&leagues=l_3FJFUl&venue=home&from=2025-08-01"), /api\.dated_player_/);
 });
 
 before(async () => {

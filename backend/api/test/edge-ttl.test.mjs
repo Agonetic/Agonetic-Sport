@@ -94,9 +94,8 @@ test("GH145-e: the answers the section names fit the ceiling of their behaviour"
   const cases = [
     ["/api/status", "", 3600],
     ["/api/players/p_aaaab1", "", 300],
-    ["/api/archives/details", "", 3600],
     ["/api/assets", "url=" + encodeURIComponent("https://img.example/t1.png"), 86400],
-    ["/api/rankings/index", "", 120],
+    ["/api/rankings/associations", "year=2026", 120],
     ["/api/read/home", "season=2025/2026&leagues=all", 300],
     ["/api/matches/m_aaaaa1", "", 3600],
     ["/api/matches/m_aaaaa6", "", 15],

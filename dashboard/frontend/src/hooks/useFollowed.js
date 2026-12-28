@@ -1,14 +1,19 @@
 "use client";
 // The reads behind what a person follows (docs/COMPTES_SITE.md, section 12): the API's own answers, asked directly so
 // that the sign-in screen does not carry the match pages' code. Each one waits and fails alone (F4).
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useFootballData } from "./FootballContext.jsx";
 import {
   normalizeSuggestedClubs,
   normalizeSuggestedPlayers,
 } from "../services/account-onboarding.js";
 import {
-  absenceNow,
   clubFigures,
   recentGrades,
   upcomingMatches,
@@ -23,21 +28,31 @@ const TEAM = /^t_[A-Za-z0-9]+$/;
 
 /** [ref, near]: whether the row is on screen or about to be, true at once for the rows that need no look (F14). */
 export function useNear(always = false) {
-  const [node, ref] = useState(null);
   const [near, setNear] = useState(false);
-  useEffect(() => {
-    if (always || !node) return undefined;
-    if (typeof IntersectionObserver === "undefined") {
-      setNear(true);
-      return undefined;
-    }
-    const watch = new IntersectionObserver(
-      (seen) => setNear(seen.at(-1).isIntersecting),
-      { rootMargin: "200px 0px" },
-    );
-    watch.observe(node);
-    return () => watch.disconnect();
-  }, [node, always]);
+  // Attaching the observer to the node does not need another render of every row.
+  const ref = useCallback(
+    (node) => {
+      if (always || !node) return;
+      if (typeof IntersectionObserver === "undefined") {
+        setNear(true);
+        return;
+      }
+      let live = true;
+      const watch = new IntersectionObserver(
+        (seen) => {
+          if (live) setNear(seen.at(-1).isIntersecting);
+        },
+        { rootMargin: "200px 0px" },
+      );
+      watch.observe(node);
+      return () => {
+        // A callback already queued can arrive after this row leaves the list.
+        live = false;
+        watch.disconnect();
+      };
+    },
+    [always],
+  );
   return [ref, always || near];
 }
 
@@ -126,7 +141,7 @@ export function useUpcoming(ids) {
   return { matches, settled };
 }
 
-/** A player's last grades, his Score Agonetic and the absence he has today, asked while his row is `near` (F14). */
+/** A player's last grades, his Score Agonetic and his absences, asked while his row is `near` (F14). */
 export function usePlayerNotes(id, near) {
   const season = useSeason();
   const read = useAnswer(
@@ -154,11 +169,7 @@ export function usePlayerNotes(id, near) {
     settled: near && read.settled,
     score: power.value?.player?.score ?? null,
     team: body?.teams?.find((team) => team.id === teamId) ?? null,
-    absence: absenceNow(
-      injuries.value?.data?.injuries,
-      grades,
-      new Date().toISOString().slice(0, 10),
-    ),
+    injuries: injuries.value?.data?.injuries,
   };
 }
 

@@ -9,7 +9,7 @@ Written before the implementation. The provider's answers have the shape read on
 
 import json
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from test_panna_halves_e2e import A, CARD, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
@@ -214,6 +214,103 @@ class MatchReportsTest(OptaFilesCase):
         self.read(provider)
         self.assertEqual([k for k in provider.asked if k in "123"], ["1"])
         self.assertEqual(self.db.execute("SELECT count(*), count(match_id) FROM ops.provider_games").fetchone(), (3, 3))
+
+    def test_planner_only_checks_seasons_with_opta_events(self):
+        """PN-175: even the same competition can have different providers by year and by family."""
+        x = self.db.execute
+        x("SELECT core.ensure_season_partitions(2020)")
+        x("SELECT core.ensure_season_partitions(2027)")
+        x("""INSERT INTO core.seasons(id, label) SELECT y, y||'/'||(y+1)
+             FROM generate_series(1881, 2027) y WHERE y <= 2020 OR y = 2027 ON CONFLICT DO NOTHING""")
+        x("""INSERT INTO core.competition_seasons(competition_id, season_id)
+             SELECT cs.competition_id, s.id FROM core.competition_seasons cs CROSS JOIN core.seasons s
+             WHERE cs.id = %s AND (s.id <= 2020 OR s.id = 2027)""", (self.ed,))
+        x("""INSERT INTO core.matches(competition_season_id, season_id, home_team_id, away_team_id, status,
+                                      home_score, away_score, match_date, source)
+             SELECT id, season_id, %s, %s, 'finished', 2, 0, make_date(season_id, 8, day),
+                    CASE WHEN season_id = 1998 THEN 'footballcsv' ELSE 'opta' END::core.provider
+             FROM core.competition_seasons CROSS JOIN generate_series(1, 2) day""", (self.team[H], self.team[A]))
+        x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period)
+             SELECT season_id, id, home_team_id, 1, 'goal', 10, 'first_half' FROM core.matches""")
+        x("INSERT INTO ops.family_provenance(match_id, family, provider) SELECT id, 'lineups', 'opta' FROM core.matches")
+        x("INSERT INTO ops.family_provenance(match_id, family, provider) SELECT id, 'events', 'pitchapi' FROM core.matches")
+        for table in ("core.matches", "core.competition_seasons", "core.match_events", "ops.family_provenance"):
+            x("ANALYZE " + table)
+        x("SET ROLE vega_collect")
+        x("SET work_mem = '16MB'")
+        x("SET random_page_cost = 1.1")
+        now = datetime(2028, 1, 1, tzinfo=timezone.utc)
+        db = mock.Mock(wraps=self.db)
+        self.assertEqual(mr.enqueue(db, now, 2027), 0)
+        self.assertEqual(db.execute.call_count, 1)
+
+        x("""UPDATE ops.family_provenance p SET provider = 'opta' FROM core.matches m
+             WHERE p.match_id = m.id AND p.family = 'events' AND m.season_id IN (1998, 2027)""")
+        self.assertEqual(mr.enqueue(db, now, 2027), 2)
+        probes = [call.args[1] for call in db.execute.call_args_list if call.args[0] == mr._IN_NEED]
+        self.assertEqual([args["sid"] for args in probes], [2027, 1998])
+        queue = "SELECT kind, provider_key, priority, xmin::text, next_due_at FROM ops.transfermarkt_reads ORDER BY 2"
+        queued = x(queue).fetchall()
+        self.assertEqual([row[:3] for row in queued], [("fixtures", "FR1:1998", 9), ("fixtures", "FR1:2027", 1)])
+        provenance = "SELECT match_id, xmin::text, updated_at FROM ops.family_provenance WHERE family = 'events' ORDER BY 1"
+        held = x(provenance).fetchall()
+        self.assertEqual(mr.enqueue(self.db, now + timedelta(days=1), 2027), 0)
+        self.assertEqual(x(queue).fetchall(), queued)
+        self.assertEqual(x(provenance).fetchall(), held)
+
+        # Replay the old loop over all seasons, without either join's season condition.
+        current = mr._IN_NEED.replace("%(sid)s", "y.id")
+        original = current.replace(" AND m.season_id = y.id", "").replace(" AND cs.season_id = y.id", "")
+        rows = x(f"""WITH a AS (SELECT n.* FROM core.seasons y CROSS JOIN LATERAL ({original}) n),
+                          b AS (SELECT n.* FROM ({mr._REPORT_SEASONS}) y(id) CROSS JOIN LATERAL ({current}) n),
+                          diff AS ((TABLE a EXCEPT ALL TABLE b) UNION ALL (TABLE b EXCEPT ALL TABLE a))
+                     SELECT (SELECT array_agg(season_id ORDER BY season_id) FROM a), (SELECT count(*) FROM diff)""", probes[0])
+        self.assertEqual(rows.fetchone(), ([1998, 1998, 2027, 2027], 0))
+
+        def scans(sql, args=None):
+            root = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(root["Temp Written Blocks"], 0)
+            nodes = [root]
+            while nodes:
+                node = nodes.pop()
+                nodes.extend(node.get("Plans", []))
+                if "Relation Name" in node and node["Actual Loops"]:
+                    yield node["Relation Name"], node["Actual Rows"] * node["Actual Loops"]
+
+        for relation, rows in scans(mr._REPORT_SEASONS):
+            self.assertIn(relation, ("matches", "family_provenance"))
+            self.assertLessEqual(rows, 2 * len(held))
+        for args in probes:
+            events = set()
+            for relation, rows in scans(mr._IN_NEED, args):
+                if relation.startswith("match_events_"):
+                    events.add(relation)
+                if relation in ("matches", "competition_seasons"):
+                    self.assertLessEqual(rows, 2, relation)
+            self.assertEqual(events, {"match_events_archive" if args["sid"] == 1998 else "match_events_s2027"})
+
+    def test_the_events_of_a_season_are_counted_once_whatever_the_planner_expects(self):
+        """PN-175: counted again for each match in need, a season of 7,000 matches took more than two minutes instead of 60 ms."""
+        x = self.db.execute
+        x("""INSERT INTO core.matches(competition_season_id, season_id, home_team_id, away_team_id, status, home_score, away_score, match_date, source)
+             SELECT cs.id, cs.season_id, %s, %s, 'finished', 2, 0, make_date(cs.season_id, 8, 1) + n, 'opta'
+             FROM core.competition_seasons cs, generate_series(1, 60) n WHERE cs.id = %s""", (self.team[H], self.team[A], self.ed))
+        x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period)
+             SELECT season_id, id, home_team_id, 1, 'goal', 10, 'first_half' FROM core.matches""")
+        x("INSERT INTO ops.family_provenance(match_id, family, provider) SELECT id, 'events', 'opta' FROM core.matches")
+        season, = x("SELECT season_id FROM core.competition_seasons WHERE id = %s", (self.ed,)).fetchone()
+        args = {"sid": season, "before": date(season + 1, 6, 30), "codes": list(mr.CODES), "mids": None}
+        self.assertEqual(len(x(mr._IN_NEED, args).fetchall()), 60)
+        x("SET enable_hashjoin = off")  # the plan the planner takes when it expects a single match
+        x("SET enable_mergejoin = off")
+        root = x("EXPLAIN (ANALYZE, FORMAT JSON) " + mr._IN_NEED, args).fetchone()[0][0]["Plan"]
+        nodes, counted = [root], []
+        while nodes:
+            node = nodes.pop()
+            nodes.extend(node.get("Plans", []))
+            if node["Node Type"] == "Aggregate":
+                counted.append(node["Actual Loops"])
+        self.assertEqual(counted, [1])
 
     def test_a_match_missing_from_the_list_is_looked_for_at_its_club(self):
         """PN-181: a play-off under another code; the list of the competition first, one club's then, once."""

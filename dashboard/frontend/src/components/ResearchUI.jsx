@@ -280,7 +280,22 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
   );
 }
 
-export function BookmarkButton({
+export function BookmarkButton(props) {
+  const research = useResearch();
+  return (
+    <Bookmark
+      {...props}
+      selected={research.isFavorite(props.kind, props.id)}
+      ready={research.ready}
+      toggleFavorite={research.toggleFavorite}
+    />
+  );
+}
+
+function Bookmark({
+  selected,
+  ready,
+  toggleFavorite,
   kind,
   id,
   name,
@@ -289,21 +304,17 @@ export function BookmarkButton({
   compact = false,
 }) {
   const { t } = useI18n();
-  const research = useResearch();
-  const selected = research.isFavorite(kind, id);
   return (
     <button
       type="button"
       className={`research-bookmark${selected ? " is-saved" : ""}${compact ? " icon-button" : " button button-secondary"}`}
-      disabled={!research.ready}
+      disabled={!ready}
       aria-pressed={selected}
       aria-label={t(
         selected ? "research.removeFavoriteAria" : "research.addFavoriteAria",
         { name },
       )}
-      onClick={() =>
-        research.toggleFavorite({ kind, id, name, imageUrl, season })
-      }
+      onClick={() => toggleFavorite({ kind, id, name, imageUrl, season })}
     >
       <Icon name="bookmark" />
       {/* « Favoris », not « Enregistrer » (hugo, 27 Nov 2026, § 86). */}
@@ -489,12 +500,72 @@ export function SavedViews() {
   );
 }
 
+// Keep the draft here so opening the form and typing don't redraw every saved row.
+function NewList() {
+  const { t } = useI18n();
+  const { update } = useResearch();
+  const [name, setName] = useState(null);
+  if (name === null) {
+    return (
+      <button
+        type="button"
+        className="favorites-new-trigger"
+        onClick={() => setName("")}
+      >
+        + {t("research.newListPlaceholder")}
+      </button>
+    );
+  }
+  return (
+    <form
+      className="favorites-new-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!name.trim()) return;
+        const list = {
+          id: `list-${Date.now()}`,
+          name: name.trim(),
+          entries: [],
+        };
+        update((previous) => ({
+          ...previous,
+          lists: [...previous.lists, list],
+          activeList: list.id,
+        }));
+        setName(null);
+      }}
+    >
+      <input
+        autoFocus
+        aria-label={t("research.listNameAria")}
+        placeholder={t("research.newListPlaceholder")}
+        maxLength={60}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setName(null);
+        }}
+        required
+      />
+      <button type="submit" className="favorites-new-submit">
+        {t("research.createList")}
+      </button>
+      <button
+        type="button"
+        className="favorites-new-cancel"
+        aria-label={t("ui.close")}
+        onClick={() => setName(null)}
+      >
+        <Icon name="close" />
+      </button>
+    </form>
+  );
+}
+
 export function ResearchLists({ kind = "players" }) {
   const { t } = useI18n();
   const r = useResearch(),
     f = useFootball();
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
   // Fantasy watchlists only hold players: keep them out of /clubs and /matchs.
   const visibleLists =
     kind === "players"
@@ -523,13 +594,6 @@ export function ResearchLists({ kind = "players" }) {
             label: t("players.performancesTab"),
           }
         : null;
-  const route =
-    kind === "players"
-      ? "/joueurs/"
-      : kind === "clubs"
-        ? "/clubs/"
-        : "/matchs/";
-  const mediaKind = kind === "players" ? "player" : "club";
   const displayListName = (list) =>
     list.id === "main" && list.name === "Ma sélection"
       ? t("research.defaultList")
@@ -568,65 +632,7 @@ export function ResearchLists({ kind = "players" }) {
               </button>
             );
           })}
-          {creating ? (
-            <form
-              className="favorites-new-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!name.trim()) return;
-                const list = {
-                  id: `list-${Date.now()}`,
-                  name: name.trim(),
-                  entries: [],
-                };
-                r.update((previous) => ({
-                  ...previous,
-                  lists: [...previous.lists, list],
-                  activeList: list.id,
-                }));
-                setName("");
-                setCreating(false);
-              }}
-            >
-              <input
-                autoFocus
-                aria-label={t("research.listNameAria")}
-                placeholder={t("research.newListPlaceholder")}
-                maxLength={60}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setCreating(false);
-                    setName("");
-                  }
-                }}
-                required
-              />
-              <button type="submit" className="favorites-new-submit">
-                {t("research.createList")}
-              </button>
-              <button
-                type="button"
-                className="favorites-new-cancel"
-                aria-label={t("ui.close")}
-                onClick={() => {
-                  setCreating(false);
-                  setName("");
-                }}
-              >
-                <Icon name="close" />
-              </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="favorites-new-trigger"
-              onClick={() => setCreating(true)}
-            >
-              + {t("research.newListPlaceholder")}
-            </button>
-          )}
+          <NewList />
         </div>
         {visibleLists.length > 1 && (
           <button
@@ -655,41 +661,22 @@ export function ResearchLists({ kind = "players" }) {
         </div>
         {entries.length ? (
           <ol className="favorites-rows">
-            {entries.map((entry) => (
-              <li key={entry.id}>
-                <Link
-                  className="favorites-row-link"
-                  href={f.href(route, {
-                    id: entry.id,
-                    season: entry.season || f.season,
-                    league: "all",
-                    q: "",
-                    gmin: "",
-                    smin: "",
-                    stats: "",
-                  })}
-                  prefetch={false}
-                >
-                  {kind !== "matches" && (
-                    <Media
-                      name={entry.name}
-                      url={entry.imageUrl}
-                      kind={mediaKind}
-                      size={32}
-                      className={
-                        kind === "players"
-                          ? "player-avatar favorites-media"
-                          : "crest favorites-media"
-                      }
-                    />
-                  )}
-                  <span className="favorites-row-copy">
-                    <strong>{entry.name}</strong>
-                    {entry.season && <small>{entry.season}</small>}
-                  </span>
-                </Link>
-                <BookmarkButton {...entry} compact />
-              </li>
+            {entries.map(({ id, name, imageUrl, season }) => (
+              <SavedRow
+                key={id}
+                kind={kind}
+                id={id}
+                name={name}
+                imageUrl={imageUrl}
+                season={season}
+                linkSeason={season || f.season}
+                href={f.href}
+                ready={r.ready}
+                toggleFavorite={r.toggleFavorite}
+                selected={
+                  selectedList === r.currentList || r.isFavorite(kind, id)
+                }
+              />
             ))}
           </ol>
         ) : (
@@ -718,3 +705,56 @@ export function ResearchLists({ kind = "players" }) {
     </section>
   );
 }
+
+// Storage validates the whole list again on each edit. Pass just the values a row uses.
+const SavedRow = React.memo(function SavedRow({ href, linkSeason, ...row }) {
+  const route =
+    row.kind === "players"
+      ? "/joueurs/"
+      : row.kind === "clubs"
+        ? "/clubs/"
+        : "/matchs/";
+  return (
+    <SavedItem
+      {...row}
+      href={href(route, {
+        id: row.id,
+        season: linkSeason,
+        league: "all",
+        q: "",
+        gmin: "",
+        smin: "",
+        stats: "",
+      })}
+    />
+  );
+});
+
+// The provider also renews href when unrelated data arrives. Compare the resulting URL.
+const SavedItem = React.memo(function SavedItem({ href, ...row }) {
+  const { kind, name, imageUrl, season } = row;
+  return (
+    <li>
+      <Link className="favorites-row-link" href={href} prefetch={false}>
+        {kind !== "matches" && (
+          <Media
+            name={name}
+            url={imageUrl}
+            kind={kind === "players" ? "player" : "club"}
+            size={32}
+            className={
+              kind === "players"
+                ? "player-avatar favorites-media"
+                : "crest favorites-media"
+            }
+          />
+        )}
+        <span className="favorites-row-copy">
+          <strong>{name}</strong>
+          {season && <small>{season}</small>}
+        </span>
+      </Link>
+      <Bookmark {...row} compact />
+    </li>
+  );
+});

@@ -5,7 +5,8 @@ export default function robots() {
     rules: [
       {
         userAgent: "*",
-        allow: "/",
+        // The share images are the one address under /api/ that a social network has to read.
+        allow: ["/", "/api/og"],
         disallow: ["/api/", "/compte", "/connexion", "/rapport", "/data/"],
       },
     ],

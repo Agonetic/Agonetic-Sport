@@ -18,6 +18,8 @@ import { localizeRoleProfile } from "../i18n/details-client.js";
 import { formatLocalizedNumber } from "../i18n/formatters.js";
 import scout from "./PlayerScout.module.css";
 
+const LIMIT = 8;
+
 export default function PlayerSimilarity({ profile, cohorts }) {
   const f = useFootballData();
   const { t, td, locale } = useI18n();
@@ -32,20 +34,30 @@ export default function PlayerSimilarity({ profile, cohorts }) {
   );
   const role = roles.find((r) => r.id === picked);
   const local = useSimilarProfiles(profile, cohorts);
+  const global = useMemo(
+    () =>
+      neighbourRows(answer)
+        .filter((r) => r.id !== profile.id)
+        .slice(0, LIMIT),
+    [answer, profile],
+  );
   const peers = useMemo(
-    () => similarShown(local.value, role?.id, profile, cohorts),
-    [local.value, role?.id, profile, cohorts],
+    () =>
+      similarShown(
+        local.value,
+        role?.id,
+        profile,
+        cohorts,
+        LIMIT,
+        global.map((r) => r.id),
+      ),
+    [local.value, role?.id, profile, cohorts, global],
   );
-  const global = neighbourRows(answer)
-    .filter((r) => r.id !== profile.id)
-    .slice(0, 8);
   const rawById = new Map((answer?.similar || []).map((r) => [r.id, r]));
-  const ranked = new Map(
-    peers.map((r, i) => [r.profile.id, { ...r, rank: i + 1 }]),
-  );
+  const ranked = new Map(peers.map((r) => [r.profile.id, r]));
   const all = [
     ...new Set([
-      ...peers.slice(0, 8).map((r) => r.profile.id),
+      ...peers.slice(0, LIMIT).map((r) => r.profile.id),
       ...global.map((r) => r.id),
     ]),
   ].map((id) => {
@@ -59,7 +71,7 @@ export default function PlayerSimilarity({ profile, cohorts }) {
       remote,
       club: local?.profile.teams?.join(" · ") || raw?.team?.name,
       who: local?.profile || remote,
-      both: !!remote && local?.rank <= 8,
+      both: !!remote && local?.rank <= LIMIT,
     };
   });
   if (!all.length)

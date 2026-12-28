@@ -19,6 +19,7 @@ COMMON = FORMS | {
 
 # Clubs that go by their initials in one source and by their name in the other (reviewed, 25 December 2026). Whole names only.
 INITIALS = {"TOGB": "Tot Ons Genoegen Berkel", "DOVO": "Door Ons Vrienden Opgericht", "AFC": "Amsterdamsche FC", "AFS": "AVS Futebol"}
+MIN_PREFIX = 4
 
 
 def _known(*names):
@@ -40,7 +41,7 @@ def alike(one, other):
     if a and a == b:
         return True
     a, b = ({w for w in words - COMMON if not w.isdigit()} for words in (a, b))
-    return any(x == y or (min(len(x), len(y)) >= 4 and (x.startswith(y) or y.startswith(x))) for x in a for y in b)
+    return any(x == y or (min(len(x), len(y)) >= MIN_PREFIX and (x.startswith(y) or y.startswith(x))) for x in a for y in b)
 
 
 def initials(one, other):
@@ -129,19 +130,53 @@ def _rank(one, other, strangers):
     return 3 if all(_any(holds, *pair) for pair in pairs) else 4 if near else None
 
 
+def _hints(match, prefixes):
+    """Every pair accepted by _rank shares at least one of these on the same side.
+
+    Equal or nested nonempty cores share a word. The distinctive words in alike survive
+    in the core too, and a prefix match shares at least four letters. Keep the original
+    label when folding leaves nothing so _same can still recognise it (e.g. 東京).
+    """
+    for side, (names, club) in enumerate(match["clubs"]):
+        if club is not None:
+            yield side, club
+        for name in names:
+            if name not in prefixes:
+                prefixes[name] = tuple(word[:MIN_PREFIX] for word in _core(name)) or (name,)
+            for prefix in prefixes[name]:
+                yield side, prefix
+
+
 def find(matches, others, taken=(), strangers=None):
     """{key of `matches`: key of `others`} of those that are one match. By names merely alike, only where neither has
     another candidate, and never one of `taken` (already told by its own key). `strangers`: between two rows of the source,
     the names its edition does not have yet; None between the source and Opta."""
+    if not matches or not others:
+        return {}
     days = defaultdict(list)
     for key, other in others.items():
         if other["day"]:
             days[other["day"].toordinal()].append(key)
+    indexes, prefixes = {}, {}
+
+    def candidates(one, day):
+        keys = days.get(day, ())
+        if len(keys) < 2:
+            return keys
+        if day not in indexes:
+            # Separate home and away so the index needn't retain a (side, hint) tuple for every entry.
+            index = indexes[day] = defaultdict(list), defaultdict(list)
+            for key in keys:
+                for side, hint in _hints(others[key], prefixes):
+                    index[side][hint].append(key)
+        return {key for side, hint in _hints(one, prefixes) for key in indexes[day][side].get(hint, ())}
+
     found, names = {}, {}
     for key, one in matches.items():
         if one["day"] is None:
             continue
-        ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in days.get(one["day"].toordinal() + shift, ())
+        day = one["day"].toordinal()
+        ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in candidates(one, day + shift)
                         if other != key and (rank := _rank(one, others[other], strangers)) is not None)
         if ranked and ranked[0][0] < 4:
             found[key] = ranked[0][2]

@@ -149,13 +149,14 @@ class WorkerNightWindowGatingTest(unittest.TestCase):
 
         # 1. Only FRA has a finished round & stale projection -> americas_east window sees nothing due!
         fra_match = [(10, 1001, 501, "J15", "finished", kickoff, 1, 2)]
-        conn_fra, _ = self._make_fake_conn(
+        conn_fra, queries = self._make_fake_conn(
             now=now, editions=editions, match_rows=fra_match, stale_proj_rows=[(2026, 10, "FRA")], daily_steps=[],
         )
         with patch.object(worker_mod, "due_seasons", return_value=[2026]) as mock_due, \
              patch.object(worker_mod, "elo_due", return_value=True) as mock_elo:
             reasons = worker_mod.daily_work_due(conn_fra, conn_fra, now, check_sources=False, schedule_windows=True)
         self.assertEqual(reasons, [])
+        self.assertEqual([args for sql, args in queries if "FROM core.matches m" in sql], [(2026, [20])])
         mock_due.assert_not_called()
         mock_elo.assert_not_called()
 

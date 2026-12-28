@@ -328,6 +328,33 @@ export const plainLeagueTable = (competition, tables, season) =>
       (row) => row.played === 2 * (tables[0].rows.length - 1),
     ));
 
+// Leagues of two conferences or two tournaments a year, whose finished seasons still have one table of all their clubs, and
+// what comes first between two clubs level on points (docs/audits/2026-12-28/FAILURE_MODES_PAST_OVERALL_TABLES.md).
+const WHOLE_SEASON_LEAGUES = {
+  l_0eg6C9: "wins",
+  l_3yVUAO: "wins",
+  l_3UiOcj: "difference",
+  l_45VZuL: "difference",
+};
+/** The one table of a finished season of these leagues, once every club has as many matches; null otherwise. */
+export function wholeSeasonTable(competition, tables) {
+  const first = WHOLE_SEASON_LEAGUES[competition.id];
+  const rows = tables?.length === 1 ? tables[0].rows : [];
+  if (!first || rows.length < 3) return null;
+  if (rows.some((row) => !row.played || row.played !== rows[0].played))
+    return null;
+  const ordered = [...rows].sort(
+    (a, b) =>
+      b.points - a.points || b[first] - a[first] || a.position - b.position,
+  );
+  return [
+    {
+      ...tables[0],
+      rows: ordered.map((row, i) => ({ ...row, position: i + 1 })),
+    },
+  ];
+}
+
 const STAGE_KEY = {
   regular: "competitions.phase.regular",
   playoffs: "competitions.phase.playoffs",
@@ -415,6 +442,8 @@ export function localizeStandingsGroup(name, t) {
     )
   ) {
     key = "competitions.splitGroup.europePlayoffs";
+  } else if (low === "regular season") {
+    key = "competitions.phase.regular";
   }
   if (key) {
     const translated = t(key);

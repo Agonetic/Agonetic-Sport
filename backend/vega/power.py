@@ -1588,8 +1588,42 @@ LEFT JOIN core.player_match_advanced a ON a.season_id = s.season_id AND a.match_
 LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team_id
 LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
 WHERE s.season_id = ANY(%s) AND s.minutes_played > 0 AND m.match_date >= %s AND m.match_date < %s"""
+# The same rows for a whole season (refresh_players). By key it takes some fifteen lookups a row, and asks each row's events three
+# times: 6.3 million pages for 179,000 rows. Here each table's season is read once and joined by hash, its events counted once
+# (SEASON_PLAN). The joins are made in the written order: the planner expects a hundred rows once the matches are joined, and
+# would then hold the whole season in memory at each join after them. The seasons are named table by table, or the other seasons'
+# partitions are read too. `day` is the match's.
+_EVENT_COUNT = re.compile(r"\(SELECT count\(\*\) FROM core\.match_events e.*?e\.period IS DISTINCT FROM 'penalties'\)", re.S)
+# random_page_cost: at production's 1.1 the planner walks each index, a page at a time; at 4 it reads the tables in groups.
+SEASON_PLAN = {"enable_nestloop": "off", "join_collapse_limit": "1", "random_page_cost": "4", "cursor_tuple_fraction": "1"}
+SEASON_MATCHES = """
+WITH marks AS MATERIALIZED (
+  SELECT e.season_id, e.match_id, e.player_id,
+    count(*) FILTER (WHERE e.event_type = 'goal' AND e.is_penalty AND e.is_own_goal IS NOT TRUE) AS penalties,
+    count(*) FILTER (WHERE e.event_type = 'red_card') AS reds,
+    count(*) FILTER (WHERE e.event_type = 'second_yellow') AS second_yellows
+  FROM core.match_events e
+  WHERE e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL
+    AND e.event_type IN ('goal', 'red_card', 'second_yellow') AND e.period IS DISTINCT FROM 'penalties'
+  GROUP BY 1, 2, 3)""" + _EVENT_COUNT.sub(
+    lambda _, names=iter(("penalties", "reds", "second_yellows")): f"coalesce(marks.{next(names)}, 0)", PLAYER_MATCHES.split("\nFROM core.")[0]) + """,
+  m.match_date AS day
+FROM core.player_match_stats s
+LEFT JOIN core.lineup_players lp ON lp.season_id = ANY(%(seasons)s) AND lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
+LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
+LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = ANY(%(seasons)s) AND ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
+LEFT JOIN core.player_match_advanced a ON a.season_id = ANY(%(seasons)s) AND a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
+LEFT JOIN marks ON marks.season_id = s.season_id AND marks.match_id = s.match_id AND marks.player_id = s.player_id
+LEFT JOIN core.lineups l ON l.season_id = ANY(%(seasons)s) AND l.season_id = s.season_id AND l.match_id = s.match_id AND l.team_id = s.team_id
+LEFT JOIN core.match_coverage mc ON mc.season_id = ANY(%(seasons)s) AND mc.season_id = s.season_id AND mc.match_id = s.match_id
+LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team_id
+JOIN core.teams t ON t.id = s.team_id
+JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
+JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
+WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0 AND m.match_date >= %(start)s AND m.match_date < %(end)s"""
 _KEPT = ("match_id", "player_id", "edition", "team_id", "position_id", "is_starter", "formation", "competition_id", "competition_season_id", "measured", "national",
-         "in_match")
+         "in_match", "day")
 # The statistics the source leaves blank at zero. A match of a few dozen players shows the
 # common ones whenever the source publishes them; the rare ones need the edition.
 # PC-3 (GH #401): include progressive_carries and progressive_passes so Opta matches that omit 0 carries
@@ -2322,9 +2356,13 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # 1. Read. Through a server-side cursor (it needs a transaction, a short one): the
     # year's rows are held once, as the dicts below, never a second time as the result.
     with conn.transaction():
+        for name, value in SEASON_PLAN.items():
+            conn.execute(f"SET LOCAL {name} = {value}")
         with conn.cursor(name="power_player_matches") as cur:
             cur.itersize = 2000  # rows a round trip: psycopg asks 100, 3,700 round trips for a season
-            cur.execute(PLAYER_MATCHES, ([season, season + 1], start, end))
+            cur.execute(SEASON_MATCHES, {"seasons": [season, season + 1], "start": start, "end": end})
+            for name in SEASON_PLAN:  # the cursor has its plan: the reads below choose theirs
+                conn.execute(f"SET LOCAL {name} TO DEFAULT")
             names = [d.name for d in cur.description]
             # A statistic is a float; a `real` one already is.
             counts = [d.name for d in cur.description if d.name not in _KEPT and d.type_code not in _FLOATS]
@@ -2335,6 +2373,8 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
                     if r[name] is not None:
                         r[name] = float(r[name])
                 rows.append(r)
+        # The sums below add the rows in this order: the last digit no longer depends on the plan the base chose.
+        rows.sort(key=lambda r: (r["edition"], r["day"], r["match_id"], r["player_id"]))
         # The leagues: measured or not, a top division or not (TIERS), a women's league or not.
         leagues = {league: (on_scale, is_top, women) for league, on_scale, is_top, women in conn.execute(
             """SELECT l.competition_id, l.linked, coalesce(l.tier, 1) = 1 AND l.universe = 'men', l.universe = 'women'

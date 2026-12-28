@@ -13,7 +13,7 @@ files = [f for f in sorted(root.glob("dashboard/frontend/public/i18n/**/*.json")
 if len(a) < 2: sys.exit(__doc__)
 def flat(x, p=()):
     for k, v in (x.items() if isinstance(x, dict) else enumerate(x)): yield from (flat(v, p + (k,)) if isinstance(v, (dict, list)) else [(p + (k,), v)])
-def dump(x, raw): return json.dumps(x, ensure_ascii=False, separators=(", ", ": ") if '": ' in raw[:400] else (",", ":"), indent=2 if raw.startswith("{\n") else None) + ("\n" if raw.endswith("\n") else "")
+def dump(x, raw): lines = raw.startswith("{\n"); return json.dumps(x, ensure_ascii=False, separators=(",", ": ") if lines else (", ", ": ") if '": ' in raw[:400] else (",", ":"), indent=2 if lines else None) + ("\n" if raw.endswith("\n") else "")
 new = dict(x.split("=", 1) for x in a[2:] if "=" in x); n = 0
 for f in files:
     raw = f.read_text(); x = json.loads(raw); lang = f.stem if len(f.stem) <= 5 else f.parent.name; hit = [(k, v) for k, v in flat(x) if (re.search(a[1], str(v), re.I) or re.search(a[1], ".".join(map(str, k)), re.I) if a[0] == "find" else ".".join(map(str, k)) == a[1])]

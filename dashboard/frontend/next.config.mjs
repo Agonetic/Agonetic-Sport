@@ -56,7 +56,6 @@ const config = {
       "/api/cup-snapshot",
       "/api/league-history",
       "/api/club-facts",
-      "/api/club-links",
       "/api/player-market-values",
     ];
     return [

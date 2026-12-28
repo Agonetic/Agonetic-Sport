@@ -2530,6 +2530,82 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(worker_mod.daily_work_due(self.db, self.db, now, check_sources=False), [])
             self.assertIn("award due", worker_mod.daily_work_due(self.db, self.db, now + timedelta(minutes=35), check_sources=False))
 
+    def test_W11_regional_fixture_and_round_state_reads(self):
+        from vega import rounds, worker as worker_mod
+
+        # A finished match and its unlabelled peer hold the Saudi round open. The
+        # other leagues need work, and must stay out of both regional reads.
+        now = datetime(2031, 2, 25, 23, 5, tzinfo=timezone.utc)
+        x = self.db.execute
+        x("""INSERT INTO core.seasons(id,label) VALUES (2029,'2029/2030'),(2030,'2030/2031');
+             INSERT INTO core.countries(code) VALUES ('KSA'),('FRA') ON CONFLICT DO NOTHING;
+             INSERT INTO core.competitions(id,name,kind,country_code)
+               SELECT i,'League '||i,'league',CASE WHEN i=1 THEN 'KSA' ELSE 'FRA' END FROM generate_series(1,48) i;
+             INSERT INTO core.competition_seasons(id,competition_id,season_id)
+               SELECT 40000+i,i,2030 FROM generate_series(1,48) i;
+             INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (30001,1,2029);
+             INSERT INTO core.teams(id,name) SELECT i,'Team '||i FROM generate_series(1,4) i;
+             INSERT INTO agg.power_runs(id,kind,season_id,method_version,status,started_at,finished_at)
+               VALUES (1,'players',2030,'test','published','2031-02-25 16:00Z','2031-02-25 16:01Z');
+             INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id)
+               SELECT i,1500,1500,4,1,true,1 FROM generate_series(1,48) i;
+             INSERT INTO core.rounds(id,competition_season_id,name)
+               SELECT i,40000+i,'Week 1' FROM generate_series(1,48) i;
+             INSERT INTO core.rounds(id,competition_season_id,name,stage) VALUES (49,40001,'Final','final');
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,
+                                      home_score,away_score,kickoff_at,round_id)
+               SELECT i,40000+i,2030,'pitchapi','finished',1,2,2,1,'2031-02-25 10:00Z',i FROM generate_series(1,48) i;
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,
+                                      match_date,round_id)
+               VALUES (49,40001,2030,'pitchapi','not_started',3,4,'2031-02-26',NULL),
+                      (50,40001,2030,'pitchapi','not_started',1,2,'2031-03-26',49);
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,kickoff_at)
+               SELECT 100+i,40002+i%47,2030,'pitchapi','not_started','2031-03-01 14:00Z' FROM generate_series(1,9400) i;
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,kickoff_at)
+               VALUES (51,30001,2029,'pitchapi','not_started','2030-03-01 14:00Z');
+             INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,round_id,label,window_start,
+                                           window_end,matches,played,excused,last_match_at,status)
+               SELECT competition_season_id,'r'||round_id,season_id,round_id,'Week 1',kickoff_at,kickoff_at,
+                      1,1,0,kickoff_at,'open' FROM core.matches WHERE id BETWEEN 2 AND 48;
+             ANALYZE core.matches; ANALYZE core.competition_seasons; ANALYZE core.rounds; ANALYZE agg.league_levels""")
+
+        with connect_local(DSN) as calc:
+            calc.execute("SET ROLE vega_calc")
+            calc.execute("SET work_mem = '32MB'")
+            calc.execute("SET random_page_cost = 1.1")
+            due, refresh, global_due = (unittest.mock.Mock(wraps=calc) for _ in range(3))
+            self.assertEqual(worker_mod.daily_work_due(self.db, calc, now, schedule_windows=True), ["rounds"])
+            self.assertEqual(rounds.refresh(calc, 2030, now, editions=[40001]), set())
+            version = "SELECT xmin::text, * FROM agg.league_rounds ORDER BY competition_season_id, round_key"
+            before = x(version).fetchall()
+            self.assertEqual(x("""SELECT round_key,status,played,label,window_start,window_end
+                                    FROM agg.league_rounds WHERE competition_season_id=40001""").fetchall(),
+                             [("r1", "open", 1, "Week 1", now.replace(hour=10, minute=0), now.replace(hour=10, minute=0))])
+            self.assertEqual(worker_mod.daily_work_due(self.db, due, now, schedule_windows=True), [])
+            self.assertEqual(rounds.refresh(refresh, 2030, now, editions=[30001, 40001]), set())
+            self.assertEqual(x(version).fetchall(), before)
+            self.assertEqual(worker_mod.rounds_due(global_due, now), [2030])
+
+            def read(conn, source):
+                (call,) = [c for c in conn.execute.call_args_list if source in c.args[0]]
+                return call.args
+
+            for source, expected in (("FROM core.matches m", 2), ("FROM agg.league_rounds WHERE", 1)):
+                whole, params = read(global_due, source)
+                for conn in (due, refresh):
+                    with self.subTest(source=source, operation="check" if conn is due else "refresh"):
+                        query, args = read(conn, source)
+                        diff = calc.execute(f"""WITH season AS ({whole}), actual AS ({query}),
+                              expected AS (SELECT * FROM season WHERE competition_season_id = 40001)
+                            (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)""",
+                                            (*params, *args))
+                        self.assertEqual(diff.rowcount, 0)
+                        plan = calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+                        self.assertEqual(plan["Temp Written Blocks"], 0)
+                        self.assertEqual(plan["Actual Rows"], expected)
+                        if source == "FROM core.matches m":
+                            self.assertIn("matches_competition_kickoff", str(plan))
+
     def test_W11_daily_work_due_detects_time_driven_round_closure_and_respects_backoff(self):
         from vega import rounds, worker as worker_mod
 

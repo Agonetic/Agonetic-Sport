@@ -495,6 +495,7 @@ export default {
   "competitions.splitGroup.relegationPlayoffs": "Группа вылета",
   "competitions.splitGroup.europePlayoffs": "Еврокубковая группа",
   "competitions.splitGroup.group": "Группа {name}",
+  "competitions.halvedPoints": "Очки первого этапа разделены пополам",
   "competitions.standingsTempUnavailable": "Таблица временно недоступна.",
   "competitions.noSeasonStandings": "Для этого сезона таблица недоступна.",
   "competitions.standingsUnavailableNow":

@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import forecast, inplay
@@ -97,6 +98,87 @@ class StepsTest(unittest.TestCase):
         self.assertIsNone(inplay.match_events(rows, 7, 3, 1))
         self.assertIsNone(inplay.match_events(rows[:1], 7, 2, 1))
         self.assertEqual(inplay.match_events([], 7, 0, 0), [])
+
+    def test_fit_probabilities_match_the_individual_curves_exactly(self):
+        # (home rate, away rate, score difference, home reds, away reds)
+        states = [(1.37, 0.81, 1, 0, 0), (0.95, 1.65, -2, 1, 0), (1.2, 0.9, 0, 0, 1),
+                  (2.7, 0.7, 11, 3, 0), (0.7, 2.7, -11, 0, 4), (0., 0., 1, 1, 2),
+                  (90., 80., -8, 2, 2), (80., 90., 8, 0, 0)]
+        for profile in (MODEL["profile"], [0.] * 6 + [1.], [0.] * 5 + [1., 0.]):
+            model = {**MODEL, "profile": profile, "ahead": 0.85, "behind": 1.15}
+            for minute in (59, 60, 75, 85, 90):
+                expected = {(h, a, d, rh, ra): inplay.ctmc_outcome(h, a, minute, max(d, 0), max(-d, 0), rh, ra, model)
+                            for h, a, d, rh, ra in states}
+                self.assertEqual(inplay._ctmc_fit_outcomes(minute, states, model), expected)
+
+    def test_fit_uses_the_scalar_curve_for_a_few_distinct_states(self):
+        # A large number of observations can still describe a single rounded state.
+        rows = [(1.371 + 0.003 * (i % 2), 0.81, [(80, 0, "goal", "away")] + [(90, 2, "goal", "home")] * (i % 3 == 0))
+                for i in range(inplay.STATE_MIN_CASES)]
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        with patch.object(inplay, "_ctmc_fit_outcomes", side_effect=AssertionError("unnecessary NumPy import")), \
+                patch.object(inplay, "ctmc_outcome", wraps=inplay.ctmc_outcome) as curve:
+            self.assertEqual(inplay.fit_state(rows, model), (0.6, 1.4))
+        self.assertEqual(curve.call_count, len(inplay.STATE_TILTS))
+        self.assertEqual(curve.call_args.args[:7], (1.37, 0.81, 85, 0, 1, 0, 0))
+
+    def test_fit_counts_remaining_minutes_across_all_states_before_batching(self):
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        # A lead lasting through minute 60, 75 or all three checkpoints, respectively.
+        for goal, equalizer, limit in ((55, 70, 2), (70, 80, 4), (55, 88, 1)):
+            events = [(goal, 0, "goal", "away"), (equalizer, 0, "goal", "home")]
+            for count in (limit, limit + 1):
+                rows = [(1.37 + 0.01 * (i % count), 0.81, events) for i in range(inplay.STATE_MIN_CASES)]
+                with self.subTest(goal=goal, equalizer=equalizer, count=count), patch.object(inplay, "STATE_TILTS", [0.]), \
+                        patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
+                    inplay.fit_state(rows, model)
+                    self.assertEqual(batch.called, count > limit)
+
+    def test_fit_batches_rounded_states_but_counts_every_result(self):
+        # Only the 85th minute qualifies, but some matches end in a draw.
+        rows = [(1.37 + 0.01 * (i % 10), 0.81, [(80, 0, "goal", "away")] + [(90, 2, "goal", "home")] * (i % 3 == 0))
+                for i in range(inplay.STATE_MIN_CASES)]
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        with patch.object(inplay, "_ctmc_propagate", side_effect=AssertionError("scalar restart for each whistle")):
+            self.assertEqual(inplay.fit_state(rows[:-1], model), (1., 1.))
+            self.assertEqual(inplay.fit_state(rows, model), (0.6, 1.4))
+            # With no goals left all tilts tie. The smallest wins even if tested last.
+            with patch.object(inplay, "STATE_TILTS", [0.35, 0.2, 0.1, 0.]):
+                self.assertEqual(inplay.fit_state(rows, {**model, "profile": [1.] + [0.] * 6}), (1., 1.))
+
+    def test_fit_keeps_loss_order_across_scalar_and_batch_boundary(self):
+        # Alternate both score caps and a late comeback. Repeated states keep their original result order.
+        model = {**MODEL, "version": inplay.MODEL_VERSION}
+        trial = {**model, "ahead": 0.75, "behind": 1.25}
+        for count in (8, 9):
+            scores = [11, -11, 1, -2, 3, -1, 5, -6, 8][:count]
+            outcomes = {d: inplay.ctmc_outcome(1.37, 0.81, 85, max(d, 0), max(-d, 0), 0, 0, trial) for d in scores}
+            rows, expected = [], []
+            for i in range(inplay.STATE_MIN_CASES):
+                d = scores[i % count]
+                events = [(80, 0, "goal", "home" if d > 0 else "away")] * abs(d)
+                if d == 1 and i % 7 == 0:
+                    events.append((90, 2, "goal", "away"))
+                    result = 1
+                else:
+                    result = 0 if d > 0 else 2
+                rows.append((1.37, 0.81, events))
+                expected.append(max(outcomes[d][result], 1e-9))
+            with patch.object(inplay, "STATE_TILTS", [0.25]), patch.object(inplay, "log", wraps=inplay.log) as logged, \
+                    patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
+                self.assertEqual(inplay.fit_state(rows, model), (0.75, 1.25))
+            self.assertEqual([call.args[0] for call in logged.call_args_list], expected)
+            self.assertEqual(batch.call_count, int(count > 8))
+
+    def test_fit_bounds_matrix_width_and_computes_each_distinct_state_once(self):
+        events = [(80, 0, "goal", "away")]
+        rows = [(1 + i / 100, 1 + j / 100, events) for i in range(50) for j in range(30)]
+        rows += [(1.001, 1.001, events)] * 100
+        with patch.object(inplay, "STATE_TILTS", [0.]), patch.object(inplay, "_ctmc_fit_outcomes", wraps=inplay._ctmc_fit_outcomes) as batch:
+            inplay.fit_state(rows, {**MODEL, "version": inplay.MODEL_VERSION})
+        widths = [len(call.args[1]) for call in batch.call_args_list]
+        self.assertEqual(sum(widths), 1500)
+        self.assertLessEqual(max(widths), 1024)
 
     def test_the_fit_finds_what_being_ahead_or_behind_changes(self):
         from math import exp

@@ -264,18 +264,27 @@ FROM ops.native_squad_memberships WHERE observed_at=%s
 """
 
 
+def seasons_played(first, last):
+    """Every season a match between two days can belong to, the latest first.
+
+    A calendar-year league files its matches under the year itself, and a season
+    crossing New Year under the year before, until the end of June.
+    """
+    return list(range(last.year, first.year - 2, -1))
+
+
 def _lineups(conn, as_of, limit):
     """Independent lineup sources on a bounded set of dual-key fixtures."""
-    sid = as_of.year - int(as_of.month < 7)
+    since = as_of - timedelta(days=60)
     ids = [r[0] for r in conn.execute("""
         SELECT m.id FROM core.matches m
-        WHERE m.season_id=%s::smallint AND m.match_date BETWEEN %s AND %s AND m.status='finished'
+        WHERE m.season_id=ANY(%s::smallint[]) AND m.match_date BETWEEN %s AND %s AND m.status='finished'
           AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
                       AND p.entity_id=m.id AND p.provider='pitchapi' AND p.is_current)
           AND EXISTS (SELECT 1 FROM core.provider_ids o WHERE o.entity_type='match'
                       AND o.entity_id=m.id AND o.provider='opta' AND o.is_current)
         ORDER BY m.match_date DESC,m.id DESC LIMIT %s
-        """, (sid, as_of - timedelta(days=60), as_of, limit))]
+        """, (seasons_played(since, as_of), since, as_of, limit))]
     evidence = defaultdict(set)
     games = set()
     for mid, tid, pid, shirt in independent_lineup_rows(conn, ids):

@@ -217,7 +217,7 @@ def report(state):
             if r["pre"] and all(r["pre"].get(k) for k in needed)
         ]
         outcome = under if reference.endswith("_over") else trial.winner
-        row = trial.summarize(rows, "pre", name, reference, outcome)
+        row = trial.summarize(rows, name, reference, outcome)
         results.append(dict(row, reference=reference))
     return results
 

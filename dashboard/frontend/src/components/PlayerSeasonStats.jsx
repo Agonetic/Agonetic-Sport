@@ -363,6 +363,7 @@ export default function PlayerSeasonStats({ id, season }) {
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     seasonReady,
+    { publication: compactGeneration(f.manifest) },
   );
   const groups = useMemo(
     () =>
@@ -436,6 +437,7 @@ function PerformanceRows({
         signal,
       }),
     fixtureEnabled,
+    { publication: compactGeneration(f.manifest) },
   );
   const detail = useMemo(
     () =>
@@ -496,6 +498,7 @@ function PerformanceRows({
     ({ signal }) =>
       loadDisciplineByMatch(f.client, nativeMatches, id, { signal }),
     disciplineEnabled,
+    { publication: compactGeneration(f.manifest) },
   );
   return (
     <>
@@ -588,6 +591,7 @@ export function PlayerPerformanceStats({ id, children }) {
       return { index, seasons: playerHistorySeasons(index, id) };
     },
     Boolean(f.manifest && id),
+    { publication: compactGeneration(f.manifest) },
   );
   const competition = params.get("performanceCompetition") || "all";
   const nationsLeagueLabel = td("nation.comp.nationsLeague");
@@ -659,6 +663,7 @@ export function PlayerPerformanceStats({ id, children }) {
           ),
       }),
     Boolean(validCompetition && season && (season !== "all" || routing.value)),
+    { publication: compactGeneration(f.manifest) },
   );
   const selectSeason = (value) => {
     const url = new URL(window.location.href);

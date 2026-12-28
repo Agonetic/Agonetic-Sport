@@ -91,6 +91,69 @@ class Names(unittest.TestCase):
             self.assertFalse(same_match.holds("Home 3", other), other)
 
 
+class Finding(unittest.TestCase):
+    """The shortlist for a busy matchday must keep every way of recognising a tie."""
+
+    @staticmethod
+    def game(home, away, shift=0, ids=(None, None)):
+        return {"day": date(2028, 2, 29) + timedelta(days=shift), "score": (1, 0),
+                "clubs": [(set(names) if isinstance(names, tuple) else {names}, ident) for names, ident in zip((home, away), ids)]}
+
+    def test_only_rank_related_ties_in_a_full_round(self):
+        games = {i: self.game(f"FC {1000 + i}", f"SV {2000 + i}") for i in range(32)}
+        stored = {i + 32: self.game(str(1000 + i), str(2000 + i)) for i in games}
+        with patch.object(same_match, "_rank", wraps=same_match._rank) as rank:
+            self.assertEqual(same_match.find(games, stored), {i: i + 32 for i in games})
+        self.assertEqual(rank.call_count, len(games))
+
+    def test_one_side_can_be_enough_even_without_a_word_in_common(self):
+        games = {1: self.game("東京", "East"), 2: self.game("North", "South", ids=(None, 0)),
+                 3: self.game(("Old", "Łódź"), "West"), 4: self.game("", "Unknown")}
+        stored = {5: self.game("東京", "Uno", 1), 6: self.game("Dos", "Tres", -1, ids=(None, 0)),
+                  7: self.game("Łódź FC", "Cuatro"), 8: self.game("", "Cinco"),
+                  9: self.game("Seis", "Siete", 1), 10: self.game("Ocho", "Nueve", -1)}
+        self.assertEqual(same_match.find(games, stored), {1: 5, 2: 6, 3: 7, 4: 8})
+
+    def test_weak_names_need_one_unclaimed_choice_on_both_sides(self):
+        file = self.game("Czechia", "Bristol Utd")
+        base = self.game("Czech Republic", "Bristol United")
+        stored = {3: base, 4: self.game("Wales", "Barnet"), 5: self.game("Czech Republic", "Bristol United", 2)}
+        self.assertEqual(same_match.find({1: file}, stored), {1: 3})
+        self.assertEqual(same_match.find({1: file}, stored, {3}), {})
+        self.assertEqual(same_match.find({1: file, 2: file}, stored), {})
+        self.assertEqual(same_match.find({1: file, 2: base}, stored), {2: 3})
+        stored[6] = self.game("Czech Republic", "Bristol United", -1)
+        self.assertEqual(same_match.find({1: file}, stored), {})
+
+    def test_shortlist_keeps_every_ranked_pair_even_the_runners_up(self):
+        labels = ("", "東京", "FC", "FC FC", "123", "123 FC", "Bodø", "Bodo", "ACV", "ACV Assen",
+                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2")
+        # Repeat the label on both sides so an unrelated opponent can't mask a missing hint.
+        games = [self.game(label, label) for label in labels]
+        games.extend([self.game("ACV", "Czechia", -1), self.game("ACV", "Czech Republic"),
+                      self.game((), "Away", ids=(0, None)), self.game("Home", (), 1, ids=(0, None)),
+                      self.game("Czechia", "東京", -1), dict(self.game("Czech Republic", "東京"), score=None),
+                      dict(self.game("Zwal", "ACV", 1), score=(2, 1)), dict(self.game("Zwaluw", "ACV Assen"), score=(1, 1)),
+                      self.game("", "Spare", 1)])
+        rows = {i: dict(game, key=i) for i, game in enumerate(games)}
+        rank = same_match._rank
+
+        def record(one, other, strangers):
+            value = rank(one, other, strangers)
+            if value is not None:
+                seen.append((one["key"], other["key"], value))
+            return value
+
+        for strangers in (None, set(), {"Czech Republic"}):
+            expected = [(i, j, value) for i, a in rows.items() for j, b in rows.items()
+                        if i != j and abs((a["day"] - b["day"]).days) <= 1 and (value := rank(a, b, strangers)) is not None]
+            self.assertEqual({value for _, _, value in expected}, set(range(5)))
+            seen = []
+            with patch.object(same_match, "_rank", record):
+                same_match.find(rows, rows, set(rows), strangers)
+            self.assertCountEqual(seen, expected)
+
+
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class Base(unittest.TestCase):
     STATE = "SELECT id, revision, xmin::text FROM core.matches ORDER BY id"

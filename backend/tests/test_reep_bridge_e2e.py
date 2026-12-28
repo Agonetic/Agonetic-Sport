@@ -1268,7 +1268,7 @@ class ReepBridgeE2ETest(unittest.TestCase):
                    VALUES (%s, 2025, '2025-11-26', 'finished', %s, %s, 1, 0, 'openfootball') RETURNING id""",
                 (ed_arc, t_arc_a, t_arc_b),
             ).fetchone()[0]
-            # Protected open_matchday match (id = 8049 in open_matchday_restore.IDS!)
+            # Protected open_matchday match (id = 8049 in open_matchday_history.WITHDRAWN_IDS)
             m_omd = self.db.execute(
                 """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, status, home_team_id, away_team_id, home_score, away_score, source)
                    VALUES (8049, %s, 2025, '2025-11-26', 'finished', %s, %s, 0, 0, 'open_matchday') RETURNING id""",

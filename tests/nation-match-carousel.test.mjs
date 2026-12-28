@@ -66,6 +66,50 @@ test("the archived copy of a collected match is dropped; a played match only", (
   assert.equal(all.length, 8);
 });
 
+test("an ambiguous copy replaces the first twin in place and moves its date window", () => {
+  const away = { name: "Côte d’Ivoire" };
+  const first = game("2028-07-03", ES, away, 2, 1);
+  const second = game("2028-07-01", ES, away, 2, 1);
+  const sameDay = game("2028-07-02", ES, team("Japan"), 1, 0);
+  const linked = game("2028-07-02", away, ES, 1, 2, { id: "m_linked" });
+  const later = game("2028-07-04", ES, away, 0, 0);
+  // The next copy still meets the linked game first, even though its date matches the second exactly.
+  const matches = [first, second, sameDay, linked, { ...second, id: "m_copy" }, later];
+  const cards = matchCarousel({ matches }).flatMap((group) => group.matches);
+  assert.deepEqual(cards, [later, linked, sameDay, second]);
+  assert.equal(cards[1], linked);
+});
+
+test("a tournament on the exact day wins, then the previous day, then the next", () => {
+  const played = game("2028-07-02", ES, team("Japan"), 1, 0);
+  const run = (date) => ({ label: date, games: [{ ...played, date }] });
+  const before = run("2028-07-01");
+  const after = run("2028-07-03");
+  const exact = run(played.date);
+  const label = (...tournaments) => matchCarousel({ matches: [played], tournaments })[0].label;
+  assert.equal(label(before, exact, after), exact.label);
+  assert.equal(label(after, before), before.label);
+  assert.equal(label(after), after.label);
+});
+
+test("building a long history reads opponent identities a bounded number of times per match", () => {
+  let reads = 0;
+  const matches = Array.from({ length: 96 }, (_, i) => {
+    const opponent = {
+      get id() {
+        reads++;
+        return i + 1;
+      },
+    };
+    const date = new Date(Date.UTC(2028, 0, 1 + 4 * i)).toISOString().slice(0, 10);
+    return game(date, ES, opponent, 1, 0);
+  });
+  const cards = matchCarousel({ matches }).flatMap((group) => group.matches);
+  assert.equal(cards.length, matches.length);
+  // Allow the three tournament-day lookups, but no scan of unrelated pairs.
+  assert.ok(reads <= matches.length * 5, `${reads} opponent reads for ${matches.length} matches`);
+});
+
 test("each group has a stable key; an empty nation has no group", () => {
   const groups = matchCarousel(nation);
   assert.equal(new Set(groups.map((g) => g.key)).size, groups.length);

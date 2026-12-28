@@ -1598,7 +1598,7 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "backend/vega/power.py": {
         "W2": ("f718eae05e64e008",),  # write_grade_exclusions
-        "W5": ("993fece8fc69df68",),  # PLAYER_MATCHES
+        "W5": ("993fece8fc69df68", "be4252807639341e"),  # PLAYER_MATCHES, SEASON_MATCHES (joined by hash: no probe)
     },
     "backend/vega/probable.py": {"W5": ("9b4e35e8063de0f0",)},  # SHEETS_BY_SEASON
     "backend/vega/scope.py": {"W3": ("8ee616f232a32713",)},  # purge

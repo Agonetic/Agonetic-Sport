@@ -208,6 +208,8 @@
 
 .favorites-rows {
   display: grid;
+  /* Let the browser reuse the rows' paint while the list name changes. */
+  isolation: isolate;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 28px;
   row-gap: 0;

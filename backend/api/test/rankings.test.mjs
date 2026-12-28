@@ -4,10 +4,7 @@ import assert from "node:assert/strict";
 import { context, counting, get, skip } from "./context.mjs";
 import { comingMatches, consensusOdds, cupFormat, cupStages, groupsByTeam, levelReason, levelsByTeam, LIVE_SQL, powerRow, provisionalReason, roundOpponents, roundRace } from "../src/routes/rankings.mjs";
 
-test("club links and a club's UEFA ranking history", { skip }, async () => {
-  const links = (await get("/api/club-links?club=t_aaaaa1")).body;
-  assert.deepEqual(links, { links: { t_aaaaa1: { clubName: "Olympique Été", countryCode: "FRA", entityId: "uefa:52747", method: "reviewed-alias-and-country", rankingName: "Olympique Ete" } } });
-  assert.deepEqual((await get("/api/club-links?club=t_aaaaa2")).body, { links: {} });
+test("a club's UEFA ranking history", { skip }, async () => {
   const history = (await get("/api/rankings/club?club=t_aaaaa1")).body;
   assert.equal(history.rows.length, 1);
   assert.deepEqual(history.rows[0].edition, {
@@ -33,16 +30,6 @@ test("UEFA associations of a year, with their season points", { skip }, async ()
   }]);
   assert.equal((await get("/api/rankings/associations?year=2020")).response.status, 404);
   assert.equal((await get("/api/rankings/associations")).response.status, 400);
-});
-
-test("ranking index and editions", { skip }, async () => {
-  const index = (await get("/api/rankings/index")).body;
-  assert.deepEqual(index.editions.map((e) => [e.kind, e.edition]), [["uefa-clubs", "2026"], ["uefa-associations", "2026"], ["fifa-men", "2025-09-18"]]);
-  assert.deepEqual(index.clubMapping, { linked: 1 });
-  const fifa = (await get("/api/rankings/edition?kind=fifa-men&edition=2025-09-18")).body;
-  assert.deepEqual(fifa.rows, [{ entityId: "fifa:43946", entityName: "France", countryCode: "FRA", position: 2, points: 1870, previousPosition: 1, imageUrl: null, confederation: "UEFA" }]);
-  assert.equal((await get("/api/rankings/edition?kind=fifa-men&edition=bad")).response.status, 400);
-  assert.equal((await get("/api/rankings/edition?kind=fifa-men&edition=2025-09-18.fifa")).response.status, 400); // no source in a key
 });
 
 test("why a level's rank is provisional: the minutes bar, the unmeasured league, then the keeper without goals prevented", () => {
@@ -144,30 +131,7 @@ test("60q: the Ballon d'Or race on the level (Score Agonetic v9.1 and the three 
     assert.equal((await get("/api/rankings/award/player" + bad)).response.status, 400, bad);
 });
 
-test("60s: the v8 race's read is unchanged beside the new race", { skip }, async () => {
-  // FAILURE_MODES §60, 60s: /api/rankings/power?kind=players serves the v8 ranking, not the new race's rows or scores.
-  const { response, body } = await get("/api/rankings/power?kind=players&season=2025/2026");
-  assert.equal(response.status, 200);
-  assert.equal(body.method.version, "power-ranking-v3");
-  assert.deepEqual(body.rows.map((r) => [r.rank, r.playerId, r.score, r.index]), [[1, "p_aaaab1", 87.5, 1.4], [2, "p_aaaab4", 50, 0]]);
-  for (const row of body.rows) for (const key of ["individual", "collective", "fairPlay", "level"]) assert.ok(!(key in row), key);
-  const award = await get("/api/rankings/award?season=2025/2026");
-  assert.equal(award.response.status, 200);
-  assert.notDeepEqual(award.body.rows.map((r) => r.score), body.rows.map((r) => r.score));
-});
-
-test("power rankings of players and clubs for a season", { skip }, async () => {
-  const { response, body } = await get("/api/rankings/power?kind=players&season=2025/2026");
-  assert.equal(response.status, 200);
-  assert.deepEqual([body.season, body.kind, body.method.version], ["2025/2026", "players", "power-ranking-v3"]);
-  assert.deepEqual(body.rows.map((r) => [r.rank, r.playerId, r.position, r.score]), [[1, "p_aaaab1", "Avant-centre", 87.5], [2, "p_aaaab4", "Ailier / milieu offensif", 50]]);
-  // The race numbers its players; each keeps his rank among every ranked player, his index and the two parts of his total.
-  assert.deepEqual(body.rows.map((r) => [r.powerRank, r.index, r.contribution, r.ownContribution, r.clubLevel]), [[1, 1.4, 4.2, 3, 1.2], [2, 0, 1.1, 1.3, -0.2]]);
-  assert.deepEqual(Object.keys(body.rows[0]).slice(0, 8), ["rank", "playerId", "name", "imageUrl", "teamId", "team", "teamImageUrl", "position"]);
-  // More than one score: the season by block and by role.
-  assert.deepEqual(body.rows[0].blocks.finishing, { contribution: 3.1, percentile: 95 });
-  assert.deepEqual(body.rows[0].roles.map((r) => [r.role, r.minutes]), [["centre_forward", 200], ["winger", 60]]);
-  assert.deepEqual([body.rows[1].blocks, body.rows[1].roles], [{}, []]);
+test("the clubs' power ranking of a season, the leagues' levels, a match's grades and a league's rounds", { skip }, async () => {
   const clubs = (await get("/api/rankings/power?kind=clubs&season=2025/2026")).body;
   // The four Ligue 1 clubs, and the four clubs of the German cup's sample (one Elo for every match,
   // VI-21): a club no PitchAPI league holds is ranked too, from its country's cup clubs' level.
@@ -208,26 +172,6 @@ test("power rankings of players and clubs for a season", { skip }, async () => {
   assert.equal(levels.onScale, levels.leagues.filter((l) => l.onScale).length);
   assert.ok(levels.leagues.some((l) => l.seasons.length > 0));
   assert.equal((await get("/api/rankings/leagues?season=2025/2026")).response.status, 400);
-  // One player's ranking, for his page: the object of the player reads and the ranked players of his role.
-  const own = (await get("/api/rankings/power/player?season=2025/2026&player=p_aaaab1")).body;
-  assert.deepEqual([own.season, own.player.id, own.player.score, own.player.role, own.player.position, own.player.roleRank, own.player.roleCount],
-    ["2025/2026", "p_aaaab1", 87.5, "centre_forward", "Avant-centre", 1, 1]);
-  assert.deepEqual(own.player.blocks.finishing, { contribution: 3.1, percentile: 95 });
-  assert.deepEqual([own.player.universe, own.player.provisionalReason], ["men", null]);
-  assert.equal((await get("/api/rankings/power/player?season=2025/2026&player=p_zzzzz9")).response.status, 404);
-  // A season the player is not ranked in (the seed ranks only p_aaaab1 in 2024/2025, for his rate over two seasons).
-  assert.equal((await get("/api/rankings/power/player?season=2024/2025&player=p_aaaab4")).response.status, 404);
-  assert.equal((await get("/api/rankings/power/player?season=2025/2026&player=aaaab1")).response.status, 400);
-  // His Agonetic score season by season, oldest first (the player page's index history).
-  const history = (await get("/api/rankings/power/history?player=p_aaaab1")).body;
-  assert.equal(history.id, "p_aaaab1");
-  assert.deepEqual(history.seasons.map((r) => r.season), [...history.seasons.map((r) => r.season)].sort());
-  assert.deepEqual(Object.keys(history.seasons.at(-1)), ["season", "score", "rank", "roleRank", "position", "team", "minutes", "matches", "provisional"]);
-  assert.deepEqual([history.seasons.at(-1).season, history.seasons.at(-1).score, history.seasons.at(-1).position], ["2025/2026", 87.5, "Avant-centre"]);
-  assert.equal((await get("/api/rankings/power/history?player=p_zzzzz9")).response.status, 404);
-  assert.equal((await get("/api/rankings/power/history?player=aaaab1")).response.status, 400);
-  assert.equal((await get("/api/rankings/power/history")).response.status, 400);
-  assert.equal((await get("/api/rankings/power/history?player=p_aaaab1&season=2025/2026")).response.status, 400);
   // A match's grades: how exceptional for his role, whatever his season; ranked among those shown.
   const graded = (await get("/api/rankings/match?match=m_aaaaa1")).body;
   assert.deepEqual(graded.grades.map((g) => [g.playerId, g.minutes, g.grade, g.rank]), [
@@ -239,8 +183,6 @@ test("power rankings of players and clubs for a season", { skip }, async () => {
   assert.equal((await get("/api/rankings/match?match=m_aaaaa6")).response.status, 404);
   assert.equal((await get("/api/rankings/match?match=aaaaa1")).response.status, 400);
   assert.equal((await get("/api/rankings/match?match=m_aaaaa1&x=1")).response.status, 400);
-  assert.equal((await get("/api/rankings/power/player?season=2025/2026")).response.status, 400);
-  assert.equal((await get("/api/rankings/power?kind=players&season=2025/2026&limit=1")).body.rows.length, 1);
   // A league's matchweeks: in order, the latest closed one; a closed round's Team of the Round and the race after it.
   const weeks = (await get("/api/rankings/rounds?competition=l_3FJFUl&season=2025/2026")).body;
   assert.deepEqual([weeks.latest, weeks.rounds.map((r) => [r.key, r.status, r.played])], ["r1", [["r1", "closed", 2], ["w2025-09-02", "open", 1]]]);
@@ -271,22 +213,16 @@ test("power rankings of players and clubs for a season", { skip }, async () => {
   // What became of a league's clubs: none for an edition the base holds no next season of.
   assert.deepEqual((await get("/api/rankings/fates?competition=l_3FJFUl&season=2025/2026")).body.teams, {});
   assert.equal((await get("/api/rankings/fates?competition=l_3FJFUl&season=1999/2000")).response.status, 404);
-  // The whole ranking (the Power Ranking page): every ranked player of the universe, a page at a time, by role if asked.
-  const whole = (await get("/api/rankings/power?kind=players&season=2025/2026&scope=all&limit=1")).body;
-  assert.deepEqual([whole.total, whole.page, whole.universe, whole.rows.map((r) => [r.rank, r.playerId, r.provisionalReason])], [2, 1, "men", [[1, "p_aaaab1", null]]]);
-  assert.deepEqual((await get("/api/rankings/power?kind=players&season=2025/2026&scope=all&limit=1&page=2")).body.rows.map((r) => r.playerId), ["p_aaaab4"]);
-  const wingers = (await get("/api/rankings/power?kind=players&season=2025/2026&scope=all&role=winger")).body;
-  assert.deepEqual([wingers.total, wingers.rows.map((r) => [r.playerId, r.roleRank])], [1, [["p_aaaab4", 1]]]);
-  assert.equal((await get("/api/rankings/power?kind=players&season=2025/2026&scope=all&universe=women")).response.status, 404);
-  assert.equal((await get("/api/rankings/power?kind=players&season=2025/2026&scope=all&role=striker")).response.status, 400);
-  assert.equal((await get("/api/rankings/power?kind=players&season=2025/2026&page=2")).response.status, 400);
   assert.equal((await get("/api/rankings/power?kind=nations&season=2025/2026")).response.status, 404);
   // §51 (51m): the nations' ranking is read a page at a time (about 205 nations, at most 200 a page); the clubs' is not.
   assert.equal((await get("/api/rankings/power?kind=nations&season=2025/2026&page=2")).response.status, 404); // red before §51: 400
   assert.equal((await get("/api/rankings/power?kind=nations&season=2025/2026&page=0")).response.status, 400);
   assert.equal((await get("/api/rankings/power?kind=clubs&season=2025/2026&page=2")).response.status, 400);
   assert.equal((await get("/api/rankings/power?kind=nations&season=2025/2026&limit=201")).response.status, 400);
-  assert.equal((await get("/api/rankings/power?kind=players&season=2025")).response.status, 400);
+  assert.equal((await get("/api/rankings/power?kind=clubs&season=2025")).response.status, 400);
+  // The players' ranking is /api/rankings/level.
+  assert.equal((await get("/api/rankings/power?kind=players&season=2025/2026")).response.status, 400);
+  assert.equal((await get("/api/rankings/power?season=2025/2026")).response.status, 400);
   assert.equal((await get("/api/rankings/power?kind=ballon&season=2025/2026")).response.status, 400);
 });
 
@@ -495,17 +431,12 @@ test("GH141-k–n: a match minute by minute in the version and one statement; no
     assert.equal(new Set(read.filter((name) => name.startsWith(table))).size, 1, `${table}: one partition scanned (${read})`);
 });
 
-test("the season's breakouts, and a player's own flag", { skip }, async () => {
+test("the season's breakouts", { skip }, async () => {
   const { body } = await get("/api/rankings/breakouts?season=2025/2026");
   assert.deepEqual([body.season, body.candidates, body.flagged, body.rows.length], ["2025/2026", 12, 1, 1]);
   const [row] = body.rows;
   assert.deepEqual([row.rank, row.playerId, row.name, row.teamId, row.minutes, row.percentile, row.regulars, row.role], [1, "p_aaaab3", "Hugo Sud", "t_aaaaa4", 180, 91.3, 40, "goalkeeper"]);
   assert.equal(typeof row.position, "string");
-  // The flagged player has no ranking of his own (below its minutes): his page still learns he is flagged.
-  const flagged = (await get("/api/rankings/power/player?season=2025/2026&player=p_aaaab3")).body.player;
-  assert.deepEqual([flagged.id, flagged.breakout.percentile, flagged.breakout.minutes, flagged.score], ["p_aaaab3", 91.3, 180, undefined]);
-  // A ranked player is not a breakout.
-  assert.equal((await get("/api/rankings/power/player?season=2025/2026&player=p_aaaab1")).body.player.breakout, null);
   assert.equal((await get("/api/rankings/breakouts?season=2024/2025")).response.status, 404);
   assert.equal((await get("/api/rankings/breakouts")).response.status, 400);
 });

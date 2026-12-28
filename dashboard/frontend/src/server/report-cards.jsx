@@ -292,8 +292,25 @@ function Empty({ text }) {
   );
 }
 
+/** Drawn: no font of the images has a tick, and a sign they lack is asked of Google Fonts while the image waits. */
+function Tick() {
+  return (
+    <svg width={26} height={26} viewBox="0 0 24 24" style={{ marginLeft: 10 }}>
+      <path d="M5 13l4.5 4.5L19 7" fill="none" stroke={INK} strokeWidth={2.6} />
+    </svg>
+  );
+}
+
 /** A bar from 0 to its value on a scale of `min` to `max`; a scale below 0 has a mark at 0. */
-function HBar({ label, value, text, color = ACCENT, min = 0, max = 100 }) {
+function HBar({
+  label,
+  value,
+  text,
+  color = ACCENT,
+  min = 0,
+  max = 100,
+  ticked = false,
+}) {
   const at = (x) =>
     Math.round((100 * (Math.max(min, Math.min(max, x)) - min)) / (max - min));
   const from = at(Math.min(0, value ?? 0)),
@@ -307,7 +324,10 @@ function HBar({ label, value, text, color = ACCENT, min = 0, max = 100 }) {
           fontSize: 30,
         }}
       >
-        <div style={{ display: "flex" }}>{label}</div>
+        <div style={{ display: "flex", alignItems: "center" }}>
+          {label}
+          {ticked && <Tick />}
+        </div>
         <div style={{ display: "flex", fontWeight: 700, color }}>{text}</div>
       </div>
       <div
@@ -1784,7 +1804,8 @@ function matchCard(r, n, images, lang = "fr") {
         ].map(([key, label, color]) => (
           <HBar
             key={key}
-            label={`${label}${result === key ? " ✓" : ""}`}
+            label={label}
+            ticked={result === key}
             value={b[key]}
             text={`${b[key]} %`}
             color={color}

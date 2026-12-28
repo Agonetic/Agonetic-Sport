@@ -7,7 +7,7 @@ current team spelling supplies a vote.
 
 from datetime import timedelta
 
-from .native_identity import _identity_holds
+from .native_identity import _identity_holds, seasons_played
 
 HISTORY_DAYS = 540
 PARENTS_PER_SEASON = 4096
@@ -130,7 +130,7 @@ def historical_schedule(conn, end, *, metrics=None, spellings=None):
                   calendar_held_matches=0, calendar_untrusted_sides=0, calendar_duplicates=0,
                   calendar_conflicts=0, calendar_eligible=0, calendar_named_clubs=0)
     pairs, sides = {}, set()
-    for season in (end.year - 1, end.year):
+    for season in reversed(seasons_played(start, end)):
         parents = []
         for mid, pitch, opta in conn.execute(PARENT_SQL, (season, start, end, PARENTS_PER_SEASON)):
             if matches.blocked(opta, mid) or ("pitchapi", pitch) in matches.provider_keys:

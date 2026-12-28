@@ -404,17 +404,24 @@ def _bulk_delete_by_season_match(conn, table: str, pairs: list[tuple[int, int]])
 _PARTITIONED_MATCH_TABLES = frozenset({"match_actions", "opta_shot_aggregates", "opta_player_xmetrics"})
 
 
+# A match that the fixtures file changed in this run is read again whole, whatever changed: a venue, a referee or an
+# attendance alone moves its version and not its date (reconcile.reconcile_matches).
+_UNTOLD_SINCE = """NOT EXISTS (SELECT 1 FROM ops.resource_versions v
+                               WHERE v.resource_kind = 'match' AND v.resource_id = m.id AND v.updated_at >= %s)"""
+
+
 def _settled_historical_matches(conn, recent_days: int | None, *, sync_started_at=None) -> set[int]:
     """Return finished match IDs older than `recent_days` and untouched since `sync_started_at`."""
     if not recent_days or int(recent_days) <= 0:
         return set()
     rows = conn.execute(
-        """SELECT id FROM core.matches
-           WHERE status = 'finished'
-             AND match_date IS NOT NULL
-             AND match_date < current_date - (%s::integer)
-             AND updated_at < %s""",
-        (int(recent_days), sync_started_at),
+        f"""SELECT m.id FROM core.matches m
+           WHERE m.status = 'finished'
+             AND m.match_date IS NOT NULL
+             AND m.match_date < current_date - (%s::integer)
+             AND m.updated_at < %s
+             AND {_UNTOLD_SINCE}""",
+        (int(recent_days), sync_started_at, sync_started_at),
     ).fetchall()
     return {int(r[0]) for r in rows}
 
@@ -430,7 +437,7 @@ def _settled_skip_mids_by_provenance(
     if not recent_days or int(recent_days) <= 0:
         return set()
     rows = conn.execute(
-        """SELECT m.id
+        f"""SELECT m.id
            FROM core.matches m
            JOIN ops.family_provenance fp
              ON fp.match_id = m.id
@@ -439,8 +446,9 @@ def _settled_skip_mids_by_provenance(
            WHERE m.status = 'finished'
              AND m.match_date IS NOT NULL
              AND m.match_date < current_date - (%s::integer)
-             AND m.updated_at < %s""",
-        (family, int(recent_days), sync_started_at),
+             AND m.updated_at < %s
+             AND {_UNTOLD_SINCE}""",
+        (family, int(recent_days), sync_started_at, sync_started_at),
     ).fetchall()
     return {int(r[0]) for r in rows}
 
@@ -5587,19 +5595,6 @@ def repair_opta_events(
                 conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
             except Exception:
                 pass
-
-
-def collect_opta_f9(conn, body):
-    """Read one complete UTF-8 snapshot from the dedicated Opta transport.
-    The existing bulk historical Parquet path never supplies a live XI.
-    """
-    from datetime import datetime, timezone
-    from ..ml_observations import capture_opta_lineup
-    raw = body.read(1024 * 1024 + 1)
-    received = datetime.now(timezone.utc)
-    if len(raw) > 1024 * 1024:
-        raise ValueError("Oversized Opta lineup")
-    return capture_opta_lineup(conn, json.loads(raw), collector_received_at=received)
 
 
 def pin_opta_calendar(conn, fixtures, *, asset_sha256, published, competitions=None):

@@ -3,6 +3,7 @@ import Providers from "../../app/providers.jsx";
 import DetailsSeed from "../components/DetailsSeed.jsx";
 import { clubFirstReader } from "./club-first.js";
 import { prepareEntityBootstrap, resolveEntityId } from "./entity-bootstrap.js";
+import { matchReadsAhead, readsAheadScript } from "./match-reads-ahead.js";
 import { entityJsonLd, entityMetadata, safeJsonLd } from "./seo.js";
 import { loadServerDetails } from "../i18n/details-server.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
@@ -85,6 +86,7 @@ export async function renderEntityRoute(
       : null,
     safeLang !== "fr" ? loadServerDetails(safeLang) : null,
   ]);
+  const ahead = v ? null : matchReadsAhead(bootstrap);
   const ld = entityJsonLd(kind, safeId, bootstrap?.entityReady || null);
   // Only the id and season belong to the cached route. A tab or date filter
   // from the request that regenerated the page must not be served to later visits.
@@ -108,6 +110,9 @@ export async function renderEntityRoute(
   );
   return (
     <>
+      {ahead && (
+        <script dangerouslySetInnerHTML={{ __html: readsAheadScript(ahead) }} />
+      )}
       {ld && (
         <script
           type="application/ld+json"

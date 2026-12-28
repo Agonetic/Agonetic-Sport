@@ -547,6 +547,7 @@ export default function MatchAnalyses({
   const { td } = useI18n();
   const {
     locked,
+    awaited,
     sold,
     reads,
     teams,
@@ -755,10 +756,9 @@ export default function MatchAnalyses({
             art={RESERVED[current]}
           />
         ) : (
-          <Missing
-            read={failed || { value: null }}
-            title={td(topics[current])}
-          />
+          <Missing read={failed || { value: null }} title={td(topics[current])}>
+            {awaited ? td("match.figuresAwaited") : undefined}
+          </Missing>
         )}
       </div>
     );

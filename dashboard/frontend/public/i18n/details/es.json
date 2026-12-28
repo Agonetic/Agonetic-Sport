@@ -3210,5 +3210,6 @@
   "analysis.stakes.title.direct": "Lo que cada partido cambia para los 8 primeros puestos",
   "analysis.stakes.title.playoff": "Lo que cada partido cambia para los 24 primeros puestos",
   "match.tab.board": "Tablero",
-  "player.tab.scouting": "Scouting"
+  "player.tab.scouting": "Scouting",
+  "match.figuresAwaited": "Estos datos llegan en las horas siguientes al partido. Todavía no están disponibles."
 }

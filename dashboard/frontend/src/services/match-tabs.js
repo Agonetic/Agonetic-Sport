@@ -206,6 +206,15 @@ export function teamStatsFlagged(match) {
   );
 }
 
+/**
+ * Whether the advanced figures a finished match lacks are still asked for: the collection asks at the final whistle, 2 then
+ * 12 hours after it (ops.missing_match_data). Counted from the kick-off, with two hours to spare.
+ */
+export function figuresAwaited(match, now = Date.now()) {
+  const kickoff = Date.parse(match?.timeUtc || match?.time_utc || "");
+  return match?.status === "finished" && now - kickoff < 16 * 3600e3;
+}
+
 /* ------------------------------------------------------------- line-ups */
 
 /**

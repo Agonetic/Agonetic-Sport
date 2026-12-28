@@ -625,6 +625,8 @@ const detailsFr = {
   "match.actionsInZone_other": "{count} actions dans cette zone",
   "match.loadingAnalyses": "Chargement des analyses…",
   "match.noAnalysesAvailable": "Aucune analyse disponible pour ce match.",
+  "match.figuresAwaited":
+    "Ces chiffres arrivent dans les heures qui suivent le match. Ils ne sont pas encore là.",
   "match.wcm.onPenalty": "sur penalty",
   "match.wcm.ownGoal": "contre son camp",
   "match.wcm.secondYellow": "second avertissement",

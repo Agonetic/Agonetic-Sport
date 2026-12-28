@@ -280,11 +280,11 @@ export function useRowResource(key, loader, enabled, revision) {
     [enabled, stamp],
   );
   const { value, error } = useRead(key, loader, enabled, stamp);
-  // A replacement may arrive as a row leaves the screen. Confirm that the
-  // row actually committed that answer, including a confirmed absence (null).
+  // A replacement may arrive as a row leaves the screen. Only reuse the
+  // answer the row committed (including null) at its own original time.
   useEffect(() => {
     if (stamp && value !== undefined && cache.peek(key)?.value === value)
-      stamp.seen = true;
+      stamp.seen = stamp.updatedAt === cache.updatedAt(key);
   });
   return { value, error, reused };
 }

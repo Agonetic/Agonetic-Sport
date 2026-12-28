@@ -228,3 +228,21 @@ test("F14 timestamps live with the rows that actually read something", async (t)
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
 });
+
+test("F14 an older seed cannot borrow the time of an unseen replacement", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  p.at(50_000);
+  p.updateResource(GRADES, profile(PLAYER, 90));
+  await p.show(false);
+  p.evict();
+  p.seedBootstrapResources({ createdAt: 1, resources: { [GRADES]: profile(PLAYER, 77) } });
+  await p.show(true);
+  assert.equal(p.notes.grades[0].grade, 77);
+  await p.leave();
+  p.at(300_001);
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+  assert.equal(p.notes.grades[0].grade, 71);
+});

@@ -34,6 +34,37 @@ def public_id(conn, kind, ident, prefix):
     return row[0] if row else _format_fallback_id(prefix, ident)
 
 
+def registration_identity(conn, match_id):
+    """Read the match and its current public key together, once per new registration."""
+    row = conn.execute(
+        """SELECT m.home_team_id, m.away_team_id,
+                  coalesce(ht.merged_into, m.home_team_id), coalesce(awt.merged_into, m.away_team_id),
+                  m.source::text, coalesce(m.is_neutral, false), m.status::text,
+                  (SELECT provider_key FROM core.provider_ids
+                   WHERE entity_type = 'match' AND entity_id = m.id AND provider = 'pitchapi' AND is_current)
+           FROM core.matches m
+           JOIN core.teams ht ON ht.id = m.home_team_id
+           JOIN core.teams awt ON awt.id = m.away_team_id
+           WHERE m.id = %s""",
+        (match_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    *details, key = row
+    return (*details, key if key is not None else _format_fallback_id("m", match_id))
+
+
+def public_team_ids(conn, home, away):
+    """Use the raw match columns, just like public_id, even for merged clubs."""
+    keys = dict(conn.execute(
+        """SELECT entity_id, provider_key FROM core.provider_ids
+           WHERE entity_type = 'team' AND provider = 'pitchapi' AND is_current
+             AND entity_id IN (%s, %s)""",
+        (home, away),
+    ).fetchall())
+    return tuple(keys[t] if t in keys else _format_fallback_id("t", t) for t in (home, away))
+
+
 def _spellings(conn, team):
     names = set()
     for row in conn.execute(

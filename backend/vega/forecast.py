@@ -1901,6 +1901,36 @@ def fit_dependents_again(conn, model):
     return True
 
 
+def _publish_projections(conn, season, run, leagues):
+    """Stream each table once in the publication transaction. Both kinds of odds reference the teams."""
+    if not any(projection for _, projection in leagues.values()):
+        return
+    has_places = has_stages = False
+    with conn.cursor().copy(
+        "COPY agg.season_projections(competition_season_id, team_id, season_id, played, points, projected_points, model_id) FROM STDIN"
+    ) as copy:
+        for edition, (table, projection) in leagues.items():
+            for team, p in projection.items():
+                points, _, _, played = table.get(team, (0, 0, 0, 0))
+                copy.write_row((edition, team, season, played, points, p["points"], run))
+                has_places = has_places or bool(p["positions"])
+                has_stages = has_stages or bool(p.get("stages"))
+    if has_places:
+        with conn.cursor().copy("COPY agg.season_projection_places(competition_season_id, team_id, place, probability) FROM STDIN") as copy:
+            for edition, (_, projection) in leagues.items():
+                for team, p in projection.items():
+                    for place, share in enumerate(p["positions"], 1):
+                        if share > 0:
+                            copy.write_row((edition, team, place, share))
+    if has_stages:
+        with conn.cursor().copy("COPY agg.cup_stage_odds(competition_season_id, team_id, stage, probability) FROM STDIN") as copy:
+            for edition, (_, projection) in leagues.items():
+                for team, p in projection.items():
+                    for stage, share in (p.get("stages") or {}).items():
+                        if share > 0:
+                            copy.write_row((edition, team, stage, min(1.0, share)))
+
+
 def refresh(conn, season, *, editions=None):
     """The forecasts and projections of a season in progress (after power.refresh_elo);
     returns (matches forecast, leagues projected). A season with nothing left to play
@@ -2195,24 +2225,7 @@ def refresh(conn, season, *, editions=None):
             conn.execute(LOG, (season, now + FORM_HORIZON))
         else:
             conn.execute(LOG_EDITIONS, (season, edition_list, now + FORM_HORIZON))
-        for edition, (table, projection) in leagues.items():
-            for team, p in projection.items():
-                points, _, _, played = table.get(team, (0, 0, 0, 0))
-                conn.execute(
-                    """INSERT INTO agg.season_projections(competition_season_id, team_id, season_id, played, points, projected_points, model_id)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                    (edition, team, season, played, points, p["points"], run),
-                )
-                with conn.cursor().copy("COPY agg.season_projection_places(competition_season_id, team_id, place, probability) FROM STDIN") as copy:
-                    for place, share in enumerate(p["positions"], 1):
-                        if share > 0:
-                            copy.write_row((edition, team, place, share))
-                # A cup of the league-phase format: each stage's share too.
-                if p.get("stages"):
-                    with conn.cursor().copy("COPY agg.cup_stage_odds(competition_season_id, team_id, stage, probability) FROM STDIN") as copy:
-                        for stage, share in p["stages"].items():
-                            if share > 0:
-                                copy.write_row((edition, team, stage, min(1.0, share)))
+        _publish_projections(conn, season, run, leagues)
         # The models no forecast names any more go with what they forecast.
         conn.execute(
             """DELETE FROM agg.forecast_models f WHERE NOT EXISTS (SELECT 1 FROM agg.match_forecasts m WHERE m.model_id = f.id)

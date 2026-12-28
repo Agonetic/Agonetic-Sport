@@ -984,6 +984,35 @@ class ModelsTest(unittest.TestCase):
             # The cup's drawn round is replayed as a cup (its stages), never as a league table (no places).
             self.assertEqual(self.one("SELECT count(*) FROM agg.season_projection_places WHERE competition_season_id = 9201")[0], 0)
             self.assertGreater(self.one("SELECT count(*) FROM agg.cup_stage_odds WHERE competition_season_id = 9201")[0], 0)
+
+            # A failed last stage must roll back both editions, including the new model and the places.
+            from unittest.mock import patch
+
+            def published(edition):
+                return [x(f"SELECT xmin::text, * FROM agg.{table} WHERE competition_season_id = %s ORDER BY 3, 4", (edition,)).fetchall()
+                        for table in ("season_projections", "season_projection_places", "cup_stage_odds")]
+
+            with self.db.transaction(force_rollback=True):
+                x("SET LOCAL ROLE vega_calc")
+                league, cup = published(9200), published(9201)
+                models_before = x("SELECT id FROM agg.forecast_models ORDER BY id").fetchall()
+                odds = {9201: {1: {"final": 1.0, "win": 0.25}, 3: {"win": 0.75, "invalid": 0.5}}}
+                with patch.object(forecast, "knockout_projections", return_value=odds), self.assertRaises(psycopg.errors.CheckViolation) as failure:
+                    forecast.refresh(self.db, 2025, editions={9200, 9201})
+                self.assertEqual(failure.exception.diag.table_name, "cup_stage_odds")
+                self.assertEqual((published(9200), published(9201)), (league, cup))
+                self.assertEqual(x("SELECT id FROM agg.forecast_models ORDER BY id").fetchall(), models_before)
+                # Retry just the cup with two clubs left. The other clubs' stages go with their projections.
+                del odds[9201][3]["invalid"]
+                with patch.object(forecast, "knockout_projections", return_value=odds):
+                    forecast.refresh(self.db, 2025, editions={9201})
+                self.assertEqual(published(9200), league)
+                run, = self.one("SELECT model_id FROM agg.match_forecasts WHERE match_id = 9214")
+                self.assertNotIn((run,), models_before)
+                self.assertEqual(x("SELECT team_id, model_id FROM agg.season_projections WHERE competition_season_id = 9201 ORDER BY 1").fetchall(),
+                                 [(1, run), (3, run)])
+                self.assertEqual(x("SELECT team_id, stage, probability FROM agg.cup_stage_odds WHERE competition_season_id = 9201 ORDER BY 1, 2").fetchall(),
+                                 [(1, "final", 1.0), (1, "win", 0.25), (3, "win", 0.75)])
         finally:
             forecast.MIN_FIT = minimum
             x("DELETE FROM agg.match_forecasts WHERE match_id BETWEEN 9200 AND 9216")

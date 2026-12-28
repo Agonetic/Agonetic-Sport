@@ -45,6 +45,7 @@ export const sceneStyles = `
 .scene-club header p{margin-top:5px;font-size:14px}
 .scene-club header button{flex:none;height:38px;margin-left:auto;padding:0 15px;border-radius:19px;background:color-mix(in srgb,var(--ink) 9%,var(--surface));color:var(--ink-strong);font-weight:600}
 .scene-club dl{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;border-block:1px solid var(--ring)}
+.scene-club .scene-held{visibility:hidden}
 .scene-club dl div{display:flex;flex-direction:column-reverse;justify-content:flex-end;padding:13px 18px}
 .scene-club dl div + div{border-left:1px solid var(--ring)}
 .scene-club dl div:first-child{padding-left:2px}

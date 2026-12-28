@@ -385,10 +385,11 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  overflow: hidden;
   color: var(--ink);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+}
+.context-opponent > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .context-opponent .crest {
   width: var(--media-20);

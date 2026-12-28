@@ -409,7 +409,15 @@
   }
   .switch button,
   .button {
+    position: relative;
     height: 36px;
+  }
+  /* A finger's 44px, drawn at 36. */
+  .switch button::after,
+  .button::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
   }
   .plan {
     display: grid;

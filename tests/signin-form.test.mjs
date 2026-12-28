@@ -1,0 +1,99 @@
+// The sign-in form on an iPhone (28 December 2026):
+//  F1  « Continuer avec Google » leaves the page with the form busy. The browser's back button brings that very page
+//      back: every button stayed grey until a reload.
+//  F2  « Code incorrect. » stayed under the field, in red, while the next code was typed.
+//  F3  A code that has ended is still said while typing: whatever is typed is refused until another is sent (R4).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compile, React, src } from "./support/render-component.mjs";
+import { openPage } from "./support/drive-component.mjs";
+
+const nothing = () => null;
+const icons = new Proxy({}, { get: () => nothing, has: () => true });
+
+/** The form of /connexion with an auth client that answers what the test says. */
+async function open(t, { query = "", client }) {
+  const page = openPage(t);
+  const gone = [];
+  page.window.location = { origin: "https://site.example", pathname: "/connexion", search: "", assign: (url) => gone.push(url) };
+  page.window.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const { default: SignInPage } = await compile("views/SignInPage.jsx", {
+    "next/link": { __esModule: true, default: nothing },
+    "next/navigation": { useRouter: () => ({ replace() {} }), useSearchParams: () => new URLSearchParams(query) },
+    "lucide-react": icons,
+    "../components/StatarenaLogo.jsx": { __esModule: true, default: nothing },
+    "../components/Boundary.jsx": { __esModule: true, default: nothing },
+    "../components/ConsentSettingsLink.jsx": { __esModule: true, default: nothing },
+    "../components/LanguagePicker.jsx": { __esModule: true, default: nothing },
+    "../components/FollowedViews.jsx": {},
+    "../components/UI.jsx": { Media: nothing },
+    "../components/signin-scene-styles.js": { sceneStyles: "" },
+    "../hooks/useAccount.js": { useAccount: () => ({ status: "signed-out" }) },
+    "../hooks/useAfterReturn.js": await src("hooks/useAfterReturn.js"),
+    "../hooks/ResearchContext.jsx": { useResearch: () => null },
+    "../services/auth-client.js": { authClient: async () => client },
+    "../services/account-state.js": { expectSession() {}, sessionChanged: async () => ({ status: "signed-out" }) },
+    "../services/account-links.js": await src("services/account-links.js"),
+    "../services/account-return.js": await src("services/account-return.js"),
+    "../services/account-code.js": await src("services/account-code.js"),
+    "../i18n/extra-client.js": { useI18nExtra() {} },
+  });
+  const route = SignInPage();
+  const form = await page.mount(route.type, route.props);
+  return { page, form, gone };
+}
+
+const google = (e) => e.props.className === "signin-google";
+const field = (name) => (e) => e.type === "input" && e.props.name === name;
+const alert = (e) => e.props.role === "alert";
+
+test("F1: the form is free again when the browser brings the page back from Google", async (t) => {
+  const { page, form, gone } = await open(t, {
+    client: { signIn: { social: async () => ({ data: { url: "https://accounts.example/" } }) } },
+  });
+  assert.equal(form.find(google).props.disabled, false);
+  await form.fire(google);
+  assert.deepEqual(gone, ["https://accounts.example/"]);
+  assert.equal(form.find(google).props.disabled, true, "busy while the page leaves");
+  // A first load is not a return.
+  await React.act(() => page.window.emit("pageshow", { persisted: false }));
+  assert.equal(form.find(google).props.disabled, true);
+  await React.act(() => page.window.emit("pageshow", { persisted: true }));
+  assert.equal(form.find(google).props.disabled, false);
+});
+
+/** The step that asks for the code of a forgotten password, once `refusal` answered a first code. */
+async function refused(t, refusal) {
+  const { form } = await open(t, {
+    query: "mode=oubli",
+    client: {
+      emailOtp: { requestPasswordReset: async () => ({}), resetPassword: async () => ({ error: { code: refusal } }) },
+      requestPasswordReset: async () => ({}),
+      forgetPassword: { emailOtp: async () => ({}) },
+    },
+  });
+  const type = (name, value) => form.fire(field(name), "onChange", { target: { value } });
+  const submit = () => form.fire((e) => e.type === "form", "onSubmit");
+  await type("email", "someone@site.example");
+  await submit();
+  assert.ok(form.has(field("code")), "the code is asked for");
+  await type("code", "123456");
+  const password = form.find((e) => e.props.setPassword);
+  await React.act(() => password.props.setPassword("a-long-password"));
+  await submit();
+  assert.ok(form.has(alert), "the refusal is said");
+  assert.equal(form.find(field("code")).props["aria-invalid"], true);
+  await type("code", "6");
+  return form;
+}
+
+test("F2: the refusal of a code goes with the first digit of the next one", async (t) => {
+  const form = await refused(t, "INVALID_OTP");
+  assert.equal(form.has(alert), false);
+  assert.equal(form.find(field("code")).props["aria-invalid"], undefined);
+});
+
+test("F3: a code that has ended is said until another is sent", async (t) => {
+  const form = await refused(t, "OTP_EXPIRED");
+  assert.equal(form.has(alert), true);
+});

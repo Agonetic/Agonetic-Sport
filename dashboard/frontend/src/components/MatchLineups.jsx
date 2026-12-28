@@ -26,6 +26,7 @@ import {
   lineupSides,
   lineupView,
   lineupsWatched,
+  markerSpot,
   playerRows,
   probableImages,
   probableView,
@@ -167,19 +168,6 @@ function useStanding() {
   return standing;
 }
 
-/** Where a starter stands, in % of the pitch box: his side attacks to the right (or up). */
-function spot(p, side, standing) {
-  const depth = 3 + p.x * 46,
-    across = 8 + p.y * 84;
-  if (standing)
-    return side === "home"
-      ? { left: across, top: 100 - depth }
-      : { left: 100 - across, top: depth };
-  return side === "home"
-    ? { left: depth, top: across }
-    : { left: 100 - depth, top: 100 - across };
-}
-
 /** A probable starter: how often he started in the basis, whom he replaces. */
 function ProbableNotes({ p, basis }) {
   const { td } = useI18n();
@@ -286,7 +274,7 @@ function Marker({
   fantasyBadges,
 }) {
   const { t, td } = useI18n();
-  const at = spot(p, side, standing);
+  const at = markerSpot(p, side, standing);
   const value = metric === "grade" ? null : row?.[metric];
   const metricLabel =
     metric === "passes"
@@ -376,7 +364,11 @@ function Marker({
       )}
     </>
   );
-  const style = { left: `${at.left}%`, top: `${at.top}%` };
+  const style = {
+    left: `${at.left}%`,
+    top: `${at.top}%`,
+    "--layer": at.layer,
+  };
   const hover = {
     onMouseEnter: (event) => bubble.show(event.currentTarget, line),
     onMouseLeave: bubble.hide,

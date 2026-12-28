@@ -45,6 +45,7 @@ const board = await compile("components/RatingBoard.jsx", {
   "../hooks/useEntryState.js": { useEntryState: (_name, initial) => React.useState(initial) },
   "next/link": link,
   "../services/format.js": format,
+  "../services/dialog-opener.js": {},
   "./UI.jsx": { Media: Nothing },
   "./Icon.jsx": component,
 });

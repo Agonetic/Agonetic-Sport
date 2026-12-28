@@ -137,6 +137,7 @@ import {
   liveStatus,
 } from "../services/match-live.js";
 import { unsetTime } from "../services/match-nav.js";
+import { showFromStart } from "../services/tab-start.js";
 import useLeagueSeason from "../hooks/useLeagueSeason.js";
 import {
   LINEUPS_WATCH,
@@ -393,6 +394,10 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
       window.removeEventListener("resize", reveal);
     };
   }, [view, views]);
+  const choose = (key) => {
+    showFromStart(stripRef.current, panelId);
+    onChange(key);
+  };
   return (
     <div
       ref={stripRef}
@@ -413,7 +418,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
             refs.current[i] = node;
           }}
           key={key}
-          onClick={() => onChange(key)}
+          onClick={() => choose(key)}
           onKeyDown={(e) => {
             let next;
             if (e.key === "ArrowRight") next = (i + 1) % views.length;
@@ -423,7 +428,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
             if (e.key === "End") next = views.length - 1;
             if (next !== undefined) {
               e.preventDefault();
-              onChange(views[next][0]);
+              choose(views[next][0]);
               refs.current[next]?.focus();
             }
           }}

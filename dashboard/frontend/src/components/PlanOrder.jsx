@@ -7,6 +7,7 @@ import { PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
 import { saleTermsPath, saleTermsRegion } from "../content/legal-regions.js";
 import { fetchAccountBilling } from "../services/account-state.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { dialogOpener } from "../services/dialog-opener.js";
 import { fetchVisitorCountry } from "../services/visitor-country.js";
 import s from "../views/PlansPage.module.css";
 
@@ -55,6 +56,7 @@ export default function PlanOrder({
   // A layout effect: the dialog is closed while still in the page, so the focus goes back to the plan's button.
   useLayoutEffect(() => {
     const dialog = box.current;
+    dialogOpener();
     dialog.showModal();
     heading.current.focus();
     read();

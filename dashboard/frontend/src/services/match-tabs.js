@@ -209,6 +209,24 @@ export function teamStatsFlagged(match) {
 /* ------------------------------------------------------------- line-ups */
 
 /**
+ * Where a starter stands, in % of the pitch box: his side attacks to the right (or up). The higher on the screen, the
+ * further in front (`layer`): his goals and cards, under his name, are not hidden by the photo of the player below.
+ */
+export function markerSpot(p, side, standing) {
+  const depth = 3 + p.x * 46,
+    across = 8 + p.y * 84,
+    isHome = side === "home";
+  const [left, top] = standing
+    ? isHome
+      ? [across, 100 - depth]
+      : [100 - across, depth]
+    : isHome
+      ? [depth, across]
+      : [100 - depth, 100 - across];
+  return { left, top, layer: Math.round(101 - top) };
+}
+
+/**
  * Each side's line-up with what happened to its players: goals and own goals, cards, the minute
  * a starter went off and a substitute came on (and for whom), his grade and photo.
  */

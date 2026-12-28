@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  boardRows, cardCount, cardsOf, lineupView, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
+  boardRows, cardCount, cardsOf, lineupView, markerSpot, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
 } from "../dashboard/frontend/src/services/match-tabs.js";
 
 const match = { home: { id: "t_h" }, away: { id: "t_a" } };
@@ -110,4 +110,16 @@ test("the player table and line-ups display precise grades while preserving the 
   const lineups = { home: { starters: payload.map(({ player }) => ({ player_id: player.id, name: player.name })) } };
   const display = lineupView(lineups, [], playerRows(payload), ranking);
   assert.deepEqual(display.home.starters.map((row) => row.grade), [below, above, below, 48.5, 0, null]);
+});
+
+// iPhone, 28 December 2026: the photo of a player hid the yellow card and the exit minute of the one drawn above him.
+test("a marker higher on the pitch is drawn in front of the one below it, on both sides and both pitches", () => {
+  for (const standing of [true, false])
+    for (const side of ["home", "away"]) {
+      const spots = [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].map(([x, y]) => markerSpot({ x, y }, side, standing)).sort((a, b) => a.top - b.top);
+      assert.ok(spots[0].layer > spots[1].layer && spots[1].layer > spots[2].layer, `${side} ${standing}`);
+      assert.ok(spots.every(({ layer }) => Number.isInteger(layer) && layer >= 1 && layer <= 101));
+    }
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "home", true), { left: 8, top: 97, layer: 4 });
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "away", true), { left: 92, top: 3, layer: 98 });
 });

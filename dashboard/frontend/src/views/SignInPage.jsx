@@ -14,6 +14,7 @@ import Boundary from "../components/Boundary.jsx";
 import ConsentSettingsLink from "../components/ConsentSettingsLink.jsx";
 import LanguagePicker from "../components/LanguagePicker.jsx";
 import { useAccount } from "../hooks/useAccount.js";
+import { useAfterReturn } from "../hooks/useAfterReturn.js";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { authClient } from "../services/auth-client.js";
 import { expectSession, sessionChanged } from "../services/account-state.js";
@@ -84,6 +85,8 @@ function SignInSteps({ params }) {
   const [fromGoogle, setFromGoogle] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  // Back from Google's page without signing in.
+  useAfterReturn(() => setBusy(false));
   const [wait, setWait] = useState(0);
   // Neon does not say that an address already has an account, and sends it no code: said once one was asked for.
   const [isCreated, setCreated] = useState(false);
@@ -442,7 +445,11 @@ function SignInSteps({ params }) {
                   maxLength={64}
                   required
                   value={code}
-                  onChange={(e) => setCode(cleanCode(e.target.value))}
+                  onChange={(e) => {
+                    setCode(cleanCode(e.target.value));
+                    // The refusal was the last code's, unless no other can pass (R4).
+                    if (!ended.current) setError("");
+                  }}
                   aria-invalid={error && !fromGoogle ? true : undefined}
                 />
                 {cells.map((digit, index) => (

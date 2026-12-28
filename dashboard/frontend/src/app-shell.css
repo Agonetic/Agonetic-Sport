@@ -11,6 +11,8 @@ html[data-theme="dark"] {
   --glass-lift: rgb(255 255 255 / 0.07);
   --glass-shadow: 0 14px 34px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.3);
   --glass-lift-shadow: 0 8px 22px rgb(0 0 0 / 0.28);
+  /* Safari cuts what is fixed 14px under the menu, and shows the page below: this shadow ends before. */
+  --tabbar-shadow: 0 3px 10px rgb(0 0 0 / 0.32);
 }
 html[data-theme="light"] {
   --glass: rgb(255 255 255 / 0.5);
@@ -21,6 +23,7 @@ html[data-theme="light"] {
   --glass-shadow:
     0 12px 30px rgb(13 33 52 / 0.16), 0 1px 4px rgb(13 33 52 / 0.1);
   --glass-lift-shadow: 0 8px 22px rgb(13 33 52 / 0.14);
+  --tabbar-shadow: 0 3px 10px rgb(13 33 52 / 0.16);
 }
 
 /* The phone's own parts of the top bar, and the segments: none on a wide screen. */
@@ -43,7 +46,7 @@ html[data-theme="light"] {
       inset 0 1px 0 var(--glass-hi),
       inset 0 -1px 0 var(--glass-lo),
       inset 0 0 14px -6px var(--glass-hi),
-      var(--glass-shadow);
+      var(--tabbar-shadow);
   }
   /* The top bar's glass is drawn by a layer behind the control: a filter on the control itself would
      become the frame of the fixed panels it opens (the account's menu). */

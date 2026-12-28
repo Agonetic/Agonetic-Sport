@@ -29,7 +29,7 @@ from .identity_cli import (
     rotate_team_key,
     unhijack_team,
 )
-from . import club_doubles, fixture_doubles, player_doubles
+from . import club_doubles, fixture_doubles, player_doubles, replaced_ties
 from ..match_reports import settle_match_reports
 from ..transfermarkt import Reader as TransfermarktReader
 from .extra_time import repair_opta_extra_time
@@ -1146,6 +1146,7 @@ def main(argv=None) -> int:
                 # The clubs first: their matches held twice go with them. The players last: two rows of one match hide their numbers.
                 club_doubles.after_import(conn, sync_calc_conn, result)
                 fixture_doubles.after_import(conn, sync_calc_conn, result)
+                replaced_ties.after_import(conn, result)
                 player_doubles.after_import(conn, sync_calc_conn, result)
         if isinstance(result, dict):
             if eff_with_reep:

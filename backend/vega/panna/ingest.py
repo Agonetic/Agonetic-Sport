@@ -270,9 +270,10 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]]) -> 
 def _opta_team_map(conn) -> dict[str, int]:
     from .reep import load_quarantined_reep_keys
 
-    from .native_identity import native_holds
+    from .native_identity import native_holds, undisputed_keys
 
     native = native_holds(conn, "team")
+    undisputed = undisputed_keys(conn, "team") if native else set()  # a club another key names keeps its line-ups too (PN-201)
     quarantined = load_quarantined_reep_keys(conn, "team", "opta")
     merged = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
     out: dict[str, int] = {}
@@ -289,7 +290,7 @@ def _opta_team_map(conn) -> dict[str, int]:
             while tid in merged and tid not in seen:
                 seen.add(tid)
                 tid = merged[tid]
-            if not native or not native.blocked(pkey, tid):
+            if not native or not native.blocked(pkey, tid) or pkey in undisputed:
                 out[pkey] = tid
     return out
 

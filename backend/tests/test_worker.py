@@ -1365,7 +1365,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((goals, minutes), (2, 1))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
-        # A at +24 h: the provider corrected the score, details are fetched once more.
+        # A at +24 h: the provider corrected the score, details are fetched once more. What the match lacked was asked again
+        # 2 and 12 hours after the whistle (test_missing_data).
+        self.db.execute("UPDATE ops.missing_match_data SET next_request_at=NULL")
         self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", a_kick, "finished", (2, 1))
         self.at(start + timedelta(hours=24, minutes=1))
         self.worker.lanes = ("score",)

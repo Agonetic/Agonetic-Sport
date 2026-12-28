@@ -153,6 +153,10 @@ Arbeid », « Koninklijke Haarlemsche FC », « Tielse Eendracht Combinatie ».
 
 Over 12,119 rows shown and 32,419 rows of the source's 150 folders, the initials bring together eight matches more, each one a true double: these three, four in Peru and one in MLS (not read here).
 
+Initials share no word with the name they stand for. The shortlist of a busy day (#799) keeps only the pairs with a word in common, so a tie whose
+two clubs are both told by their initials never reached rule 24: Longa – HFC, one of the three. Initials are now a hint of the shortlist too
+(`_hints`). Seen again on 28 December over the 12,119 rows shown: against main, the three and no other.
+
 What proves the three, beside the day and the score. HFC, DOVO, TEC and JOS Watergraafsmeer each have another match that both sources give and that already links the two names: HFC – Go Ahead Eagles (27
 October, 0–5), FC Surhústerf – DOVO (2 September, 1–2), TEC – Almkerk (1 September, 4–2), Dongen – JOS Watergraafsmeer (2 September, 2–4). Longa has no other match: its opponent is proven, and the full name
 is the club's own (Huygens' directory of Dutch clubs). The source's second collector also writes the three as « Longa '30 – Koninklijke HFC », « Koninklijke HFC – DOVO » and « JOS Watergraafsmeer – TEC VV ».

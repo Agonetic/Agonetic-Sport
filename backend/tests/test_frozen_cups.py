@@ -114,6 +114,12 @@ class Finding(unittest.TestCase):
                   9: self.game("Seis", "Siete", 1), 10: self.game("Ocho", "Nueve", -1)}
         self.assertEqual(same_match.find(games, stored), {1: 5, 2: 6, 3: 7, 4: 8})
 
+    def test_two_clubs_by_their_initials_share_no_word(self):
+        files = {1: self.game("TEC", "HFC"), 2: self.game("Sparta", "Quick")}
+        base = {3: self.game("sv Tielse Eendracht Combinatie", "Koninklijke Haarlemsche FC"), 4: self.game("Barnet", "Wigan")}
+        self.assertEqual(same_match.find(files, base), {1: 3})
+        self.assertEqual(same_match.find(base, files), {3: 1})
+
     def test_weak_names_need_one_unclaimed_choice_on_both_sides(self):
         file = self.game("Czechia", "Bristol Utd")
         base = self.game("Czech Republic", "Bristol United")
@@ -127,7 +133,8 @@ class Finding(unittest.TestCase):
 
     def test_shortlist_keeps_every_ranked_pair_even_the_runners_up(self):
         labels = ("", "東京", "FC", "FC FC", "123", "123 FC", "Bodø", "Bodo", "ACV", "ACV Assen",
-                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2")
+                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2",
+                  "TEC", "sv Tielse Eendracht Combinatie", "Koninklijke Haarlemsche FC")
         # Repeat the label on both sides so an unrelated opponent can't mask a missing hint.
         games = [self.game(label, label) for label in labels]
         games.extend([self.game("ACV", "Czechia", -1), self.game("ACV", "Czech Republic"),

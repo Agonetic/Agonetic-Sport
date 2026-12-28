@@ -52,20 +52,26 @@ def initials(one, other):
 
 
 def _initials(short, name):
-    said, words = _words(short), _ordered(name)
-    letters = [w for w in said if not w.isdigit() and w not in FORMS]
-    numbers = {w for w in said if w.isdigit()}
-    if len(letters) != 1 or len(letters[0]) < 3 or not numbers <= {w for w in words if w.isdigit()}:
-        return False
-    outside = FORMS | {"koninklijke"}
+    said = _letters(short)
+    return said is not None and {w for w in _words(short) if w.isdigit()} <= {w for w in _words(name) if w.isdigit()} and said in _told(name)
+
+
+def _letters(name):
+    """The one word that can be a club's initials, if the name is that alone."""
+    letters = [w for w in _words(name) if not w.isdigit() and w not in FORMS]
+    return letters[0] if len(letters) == 1 and len(letters[0]) >= 3 else None
+
+
+def _told(name):
+    """The initials a name can go by."""
+    words, outside, found = _ordered(name), FORMS | {"koninklijke"}, set()
     for start, end in ((i, j) for i in range(len(words)) for j in range(i + 2, len(words) + 1)):
         if all(w.isdigit() or w in outside for w in words[:start] + words[end:]):
             told = {""}
             for w in words[start:end]:
                 told = {t + part for t in told for part in ({w[0], w} if w in FORMS else {w[0]})}
-            if letters[0] in told:
-                return True
-    return False
+            found |= told
+    return found
 
 
 def _core(name):
@@ -134,7 +140,8 @@ def _hints(match, prefixes):
     """Every pair accepted by _rank shares at least one of these on the same side.
 
     Equal or nested nonempty cores share a word. The distinctive words in alike survive
-    in the core too, and a prefix match shares at least four letters. Keep the original
+    in the core too, and a prefix match shares at least four letters. Initials share no word
+    with the name they stand for: they are a hint of their own, marked "=". Keep the original
     label when folding leaves nothing so _same can still recognise it (e.g. 東京).
     """
     for side, (names, club) in enumerate(match["clubs"]):
@@ -142,7 +149,7 @@ def _hints(match, prefixes):
             yield side, club
         for name in names:
             if name not in prefixes:
-                prefixes[name] = tuple(word[:MIN_PREFIX] for word in _core(name)) or (name,)
+                prefixes[name] = (*(word[:MIN_PREFIX] for word in _core(name)), *("=" + told for told in {_letters(name), *_told(name)} if told)) or (name,)
             for prefix in prefixes[name]:
                 yield side, prefix
 

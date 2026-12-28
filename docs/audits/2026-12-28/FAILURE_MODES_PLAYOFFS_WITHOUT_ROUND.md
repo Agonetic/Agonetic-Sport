@@ -66,8 +66,9 @@ stored match and no stored round changes.
 ## What changed on 27 December
 
 Every table of the 703 editions was made in a local base with the rule of 27 December and with this one: 42 change, the 661 others are
-the same to the row. 386 matches are left out. The site shows our own table for 38 of the 42; the official one stays for USL Championship,
-Canadian Premier League, Serie B and Paulista A1 2026.
+the same to the row. 386 matches are left out. The API serves our own table for 38 of the 42, but the page of a competition shows a
+computed table for plain leagues only: a visitor saw the change for Liga MX, League One, League Two, 1. Lig and Serie A (Ecuador), and
+« Aucun classement » for the others, before as after. MLS, USL, Canada and Argentina are shown since `FAILURE_MODES_PAST_OVERALL_TABLES.md`.
 
 | Editions | Matches a club, before | After |
 |---|---|---|

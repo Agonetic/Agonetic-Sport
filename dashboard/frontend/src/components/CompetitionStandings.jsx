@@ -36,6 +36,7 @@ import {
   localizeStandingsStage,
   plainLeagueTable,
   resultDerived,
+  wholeSeasonTable,
   standingsKey,
   standingsOfSeason,
   standingsFromFixtures,
@@ -623,16 +624,23 @@ export default function CompetitionStandings({
   useEffect(() => {
     setSelectedStage(null);
   }, [competition.id, season]);
-  const phaseLayout = useMemo(
-    () => standingsPhaseGroups(external.value?.tables),
-    [external.value?.tables],
-  );
   const derived = resultDerived(external.value);
+  const published = external.value?.tables;
+  const whole = useMemo(
+    () =>
+      derived && !current ? wholeSeasonTable(competition, published) : null,
+    [derived, current, competition, published],
+  );
+  const phaseLayout = useMemo(
+    () => standingsPhaseGroups(whole || published),
+    [whole, published],
+  );
   const readable =
-    Boolean(external.value?.tables?.length) &&
+    Boolean(published?.length) &&
     (!derived ||
+      Boolean(whole) ||
       external.value.format === "split" ||
-      plainLeagueTable(competition, external.value.tables, season));
+      plainLeagueTable(competition, published, season));
   useEffect(() => {
     if (!enabled || (!external.loading && !readable)) onNeedFixtures?.();
   }, [enabled, external.loading, readable, onNeedFixtures]);

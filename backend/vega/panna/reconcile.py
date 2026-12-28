@@ -4912,7 +4912,7 @@ def _find_shirt_conflict_pairs(conn, cand_pairs: set[tuple[int, int]]) -> set[tu
 def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None) -> dict:
     """Detect and repair hijacked (Step 2.4) and duplicate Opta-only core.players rows into canonical PitchAPI players (PN-37/PN-40/PN-47).
 
-    `only` {record to leave: record to keep}: the pairs a person has checked. Nothing else that the search finds is written."""
+    `only` {record to leave: record to keep}: the pairs a person has checked, or that the night proves (player_doubles). Nothing else that the search finds is written."""
     got_lock = False
     if not dry_run:
         got_lock = bool(

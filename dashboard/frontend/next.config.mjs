@@ -11,6 +11,8 @@ if (wrong) throw new Error(wrong);
 const config = {
   distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
   poweredByHeader: false,
+  // The site never uses next/image: its resizing address, /_next/image, stays shut (each new size asked there is billed).
+  images: { unoptimized: true },
   // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
   env: {
     ...buildFlags(),

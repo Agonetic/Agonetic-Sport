@@ -3,15 +3,15 @@
 On 20 November 2026 the distribution had no web ACL: one address asking reads the cache
 does not hold could take the function's 32 copies, and every other visitor got 429s.
 infra/aws/waf.yaml is a web ACL with rate-based rules, counted first for a week (the plan
-approved by the owner), then blocking; the site's server is exempt by a secret header.
+approved by the owner), then removed; blocking since 28 December 2026 (hugo, before the public
+launch). The site's server is exempt by a secret header.
 
 Failure modes, and what is expected:
 - the web ACL declared outside us-east-1, or with the REGIONAL scope -> CloudFront refuses
   it: Scope is CLOUDFRONT, the template asserts us-east-1, deploy.sh deploys vega-v2-waf
   there and nowhere else;
-- the default mode blocks instead of counting -> Mode defaults to Count, and the only
-  Block action is the one chosen by Mode=Block; deploy.sh never sets Block by itself
-  (WAF_MODE does, and a deploy without it keeps the stack's mode);
+- the web ACL is created again and only counts -> Mode defaults to Block; Mode=Count still turns
+  every limit per address into a count (WAF_MODE, and a deploy without it keeps the stack's mode);
 - a block that the site cannot read -> 429 with Retry-After (longer than the 2 s the
   site's clients wait, so they do not retry into the block), CORS open (a browser hides
   a response without it), no-store, and a JSON body in the API's error shape;
@@ -30,6 +30,9 @@ Failure modes, and what is expected:
   requests by their pass, the same text for ten minutes (backend/account/src/pass.mjs), and blocks
   in both modes; a request without a pass is not in its count; the limit holds far more than a
   person reads (a page sends a pass with its reserved reads only, 25 at most);
+- one address reads the players' whole selections in a loop (1.4 MB each: a terabyte a day under the
+  limit of the other reads) -> a rule of their own, however the parameter is spelled; its limit holds
+  twenty pages of the site that asks for the most of them;
 - a deploy that stops halfway on a missing permission (infra/aws/README.md) -> the
   CloudFormation role may change the vega-v2-* web ACLs of us-east-1, and the deploy
   role may deploy the vega-v2-waf stack there; nothing wider.
@@ -50,6 +53,8 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text()
 # Requests to /data/ (the image copies, served from the cache, never the function) are
 # not counted by the API rule.
 PAGE_API_REQUESTS = 75
+# The page that reads the most whole selections (whole=1): fantasy, its squad's players and its league's.
+PAGE_WHOLE_READS = 2
 
 
 def waf():
@@ -88,7 +93,7 @@ class WebAclPlacementTest(unittest.TestCase):
 class ModeTest(unittest.TestCase):
     def test_only_mode_block_blocks(self):
         t = waf()
-        self.assertEqual(default(t, "Mode"), "Count")
+        self.assertEqual(default(t, "Mode"), "Block")
         self.assertIn("AllowedValues: [Count, Block]", parameter(t, "Mode"))
         self.assertEqual(one(r"\n  Blocking: ([^\n]*)\n", t, "Blocking condition"), "!Equals [!Ref Mode, Block]")
         for rule in rules(t):
@@ -188,6 +193,20 @@ class LimitTest(unittest.TestCase):
         self.assertGreater(values[1], limit)
         for r in probes:
             self.assertIn("Action: {Count: {}}", r)
+
+
+class HeavyReadTest(unittest.TestCase):
+    def test_whole_selections_have_a_limit_of_their_own(self):
+        t = waf()
+        rule = next((r for r in rules(t) if r.startswith("vega-v2-heavy-per-ip\n")), None)
+        self.assertTrue(rule, "no rule for the whole selections")
+        self.assertIn("Limit: !Ref HeavyLimit\n", rule)
+        # Decoded first: %77hole=1 is the same read.
+        match = "ByteMatchStatement: {FieldToMatch: {QueryString: {}}, PositionalConstraint: CONTAINS, SearchString: whole=, TextTransformations: [{Priority: 0, Type: URL_DECODE}]}"
+        self.assertEqual(rule.count(match), 2, "with the site's key and without")
+        limit = int(default(t, "HeavyLimit"))
+        self.assertGreaterEqual(limit, 20 * PAGE_WHOLE_READS)
+        self.assertLess(limit, int(default(t, "ApiLimit")) / 10)
 
 
 class PassLimitTest(unittest.TestCase):

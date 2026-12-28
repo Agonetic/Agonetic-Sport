@@ -58,6 +58,11 @@ const byKey = (headers) => Object.fromEntries(headers.map(({ key, value }) => [k
 const production = () =>
   byKey(securityHeaders({ NODE_ENV: "production", NEXT_PUBLIC_API_ORIGIN: API }));
 
+test("I1 the image resizing address is shut: each new size asked there would be billed", async () => {
+  const { default: config } = await import("../dashboard/frontend/next.config.mjs");
+  assert.equal(config.images?.unoptimized, true);
+});
+
 test("H1 one rule carries every header on every path", async () => {
   process.env.NEXT_PUBLIC_API_ORIGIN = API;
   const { default: config } = await import("../dashboard/frontend/next.config.mjs");

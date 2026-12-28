@@ -365,7 +365,7 @@ class ManualEntriesTest(unittest.TestCase):
         self.assertGreaterEqual(len(commands), 6, commands)
         for command in commands:
             stack = re.search(r"--stack-name (\S+)", command)[1]
-            if stack in ("vega-v2-deploy-roles", "vega-v2-budget"):
+            if stack in ("vega-v2-deploy-roles", "vega-v2-budget", "vega-v2-guard"):
                 continue  # the owner's stacks, not the Deploy's
             template = {"vega-v2-database": "database.yaml", "vega-v2-waf": "waf.yaml", "vega-v2-api": "api.yaml"}[stack]
             params = template_parameters(template)

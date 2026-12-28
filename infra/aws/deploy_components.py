@@ -99,6 +99,7 @@ NO_DEPLOY_EXACT = {
     "AGENTS.md",
     ".gitignore",
     "infra/aws/README.md",
+    "infra/aws/guard.yaml",  # deployed by the owner alone
     "infra/aws/edge-cache-report.mjs",
     "dashboard/package.json",
     "dashboard/bun.lock",

@@ -23,6 +23,7 @@ from ..store import CONNECTION
 from .identity_cli import (
     list_identity_reviews,
     manage_entity_alias,
+    parse_match_pair_specs,
     repair_match_pairs,
     resolve_identity_review,
     rotate_team_key,
@@ -322,7 +323,7 @@ def main(argv=None) -> int:
     parser.add_argument("--dup-id", type=int, default=None, help="Duplicate club core.teams.id to merge into --canon-id for --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
-    parser.add_argument("--pair", action="append", default=None, help="Explicit '<dup_mid>:<canon_mid>' match pair for --mode repair-match-pairs (repeatable)")
+    parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
     parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10); above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
@@ -377,6 +378,14 @@ def main(argv=None) -> int:
     if args.latest and args.mode != "reep-audit":
         print("--latest is permitted ONLY with read-only --mode reep-audit (PN-60)", file=sys.stderr, flush=True)
         return 1
+
+    checked_pairs = None
+    if args.pair and args.mode in ("repair-duplicate-players", "repair-entities"):
+        try:
+            checked_pairs = dict(parse_match_pair_specs(args.pair))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr, flush=True)
+            return 1
 
     with psycopg.connect(_dsn(args.database_url), autocommit=True, **CONNECTION) as conn:
         if args.mode == "native-identity-validate":
@@ -659,9 +668,9 @@ def main(argv=None) -> int:
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
             if calc_url:
                 with _LazyCalcConn(calc_url) as calc_conn:
-                    summary = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=args.dry_run)
+                    summary = repair_duplicate_players(conn, calc_conn=calc_conn, dry_run=args.dry_run, only=checked_pairs)
             else:
-                summary = repair_duplicate_players(conn, dry_run=args.dry_run)
+                summary = repair_duplicate_players(conn, dry_run=args.dry_run, only=checked_pairs)
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary.get("status", "ok") == "ok" else 1
 
@@ -989,10 +998,10 @@ def main(argv=None) -> int:
                         return _fail_missing_agg_privilege(args.mode, is_calc_conn=True)
                     with _LazyCalcConn(calc_url) as calc_conn:
                         summary = repair_duplicate_entities(
-                            conn, calc_conn=calc_conn, dry_run=args.dry_run, opta_fixtures_path=fx_path,
+                            conn, calc_conn=calc_conn, dry_run=args.dry_run, opta_fixtures_path=fx_path, only=checked_pairs,
                         )
                 else:
-                    summary = repair_duplicate_entities(conn, dry_run=args.dry_run, opta_fixtures_path=fx_path)
+                    summary = repair_duplicate_entities(conn, dry_run=args.dry_run, opta_fixtures_path=fx_path, only=checked_pairs)
             finally:
                 if cleanup_fx and fx_path is not None:
                     fx_path.unlink(missing_ok=True)

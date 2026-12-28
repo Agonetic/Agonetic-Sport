@@ -12,7 +12,7 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Site tests: `node --test tests/*.test.mjs`
 - Site build: `(cd dashboard && bun run build)`. CI then enforces the gzip budgets of `tests/support/bundle_budget.py`. Run it on your build before pushing frontend changes: `python3 tests/support/bundle_budget.py dashboard/frontend/.next`.
 - Changed frontend files: `dashboard/node_modules/.bin/prettier --check <files>`
-- Preview of the site: Vercel builds `main` alone, a pull request gets no link by itself. For one, push the commit to a second branch, `git push origin HEAD:refs/heads/preview/<name>`, and delete that branch after.
+- Preview of the site: Vercel builds `main` alone, a pull request gets no link by itself. For one, push a copy of your last commit, since Vercel passes over a commit it already saw on another branch: `git push origin "$(git commit-tree HEAD^{tree} -p HEAD -m Preview):refs/heads/preview/<name>"`. Delete that branch after.
 - API check: `node --test backend/api/test/route-neutrality.test.mjs`
 - Python tests (no DB): `PYTHONPATH=backend:backend/tests python3 -m unittest backend/tests/test_ci_zones.py backend/tests/test_db_guardrails.py`
 - Suites that need a base: `python3 backend/ci/run_suites.py <part, module or test file>...` (`python-2`, `test_store`, `backend/api/test/home.test.mjs`). It starts a PostgreSQL 18 with CI's settings for each target, removes it at the end, and waits when the machine already runs its limit, all sessions together. Do not start a server or a container by hand, and run the modules your change touches rather than whole parts: CI runs those.

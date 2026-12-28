@@ -163,3 +163,17 @@ test("were there too many matches in play, those of the day shown and the last t
   ]);
   assert.deepEqual(asked.ids, ["m_c", "m_d", "m_b", "m_a"]);
 });
+
+test("the clock skips only confirmed results, and their other updates still draw them", async (t) => {
+  const { change, click, state, tick } = await calendar(t, [
+    fixture("m_now", "26T15:00", { status: "in_play" }),
+    fixture("m_result", "26T12:00", { status: "finished", score_home: 2, score_away: 1 }),
+    fixture("m_next", "26T16:01"),
+    fixture("m_old", "26T10:00"),
+  ]);
+  const { scores } = state();
+  await change({ scores: { ...scores, m_old: { ...live("m_old", 2, 1), status: "finished" } } });
+  assert.deepEqual((await tick(30_000)).map(([id]) => id).sort(), ["m_next", "m_now", "m_old"]);
+  assert.deepEqual(await click("m_result"), ["m_result"]);
+  assert.deepEqual(await change({ favourites: { clubs: new Set(["t_m_result"]) } }), [["m_result", 0]]);
+});

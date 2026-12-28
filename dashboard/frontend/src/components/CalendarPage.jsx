@@ -747,7 +747,7 @@ function DayCard({
                   <Row
                     key={entry.fixture.id}
                     entry={entry}
-                    now={now}
+                    now={entry.fixture.status === "finished" ? null : now}
                     timeZone={timeZone}
                     live={liveScores?.[entry.fixture.id]}
                     selected={entry === open}

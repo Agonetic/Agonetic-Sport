@@ -22,6 +22,7 @@ The formats, the points taken from a club, the letters of the European groups an
 | GT-10 | A European group stage: nothing in the matches says the letter; qualifiers and knockout ties are around it | Eight tables, from A to H |
 | GT-11 | The official table is served, or the season is under way, or the league has no groups | The answer does not change by a byte |
 | GT-12 | Two clubs level on points | The league's own rule: the matches between them, the wins, or the goal difference |
+| GT-13 | A season has a stored table and no finished match in the base | The stored table is served as before; the first version answered with an error |
 
 ## What is shown
 

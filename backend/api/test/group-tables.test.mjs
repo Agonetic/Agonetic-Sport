@@ -81,6 +81,14 @@ test("GT-5 one match missing, in the first phase or in a group: nothing", () => 
   assert.equal(tables("l_2WZ2tt|Conference League|2021/2022", (list) => list.filter((m) => m.day !== "2021-09-30")), null);
 });
 
+test("GT-13 a season with a table and no finished match gives nothing, whatever the league", () => {
+  const planned = [{ id: "m1", day: "2026-03-01", status: "scheduled", home: { id: "t1", name: "A", score: null }, away: { id: "t2", name: "B", score: null } }];
+  for (const [key] of Object.entries(DATA)) {
+    const [league, , season] = key.split("|");
+    for (const matches of [[], planned]) assert.equal(groupTables(league, season, matches, new Set(["t1", "t2"])), null, key);
+  }
+});
+
 test("GT-11 a season under way, a league without groups: nothing", () => {
   const unplayed = (m) => ({ ...m, status: "not_started", home: { ...m.home, score: null }, away: { ...m.away, score: null } });
   for (const day of ["2025-04-10", "2025-05-10"]) assert.equal(tables("l_1LMdEO|Premiership|2024/2025", (list) => list.map((m) => (m.day > day ? unplayed(m) : m))), null, day);

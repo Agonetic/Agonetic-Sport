@@ -151,6 +151,7 @@ export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${
  */
 export function groupTables(league, season, matches, ids) {
   const played = matches.filter(settled).sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id))), edition = `${league}|${String(season).slice(0, 4)}`;
+  if (!played.length) return null;
   if (LETTERS[edition]) {
     const inside = played.filter((m) => ids.has(m.home.id) && ids.has(m.away.id)), clubs = clubsOf(inside);
     const groups = LETTERS[edition].split(" ").map((seed) => groupOf(seed, 4, inside)), phases = groups.map((group) => group.size === 4 && allMeet(inside, group));

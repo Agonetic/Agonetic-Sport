@@ -269,59 +269,74 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]]) -> 
     }
 
 
-def _opta_team_map(conn) -> dict[str, int]:
+def _opta_links(conn, kind: str) -> tuple[dict[str, int], dict[str, int]]:
+    """The accepted Opta links of the clubs ("team") or the players ("player"): the free ones, then those on hold.
+
+    A hold refuses new links and takes none back (section 28): nothing new may rest on an entity on hold, but its accepted
+    link still says who played. A link found wrong is in neither: quarantined, taken back by an operator, or denied by the
+    line-ups."""
+    from .native_identity import native_holds, undisputed_keys
     from .reep import load_quarantined_reep_keys
 
-    from .native_identity import native_holds, undisputed_keys
-
-    native = native_holds(conn, "team")
-    undisputed = undisputed_keys(conn, "team") if native else set()  # a club another key names keeps its line-ups too (PN-201)
-    quarantined = load_quarantined_reep_keys(conn, "team", "opta")
-    merged = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
-    out: dict[str, int] = {}
-    for pkey, tid in conn.execute(
+    native = native_holds(conn, kind)
+    undisputed = undisputed_keys(conn, kind) if native and kind == "team" else set()  # a club another key names wins its matches too (PN-201)
+    wrong = load_quarantined_reep_keys(conn, kind, "opta")
+    if native:
+        wrong.update(key for key, in conn.execute(
+            """SELECT provider_key FROM ops.native_identity_candidates WHERE entity_type = %(kind)s AND reason = 'contradictory_lineup'
+               UNION ALL SELECT provider_key FROM ops.identity_corrected_keys WHERE entity_type = %(kind)s AND provider = 'opta' AND entity_id IS NULL""",
+            {"kind": kind}))
+    merged = dict(conn.execute(sql.SQL("SELECT id, merged_into FROM core.{} WHERE merged_into IS NOT NULL").format(
+        sql.Identifier(f"{kind}s"))).fetchall())
+    free: dict[str, int] = {}
+    held: dict[str, int] = {}
+    for key, entity in conn.execute(
         """SELECT provider_key, entity_id
            FROM core.provider_ids
-           WHERE entity_type='team' AND provider='opta'
-           ORDER BY is_current DESC, updated_at DESC"""
+           WHERE entity_type=%s AND provider='opta'
+           ORDER BY is_current DESC, updated_at DESC""", (kind,)
     ):
-        if pkey in quarantined:
-            continue
-        if pkey not in out:
-            seen = set()
-            while tid in merged and tid not in seen:
-                seen.add(tid)
-                tid = merged[tid]
-            if not native or not native.blocked(pkey, tid) or pkey in undisputed:
-                out[pkey] = tid
-    return out
+        seen = set()
+        while entity in merged and entity not in seen:
+            seen.add(entity)
+            entity = merged[entity]
+        if key not in wrong:
+            (held if native and native.blocked(key, entity) and key not in undisputed else free)[key] = entity
+    return free, held
+
+
+def _opta_team_map(conn) -> dict[str, int]:
+    return _opta_links(conn, "team")[0]
 
 
 def _opta_player_map(conn) -> dict[str, int]:
-    from .reep import load_quarantined_reep_keys
+    return _opta_links(conn, "player")[0]
 
-    from .native_identity import native_holds
 
-    native = native_holds(conn, "player")
-    quarantined = load_quarantined_reep_keys(conn, "player", "opta")
-    merged = dict(conn.execute("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall())
-    out: dict[str, int] = {}
-    for pkey, pid in conn.execute(
-        """SELECT provider_key, entity_id
-           FROM core.provider_ids
-           WHERE entity_type='player' AND provider='opta'
-           ORDER BY is_current DESC, updated_at DESC"""
-    ):
-        if pkey in quarantined:
-            continue
-        if pkey not in out:
-            seen = set()
-            while pid in merged and pid not in seen:
-                seen.add(pid)
-                pid = merged[pid]
-            if not native or not native.blocked(pkey, pid):
-                out[pkey] = pid
-    return out
+def _opta_players(conn, linked: dict[str, int] | None = None) -> dict[str, int]:
+    """The players that the rows of a match may name (PN-203): the free links, or `linked` when an identity pass gave them,
+    and those on hold."""
+    free, held = _opta_links(conn, "player")
+    return held | (free if linked is None else linked)
+
+
+def _opta_clubs(conn):
+    """`club(key, match)`: the club that a row of a match may name (PN-203). One on hold is named in its own matches alone
+    (PN-208)."""
+    free, held = _opta_links(conn, "team")
+    played = set(conn.execute(
+        """WITH RECURSIVE known(id, club) AS (SELECT u.id, u.id FROM unnest(%s::integer[]) u(id)
+                                              UNION SELECT t.id, k.club FROM core.teams t JOIN known k ON t.merged_into = k.id)
+           SELECT m.id, k.club FROM known k JOIN core.matches m ON m.home_team_id = k.id
+           UNION ALL SELECT m.id, k.club FROM known k JOIN core.matches m ON m.away_team_id = k.id""", (sorted(set(held.values())),))) if held else ()
+
+    def club(key: str | None, match: int) -> int | None:
+        on_hold = held.get(key)
+        if on_hold is None:
+            return free.get(key)
+        return on_hold if (match, on_hold) in played else None
+
+    return club
 
 
 def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: tuple[str, ...]) -> set[tuple[int, int]]:
@@ -787,7 +802,8 @@ def _reconcile_players_two_pass(
     from .reep import load_quarantined_reep_keys, load_unverified_reep_opta_players
 
     native = conn.execute("SELECT nullif(current_setting('vega.native_identity_batch',true),'') IS NOT NULL").fetchone()[0]
-    already_linked = _opta_player_map(conn)
+    already_linked, on_hold = _opta_links(conn, "player")
+    links, club = on_hold | already_linked, _opta_clubs(conn)  # the line-ups may still deny a link on hold (PN-205)
     quarantined_opids = load_quarantined_reep_keys(conn, "player", "opta")
 
     # PN-61 / P0-2: Identify active Stage 0 Reep Opta player links not yet PitchAPI-lineup verified so we NEVER strip
@@ -814,7 +830,7 @@ def _reconcile_players_two_pass(
     # so previously synced matches already in core.opta_lineup_details NEVER crowd out fresh PitchAPI matches!
     reep_unverified_pitch_mp: set[tuple[int, int]] = set()
     if reep_unverified_opids:
-        unverified_vpids = sorted({already_linked[k] for k in reep_unverified_opids if k in already_linked})
+        unverified_vpids = sorted({links[k] for k in reep_unverified_opids if k in links})
         if unverified_vpids:
             for mid_u, pid_u in conn.execute(
                 """SELECT lp.match_id, lp.player_id
@@ -892,13 +908,13 @@ def _reconcile_players_two_pass(
                     protected_lineups[match_map[omid][0]].add(opid if tid else None)
             if not opid or opid in quarantined_opids:
                 continue
-            if opid in already_linked:
+            if opid in links:
                 if unlinked_only:
                     continue
                 if opid in reep_unverified_opids:
-                    vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if has_team else None
                     vmid, _sid = match_map[omid]
-                    if vtid and (vmid, already_linked[opid]) in reep_unverified_pitch_mp:
+                    vtid = club(safe_str(cols["team_id"][i]), vmid) if has_team else None
+                    if vtid and (vmid, links[opid]) in reep_unverified_pitch_mp:
                         if (opid, vmid, vtid) not in reep_verify_seen:
                             reep_verify_seen.add((opid, vmid, vtid))
                             reep_verify_obs[opid].append({
@@ -1025,6 +1041,7 @@ def load_lineups(
     incomplete = {mid for mid, keys in protected.items() if any(key not in pmap for key in keys)}
     if incomplete:
         match_map = {key: pair for key, pair in match_map.items() if pair[0] not in incomplete}
+    club, pmap = _opta_clubs(conn), _opta_players(conn, pmap)
     # Zero-downtime deploy guard (Fable P2 #7): only write opta_player_key if Migration 197 has been applied!
     has_opta_player_key = bool(
         conn.execute(
@@ -1050,8 +1067,7 @@ def load_lineups(
             if not omid or omid not in match_map:
                 continue
             vega_mid, sid = match_map[omid]
-            otid = safe_str(cols["team_id"][i]) if "team_id" in cols else None
-            vtid = team_map.get(otid) if otid else None
+            vtid = club(safe_str(cols["team_id"][i]), vega_mid) if "team_id" in cols else None
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
             if not opid or not vtid:
                 continue
@@ -1392,8 +1408,7 @@ def load_events(
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "events", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
-    team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    club, player_map = _opta_clubs(conn), _opta_players(conn)
     pf = pq.ParquetFile(path)
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
@@ -1415,7 +1430,7 @@ def load_events(
             ev_id = safe_str(cols["event_id"][i]) if has_ev_id else None
             minute = safe_smallint(cols["minute"][i])
             second = safe_smallint(cols["second"][i]) or 0
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
+            vtid = club(safe_str(cols["team_id"][i]), vmid)
             if ev_type == "substitution":
                 # PN-94: Canonical Agonetic match_events contract (normalize.py / match-families.mjs / PlayerMatchSections.jsx):
                 # player_id = player going OFF (player_off_id), related_player_id = player coming ON (player_on_id).
@@ -1913,8 +1928,7 @@ def load_shot_events(
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "shots", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
-    team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    club, player_map = _opta_clubs(conn), _opta_players(conn)
     pf = pq.ParquetFile(path)
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
@@ -1929,7 +1943,7 @@ def load_shot_events(
             if not omid or omid not in match_map:
                 continue
             vmid, sid = match_map[omid]
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
+            vtid = club(safe_str(cols["team_id"][i]), vmid)
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             ev_id = _norm_shot_event_id(cols["event_id"][i]) if "event_id" in cols else None
             minute = safe_smallint(cols["minute"][i])
@@ -2660,8 +2674,7 @@ def load_shot_aggregates(
     match_map = _opta_effective_match_map(conn)
     candidate_settled = _settled_historical_matches(conn, recent_days, sync_started_at=sync_started_at)
     checked_present: dict[int, bool] = {}
-    team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    club, player_map = _opta_clubs(conn), _opta_players(conn)
     pf = pq.ParquetFile(path)
     total_rows = 0
     written = 0
@@ -2693,7 +2706,7 @@ def load_shot_aggregates(
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             if not vpid:
                 continue
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
+            vtid = club(safe_str(cols["team_id"][i]), vmid)
             vals = [safe_smallint(cols[c][i]) if c in cols else None for c in stat_cols]
             raw_rows.append((omid, (sid, vmid, vtid, vpid, *vals)))
         if raw_rows:
@@ -2822,10 +2835,11 @@ def load_player_stats(
     if conn.execute("SELECT nullif(current_setting('vega.native_identity_batch',true),'') IS NOT NULL").fetchone()[0]:
         pmap = _opta_player_map(conn)
         _record_stats_candidates(conn, pf, identity_matches if recover_identities else match_map, team_map, pmap)
-        match_map = _protect_pending_minutes(conn, match_map, pmap)
+        match_map = _protect_pending_minutes(conn, match_map, _opta_players(conn, pmap))  # an accepted key waits for nothing
     else:
         pmap = _reconcile_players_two_pass(conn, pf, identity_matches if recover_identities else match_map,
                                            team_map, bio_map, country_cache, reep_index=reep_index)
+    club, pmap = _opta_clubs(conn), _opta_players(conn, pmap)
     # Include both PitchAPI-annotated GKs (core.players.position_id) and Opta-only GKs who started at slot 11.
     gk_player_ids = {
         int(r[0])
@@ -2859,7 +2873,7 @@ def load_player_stats(
             if not omid or omid not in match_map:
                 continue
             vmid, sid = match_map[omid]
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if "team_id" in cols else None
+            vtid = club(safe_str(cols["team_id"][i]), vmid) if "team_id" in cols else None
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
             if not opid or not vtid:
                 continue
@@ -2893,6 +2907,61 @@ def load_player_stats(
             batch_team_agg: dict[tuple[int, int, int], dict[str, int]] = {}
             batch_team_agg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
             batch_team_formations: dict[tuple[int, int, int], str] = {}
+
+            # Team-level totals (staged locally so a deadlock retry NEVER double-counts!), with the players that no link knows
+            # yet. One that the file lists twice counts once, by the last row, as in the player's own figures (PN-207).
+            counted: set[tuple[str, str]] = set()
+            for i, omid, vmid, sid, vtid, opid in reversed(elig):
+                g = lambda name: safe_smallint(cols_[name][i]) if name in cols_ else None
+                if (omid, vmid) not in live_pairs or (omid, opid) in counted or ((g("minsPlayed") or 0) <= 0 and g("touches") is None):
+                    continue
+                counted.add((omid, opid))
+                tk = (sid, vmid, vtid)
+                batch_team_agg_omids[tk].add(omid)
+                acc = batch_team_agg.setdefault(tk, defaultdict(int))
+                for tcol, ocol in (
+                    ("total_shots", "totalScoringAtt"),
+                    ("shots_on_target", "ontargetScoringAtt"),
+                    ("shots_off_target", "shotOffTarget"),
+                    ("blocked_shots", "blockedScoringAtt"),
+                    ("shots_woodwork", "hitWoodwork"),
+                    ("shots_inside_box", "attemptsIbox"),
+                    ("shots_outside_box", "attemptsObox"),
+                    ("big_chances_missed", "bigChanceMissed"),
+                    ("passes", "totalPass"),
+                    ("accurate_passes", "accuratePass"),
+                    ("own_half_passes", "totalBackZonePass"),
+                    ("opposition_half_passes", "totalFwdZonePass"),
+                    ("long_balls_accurate", "accurateLongBalls"),
+                    ("accurate_crosses", "accurateCross"),
+                    ("touches_opp_box", "touchesInOppBox"),
+                    ("corners", "cornerTaken"),
+                    ("offsides", "totalOffside"),
+                    ("throw_ins", "totalThrows"),
+                    ("tackles", "totalTackle"),
+                    ("interceptions", "interception"),
+                    ("clearances", "totalClearance"),
+                    ("shot_blocks", "outfielderBlock"),
+                    ("keeper_saves", "saves"),
+                    ("duels_won", "duelWon"),
+                    ("aerials_won", "aerialWon"),
+                    ("dribbles_succeeded", "wonContest"),
+                    ("fouls", "fouls"),
+                    ("yellow_cards", "yellowCard"),
+                    ("red_cards", "redCard"),
+                    ("poss_won_att_3rd", "possWonAtt3rd"),
+                    ("poss_won_mid_3rd", "possWonMid3rd"),
+                    ("poss_won_def_3rd", "possWonDef3rd"),
+                    ("recoveries", "ballRecovery"),
+                    ("final_third_entries", "finalThirdEntries"),
+                    ("penalty_area_entries", "penAreaEntries"),
+                ):
+                    v = g(ocol)
+                    if v is not None:
+                        acc[tcol] += v
+                fm = safe_str(cols_["team_formation"][i]) if "team_formation" in cols_ else None
+                if fm:
+                    batch_team_formations[tk] = fm
 
             # PC-3 (GH #401): Track per-match support for progressiveCarries and successfulFinalThirdEntries
             # in this batch so measured Opta appearances with 0 store 0 rather than NULL (while unsupported
@@ -3021,55 +3090,6 @@ def load_player_stats(
                         g("totalHighClaim"), g("goodHighClaim"), g("totalKeeperSweeper"), g("totalLaunches"),
                     ))
                     adv_touched.add((vmid, sid))
-
-                # Team-level totals (staged locally so a deadlock retry NEVER double-counts!)
-                tk = (sid, vmid, vtid)
-                batch_team_agg_omids[tk].add(omid)
-                acc = batch_team_agg.setdefault(tk, defaultdict(int))
-                for tcol, ocol in (
-                    ("total_shots", "totalScoringAtt"),
-                    ("shots_on_target", "ontargetScoringAtt"),
-                    ("shots_off_target", "shotOffTarget"),
-                    ("blocked_shots", "blockedScoringAtt"),
-                    ("shots_woodwork", "hitWoodwork"),
-                    ("shots_inside_box", "attemptsIbox"),
-                    ("shots_outside_box", "attemptsObox"),
-                    ("big_chances_missed", "bigChanceMissed"),
-                    ("passes", "totalPass"),
-                    ("accurate_passes", "accuratePass"),
-                    ("own_half_passes", "totalBackZonePass"),
-                    ("opposition_half_passes", "totalFwdZonePass"),
-                    ("long_balls_accurate", "accurateLongBalls"),
-                    ("accurate_crosses", "accurateCross"),
-                    ("touches_opp_box", "touchesInOppBox"),
-                    ("corners", "cornerTaken"),
-                    ("offsides", "totalOffside"),
-                    ("throw_ins", "totalThrows"),
-                    ("tackles", "totalTackle"),
-                    ("interceptions", "interception"),
-                    ("clearances", "totalClearance"),
-                    ("shot_blocks", "outfielderBlock"),
-                    ("keeper_saves", "saves"),
-                    ("duels_won", "duelWon"),
-                    ("aerials_won", "aerialWon"),
-                    ("dribbles_succeeded", "wonContest"),
-                    ("fouls", "fouls"),
-                    ("yellow_cards", "yellowCard"),
-                    ("red_cards", "redCard"),
-                    ("poss_won_att_3rd", "possWonAtt3rd"),
-                    ("poss_won_mid_3rd", "possWonMid3rd"),
-                    ("poss_won_def_3rd", "possWonDef3rd"),
-                    ("recoveries", "ballRecovery"),
-                    ("final_third_entries", "finalThirdEntries"),
-                    ("penalty_area_entries", "penAreaEntries"),
-                ):
-                    v = g(ocol)
-                    if v is not None:
-                        acc[tcol] += v
-                if "team_formation" in cols_:
-                    fm = safe_str(cols_["team_formation"][i])
-                    if fm and tk not in batch_team_formations:
-                        batch_team_formations[tk] = fm
 
             if not pms_rows:
                 return 0, batch_team_agg, batch_team_agg_omids, batch_team_formations
@@ -3315,8 +3335,7 @@ def load_xmetrics(
     match_map = _opta_effective_match_map(conn)
     candidate_settled = _settled_historical_matches(conn, recent_days, sync_started_at=sync_started_at)
     checked_present: dict[int, bool] = {}
-    team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    club, player_map = _opta_clubs(conn), _opta_players(conn)
     pf = pq.ParquetFile(path)
     xm_cols = [
         ("minutes", safe_real), ("xg", safe_real), ("npxg", safe_real), ("xgot", safe_real), ("xa", safe_real),
@@ -3339,7 +3358,8 @@ def load_xmetrics(
     # opta_player_xmetrics PK) keeping last row's team_id and metrics BEFORE summing into team_xg, AND track
     # every touched (sid, vmid) so Opta-only column-independent stale xG resets are 100% crash-idempotent
     # while preserving shot-backed opponent xg/xgot!
-    player_xm_contrib: dict[tuple[int, int, int], tuple[int, float | None, float | None, float | None]] = {}
+    # A player that no link knows yet counts for the side under the Opta key (PN-207).
+    player_xm_contrib: dict[tuple[int, int, int | str], tuple[int, float | None, float | None, float | None]] = {}
     team_xg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
     touched_xm_matches: dict[tuple[int, int], set[str]] = defaultdict(set)
 
@@ -3361,10 +3381,11 @@ def load_xmetrics(
             vmid, sid = match_map[omid]
             if checked_present.get(vmid):
                 continue
-            vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
-            if not vpid:
+            opid = safe_str(cols["player_id"][i])
+            if not opid:
                 continue
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
+            vpid = player_map.get(opid)
+            vtid = club(safe_str(cols["team_id"][i]), vmid)
             vals = [fn(cols[c][i]) if c in cols else None for c, fn in xm_cols]
             xg = safe_real(cols["xg"][i]) if "xg" in cols else None
             npxg = safe_real(cols["npxg"][i]) if "npxg" in cols else None
@@ -3375,7 +3396,7 @@ def load_xmetrics(
             raw_xm.append((
                 omid,
                 (sid, vmid, vtid, vpid, *vals),
-                (sid, vmid, vtid, vpid, xg, npxg, xgot, xa, gsaa, xgot_f),
+                (sid, vmid, vtid, vpid or opid, xg, npxg, xgot, xa, gsaa, xgot_f),
             ))
         if raw_xm:
             with conn.transaction():
@@ -3387,8 +3408,9 @@ def load_xmetrics(
                 for omid, xm_r, p_r in raw_xm:
                     if (omid, xm_r[1]) not in live_pairs:
                         continue
-                    xm_rows.append(xm_r)
-                    pms_patch.append(p_r)
+                    if xm_r[3]:
+                        xm_rows.append(xm_r)
+                        pms_patch.append(p_r)
                     sid_, vmid_, vtid_, vpid_, xg_, npxg_, xgot_, _xa_, _gsaa_, _xgf_ = p_r
                     touched_xm_matches[(sid_, vmid_)].add(omid)
                     if vtid_:
@@ -3564,12 +3586,13 @@ def load_xmetrics(
                 _publish_matches_tx(conn, changed)
 
     team_xg: dict[tuple[int, int, int], list[float | None]] = {}
-    for (sid_, vmid_, _vpid_), (vtid_, xg_, npxg_, xgot_) in player_xm_contrib.items():
+    # Known players first: a side with none of them has no expected goals here, its shots give them (below).
+    for (sid_, vmid_, who), (vtid_, xg_, npxg_, xgot_) in sorted(player_xm_contrib.items(), key=lambda c: isinstance(c[0][2], str)):
         tk = (sid_, vmid_, vtid_)
         # PN-82 / OP-05: Track None vs 0.0 per metric so all-NULL player metrics never fabricate 0.0!
         acc = team_xg.setdefault(tk, [None, None, None])
         for idx, val in enumerate((xg_, npxg_, xgot_)):
-            if val is not None:
+            if val is not None and not (acc[idx] is None and isinstance(who, str)):
                 acc[idx] = val if acc[idx] is None else (acc[idx] + val)
 
     by_xg_vmid: dict[int, list[tuple[tuple[int, int, int], list[float | None]]]] = defaultdict(list)
@@ -3831,8 +3854,7 @@ def load_match_actions(
     match_map = _opta_effective_match_map(conn)
     candidate_settled = _settled_historical_matches(conn, recent_days, sync_started_at=sync_started_at)
     checked_present: dict[int, bool] = {}
-    team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    club, player_map = _opta_clubs(conn), _opta_players(conn)
     pf = pq.ParquetFile(path)
     total_rows = 0
     written = 0
@@ -3881,7 +3903,7 @@ def load_match_actions(
 
             otid = safe_str(cols["team_id"][i]) if "team_id" in cols else None
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
-            vtid = team_map.get(otid) if otid else None
+            vtid = club(otid, vmid)
             vpid = player_map.get(opid) if opid else None
 
             # PN-22: strict exact integer coercion (handles double-encoded ints in EPL/Scottish)

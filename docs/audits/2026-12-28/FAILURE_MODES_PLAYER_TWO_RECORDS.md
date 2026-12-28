@@ -20,8 +20,8 @@ for the sums of every season again.
 | PD-1 | the club, the season or the number differs, the number is missing or 0, or the names do not agree | no proof: nothing is joined, and nothing is said |
 | PD-2 | another player of the club that season answers the name too | left, counted in `unsure` |
 | PD-3 | the two birth dates are more than a day apart | two players |
-| PD-4 | the two records played two matches on one day | left, `unsure` |
-| PD-5 | one match gives them two numbers, or Opta names both in one match | left, `unsure` |
+| PD-4 | the two records played two matches on one day | left, `unsure`; one match stored twice (same day, same home club, same away club) is one match when both rows give the same club and the same number |
+| PD-5 | one match, stored once or twice, gives them two numbers or two clubs, or Opta names both in one match | left, `unsure`, as when a match stored twice gives one of them no number |
 | PD-6 | one record answers two others | all of them left, `unsure` |
 | PD-7 | the repair does not find the pair itself | it is not joined, and `held` names it |
 | PD-8 | the import goes wrong and hundreds of players look double | above 120, `too_many`: nothing is written and the night ends `partial` |

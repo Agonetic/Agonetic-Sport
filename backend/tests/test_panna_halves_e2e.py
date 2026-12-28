@@ -131,6 +131,13 @@ def xmetrics_file(path, rows):
         ("xa", num), ("competition", text), ("season", text)])
 
 
+def aggregates_file(path, rows):
+    """rows: (match, team, player, shots)."""
+    text = pa.string()
+    return write(path, [{"match_id": m, "team_id": team, "player_id": player, "total_shots": shots} for m, team, player, shots in rows],
+                 [("match_id", text), ("team_id", text), ("player_id", text), ("total_shots", pa.float64())])
+
+
 @unittest.skipUnless(DSN and psycopg and pq, "VEGA_V2_PANNADATA_E2E_DSN not set")
 class OptaFilesCase(unittest.TestCase):
     """A base with two clubs and their players, and one nightly sync of made files (also test_panna_own_goals_e2e)."""
@@ -187,7 +194,8 @@ class OptaFilesCase(unittest.TestCase):
         out.mkdir()
         made = {"opta_fixtures.parquet": (fixtures_file, files.get("fixtures")), "opta_events.parquet": (events_file, files.get("events")), "opta_shot_events.parquet": (shots_file, files.get("shots")),
                 "opta_player_stats.parquet": (figures_file, files.get("figures")), "events_Ligue_1.parquet": (raw_file, files.get("raw")),
-                "opta_lineups.parquet": (lineups_file, files.get("lineups")), "opta_xmetrics_bymatch.parquet": (xmetrics_file, files.get("xmetrics"))}
+                "opta_lineups.parquet": (lineups_file, files.get("lineups")), "opta_xmetrics_bymatch.parquet": (xmetrics_file, files.get("xmetrics")),
+                "opta_shots.parquet": (aggregates_file, files.get("aggregates"))}
         assets = []
         for name, (make, rows) in made.items():
             if rows is not None:

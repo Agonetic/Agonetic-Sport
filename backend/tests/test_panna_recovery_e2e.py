@@ -591,6 +591,18 @@ class NightlyRecovery(unittest.TestCase):
                 self.assertEqual([e["reep_status"] for e in events], ["ok"])
             self.assertEqual((fixtures.call_count, fbref.call_count), (1, 1))
 
+    def test_scheduled_recovery_of_the_figures_a_native_night_read(self):
+        """Their mark tells which rows they wrote, and says no more than "complete" of the identities (PN-209)."""
+        path, digest = self.snapshot()
+        asset = next(a for a in self.assets if a["name"] == "opta_player_stats.parquet")
+        for mark in ("complete", sync._HELD_LINKS):
+            with self.subTest(mark), redirect_stdout(io.StringIO()), patch.object(sync, "read_players_bio_map", return_value=(0, 0, {"p": {}})), \
+                    patch.object(sync, "load_goal_figures", return_value=({}, set())), patch.object(sync, "load_player_stats", return_value=(1, 0)) as load:
+                sync._set_state(self.db, asset, "ok", checkpoint=mark)
+                for _ in range(2):
+                    sync.run_sync(self.db, assets=self.assets, scheduled=True, recent_days=60, reep_dir=path, reep_expected_sha256=digest)
+                self.assertEqual([call.kwargs["recover_identities"] for call in load.call_args_list], [True])
+
     def test_zero_opta_rejected_before_attribution(self):
         path, digest = self.snapshot(no_opta=True)
         result = sync.run_sync(self.db, assets=self.assets, reep_dir=path, reep_expected_sha256=digest)

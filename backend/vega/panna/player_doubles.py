@@ -33,13 +33,17 @@ def _agree(one, other):
 
 
 def _apart(conn, pairs):
-    """PD-4: the pairs whose two records played two matches on one day."""
-    played = defaultdict(lambda: defaultdict(set))
-    for player, day, match in conn.execute(
-            """SELECT s.player_id, m.match_date, m.id FROM core.player_match_stats s JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
+    """PD-4: the pairs whose two records played two matches on one day. One match stored twice is one match when both rows give one
+    club and one number; otherwise they may be two people, and nothing undoes a wrong join."""
+    played = defaultdict(lambda: defaultdict(dict))
+    for player, day, match, *said in conn.execute(
+            """SELECT s.player_id, m.match_date, m.id, m.home_team_id, m.away_team_id, s.team_id, nullif(l.shirt_number, 0)
+               FROM core.player_match_stats s JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
+               LEFT JOIN core.lineup_players l ON l.season_id = s.season_id AND l.match_id = s.match_id AND l.player_id = s.player_id
                WHERE s.player_id = ANY(%s) AND s.minutes_played > 0 AND m.match_date IS NOT NULL""", (sorted({p for pair in pairs for p in pair}),)).fetchall():
-        played[player][day].add(match)
-    return {(a, b) for a, b in pairs if any(played[a][day] != played[b][day] for day in played[a].keys() & played[b].keys())}
+        played[player][day][match] = match if None in said else tuple(said)
+    return {(a, b) for a, b in pairs for day in played[a].keys() & played[b].keys()
+            if played[a][day].keys() != played[b][day].keys() and set(played[a][day].values()) != set(played[b][day].values())}
 
 
 def find_player_doubles(conn):

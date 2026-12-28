@@ -12,7 +12,8 @@ export const PLANS = ["close", "usual", "open"];
 /** What a win, a draw and a loss are worth. A tie still level goes to extra time: half. */
 export const WORTH = { league: [3, 1, 0], cup: [1, 0.5, 0] };
 const LAST = 90 + Math.max(...STOPPAGE_MIX.map(([minutes]) => minutes)),
-  SIZE = 2 * CTMC_MAX_DIFF + 1;
+  SIZE = 2 * CTMC_MAX_DIFF + 1,
+  WIDTH = 3 * SIZE;
 const SAME = 1e-9;
 
 /** The chance that the referee blows at this minute, the match having lasted until it. */
@@ -21,6 +22,11 @@ const whistle = (minute) => {
     here = left.find(([m]) => 90 + m === minute);
   return here ? here[1] / left.reduce((t, [, w]) => t + w, 0) : 0;
 };
+
+const STOP = Array.from({ length: LAST }, (_, m) => whistle(m));
+const scoreIndex = (diff) =>
+  Math.max(-CTMC_MAX_DIFF, Math.min(CTMC_MAX_DIFF, diff)) + CTMC_MAX_DIFF;
+const minuteIndex = (minute) => Math.max(0, Math.min(LAST, minute));
 
 /**
  * { best, kept, plan }, each read at (minute, goal difference). `rates`: goals per match of the
@@ -39,68 +45,112 @@ export function bench({
     own = rates[0] * model.down ** mine * model.up ** theirs,
     other = rates[1] * model.down ** theirs * model.up ** mine,
     factors = { ...tempo, usual: [1, 1] };
-  const value = (c) => win * c[0] + draw * c[1] + loss * c[2];
+  const value = (c, i = 0) => win * c[i] + draw * c[i + 1] + loss * c[i + 2];
   const end = Array.from({ length: SIZE }, (_, i) =>
     i > CTMC_MAX_DIFF ? [1, 0, 0] : i === CTMC_MAX_DIFF ? [0, 1, 0] : [0, 0, 1],
   );
-  /** One minute of a plan, then what follows it. */
-  const minuteOf = (plan, minute, after) => {
-    const share = minuteShare(model.profile, minute) / CTMC_SUBSTEPS,
-      up = Math.min(0.45, own * factors[plan][0] * share),
-      down = Math.min(0.45, other * factors[plan][1] * share);
-    let next = after;
-    for (let s = 0; s < CTMC_SUBSTEPS; s++)
-      next = next.map((stay, i) => {
-        const goal = next[Math.min(SIZE - 1, i + 1)],
-          against = next[Math.max(0, i - 1)];
-        return stay.map(
-          (p, k) => up * goal[k] + down * against[k] + (1 - up - down) * p,
-        );
-      });
-    return next;
-  };
-  const kept = Object.fromEntries(PLANS.map((plan) => [plan, []])),
-    best = [],
+  const terminal = new Float64Array(end.flat()),
+    shares = Array.from(
+      { length: LAST },
+      (_, m) => minuteShare(model.profile, m) / CTMC_SUBSTEPS,
+    ),
+    step = new Float64Array(WIDTH),
+    tried = PLANS.map(() => new Float64Array(WIDTH));
+
+  // Store [win, draw, loss] side by side for each score. Return the original
+  // array shape on demand and preserve the same chances on repeated reads.
+  function at(rows, m, diff) {
+    const row = rows[m];
+    if (row instanceof Float64Array) {
+      const cells = [];
+      for (let i = 0; i < WIDTH; i += 3)
+        cells.push([row[i], row[i + 1], row[i + 2]]);
+      rows[m] = cells;
+    }
+    const chances = rows[m][scoreIndex(diff)];
+    return { chances, value: value(chances) };
+  }
+
+  // Alternate a temporary row with the destination so the last substep always lands there.
+  function minuteOf(plan, minute, after, before) {
+    const up = Math.min(0.45, plan.own * shares[minute]),
+      down = Math.min(0.45, plan.other * shares[minute]),
+      stay = 1 - up - down;
+    for (let s = CTMC_SUBSTEPS; s > 0; s--) {
+      const next = s % 2 ? before : step;
+      for (let i = 0; i < WIDTH; i += 3) {
+        const goal = Math.min(WIDTH - 3, i + 3),
+          against = Math.max(0, i - 3);
+        for (let k = 0; k < 3; k++)
+          next[i + k] =
+            up * after[goal + k] +
+            down * after[against + k] +
+            stay * after[i + k];
+      }
+      after = next;
+    }
+  }
+  function stop(row, over) {
+    if (over)
+      for (let i = 0; i < WIDTH; i++)
+        row[i] = over * terminal[i] + (1 - over) * row[i];
+  }
+
+  // The map needs a choice at every minute. A fixed plan's chances are only
+  // displayed at the selected minute, so extend each table backwards as needed.
+  const fixed = Object.fromEntries(
+    PLANS.map((plan) => {
+      const [a, b] = factors[plan],
+        rows = [];
+      rows[LAST] = end;
+      return [
+        plan,
+        { own: own * a, other: other * b, rows, from: LAST, after: terminal },
+      ];
+    }),
+  );
+  function kept(plan, minute, diff) {
+    const state = fixed[plan],
+      m = minuteIndex(minute);
+    while (state.from > m) {
+      const i = --state.from,
+        row = new Float64Array(WIDTH);
+      minuteOf(state, i, state.after, row);
+      stop(row, STOP[i]);
+      // Keep the continuation separate from the ordinary arrays handed to readers.
+      state.after = row;
+      state.rows[i] = row;
+    }
+    return at(state.rows, m, diff);
+  }
+
+  const best = [],
     plans = [];
-  for (const plan of PLANS) kept[plan][LAST] = end;
   best[LAST] = end;
+  let after = terminal;
   for (let minute = LAST - 1; minute >= 0; minute--) {
-    const over = whistle(minute),
-      stop = (table) =>
-        over
-          ? table.map((c, i) =>
-              c.map((p, k) => over * end[i][k] + (1 - over) * p),
-            )
-          : table;
-    for (const plan of PLANS)
-      kept[plan][minute] = stop(minuteOf(plan, minute, kept[plan][minute + 1]));
-    const tried = PLANS.map((plan) => minuteOf(plan, minute, best[minute + 1]));
-    plans[minute] = end.map((_, i) => {
+    for (let p = 0; p < PLANS.length; p++)
+      minuteOf(fixed[PLANS[p]], minute, after, tried[p]);
+    const winner = new Float64Array(WIDTH),
+      choices = [];
+    for (let i = 0; i < WIDTH; i += 3) {
       let pick = 1;
       for (const p of [0, 2])
-        if (value(tried[p][i]) > value(tried[pick][i]) + SAME) pick = p;
-      return pick;
-    });
-    best[minute] = stop(end.map((_, i) => tried[plans[minute][i]][i]));
+        if (value(tried[p], i) > value(tried[pick], i) + SAME) pick = p;
+      choices.push(pick);
+      for (let k = 0; k < 3; k++) winner[i + k] = tried[pick][i + k];
+    }
+    plans[minute] = choices;
+    stop(winner, STOP[minute]);
+    best[minute] = winner;
+    after = winner;
   }
-  const at = (table) => (minute, diff) => {
-    const chances =
-      table[Math.max(0, Math.min(LAST, minute))][
-        Math.max(-CTMC_MAX_DIFF, Math.min(CTMC_MAX_DIFF, diff)) + CTMC_MAX_DIFF
-      ];
-    return { chances, value: value(chances) };
-  };
   return {
     last: LAST - 1,
-    best: at(best),
-    kept: (plan, minute, diff) => at(kept[plan])(minute, diff),
+    best: (minute, diff) => at(best, minuteIndex(minute), diff),
+    kept,
     plan: (minute, diff) =>
-      PLANS[
-        plans[Math.max(0, Math.min(LAST - 1, minute))][
-          Math.max(-CTMC_MAX_DIFF, Math.min(CTMC_MAX_DIFF, diff)) +
-            CTMC_MAX_DIFF
-        ]
-      ],
+      PLANS[plans[Math.max(0, Math.min(LAST - 1, minute))][scoreIndex(diff)]],
   };
 }
 

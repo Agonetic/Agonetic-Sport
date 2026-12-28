@@ -202,6 +202,9 @@ test("the day still changes at Paris midnight while the live calendar is hidden"
   assert.equal(asked.today, "2026-12-26");
   await tick(30_000);
   assert.equal(asked.today, "2026-12-27");
+  t.mock.timers.setTime(Date.parse(NOW));
+  await visibility("visible");
+  assert.equal(asked.today, "2026-12-26", "a clock correction back to the opening time");
 });
 
 test("the rest of what a row shows still draws it again", async (t) => {

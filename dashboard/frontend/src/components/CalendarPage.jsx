@@ -117,24 +117,35 @@ function useClock(active, wakeAt, entries) {
   // time, then take the real one at once (GH #439).
   const staticRender = useStaticRender();
   const serverTime = useStaticHydration() ? staticRender.renderedAt : null;
-  // Keep sampling the time even when nobody sees the rows. A new week can
-  // finish loading in the background and needs the latest time on that render.
-  const [clock] = useState(() => {
-    let time = Date.now();
-    return { read: () => time, sample: () => (time = Date.now()) };
-  });
+  const [{ now }, setTime] = useState(() => ({
+    now: serverTime ?? Date.now(),
+  }));
+  const fromServer = useRef(serverTime != null);
+  const lastTick = useRef(now);
+  const hiddenTime = useRef(null);
+  useEffect(() => {
+    if (!fromServer.current) return;
+    fromServer.current = false;
+    lastTick.current = Date.now();
+    setTime({ now: lastTick.current });
+  }, []);
+  // A new week can finish loading in the background. Give that render the
+  // latest sample without making every hidden tick draw the calendar.
   const subscribe = useCallback(
     (notify) => {
       const update = () => {
-        const now = clock.read(),
-          next = clock.sample();
-        if (
-          active &&
-          document.visibilityState === "hidden" &&
-          !clockBoundary(entries.current, now, next)
-        )
+        const previous = lastTick.current;
+        const next = Date.now();
+        lastTick.current = next;
+        if (active && document.visibilityState === "hidden") {
+          hiddenTime.current = next;
+          if (clockBoundary(entries.current, previous, next)) notify();
           return;
-        notify();
+        }
+        // Use normal React scheduling on return. A fresh snapshot also exits
+        // hidden mode if the system clock went back to the same visible time.
+        hiddenTime.current = null;
+        setTime({ now: next });
       };
       const timer = active ? window.setInterval(update, 30_000) : null;
       const delay =
@@ -150,13 +161,14 @@ function useClock(active, wakeAt, entries) {
         document.removeEventListener("visibilitychange", update);
       };
     },
-    [active, wakeAt, entries, clock],
+    [active, wakeAt, entries],
   );
-  return useSyncExternalStore(
+  const sampled = useSyncExternalStore(
     subscribe,
-    clock.read,
-    () => serverTime ?? clock.read(),
+    () => hiddenTime.current,
+    () => null,
   );
+  return sampled ?? now;
 }
 
 function CalendarBar() {

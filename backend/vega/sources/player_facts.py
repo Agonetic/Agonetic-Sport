@@ -134,8 +134,8 @@ def plausible(birth, first, last):
 
 
 def two_people(birth, other):
-    """Two birth dates that no slip of the pen explains: another year, and another day."""
-    return birth.year != other.year and (birth.month, birth.day) != (other.month, other.day)
+    """Two birth dates too far apart to be one man's, as two sources write them: another day of the year, and over two years."""
+    return abs((birth - other).days) > 730 and (birth.month, birth.day) != (other.month, other.day)
 
 
 def _due(conn, now):

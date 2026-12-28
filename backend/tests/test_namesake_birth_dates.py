@@ -98,8 +98,8 @@ class NamesakeBirthDatesTest(unittest.TestCase):
         self.reader.plan(link=True)
         self.assertEqual((self.birth(), self.links()), (HIS, [(10, "935230")]))
 
-    def test_what_a_slip_of_the_pen_explains_stays(self):  # NB-3
-        for birth in (date(2004, 3, 25), date(2003, 3, 24)):
+    def test_what_two_sources_say_of_one_man_stays(self):  # NB-3
+        for birth in (date(2004, 3, 25), date(1994, 3, 24), date(2005, 3, 30), date(2002, 3, 26)):
             with self.subTest(birth), self.db.transaction(force_rollback=True):
                 self.player(10, birth, key="935230")
                 self.member("935230")
@@ -193,8 +193,8 @@ class NamesakeBirthDatesTest(unittest.TestCase):
                 self.assertEqual(self.links("wikidata"), [(10, "Q259002")] if known == "a link kept" else [])
                 self.assertEqual(self.db.execute("SELECT error_code FROM ops.parse_failures").fetchall(), [("BIRTH_DATE_CONFLICT",)])
 
-    def test_wikidata_still_dates_a_player_and_corrects_a_slip(self):  # NB-11
-        for held in (None, date(2004, 3, 25)):
+    def test_wikidata_still_dates_a_player_and_corrects_a_close_date(self):  # NB-11
+        for held in (None, date(2004, 3, 25), date(2003, 1, 30)):
             with self.subTest(held), self.db.transaction(force_rollback=True):
                 self.player(10, held)
                 self.wikidata(HIS)

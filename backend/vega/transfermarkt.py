@@ -890,8 +890,8 @@ class Reader:
         """A player of ours holding a namesake's birth date gets his own back.
 
         Wikidata lists everybody who was ever at a club, often without the years. A squad says who was there each season: when it
-        has one member of our player's name in a season he played, neither side has another, and that member was born another year
-        and another day, our date is a namesake's. A date that a squad of any of his clubs confirms is never touched.
+        has one member of our player's name in a season he played, neither side has another, and that member was born over two years
+        apart, our date is a namesake's. A date that a squad of any of his clubs confirms is never touched.
         Returns the players settled and those `left`: proved too, but linked to somebody else on either side."""
         names = r"regexp_replace(normalize(lower(pp.name), NFD), U&'[\0300-\036F]', '', 'g')"  # core.players.search_name's own expression
         found = self.conn.execute(

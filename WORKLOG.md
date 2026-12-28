@@ -231,3 +231,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 
 ## Next
 - Deploy with the API and the migration: until then the Pro view says the read failed.
+
+# Text files asked for with their version (28 December 2026, `claude/text-files-version`)
+
+- Seen by hugo an hour after #934: `scout.xxxx` on every card of the new Scouting tab. His browser held a text file from before the tab.
+- Cause: until #708 (25 December) these files were sent with a day of cache and seven more of `stale-while-revalidate`. A copy kept then is still served once, whatever the header says today. Reproduced on the live site by giving the page the file of the day before.
+- The address of each text file now carries a mark of what the files hold (`src/i18n/text-file.js`, `NEXT_PUBLIC_TEXTS_VERSION`): it changes with the texts, so an older copy is never read. `tests/text-file-version.test.mjs`.

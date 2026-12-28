@@ -1,6 +1,7 @@
 // Ultra-lightweight client registry for on-demand detail translations (#340 / VI-187).
 // Zero static import of details-fr.js or details-client.js so root/home/directory JS bundles stay lean.
 import { DEFAULT_LANGUAGE, normalizeLanguage, textOf } from "./config.js";
+import { textFile } from "./text-file.js";
 
 const cache = new Map();
 const inflight = new Map();
@@ -117,7 +118,7 @@ async function readDetails(code) {
     return fallbackDetails || {};
   }
   if (inflight.has(code)) return inflight.get(code);
-  const promise = fetch(`/i18n/details/${code}.json`, {
+  const promise = fetch(textFile("details", code), {
     credentials: "same-origin",
   })
     .then((res) => (res.ok ? res.json() : null))

@@ -45,7 +45,7 @@ const football = () => ({
 });
 
 /** CompetitionStandings with its real services; reads are recorded, never sent. */
-async function standings(table, reads, source = "SportScore", season) {
+async function standings(table, reads, source = "SportScore", season, more) {
   const stubs = {
     // The « i » beside a value (Hint.jsx) renders its name alone here.
     "./Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
@@ -68,7 +68,7 @@ async function standings(table, reads, source = "SportScore", season) {
         reads.push({ key, enabled });
         if (!enabled) return { loading: true };
         loader();
-        return { value: { source, ...(season && { season }), tables: table ? [table] : [] } };
+        return { value: { source, ...(season && { season }), tables: table ? [table].flat() : [], ...more } };
       },
       json: (url) => reads.push({ url }),
     },
@@ -310,4 +310,29 @@ test("WT-5 the official table of a finished season keeps its order", async () =>
   const { html, order } = await drawn(MLS, "2022", SHIELD, "SportScore");
   assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
   assert.doesNotMatch(html, /matchs pris en compte/);
+});
+
+// docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md
+const phased = async (competition, season, tables) => {
+  const Standings = await standings(tables, [], "Vega", undefined, { format: "split" });
+  return renderToStaticMarkup(e(Standings, { competition, season, matches: [], served: true }));
+};
+
+test("GT-2 a group whose points were halved says so, the others do not", async () => {
+  const greece = { id: "l_3xwVF2", name: "Super League 1", seasons: ["2026/2027", "2024/2025"] };
+  const html = await phased(greece, "2024/2025", [
+    { name: "Championship Round", stage: "playoffs", rows: SHIELD },
+    { name: "Europe Play-offs", stage: "playoffs", halved: true, rows: SHIELD },
+    { name: "", stage: "regular", rows: SHIELD },
+  ]);
+  assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]), ["Groupe Championnat", "Groupe Europe"]);
+  assert.equal(html.split("Points de la première phase divisés par deux").length, 2);
+  assert.ok(html.indexOf("Points de la première phase") > html.indexOf("Groupe Europe"));
+});
+
+test("GT-9 a tournament of a year in two shows its groups and its first phase, each under its name", async () => {
+  const colombia = { id: "l_1xXulJ", name: "Primera A", seasons: ["2026", "2025"] };
+  const half = (stage) => ["Group A", "Group B", "Regular Season"].map((name) => ({ name, stage, rows: SHIELD }));
+  const html = await phased(colombia, "2025", [...half("clausura"), ...half("apertura")]);
+  assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]), ["Groupe A", "Groupe B", "Saison régulière"]);
 });

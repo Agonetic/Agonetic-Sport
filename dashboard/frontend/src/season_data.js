@@ -8,15 +8,18 @@ const chunkCaches = new WeakMap();
 function abortError() {
   return new DOMException("The operation was aborted.", "AbortError");
 }
-// Keep only the newest complete copy of this edition. Pending reads can
-// finish out of order and still owe their own callers a result.
-function releaseOlderPart(cache, key, entry) {
+// A later publication retires older copies of this league and season only
+// after it is complete. Pending reads can finish out of order. Digests of
+// the same publication keep independent keys.
+function releaseOlderParts(cache, key, entry) {
   if (!entry.edition || cache.get(key) !== entry) return;
   for (const [otherKey, other] of cache) {
-    if (other === entry || !other.settled || other.edition !== entry.edition)
-      continue;
-    cache.delete(other.generation < entry.generation ? otherKey : key);
-    break;
+    if (!other.settled || other.edition !== entry.edition) continue;
+    if (other.generation < entry.generation) cache.delete(otherKey);
+    if (other.generation > entry.generation) {
+      cache.delete(key);
+      break;
+    }
   }
 }
 
@@ -26,12 +29,19 @@ function releaseOlderPart(cache, key, entry) {
  * rejects only that caller while keeping the shared upstream fetch alive for other waiters,
  * and aborts the shared upstream fetch only if all active callers abort.
  */
-function cachedPart(edition, publication, fetcher, loader, signal) {
+function cachedPart(
+  { season, league, digest, publication },
+  fetcher,
+  loader,
+  signal,
+) {
   if (signal?.aborted) return Promise.reject(signal.reason || abortError());
   if (!chunkCaches.has(fetcher)) chunkCaches.set(fetcher, new Map());
   const cache = chunkCaches.get(fetcher);
   // A publication can change while the edition's digest stays the same.
-  const key = publication === null ? edition : `${edition}:${publication}`;
+  const identity = [season, league, digest];
+  if (publication !== null) identity.push(publication);
+  const key = JSON.stringify(identity);
   let entry = cache.get(key);
   if (entry) {
     cache.delete(key);
@@ -40,7 +50,7 @@ function cachedPart(edition, publication, fetcher, loader, signal) {
     const controller = new AbortController();
     entry = {
       controller,
-      edition: publication === null ? null : edition,
+      edition: publication === null ? null : JSON.stringify([season, league]),
       generation: publication === null ? null : BigInt(publication),
       waiters: 0,
       unbounded: false,
@@ -52,7 +62,7 @@ function cachedPart(edition, publication, fetcher, loader, signal) {
       .then(
         (value) => {
           entry.settled = true;
-          releaseOlderPart(cache, key, entry);
+          releaseOlderParts(cache, key, entry);
           return value;
         },
         (error) => {
@@ -64,12 +74,11 @@ function cachedPart(edition, publication, fetcher, loader, signal) {
     cache.set(key, entry);
     if (cache.size > 48) {
       // Do not evict this edition's last complete copy to start its refresh.
-      for (const [oldKey, old] of cache) {
-        if (entry.edition && old.settled && old.edition === entry.edition)
-          continue;
-        cache.delete(oldKey);
-        break;
-      }
+      const oldest = cache.entries();
+      const [oldKey, old] = oldest.next().value;
+      const refreshing =
+        entry.edition && old.settled && old.edition === entry.edition;
+      cache.delete(refreshing ? oldest.next().value[0] : oldKey);
     }
   }
   if (!signal) {
@@ -468,8 +477,17 @@ export async function loadSeason(
           partSignal,
         );
       if (!sourceDigest) return load(signal);
-      const edition = JSON.stringify([selected, leagueId, sourceDigest]);
-      return cachedPart(edition, publication, fetcher, load, signal);
+      return cachedPart(
+        {
+          season: selected,
+          league: leagueId,
+          digest: sourceDigest,
+          publication,
+        },
+        fetcher,
+        load,
+        signal,
+      );
     }),
   );
   signal?.throwIfAborted();

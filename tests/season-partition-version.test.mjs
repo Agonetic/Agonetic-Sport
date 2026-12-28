@@ -154,8 +154,8 @@ test("a failed refresh preserves the last completed copy even at the 48-entry bo
     return page("7", "kept");
   };
   const load = (n, publicationVersion = "7") => {
-    const sourceDigest = n.toString(16).padStart(16, "0");
-    const seasons = [{ id: season, chunks: [{ leagueId: league, sourceDigest }] }];
+    const leagueId = "l_" + String(n + 1).padStart(6, "0");
+    const seasons = [{ id: season, chunks: [{ leagueId, sourceDigest: digest }] }];
     return loadSeason({ ...manifest, seasons, publicationVersion }, season, fetcher);
   };
   for (let i = 0; i < 48; i++) await load(i);
@@ -164,4 +164,40 @@ test("a failed refresh preserves the last completed copy even at the 48-entry bo
   assert.equal(calls, 49, "publication 7 was still available");
   await load(1);
   assert.equal(calls, 50, "the least recently used unrelated partition was released");
+});
+
+test("a newer publication releases older digests of just its league and season", async () => {
+  let publication = "7";
+  const calls = [];
+  const fetcher = async (path) => {
+    const params = new URL(path, "https://api.test").searchParams;
+    const id = [params.get("season"), params.get("league"), params.get("v")].join("/");
+    calls.push(id);
+    return page(publication, id);
+  };
+  const load = (sourceDigest, publicationVersion, leagueId = league, id = season) => {
+    const seasons = [{ id, chunks: [{ leagueId, sourceDigest }] }];
+    return loadSeason({ ...manifest, seasons, publicationVersion }, id, fetcher);
+  };
+  const other = "a".repeat(16);
+  const a = await load(digest, "7");
+  const b = await load(other, "7");
+  assert.notDeepEqual(
+    a.fixtures,
+    b.fixtures,
+    "even a publication tie must not substitute a different digest",
+  );
+  assert.deepEqual(await load(digest, "7"), a);
+  assert.deepEqual(await load(other, "7"), b);
+  assert.equal(calls.length, 2);
+  const sibling = await load(digest, "7", "l_000002");
+  const earlier = await load(digest, "7", league, "2026/2027");
+  publication = "8";
+  const fresh = await load("b".repeat(16), "8");
+  await assert.rejects(load(digest, "7"), /invalide/);
+  await assert.rejects(load(other, "7"), /invalide/);
+  assert.deepEqual(await load("b".repeat(16), "8"), fresh);
+  assert.deepEqual(await load(digest, "7", "l_000002"), sibling);
+  assert.deepEqual(await load(digest, "7", league, "2026/2027"), earlier);
+  assert.equal(calls.length, 7);
 });

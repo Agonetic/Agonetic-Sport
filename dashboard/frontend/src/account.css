@@ -123,6 +123,7 @@
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  outline: none;
 }
 .signin-google,
 .signin-submit {

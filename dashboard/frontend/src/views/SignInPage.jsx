@@ -103,6 +103,7 @@ function SignInSteps({ params }) {
     if (club && !followed) research?.toggleFavorite(club);
   };
   const form = useRef(null);
+  const title = useRef(null);
   useFieldInSight(form);
   const mounted = useRef(false);
   // The refusal that ended the code: Neon answers « wrong code » to anything typed after it (R4).
@@ -154,6 +155,11 @@ function SignInSteps({ params }) {
   useEffect(() => {
     if (!mounted.current) {
       mounted.current = true;
+      return;
+    }
+    // On a phone the clubs come first: the keyboard would open by itself and push them off the screen.
+    if (mode === "sign-up" && window.matchMedia(STACKED).matches) {
+      title.current?.focus({ preventScroll: true });
       return;
     }
     const fields = [...(form.current?.querySelectorAll("input") ?? [])];
@@ -371,7 +377,9 @@ function SignInSteps({ params }) {
                 {t("signin.signInAction")}
               </button>
             )}
-            <h1 className="signin-title">{step.title}</h1>
+            <h1 className="signin-title" ref={title} tabIndex={-1}>
+              {step.title}
+            </h1>
             {!signUp && (
               <button
                 type="button"

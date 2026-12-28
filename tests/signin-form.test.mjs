@@ -7,6 +7,8 @@
 //      the page moves by itself. Not when the field is in sight, nor when it is not the form's, nor when one has zoomed in.
 //  F5  Hugo, on his iPhone: « remove the animations its not good ». On a phone no match is played above the form; the
 //      clubs to choose from stay on « Créer un compte », and a computer keeps its scene.
+//  F6  « Créer un compte » put the cursor in the e-mail field: on a phone the keyboard opened by itself and the page went up
+//      to that field, half of the clubs off the screen. There the step's title has the focus, no field.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compile, React, src } from "./support/render-component.mjs";
@@ -143,4 +145,23 @@ for (const [name, options, shown] of [
     const { type, props } = form.find((e) => "onClub" in e.props);
     const frame = await page.mount(type, props);
     assert.equal(frame.has((e) => e.props.fallback?.props.className === "scene-none"), shown);
+  });
+
+for (const [name, phone, expected] of [
+  ["a phone opens no keyboard by itself on « Créer un compte »", true, ["title"]],
+  ["a computer has the cursor in the first empty field", false, ["email"]],
+])
+  test(`F6: ${name}`, async (t) => {
+    const { form } = await open(t, { phone });
+    const focused = [];
+    const part = (key) => ({ value: "", focus: () => focused.push(key) });
+    form.find((e) => e.type === "form").props.ref.current = {
+      contains: () => false,
+      querySelectorAll: () => [part("email"), part("password")],
+    };
+    const [, title, signUp] = form.find((e) => e.props.className === "signin-switch").props.children;
+    if (title.props.ref) title.props.ref.current = part("title");
+    assert.deepEqual(focused, [], "the first screen moves nothing");
+    await React.act(() => signUp.props.onClick());
+    assert.deepEqual(focused, expected);
   });

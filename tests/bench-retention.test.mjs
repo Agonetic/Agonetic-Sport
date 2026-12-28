@@ -6,6 +6,7 @@ import vm from "node:vm";
 import * as solver from "../dashboard/frontend/src/services/bench.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import { openPage } from "./support/drive-component.mjs";
+import { React } from "./support/render-component.mjs";
 import { tree } from "./support/render-tree.mjs";
 
 test("adjusting the bench lets go of past models while keeping those for each dismissal", async (t) => {
@@ -13,6 +14,19 @@ test("adjusting the bench lets go of past models while keeping those for each di
   const collect = vm.runInNewContext("gc");
   const games = [];
   const { default: Bench } = tree({
+    react: {
+      ...React,
+      useDeferredValue(value) {
+        // Next can inline a separate factory back into the render. Even a getter
+        // made in a helper can then keep the previous render alive.
+        assert.notEqual(
+          typeof value,
+          "function",
+          "defer only the model inputs",
+        );
+        return React.useDeferredValue(value);
+      },
+    },
     "i18n/tools.js": { useTools: () => ({ tl: (key) => key }) },
     "components/HomeCommon.jsx": { clubLabel: String },
     "components/ToolView.jsx": () => null,

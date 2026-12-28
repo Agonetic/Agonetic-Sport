@@ -156,35 +156,6 @@ function Policy({ plan, steps, minute, gap, onPick }) {
   );
 }
 
-/** On a played match use the dismissals at that minute (PL-9).
- * Keep this lookup outside the render. Otherwise its closure can hold the deferred
- * model from the previous render and, through it, every earlier slider position.
- */
-function benchByMinute({ live, played, side, away, sent, worth, more, risk }) {
-  const known = new Map(),
-    { home, away: visit } = live.rates;
-  return (m) => {
-    const reds = played ? redsAt(live.events, side, m) : sent,
-      key = reds.join();
-    if (!known.has(key))
-      known.set(
-        key,
-        bench({
-          rates: away ? [visit, home] : [home, visit],
-          model: live.inplay,
-          reds,
-          worth,
-          tempo: {
-            open: [1 + more / 100, 1 + risk / 100],
-            // Closing is opening the other way round: what the attack gives up, the defence gains.
-            close: [1 / (1 + more / 100), 1 / (1 + risk / 100)],
-          },
-        }),
-      );
-    return known.get(key);
-  };
-}
-
 function BenchTool({ match, live }) {
   const { tl } = useTools();
   const [state, patch] = useToolState(SHAPE),
@@ -205,12 +176,40 @@ function BenchTool({ match, live }) {
     ),
     real = steps ? held(steps.findLast((s) => s.from <= minute)?.gap ?? 0) : 0,
     gap = state.ecart ?? real;
-  const at = useMemo(
-    () => benchByMinute({ live, played, side, away, sent, worth, more, risk }),
+  // A deferred closure can keep the previous render's model alive, and all
+  // the ones before it. Defer the inputs and build the lookup afterwards.
+  const inputs = useMemo(
+    () => ({ live, played, side, away, sent, worth, more, risk }),
     [live, played, side, away, sent, worth, more, risk],
   );
-  const model = useDeferredValue(at),
-    shown = model(minute),
+  const deferred = useDeferredValue(inputs);
+  /** The model with so many men sent off; on a played match those off the pitch at that minute (PL-9). */
+  const model = useMemo(() => {
+    const { live, played, side, away, sent, worth, more, risk } = deferred;
+    const known = new Map(),
+      { home, away: visit } = live.rates;
+    return (m) => {
+      const reds = played ? redsAt(live.events, side, m) : sent,
+        key = reds.join();
+      if (!known.has(key))
+        known.set(
+          key,
+          bench({
+            rates: away ? [visit, home] : [home, visit],
+            model: live.inplay,
+            reds,
+            worth,
+            tempo: {
+              open: [1 + more / 100, 1 + risk / 100],
+              // Closing is opening the other way round: what the attack gives up, the defence gains.
+              close: [1 / (1 + more / 100), 1 / (1 + risk / 100)],
+            },
+          }),
+        );
+      return known.get(key);
+    };
+  }, [deferred]);
+  const shown = model(minute),
     plan = useMemo(() => (m, d) => model(m).plan(m, d), [model]);
   const best = shown.best(minute, gap),
     usual = shown.kept("usual", minute, gap),

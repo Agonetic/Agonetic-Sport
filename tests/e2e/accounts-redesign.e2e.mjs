@@ -652,8 +652,11 @@ async function run([engine, width, height, lang = "fr"]) {
       });
       await go("/connexion?next=/compte");
       await $(".signin-form").waitFor();
+      // V8: a phone asks for it on « Créer un compte » only, for the clubs.
+      if (phone) await tap(".signin-switch button");
       for (let k = 0; k < 75 && !cut; k++) await page.waitForTimeout(200);
       step("the scene's code was cut", cut > 0);
+      if (phone) await tap(".signin-switch button");
       await page.waitForTimeout(500);
       await $("input[name=email]").fill(EMAIL);
       await $("input[name=password]").fill(PASSWORD);
@@ -668,7 +671,7 @@ async function run([engine, width, height, lang = "fr"]) {
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await context.close();
     }
-    {
+    if (!phone) {
       const { context, page, $, go } = await visit({ motion: "reduce" });
       await go("/connexion");
       await $(".scene-score time").waitFor();

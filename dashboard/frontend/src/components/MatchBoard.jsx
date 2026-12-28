@@ -1,0 +1,1034 @@
+"use client";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useFootballData } from "../hooks/FootballContext.jsx";
+import useMatchSection from "../hooks/useMatchSection.js";
+import useMatchPlayerStats from "../hooks/useMatchPlayerStats.js";
+import useWidth from "../hooks/useWidth.js";
+import { clubLabel } from "../services/club-names.js";
+import { useMatchGrades } from "../services/match-grades.js";
+import { lineupView, playerRows } from "../services/match-tabs.js";
+import { settledEvents } from "../services/match-gaps.js";
+import {
+  boardClock,
+  boardEnd,
+  boardMoments,
+  boardTotals,
+  chanceSteps,
+  chancesAt,
+  elevenAt,
+  onBoard,
+  onHalf,
+  touchSurface,
+} from "../services/match-board.js";
+import { Grade, Media, Segments, Skeleton } from "./UI.jsx";
+import { lastName } from "./HomeCommon.jsx";
+import { useI18n } from "../i18n/I18nProvider.jsx";
+import { formatLocalizedNumber } from "../i18n/details-client.js";
+import { WORDS } from "./match-board-words.js";
+import s from "./MatchBoard.module.css";
+
+const SIDES = ["home", "away"];
+// A match minute lasts a fifth of a second; the clock stops while a shot flies.
+const PACE = 5;
+const HOLD = { goal: 1900, shot: 850, card: 350, change: 350 };
+
+function useWords() {
+  const { lang, locale } = useI18n();
+  return {
+    words: WORDS[lang] || WORDS.en,
+    number: (value, digits = 0) =>
+      value == null ? "–" : formatLocalizedNumber(value, digits, locale),
+  };
+}
+const minuteText = ({ minute, added }) =>
+  `${minute}${added ? `+${added}` : ""}′`;
+
+/** The playhead: a minute, moved by hand or by itself, held a moment at each event. */
+function usePlayhead(moments, end) {
+  const [at, setAt] = useState(null);
+  const [running, setRunning] = useState(false);
+  const now = at ?? end;
+  const clock = useRef(now);
+  useEffect(() => {
+    clock.current = now;
+  }, [now]);
+  useEffect(() => {
+    if (!running) return undefined;
+    let frame,
+      last = performance.now(),
+      held = 0;
+    const step = (time) => {
+      const passed = Math.min(100, time - last);
+      last = time;
+      if (time >= held) {
+        const from = clock.current;
+        let to = from + (passed / 1000) * PACE;
+        const met = moments.find((m) => m.at > from && m.at <= to);
+        if (met) {
+          to = met.at;
+          held = time + HOLD[met.kind];
+        }
+        clock.current = Math.min(end, to);
+        setAt(clock.current);
+        if (clock.current >= end) {
+          setRunning(false);
+          return;
+        }
+      }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [running, moments, end]);
+  return {
+    now,
+    running,
+    go: (minute) => {
+      setRunning(false);
+      setAt(Math.max(0, Math.min(end, minute)));
+    },
+    toggle: () => {
+      if (!running && clock.current >= end) {
+        clock.current = 0;
+        setAt(0);
+      }
+      setRunning(!running);
+    },
+  };
+}
+
+function Tile({ title, aside, className = "", children }) {
+  return (
+    <section className={`${s.tile} ${className}`}>
+      {title && (
+        <header>
+          <h3>{title}</h3>
+          {aside}
+        </header>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------ the timeline */
+const LANE = 30,
+  WAVE = 74,
+  LEFT = 30;
+
+const Timeline = memo(function Timeline({ points, moments, end, width }) {
+  const height = LANE * 2 + WAVE + 20,
+    middle = LANE + WAVE / 2;
+  const x = (minute) => LEFT + (minute / end) * (width - LEFT - 6);
+  const y = (value) => middle - (value / 100) * (WAVE / 2 - 2);
+  const wave = points.length
+    ? `M${x(points[0].minute)} ${middle}L${points
+        .map((p) => `${x(p.minute).toFixed(1)} ${y(p.value).toFixed(1)}`)
+        .join("L")}L${x(points.at(-1).minute)} ${middle}Z`
+    : "";
+  const last = { home: -99, away: -99 };
+  const marks = moments
+    // A phone keeps the goals and the cards.
+    .filter((m) => m.kind !== "shot" && (width > 560 || m.kind !== "change"))
+    .map((moment) => {
+      const side = moment.gains || moment.side;
+      const room = moment.kind === "goal" ? 32 : 15;
+      const left = Math.max(x(moment.at) - room / 2, last[side] + 2);
+      last[side] = left + room;
+      return { moment, side, left, room };
+    })
+    .filter(({ left, room }) => left + room <= width);
+  return (
+    <svg
+      width={width}
+      height={height}
+      aria-hidden="true"
+      className={s.timeline}
+    >
+      <defs>
+        <clipPath id="board-up">
+          <rect x="0" y={LANE} width={width} height={WAVE / 2} />
+        </clipPath>
+        <clipPath id="board-down">
+          <rect x="0" y={middle} width={width} height={WAVE / 2} />
+        </clipPath>
+      </defs>
+      {[0, 15, 30, 45, 60, 75, 90, 105, 120]
+        .filter((minute) => minute <= end)
+        .map((minute) => (
+          <g key={minute}>
+            <line
+              className={s.tick}
+              x1={x(minute)}
+              x2={x(minute)}
+              y1={LANE}
+              y2={LANE + WAVE}
+            />
+            <text x={x(minute)} y={height - 4} textAnchor="middle">
+              {minute}′
+            </text>
+          </g>
+        ))}
+      <path className={s.home} d={wave} clipPath="url(#board-up)" />
+      <path className={s.away} d={wave} clipPath="url(#board-down)" />
+      <line
+        className={s.axis}
+        x1={LEFT}
+        x2={width - 6}
+        y1={middle}
+        y2={middle}
+      />
+      {moments
+        .filter((m) => m.kind === "shot")
+        .map((m) => (
+          <circle
+            key={m.id}
+            data-side={m.side}
+            className={s.tickShot}
+            cx={x(m.at)}
+            cy={m.side === "home" ? LANE + 5 : LANE + WAVE - 5}
+            r={2 + 4 * Math.sqrt(m.xg || 0)}
+          />
+        ))}
+      {marks.map(({ moment, side, left, room }) => {
+        const top = side === "home" ? LANE - 25 : LANE + WAVE + 5;
+        return (
+          <g
+            key={moment.id}
+            transform={`translate(${left} ${top})`}
+            data-side={side}
+          >
+            {moment.kind === "goal" ? (
+              <>
+                <rect className={s.goalMark} width={room} height="20" rx="10" />
+                <text className={s.goalText} x={room / 2} y="14">
+                  {moment.score}
+                </text>
+              </>
+            ) : moment.kind === "card" ? (
+              <rect
+                className={s.card}
+                data-card={moment.card}
+                x="3"
+                y="4"
+                width="9"
+                height="12"
+                rx="2"
+              />
+            ) : (
+              <path
+                className={s.changeMark}
+                d="M4.5 14V5M2 7.5 4.5 5 7 7.5M10.5 6V15M8 12.5 10.5 15 13 12.5"
+              />
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+});
+
+function Controls({ match, points, moments, end, head, score }) {
+  const { words } = useWords();
+  const [box, width] = useWidth(1100);
+  const place = LEFT + (head.now / end) * (width - LEFT - 6);
+  return (
+    <section className={`${s.tile} ${s.controls}`}>
+      <div className={s.clock}>
+        <button
+          type="button"
+          className={s.play}
+          aria-label={head.running ? words.pause : words.play}
+          onClick={head.toggle}
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            {head.running ? (
+              <path d="M5 3.5h3.6v13H5zM11.4 3.5H15v13h-3.6z" />
+            ) : (
+              <path d="M6 3.2v13.6L17 10z" />
+            )}
+          </svg>
+        </button>
+        <div className={s.score}>
+          <Media
+            url={match.home.imageUrl}
+            name={match.home.name}
+            size={32}
+            className="crest"
+          />
+          <b key={score}>{score}</b>
+          <Media
+            url={match.away.imageUrl}
+            name={match.away.name}
+            size={32}
+            className="crest"
+          />
+        </div>
+        <strong>
+          {head.now >= end ? words.fullTime : `${Math.floor(head.now)}′`}
+        </strong>
+      </div>
+      <div className={s.track} ref={box}>
+        <Timeline {...{ points, moments, end, width }} />
+        <span className={s.ahead} style={{ left: place }} />
+        <span className={s.needle} style={{ left: place }} />
+        <input
+          type="range"
+          min="0"
+          max={end}
+          step="0.05"
+          value={head.now}
+          aria-label={words.minute}
+          aria-valuetext={`${Math.floor(head.now)}′, ${score}`}
+          style={{ left: LEFT - 8, right: -2 }}
+          onChange={(event) => head.go(Number(event.target.value))}
+          onKeyDown={(event) => {
+            const way = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+            if (!way) return;
+            event.preventDefault();
+            head.go(head.now + way);
+          }}
+        />
+      </div>
+    </section>
+  );
+}
+
+/* --------------------------------------------------------------- the pitch */
+function PitchLines({ tall }) {
+  return (
+    <svg
+      viewBox={tall ? "0 0 68 105" : "0 0 105 68"}
+      className={s.pitchLines}
+      aria-hidden="true"
+    >
+      <g transform={tall ? "matrix(0 -1 1 0 0 105)" : undefined}>
+        <path
+          className={s.mown}
+          strokeWidth="10.5"
+          d="M5.25 0V68M26.25 0V68M47.25 0V68M68.25 0V68M89.25 0V68"
+        />
+        <path d="M.2.2H104.8V67.8H.2ZM52.5 0V68M0 13.84H16.5V54.16H0M0 24.84H5.5V43.16H0M105 13.84H88.5V54.16H105M105 24.84H99.5V43.16H105M16.5 26.69A9.15 9.15 0 0 1 16.5 41.31M88.5 26.69A9.15 9.15 0 0 0 88.5 41.31" />
+        <circle cx="52.5" cy="34" r="9.15" />
+      </g>
+    </svg>
+  );
+}
+
+/** The ball of the last shot, from where it was struck to where it ended. */
+function Flight({ moment, tall }) {
+  if (!moment?.from || !moment.to) return null;
+  const turn = (p) => (tall ? { x: p.y, y: 105 - p.x } : p);
+  const from = turn(onBoard(moment.from, moment.side)),
+    to = turn(onBoard(moment.to, moment.side));
+  return (
+    <svg
+      key={moment.id}
+      viewBox={tall ? "0 0 68 105" : "0 0 105 68"}
+      className={s.flight}
+      data-side={moment.side}
+      data-goal={moment.kind === "goal" || undefined}
+      aria-hidden="true"
+    >
+      <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} pathLength="1" />
+      <circle className={s.struck} cx={from.x} cy={from.y} r="1.5" />
+      <circle
+        className={s.ball}
+        r="1"
+        style={{
+          "--x0": `${from.x}px`,
+          "--y0": `${from.y}px`,
+          "--x1": `${to.x}px`,
+          "--y1": `${to.y}px`,
+        }}
+      />
+    </svg>
+  );
+}
+
+const Pitch = memo(function Pitch({ elevens, shots, live, onPlayer }) {
+  const [box, width] = useWidth(660);
+  const tall = width < 540;
+  const style = ({ x, y }) =>
+    tall
+      ? { left: `${(100 * y) / 68}%`, top: `${100 - (100 * x) / 105}%` }
+      : { left: `${(100 * x) / 105}%`, top: `${(100 * y) / 68}%` };
+  return (
+    <div ref={box} className={s.pitch} data-tall={tall || undefined}>
+      <PitchLines tall={tall} />
+      {shots.map((shot) => (
+        <i
+          key={shot.id}
+          className={s.shot}
+          data-side={shot.side}
+          data-goal={shot.kind === "goal" || undefined}
+          style={{
+            ...style(onBoard(shot.from, shot.side)),
+            "--size": `${5 + 15 * Math.sqrt(shot.xg || 0)}px`,
+          }}
+        />
+      ))}
+      {SIDES.flatMap((side) =>
+        elevens[side].map((place) => (
+          <button
+            type="button"
+            key={`${place.slot}:${place.player.id}`}
+            className={s.player}
+            data-side={side}
+            data-live={live?.playerId === place.player.id || undefined}
+            data-came={place.since ? "" : undefined}
+            style={style(onHalf(place, side))}
+            onClick={() => onPlayer(place.player.id)}
+          >
+            <span className={s.face}>
+              <Media
+                kind="player"
+                size={40}
+                url={place.player.imageUrl}
+                name={place.player.name}
+              />
+              {place.card && <i className={s.booked} data-card={place.card} />}
+              {place.goals > 0 && (
+                <i className={s.scored}>{place.goals > 1 ? place.goals : ""}</i>
+              )}
+            </span>
+            <span className={s.name}>{lastName(place.player.name)}</span>
+          </button>
+        )),
+      )}
+      <Flight moment={live} tall={tall} />
+    </div>
+  );
+});
+
+/* --------------------------------------------------------------- the curves */
+function Chances({ match, points, now, end }) {
+  const { words, number } = useWords();
+  const steps = useMemo(
+    () => chanceSteps(points && [...points, { ...points.at(-1), minute: end }]),
+    [points, end],
+  );
+  const current = chancesAt(points, now);
+  if (!current) return null;
+  const x = (minute) => (100 * minute) / end;
+  const edge = (value) =>
+    steps.map((p) => `${x(p.minute).toFixed(2)} ${value(p).toFixed(2)}`);
+  const area = (low, high) =>
+    `M${edge(high).join("L")}L${edge(low).reverse().join("L")}Z`;
+  const share = (p, side) => 100 * p[side];
+  const scale = points[0].home > 1 ? 0.01 : 1;
+  const home = (p) => 100 - scale * share(p, "home"),
+    draw = (p) => home(p) - scale * share(p, "draw");
+  return (
+    <Tile title={words.chances} className={s.chances}>
+      <div className={s.trio}>
+        {["home", "draw", "away"].map((side) => (
+          <span key={side} data-side={side}>
+            <b>{number(100 * scale * current[side])}</b>
+            <small>
+              {side === "draw" ? words.draw : clubLabel(match[side].name)}
+            </small>
+          </span>
+        ))}
+      </div>
+      <div className={s.plot}>
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path className={s.home} d={area(() => 100, home)} />
+          <path className={s.level} d={area(home, draw)} />
+          <path className={s.away} d={area(draw, () => 0)} />
+        </svg>
+        <span className={s.ahead} style={{ left: `${x(now)}%` }} />
+        <span className={s.needle} style={{ left: `${x(now)}%` }} />
+      </div>
+    </Tile>
+  );
+}
+
+function Xg({ match, moments, now, end }) {
+  const { words, number } = useWords();
+  const lines = useMemo(() => {
+    const sides = { home: [[0, 0]], away: [[0, 0]] };
+    for (const m of moments) {
+      if (m.ownGoal || !Number.isFinite(m.xg)) continue;
+      const line = sides[m.side],
+        value = line.at(-1)[1];
+      line.push([m.at, value], [m.at, value + m.xg]);
+    }
+    for (const side of SIDES) sides[side].push([end, sides[side].at(-1)[1]]);
+    return sides;
+  }, [moments, end]);
+  const top = Math.max(1, lines.home.at(-1)[1], lines.away.at(-1)[1]) * 1.06;
+  const totals = boardTotals(moments, now);
+  const path = (line) =>
+    `M${line
+      .map(([at, v]) => `${(100 * at) / end} ${100 - (100 * v) / top}`)
+      .join("L")}`;
+  return (
+    <Tile title={words.xg} className={s.xg}>
+      <div className={s.trio}>
+        {SIDES.map((side) => (
+          <span key={side} data-side={side}>
+            <b>{number(totals[side].xg, 2)}</b>
+            <small>{clubLabel(match[side].name)}</small>
+          </span>
+        ))}
+      </div>
+      <div className={s.plot}>
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {SIDES.map((side) => (
+            <path
+              key={side}
+              className={s.line}
+              data-side={side}
+              d={path(lines[side])}
+            />
+          ))}
+        </svg>
+        <span className={s.ahead} style={{ left: `${(100 * now) / end}%` }} />
+        <span className={s.needle} style={{ left: `${(100 * now) / end}%` }} />
+      </div>
+    </Tile>
+  );
+}
+
+/* --------------------------------------------------------- the last event */
+function Moment({ match, moment, points, photo, onPlayer }) {
+  const { words, number } = useWords();
+  if (!moment)
+    return (
+      <Tile className={s.moment}>
+        <div className={s.start}>
+          <strong>0′</strong>
+          <span>{words.kickOff}</span>
+        </div>
+      </Tile>
+    );
+  const side = moment.gains || moment.side;
+  const steps = (points || []).filter(
+    (p) => p.minute === Math.floor(moment.at) - 1,
+  );
+  const before = moment.kind === "goal" && steps[0],
+    after = moment.kind === "goal" && chancesAt(points, moment.at);
+  const scale = points?.[0]?.home > 1 ? 1 : 100;
+  const who = moment.kind === "change" ? moment.cameOn : null;
+  const id = who?.id || moment.playerId;
+  const title = {
+    goal: moment.ownGoal ? words.ownGoal : words.goal,
+    shot: moment.outcome,
+    change: words.change,
+    card: words[moment.card],
+  }[moment.kind];
+  return (
+    <Tile className={s.moment}>
+      <button
+        type="button"
+        key={moment.id}
+        className={s.who}
+        data-side={moment.side}
+        onClick={() => id && onPlayer(id)}
+      >
+        <Media
+          url={match[moment.side].imageUrl}
+          name={match[moment.side].name}
+          size={96}
+          className={`crest ${s.ghost}`}
+        />
+        <Media
+          kind="player"
+          size={96}
+          url={who?.imageUrl || moment.imageUrl || photo(id)}
+          name={who?.name || moment.name}
+          className={`player-avatar ${s.portrait}`}
+        />
+        <span>
+          <small>
+            {minuteText(moment)} · {title}
+          </small>
+          <strong>{who?.name || moment.name}</strong>
+          <em>
+            {who ? `↔ ${moment.name}` : (moment.detail || []).join(" · ")}
+          </em>
+        </span>
+      </button>
+      <dl className={s.facts}>
+        {moment.kind === "goal" && before && after && (
+          <div>
+            <dt>
+              {words.win} {clubLabel(match[side].name)}
+            </dt>
+            <dd>
+              {number(before[side] * scale)} → {number(after[side] * scale)} %
+            </dd>
+          </div>
+        )}
+        {moment.xg != null && (
+          <div>
+            <dt>xG</dt>
+            <dd>{number(moment.xg, 2)}</dd>
+          </div>
+        )}
+        {moment.xgot > 0 && (
+          <div>
+            <dt>xGOT</dt>
+            <dd>{number(moment.xgot, 2)}</dd>
+          </div>
+        )}
+      </dl>
+    </Tile>
+  );
+}
+
+function SoFar({ totals }) {
+  const { words, number } = useWords();
+  return (
+    <Tile title={words.soFar} className={s.soFar}>
+      <ul>
+        {["shots", "framed", "box", "xg", "cards"].map((key) => {
+          const home = totals.home[key],
+            away = totals.away[key],
+            sum = home + away;
+          return (
+            <li key={key}>
+              <b>{number(home, key === "xg" ? 2 : 0)}</b>
+              <span>{words[key]}</span>
+              <b>{number(away, key === "xg" ? 2 : 0)}</b>
+              <div>
+                <i
+                  data-side="home"
+                  style={{ width: `${sum ? (100 * home) / sum : 50}%` }}
+                  data-none={!sum || undefined}
+                />
+                <i data-side="away" data-none={!sum || undefined} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </Tile>
+  );
+}
+
+/* --------------------------------------------------------- activity zones */
+const rgb = (text) => (text.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
+
+/** A team's touches as a relief that turns under the finger. */
+function Relief({ surface, side, flat, angle, onAngle }) {
+  const canvas = useRef(null);
+  const [box, width] = useWidth(500);
+  const [theme, setTheme] = useState("");
+  const drag = useRef(null);
+  useEffect(() => {
+    const root = document.documentElement;
+    const read = () => setTheme(root.dataset.theme || "");
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(root, { attributeFilter: ["data-theme", "style"] });
+    return () => observer.disconnect();
+  }, []);
+  const height = Math.round(Math.min(340, width * 0.66));
+  useEffect(() => {
+    const node = canvas.current,
+      ctx = node.getContext("2d");
+    const probe = document.createElement("canvas").getContext("2d", {
+      willReadFrequently: true,
+    });
+    const solid = (colour) => {
+      probe.clearRect(0, 0, 1, 1);
+      probe.fillStyle = colour;
+      probe.fillRect(0, 0, 1, 1);
+      return [...probe.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    };
+    const css = getComputedStyle(node);
+    const high = solid(css.color),
+      low = solid(css.backgroundColor),
+      ink = rgb(css.outlineColor).length ? css.outlineColor : css.color;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    node.width = width * ratio;
+    node.height = height * ratio;
+    ctx.scale(ratio, ratio);
+    const columns = surface.length - 1,
+      rows = surface[0].length - 1;
+    const turn = flat ? 0 : (angle * Math.PI) / 180,
+      tilt = flat ? 1 : 0.5,
+      scale = Math.min(width / (flat ? 106 : 126), height / (flat ? 70 : 74)),
+      lift = flat ? 0 : 25;
+    const project = (x, y, z) => {
+      const a = x - 52.5,
+        b = y - 34,
+        p = a * Math.cos(turn) - b * Math.sin(turn),
+        q = a * Math.sin(turn) + b * Math.cos(turn);
+      return [
+        width / 2 + p * scale,
+        height / 2 + (flat ? 0 : 26) + q * tilt * scale - z * lift * scale,
+        q,
+      ];
+    };
+    const value = (x, y) => {
+      const a = Math.max(0, Math.min(columns - 1e-6, (x / 105) * columns)),
+        b = Math.max(0, Math.min(rows - 1e-6, (y / 68) * rows)),
+        i = Math.floor(a),
+        j = Math.floor(b),
+        u = a - i,
+        v = b - j;
+      return (
+        surface[i][j] * (1 - u) * (1 - v) +
+        surface[i + 1][j] * u * (1 - v) +
+        surface[i][j + 1] * (1 - u) * v +
+        surface[i + 1][j + 1] * u * v
+      );
+    };
+    const shapes = [];
+    const corner = (i, j) =>
+      project((i / columns) * 105, (j / rows) * 68, surface[i][j]);
+    for (let i = 0; i < columns; i++)
+      for (let j = 0; j < rows; j++) {
+        const points = [
+          corner(i, j),
+          corner(i + 1, j),
+          corner(i + 1, j + 1),
+          corner(i, j + 1),
+        ];
+        const level = ((surface[i][j] + surface[i + 1][j + 1]) / 2) ** 0.8;
+        shapes.push({
+          depth: (points[0][2] + points[2][2]) / 2,
+          points,
+          fill: `rgb(${low.map((c, k) => Math.round(c + (high[k] - c) * level)).join()})`,
+        });
+      }
+    const line = (x0, y0, x1, y1, parts) => {
+      for (let k = 0; k < parts; k++) {
+        const at = (n) => [
+          x0 + ((x1 - x0) * n) / parts,
+          y0 + ((y1 - y0) * n) / parts,
+        ];
+        const points = [at(k), at(k + 1)].map(([x, y]) =>
+          project(x, y, value(x, y) + 0.012),
+        );
+        shapes.push({ depth: (points[0][2] + points[1][2]) / 2 + 2.2, points });
+      }
+    };
+    line(0, 0, 105, 0, 48);
+    line(105, 0, 105, 68, 32);
+    line(0, 68, 105, 68, 48);
+    line(0, 0, 0, 68, 32);
+    line(52.5, 0, 52.5, 68, 32);
+    for (const [goal, edge, a, b] of [
+      [0, 16.5, 13.84, 54.16],
+      [0, 5.5, 24.84, 43.16],
+      [105, 88.5, 13.84, 54.16],
+      [105, 99.5, 24.84, 43.16],
+    ]) {
+      line(goal, a, edge, a, 8);
+      line(edge, a, edge, b, 18);
+      line(edge, b, goal, b, 8);
+    }
+    for (let k = 0; k < 40; k++) {
+      const at = (n) => [
+        52.5 + 9.15 * Math.cos((n * Math.PI) / 20),
+        34 + 9.15 * Math.sin((n * Math.PI) / 20),
+      ];
+      line(...at(k), ...at(k + 1), 1);
+    }
+    shapes.sort((a, b) => a.depth - b.depth);
+    ctx.lineJoin = "round";
+    for (const { points, fill } of shapes) {
+      ctx.beginPath();
+      points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.globalAlpha = fill ? 1 : 0.5;
+      ctx.strokeStyle = fill || ink;
+      ctx.lineWidth = fill ? 0.7 : 1;
+      if (fill) {
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      ctx.stroke();
+    }
+  }, [surface, side, flat, angle, width, height, theme]);
+  return (
+    <div ref={box}>
+      <canvas
+        ref={canvas}
+        className={s.relief}
+        data-side={side}
+        data-flat={flat || undefined}
+        style={{ height }}
+        onPointerDown={(e) => {
+          if (flat) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { x: e.clientX, angle };
+        }}
+        onPointerMove={(e) => {
+          if (drag.current)
+            onAngle(drag.current.angle - (e.clientX - drag.current.x) * 0.4);
+        }}
+        onPointerUp={() => (drag.current = null)}
+        onPointerCancel={() => (drag.current = null)}
+      />
+    </div>
+  );
+}
+
+function Zones({ match }) {
+  const { words } = useWords();
+  const heat = useMatchSection(match, "heatmaps").data;
+  const [view, setView] = useState("relief");
+  const [angle, setAngle] = useState(-24);
+  const teams = useMemo(
+    () =>
+      SIDES.map((side) => {
+        const team = heat?.teams?.find((t) => t.side === side);
+        return {
+          side,
+          surface: team?.cells?.length
+            ? touchSurface({
+                // Seen from above with the attack to the right, his right is at the bottom.
+                cells: team.cells.map(([x, y, n]) => [
+                  x,
+                  heat.grid.width - 1 - y,
+                  n,
+                ]),
+                grid: heat.grid,
+              })
+            : null,
+        };
+      }).filter((team) => team.surface),
+    [heat],
+  );
+  if (!teams.length) return null;
+  return (
+    <Tile
+      title={words.zones}
+      aside={
+        <Segments
+          label={words.zones}
+          value={view}
+          onChange={setView}
+          items={["flat", "relief"].map((key) => [key, words[key]])}
+        />
+      }
+      className={s.zones}
+    >
+      <div className={s.reliefs}>
+        {teams.map(({ side, surface }) => (
+          <figure key={side}>
+            <Relief
+              {...{ surface, side, angle }}
+              onAngle={setAngle}
+              flat={view === "flat"}
+            />
+            <figcaption>
+              <Media
+                url={match[side].imageUrl}
+                name={match[side].name}
+                size={20}
+                className="crest"
+              />
+              {clubLabel(match[side].name)}
+              <small>{words.attack} →</small>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+    </Tile>
+  );
+}
+
+function Best({ match, grades, rows, onPlayer }) {
+  const { words } = useWords();
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const best = [...grades.entries()]
+    .filter(([, grade]) => Number.isFinite(grade.grade))
+    .sort((a, b) => b[1].grade - a[1].grade)
+    .slice(0, 5);
+  if (!best.length) return null;
+  return (
+    <Tile title={words.best} className={s.best}>
+      <ol>
+        {best.map(([id, grade]) => {
+          const row = byId.get(id);
+          const side = (grade.teamId || row?.teamId) === match.away.id;
+          return (
+            <li key={id}>
+              <button type="button" onClick={() => onPlayer(id)}>
+                <Media
+                  kind="player"
+                  size={48}
+                  url={grade.imageUrl || row?.imageUrl}
+                  name={grade.name || row?.name}
+                />
+                <span>
+                  <strong>{grade.name || row?.name}</strong>
+                  <small>
+                    <Media
+                      url={match[side ? "away" : "home"].imageUrl}
+                      name=""
+                      size={16}
+                      className="crest"
+                    />
+                    {row &&
+                      [
+                        row.goals > 0 && words.goals(row.goals),
+                        row.assists > 0 && words.assists(row.assists),
+                        row.saves > 0 && words.saves(row.saves),
+                        row.passesTotal > 0 &&
+                          words.passes(row.passes, row.passesTotal),
+                      ]
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .join(" · ")}
+                  </small>
+                </span>
+                <Grade value={grade.grade} />
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </Tile>
+  );
+}
+
+function Feed({ moments, now, onGo }) {
+  const { words } = useWords();
+  const told = moments.filter((m) => m.kind !== "shot");
+  const last = told.findLast((m) => m.at <= now);
+  const list = useRef(null);
+  useEffect(() => {
+    const row = list.current?.querySelector("[data-last]");
+    if (row)
+      list.current.scrollTo({
+        top: row.offsetTop - list.current.clientHeight / 2 + 20,
+        behavior: "smooth",
+      });
+  }, [last?.id]);
+  return (
+    <Tile title={words.feed} className={s.feed}>
+      <ol ref={list}>
+        {told.map((m) => (
+          <li
+            key={m.id}
+            data-ahead={m.at > now || undefined}
+            data-last={m === last || undefined}
+          >
+            <button type="button" onClick={() => onGo(m.at)}>
+              <b>{minuteText(m)}</b>
+              <i
+                data-kind={m.kind}
+                data-card={m.card}
+                data-side={m.gains || m.side}
+              />
+              <span>
+                {m.kind === "change" && m.cameOn ? (
+                  <>
+                    {m.cameOn?.name} <small>↔ {m.name}</small>
+                  </>
+                ) : (
+                  m.name || words[m.card || m.kind]
+                )}
+              </span>
+              {m.kind === "goal" && <strong>{m.score}</strong>}
+            </button>
+          </li>
+        ))}
+      </ol>
+    </Tile>
+  );
+}
+
+/** A finished match on one board: the playhead moves every tile. */
+export default function MatchBoard({ match, review, past }) {
+  const f = useFootballData();
+  const { words } = useWords();
+  const lineups = useMatchSection(match, "lineups");
+  const events = useMatchSection(match, "events");
+  const momentum = useMatchSection(match, "momentum");
+  const players = useMatchPlayerStats(match);
+  const grades = useMatchGrades(match.id);
+  const rows = useMemo(() => playerRows(players.data), [players.data]);
+  const told = useMemo(
+    () =>
+      Array.isArray(events.data?.events)
+        ? settledEvents(events.data.events, match, rows)
+        : null,
+    [events.data, match, rows],
+  );
+  const view = useMemo(
+    () => lineupView(lineups.data, told, rows, grades, null),
+    [lineups.data, told, rows, grades],
+  );
+  const moments = useMemo(
+    () => boardMoments(match, review, told),
+    [match, review, told],
+  );
+  const end = boardEnd(moments, past?.extraTime);
+  const head = usePlayhead(moments, end);
+  const { now } = head;
+  const seen = moments.filter((m) => m.at <= now).length;
+  const past_ = useMemo(() => moments.slice(0, seen), [moments, seen]);
+  const elevens = useMemo(
+    () => ({
+      home: elevenAt(view.home, past_, "home", Infinity),
+      away: elevenAt(view.away, past_, "away", Infinity),
+    }),
+    [view, past_],
+  );
+  const shots = useMemo(() => past_.filter((m) => m.from), [past_]);
+  const open = useMemo(
+    () => (id) => id && f.setPlayer(`${match.id}:${id}`),
+    [f.setPlayer, match.id],
+  );
+  const points = useMemo(
+    () =>
+      (momentum.data?.points || [])
+        .map((p) => ({ minute: p.minute, value: p.value }))
+        .filter((p) => Number.isFinite(boardClock(p))),
+    [momentum.data],
+  );
+  if (lineups.loading || events.loading || review?.loadingShots)
+    return <Skeleton data-page-loading="" label={words.pitch} lines={6} />;
+  const goal = past_.findLast((m) => m.kind === "goal");
+  const last = past_.at(-1);
+  const flying = past_.findLast((m) => m.kind === "shot" || m.kind === "goal");
+  const photo = (id) =>
+    grades.get(id)?.imageUrl || rows.find((r) => r.id === id)?.imageUrl;
+  const score = goal?.score || "0–0";
+  return (
+    <div className={s.root}>
+      <Controls {...{ match, points, moments, end, head, score }} />
+      <div className={s.side}>
+        <Chances match={match} points={past?.points} {...{ now, end }} />
+        <Xg {...{ match, moments, now, end }} />
+      </div>
+      <section className={`${s.tile} ${s.field}`} aria-label={words.pitch}>
+        <Pitch
+          elevens={elevens}
+          shots={shots}
+          live={now < end ? flying : null}
+          onPlayer={open}
+        />
+      </section>
+      <div className={s.side}>
+        <Moment
+          match={match}
+          moment={now >= end ? goal || last : last}
+          points={past?.points}
+          photo={photo}
+          onPlayer={open}
+        />
+        <SoFar totals={boardTotals(past_, Infinity)} />
+      </div>
+      <Zones match={match} />
+      <Best {...{ match, grades, rows }} onPlayer={open} />
+      <Feed moments={moments} now={now} onGo={head.go} />
+    </div>
+  );
+}

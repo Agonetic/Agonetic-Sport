@@ -1,5 +1,6 @@
 // Static French detail dictionary (synchronous fallback; 7 other locales live in public/i18n/details/<lang>.json).
 const detailsFr = {
+  "match.tab.board": "Tableau",
   "match.tab.summary": "Résumé",
   "match.tab.stats": "Statistiques",
   "match.tab.lineups": "Compositions",
@@ -1906,6 +1907,7 @@ const detailsFr = {
   "player.tab.compare": "Comparaison",
   "player.tab.similar": "Profils similaires",
   "player.tab.evolution": "Carrière et marché",
+  "player.tab.scouting": "Scouting",
   "player.tab.projection": "Projection",
   "player.tab.games": "Matchs",
   "player.analysisAria": "Analyse du joueur",

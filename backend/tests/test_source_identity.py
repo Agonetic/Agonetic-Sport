@@ -1,7 +1,7 @@
 """The site data of dashboard/shared as rows (zones, cup logos, SportScore ids) and one team
 per real team across cup sources."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
@@ -311,7 +311,6 @@ class SourceIdentityTest(unittest.TestCase):
                                  [(owner, current)])
 
     def test_standings_retry_only_attempts_the_selected_failed_scope_once(self):
-        from datetime import timedelta
         import io
         import json
         from contextlib import redirect_stdout
@@ -354,6 +353,50 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertIn("italian-serie-a", refused.call_args.args[0])
         self.assertEqual(x("SELECT error_code FROM ops.source_runs WHERE source='sportscore' AND scope=%s", (scope,)).fetchone(),
                          ("HTTP_503",))
+
+    def test_one_source_is_read_at_once_whatever_its_period_and_the_hour(self):
+        # The cups are read once a night, in a window: `--read-source` reads one source now, and nothing else.
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from vega import sources, worker
+
+        def run(*args):
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN, "VEGA_SCHEDULE_WINDOWS": "1"}), \
+                    mock.patch.object(worker, "Worker", side_effect=AssertionError("full worker started")), \
+                    mock.patch("vega.sources.http.json_getter", return_value=mock.Mock(side_effect=sources.SourceError("HTTP_503"))) as getter, \
+                    redirect_stdout(buf):
+                rc = worker.main(["--read-source", *args])
+            self.assertNotIn("postgresql", buf.getvalue())
+            return rc, json.loads(buf.getvalue()), getter
+
+        x = self.db.execute
+        x("DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
+        self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
+        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega", "--migrate"), ("vega", "open_matchday")):
+            with self.subTest(args=args):
+                rc, said, getter = run(*args)
+                self.assertEqual((rc, said["status"]), (1, "error"))
+                getter.assert_not_called()
+        self.assertEqual(x("SELECT count(*) FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')").fetchone(), (0,))
+        # Read a minute ago: not due before its period, read all the same, twice in a row too; its other scopes are not.
+        sources.record_run(self.db, "vega", "editorial_lists", datetime.now(timezone.utc) - timedelta(minutes=1), None, 0, 0)
+        before = x("SELECT last_success_at FROM ops.source_runs WHERE source='vega'").fetchone()[0]
+        for _ in range(2):
+            rc, said, _getter = run("vega:editorial_lists")
+            self.assertEqual((rc, said["status"], said["outcomes"]), (0, "ok", {"editorial_lists": "ok"}))
+        rows = x("SELECT scope, last_success_at FROM ops.source_runs WHERE source='vega'").fetchall()
+        self.assertEqual([scope for scope, _ in rows], ["editorial_lists"])
+        self.assertGreater(rows[0][1], before)
+        # A source that does not answer is an error that says so; it is not hidden behind the exit code of the task.
+        rc, said, _getter = run("open_matchday")
+        self.assertEqual((rc, said["status"], said["outcomes"]), (1, "error", {"europe": "HTTP_503"}))
+        # The nightly task holds the lock: nothing is read beside it.
+        with psycopg.connect(DSN, autocommit=True) as other:
+            self.assertTrue(worker.try_acquire_daily_lock(other))
+            rc, said, _getter = run("vega:editorial_lists")
+        self.assertEqual((rc, said["code"]), (1, "DAILY_LOCKED"))
 
     def test_editorial_lists_as_rows(self):
         # Serie A is the only listed entity the seed knows: twelfth league of the title

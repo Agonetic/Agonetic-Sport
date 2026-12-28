@@ -1,14 +1,23 @@
 # Good tests
 
-These 292 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
+These 336 tests have caught a real mistake. Read what a test caught before removing it or weakening its assertions.
 Three entries are browser checks run by hand. The rest run in CI.
 
+The 28 December 2026 review covered 564 pull requests in the preceding 30 days. We examined all
+232 failed jobs on 103 of those requests, including retries and cancelled runs. Five more tests
+caught bugs. Three failures in the same test exposed extra live score requests. With the timing
+controlled, the check failed on all 30 runs before the fix and passed on all 30 after it.
+
+The review also checked the available local agent sessions for this repository. It found 39 more tests
+that failed with earlier code and passed with the correction. Some command output was truncated.
+Local entries link to the public change that reproduces the failure. A setup error alone does not count.
+
 The 26 December 2026 review followed 225 failed jobs on pull requests over the preceding 30 days, including retries
-and failures in cancelled runs. The new entries link to 22 cases from CI, 75 from saved local runs and 17 from
+and failures in cancelled runs. That review’s entries link to 22 cases from CI, 75 from saved local runs and 17 from
 agent reports and review replies on pull requests. Each links to its fix. The same test failed with earlier code
 and passed with the correction for 102 of these entries. Nine more caught earlier inputs or deliberately restored
 faults. The three manual cases rely on recorded results. A stale expectation or a timing failure alone does not qualify.
-The saved reports include earlier versions of the work log. The review could not reopen the private session transcripts.
+The saved reports include earlier versions of the work log. The follow-up review supplemented those reports with direct session history.
 
 Two build checks also caught real regressions. Keep them alongside the named tests below. The worker image
 smoke test caught missing imports for [translations](https://github.com/Agonetic/Vega-Sport/actions/runs/46486327258/job/142086886266)
@@ -20,6 +29,25 @@ including [a duplicated route bundle](https://github.com/Agonetic/Vega-Sport/act
 Codex sessions. Its *local* labels come from that review. For 56 of these cases, this review also verified
 that the earlier implementation failed and the linked fix passed. Of the original 181 entries, 178 still run,
 including three under new names. [The archive fallback was removed](https://github.com/Agonetic/Vega-Sport/pull/715) along with the other three tests.
+
+## `backend/account/test/alarm-lines.test.mjs`
+
+- **Only signed billing incidents ask for review, without customer data, duplicate refunds or access changes** — A signed charge dispute failed to trigger a billing review. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e5cfafc5754f07645188d59d07451435198e24ac)
+
+## `backend/account/test/stripe.test.mjs`
+
+- **Withdrawal returns the unused change credit to the card, preserves other credit and stays final on a repeat** — Withdrawing after a plan change left unused credit off the card refund. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **The unused days of monthly Pro and only the unspent part of its upgrade credit are returned** — The refund left out the unused part of an upgrade credit on a monthly plan. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **After a lost refund, adjustment or cancellation response, a retry converts the credit once** — The retry after a lost payment response returned the wrong amount. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **No debit on a changed balance during the refund, and the difference is flagged for review** — A balance change during a refund did not raise a billing review. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **If the credit is spent during the adjustment itself, undo only this adjustment and flag the difference** — Credit spent during an adjustment went unflagged. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **Without evidence of a matching credit, leave other credits alone and ask for review** — The withdrawal claimed success without proof of a matching credit. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **Two concurrent withdrawals of a changed subscription refund and offset its credit only once** — Concurrent withdrawals returned too little when the subscription had changed. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **A refund that returns an unsuccessful status does not consume any change credit or claim success** — A rejected card refund was reported as a successful withdrawal. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **A pending refund is flagged for review before any credit is removed** — The pending refund used the wrong amount and needed manual review. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **A repeat after Stripe later rejects a withdrawal refund is left to support** — A repeat request overlooked a refund that the payment service subsequently rejected. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **A permanent adjustment error after a card refund cannot leave renewal active** — A permanent balance-adjustment error left the withdrawal with the wrong card refund. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
+- **A lost answer to a concurrent adjustment still unwinds any debit on retry** — A lost balance-adjustment response left the retry with the wrong card refund. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)
 
 ## `backend/api/test/data-versions.test.mjs`
 
@@ -65,9 +93,15 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **79a: an unknown match and a match not started are 404, a parameter 400** — When status was unknown, the API returned absences for a match with a future or unknown kickoff. [Local report](https://github.com/Agonetic/Vega-Sport/blob/c01a77270fd7fd531d22a5819a9718f7af5565b2/WORKLOG.md#L11-L12) · [fix](https://github.com/Agonetic/Vega-Sport/commit/c01a77270fd7fd531d22a5819a9718f7af5565b2)
 
+## `backend/api/test/match-families.test.mjs`
+
+- **finished match actions, ordering, coverage, prior shots and partition bounds** — A completed match returned 404 for the actions used in the public analysis view. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/d8888811c9ae940f2e48d7c8d919d2aa3bd59712)
+
 ## `backend/api/test/match-grade-precision.test.mjs`
 
 - **ranking protects hidden and non-finite notes and preserves the measured bounds and request errors** — A non-finite grade made the following player share a rank. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/47568728214) · [fix](https://github.com/Agonetic/Vega-Sport/commit/5fb76d425c33d6018eabf7a8b1d1b7c2b97727cc)
+- **ranking and report publish the precise score without changing old fields, even on a same-tenth revision** — A report kept the previous ranking after a correction that changed the exact grade but left the rounded tenth unchanged. [CI](https://github.com/Agonetic/Vega-Sport/actions/runs/52071752510/job/161008095019) · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/06fce8dc8edeac3ae7922ee3d3f2dbaf2833d00e)
+- **report accepts an old ranking response and rejects inconsistent or invalid precision** — A report reused an exact grade from a previous ranking even when the new response omitted it. [CI](https://github.com/Agonetic/Vega-Sport/actions/runs/52071752510/job/161008095019) · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/06fce8dc8edeac3ae7922ee3d3f2dbaf2833d00e)
 
 ## `backend/api/test/matchdays-lean.test.mjs`
 
@@ -220,6 +254,10 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **test_gh305_e_and_f_explain_plans_use_new_index_and_bounded_buffers**: The CI change synchronous_commit=off in .github/workflows/ci.yml broke the VACUUM visibility map and buffer counts; the flag was reverted there (commit 9dc08df522) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/46644313745))
 
+## `backend/tests/test_gh440_standings_phases.py`
+
+- **test_fm_ph_9_argentina_repeated_groups_need_independent_results** — The importer rejected legitimate repeated Argentine groups, even with separate results for each stage. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/352d8804500a3e512c5e0db580f198b9a0d2df58)
+
 ## `backend/tests/test_live.py`
 
 - **test_feed_then_hand_over_to_core**: backend/vega/live/ingestor.py ~L3425: the handoff payload carried state on score corrections it should not; the condition was narrowed to the real cases ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/47577197395))
@@ -253,6 +291,10 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_what_was_spared_is_not_kept_for_the_next_day_nor_by_a_new_process** — The video checks had no daily or per-process limit on reusing saved requests. [Reported in #770](https://github.com/Agonetic/Vega-Sport/pull/770) · [fix](https://github.com/Agonetic/Vega-Sport/commit/88045c7b2a98958d4cbacd6aa85d4d0e8bb444bf)
 - **test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget** — A highlights video could be assigned to the wrong game when the same clubs played twice in a week. [Review on #471](https://github.com/Agonetic/Vega-Sport/pull/471#discussion_r4824270013) · [fix](https://github.com/Agonetic/Vega-Sport/commit/288d7355c19f42cf7cfb51a009a39882b30a3f1a)
 
+## `backend/tests/test_ml_prospective_ledger.py`
+
+- **test_signed_t60_recovery_after_loss_of_snapshot_and_identity_binding** — Recovery of a signed pre-match forecast failed because the ledger rejected its restored lineup identity. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/796cb1b9cde5d3f289c5e74f977095a3e832b21d)
+
 ## `backend/tests/test_mls_sprint_season.py`
 
 - **test_a1_each_match_goes_to_its_season_whatever_the_label** — Collection stopped on jobs without an attempt count. The worker now treats them as first attempts. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51921346357) · [fix](https://github.com/Agonetic/Vega-Sport/commit/b1eb6bb6c78cbb3f67e0b9da8de541dd4fdb2cd3)
@@ -261,6 +303,20 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_a5_the_calendar_and_the_profile_are_asked_under_mls_s_key** — Collection stopped on jobs without an attempt count. The worker now treats them as first attempts. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51921346357) · [fix](https://github.com/Agonetic/Vega-Sport/commit/b1eb6bb6c78cbb3f67e0b9da8de541dd4fdb2cd3)
 - **test_a6_read_twice_and_by_both_ways_nothing_moves** — Collection stopped on jobs without an attempt count. The worker now treats them as first attempts. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51921346357) · [fix](https://github.com/Agonetic/Vega-Sport/commit/b1eb6bb6c78cbb3f67e0b9da8de541dd4fdb2cd3)
 - **test_c1_the_second_source_never_opens_the_next_season_early** — Collection stopped on jobs without an attempt count. The worker now treats them as first attempts. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51921346357) · [fix](https://github.com/Agonetic/Vega-Sport/commit/b1eb6bb6c78cbb3f67e0b9da8de541dd4fdb2cd3)
+
+## `backend/tests/test_modal_pulse.py`
+
+- **test_halftime_update_arrives_between_reads** — The half-time update arrived between two reads and the game disappeared from the report. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_recheck_rejects_suspension_revision_rollback_and_persistent_gaps** — A single read missed the follow-up check for a suspension, an older revision or a persistent data gap. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_model_failure_never_replays_or_logs_payload** — The live report misclassified a model error and lost the information needed to diagnose it. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_failed_shared_reread_keeps_healthy_sibling** — The worker skipped the second read needed to recover an incomplete feed while keeping a healthy game. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_freshness_still_applies_after_inference** — A game whose data expired during scoring still appeared in the live report. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_initial_board_timeout_recovers_once** — One timeout on the first scoreboard request stopped the entire report. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_board_can_fail_twice_but_cannot_overwrite_the_previous_report** — The worker gave up after the first failed scoreboard read instead of using its one recovery attempt. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_revision_counter_can_restart_only_in_a_new_generation** — The worker missed a valid revision reset when a new generation of the feed started. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_sibling_moving_out_of_halftime_while_waiting_is_withheld** — The report retained a game that had already left half-time while the worker waited for another game. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_malformed_model_time_or_probability_never_reaches_the_reader** — Malformed minutes or probabilities reached the published results. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/427f9b3c6749cdf6f8b0004272806103a3c19503)
+- **test_invalid_or_finished_stoppage_cannot_reach_model** — The model scored four invalid stoppage-time records. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/7f40289ad979147bf5af0f09dc808dcfa5c4eb37)
 
 ## `backend/tests/test_models.py`
 
@@ -297,6 +353,7 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **test_native_addition_stays_usable_until_retired** — The preservation audit omitted the inventory of player keys added after the original snapshot. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/7eb9eacdd836a05c3515fcbb6af115bdd8a87b9f)
 - **test_registry_checks_stream_under_collector_memory_limit** *local*
+- **test_timezone_and_refreshed_review_text_are_not_decisions** — The identity check treated a time zone or a refreshed description as a different review decision. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/d9f5fa567e7d10092325bb706411a9df9a62c5d9)
 
 ## `backend/tests/test_panna_native_identity_e2e.py`
 
@@ -328,6 +385,7 @@ including three under new names. [The archive fallback was removed](https://gith
 ## `backend/tests/test_panna_native_validation_e2e.py`
 
 - **test_operator_never_holds_the_snapshot_during_files_or_predictions** — A database transaction stayed open while the validator read files and made predictions. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/1c7f7231223ec8836c0404dc3c6376831cbda2b5)
+- **test_disputed_participation_is_not_counted_as_an_independent_success** — An appearance disputed by the data sources was counted as independent confirmation. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/bf1ecc9fe3866c1b5e69e7d145512d513f0343e4)
 
 ## `backend/tests/test_panna_phase3_outfield_gk_and_uefa_qualifying.py`
 
@@ -357,6 +415,8 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_operator_bridge_requires_player_and_team_links_only** — The bridge accepted a snapshot without the required player or team links. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/9858477535c9e8e0dd2e4210ab27cc25f214c7db)
 - **test_deferred_reconciliation_sees_settled_history_without_rewriting_facts** *local*
 - **test_native_changed_pending_files_recover_identities_without_replacing_history** — Recovery lost a provisional player who appeared only in the match statistics. [Failed run](https://github.com/Agonetic/Vega-Sport/actions/runs/51038823574) · [fix](https://github.com/Agonetic/Vega-Sport/commit/eabc060c1eda6b27b21279e5bf29115bdc30ace0)
+- **test_archived_reep_manifest_or_file_stops_immediately** — The downloader retried archived records after it already knew the manifest or file was unavailable. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/fd77de3b53ccdd75a47944fafbf3ebfd9ac5d9f7)
+- **test_deferred_replay_exactly_once** — Recovery skipped a deferred file that should have been processed once. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/fd77de3b53ccdd75a47944fafbf3ebfd9ac5d9f7)
 
 ## `backend/tests/test_panna_schema.py`
 
@@ -392,6 +452,9 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_35m_the_stored_rows_are_the_body_whose_digest_is_stored**: The edition route lost its body-digest tag; fixed in backend/api/src/routes/cups.mjs respond() (commit 6ff04f4f1a) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/45848724408))
 - **test_35n_an_omitted_half_time_keeps_the_attested_one**: Same production defect: /api/cups/edition 304 contract restored in backend/api/src/routes/cups.mjs respond() (commit 6ff04f4f1a) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/45848724408))
 - **test_35o_omitted_extra_time_and_shoot_out_are_kept_a_changed_full_time_beside_them_is_refused**: Same production defect: /api/cups/edition 304 contract restored in backend/api/src/routes/cups.mjs respond() (commit 6ff04f4f1a) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/45848724408))
+- **test_sealed_final_can_age_out_but_cannot_return_as_a_second_match** — When a final score left the results window, an old date could be accepted as a second fixture. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e60f9e45fcf77305fbd79172d04ba85c246412d1)
+- **test_sealed_fixture_ignored_date_cannot_drive_future_writes** — The importer kept moving a sealed fixture after a new hold superseded the previous decision. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e60f9e45fcf77305fbd79172d04ba85c246412d1)
+- **test_sealed_copy_cannot_disappear_when_another_source_covers_it** — Automatic cleanup removed a sealed fixture when a second source began covering it. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e60f9e45fcf77305fbd79172d04ba85c246412d1)
 
 ## `backend/tests/test_source_identity.py`
 
@@ -403,6 +466,11 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **test_reviewed_spellings_stay_bound_to_their_canonical_identities** *local*
 - **test_35t_a_fourth_club_written_after_qualification_refuses_the_publication**: The new validator tag scheme broke the 304 contract; fixed in backend/api/src/data-versions.mjs answer() (commit 6ff04f4f1a) ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/45848724408))
+
+## `backend/tests/test_standings_phases.py`
+
+- **test_43b_the_mixed_rows_are_not_served_nor_the_previous_season** — The fallback lost a valid prior-season table when there were no completed matches in the selected phase. [CI](https://github.com/Agonetic/Vega-Sport/actions/runs/52194687044/job/161402429277) · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/ced7b8f8c527ee7665f1185ae6e29d9ac7bff919)
+- **test_43c_vega_table_of_the_edition_is_served_instead** — An empty set of played matches displaced the current edition’s valid standings. [CI](https://github.com/Agonetic/Vega-Sport/actions/runs/52194687044/job/161402429277) · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/ced7b8f8c527ee7665f1185ae6e29d9ac7bff919)
 
 ## `backend/tests/test_statement_statistics.py`
 
@@ -460,10 +528,12 @@ including three under new names. [The archive fallback was removed](https://gith
 - **test_W11_daily_work_due_respects_daily_steps_backoff_and_ignores_probable_only**: backend/vega/worker.py elo_due() line ~331: 'could not determine data type of parameter $2' (42P18); the cast fix in that query is the production change ([run](https://github.com/Agonetic/Vega-Sport/actions/runs/48195959106))
 - **test_a_stumble_as_the_provider_comes_back_loses_no_match** — One bad response or deadlock after a provider outage stopped the worker watching the match. [Reported in #757](https://github.com/Agonetic/Vega-Sport/pull/757) · [fix](https://github.com/Agonetic/Vega-Sport/commit/98782ce712094be9fec746b3af5cbf16628e0061)
 - **test_a_match_the_provider_hangs_on_costs_the_others_ten_seconds_a_try** — Repeated long waits for a single match blocked other results. [Reported in #757](https://github.com/Agonetic/Vega-Sport/pull/757) · [fix](https://github.com/Agonetic/Vega-Sport/commit/98782ce712094be9fec746b3af5cbf16628e0061)
+- **test_daily_refreshes_stale_projections_without_duplicate_pass** — The daily pass skipped stale forecasts after a round amendment when no new round closed. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/9ab7a5ce9e5dd7645e1cc32685a9e5ca72b6425d)
 
 ## `tests/award-player-summary.test.mjs`
 
 - **An archived comparison only uses games prior to the snapshot day** — An archived award comparison included later games and games without a valid date. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/dfd3190cbc71ef5a2920ceb11caed7595e54cf96)
+- **the award's player is read as the player's page reads them, without naming a publication** — The award page added a publication parameter that the same player’s profile did not send. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/3933d7ebe64ac7d3e80589237972846cf31b2862)
 
 ## `tests/club-dossier-reads.test.mjs`
 
@@ -490,6 +560,11 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **opening one directory page makes one bounded request and forwards cancellation** *local*
 - **an advertised API failure never falls back to downloading partitions** *local*
+
+## `tests/competition-standings.test.mjs`
+
+- **venue tables credit only the selected side, including clubs with zero home games** — A venue table credited matches played on the opposite side. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e345a6d85a793bc56fd9b8e1416f04fdcc1f3cc1)
+- **form counts each club's newest valid results independently, ignoring postponed and duplicate games** — The form table counted the wrong results when each club had played on different dates. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/e345a6d85a793bc56fd9b8e1416f04fdcc1f3cc1)
 
 ## `tests/compile-cache.test.mjs`
 
@@ -547,12 +622,16 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **I18N-11: zero-bloat detail i18n JSON packs have 100% parity, zero missing static keys, and strict server-only boundary** *local*
 
+## `tests/live-first.test.mjs`
+
+- **C4 a read of the script that hangs or fails holds nothing** — Several callers waiting on a stalled score request could each start a replacement. They now share the fallback and may cancel independently. [CI 1](https://github.com/Agonetic/Vega-Sport/actions/runs/52001967300/job/160784217417) · [CI 2](https://github.com/Agonetic/Vega-Sport/actions/runs/52042997253/job/160915981223) · [CI 3](https://github.com/Agonetic/Vega-Sport/actions/runs/52060915781/job/160973586742) · [fix](https://github.com/Agonetic/Vega-Sport/pull/800)
+
 ## `tests/lot1c-ssr-seo.test.mjs`
 
 - **LOT1C-6: actor bootstrap handles multi-page pagination without seeding page 1 as complete** — The server treated the first page of a player’s matches as the complete season. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L33) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
 - **LOT1C-7: og-cards follows shared mediaInitials contract and official Media sizes (96/64)** — Share cards used different initials and badge sizes from the site. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L34) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
 - **LOT1C-8: match JSON-LD startDate uses ISO timeUtc directly without double date prefix** — A date was added twice to the event start time seen by search engines. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L35) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
-- **LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT when resolvedMedia is false** — The first render unnecessarily asked for the same entity twice. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L36) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
+- **LOT1C-9: prepareEntityBootstrap reuses optimistic read in 1 RTT** — The first render unnecessarily asked for the same entity twice. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L36) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
 - **LOT1C-10: player season grade stays separate from power ranking score** — The share card used a ranking score as the season grade. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L37) · [fix](https://github.com/Agonetic/Vega-Sport/commit/cfcb409bccc2edf5b78b8388bf04e3985383db8d)
 - **LOT1C-11: season summaries count strictly finished matches and include finished fixtures without detail records** — Season summaries counted ongoing matches and missed finished games listed as fixtures. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L38) · [fix](https://github.com/Agonetic/Vega-Sport/commit/e3fe37f1c6afefa58eeb3a12639da2a45bf95335)
 - **LOT1C-12: unobserved player stats stay null (matching seasonMetric) while observed 0 stays 0** — Missing player statistics were reported as observed zeroes. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/lot1c-ssr-seo/EVIDENCE.md#L31-L39) · [fix](https://github.com/Agonetic/Vega-Sport/commit/9016b8c572a23e54d05880a229d5d2fe28877de6)
@@ -591,3 +670,7 @@ including three under new names. [The archive fallback was removed](https://gith
 
 - **GH305-c: normalizeHomeState accepts l_v/t_v/p_v native IDs and still drops malformed IDs** — Saved preferences silently lost leagues, teams and players with native IDs. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/gh305-players-replacements/EVIDENCE.md#L63-L68) · [fix](https://github.com/Agonetic/Vega-Sport/commit/69a4ece9b69129f79eb737261766a7bc58b5a91c)
 - **GH305-c: loadPlayerHonours, loadDisciplineByMatch, loadPlayerSeason, and competition fixtures accept v\d{7} IDs** — The site skipped valid requests for honours, discipline and fixtures. [Local report](https://github.com/Agonetic/Vega-Sport/blob/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f/docs/audits/2026-11-29/preuves/gh305-players-replacements/EVIDENCE.md#L63-L68) · [fix](https://github.com/Agonetic/Vega-Sport/commit/69a4ece9b69129f79eb737261766a7bc58b5a91c)
+
+## `tests/withdrawal.test.mjs`
+
+- **L1 signed in: stopped at once, the refund said, the receipt sent with its time, the team told** — The withdrawal receipt omitted the reply address for subscription support. *local* · [replayed fix](https://github.com/Agonetic/Vega-Sport/commit/f48eeebd37d5eae0ebd36d212bd3836e3b0e527f)

@@ -339,7 +339,8 @@ class AlertsTest(unittest.TestCase):
         # (ALARM + OK to vega-v2-alerts); only the explicit WARNING_DASHBOARD_ONLY_ALARMS set omits SNS
         # actions and stays on the vega-v2 CloudWatch Dashboard.
         # The account's alarms live in its own stack, beside the log group their filters read: they import the topic.
-        imported = {"account.yaml": "[!ImportValue vega-v2-alerts-topic]"}
+        # The spend guard's too: the owner's stack, deployed after the alerts.
+        imported = dict.fromkeys(("account.yaml", "guard.yaml"), "[!ImportValue vega-v2-alerts-topic]")
         seen_warning = set()
         names = []
         for name, body in templates().items():
@@ -511,6 +512,7 @@ class AlertsTest(unittest.TestCase):
                                 "vega-v2-daily-missing-success",
                                 "vega-v2-panna-sync-missing-success",
                                 "vega-v2-account-daily-missing",
+                                "vega-v2-guard-down",
                             },
                         )
         rate = alarm_named(self.edge, "vega-v2-api-edge-5xx")
@@ -1089,6 +1091,7 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
             "vega-v2-daily-missing-success",
             "vega-v2-panna-sync-missing-success",
             "vega-v2-account-daily-missing",
+            "vega-v2-guard-down",
         }
         for body in templates().values():
             for logical_id, block in alarms(body).items():

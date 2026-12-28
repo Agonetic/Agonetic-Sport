@@ -775,6 +775,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("crazy-max/ghaction-github-runtime@", deploy_yml)
         self.assertIn("DEPLOY_BUILDX_CACHE: type=gha,scope=worker", deploy_yml)
 
+    def test_actions_of_others_are_pinned_to_a_commit(self):
+        # A tag can be moved to other code by whoever holds the action's repository: in Deploy, that code would run
+        # with the AWS session. Only GitHub's own actions (actions/*) go by tag.
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for name, ref in re.findall(r"uses:\s*([\w./-]+)@(\S+)", path.read_text()):
+                if not name.startswith("actions/"):
+                    self.assertRegex(ref, r"^[0-9a-f]{40}$", f"{path.name}: {name}")
+
     def test_p_wave2_d10_and_conditional_deploy_setup(self):
         # GH #203 (D10): CI bundles all 4 Lambdas + manifest.json into a single lambda-packages artifact.
         self.assertIn("python3 infra/aws/package_api.py bundle", CI)

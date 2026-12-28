@@ -46,7 +46,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:appsync:${AWS::Region}:${AWS::AccountId}:apis/${EventsApiId}'
                   - !Sub 'arn:${AWS::Partition}:appsync:${AWS::Region}:${AWS::AccountId}:apis/${EventsApiId}/channelNamespace/live'
-              - {Effect: Allow, Action: 'sns:Publish', Resource: !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:vega-v2-alerts'}
+              - {Effect: Allow, Action: 'sns:Publish', Resource: !ImportValue vega-v2-alerts-topic}
   Guard:
     Type: AWS::Lambda::Function
     DependsOn: Logs
@@ -66,7 +66,7 @@ Resources:
           DISTRIBUTION: !Ref DistributionId
           MODE: !Ref Mode
           SCALE: !Ref Scale
-          TOPIC: !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:vega-v2-alerts'
+          TOPIC: !ImportValue vega-v2-alerts-topic
       # Stateless: what is closed follows from the last 24 hours' figures alone, so a missed run, a deploy
       # that reopens a door or a second run changes nothing for longer than a minute.
       Code:
@@ -182,7 +182,7 @@ Resources:
       Threshold: 5
       EvaluationPeriods: 1
       TreatMissingData: breaching
-      AlarmActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:vega-v2-alerts']
-      OKActions: [!Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:vega-v2-alerts']
+      AlarmActions: [!ImportValue vega-v2-alerts-topic]
+      OKActions: [!ImportValue vega-v2-alerts-topic]
 Outputs:
   Function: {Value: !Ref Guard}

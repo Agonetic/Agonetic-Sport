@@ -75,14 +75,14 @@ async function player(t) {
   };
 }
 
-test("F14 returning before expiry reuses only the mounted row's answers, until the original read expires", async (t) => {
+test("F14 reuse after eviction lasts thirty seconds from the answer, even across a return and focus", async (t) => {
   const p = await player(t);
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
   assert.equal(p.cachedResource(GRADES).data.extra, "the complete answer");
   await p.leave();
   assert.equal(p.notes.settled, false);
-  p.at(299_999);
+  p.at(29_999);
   await p.show(true);
   assert.deepEqual(p.requests, []);
   assert.equal(p.notes.settled, true);
@@ -92,7 +92,7 @@ test("F14 returning before expiry reuses only the mounted row's answers, until t
   assert.equal(p.cachedResource(GRADES), undefined, "a row is never a full profile for another reader");
   await p.event("focus");
   assert.deepEqual(p.requests, []);
-  p.at(300_000);
+  p.at(30_000);
   await p.event("focus");
   assert.deepEqual(p.requests, ALL);
 });
@@ -113,23 +113,56 @@ test("F14 an explicit re-read or replacement wins even when both answers were ev
   assert.deepEqual(p.requests, [GRADES, SCORE, GRADES]);
 });
 
-test("F14 an absent player is an answer, a failure is not, and each read keeps its own time", async (t) => {
+test("F14 an evicted 404 and an error are tried again before the other read expires", async (t) => {
   const p = await player(t);
   p.replies.set(GRADES, () => new Response(null, { status: 404 }));
   p.replies.set(SCORE, () => new Response(null, { status: 503 }));
   await p.show(true);
+  assert.deepEqual(p.notes.grades, []);
   await p.leave();
   p.at(10_000);
   p.replies.clear();
   await p.show(true);
-  assert.deepEqual(p.requests, [SCORE]);
-  assert.deepEqual(p.notes.grades, []);
+  assert.deepEqual(p.requests, [GRADES, SCORE]);
+  assert.equal(p.notes.grades[0].grade, 71);
   assert.equal(p.notes.score, 68);
   await p.leave();
-  p.at(300_000);
+  p.at(30_000);
   await p.show(true);
-  assert.deepEqual(p.requests, [GRADES, INJURIES]);
+  assert.deepEqual(p.requests, [INJURIES]);
+});
+
+test("F14 a failed read respects the short error hold, then recovers on focus", async (t) => {
+  const p = await player(t);
+  p.replies.set(GRADES, () => new Response(null, { status: 503 }));
+  await p.show(true);
+  await p.show(false);
+  p.requests.length = 0;
+  p.replies.clear();
+  p.at(1_999);
+  await p.show(true);
+  assert.deepEqual(p.requests, []);
+  assert.deepEqual(p.notes.grades, []);
+  p.at(2_000);
+  await p.event("focus");
+  assert.deepEqual(p.requests, [GRADES]);
   assert.equal(p.notes.grades[0].grade, 71);
+});
+
+test("F14 a grade, score and injury can change before the next publication", async (t) => {
+  const p = await player(t);
+  await p.show(true);
+  await p.leave();
+  const injury = { label: "Right knee" };
+  p.replies.set(GRADES, () => Response.json(profile(PLAYER, 21)));
+  p.replies.set(SCORE, () => Response.json({ player: { score: 76 } }));
+  p.replies.set(INJURIES, () => Response.json({ data: { injuries: [injury] } }));
+  p.at(145_000);
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
+  assert.equal(p.notes.grades[0].grade, 21);
+  assert.equal(p.notes.score, 76);
+  assert.deepEqual(p.notes.injuries, [injury]);
 });
 
 test("F14 a replacement publication, season or player cannot reuse the previous row's reads", async (t) => {
@@ -204,16 +237,21 @@ test("F14 a warm shared answer from the previous publication cannot renew a row 
   assert.deepEqual(p.requests, ALL);
 });
 
-test("F14 a second empty answer has its own lifetime", async (t) => {
+test("F14 the shared cache still owns the full five minutes while it has the answer", async (t) => {
   const p = await player(t);
   p.replies.set(GRADES, () => new Response(null, { status: 404 }));
   await p.show(true);
-  p.at(100_000);
-  await p.act(() => p.updateResource(GRADES, null));
-  await p.leave();
-  p.at(300_000);
+  await p.show(false);
+  p.requests.length = 0;
+  p.replies.clear();
+  p.at(299_999);
   await p.show(true);
-  assert.deepEqual(p.requests, [SCORE, INJURIES]);
+  assert.deepEqual(p.requests, []);
+  assert.deepEqual(p.notes.grades, []);
+  p.at(300_000);
+  await p.event("focus");
+  assert.deepEqual(p.requests, ALL);
+  assert.equal(p.notes.grades[0].grade, 71);
 });
 
 test("F14 timestamps live with the rows that actually read something", async (t) => {
@@ -233,7 +271,7 @@ test("F14 an older seed cannot borrow the time of an unseen replacement", async 
   const p = await player(t);
   await p.show(true);
   await p.leave();
-  p.at(50_000);
+  p.at(5_000);
   p.updateResource(GRADES, profile(PLAYER, 90));
   await p.show(false);
   p.evict();
@@ -241,7 +279,7 @@ test("F14 an older seed cannot borrow the time of an unseen replacement", async 
   await p.show(true);
   assert.equal(p.notes.grades[0].grade, 77);
   await p.leave();
-  p.at(300_001);
+  p.at(30_001);
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
   assert.equal(p.notes.grades[0].grade, 71);

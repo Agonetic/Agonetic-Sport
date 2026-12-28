@@ -7,6 +7,9 @@ export function createResourceCache({
   const entries = new Map();
   // Keep only timestamps for mounted rows. Each new read or replacement
   // retires the previous one, even if the body was evicted between visits.
+  // These unversioned endpoints can change between publications. Limit
+  // extra reuse after eviction to the player endpoint's 30 s shared TTL.
+  const rowMaxAge = Math.min(maxAge, 30_000);
   const stamps = new Map();
   function resetStamps(key, updatedAt = -Infinity) {
     const held = stamps.get(key);
@@ -172,7 +175,7 @@ export function createResourceCache({
       };
     },
     trackedKeys: () => stamps.keys(),
-    stillFresh: (stamp) => stamp.seen && now() - stamp.updatedAt < maxAge,
+    stillFresh: (stamp) => stamp.seen && now() - stamp.updatedAt < rowMaxAge,
     peek: (key) => entries.get(key)?.snapshot,
     updatedAt: (key) => entries.get(key)?.updatedAt ?? -Infinity,
     peekSince(key, since) {

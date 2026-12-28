@@ -281,9 +281,10 @@ export function useRowResource(key, loader, enabled, revision) {
   );
   const { value, error } = useRead(key, loader, enabled, stamp);
   // A replacement may arrive as a row leaves the screen. Only reuse the
-  // answer the row committed (including null) at its own original time.
+  // answer the row committed at its own original time. The shared cache
+  // alone decides when to repeat a missing answer (404, mapped to null).
   useEffect(() => {
-    if (stamp && value !== undefined && cache.peek(key)?.value === value)
+    if (stamp && value != null && cache.peek(key)?.value === value)
       stamp.seen = stamp.updatedAt === cache.updatedAt(key);
   });
   return { value, error, reused };

@@ -46,6 +46,8 @@ export async function standings(req, p, read) {
 
 /** The matches of a season of a league, else of its last one with a result, and what the season is called. */
 async function seasonMatches(read, competition, season) {
+  // Resolve both keys once. A season lookup correlated with the join made PostgreSQL
+  // scan every match in the catalogue before keeping this edition's fixtures.
   const played = await read(
     `WITH edition AS (
        SELECT e.competition_season_id,e.season,e.native_label,e.league_name FROM api.editions e
@@ -53,9 +55,10 @@ async function seasonMatches(read, competition, season) {
        ORDER BY e.season DESC LIMIT 1)
      SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_name,f.home_image_url,f.score_home,
        f.away_team_id,f.away_name,f.away_image_url,f.score_away
-     FROM edition e JOIN api.fixtures f ON f.season_id=(SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id)
-       AND f.competition_season_id=e.competition_season_id
-     WHERE f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
+     FROM edition e CROSS JOIN api.fixtures f
+     WHERE (f.season_id,f.competition_season_id)=(
+       SELECT k.season_id,k.competition_season_id FROM api.edition_keys k WHERE k.competition_season_id=(SELECT competition_season_id FROM edition))
+       AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
     [competition, season ?? null],
   );
   const side = (r, at) => ({ id: r[`${at}_team_id`], name: r[`${at}_name`], imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });

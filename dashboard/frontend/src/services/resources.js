@@ -99,8 +99,10 @@ const onScreen = new Set();
  * meanwhile, the others are forgotten.
  */
 export function rereadResources(test) {
-  for (const key of new Set([...cache.keys(), ...cache.trackedKeys()]))
-    if (test(key)) cache.forget(key);
+  // An evicted body can still have a timestamp in a mounted row.
+  for (const key of cache.trackedKeys())
+    if (!cache.peek(key) && test(key)) cache.forget(key);
+  for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
   for (const reread of [...onScreen]) reread(test);
 }
 const answered = Object.freeze({ loading: false });
@@ -267,9 +269,10 @@ export function useRowResource(key, loader, enabled, revision) {
     () => (revision == null ? null : { updatedAt: -Infinity, seen: false }),
     [key, revision],
   );
+  const track = stamp && (enabled || stamp.seen);
   useEffect(() => {
-    if (stamp) return cache.track(key, stamp);
-  }, [key, stamp]);
+    if (track) return cache.track(key, stamp);
+  }, [key, stamp, track]);
   // Once settled, keep the row settled during a later refresh. Otherwise
   // focusing an expired row would cancel and restart its two other reads.
   const reused = useMemo(

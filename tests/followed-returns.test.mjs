@@ -63,7 +63,7 @@ async function player(t) {
   };
   return {
     ...load("services/resources.js"),
-    manifest, requests, replies, cache, act, show, evict,
+    manifest, requests, replies, cache, act, show, evict, unmount: () => render(null),
     get notes() { return notes; },
     at(ms) { time = ms; },
     event: (name) => act(() => win.dispatchEvent(new Event(name))),
@@ -214,4 +214,17 @@ test("F14 a second empty answer has its own lifetime", async (t) => {
   p.at(300_000);
   await p.show(true);
   assert.deepEqual(p.requests, [SCORE, INJURIES]);
+});
+
+test("F14 timestamps live with the rows that actually read something", async (t) => {
+  const p = await player(t);
+  await p.show(false);
+  assert.deepEqual([...p.cache.trackedKeys()], []);
+  await p.show(true);
+  await p.leave();
+  assert.deepEqual([...p.cache.trackedKeys()], ALL);
+  await p.unmount();
+  assert.deepEqual([...p.cache.trackedKeys()], []);
+  await p.show(true);
+  assert.deepEqual(p.requests, ALL);
 });

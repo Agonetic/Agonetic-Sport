@@ -2,8 +2,10 @@
 // « Suivi » (docs/COMPTES_SITE.md, section 12): the next matches of the followed clubs, their season as the model
 // projects it and the last grades of the followed players. The names and the stars wait for no read (F4).
 import {
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -157,6 +159,14 @@ function MatchRow({ match, href }) {
 
 const UNREAD = { grades: [], settled: false };
 
+// A session refresh can switch accounts without leaving this tab. Reset
+// visited rows for the new person without remounting every link in the list.
+const Owner = createContext(null);
+function AccountReader({ Reader, ...props }) {
+  const owner = useContext(Owner);
+  return <Reader key={owner} {...props} />;
+}
+
 function FirstPlayer({ near, ...props }) {
   const notes = usePlayerNotes(props.entry.id, near);
   return <PlayerLine {...props} notes={notes} />;
@@ -178,12 +188,20 @@ const PlayerRow = memo(function PlayerRow(props) {
   // Keep the link and star mounted even when a removal changes the first six.
   const [initiallyFirst] = useState(() => props.first);
   const [notes, setNotes] = useState(null);
-  if (initiallyFirst) return <FirstPlayer {...props} row={row} near={near} />;
+  if (initiallyFirst)
+    return (
+      <AccountReader Reader={FirstPlayer} {...props} row={row} near={near} />
+    );
   return (
     <>
       <PlayerLine {...props} row={row} notes={notes ?? UNREAD} />
       {(near || notes) && (
-        <PlayerReader id={props.entry.id} near={near} onRead={setNotes} />
+        <AccountReader
+          Reader={PlayerReader}
+          id={props.entry.id}
+          near={near}
+          onRead={setNotes}
+        />
       )}
     </>
   );
@@ -433,11 +451,9 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   const [shownPlayers, morePlayers] = useCut(players, PER_KIND);
   const [shownClubs, moreClubs] = useCut(clubs, PER_KIND);
   // The top changes with each incoming grade. The rows and their links do not.
-  // A session refresh can switch accounts without leaving this tab. Keep
-  // each person’s visits separate while sharing the public cache.
   const playerRows = useMemo(
     () => (
-      <ul key={page.user?.id} className="account-favourites">
+      <ul className="account-favourites">
         {shownPlayers.map((entry, index) => (
           <PlayerRow
             key={entry.id}
@@ -450,7 +466,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
         ))}
       </ul>
     ),
-    [shownPlayers, f, onKnown, drop, page.user?.id],
+    [shownPlayers, f, onKnown, drop],
   );
   const jump = (id) =>
     document.getElementById(id)?.scrollIntoView({
@@ -523,7 +539,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
                 <span>{t("follow.lastMatches")}</span>
                 <span>{t("follow.last")}</span>
               </p>
-              {playerRows}
+              <Owner value={page.user?.id}>{playerRows}</Owner>
             </>
           ) : (
             none

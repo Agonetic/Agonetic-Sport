@@ -252,6 +252,7 @@ test("F14 two accounts following the same player have their own row lifetimes", 
   await show("one");
   assert.equal(best, 71);
   await show("two");
+  assert.equal(watches.length, 1, "the same player link stays mounted across an account refresh");
   assert.equal(best, undefined, "a row the next person did not visit has no grade outside the shared cache");
 });
 

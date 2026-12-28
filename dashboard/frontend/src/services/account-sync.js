@@ -12,7 +12,7 @@
  *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
-import { CHANGES_TYPE, changesOf } from "./account-changes.js";
+import { CHANGES_TYPE, changesOf, sameEntry } from "./account-changes.js";
 import {
   mergeFirstSignIn,
   mergeThreeWay,
@@ -177,6 +177,26 @@ export function forgetMerged(storage, accountId) {
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const scalar = (value) =>
+  value === null || typeof value === "string" || typeof value === "boolean";
+// A clean acknowledgement leaves the exact object that was sent. For fresh
+// contracts a changed scalar or list size alone proves that they differ.
+function hasChanges(mine, base) {
+  if (mine === base) return false;
+  if (Array.isArray(mine?.lists) && Array.isArray(base?.lists)) {
+    for (const key of Object.keys(mine))
+      if (mine[key] !== base[key] && scalar(mine[key]) && scalar(base[key]))
+        return true;
+    if (
+      mine.lists.length !== base.lists.length ||
+      mine.lists.some(
+        (list, i) => list?.entries?.length !== base.lists[i]?.entries?.length,
+      )
+    )
+      return true;
+  }
+  return !same(mine, base);
+}
 /** What a contract holds, one line each: every star, list, view and index, every other choice. */
 function linesOf(contract) {
   const lines = new Map();
@@ -256,11 +276,7 @@ function packUnsent({ id, revision, base, mine, sent, lost }) {
       if (!index) return entries;
       return entries.map((entry) => {
         const match = index.get(entry.kind)?.get(entry.id);
-        if (!match) return entry;
-        if (match.entry === entry) return match.i;
-        // Compare the entire entry, including its scope. Nothing is cached across edits.
-        match.json ??= JSON.stringify(match.entry);
-        return match.json === JSON.stringify(entry) ? match.i : entry;
+        return match && sameEntry(match.entry, entry) ? match.i : entry;
       });
     });
   const packed = { mine: pack(mine), lost: pack(lost) };
@@ -385,7 +401,7 @@ export function createAccountAdapter({
     // Not merged: the first sign-in unites everything, and after a sign-out nothing of the account stays here.
     const waits =
       hasMerged(storage, accountId) &&
-      (unsent.sent || !same(unsent.mine, unsent.base));
+      (unsent.sent || hasChanges(unsent.mine, unsent.base));
     writeUnsent(
       storage,
       waits ? { id: accountId, ...unsent } : null,

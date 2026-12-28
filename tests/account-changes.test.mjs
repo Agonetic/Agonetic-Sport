@@ -94,6 +94,35 @@ test("C1 one star in 4,900: a few hundred bytes, sent even if the page closes, a
   assert.deepEqual(validateContract(api.document), one.page.local);
 });
 
+test("C2 a fresh snapshot can reuse unchanged entries without serializing them individually", (t) => {
+  const held = withPlayers(player(1), player(2, { replaces: true, scope: { leagues: ["l_abc123", "l_def456"] } }), player(3));
+  const to = structuredClone(held);
+  to.lists[0].entries.shift();
+  const stringify = t.mock.method(JSON, "stringify");
+  const changes = changesOf(held, to);
+  assert.deepEqual(changes.contract.lists[0].entries, [[1, 2]]);
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind === "players").length, 0);
+  assert.deepEqual(applyChanges(held.lists, changes), to);
+});
+
+test("C2 a reference means exactly the same JSON, including field order and the full scope", () => {
+  const held = withPlayers(player(1, { name: "Équipe 🏆", scope: { leagues: ["l_abc123", "l_def456"] } }));
+  const [entry] = held.lists[0].entries;
+  const reversed = (value) => Object.fromEntries(Object.entries(value).reverse());
+  for (const next of [
+    reversed(entry), { ...entry, scope: reversed(entry.scope) },
+    { ...entry, scope: { ...entry.scope, leagues: [...entry.scope.leagues].reverse() } },
+    { ...entry, scope: { ...entry.scope, future: true } },
+    { ...entry, replaces: true }, { ...entry, future: { score: 0 } }, { ...entry, future: undefined },
+  ]) {
+    const to = { ...held, lists: [listOf([next])] };
+    const changes = changesOf(held, to);
+    const identical = JSON.stringify(entry) === JSON.stringify(next);
+    assert.deepEqual(changes.contract.lists[0].entries, identical ? [[0, 1]] : [next]);
+    assert.equal(JSON.stringify(applyChanges(held.lists, changes)), JSON.stringify(to));
+  }
+});
+
 test("C2 whatever changed, the account holds what a whole save writes", () => {
   let seed = 7;
   const random = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 8) % n;

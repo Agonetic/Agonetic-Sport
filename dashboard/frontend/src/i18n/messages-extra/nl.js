@@ -121,10 +121,8 @@ export default {
     "Deze link is ongeldig of verlopen. Vraag een nieuwe aan.",
   "account.save": "Opslaan",
   "account.exportFailed": "Exporteren mislukt. Probeer het opnieuw.",
-  "account.deleteConfirmPrompt":
-    "Typ {word} om het account en de voorkeuren te verwijderen",
+  "account.deleteConfirmPrompt": "Typ {word} om te bevestigen",
   "account.deletePermanent": "Definitief verwijderen",
-  "account.erased": "Je account is verwijderd.",
   "account.showMore_one": "Toon nog 1",
   "account.showMore_other": "Toon {count} meer",
   "account.sync.failed": "Synchronisatie mislukt",

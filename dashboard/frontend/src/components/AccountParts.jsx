@@ -825,6 +825,7 @@ export function DeleteAction({
   buttonClassName = "account-button account-button-danger",
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -837,11 +838,7 @@ export function DeleteAction({
     setError("");
     page.setLeaving(true);
     const out = await eraseAccount();
-    // The page says it in the account's place (views/AccountPage.jsx), which is much shorter.
-    if (out.ok) {
-      window.scrollTo(0, 0);
-      return page.setLeaving("erased");
-    }
+    if (out.ok) return router.replace("/");
     page.setLeaving(false);
     setBusy(false);
     setError(localizeDeletionError(out.error, t));
@@ -853,7 +850,10 @@ export function DeleteAction({
         <button
           className={buttonClassName}
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            router.prefetch("/"); // where the deletion ends
+            setOpen(true);
+          }}
         >
           <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
           <span>{t("account.deleteAccount")}</span>
@@ -861,48 +861,46 @@ export function DeleteAction({
       </div>
     );
 
+  const prompt = t("account.deleteConfirmPrompt", { word: CONFIRM });
   return (
     <form
-      className={`account-action account-form account-form-danger ${className}`.trim()}
+      className={`account-action account-erase ${className}`.trim()}
       onSubmit={erase}
     >
-      <label className="signin-field">
-        <span>{t("account.deleteConfirmPrompt", { word: CONFIRM })}</span>
-        <input
-          name="confirm"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck="false"
-          autoFocus
-          value={typed}
-          onChange={(event) => setTyped(event.target.value)}
-        />
-      </label>
+      <input
+        name="confirm"
+        aria-label={prompt}
+        placeholder={prompt}
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck="false"
+        autoFocus
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+      />
+      <button
+        className="account-btn-outline"
+        type="button"
+        onClick={() => {
+          setOpen(false);
+          setTyped("");
+          setError("");
+        }}
+      >
+        {t("account.cancel")}
+      </button>
+      <button
+        className="account-button account-button-danger"
+        type="submit"
+        disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
+      >
+        {t("account.deletePermanent")}
+      </button>
       {error && (
         <p className="account-error" role="alert">
           {error}
         </p>
       )}
-      <span className="account-actions">
-        <button
-          className="account-btn-ghost"
-          type="button"
-          onClick={() => {
-            setOpen(false);
-            setTyped("");
-            setError("");
-          }}
-        >
-          {t("account.cancel")}
-        </button>
-        <button
-          className="account-button account-button-danger"
-          type="submit"
-          disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
-        >
-          {t("account.deletePermanent")}
-        </button>
-      </span>
     </form>
   );
 }

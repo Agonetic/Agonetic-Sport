@@ -77,6 +77,14 @@ class Names(unittest.TestCase):
                            ("Club Portugalete", "Club Brugge"), ("AC Milan", "AC Ajaccio"), ("1860", "1904"), ("Al Ain", "Al Hilal"), ("", "Barnet")):
             self.assertFalse(same_match.alike(one, other), (one, other))
 
+    def test_24_initials(self):
+        for one, other in (("TEC", "sv Tielse Eendracht Combinatie"), ("HFC", "Koninklijke Haarlemsche FC"), ("Longa", "sv Lichamelijke Ontspanning Na Gedane Arbeid '30"), ("VV DOVO", "Door Ons Vrienden Opgericht"),
+                           ("Longa '30", "sv Lichamelijke Ontspanning Na Gedane Arbeid '30"), ("TOGB", "Tot Ons Genoegen Berkel"), ("NEC", "Nijmegen Eendracht Combinatie")):
+            self.assertTrue(same_match.initials(one, other) and same_match.initials(other, one), (one, other))
+        for one, other in (("AFC '34", "Amsterdamsche FC"), ("TEC", "Tielse Eendracht"), ("TEC", "Tielse Eendracht Combinatie Zuid"), ("TEC", "Eendracht Tielse Combinatie"), ("Ajax", "Alkmaar Jong Ajax Xerxes FC Oss"),
+                           ("FC", "Fortuna Cuijk"), ("UD", "Union Douala"), ("Barnet", "Wigan"), ("", "Tielse Eendracht Combinatie"), ("HFC", "Haarlem"), ("HFC Haarlem", "Haarlemsche Football Club")):
+            self.assertFalse(same_match.initials(one, other) or same_match.initials(other, one), (one, other))
+
     def test_02_numbers_count(self):
         self.assertTrue(same_match.holds("1. FC Kaiserslautern", "Kaiserslautern"))
         for other in ("Home 4", "Home 1"):
@@ -106,6 +114,12 @@ class Finding(unittest.TestCase):
                   9: self.game("Seis", "Siete", 1), 10: self.game("Ocho", "Nueve", -1)}
         self.assertEqual(same_match.find(games, stored), {1: 5, 2: 6, 3: 7, 4: 8})
 
+    def test_two_clubs_by_their_initials_share_no_word(self):
+        files = {1: self.game("TEC", "HFC"), 2: self.game("Sparta", "Quick")}
+        base = {3: self.game("sv Tielse Eendracht Combinatie", "Koninklijke Haarlemsche FC"), 4: self.game("Barnet", "Wigan")}
+        self.assertEqual(same_match.find(files, base), {1: 3})
+        self.assertEqual(same_match.find(base, files), {3: 1})
+
     def test_weak_names_need_one_unclaimed_choice_on_both_sides(self):
         file = self.game("Czechia", "Bristol Utd")
         base = self.game("Czech Republic", "Bristol United")
@@ -119,7 +133,8 @@ class Finding(unittest.TestCase):
 
     def test_shortlist_keeps_every_ranked_pair_even_the_runners_up(self):
         labels = ("", "東京", "FC", "FC FC", "123", "123 FC", "Bodø", "Bodo", "ACV", "ACV Assen",
-                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2")
+                  ("Other", "HFC"), "Koninklijke HFC", "Zwal", "Zwaluw", "Home 1", "Home 2",
+                  "TEC", "sv Tielse Eendracht Combinatie", "Koninklijke Haarlemsche FC")
         # Repeat the label on both sides so an unrelated opponent can't mask a missing hint.
         games = [self.game(label, label) for label in labels]
         games.extend([self.game("ACV", "Czechia", -1), self.game("ACV", "Czech Republic"),
@@ -524,6 +539,45 @@ class Opta(Base):
             self.assertEqual(self.shown(), sorted([*FIRST, *SECOND, *ours]))
         self.again(games)
 
+    def test_24_two_names_without_a_word_in_common(self):
+        """Longa - HFC, in full at Opta; the other's score is the one after 90 minutes."""
+        games = [*FIRST, *SECOND, ("2026-11-09", "Longa", "HFC", (0, 4), "1"), ("2026-11-09", "Barry", "TEC", (1, 0), "1")]
+        self.read(games)
+        own = self.stored("2026-11-09", "Longa", "HFC")
+        opta = self.beside(("2026-11-09",), "sv Lichamelijke Ontspanning Na Gedane Arbeid '30", "Koninklijke Haarlemsche FC", (0, 4))
+        self.assertEqual(self.read(games), [])
+        self.assertEqual(self.shown(), sorted(games))
+        self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", own), opta)
+        self.again(games)
+
+    def test_25_a_note_about_the_row_that_leaves(self):
+        """PitchAPI has the same two clubs within a day: the row is noted (identity.duplicates), and the note is about that row alone."""
+        own = self.stored(*FIRST[1])
+        opta = self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
+        self.db.execute("INSERT INTO ops.data_warnings(match_id, kind, detail) VALUES (%s, 'duplicate_match', 'm_1')", (own,))
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(self.read([*FIRST, *SECOND]), [])
+        self.db.execute("RESET ROLE")
+        self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
+        self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", own), opta)
+        self.assertIsNone(self.one("SELECT 1 FROM ops.data_warnings WHERE match_id = %s", own))
+        self.again([*FIRST, *SECOND])
+
+    def test_26_a_match_whose_day_had_moved(self):
+        """Its other day is a key of the row that leaves, recorded by the source's own reads (fixture_identity)."""
+        own = self.stored(*FIRST[1])
+        opta = self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
+        moved = f"{self.FOLDER}:{SEASON}:2026-11-21|{FIRST[1][1]}|{FIRST[1][2]}"
+        self.db.execute("INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule) VALUES ('match', 'open_matchday', %s, %s, 'fixture_reschedule')", (moved, own))
+        self.db.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('match', 'open_matchday', %s, %s, false)", (moved, own))
+        self.db.execute("SET ROLE vega_collect")
+        self.assertEqual(self.read([*FIRST, *SECOND]), [])
+        self.db.execute("RESET ROLE")
+        self.assertEqual(self.shown(), sorted([*FIRST, *SECOND]))
+        self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", own), opta)
+        self.assertEqual(self.db.execute("SELECT entity_id FROM ops.provider_links WHERE provider_key = %s UNION ALL SELECT entity_id FROM core.provider_ids WHERE provider_key = %s", (moved, moved)).fetchall(), [])
+        self.again([*FIRST, *SECOND])
+
     def test_23_the_log_says_what_holds_a_row(self):
         own = self.stored(*FIRST[1])
         self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
@@ -740,9 +794,9 @@ class ExtraTime(Base):
                 self.assertEqual([code for code, _ in self.read(games)], codes)
                 self.assertEqual(self.scores(self.own)[:2], (2, 2))
 
-    def test_the_twenty_two_reviewed(self):
+    def test_the_twenty_three_reviewed(self):
         reviewed = {id(v): v for v in open_matchday_history.FINALS.values()}.values()
-        self.assertEqual(len(reviewed), 22)
+        self.assertEqual(len(reviewed), 23)
         second_leg = open_matchday_history.FINALS["ESP_CUP_copa-del-rey:2026/2027:2026-10-11|Atlético Unión Güímar|Sporting Hortaleza"]
         for final in reviewed:
             self.assertTrue(final["evidence"], final)

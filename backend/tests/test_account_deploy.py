@@ -220,13 +220,13 @@ TODAY = [
     ("wave", [[p] for p in PROBES]),
 ]
 # A second Deploy of the same commit (GH340): Step 4 skipped (sql_sha and secrets unchanged), existing release ZIPs
-# skipped via s3api head-object, no build, no stop.
+# skipped via s3api head-object, no build, no stop. The account was prepared: the web ACL gets the site's address.
 TODAY_AGAIN = [
     ("deploy", "vega-v2-database"),
     ("deploy", "vega-v2-worker", *WORKER),
     ("wave", [
         [w for w in LIVE_BRANCH if w[0] != "s3 cp"],
-        [w for w in API_WAF_BRANCH if w[0] != "s3 cp"],
+        [(*w, "SiteOrigin") if w[1] == "vega-v2-waf" else w for w in API_WAF_BRANCH if w[0] != "s3 cp"],
     ]),
     API_DEPLOY,
     ("wave", WAVE2_BRANCHES),

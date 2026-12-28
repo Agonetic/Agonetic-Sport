@@ -52,7 +52,7 @@ the key (`kid`); the payload is `{ sub, lvl, iat, exp }`.
 | P11 | A signing key shorter than 32 bytes. | Signing and verification refuse to start. |
 | P12 | Signature comparison leaks timing. | Signatures are compared in constant time. |
 | P13 | Extra claims in the payload (an e-mail, a name). | Signing only writes `sub`, `lvl`, `iat`, `exp`; verification returns only these. |
-| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past `PassLimit`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
+| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past the limit of `vega-v2-api-per-pass`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
 
 ## 2. The gate (`src/gate.mjs`, `test/gate.test.mjs`)
 

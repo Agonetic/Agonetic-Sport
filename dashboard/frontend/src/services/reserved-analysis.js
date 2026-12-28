@@ -18,14 +18,58 @@ function nameOf(text) {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${text.length}`;
 }
 
+/** A whole position can cost several seconds of upload. Keep the question and its cache key as JSON. */
+async function compress(body, signal) {
+  signal?.throwIfAborted();
+  try {
+    const source = new Blob([body]);
+    const stream = source
+      .stream()
+      .pipeThrough(new CompressionStream("gzip"), { signal });
+    const bytes = await new Response(stream).arrayBuffer();
+    if (bytes.byteLength && bytes.byteLength < source.size) return bytes;
+  } catch {
+    // An unavailable encoder costs no request. A cancelled read must not start one.
+    signal?.throwIfAborted();
+  }
+}
+
 export async function askAnalysis(kind, body, signal) {
-  const response = await fetch(`/api/analyses/${kind}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body,
-    cache: "no-store",
-    signal,
-  });
+  const post = (gzip) => {
+    signal?.throwIfAborted();
+    return fetch(`/api/analyses/${kind}`, {
+      method: "POST",
+      headers: {
+        "content-type": gzip ? "application/gzip" : "application/json",
+      },
+      body: gzip ?? body,
+      cache: "no-store",
+      signal,
+    });
+  };
+  const gzip =
+    kind === "similar-profiles" &&
+    body.length >= 128 * 1024 &&
+    typeof CompressionStream === "function"
+      ? await compress(body, signal)
+      : undefined;
+  let response = await post(gzip);
+  // During a rollback the older server refuses this media type before reading a byte.
+  // Only that refusal permits a JSON upload. A server that reads gzip uses its own error code.
+  if (
+    gzip &&
+    !response.redirected &&
+    response.status === 400 &&
+    /^application\/json\s*(;|$)/i.test(response.headers.get("content-type"))
+  ) {
+    const refusal = await response.json().catch(() => null);
+    if (
+      refusal?.ok === false &&
+      !("data" in refusal) &&
+      refusal.error?.code === "INVALID_REQUEST"
+    )
+      response = await post();
+  }
   if (!response.ok) {
     const error = new Error(`Analyse indisponible (HTTP ${response.status})`);
     error.status = response.status;

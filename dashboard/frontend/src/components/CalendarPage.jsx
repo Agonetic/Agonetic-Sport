@@ -15,6 +15,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -97,7 +98,7 @@ function nextParisMidnightMs(now) {
   }
   return hi + 1000;
 }
-function useClock(active = true, wakeAt = null) {
+function useClock() {
   // A static page's HTML shows the days and the matches' states at the time it was made: hydrate with that
   // time, then take the real one at once (GH #439).
   const staticRender = useStaticRender();
@@ -109,8 +110,36 @@ function useClock(active = true, wakeAt = null) {
     fromServer.current = false;
     setNow(Date.now());
   }, []);
+  return [now, setNow];
+}
+
+// Keep the day and the matches to follow current even while hidden. Otherwise
+// the live feed starts again with the old subscriptions when the tab returns.
+function clockBoundary(entries, now, next) {
+  if (next < now || parisDay(now) !== parisDay(next)) return true;
+  return entries.some(({ fixture, kickoff }) => {
+    const state = fixtureState(fixture, kickoff, now);
+    if (state !== fixtureState(fixture, kickoff, next)) return true;
+    return (
+      state === "stale" &&
+      now - kickoff <= PROVISIONAL_SPAN_MS &&
+      next - kickoff > PROVISIONAL_SPAN_MS
+    );
+  });
+}
+
+function useClockUpdates(active, wakeAt, entries, now, setNow) {
+  const update = useEffectEvent(() => {
+    const next = Date.now();
+    if (
+      active &&
+      document.visibilityState === "hidden" &&
+      !clockBoundary(entries, now, next)
+    )
+      return;
+    setNow(next);
+  });
   useEffect(() => {
-    const update = () => setNow(Date.now());
     const timer = active ? window.setInterval(update, 30_000) : null;
     const delay =
       !active && wakeAt != null ? Math.max(0, wakeAt - Date.now()) : null;
@@ -125,7 +154,6 @@ function useClock(active = true, wakeAt = null) {
       document.removeEventListener("visibilitychange", update);
     };
   }, [active, wakeAt]);
-  return now;
 }
 
 function CalendarBar() {
@@ -790,9 +818,7 @@ export default function CalendarPage({ saved = false, record = false }) {
     { lang, locale, t } = useI18n(),
     // The static page's HTML had no query: none while it hydrates, then the real one (GH #439).
     search = useStaticQuery(useSearchParams());
-  const [clockActive, setClockActive] = useState(false);
-  const [clockWakeAt, setClockWakeAt] = useState(null);
-  const now = useClock(clockActive, clockWakeAt),
+  const [now, setNow] = useClock(),
     today = parisDay(now);
   const todayLabel = t("common.today");
   const matchCount = (n) => t(pluralKey("common.match", n), { count: n });
@@ -1003,10 +1029,7 @@ export default function CalendarPage({ saved = false, record = false }) {
     }
     return { hasLiveWindow: false, nextWakeAt: earliestWake };
   }, [weekEntries, now, liveScores]);
-  useEffect(() => {
-    setClockActive(hasLiveWindow);
-    setClockWakeAt(nextWakeAt);
-  }, [hasLiveWindow, nextWakeAt]);
+  useClockUpdates(hasLiveWindow, nextWakeAt, weekEntries, now, setNow);
   const [liveOnly, setLiveOnly] = useState(false);
   useEffect(() => {
     setLiveOnly(false);

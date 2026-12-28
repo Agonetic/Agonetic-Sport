@@ -47,6 +47,8 @@ async function calendar(t, matches) {
   const week = { matches, complete: true };
   const load = tree({
     "next/link": byDefault((props) => {
+      if (props.className?.includes("is-today"))
+        asked.today = new URL(props.href, "https://site.test").searchParams.get("day");
       if (props.className?.includes("calendar-match-action"))
         links.set(new URL(props.href, "https://site.test").searchParams.get("id"), props);
       return props.children ?? null;
@@ -98,6 +100,9 @@ async function calendar(t, matches) {
     scores: Object.fromEntries(matches.map(({ id }) => [id, live(id, 1)])),
   };
   const page = await mount(t);
+  const events = new EventTarget();
+  document.addEventListener = events.addEventListener.bind(events);
+  document.removeEventListener = events.removeEventListener.bind(events);
   // One element for the whole visit: the page draws again for what it reads, not because the test does.
   const shown = h(CalendarPage);
   const change = async (next) => {
@@ -115,6 +120,12 @@ async function calendar(t, matches) {
     squads,
     state: () => state,
     tick: async (ms) => ((drawn = []), await page.act(() => t.mock.timers.tick(ms)), drawn),
+    visibility: async (state) => {
+      drawn = [];
+      document.visibilityState = state;
+      await page.act(() => events.dispatchEvent(new Event("visibilitychange")));
+      return drawn;
+    },
     click: async (id) => {
       drawn = [];
       asked.open = null;
@@ -136,6 +147,49 @@ test("a live message draws the row of its match only", async (t) => {
     await change({ scores: { ...scores, m_c: live("m_c", 2, 1) } }),
     [["m_c", 1]],
   );
+});
+
+test("the live clock skips hidden rows and catches up as soon as the calendar is seen", async (t) => {
+  const { tick, visibility } = await calendar(t, inPlay());
+  await tick(1_000);
+  assert.deepEqual(await visibility("hidden"), []);
+  assert.deepEqual(await tick(30_000), []);
+  assert.deepEqual(await tick(30_000), []);
+  const ids = (rows) => rows.map(([id]) => id).sort();
+  assert.deepEqual(ids(await visibility("visible")), PLAYING);
+  assert.deepEqual(ids(await tick(30_000)), PLAYING);
+});
+
+test("the one-off wake before kick-off still runs in a hidden calendar", async (t) => {
+  const { tick, visibility } = await calendar(t, [fixture("m_next", "26T16:31")]);
+  await visibility("hidden");
+  assert.deepEqual(await tick(59_999), []);
+  assert.equal((await tick(1)).length, 1, "thirty minutes before kick-off");
+  assert.deepEqual(await tick(30_000), []);
+});
+
+test("the hidden calendar keeps its live subscriptions current for its return", async (t) => {
+  const { asked, tick, visibility } = await calendar(t, [
+    fixture("m_old", "23T16:01"),
+    fixture("m_now", "26T15:00"),
+    fixture("m_next", "26T16:02"),
+  ]);
+  await visibility("hidden");
+  await tick(60_000);
+  assert.deepEqual(asked.ids, ["m_now", "m_old"], "still within the provisional window");
+  await tick(30_000);
+  assert.deepEqual(asked.ids, ["m_now"], "provisional window ended");
+  await tick(60_000);
+  assert.deepEqual(asked.ids, ["m_next", "m_now"], "another match kicked off");
+});
+
+test("the day still changes at Paris midnight while the live calendar is hidden", async (t) => {
+  const { asked, tick, visibility } = await calendar(t, [fixture("m_now", "26T15:00", { status: "in_play" })]);
+  await visibility("hidden");
+  assert.deepEqual(await tick(7 * 3_600_000 - 30_000), []);
+  assert.equal(asked.today, "2026-12-26");
+  await tick(30_000);
+  assert.equal(asked.today, "2026-12-27");
 });
 
 test("the rest of what a row shows still draws it again", async (t) => {

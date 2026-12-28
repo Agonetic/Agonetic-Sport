@@ -2,7 +2,10 @@
 // row at once made three reads each: the browser's queue holds 256, so past some 90 players the rest never filled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mount } from "./support/render-tree.mjs";
+import { setImmediate } from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { mount, tree } from "./support/render-tree.mjs";
 import {
   compile,
   React,
@@ -260,6 +263,11 @@ test("F14 an offscreen player joins the top on sight, then keeps only the curren
   await watch.see(false);
   assert.equal(asked.has(GRADES), false);
   assert.equal(best.at(-1), 71);
+  const known = best.length;
+  await watch.see(true);
+  await watch.see(false);
+  assert.equal(best.length, known, "the same cached grades do not redraw the top on return");
+  asked.clear();
   await show("2027/2028");
   assert.equal(best.at(-1), undefined);
   assert.equal([...asked].some((key) => key.includes(ID)), false);
@@ -289,4 +297,53 @@ test("F7 changing language the next day rechecks the end of a later player's abs
   t.mock.timers.setTime(Date.parse("2026-12-21T08:00:00Z"));
   await show("en");
   assert.equal(caption, "follow.score");
+});
+
+test("F14 a row keeps the grades and crest after the profile is freed", async (t) => {
+  v8.setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const load = tree({
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ season: "2026/2027" }) },
+    "services/account-onboarding.js": {},
+    "services/global-search-client.js": {},
+  });
+  const { usePlayerNotes } = load("hooks/useFollowed.js");
+  const { cachedResource, updateResource, rereadResources } = load("services/resources.js");
+  const seed = () => {
+    const profile = structuredClone(answer);
+    profile.data.teams[0].imageUrl = "/crest.png";
+    updateResource(GRADES, profile);
+    updateResource(SCORE, { player: { score: 68.4 } });
+    updateResource(ABSENCES, null);
+    return new WeakRef(profile.data.appearances);
+  };
+  const full = seed();
+  let notes;
+  const element = document.createElement;
+  document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
+  const players = [...entries(6), { kind: "players", id: ID, name: "Last" }];
+  const tab = await expanded(t, players, (id, near) => {
+    const row = usePlayerNotes(id, near && id === ID);
+    if (id === ID) notes = row;
+    return row;
+  });
+  await render(tab);
+  await watches[0].see(true);
+  assert.equal(notes.settled, true);
+  assert.equal(cachedResource(GRADES).data.appearances, full.deref());
+  await watches[0].see(false);
+  rereadResources((key) => key === GRADES);
+  assert.equal(cachedResource(GRADES), undefined);
+  assert.equal(notes.settled, false);
+  assert.equal(notes.score, 68.4);
+  assert.deepEqual(notes.team, { id: "t_1", name: "Club", imageUrl: "/crest.png" });
+  assert.deepEqual(notes.grades, followed.recentGrades(answer.data, ID));
+  // A weak reference survives at least until the end of the current job.
+  await setImmediate();
+  collect();
+  await setImmediate();
+  collect();
+  assert.equal(full.deref(), undefined, "the row no longer owns the season sheet");
 });

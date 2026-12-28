@@ -329,7 +329,9 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 - `/vega/v2/stripe-webhook-secret` (SecureString) holds the signing secret for that destination and mode.
   Remove the local secret file after storing it. Verify the destination still points at `<FrontUrl>/account/stripe`.
 - `/vega/v2/resend-api-key` (SecureString) holds the sending key for the domain verified at Resend.
-- `/vega/v2/mail-from` (String) is `Agonetic Sport <support@agonetic.com>`. Check that replies reach the support inbox.
+- `/vega/v2/mail-from` (String) is `Agonetic Sport <support@agonetic.com>`: the name and the contact. The e-mails leave from
+  `noreply@` on the same domain, ask not to reply and give the contact. Check that the contact is read: a subscriber's
+  answer goes there.
 
 **4. The Deploy** (`all`). Its log shows `account: payments open in Stripe's test mode`.
 
@@ -385,7 +387,8 @@ sender is meant for tests ([production checklist](https://neon.com/docs/auth/pro
    `curl -s -X POST <FrontUrl>/account/auth-mail` answers `400 SIGNATURE_INVALID`, not `404`.
 2. Neon Console, Settings, Better Auth, Webhooks: URL `<FrontUrl>/account/auth-mail`, events `send.otp` and
    `send.magic_link` and no other, 5 seconds.
-3. On the site, « Mot de passe oublié ? » with an address of ours: the code comes from our sender, in the site's language.
+3. On the site, « Mot de passe oublié ? » with an address of ours: the code comes from `noreply@agonetic.com`, in the
+   site's language, under the logo (a picture read from the site: `public/branding/agonetic/email-mark.png`).
 
 **To give the e-mails back to Neon's sender**: turn the webhook off on the same page. It works at once, without a Deploy.
 

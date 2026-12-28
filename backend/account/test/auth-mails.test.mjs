@@ -8,7 +8,7 @@ import { AUTH_MAILS } from "../src/auth-texts.mjs";
 import { LANGUAGES } from "../src/billing-texts.mjs";
 import { AUTH_URL, NOW, SITE, event, jwksServer, makeKey } from "./support.mjs";
 
-const FROM = "Agonetic Sport <hello@app.example>", TO = "person@example.com", CODE = "482913";
+const FROM = "Agonetic Sport <hello@app.example>", SENDER = "Agonetic Sport <noreply@app.example>", TO = "person@example.com", CODE = "482913";
 const LINK = "https://ep-test-1234.neonauth.us-east-2.aws.neon.tech/neondb/auth/reset-password/tok-secret?callbackURL=https%3A%2F%2Fapp.example%2Fapi%2Frecuperation&x=1";
 const iso = (seconds) => new Date(seconds * 1000).toISOString();
 const b64 = (value) => Buffer.from(value).toString("base64url");
@@ -66,20 +66,22 @@ function open({ answers = [[200, { id: "m" }]], env = {} } = {}) {
   return s;
 }
 
-test("a code leaves once, from our sender, in the site's language, and says how long it works", async () => {
+test("a code leaves once, from an address that nobody reads, in the site's language, and says how long it works, not to reply and where to write", async () => {
   const s = open();
   assert.deepEqual(await s.post(call(s.key, otp())), [200, null]);
   assert.equal(s.sent.length, 1);
   const [mail] = s.sent;
-  assert.deepEqual([mail.from, mail.to], [FROM, [TO]]);
+  assert.deepEqual([mail.from, mail.to, mail.reply_to], [SENDER, [TO], undefined]);
   assert.ok(mail.subject.startsWith(CODE), mail.subject);
   for (const body of [mail.text, mail.html]) {
     assert.ok(body.includes(CODE));
     assert.match(body, /adresse e-mail/);
     assert.match(body, /5\u00a0?\s?minutes/);
     assert.ok(body.includes("hello@app.example"));
+    assert.match(body, /merci de ne pas y répondre/);
   }
   assert.match(mail.html, /^<!doctype html><html lang="fr">/);
+  assert.ok(mail.html.includes(`>${CODE}<`), "in one piece, to be copied");
   assert.deepEqual(s.lost(), []);
 });
 
@@ -192,18 +194,18 @@ test("each kind has its own words in the eight languages, for a code and for a l
         assert.deepEqual(await s.post(call(s.key, made)), [200, null], `${lang} ${type}`);
         const [mail] = s.sent;
         assert.doesNotMatch(mail.subject + mail.text + mail.html, /undefined|\bnull\b|\{\w+\}/, `${lang} ${type}`);
-        seen.add(mail.text.split("\n\n")[0]);
+        seen.add(mail.text.split("\n\n", 2).join(" "));
       }
     assert.equal(seen.size, 6, lang);
   }
 });
 
-test("a link goes whole in the text and escaped in the page, an hour is said as an hour, and no other address is linked", async () => {
+test("a link goes whole in the text and escaped in the page, an hour is said as an hour, and the only other link is the contact", async () => {
   const s = open();
   await s.post(call(s.key, link()));
   const [mail] = s.sent;
   assert.ok(mail.text.includes(LINK));
-  assert.deepEqual([...mail.html.matchAll(/href="([^"]+)"/g)].map(([, url]) => url), [LINK.replace("&", "&amp;")]);
+  assert.deepEqual([...mail.html.matchAll(/href="([^"]+)"/g)].map(([, url]) => url), [LINK.replace("&", "&amp;"), "mailto:hello@app.example"]);
   assert.match(mail.text, /1 Stunde/);
   assert.doesNotMatch(mail.subject, /tok-secret/);
 });

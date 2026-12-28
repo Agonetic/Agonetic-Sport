@@ -853,7 +853,9 @@ test("M1: each mail once: the confirmation, the end of the trial, the cancellati
   const sub = await s.buy(), held = s.stripe.kept.subscriptions.get(sub.id);
   await s.hook(s.stripe.event("customer.subscription.updated", held));
   const [mail] = s.sent;
-  assert.deepEqual([s.sent.length, mail.to, mail.from], [1, [s.email], "Agonetic Sport <hello@app.example>"]);
+  // It asks not to reply; a subscriber who does is read all the same.
+  assert.deepEqual([s.sent.length, mail.to, mail.from, mail.reply_to], [1, [s.email], "Agonetic Sport <noreply@app.example>", "hello@app.example"]);
+  for (const body of [mail.text, mail.html]) assert.match(body, /merci de ne pas y répondre/);
   assert.equal(mail.subject, "Votre abonnement Agonetic Sport Plus");
   assert.match(mail.text, /6,99\s€ par mois/);
   for (const url of ["/compte", "/conditions-generales-de-vente", "/retractation"]) assert.ok(mail.text.includes(SITE_URL + url), url);
@@ -934,7 +936,7 @@ test("M7: a change of plan is told, made or planned, and a cancellation taken ba
   assert.deepEqual(subjects(), [], "once");
   held.items.data[0].price = s.price("vega_plus_month");
   await s.change(sub, { schedule: null });
-  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\.\n\nVous payez 6,99\s€ par mois/);
+  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\n\nVous payez 6,99\s€ par mois/);
   assert.deepEqual(subjects(), ["Votre abonnement passe à Agonetic Sport Plus"]);
   await s.change(sub, { cancel_at_period_end: true, canceled_at: s.whole() });
   assert.deepEqual(subjects(), ["Résiliation de votre abonnement Agonetic Sport Plus"]);
@@ -1043,6 +1045,8 @@ test("M4: every text in every language, no blank left, under Stripe's limit", ()
       const all = mail.subject + mail.text + mail.html;
       assert.doesNotMatch(all, /undefined|\{\w+\}|NaN|Invalid/, `${lang} ${kind}`);
       assert.match(all, /Agonetic Sport Pro/);
+      // The price stands out where one is or will be paid, and nowhere else.
+      assert.equal(/class="rows line"/.test(mail.html), !["cancelled", "ended"].includes(kind), `${lang} ${kind}`);
     }
     assert.deepEqual(Object.keys(MAILS[lang]).sort(), Object.keys(MAILS.fr).sort());
   }

@@ -425,3 +425,17 @@ a loss. Neon tries three times at once, 15 seconds in all, after a 5xx, a 408 or
 
 Not covered: a call that never reaches us (the ten copies busy, the function's address deleted) leaves no line of ours, and
 Neon keeps no log of its deliveries. To give the e-mails back to Neon's own sender: `DEPLOYMENT.md`, section 8.
+
+## 16. The look of the e-mails (`dashboard/shared/mail-page.js`, `tests/mail-page.test.mjs`)
+
+Written on 29 December 2026. One page for the codes, the subscription and the receipt of a withdrawal (the site's).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| E1 | A person answers, and nobody reads it. | Every e-mail says not to reply and gives the contact, in the 8 languages. A subscriber's answer reaches the contact all the same (`Reply-To`): a cancellation or a withdrawal may be written that way. An answer to a code goes nowhere. |
+| E2 | The pictures are refused, or the symbol's file leaves the site. | « Agonetic » is text and stays, and the e-mail says the same. The file's address never changes: the e-mails already sent read it. |
+| E3 | A name typed in the withdrawal form holds a tag. | It is written as text. |
+| E4 | The reader's app is dark. | Apple Mail takes our dark colours. An app that turns the colours round (Gmail) leaves the symbol whole: its night is in the picture. |
+| E5 | The page is over 102 KB and Gmail cuts it. | About 28 KB with the terms of sale in full. |
+| E6 | The code is copied with spaces in it. | One word: the space between its figures is drawn. |
+| E7 | A box or a rounded corner comes back. | A test refuses it: the owner turned the first design down for that. |

@@ -24,7 +24,7 @@ import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from
 import { neonFromEnv } from "./neon.mjs";
 import { stripeFromEnv } from "./stripe.mjs";
 import { LANGUAGES } from "./billing-texts.mjs";
-import { mailerFromEnv, TERMS } from "./mails.mjs";
+import { mailerFromEnv, siteOf, TERMS } from "./mails.mjs";
 import { createAuthMails } from "./auth-mails.mjs";
 
 /** The largest body of a PUT, decoded. A Function URL takes 6 MB; 4 MiB in base64 is 5.6 MB. */
@@ -411,7 +411,7 @@ export function createFrontFromEnv(env, deps = {}) {
     log(JSON.stringify({ configuration: "sign-in e-mails closed", problem: error.message }));
   }
   const clock = deps.clock ?? (() => Math.floor(Date.now() / 1000));
-  const authMails = createAuthMails({ verifier, mailer, clock, log });
+  const authMails = createAuthMails({ verifier, mailer, site: siteOf(env), clock, log });
   if (!neon) log(JSON.stringify({ configuration: "no Neon API key: DELETE /account answers 503 DELETION_UNAVAILABLE" }));
   return createFront({ verifier, origins, keyring, store, neon, billing, authMails, clock, log });
 }

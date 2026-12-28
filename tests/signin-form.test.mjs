@@ -9,9 +9,14 @@
 //      clubs to choose from stay on « Créer un compte », and a computer keeps its scene.
 //  F6  « Créer un compte » put the cursor in the e-mail field: on a phone the keyboard opened by itself and the page went up
 //      to that field, half of the clubs off the screen. There the step's title has the focus, no field.
+//  F7  Without its match, the block above the form was an empty framed panel, cut by the top of the screen (hugo, on his
+//      iPhone: « ugly »). On a phone the logo and the cross stand on the page itself.
+//  F8  A tap leaves an iPhone's link « hovered »: the cross came back blue. Only a real pointer colours a link it is on.
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
-import { compile, React, src } from "./support/render-component.mjs";
+import { compile, React, root, src } from "./support/render-component.mjs";
 import { openPage } from "./support/drive-component.mjs";
 
 const nothing = () => null;
@@ -165,3 +170,21 @@ for (const [name, phone, expected] of [
     await React.act(() => signUp.props.onClick());
     assert.deepEqual(focused, expected);
   });
+
+const css = async (name) => (await fs.readFile(path.join(root, "dashboard/frontend/src", name), "utf8")).replace(/\s+/g, " ");
+
+test("F7: no frame around the logo on a phone", async () => {
+  const phone = (await css("account.css")).match(/@media \(max-width: 820px\) \{ \.signin \{.*?\.signin-stage \{([^}]*)\}/)?.[1] || "";
+  assert.match(phone, /border-radius: 0;/);
+  assert.match(phone, /background: none;/);
+  assert.match(phone, /box-shadow: none;/);
+  const scene = (await css("components/signin-scene-styles.js")).split("@media (max-width:820px)")[1];
+  assert.match(scene, /\.scene \.scene-mark\{display:none\}/, "the chosen club's large crest was cut by the same edge");
+});
+
+test("F8: a tap does not colour a link", async () => {
+  const styles = await css("styles.css");
+  assert.match(styles, /@media \(hover: hover\) \{ a:hover \{ color: var\(--accent-dark\); \} \}/);
+  assert.equal(styles.match(/(?<![\w.-] ?)a:hover \{/g)?.length, 1);
+  assert.match(await css("account.css"), /\.signin-close:hover \{ color: var\(--ink-strong\); \}/);
+});

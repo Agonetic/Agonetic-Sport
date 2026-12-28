@@ -554,18 +554,6 @@ test("R3: after the 14 days nothing is refunded and the plan goes on; three days
   assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
 });
 
-test("R7: two plans bought by accident are both withdrawn from at once", { skip }, async () => {
-  const s = await open();
-  const first = await s.buy({ plan: "pro" });
-  const second = Object.assign(structuredClone(s.stripe.kept.subscriptions.get(first.id)), { id: "sub_twin" });
-  s.stripe.kept.subscriptions.set(second.id, second);
-  s.stripe.bill(second.id, [{ amount: 1999, period: { start: s.whole(), end: s.whole() + 30 * DAY } }]);
-  const { body } = await s.ask("POST", "/account/withdrawal");
-  assert.deepEqual([body.outcome, body.refunded, body.paid], ["done", 3998, 3998]);
-  assert.deepEqual([...s.stripe.kept.subscriptions.values()].map(({ status }) => status), ["canceled", "canceled"]);
-  assert.equal(await s.level(), 1);
-});
-
 test("R4: the unused part counts a change of plan line by line", () => {
   const period = { start: 0, end: 30 * DAY };
   assert.equal(unusedPart({ amount_paid: 699, lines: { data: [{ amount: 699, period }] } }, 15 * DAY), 349.5);

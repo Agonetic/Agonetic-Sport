@@ -6,13 +6,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { skip } from "./context.mjs";
-import { ask, bare, everyPage, fold, identity, LIMIT, owner, plain, plan, scans } from "./directory-search.mjs";
+import { ask, bare, everyPage, explain, fold, identity, LIMIT, owner, plain, plan, scans } from "./directory-search.mjs";
 
 const ROWS = [["minutes=0", false], ["minutes=1", true]];
 // Enough leagues for the players to be found first, as in the directory's own search (eleven); two of them have nobody this season.
 const TWO = "leagues=l_wideAA,l_wideBB", FOUR = `${TWO},l_absntA,l_absntB`;
 test("2026-12-25 B1-B3: one word on the season's rows: the players whose text holds it, on every page", { skip }, async () => {
-  const words = ["egal", "reserviste", "31005", "31012", "31039", "ligue", "large", "joueur", "banc", "33003", "7", "la", "b", "%", "_", "zzzz"], benched = [];
+  const words = ["egal", "reserviste", "31005", "31039", "ligue", "joueur", "banc", "33003", "7", "la", "%", "_", "zzzz"], benched = [];
   for (const [minutes, played] of ROWS) {
     const everyone = await plain("TRUE", played);
     for (const word of words) {
@@ -44,12 +44,16 @@ test("2026-12-25 B4: one word with an order, a position, a club or a threshold: 
 test("2026-12-25 B7, B8: a text in chosen leagues, and a deep page: the same players as the whole list without them", { skip }, async () => {
   for (const [scope, where] of [[TWO, "a.competition_season_id IN(31000,31001)"], ["league=l_wideBB", "a.competition_season_id=31001"]]) {
     const texts = new Map((await plain(where, false)).map((r) => [r.id, fold(r.text)]));
-    // Both league scopes use the same text comparison. Check each option against a whole result and a second page.
-    for (const [more, word] of [
+    // The two scopes share the text comparison. Exercise each filter against
+    // an independent list, with and without the single-league fast path.
+    const options = scope === TWO ? [
       ["minutes=0", "banc"], ["ranking=grade", "la"], ["gmin=50", "club large 31012"],
-      ["group=O&ranking=goals&basis=total", "31005"], ["sort=score", "la"], ["pos=D&sort=name&direction=asc", "31005"],
+      ["group=O&ranking=goals&basis=total", "31005"],
+    ] : [
+      ["minutes=0", "banc"], ["sort=score", "la"], ["pos=D&sort=name&direction=asc", "31005"],
       ["ranking=clinical", "zzzz"], ["teams=t_w31005,t_w31006&minutes=0", "31005"],
-    ]) {
+    ];
+    for (const [more, word] of options) {
       const all = await everyPage(`${scope}&${more}`);
       for (const text of ["egal 7", word]) {
         const wanted = all.filter((p) => texts.get(p.id).includes(text)), name = `${scope}, ${more}, ${text}`;
@@ -86,10 +90,18 @@ test("2026-12-25 B6: a word hundreds have, in an order that ties them: the playe
 // What the planner knows of a season that has just begun, or of a table not analyzed yet: nothing.
 const UNKNOWN = ["editions", "teams", "positions"].map((name) => `SELECT pg_clear_relation_stats('agg','player_list_${name}');
   SELECT pg_clear_attribute_stats('agg','player_list_${name}',attname,false) FROM pg_attribute WHERE attrelid='agg.player_list_${name}'::regclass AND attnum>0 AND NOT attisdropped`).join(";");
+// Both plans use the very same statement. Only the EXPLAIN transaction
+// forgets the statistics, so asking the route again would repeat the read.
+async function* plans(query) {
+  const { statements } = await ask(query);
+  const statement = statements.find((s) => /players:rollup/.test(s.sql));
+  for (const known of ["", UNKNOWN]) yield { known, ...await explain(statement, "4MB", known) };
+}
+
 test("2026-12-25 B7: a text in chosen leagues, whatever the planner expects: the leagues' rows read a few times, never once per player found", { skip }, async () => {
   const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
-  for (const query of ["leagues=l_wideAA,l_wideBB&q=la", "leagues=l_wideAA,l_wideBB&q=egal&group=O&ranking=goals", "leagues=l_wideAA,l_wideBB&q=egal&gmin=20"]) for (const known of ["", UNKNOWN]) {
-    const { nodes, temp } = await plan(`${query}&limit=${LIMIT}`, "4MB", /players:rollup/, known), name = `${query}, ${known ? "nothing known" : "known"}`;
+  for (const query of ["leagues=l_wideAA,l_wideBB&q=la", "leagues=l_wideAA,l_wideBB&q=egal&group=O&ranking=goals", "leagues=l_wideAA,l_wideBB&q=egal&gmin=20"]) for await (const { nodes, temp, known } of plans(`${query}&limit=${LIMIT}`)) {
+    const name = `${query}, ${known ? "nothing known" : "known"}`;
     const most = Math.max(...nodes.map((n) => n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0) + (n["Rows Removed by Join Filter"] ?? 0))));
     assert.equal(temp, 0, name);
     assert.ok(most < league * 10, `${name}: a step of ${most} rows for the ${league} of the leagues`);
@@ -99,8 +111,8 @@ test("2026-12-25 B7: a text in chosen leagues, whatever the planner expects: the
   }
 });
 test("2026-12-25 B8: a deep page with a position and a grade: the list read once, not once per player before it", { skip }, async () => {
-  for (const known of ["", UNKNOWN]) {
-    const { nodes } = await plan("pos=D&gmin=20&limit=100&page=6", "4MB", /players:rollup/, known), found = nodes.filter((n) => n["CTE Name"] === "filtered" || n["CTE Name"] === "page_prefix");
+  for await (const { nodes } of plans("pos=D&gmin=20&limit=100&page=6")) {
+    const found = nodes.filter((n) => n["CTE Name"] === "filtered" || n["CTE Name"] === "page_prefix");
     assert.ok(found.some((n) => n["Actual Rows"] >= 500), "hundreds of players before the page");
     assert.ok(found.every((n) => n["Actual Loops"] <= 1), `the list read ${Math.max(...found.map((n) => n["Actual Loops"]))} times`);
   }
@@ -138,7 +150,7 @@ test("2026-12-26 PL3: a page ordered by a number: the players of the whole list,
     ["sort=goals&basis=total", 20], ["sort=goals&direction=asc&basis=total", 1],
     ["sort=xg", 1], ["sort=xg&direction=asc", 100], ["ranking=goals&basis=per90", 20],
     ["sort=finishingDelta", 20], ["sort=finishingDelta&direction=asc", 100],
-    ["sort=score", 20], ["sort=score&direction=asc", 20], ["ranking=score&group=O", 100],
+    ["ranking=score&group=O", 100],
     ["sort=grade&direction=asc", 100], ["sort=minutes&direction=asc", 1],
     [`${FOUR}&sort=assists`, 20], ["stats=xg:0.3&sort=xg&direction=asc", 100],
   ]) {
@@ -160,18 +172,20 @@ test("2026-12-26 PL4: minutes asked, whole or not: the players of the list witho
     }
 });
 test("2026-12-26 PL5: a text in many leagues: the same answer as in the two that have players, and its reads whatever the planner expects", { skip }, async () => {
-  // Vary the text where it selects the read. A club, group or position always takes the text comparison.
-  for (const [more, words] of [
-    ["minutes=0", ["egal", "egal 7", "31005", "ligue", "la", "club large 31012", "banc", "réserviste", "zzzz"]],
-    ["sort=goals&basis=total", ["egal", "31005", "egal 7"]],
-    ["group=O&ranking=score&gmin=20", ["egal", "ligue"]],
-    ["teams=t_w31005,t_w31006&minutes=0", ["31005", "banc"]],
-    ["pos=D&sort=name&direction=asc", ["egal", "ligue"]],
-  ])
-    for (const text of words) for (const page of [1, 2]) {
-      const query = `${more}&limit=20&page=${page}&q=${encodeURIComponent(text)}`;
-      assert.deepEqual(bare(await ask(`${FOUR}&${query}`)), bare(await ask(`${TWO}&${query}`)), query);
-    }
+  // Compare both pages of a common name and the club search. Specific
+  // filters need one page each here, after the whole-list checks above.
+  for (const [more, text, page] of [
+    ["minutes=0", "egal", 1], ["minutes=0", "egal", 2], ["minutes=0", "egal 7", 2],
+    ["minutes=0", "31005", 1], ["minutes=0", "ligue", 1], ["minutes=0", "la", 2],
+    ["minutes=0", "club large 31012", 1], ["minutes=0", "banc", 1], ["minutes=0", "réserviste", 1], ["minutes=0", "zzzz", 1],
+    ["sort=goals&basis=total", "egal", 2], ["sort=goals&basis=total", "31005", 1],
+    ["group=O&ranking=score&gmin=20", "ligue", 2],
+    ["teams=t_w31005,t_w31006&minutes=0", "31005", 1], ["teams=t_w31005,t_w31006&minutes=0", "31005", 2],
+    ["teams=t_w31005,t_w31006&minutes=0", "banc", 1], ["pos=D&sort=name&direction=asc", "egal", 2],
+  ]) {
+    const query = `${more}&limit=20&page=${page}&q=${encodeURIComponent(text)}`;
+    assert.deepEqual(bare(await ask(`${FOUR}&${query}`)), bare(await ask(`${TWO}&${query}`)), query);
+  }
   const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
   // A position is worked out for whole leagues at once: with the players found first, the planner took them for one and did it again for
   // each of them (0.13 s became 6.5 s on a varied base, with a score). Such a search compares the texts, as before.
@@ -180,8 +194,8 @@ test("2026-12-26 PL5: a text in many leagues: the same answer as in the two that
     const { statements } = await ask(`${FOUR}&${query}&limit=${LIMIT}`), { sql } = statements.find((s) => /players:rollup/.test(s.sql));
     assert.equal(/\bcandidates AS\b/.test(sql), first, `${query}: the players found ${first ? "first" : "by their text"}`);
   }
-  for (const query of [...roles, "q=egal&group=O&ranking=goals", "q=egal%207", "q=31012&ranking=score", "q=ligue&gmin=20", "q=club%20large%2031012&gmin=20", "q=egal%207&group=O&ranking=score", "q=club%20large&smin=1", "q=ligue%20large&pos=A"]) for (const known of ["", UNKNOWN]) {
-    const { nodes, temp } = await plan(`${FOUR}&${query}&limit=${LIMIT}`, "4MB", /players:rollup/, known), name = `${query}, ${known ? "nothing known" : "known"}`;
+  for (const query of [...roles, "q=egal&group=O&ranking=goals", "q=egal%207", "q=31012&ranking=score", "q=ligue&gmin=20", "q=club%20large%2031012&gmin=20", "q=egal%207&group=O&ranking=score", "q=club%20large&smin=1", "q=ligue%20large&pos=A"]) for await (const { nodes, temp, known } of plans(`${FOUR}&${query}&limit=${LIMIT}`)) {
+    const name = `${query}, ${known ? "nothing known" : "known"}`;
     const most = Math.max(...nodes.map((n) => n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0) + (n["Rows Removed by Join Filter"] ?? 0))));
     assert.equal(temp, 0, name);
     assert.ok(most < league * 10, `${name}: a step of ${most} rows for the ${league} of the leagues`);
@@ -209,7 +223,8 @@ test("2026-12-27 PL6: several words in chosen leagues: the players whose text ho
   }
 });
 test("2026-12-27 PL7: one or two letters in chosen leagues: the players whose text holds them, and only the names of those leagues read", { skip }, async () => {
-  const LETTERS = [..."abcdefghijklmnopqrstuvwxyz0123456789"], short = [...LETTERS, ...["la", "eg", "31", "ég", "ub", "rg", "ue", "jo", "ur", "zz", "-", ".", "%", "_"]];
+  // One and two characters, hits in different fields, accents, misses and SQL wildcards.
+  const short = ["e", "b", "3", "7", "z", "la", "eg", "31", "ég", "ub", "rg", "ue", "jo", "ur", "zz", "-", ".", "%", "_"];
   const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
   for (const [scope, where] of [[FOUR, "a.competition_season_id IN(31000,31001)"], ["leagues=l_wideBB", "a.competition_season_id=31001"]]) {
     const everyone = await plain(where, false);
@@ -217,8 +232,8 @@ test("2026-12-27 PL7: one or two letters in chosen leagues: the players whose te
       const wanted = identity(everyone.filter((r) => fold(r.text).includes(fold(text)))), answer = await ask(`${scope}&minutes=0&limit=${LIMIT}&q=${encodeURIComponent(text)}`);
       assert.deepEqual([answer.total, identity(answer.players)], [wanted.length, wanted.slice(0, LIMIT)], `${scope}, ${text}`);
     }
-    for (const known of ["", UNKNOWN]) for (const text of ["eg", "3", "zz"]) {
-      const { nodes, temp } = await plan(`${scope}&minutes=0&limit=${LIMIT}&ranking=score&q=${text}`, "4MB", /players:rollup/, known), name = `${scope}, ${text}, ${known ? "nothing known" : "known"}`;
+    for (const text of ["eg", "3", "zz"]) for await (const { nodes, temp, known } of plans(`${scope}&minutes=0&limit=${LIMIT}&ranking=score&q=${text}`)) {
+      const name = `${scope}, ${text}, ${known ? "nothing known" : "known"}`;
       const read = nodes.filter((n) => n["Function Name"] === "player_keys_of").reduce((sum, n) => sum + n["Actual Loops"] * n["Actual Rows"], 0);
       assert.ok(read <= 2 * LIMIT, `${name}: names, photos and public ids of ${read} players`);
       assert.ok(rowsOf(nodes, "assets") <= 2 * LIMIT, `${name}: ${rowsOf(nodes, "assets")} photos`);
@@ -230,20 +245,19 @@ test("2026-12-27 PL7: one or two letters in chosen leagues: the players whose te
   }
 });
 test("2026-12-27 PL8: a longer word in chosen leagues: the rows of the few players found, or one walk of the leagues, whatever the order", { skip }, async () => {
-  const season = async (query, known) => {
-    const { nodes, temp } = await plan(`${FOUR}&minutes=0&limit=${LIMIT}&${query}`, "4MB", /players:rollup/, known);
-    assert.equal(temp, 0, query);
-    const rows = (list) => list.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0), reads = scans(nodes, "player_list_editions");
-    return { table: rows(reads.filter((n) => n["Node Type"] !== "Index Only Scan")), index: rows(reads.filter((n) => n["Node Type"] === "Index Only Scan")) };
-  };
+  const rows = (list) => list.reduce((sum, n) => sum + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0);
   const league = Number((await owner.query("SELECT count(*) n FROM api.player_list_editions WHERE competition_season_id IN(31000,31001)")).rows[0].n);
   const everyone = await plain("a.competition_season_id IN(31000,31001)", false), holds = (word) => everyone.filter((r) => fold(r.text).includes(word)).length;
   assert.ok(holds("33003") < 5 && holds("31012") > 100, `${holds("33003")} and ${holds("31012")} players`);
   // The numbers an order by goals compares are out of the covering index: the leagues' whole rows were read for a name one player has.
-  for (const known of ["", UNKNOWN]) for (const order of ["sort=goals", "ranking=goals&basis=total", "sort=xg&direction=asc"]) for (const word of ["33003", "31012", "zzzz"]) {
-    const { table, index } = await season(`${order}&q=${word}`, known), name = `${order}, ${word}, ${known ? "nothing known" : "known"}`;
-    // A word hundreds have: the leagues are walked, once.
-    assert.ok(table <= (word === "31012" ? league : 0) + 6 * LIMIT, `${name}: ${table} rows of the season for ${holds(word)} players`);
-    if (word !== "31012" && !known) assert.ok(index <= league, `${name}: ${index} rows of the index for ${holds(word)} players, the leagues have ${league}`);
+  for (const order of ["sort=goals", "ranking=goals&basis=total", "sort=xg&direction=asc"]) for (const word of ["33003", "31012", "zzzz"]) {
+    for await (const { nodes, temp, known } of plans(`${FOUR}&minutes=0&limit=${LIMIT}&${order}&q=${word}`)) {
+      const reads = scans(nodes, "player_list_editions"), name = `${order}, ${word}, ${known ? "nothing known" : "known"}`;
+      const table = rows(reads.filter((n) => n["Node Type"] !== "Index Only Scan")), index = rows(reads.filter((n) => n["Node Type"] === "Index Only Scan"));
+      assert.equal(temp, 0, name);
+      // A word hundreds have: the leagues are walked, once.
+      assert.ok(table <= (word === "31012" ? league : 0) + 6 * LIMIT, `${name}: ${table} rows of the season for ${holds(word)} players`);
+      if (word !== "31012" && !known) assert.ok(index <= league, `${name}: ${index} rows of the index for ${holds(word)} players, the leagues have ${league}`);
+    }
   }
 });

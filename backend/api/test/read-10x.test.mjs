@@ -201,7 +201,10 @@ test("D5: a season by its native label", { skip }, async () => {
 });
 test("D6, D7: a text and two clubs", { skip }, async () => {
   const text = (await reference("SELECT id FROM api.fixtures WHERE season=$1 AND (home_name='Club large 31005' OR away_name='Club large 31005') ORDER BY day NULLS LAST,id LIMIT 50", [SEASON])).map((r) => r.id);
-  assert.deepEqual((await ask(`/api/fixtures?season=${S}&q=large 31005&limit=50`)).body.data.matches.map((m) => m.id), text);
+  const searched = await ask(`/api/fixtures?season=${S}&q=large 31005&limit=50`);
+  assert.equal(searched.status, 200);
+  assert.deepEqual(searched.body.data.matches.map((m) => m.id), text);
+  await checkPlanningMemory(one(searched.statements, /json_agg\(r\)/));
   const [{ clubs }] = await reference("SELECT ARRAY[least(home_team_id,away_team_id),greatest(home_team_id,away_team_id)] clubs FROM api.fixtures WHERE home_team_id LIKE 't_w%' GROUP BY 1 ORDER BY count(*) DESC,1 LIMIT 1");
   const pair = (await reference("SELECT id FROM api.fixtures WHERE home_team_id=ANY($1) AND away_team_id=ANY($1) ORDER BY day DESC NULLS LAST,id DESC", [clubs])).map((r) => r.id);
   assert.ok(pair.length > 1);
@@ -234,39 +237,42 @@ for (const [name, query, where, text, order] of [
 // plan took the planner 8 to 25 MB, and up to ten times longer than the page's own reads. Its memory is counted here:
 // unlike its time, it is the same at each run.
 const PLAN_KB = 7 * 1024;
+async function checkPlanningMemory({ sql, values, options }) {
+  await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api");
+  try {
+    for (const setting of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[setting]}`);
+    const { rows: [row] } = await owner.query("EXPLAIN (MEMORY, FORMAT JSON) " + sql, values);
+    const used = row["QUERY PLAN"][0].Planning["Memory Used"];
+    assert.ok(used <= PLAN_KB, `${Math.round(used)} kB to plan it, over ${PLAN_KB}`);
+  } finally {
+    await owner.query("ROLLBACK");
+  }
+}
+
 for (const [name, query] of [
   ["a week", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100`],
   ["a week of two leagues", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100&leagues=l_wideAA,l_wideBB`],
   ["a year", "?status=all&from=2025-07-01&to=2026-06-30&limit=100"],
   ["the last played", `?season=${S}&status=played&order=desc&limit=100`],
   ["one league to come", `?season=${S}&status=upcoming&league=l_wideBB&limit=100`],
-  ["two clubs", "?teams=t_w31005,t_w31006&order=desc&limit=20"],
   ["a text, a week", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100&q=large`],
-  ["a text, a season", `?season=${S}&q=large 31005&limit=50`],
-  ["a league's season", `/season?season=${S}&league=l_wideAA`],
   ["a league's season, lean", `/season?season=${S}&league=l_wideAA&detail=nav`],
 ])
   test(`CP1: the fixtures of ${name}: planned as they are written`, { skip }, async () => {
     const { status, statements } = await ask("/api/fixtures" + query);
     assert.equal(status, 200);
-    const { sql, values, options } = one(statements, /json_agg\(r\)/);
-    await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api");
-    try {
-      for (const setting of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[setting]}`);
-      const { rows: [row] } = await owner.query("EXPLAIN (MEMORY, FORMAT JSON) " + sql, values);
-      const used = row["QUERY PLAN"][0].Planning["Memory Used"];
-      assert.ok(used <= PLAN_KB, `${Math.round(used)} kB to plan it, over ${PLAN_KB}`);
-    } finally {
-      await owner.query("ROLLBACK");
-    }
+    await checkPlanningMemory(one(statements, /json_agg\(r\)/));
   });
 
 // CP2: a table without statistics is taken for one row, and the written order cannot move it: each match of a season was
 // compared with every key of the base. The rows compared for nothing are counted, on 20,000 keys more than the seed's.
 for (const [name, query] of [["a league's season", `/season?season=${S}&league=l_wideAA`], ["two clubs", "?teams=t_w31005,t_w31006&order=desc&limit=20"]])
   test(`CP2: the fixtures of ${name}, the key table without statistics: no row is compared with all of its keys`, { skip }, async () => {
-    const { statements } = await ask("/api/fixtures" + query);
-    const { sql, values, options } = one(statements, /json_agg\(r\)/);
+    const { status, statements } = await ask("/api/fixtures" + query);
+    assert.equal(status, 200);
+    const statement = one(statements, /json_agg\(r\)/);
+    await checkPlanningMemory(statement);
+    const { sql, values, options } = statement;
     await owner.query("BEGIN; SET LOCAL session_replication_role=replica; SET LOCAL jit=off");
     try {
       await owner.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) SELECT 'match','pitchapi','m_none'||n,900000+n FROM generate_series(1,20000) n");

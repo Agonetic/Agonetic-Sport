@@ -3210,5 +3210,6 @@
   "analysis.stakes.title.direct": "Was jedes Spiel für die Top 8 ändert",
   "analysis.stakes.title.playoff": "Was jedes Spiel für die Top 24 ändert",
   "match.tab.board": "Tafel",
-  "player.tab.scouting": "Scouting"
+  "player.tab.scouting": "Scouting",
+  "match.figuresAwaited": "Diese Zahlen kommen in den Stunden nach dem Spiel. Sie sind noch nicht da."
 }

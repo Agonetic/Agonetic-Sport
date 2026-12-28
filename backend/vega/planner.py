@@ -7,6 +7,7 @@ only (plan's `slow`). Every rule is the validated schedule (doc "Collecte et op√
 - /matches/{id} at kickoff +105 min, then the cadence of jobs.next_score_check,
   then once more at +24 h for provider corrections;
 - forecast, announced and kickoff lineups; h2h once before the match;
+- what a finished match still lacks, 2 then 10 hours later (_missing);
 - a finished match nobody collected: its summary, then the usual path (_missed);
 - the league catalogue, each active competition and its calendar once a week;
 - team and player profiles monthly (profiles.enqueue_due). The first one does not wait
@@ -48,6 +49,7 @@ MISSED_RETRY = WEEK  # after a refusal
 MISSED_A_ROUND = 5
 MISSED_A_DAY = 100
 MISSED_YIELDS = 50  # detail jobs due: nothing is added
+MISSING_A_ROUND = 400  # requests for what matches lack (docs/FAILURE_MODES_MISSING_DATA.md)
 # Codes a retry cannot fix: the job stays failed and shows in ops.v_backlog.
 PERMANENT_CODES = (
     "RESOURCE_NOT_FOUND",
@@ -73,6 +75,7 @@ PRIORITY = {
     "lineups_forecast": 5,
     "missed": 2,  # this rule's alone: _missed counts its day by it
     "h2h": 1,
+    "missing": 0,  # after every other detail
     "reference": 0,
 }
 
@@ -95,6 +98,7 @@ def plan(conn, now=None, *, profile_limit=1000, slow=True):
         counts["overdue"] = _overdue(conn, instant)
         if slow:
             counts["missed"] = _missed(conn, instant)
+        counts["missing"] = _missing(conn, instant)
         counts["lineups"] = _lineups(conn, instant)
         counts["h2h"] = _h2h(conn, instant)
         if slow:
@@ -348,6 +352,36 @@ def _missed(conn, now):
     return sum(
         enqueue_or_revive(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["missed"]) is not None
         for (match_id,) in rows
+    )
+
+
+def _missing(conn, now):
+    """What finished matches still lack and is due again (Store._note_missing gives the dates), the most recent match first."""
+    waiting = conn.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM ops.fetch_jobs WHERE lane='details' AND state='pending' AND run_after <= %s LIMIT %s) q",
+        (now, MISSED_YIELDS),
+    ).fetchone()[0]
+    if waiting >= MISSED_YIELDS:
+        return 0
+    # Opta has given the family since: the match lacks it no more.
+    conn.execute(
+        """DELETE FROM ops.missing_match_data d USING ops.family_provenance o
+           WHERE d.next_request_at <= %s AND o.match_id = d.match_id AND o.family = d.family AND o.provider = 'opta'""",
+        (now,),
+    )
+    rows = conn.execute(
+        """SELECT d.match_id, d.family::text FROM ops.missing_match_data d JOIN core.matches m ON m.id = d.match_id
+           WHERE d.next_request_at <= %s AND m.status = 'finished'
+             AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
+                         AND p.entity_id = m.id AND p.is_current)
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family = d.family AND j.entity_type = 'match'
+                             AND j.entity_id = d.match_id AND j.state <> 'done')
+           ORDER BY m.kickoff_at DESC, d.match_id, d.family LIMIT %s""",
+        (now, MISSING_A_ROUND),
+    ).fetchall()
+    return sum(
+        enqueue(conn, "details", family, entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["missing"]) is not None
+        for match_id, family in rows
     )
 
 

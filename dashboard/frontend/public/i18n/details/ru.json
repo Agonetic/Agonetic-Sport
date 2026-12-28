@@ -3352,5 +3352,6 @@
   "analysis.stakes.title.direct": "Что меняет каждый матч в борьбе за топ-8",
   "analysis.stakes.title.playoff": "Что меняет каждый матч в борьбе за топ-24",
   "match.tab.board": "Табло",
-  "player.tab.scouting": "Скаутинг"
+  "player.tab.scouting": "Скаутинг",
+  "match.figuresAwaited": "Эти данные появляются в первые часы после матча. Их пока нет."
 }

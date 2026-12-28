@@ -5,6 +5,8 @@
 //  F3  A code that has ended is still said while typing: whatever is typed is refused until another is sent (R4).
 //  F4  When Safari offers the saved passwords, it leaves the page where it is and the keyboard covers the field just tapped:
 //      the page moves by itself. Not when the field is in sight, nor when it is not the form's, nor when one has zoomed in.
+//  F5  Hugo, on his iPhone: « remove the animations its not good ». On a phone no match is played above the form; the
+//      clubs to choose from stay on « Créer un compte », and a computer keeps its scene.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compile, React, src } from "./support/render-component.mjs";
@@ -14,8 +16,9 @@ const nothing = () => null;
 const icons = new Proxy({}, { get: () => nothing, has: () => true });
 
 /** The form of /connexion with an auth client that answers what the test says. */
-async function open(t, { query = "", client }) {
+async function open(t, { query = "", client, phone = false }) {
   const page = openPage(t);
+  page.window.matchMedia = (query) => ({ matches: phone && query === "(max-width: 820px)", addEventListener() {}, removeEventListener() {} });
   const gone = [];
   page.window.location = { origin: "https://site.example", pathname: "/connexion", search: "", assign: (url) => gone.push(url) };
   page.window.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -129,3 +132,15 @@ test("F4: the field stays above the keyboard", async (t) => {
   await place(null);
   assert.equal(resized, null);
 });
+
+for (const [name, options, shown] of [
+  ["no match is played above the form on a phone", { phone: true }, false],
+  ["a phone keeps the clubs to choose from", { phone: true, query: "mode=creer" }, true],
+  ["a computer keeps its match", {}, true],
+])
+  test(`F5: ${name}`, async (t) => {
+    const { page, form } = await open(t, options);
+    const { type, props } = form.find((e) => "onClub" in e.props);
+    const frame = await page.mount(type, props);
+    assert.equal(frame.has((e) => e.props.fallback?.props.className === "scene-none"), shown);
+  });

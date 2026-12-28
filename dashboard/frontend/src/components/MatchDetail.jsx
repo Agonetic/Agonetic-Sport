@@ -17,7 +17,6 @@ import React, {
   lazy,
   Suspense,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useId,
@@ -138,8 +137,8 @@ import {
   liveStatus,
 } from "../services/match-live.js";
 import { unsetTime } from "../services/match-nav.js";
-import { holdStart, showFromStart } from "../services/tab-start.js";
 import useLeagueSeason from "../hooks/useLeagueSeason.js";
+import { useTabStart } from "../hooks/useTabStart.js";
 import {
   LINEUPS_WATCH,
   lineupsBeforeKickoff,
@@ -395,16 +394,11 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
       window.removeEventListener("resize", reveal);
     };
   }, [view, views]);
-  const start = useRef(null);
+  const startAt = useTabStart(stripRef, panelId, view);
   const choose = (key) => {
-    start.current = showFromStart(stripRef.current, panelId);
+    startAt(key);
     onChange(key);
   };
-  // The match's figures stand above the bar in every tab but the live one.
-  useLayoutEffect(() => {
-    holdStart(panelId, start.current);
-    start.current = null;
-  }, [view, panelId]);
   return (
     <div
       ref={stripRef}

@@ -8,6 +8,7 @@ import useCrestColours from "../hooks/useCrestColours.js";
 import { cleanReplays, sceneAt, tracks } from "../services/replay-scene.js";
 import { percent } from "../services/format.js";
 import { clubLabel } from "./HomeCommon.jsx";
+import { STILL } from "./signin-scene-styles.js";
 import { Media } from "./UI.jsx";
 
 const Crest = ({ team, className = "crest" }) => (
@@ -20,8 +21,7 @@ const REST = 16;
 /** The first match opens under way: an empty chart says nothing. */
 const FIRST_MINUTE = 41;
 
-const still = () =>
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const still = () => window.matchMedia(STILL).matches;
 
 function Replay({ replays }) {
   const { t } = useI18n();

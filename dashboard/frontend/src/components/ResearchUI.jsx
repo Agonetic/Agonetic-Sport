@@ -12,7 +12,7 @@ import {
 import { duelHref } from "../services/duel.js";
 import { fantasyProviderFromListId } from "../services/fantasy-squads.js";
 import { number } from "../services/format.js";
-import { showFromStart } from "../services/tab-start.js";
+import { useTabStart } from "../hooks/useTabStart.js";
 import { Empty, Media, Modal } from "./UI.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 import Icon from "./Icon.jsx";
@@ -126,8 +126,9 @@ export function ResearchTabs({
     for (const tab of row.children) observer.observe(tab);
     return () => observer.disconnect();
   }, [selectedIndex, items.length]);
+  const startAt = useTabStart(list, panelId, value);
   const choose = (key) => {
-    showFromStart(list.current, panelId);
+    startAt(key);
     onChange(key);
   };
   return (

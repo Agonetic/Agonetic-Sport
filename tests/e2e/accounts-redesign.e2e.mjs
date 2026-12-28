@@ -286,7 +286,7 @@ async function run([engine, width, height, lang = "fr"]) {
     {
       const { context, page, server, $, tap, go, whole, kept } = await visit();
       await go("/connexion?next=/compte");
-      await $(".scene-score").waitFor();
+      if (!phone) await $(".scene-score").waitFor();
       await whole("connexion");
       if (height > 700)
         step(
@@ -300,15 +300,15 @@ async function run([engine, width, height, lang = "fr"]) {
       if (!phone) {
         await tap(".scene-reel button >> nth=1");
         assert.match(await $(".scene-score").innerText(), /Barcelona/);
-      }
-      await tap(".scene-pause");
-      const at = await $(".scene-score time").innerText();
-      await page.waitForTimeout(500);
-      assert.equal(
-        await $(".scene-score time").innerText(),
-        at,
-        `${name}: V2 the pause holds`,
-      );
+        await tap(".scene-pause");
+        const at = await $(".scene-score time").innerText();
+        await page.waitForTimeout(500);
+        assert.equal(
+          await $(".scene-score time").innerText(),
+          at,
+          `${name}: V2 the pause holds`,
+        );
+      } else assert.equal(await $(".scene").count(), 0, `${name}: V8`);
 
       await $("input[name=email]").fill(EMAIL);
       await $("input[name=password]").fill("mauvais");

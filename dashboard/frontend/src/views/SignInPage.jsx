@@ -47,6 +47,8 @@ const view = (name) =>
   );
 const SignInScene = view("SignInScene");
 const ClubChoice = view("ClubChoice");
+/** The form comes under the stage (account.css). */
+const STACKED = "(max-width: 820px)";
 /** The shortest password an account takes. */
 const PASSWORD_LENGTH = 8;
 
@@ -581,8 +583,16 @@ function SignInSteps({ params }) {
 
 function SignInFrame({ next, label, mode, club, onClub, children }) {
   const { t } = useI18n();
-  const [ready, setReady] = useState(false);
-  useEffect(() => setReady(true), []);
+  const [stacked, setStacked] = useState(null);
+  useEffect(() => {
+    const phone = window.matchMedia(STACKED);
+    const read = () => setStacked(phone.matches);
+    read();
+    phone.addEventListener("change", read);
+    return () => phone.removeEventListener("change", read);
+  }, []);
+  // Null until the page's code runs: the scene comes after the form. On a phone only the clubs to choose from do.
+  const scene = stacked === false || (stacked && mode === "sign-up");
   return (
     <main className="signin" id="main" data-mode={mode}>
       <section className="signin-stage" aria-label={t("signin.scene")}>
@@ -594,7 +604,7 @@ function SignInFrame({ next, label, mode, club, onClub, children }) {
         >
           <AgoneticLogo width={150} height={33} />
         </Link>
-        {ready && (
+        {scene && (
           <Boundary fallback={<i className="scene-none" hidden />}>
             <Suspense fallback={null}>
               <style href="vega-signin-scene" precedence="signin">

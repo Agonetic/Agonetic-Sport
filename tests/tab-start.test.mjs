@@ -3,9 +3,13 @@
 //  T2  The bar is at its place in the page: nothing moves.
 //  T3  On a computer the header gives way to the stuck bar: each jump says that a tab made it, or the header came back under
 //      the mouse and its menu opened by itself.
-//  T4  A match's figures stand above the bar in every tab but « Direct »: they pushed the new tab down, or its start under the bar.
+//  T4  A match's figures stand above the bar in every tab but « Direct », a player's filters take one row or two: they pushed
+//      the new tab down, or its start under the bar.
+//  T5  Both bars, a match's and the shared one, correct it once the new tab is drawn, and only for a tab just chosen.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { openPage } from "./support/drive-component.mjs";
+import { React, src } from "./support/render-component.mjs";
 import { TAB_START, holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
 
 function page(t, { bar, panel }) {
@@ -57,6 +61,36 @@ test("T4: what the new tab adds or takes away above the bar does not move its st
   assert.deepEqual(drawn(30), [{ top: -70, behavior: "instant" }], "they go");
   assert.deepEqual(drawn(100.4), []);
   assert.deepEqual(drawn(500, null), [], "nothing had moved: nothing is held");
+});
+
+test("T5: the start is held once the chosen tab is drawn, and only then", async (t) => {
+  const { useTabStart } = await src("hooks/useTabStart.js");
+  const { window, place } = openPage(t);
+  const moves = [];
+  let top = -900, startAt;
+  window.scrollBy = (move) => moves.push(move.top);
+  window.dispatchEvent = () => {};
+  window.document.getElementById = () => ({ getBoundingClientRect: () => ({ top }) });
+  const style = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ marginBottom: "12px" });
+  t.after(() => (globalThis.getComputedStyle = style));
+  const bar = { current: { getBoundingClientRect: () => ({ bottom: 88 }) } };
+  const render = place();
+  const Tabs = ({ open }) => ((startAt = useTabStart(bar, "panel", open)), null);
+  const open = (tab) => render(React.createElement(Tabs, { open: tab }));
+  await open("matches");
+  assert.deepEqual(moves, []);
+  startAt("analysis");
+  top = 52; // drawn with one row of filters less
+  await open("analysis");
+  assert.deepEqual(moves.splice(0), [-1000, -48]);
+  // The open tab again, then another one from a link: nothing is left to hold.
+  top = -900;
+  startAt("analysis");
+  assert.deepEqual(moves.splice(0), [-1000]);
+  top = 300;
+  await open("matches");
+  assert.deepEqual(moves, []);
 });
 
 test("a bar or a panel that is not there moves nothing", (t) => {

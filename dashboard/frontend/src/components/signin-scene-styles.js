@@ -1,4 +1,7 @@
 // The scene beside the sign-in form (docs/COMPTES_SITE.md, section 13), loaded with the page's own code.
+/** Nothing moves for who asked so, nor on a phone held sideways (upright, the match is not played at all: SignInPage). */
+export const STILL =
+  "(prefers-reduced-motion: reduce), (max-height: 500px) and (pointer: coarse)";
 export const sceneStyles = `
 .scene{--a:var(--home);--b:var(--away);position:absolute;inset:0;display:flex;flex-direction:column;animation:scene-in 0.4s cubic-bezier(0.2,0.8,0.2,1)}
 .scene [data-side="0"]{--c:var(--a)}
@@ -67,10 +70,10 @@ export const sceneStyles = `
 @keyframes scene-hit{0%{scale:0.6;color:var(--c)}
 40%{scale:1.16;color:var(--c)}}
 @keyframes scene-pop{from{scale:0}}
-@media (prefers-reduced-motion:reduce){.scene,.scene *{animation:none !important}}
+@media ${STILL}{.scene,.scene *{animation:none !important}}
 @media (max-width:1080px){.scene-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .scene-reel button{padding:0 9px}}
-@media (max-width:820px){.scene{position:static}
+@media (max-width:820px){.scene{position:static;animation:none}
 .scene-score{gap:14px;margin-top:58px;padding:0 20px}
 .scene-score>span{display:flex;align-items:center;justify-content:flex-end;gap:9px;font-size:14px}
 .scene-score>span:last-child{flex-direction:row-reverse}

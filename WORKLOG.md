@@ -268,3 +268,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - A tab chosen from a stuck bar opens at its start (`services/tab-start.js`), on the match, player, club and nation pages. Each of its jumps sends `vega:tab-start`: without it the desktop header took the page going up for a reader going back, returned under the mouse and opened its menu. A match's figures come and go above the bar with « Direct », a player's filters are one row or two: `useTabStart` makes up for both.
 - The card of a player opened during his match reads the score, his goals and his assists from the live feed, and only when the feed names as many goals as the score counts (`livePerformance`). Seen on Porto – Nacional: the scorer's card said 1–0 and one goal.
 - On the line-up, the marker higher on the screen is in front, and its goals and cards have the pitch's colour behind them.
+
+# Two bars that looked cut on an iPhone (29 December 2026, `claude/signin-phone-bar`)
+
+- Seen by hugo on his iPhone, an hour after #941. Without its match, the block above the sign-in form was an empty framed panel under the status bar: on a phone it has no frame any more, nor the large crest behind a chosen club (docs/COMPTES_SITE.md, V9).
+- A tap leaves an iPhone's link « hovered »: the cross came back blue. The colour of a hovered link is now only for a real pointer.
+- The fade fixed under the phone's menu ended where Safari's floating bar begins, and Safari shows the page below it: a dark band, then a bright strip. The fade is gone (`tests/phone-bars.test.mjs`). Anything fixed to `bottom: 0` with a colour of its own will show the same edge.

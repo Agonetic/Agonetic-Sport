@@ -290,6 +290,7 @@ club and what its season looks like. The matches are facts of the past, kept in 
 | V6 | The suggested clubs do not load. | The search and the form still work. |
 | V7 | What is typed, filled in by the browser or refused puts lines or coloured blocks around the fields. | A field is one plain fill: lighter while typed in, red when refused, the same under the browser's own filling. Its name moves up once it holds something. No border, no ring; an outline shows only in the high-contrast modes. |
 | V8 | The match played above the form moves on a phone (hugo on his iPhone, 28 December 2026: « remove the animations its not good »). | Under 820 px no match is played nor read: the logo, then the form. « Créer un compte » keeps its clubs, without the fade. A phone held sideways has the computer's two columns and the finished match, still. |
+| V9 | What stands above the form on a phone looks cut (hugo on his iPhone, 29 December 2026: « ugly »): an empty framed panel under the status bar, a cross that turned blue. | Under 820 px the logo, the cross and the clubs stand on the page itself, with no frame and no large crest behind the chosen club. A tap never colours a link (`a:hover` only with a real pointer). |
 
 To look at these screens without any account server: `node tests/e2e/support/account-preview.mjs <site> <port>` serves
 the site with a made-up person signed in.

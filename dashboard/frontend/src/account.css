@@ -79,6 +79,9 @@
   background: var(--veil);
   color: var(--ink-strong);
 }
+.signin-close:hover {
+  color: var(--ink-strong);
+}
 .signin-panel {
   display: grid;
   grid-template-rows: 1fr auto;
@@ -458,7 +461,9 @@ a.signin-submit:hover {
     flex: none;
     min-height: 62px;
     margin: 0;
-    border-radius: 0 0 26px 26px;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
   }
   /* The clubs above the form come with the page's code: their place is held, or they threw the form down under the thumb.
      Given back when they cannot be read. */

@@ -99,7 +99,7 @@ export const sceneStyles = `
 .scene-club header .crest{width:42px;height:42px}
 .scene-club h2{font-size:22px}
 .scene-club header p{margin-top:2px;font-size:12.5px}
-.scene .scene-mark{top:-20px;width:230px;height:230px}
+.scene .scene-mark{display:none}
 .scene-club dl div{padding:9px 10px}
 .scene-club dd{font-size:21px}
 .scene-club dt{font-size:11.5px}}

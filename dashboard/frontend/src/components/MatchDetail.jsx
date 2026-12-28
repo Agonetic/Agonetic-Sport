@@ -106,10 +106,13 @@ const MatchRewind = lazy(() =>
 );
 const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
 const MatchAnalyses = part(loadAnalyses);
+const loadBoard = codeOf(() => import("./MatchBoard.jsx"));
+const MatchBoard = part(loadBoard);
 /** The code of the tabs that share a boundary. */
 const TAB_CODE = {
   lineups: loadLineups,
   analyses: loadAnalyses,
+  board: loadBoard,
 };
 const MatchLive = lazy(() => import("./MatchLive.jsx"));
 const MatchBroadcastStrip = lazy(() =>
@@ -193,6 +196,12 @@ const views = [
   ["analyses", "match.tab.analysis", "target"],
   ["standings", "match.tab.standings", "trophy"],
   ["context", "match.tab.preview", "calendar"],
+];
+/** A finished match also has its Board, beside the summary. */
+const finishedViews = [
+  views[0],
+  ["board", "match.tab.board", "eye"],
+  ...views.slice(1),
 ];
 /** The former tabs' addresses open the tab that holds them now. */
 const FORMER_VIEWS = { shots: "overview", players: "lineups" };
@@ -927,7 +936,9 @@ export default function MatchDetail({ match: initialMatch }) {
       ? liveTabs.slice(1)
       : upcoming || isOffUnplayed
         ? upcomingViews
-        : views;
+        : match.status === "finished"
+          ? finishedViews
+          : views;
   const defaultView = running
     ? "live"
     : upcoming || isOffUnplayed
@@ -1724,6 +1735,14 @@ export default function MatchDetail({ match: initialMatch }) {
                   )}
               </div>
             ))}
+          {view === "board" && (
+            <MatchBoard
+              key={`${match.id}:board`}
+              match={match}
+              review={review}
+              past={past}
+            />
+          )}
           {view === "analyses" && (
             <MatchAnalyses
               past={past}

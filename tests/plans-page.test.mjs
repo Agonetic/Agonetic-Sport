@@ -65,6 +65,8 @@ test("O1 O5 plan rows use the site’s titles and locations in each language, or
     for (const [id, key] of Object.entries(TITLES))
       assert.equal(copy.rows[id][0], titles[key], `${lang} ${id}`);
     assert.equal(copy.rows.reliability[0], toolsFor(lang)["truth.tab"], lang);
+    assert.equal(copy.rows.ball[0], toolsFor(lang)["board.ballTitle"], lang);
+    assert.equal(copy.rows.passMaps[0], toolsFor(lang)["scout.passTitle"], lang);
     const names = { ...(await loadServerCoreMessages(lang)), ...titles };
     for (const [id, keys] of Object.entries(PLAN_PLACES))
       for (const key of keys) assert.ok(names[key], `${lang} ${id} ${key}`);

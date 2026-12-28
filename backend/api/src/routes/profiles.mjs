@@ -8,6 +8,10 @@
  * (api.player_pass_partners, 079): the passes given to and received from each team-mate
  * in the pass networks, the most exchanged first.
  *
+ * GET /api/players/{id}/passes?season= — where each of his passes of the season started and ended, match by match in the
+ * order played (api.player_passes, 283): [minute, x, y, end x, end y, marks], in hundredths of the pitch towards the goal
+ * he attacks, his left at y 100. `marks` adds up PASS_MARKS. 404 without one.
+ *
  * GET /api/players/{id}/similar?season= — the players whose whole statistical profile of
  * the season is the closest to his (vega/embedding.py, 081): the nearest on the learnt
  * axes, each with a similarity from 100 (the same profile) to 0 (as far as his median
@@ -82,6 +86,7 @@
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { flags } from "../match-actions.mjs";
 import { ROLE_LABEL } from "./rankings.mjs";
 
 const PLAYER = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))$/;
@@ -94,6 +99,18 @@ export const CLUB_PROFILE_SUFFIXES = Object.values(clubProfileSuffixes);
 const { TEAM, CLUB_SIMILAR, PASSING, AGE_PROFILE, DEPTH, TEAM_ABSENCES, SQUAD, CHANGES } = Object.fromEntries(
   Object.entries(clubProfileSuffixes).map(([name, suffix]) => [name, new RegExp(String.raw`^/api/teams/(t_(?:[A-Za-z0-9]{6}|v\d{7}))${suffix}$`)]),
 );
+const PASSES = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/passes$/;
+// What the source marks on a pass (its qualifiers), each worth one bit: a cross, a through ball, a long ball, a switch of
+// play, a free kick, corner or goal kick, a throw-in or a keeper's throw. 1 is a completed pass, 2 the pass before a shot,
+// 4 the pass before a goal.
+const PASS_MARKS = [[8, ["2"]], [16, ["4"]], [32, ["1"]], [64, ["196"]], [128, ["5", "6", "124"]], [256, ["107", "123"]]];
+// The minute as a match's page writes it, the added time in its half's last one.
+const HALF_ENDS = { 1: 45, 2: 90, 3: 105, 4: 120 };
+function passMarks({ outcome_code: outcome, flags: raw }) {
+  const q = flags(raw), shot = Object.hasOwn(q, "210");
+  return PASS_MARKS.reduce((sum, [bit, keys]) => sum + (keys.some((k) => Object.hasOwn(q, k)) ? bit : 0),
+    (outcome ? 1 : 0) + (shot ? 2 : 0) + (shot && Number(q["210"]) === 16 ? 4 : 0));
+}
 const PARTNERS = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/partners$/;
 const PARTNER_COUNT = 5;
 const SIMILAR = /^\/api\/players\/(p_(?:[A-Za-z0-9]{6}|v\d{7}))\/similar$/;
@@ -487,6 +504,7 @@ export function profileSpec(path, params) {
   if (TEAM_ABSENCES.test(path)) return profile(["api.team_keys", "api.team_absence_players", "api.team_absences", ID], { clock: "day" });
   if (MATCH_ABSENCES.test(path)) return profile(["api.match_detail_fixtures", "api.match_absence_players", "api.match_absences", ID]);
   if (PARTNERS.test(path)) return profile(["api.player_pass_partners", SEASON, ID]);
+  if (PASSES.test(path)) return profile(["api.player_passes", PUBLIC, SEASON, ID]);
   if (RETURN.test(path)) return profile(["api.player_returns", "api.return_curves", ID]);
   if (HALVES.test(path)) return profile(["api.player_half_coverage", "api.player_half_totals", SEASON, ID]);
   if (FACED.test(path)) return profile(["api.keeper_shot_totals", SEASON, ID]);
@@ -883,6 +901,28 @@ async function profileAnswer(read, path, params, now = Date.now) {
         id: partners[1], season,
         partners: rows.map((r) => put({ id: r.partner_id, name: r.partner_name, given: r.given, received: r.received, matches: r.matches }, "image_url", r.partner_image_url)),
       });
+    }
+    const passes = path.match(PASSES);
+    if (passes) {
+      validateParams(params, ["season"]);
+      const season = params.get("season");
+      if (!/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
+      const rows = await read(
+        `SELECT match_key, period_code, minute, x, y, end_x, end_y, outcome_code, flags FROM api.player_passes
+         WHERE season_id=(SELECT k.season_id FROM api.season_keys k WHERE k.season=$2) AND player_key=(SELECT api.internal_id('player',$1))
+           AND x BETWEEN 0 AND 100 AND y BETWEEN 0 AND 100 AND end_x BETWEEN 0 AND 100 AND end_y BETWEEN 0 AND 100
+           AND period_code BETWEEN 1 AND 4 AND minute >= 0
+         ORDER BY day, match_key, ordinal LIMIT 12000`,
+        [passes[1], season],
+      );
+      if (!rows.length) reject(404, "Donnée indisponible.");
+      const matches = new Map();
+      for (const r of rows) {
+        if (!matches.has(r.match_key)) matches.set(r.match_key, []);
+        matches.get(r.match_key).push([Math.min(HALF_ENDS[r.period_code], r.minute + 1), ...[r.x, r.y, r.end_x, r.end_y].map((v) => Math.round(v * 10) / 10), passMarks(r)]);
+      }
+      const ids = new Map((await read("SELECT k AS key, api.public_id('match', k) AS id FROM unnest($1::integer[]) k", [[...matches.keys()]])).map((r) => [r.key, r.id]));
+      return ({ id: passes[1], season, matches: [...matches].map(([key, list]) => ({ id: ids.get(key), passes: list })) });
     }
     const back = path.match(RETURN);
     if (back) {

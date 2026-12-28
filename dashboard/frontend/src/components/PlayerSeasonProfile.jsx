@@ -107,6 +107,7 @@ import { useAccess } from "../hooks/useAccess.js";
 /** The code of the tabs that are not drawn with the page. */
 const TAB_CODE = {
   analysis: codeOf(() => import("./PlayerAnalysis.jsx")),
+  scouting: codeOf(() => import("./PlayerScouting.jsx")),
   advanced: codeOf(() => import("./PlayerAdvancedStats.jsx")),
   similar: codeOf(() => import("./PlayerSimilarity.jsx")),
   evolution: codeOf(() => import("./PlayerScoutCareer.jsx")),
@@ -114,6 +115,7 @@ const TAB_CODE = {
   projection: codeOf(() => import("./PlayerProjection.jsx")),
 };
 const PlayerAnalysis = part(TAB_CODE.analysis);
+const PlayerScouting = part(TAB_CODE.scouting);
 const PlayerAdvancedStats = part(TAB_CODE.advanced);
 const Similarity = part(TAB_CODE.similar);
 const PlayerScoutCareer = part(TAB_CODE.evolution);
@@ -133,6 +135,7 @@ const TAB_KEYS = [
   ["analysis", "analysis.tab"],
   ["games", "player.tab.games"],
   ["stats", "player.tab.stats"],
+  ["scouting", "player.tab.scouting"],
   ["advanced", "player.tab.advanced"],
   ["physical", "player.tab.physical"],
   ["compare", "player.tab.compare"],
@@ -288,7 +291,7 @@ export default function PlayerSeasonProfile({
   const f = useFootballData(),
     { t, td, locale } = useI18n(),
     params = useStaticQuery(useSearchParams());
-  const tabs = useMemo(
+  const allTabs = useMemo(
     () =>
       TAB_KEYS.map(([key, msgKey]) => [
         key,
@@ -298,8 +301,8 @@ export default function PlayerSeasonProfile({
     [td],
   );
   const historyTabs = useMemo(
-    () => tabs.filter(([key]) => key === "overview" || key === "stats"),
-    [tabs],
+    () => allTabs.filter(([key]) => key === "overview" || key === "stats"),
+    [allTabs],
   );
   const statModes = useMemo(
     () =>
@@ -319,6 +322,12 @@ export default function PlayerSeasonProfile({
   );
   // The season's figures: the caller's finished-only summary (PlayersPage), else these rows.
   const profile = summaryProfile ?? logProfile;
+  // Scouting reads a player's shots, chances and passes: a goalkeeper has none.
+  const isKeeper = profile?.role?.group === "G";
+  const tabs = useMemo(
+    () => (isKeeper ? allTabs.filter(([key]) => key !== "scouting") : allTabs),
+    [allTabs, isKeeper],
+  );
   const knownIdentity = useMemo(
     () => resolvePlayerIdentity(id, profile, f.data?.appearances),
     [id, profile, f.data?.appearances],
@@ -392,7 +401,7 @@ export default function PlayerSeasonProfile({
   const reliability = requestedView === "reliability";
   const view = reliability
     ? "analysis"
-    : TAB_KEYS.some(([key]) => key === requestedView)
+    : tabs.some(([key]) => key === requestedView)
       ? requestedView
       : "overview";
   const [overviewScope, setOverviewScope] = useState(null);
@@ -577,7 +586,9 @@ export default function PlayerSeasonProfile({
     {
       enabled:
         deferredShots &&
-        (view === "analysis" || (showCurrentShots && shotsVisible)),
+        (view === "analysis" ||
+          view === "scouting" ||
+          (showCurrentShots && shotsVisible)),
       refreshManifest: f.refreshManifest,
     },
   );
@@ -938,6 +949,22 @@ export default function PlayerSeasonProfile({
                   }
                 />
               )}
+              {view === "scouting" && (
+                <PlayerScouting
+                  key={`${id}:${f.season}`}
+                  id={id}
+                  profile={profile}
+                  cohorts={cohorts}
+                  ready={comparisonsReady}
+                  matches={shotMatches}
+                  pending={
+                    deferredShots && !shotDetails.value && !shotDetails.error
+                  }
+                  zones={(row) => (
+                    <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
+                  )}
+                />
+              )}
               {view === "advanced" && (
                 <>
                   <PlayerAdvancedStats
@@ -1161,6 +1188,7 @@ export default function PlayerSeasonProfile({
 /** The tabs the visitor's plan may not open (dashboard/shared/plan-access.js). */
 const TAB_FEATURES = { physical: "playerDepth", similar: "similar" };
 const COHORT_VIEWS = new Set([
+  "scouting",
   "overview",
   "advanced",
   "stats",

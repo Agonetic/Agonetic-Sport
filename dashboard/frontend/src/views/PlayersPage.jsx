@@ -66,6 +66,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 const FIRST_PAGE = Object.freeze({ key: "", page: 1 });
 const OTHER_PROFILE_VIEWS = [
   "stats",
+  "scouting",
   "advanced",
   "games",
   "similar",
@@ -440,6 +441,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           "similar",
           "compare",
           "advanced",
+          "scouting",
           "evolution",
           "games",
           "physical",

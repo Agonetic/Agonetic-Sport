@@ -3,6 +3,8 @@
 //      back: every button stayed grey until a reload.
 //  F2  « Code incorrect. » stayed under the field, in red, while the next code was typed.
 //  F3  A code that has ended is still said while typing: whatever is typed is refused until another is sent (R4).
+//  F4  When Safari offers the saved passwords, it leaves the page where it is and the keyboard covers the field just tapped:
+//      the page moves by itself. Not when the field is in sight, nor when it is not the form's, nor when one has zoomed in.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compile, React, src } from "./support/render-component.mjs";
@@ -30,6 +32,7 @@ async function open(t, { query = "", client }) {
     "../components/signin-scene-styles.js": { sceneStyles: "" },
     "../hooks/useAccount.js": { useAccount: () => ({ status: "signed-out" }) },
     "../hooks/useAfterReturn.js": await src("hooks/useAfterReturn.js"),
+    "../hooks/useFieldInSight.js": await src("hooks/useFieldInSight.js"),
     "../hooks/ResearchContext.jsx": { useResearch: () => null },
     "../services/auth-client.js": { authClient: async () => client },
     "../services/account-state.js": { expectSession() {}, sessionChanged: async () => ({ status: "signed-out" }) },
@@ -96,4 +99,33 @@ test("F2: the refusal of a code goes with the first digit of the next one", asyn
 test("F3: a code that has ended is said until another is sent", async (t) => {
   const form = await refused(t, "OTP_EXPIRED");
   assert.equal(form.has(alert), true);
+});
+
+test("F4: the field stays above the keyboard", async (t) => {
+  const { useFieldInSight } = await src("hooks/useFieldInSight.js");
+  const page = openPage(t);
+  let resized = null, moves = 0;
+  const view = { height: 369, scale: 1, addEventListener: (_, run) => (resized = run), removeEventListener: () => (resized = null) };
+  page.window.visualViewport = view;
+  const input = (top, bottom) => ({ matches: (name) => name === "input", getBoundingClientRect: () => ({ top, bottom }), scrollIntoView: () => (moves += 1) });
+  const form = { current: { contains: (field) => field === page.window.document.activeElement && !field.isElsewhere } };
+  const place = page.place();
+  await place(React.createElement(() => (useFieldInSight(form), null)));
+  const resize = (field, more) => {
+    Object.assign(view, { scale: 1 }, more);
+    page.window.document.activeElement = field;
+    const before = moves;
+    resized();
+    return moves - before;
+  };
+  // The first tap on an iPhone 17e: the field at 416 to 474, the keyboard from 369.
+  assert.equal(resize(input(416, 474)), 1);
+  assert.equal(resize(input(-40, 18)), 1);
+  assert.equal(resize(input(204, 262)), 0, "in sight");
+  assert.equal(resize({ ...input(416, 474), isElsewhere: true }), 0, "another form's");
+  assert.equal(resize({ ...input(416, 474), matches: () => false }), 0, "a button");
+  assert.equal(resize(input(416, 474), { scale: 2 }), 0, "zoomed in");
+  assert.equal(resize(null), 0);
+  await place(null);
+  assert.equal(resized, null);
 });

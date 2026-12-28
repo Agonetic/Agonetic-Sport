@@ -263,6 +263,7 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - The live site was tried in the iPhone simulator of Apple (iOS 27.2): report in the project's files, `tests-iphone-28dec/report.md`. Hugo: « Fix all of them ».
 - Safari gives a tapped button no focus: `<main>` or a tab's panel has it. A dialog must never give the focus back to one of those (`services/dialog-opener.js`), or the page stays framed in blue.
 - Safari brings a page back from Google as it was left, busy: `useAfterReturn` in the sign-in form too.
+- When Safari offers the saved passwords, it leaves the page where it is and the keyboard covers the field just tapped, on a bare page too: `hooks/useFieldInSight.js` moves the page in the sign-in and new password forms.
 - A tab chosen from a stuck bar opens at its start (`services/tab-start.js`), on the match, player, club and nation pages.
 - The card of a player opened during his match reads the score, his goals and his assists from the live feed, and only when the feed names as many goals as the score counts (`livePerformance`). Seen on Porto – Nacional: the scorer's card said 1–0 and one goal.
 - On the line-up, the marker higher on the screen is in front, and its goals and cards have the pitch's colour behind them.

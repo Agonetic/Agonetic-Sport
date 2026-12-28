@@ -15,6 +15,7 @@ import ConsentSettingsLink from "../components/ConsentSettingsLink.jsx";
 import LanguagePicker from "../components/LanguagePicker.jsx";
 import { useAccount } from "../hooks/useAccount.js";
 import { useAfterReturn } from "../hooks/useAfterReturn.js";
+import { useFieldInSight } from "../hooks/useFieldInSight.js";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { authClient } from "../services/auth-client.js";
 import { expectSession, sessionChanged } from "../services/account-state.js";
@@ -100,6 +101,7 @@ function SignInSteps({ params }) {
     if (club && !followed) research?.toggleFavorite(club);
   };
   const form = useRef(null);
+  useFieldInSight(form);
   const mounted = useRef(false);
   // The refusal that ended the code: Neon answers « wrong code » to anything typed after it (R4).
   const ended = useRef(null);
@@ -694,6 +696,8 @@ function PasswordRecovery() {
   const { t } = useI18n();
   const account = useAccount();
   const token = useRef(null);
+  const form = useRef(null);
+  useFieldInSight(form);
   const [status, setStatus] = useState("loading");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -786,7 +790,7 @@ function PasswordRecovery() {
           </a>
         </>
       ) : status === "loading" ? null : (
-        <form className="signin-form" onSubmit={submit}>
+        <form className="signin-form" onSubmit={submit} ref={form}>
           <div className="signin-box">
             <div className="signin-field">
               <div className="signin-password-row">

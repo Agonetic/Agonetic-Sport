@@ -20,6 +20,14 @@ export function zonedDay(value, timeZone) {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 export const parisDay = (value) => zonedDay(value, FIXTURE_TIME_ZONE);
+const RESULT_DELAY_MS = 2 * 86_400_000;
+/** Still to come in the base two days after its day: nobody gave its result (« Sans résultat »). */
+export function withoutResult(match, now = Date.now()) {
+  if (match?.status !== "not_started") return false;
+  const day =
+    match.date || (match.time_utc || match.timeUtc || "").slice(0, 10);
+  return validDay(day) && day < parisDay(now - RESULT_DELAY_MS);
+}
 export function validDay(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
     return false;

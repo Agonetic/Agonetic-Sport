@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Afgelast",
   "calendar.abandoned": "Gestaakt",
   "calendar.suspended": "Gestaakt",
+  "calendar.withoutResult": "Geen uitslag",
   "calendar.awarded": "Toegekend",
   "calendar.tbd": "Nog onbekend",
   "calendar.timeTbd": "Aanvang nog onbekend",

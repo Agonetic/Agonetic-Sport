@@ -165,7 +165,7 @@ import {
   matchResourceKey,
 } from "../services/match-resources.js";
 import { seasonLabel } from "../model.js";
-import { parisDay, validDay } from "../services/fixtures.js";
+import { parisDay, validDay, withoutResult } from "../services/fixtures.js";
 import { pagedMatchList } from "../services/season-version.js";
 import { BookmarkButton } from "./ResearchUI.jsx";
 import MatchAlertButton from "./MatchAlertButton.jsx";
@@ -1035,9 +1035,11 @@ export default function MatchDetail({ match: initialMatch }) {
                   ? coreLiveAbandonedLabel
                   : liveProbePending
                     ? ""
-                    : upcoming
-                      ? t("calendar.upcoming")
-                      : td("match.scoreCollected");
+                    : withoutResult(match)
+                      ? t("calendar.withoutResult")
+                      : upcoming
+                        ? t("calendar.upcoming")
+                        : td("match.scoreCollected");
   // The page drawn before the kick-off is kept and given again during the match: it has its places too, `ahead`.
   const earlyScore =
     liveProbePending || (upcoming && Number.isFinite(kickoffMs));

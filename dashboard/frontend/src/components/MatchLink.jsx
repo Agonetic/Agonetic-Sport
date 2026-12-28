@@ -20,10 +20,12 @@ import {
 } from "../i18n/formatters.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { measuredXg } from "../services/match-gaps.js";
+import { withoutResult } from "../services/fixtures.js";
 const OFF_KEYS = {
   postponed: "calendar.postponed",
   canceled: "calendar.canceled",
   abandoned: "calendar.abandoned",
+  without_result: "calendar.withoutResult",
 };
 
 export function MatchLink({
@@ -66,11 +68,10 @@ export function MatchLink({
   const isLiveAbandoned = Boolean(
     activeLive && liveTick.tone === "over" && !isLiveOver,
   );
-  const isUpcomingRow = m.status === "not_started" && !activeLive;
+  const state = withoutResult(m) ? "without_result" : m.status;
+  const isUpcomingRow = state === "not_started" && !activeLive;
   const offLabel =
-    !activeLive && !hasCoreScore && OFF_KEYS[m.status]
-      ? t(OFF_KEYS[m.status])
-      : null;
+    !activeLive && !hasCoreScore && OFF_KEYS[state] ? t(OFF_KEYS[state]) : null;
   const linkable = Boolean(
     m.id &&
     !match.fixtureIdentityUncertain &&

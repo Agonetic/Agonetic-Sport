@@ -38,6 +38,7 @@ import {
   recoverMatchNavUnpinned,
 } from "../services/match-nav.js";
 import { number } from "../services/format.js";
+import { withoutResult } from "../services/fixtures.js";
 import { ClubCrest, Modal } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -55,6 +56,7 @@ const instant = (m) => {
   return Number.isFinite(value) ? new Date(value) : null;
 };
 const finished = (m) =>
+  withoutResult(m) ||
   ["finished", "abandoned", "awarded", "canceled", "postponed"].includes(
     m.status,
   );
@@ -146,7 +148,11 @@ const OFF_STATUS_KEYS = {
   suspended: "calendar.suspended",
 };
 const offStatusLabel = (match, t) =>
-  OFF_STATUS_KEYS[match?.status] ? t(OFF_STATUS_KEYS[match.status]) : null;
+  withoutResult(match)
+    ? t("calendar.withoutResult")
+    : OFF_STATUS_KEYS[match?.status]
+      ? t(OFF_STATUS_KEYS[match.status])
+      : null;
 
 /** Its props are all that a tile reads from the strip: a live message changes `liveData` for one match, and only that
  * tile is drawn again. */

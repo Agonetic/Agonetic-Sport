@@ -1,13 +1,16 @@
 // A match's date is the visitor's own, as its hour (FAILURE_MODES § 96-i): a kick-off at 21:00 in Paris on
 // 20 December is played on the 21st in Tokyo. A match without its time keeps its day, the same everywhere.
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T12:00:00Z") });
 
 const e = React.createElement;
 const [formatters, details, engine] = await Promise.all(["formatters", "details-client", "engine"].map((file) => src(`i18n/${file}.js`)));
 const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
-const shared = await services("format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
+const shared = await services("fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
 const { normalizedRemote } = (await src("services/football-client.js")).FootballDataClient.prototype;
 const text = (html) => html.replace(/<style.*?<\/style>/gs, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
 /** `zone`: the visitor's, or null for what the server draws, before the browser gives its own. */

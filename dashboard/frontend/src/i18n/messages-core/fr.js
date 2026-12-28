@@ -488,6 +488,7 @@ export default {
   "competitions.splitGroup.relegationPlayoffs": "Groupe Relégation",
   "competitions.splitGroup.europePlayoffs": "Groupe Europe",
   "competitions.splitGroup.group": "Groupe {name}",
+  "competitions.halvedPoints": "Points de la première phase divisés par deux",
   "competitions.standingsTempUnavailable":
     "Le classement est temporairement indisponible.",
   "competitions.noSeasonStandings":

@@ -494,6 +494,7 @@ export default {
   "competitions.splitGroup.relegationPlayoffs": "Grupo Descenso",
   "competitions.splitGroup.europePlayoffs": "Grupo Europa",
   "competitions.splitGroup.group": "Grupo {name}",
+  "competitions.halvedPoints": "Puntos de la primera fase divididos entre dos",
   "competitions.standingsTempUnavailable":
     "La clasificación no está disponible temporalmente.",
   "competitions.noSeasonStandings":

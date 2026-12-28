@@ -543,6 +543,9 @@ function SportscoreTable({
         places={multiple ? null : places}
         observed={observed}
       />
+      {table.halved && (
+        <p className="standings-note">{t("competitions.halvedPoints")}</p>
+      )}
     </section>
   );
 }

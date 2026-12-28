@@ -12,12 +12,14 @@ export const SPLIT_LEAGUES = Object.freeze({
   l_v0000314: { meetings: 1, championship: true },
 });
 
-const pairOf = (m) => (m.home.id < m.away.id ? `${m.home.id}|${m.away.id}` : `${m.away.id}|${m.home.id}`);
-const clubsOf = (matches) => new Map(matches.flatMap((m) => [[m.home.id, m.home], [m.away.id, m.away]]));
-const settled = (m) => (m.status === "finished" || m.status === "awarded") && Number.isInteger(m.home.score) && Number.isInteger(m.away.score);
+export const pairOf = (m) => (m.home.id < m.away.id ? `${m.home.id}|${m.away.id}` : `${m.away.id}|${m.home.id}`);
+export const clubsOf = (matches) => new Map(matches.flatMap((m) => [[m.home.id, m.home], [m.away.id, m.away]]));
+export const settled = (m) => (m.status === "finished" || m.status === "awarded") && Number.isInteger(m.home.score) && Number.isInteger(m.away.score);
 
-/** The rows of the clubs of `among` over `matches`, ranked by points, goal difference and goals, from `first`. */
-function ranked(matches, among, first = 1) {
+const byDifference = (a, b) => b.difference - a.difference || b.goalsFor - a.goalsFor;
+
+/** The rows of the clubs of `among` over `matches`, ranked by points, goal difference and goals, from `first`. `more`: points to add to a row. */
+export function ranked(matches, among, first = 1, more = () => 0, tie = byDifference) {
   const rows = new Map([...among].map(([id, club]) => [id, { id, name: club.name, imageUrl: club.imageUrl ?? null, uefaId: null, played: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0, points: 0 }]));
   for (const m of matches) {
     if (!settled(m)) continue;
@@ -32,20 +34,20 @@ function ranked(matches, among, first = 1) {
       else row.losses += 1;
     }
   }
+  for (const [id, row] of rows) rows.set(id, { ...row, points: row.points + more(row), difference: row.goalsFor - row.goalsAgainst });
   return [...rows.values()]
-    .map((row) => ({ ...row, difference: row.goalsFor - row.goalsAgainst }))
-    .sort((a, b) => b.points - a.points || b.difference - a.difference || b.goalsFor - a.goalsFor || a.name.localeCompare(b.name, "en"))
+    .sort((a, b) => b.points - a.points || tie(a, b, rows, matches) || byDifference(a, b) || a.name.localeCompare(b.name, "en"))
     .map((row, n) => ({ ...row, position: first + n }));
 }
 
-/** The first `meetings` matches of every pair, null when the calendar does not hold them all. */
-function roundRobin(matches, meetings) {
-  const met = new Map(), clubs = clubsOf(matches), phase = matches.filter((m) => {
+/** The first `meetings` matches of every pair, null when the calendar does not hold them all. `size`: how many clubs there are. */
+export function roundRobin(matches, meetings, size = clubsOf(matches).size) {
+  const met = new Map(), phase = matches.filter((m) => {
     const key = pairOf(m), n = met.get(key) ?? 0;
     met.set(key, n + 1);
     return n < meetings;
   });
-  return phase.length === (meetings * clubs.size * (clubs.size - 1)) / 2 ? phase : null;
+  return phase.length === (meetings * size * (size - 1)) / 2 ? phase : null;
 }
 
 /** The matches that follow a round-robin while each club stays in its group: until a pair meets again or two groups meet. */

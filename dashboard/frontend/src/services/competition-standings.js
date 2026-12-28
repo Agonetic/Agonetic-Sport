@@ -442,6 +442,8 @@ export function localizeStandingsGroup(name, t) {
     )
   ) {
     key = "competitions.splitGroup.europePlayoffs";
+  } else if (low === "regular season") {
+    key = "competitions.phase.regular";
   }
   if (key) {
     const translated = t(key);

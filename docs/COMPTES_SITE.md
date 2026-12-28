@@ -171,7 +171,7 @@ Since 28 December 2026 Neon makes the codes and our account API sends them, from
 | R10 | After the reset the new password must be typed again. | A successful `emailOtp.resetPassword` is followed by `signIn.email` with the address and the new password, then `?next=`. If that sign-in fails: « Connexion », the address filled, « Mot de passe modifié. Connectez-vous. » |
 | R11 | A step loses the address, or keeps a password longer than needed. | « Retour » gives « Connexion » with the address kept. The password survives only from sign-up or sign-in to the confirmation that follows (R6); codes and passwords are cleared on every other change of step and after success. |
 | R12 | A phone reloads the page on the way back from the e-mail, and the code has nowhere to go. | A step that waits for a code is kept in the tab (`vega.signin-step`: the step and the address, never a password nor a code) and opens again at the same address. Leaving the page, « Retour » or an accepted code forgets it. The other steps live in memory; only `?mode=creer` and `?mode=oubli` open one. |
-| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field; errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
+| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field (« Créer un compte » on a phone, its title: the clubs come first, and a field opened the keyboard over the form); errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
 
 ### Password changes from Security
 
@@ -289,6 +289,7 @@ club and what its season looks like. The matches are facts of the past, kept in 
 | V5 | A club outside the projected leagues breaks the panel. | Its name and crest, and its next matches when there are any. |
 | V6 | The suggested clubs do not load. | The search and the form still work. |
 | V7 | What is typed, filled in by the browser or refused puts lines or coloured blocks around the fields. | A field is one plain fill: lighter while typed in, red when refused, the same under the browser's own filling. Its name moves up once it holds something. No border, no ring; an outline shows only in the high-contrast modes. |
+| V8 | The match played above the form moves on a phone (hugo on his iPhone, 28 December 2026: « remove the animations its not good »). | Under 820 px no match is played nor read: the logo, then the form. « Créer un compte » keeps its clubs, without the fade. A phone held sideways has the computer's two columns and the finished match, still. |
 
 To look at these screens without any account server: `node tests/e2e/support/account-preview.mjs <site> <port>` serves
 the site with a made-up person signed in.

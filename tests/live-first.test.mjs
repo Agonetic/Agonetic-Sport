@@ -465,8 +465,15 @@ async function matchHeader(match, now) {
     "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
     "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
   });
-  const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
-  return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+  // The page's clock too: two days after a match without a score, the page says « Sans résultat ».
+  const clock = Date.now;
+  Date.now = () => now;
+  try {
+    const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
+    return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+  } finally {
+    Date.now = clock;
+  }
 }
 
 test("M1 the match page has its places from the kick-off, also while the base says « not started »", async () => {

@@ -135,12 +135,21 @@ test("late readers share their pending page, then only the newest complete publi
   let calls = 0;
   const first = Promise.withResolvers();
   const fetcher = async () => (++calls === 1 ? first.promise : page("10", "new"));
-  const load = (publicationVersion) => loadSeason({ ...manifest, publicationVersion }, season, fetcher);
-  const old = Promise.all([load("9"), load("9")]);
-  const fresh = await Promise.all([load("10"), load("10")]);
-  first.resolve(page("9", "old"));
-  for (const result of await old) assert.deepEqual(result.fixtures, [{ id: "old" }]);
-  for (const result of fresh) assert.deepEqual(result.fixtures, [{ id: "new" }]);
+  const order = [];
+  const load = async (publicationVersion) => {
+    const result = await loadSeason({ ...manifest, publicationVersion }, season, fetcher);
+    order.push(publicationVersion);
+    return result;
+  };
+  const pending = Promise.all([load("9"), load("9"), load("10"), load("10")]);
+  // Release even if a regression makes both publications wait on the first fetch.
+  setImmediate(() => first.resolve(page("9", "old")));
+  const results = await pending;
+  assert.deepEqual(order, ["10", "10", "9", "9"]);
+  assert.deepEqual(
+    results.map((result) => result.fixtures[0].id),
+    ["old", "old", "new", "new"],
+  );
   assert.equal(calls, 2);
   await assert.rejects(load("9"), /invalide/, "the older copy was released");
   assert.deepEqual((await load("10")).fixtures, [{ id: "new" }]);

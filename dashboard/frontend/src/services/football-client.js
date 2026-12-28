@@ -1,4 +1,8 @@
-import { publicApiFetch, publicApiRetryAt } from "./public-api-fetch.js";
+import {
+  firstGroupFailure,
+  publicApiFetch,
+  publicApiRetryAt,
+} from "./public-api-fetch.js";
 import { fixtureScope } from "./api-routes.js";
 import { apiUrl } from "../data-url.js";
 import { completeFixtures } from "./fixture-pages.js";
@@ -30,7 +34,7 @@ export class FootballDataClient {
     this.payloadKeys = new Map();
     this.endpointReads = createResourceCache();
   }
-  async request(path, { signal } = {}) {
+  async request(path, { signal, kind } = {}) {
     const scope = fixtureScope(path);
     if (scope)
       return {
@@ -44,10 +48,15 @@ export class FootballDataClient {
     const endpoint = path.startsWith("matches/")
       ? `/api/${path}`
       : `/api/pitchapi/${path}`;
-    const response = await publicApiFetch(apiUrl(endpoint), {
-      headers: { Accept: "application/json" },
-      signal,
-    });
+    const response = await publicApiFetch(
+      apiUrl(endpoint),
+      {
+        headers: { Accept: "application/json" },
+        signal,
+      },
+      undefined,
+      kind,
+    );
     const retryAt = response.ok
       ? undefined
       : (publicApiRetryAt(response) ??
@@ -72,6 +81,21 @@ export class FootballDataClient {
       error.code = body.error?.code;
       error.status = response.status;
       if (retryAt !== undefined) error.retryAt = retryAt;
+      // A retry has already spent the extra read. No fallback to singles.
+      else if (
+        kind === "group-retry" &&
+        (response.status === 404 || response.status === 413)
+      )
+        error.retryAt = Infinity;
+      else if (
+        firstGroupFailure(response) &&
+        !response.headers?.has?.("x-amzn-errortype") &&
+        body.ok === false &&
+        body.available === false &&
+        error.code === "DATA_UNAVAILABLE" &&
+        body.error.retry === true
+      )
+        error.transient = true;
       throw error;
     }
     return body;

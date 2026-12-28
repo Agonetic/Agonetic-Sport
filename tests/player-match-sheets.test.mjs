@@ -815,3 +815,216 @@ test("only an explicit size refusal permits bounded singles for an oversized gro
   assert.equal(calls.filter((r) => !r.group).length, 38);
   assert.ok(peak <= 3);
 });
+
+// The read API's response to a failed database read.
+const unavailable = (headers = {}, status = 503) =>
+  Response.json(
+    {
+      ok: false,
+      available: false,
+      error: {
+        code: "DATA_UNAVAILABLE",
+        message: "Données indisponibles.",
+        retry: true,
+      },
+    },
+    { status, headers },
+  );
+
+test("one retry can restore a failed group for both readers while the page is open", async (t) => {
+  let fail = true;
+  const calls = intercept(t, (req) => {
+    if (fail && req.ids.includes(a.id)) {
+      fail = false;
+      return unavailable();
+    }
+    return serve(req);
+  });
+  const many = matches(38);
+  const [first, second] = await Promise.all([
+    cards(client(), many),
+    cards(client(), many),
+  ]);
+  assert.equal(first.size, 38);
+  assert.deepEqual(first, second);
+  assert.deepEqual(
+    calls.map((x) => x.ids.length),
+    [13, 13, 12, 13],
+  );
+  assert.deepEqual(calls[3].ids, calls[0].ids);
+  assert.equal((await cards(client(), many)).size, 38);
+  assert.equal(calls.length, 4);
+});
+
+test("only an isolated failure among fresh groups can retry", async (t) => {
+  let refuse;
+  const calls = intercept(t, (req) => refuse(req) || serve(req));
+  const many = matches(38);
+  for (const [i, [handler, want]] of [
+    [() => unavailable(), 0],
+    [(req) => !req.ids.includes(many[37].id) && unavailable(), 12],
+    [
+      (req) =>
+        req.ids.includes(a.id)
+          ? unavailable()
+          : req.ids.includes(many[13].id) &&
+            unavailable({ "retry-after": "60" }, 429),
+      12,
+    ],
+    [(req) => req.ids.includes(a.id) && new Response("", { status: 503 }), 25],
+    [
+      (req) => req.ids.includes(a.id) && unavailable({ "retry-after": "bad" }),
+      25,
+    ],
+  ].entries()) {
+    refuse = handler;
+    const owner = client({ ...manifest, publicationVersion: "error" + i });
+    assert.equal((await cards(owner, many)).size, want);
+    assert.equal(calls.length, 3 * (i + 1));
+  }
+  refuse = () => false;
+  const owner = client();
+  await cards(owner, many.slice(13));
+  const before = calls.length;
+  refuse = () => unavailable();
+  assert.equal((await cards(owner, many)).size, 25);
+  assert.equal(calls.length, before + 1);
+});
+
+test("a server wait on the second attempt reaches both readers and overlapping selections", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let i = 0;
+  const calls = intercept(t, (req) => {
+    if (req.ids.includes(a.id)) {
+      ++i;
+      if (i === 1) return unavailable();
+      if (i === 2) return unavailable({ "retry-after": "60" }, 429);
+    }
+    return serve(req);
+  });
+  const many = matches(38),
+    left = client(),
+    right = client();
+  const together = () => Promise.all([cards(left, many), cards(right, many)]);
+  const [first, second] = await together();
+  assert.equal(first.size, 25);
+  assert.deepEqual(first, second);
+  now += 59000;
+  assert.equal((await cards(left, [a, b])).size, 0);
+  assert.equal((await cards(right, [c, d])).size, 0);
+  assert.equal(calls.length, 4);
+  now += 2000;
+  const [again, next] = await together();
+  assert.equal(again.size, 38);
+  assert.deepEqual(again, next);
+  assert.deepEqual(calls.at(-1).ids, calls[0].ids);
+  assert.equal(calls.length, 5);
+});
+
+test("one extra attempt cannot start throttling retries or fallback to singles", async (t) => {
+  let attempt, second;
+  const calls = intercept(t, (req) => {
+    if (!req.ids.includes(a.id)) return serve(req);
+    return ++attempt === 1 ? unavailable() : second();
+  });
+  for (const [i, answer] of [
+    () => unavailable({}, 429),
+    () => unavailable({ "x-amzn-errortype": "TooManyRequestsException" }),
+    () =>
+      Response.json({ error: { code: "RESOURCE_NOT_FOUND" } }, { status: 404 }),
+    () => Response.json({ error: { code: "PAGE_TOO_LARGE" } }, { status: 413 }),
+    () => unavailable(),
+  ].entries()) {
+    second = answer;
+    attempt = 0;
+    const owner = client({ ...manifest, publicationVersion: String(i) });
+    assert.equal((await cards(owner, matches(38))).size, 25);
+    assert.equal(attempt, 2);
+    assert.equal(calls.length, 4 * (i + 1));
+  }
+});
+
+for (const order of ["before", "after"]) {
+  test(
+    "leaving " +
+      order +
+      " a failure frees a retained member even if another group is still pending",
+    async (t) => {
+      const many = matches(20),
+        controller = new AbortController();
+      const first = Promise.withResolvers(),
+        sibling = Promise.withResolvers();
+      const calls = intercept(
+        t,
+        (req) => (req.ids.includes(a.id) ? first : sibling).promise,
+      );
+      const aggregate = cards(client(), many, controller.signal);
+      await turn();
+      let done = false;
+      const retained = client()
+        .ensureEndpoint(a, "events")
+        .then(() => {
+          done = true;
+        });
+      const keeper = client().ensureEndpoint(many[10], "events");
+      await turn();
+      if (order === "after") first.resolve(unavailable());
+      await turn();
+      controller.abort();
+      await assert.rejects(aggregate, { name: "AbortError" });
+      await turn();
+      if (order === "before") first.resolve(unavailable());
+      await turn();
+      assert.equal(done, true);
+      assert.equal(calls[1].signal.aborted, false);
+      sibling.resolve(serve(calls[1]));
+      await retained;
+      assert.deepEqual((await keeper).data, events(many[10].id));
+      assert.equal(calls.length, 2);
+    },
+  );
+}
+test("changing publication during another group suppresses the old retry", async (t) => {
+  const held = Promise.withResolvers();
+  const owner = client(),
+    many = matches(20);
+  const calls = intercept(t, (req) => {
+    if (calls.length === 1) return unavailable();
+    if (calls.length === 2) return held.promise;
+    return serve(req);
+  });
+  const first = cards(owner, many);
+  await turn();
+  owner.manifest = { ...manifest, publicationVersion: "new" };
+  held.resolve(serve(calls[1]));
+  assert.equal((await first).size, 10);
+  assert.equal(calls.length, 2);
+  assert.equal((await cards(owner, many)).size, 20);
+  assert.equal(calls.length, 4);
+});
+
+test("a service failure after transport recovery is final for a group", async () => {
+  const { createPublicApiTransport, firstGroupFailure } =
+    await import("../dashboard/frontend/src/services/public-api-fetch.js");
+  const transport = createPublicApiTransport({
+    patient: true,
+    sleep: async () => {},
+  });
+  for (const mode of ["cut", "throttle"]) {
+    let gets = 0;
+    const reply = await transport.read(
+      "/test",
+      {},
+      async (input, opts) => {
+        if (opts.method === "HEAD") return new Response();
+        if (++gets > 1) return unavailable();
+        if (mode === "cut") throw new TypeError("disconnected");
+        return unavailable({}, 429);
+      },
+      "group",
+    );
+    assert.equal(gets, 2);
+    assert.equal(firstGroupFailure(reply), false);
+  }
+});

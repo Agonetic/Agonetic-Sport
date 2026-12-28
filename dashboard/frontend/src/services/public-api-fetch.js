@@ -12,6 +12,8 @@ import { fetchAhead } from "./reads-ahead.js";
 export const PUBLIC_API_CONCURRENCY = 8;
 export const PUBLIC_IMAGE_CONCURRENCY = 4;
 const throttledResponses = new WeakMap();
+const failedGroups = new WeakSet();
+export const firstGroupFailure = (response) => failedGroups.has(response);
 export const publicApiRetryAt = (response) => throttledResponses.get(response);
 export const wasPublicApiThrottle = (response) =>
   throttledResponses.has(response);
@@ -207,11 +209,12 @@ export function createPublicApiTransport({
   async function read(input, options = {}, fetcher = fetch, kind = "data") {
     const signal = options.signal;
     const method = String(options.method || "GET").toUpperCase();
-    if (!patient || method !== "GET")
+    if (!patient || method !== "GET" || kind === "group-retry")
       return send(input, options, fetcher, kind);
     for (let tried = 0; ; tried++) {
       try {
         const response = await send(input, options, fetcher, kind);
+        if (tried && kind === "group") failedGroups.delete(response);
         // Its end can be lost too: read whole here, where it can be asked again.
         return response.ok && response.body
           ? new Response(await response.arrayBuffer(), response)
@@ -258,7 +261,17 @@ export function createPublicApiTransport({
             response,
             after > 0 ? received + after : Infinity,
           );
-        if (!safe || !throttle || attempt >= 2) return response;
+        // Only a service failure on the first attempt can be retried by a
+        // group reader. Never stack it on a throttle or connection retry.
+        if (
+          kind === "group" &&
+          !attempt &&
+          response.status === 503 &&
+          !throttle
+        )
+          failedGroups.add(response);
+        if (!safe || !throttle || attempt >= 2 || kind === "group-retry")
+          return response;
         const wait = Math.max(
           after || 0,
           400 * 2 ** attempt + Math.floor(random() * 150),

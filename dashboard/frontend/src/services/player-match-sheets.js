@@ -42,11 +42,13 @@ function sheet(answer, id, section) {
 }
 
 /** A group's members are the cache misses, each still held by its own readers. */
-async function together(client, section, misses) {
+async function together(client, section, misses, groups) {
   const active = misses.filter(({ signal }) => !signal.aborted);
   if (active.length < 2) return null;
   const controller = new AbortController();
+  let stopWaiting;
   const leave = () => {
+    stopWaiting?.();
     if (active.every(({ signal }) => signal.aborted)) controller.abort();
   };
   for (const { signal } of active) signal.addEventListener("abort", leave);
@@ -55,17 +57,52 @@ async function together(client, section, misses) {
       .map(({ id }) => id)
       .sort()
       .join();
-    const response = await client.request(`matches/${section}?ids=${ids}`, {
-      signal: controller.signal,
-    });
-    if (!response?.data) throw new Error("Données indisponibles.");
-    return response.data;
+    const manifest = client.manifest;
+    const ask = async (kind) => {
+      controller.signal.throwIfAborted();
+      const response = await client.request(`matches/${section}?ids=${ids}`, {
+        signal: controller.signal,
+        kind,
+      });
+      if (!response?.data) throw new Error("Données indisponibles.");
+      return response.data;
+    };
+    const first = ask("group");
+    groups.pending.add(first);
+    groups.sent++;
+    try {
+      return await first;
+    } catch (error) {
+      // Only a single failed group among otherwise working reads. Wait for
+      // its peers before deciding, and never retry a throttle or an outage.
+      groups.pending.delete(first);
+      const wanted = () =>
+        client.manifest === manifest &&
+        active.every(({ signal }) => !signal.aborted);
+      if (
+        ++groups.failed !== 1 ||
+        !error.transient ||
+        groups.sent < 2 ||
+        !wanted()
+      )
+        throw error;
+      // A sibling may still have its own reader after this group leaves.
+      if (groups.pending.size)
+        await new Promise((resume) => {
+          stopWaiting = resume;
+          Promise.allSettled(groups.pending).then(resume);
+        });
+      if (groups.failed !== 1 || !wanted()) throw error;
+      return await ask("group-retry");
+    } finally {
+      groups.pending.delete(first);
+    }
   } finally {
     for (const { signal } of active) signal.removeEventListener("abort", leave);
   }
 }
 
-function groupLoader(client, section, unsupported) {
+function groupLoader(client, section, groups, unsupported) {
   const misses = [];
   let group,
     single = Promise.resolve();
@@ -73,7 +110,7 @@ function groupLoader(client, section, unsupported) {
     misses.push({ id: match.id, signal });
     // Only actual loaders join. Fresh or pending entries already have a source.
     group ??= Promise.resolve()
-      .then(() => together(client, section, misses))
+      .then(() => together(client, section, misses, groups))
       .catch((error) => {
         // A cached manifest can outlive an API rollback. A throttle, a failed
         // connection or a busy server must never turn into twenty new reads.
@@ -123,6 +160,7 @@ export async function visitPlayerSheets(
     Number.isSafeInteger(limit) && limit >= 2 && groups
       ? Math.min(limit, 20, Math.ceil(native.length / groups))
       : 1;
+  const batch = { sent: 0, failed: 0, pending: new Set() };
   let index = 0;
   async function read(row, load) {
     signal?.throwIfAborted();
@@ -167,7 +205,7 @@ export async function visitPlayerSheets(
       index += chunk.length;
       const load =
         chunk.length > 1
-          ? groupLoader(client, section, () => {
+          ? groupLoader(client, section, batch, () => {
               size = 1;
             })
           : undefined;

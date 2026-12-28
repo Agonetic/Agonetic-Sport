@@ -118,6 +118,30 @@ test("refusals, ambiguous errors and lost responses never repeat an upload", asy
     ...[401, 403, 413, 429, 500, 503].map(
       (status) => () => Response.json(oldRefusal, { status }),
     ),
+    () =>
+      Response.json(oldRefusal, {
+        status: 400,
+        headers: { "Retry-After": "90" },
+      }),
+    () => Response.json({ ...oldRefusal, retry: false }, { status: 400 }),
+    () =>
+      Response.json(
+        { ...oldRefusal, error: { ...oldRefusal.error, retry: false } },
+        { status: 400 },
+      ),
+    () =>
+      Response.json(
+        {
+          ...oldRefusal,
+          error: { ...oldRefusal.error, message: "Other refusal" },
+        },
+        { status: 400 },
+      ),
+    () =>
+      new Response(JSON.stringify(oldRefusal, null, 2), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      }),
     () => new Response(JSON.stringify(oldRefusal), { status: 400 }),
     () => Response.json({ error: oldRefusal.error }, { status: 400 }),
     () => Response.json({ ...oldRefusal, data: {} }, { status: 400 }),
@@ -147,8 +171,16 @@ test("refusals, ambiguous errors and lost responses never repeat an upload", asy
         kind,
       ),
   ];
-  for (reply of cases) await assert.rejects(askAnalysis(kind, question));
-  assert.equal(calls.mock.callCount(), cases.length);
+  const counts = [];
+  for (reply of cases) {
+    const before = calls.mock.callCount();
+    await assert.rejects(askAnalysis(kind, question));
+    counts.push(calls.mock.callCount() - before);
+  }
+  assert.deepEqual(
+    counts,
+    cases.map(() => 1),
+  );
 });
 
 test("leaving before or during compression, or while the old site's refusal arrives, cancels the upload", async (t) => {

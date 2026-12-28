@@ -6,6 +6,10 @@ import { useMemo } from "react";
 import { useResource } from "./resources.js";
 import { compactRankings } from "./similar-rankings.js";
 
+// Frozen response from the JSON-only site when it refused application/gzip before reading.
+const OLD_MEDIA_REFUSAL =
+  '{"ok":false,"error":{"code":"INVALID_REQUEST","message":"Requête invalide."}}';
+
 /** A short name for a question, so the same one is not asked twice (FNV-1a, 53 bits). */
 function nameOf(text) {
   let a = 0x811c9dc5,
@@ -54,22 +58,16 @@ export async function askAnalysis(kind, body, signal) {
       ? await compress(body, signal)
       : undefined;
   let response = await post(gzip);
-  // During a rollback the older server refuses this media type before reading a byte.
-  // Only that refusal permits a JSON upload. A server that reads gzip uses its own error code.
+  // During a rollback, resend only on that exact refusal. A newer error or a wait must stand.
   if (
     gzip &&
     !response.redirected &&
     response.status === 400 &&
-    /^application\/json\s*(;|$)/i.test(response.headers.get("content-type"))
-  ) {
-    const refusal = await response.json().catch(() => null);
-    if (
-      refusal?.ok === false &&
-      !("data" in refusal) &&
-      refusal.error?.code === "INVALID_REQUEST"
-    )
-      response = await post();
-  }
+    !response.headers.has("retry-after") &&
+    /^application\/json\s*(;|$)/i.test(response.headers.get("content-type")) &&
+    (await response.text().catch(() => null)) === OLD_MEDIA_REFUSAL
+  )
+    response = await post();
   if (!response.ok) {
     const error = new Error(`Analyse indisponible (HTTP ${response.status})`);
     error.status = response.status;

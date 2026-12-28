@@ -25,7 +25,7 @@ export const privacy = {
   title: "Confidentialité",
   description:
     "Les données qu'Agonetic Sport traite, avec ou sans compte, la connexion avec Google, les prestataires, les cookies, la suppression du compte et vos droits.",
-  updated: "2026-12-25",
+  updated: "2026-12-28",
   intro: (
     <>
       Cette page explique quelles données le site Agonetic Sport (
@@ -330,14 +330,16 @@ export const privacy = {
               l'inscription ;
             </li>
             <li>
-              un code à six chiffres si vous avez oublié votre mot de passe.
+              un code à six chiffres, ou un lien, si vous avez oublié votre mot
+              de passe ou voulez le changer.
             </li>
           </ul>
           <p>
-            Ces e-mails sont envoyés par Neon Auth, depuis l'adresse{" "}
-            <code>auth@mail.myneon.app</code>. Avec un abonnement s'ajoutent les
-            e-mails de la <Ref to="abonnement" />. Le site n'envoie ni lettre
-            d'information ni publicité.
+            Ces e-mails sont préparés par Neon Auth et envoyés par le site,
+            depuis une adresse en <code>@agonetic.com</code>, avec le service
+            d'envoi Resend. Avec un abonnement s'ajoutent les e-mails de la{" "}
+            <Ref to="abonnement" />. Le site n'envoie ni lettre d'information ni
+            publicité.
           </p>
         </>
       ),
@@ -359,7 +361,7 @@ export const privacy = {
               ],
               [
                 "Neon (Neon Auth)",
-                "Comptes, sessions, connexion Google, e-mails de code",
+                "Comptes, sessions, connexion Google, création des codes",
                 "États-Unis (Ohio)",
               ],
               [
@@ -375,7 +377,7 @@ export const privacy = {
               ["Google", "Connexion avec Google, si vous la choisissez", "—"],
               [
                 "Resend",
-                "Envoi des e-mails liés à l'abonnement et des accusés de réception des rétractations",
+                "Envoi des codes de connexion, des e-mails liés à l'abonnement et des accusés de réception des rétractations",
                 "États-Unis",
               ],
               [

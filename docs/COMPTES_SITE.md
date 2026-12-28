@@ -153,6 +153,10 @@ as steps of `/connexion`: « Confirmer l'adresse », « Mot de passe oublié »,
 settings these steps are written for: verification required, by code, a code sent at sign-up, none at sign-in
 (the site asks for it), auto sign-in after verification. The site also works with verification off, as before.
 
+Since 28 December 2026 Neon makes the codes and our account API sends them, from our own sender and in the site's language
+(`backend/account/DEPLOYMENT.md`, section 8). `src/server/auth-language.js` adds the language to the browser's name that
+`/api/auth` forwards, for the requests that send an e-mail (`tests/auth-language.test.mjs`).
+
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
 | R1 | Sign-up with verification required leaves the person on the form, with no session and no word. | A sign-up answer without a session token opens « Confirmer l'adresse »: the address (on the screen only, never in a URL) and the code field. With a token (verification off) the person is signed in as before. |
@@ -172,7 +176,7 @@ settings these steps are written for: verification required, by code, a code sen
 ### Password changes from Security
 
 The settings flow uses a [Neon Auth reset link](https://neon.com/docs/auth/guides/password-reset).
-Neon sends the e-mail and returns the browser to `/api/recuperation`. That handler redirects to
+The account API sends the e-mail, and Neon's link returns the browser to `/api/recuperation`. That handler redirects to
 `/connexion?mode=reinitialisation` and passes the token in the URL fragment. The recovery component removes
 the fragment immediately and keeps the token in memory. It accepts a new password with or without a signed-in
 session and calls `resetPassword` once per submission. Missing, invalid and used links lead back to Security
@@ -406,6 +410,7 @@ The e-mails of the site (withdrawal) use the variables of the feedback form (`RE
   Better Auth server (Neon Auth is managed Better Auth) with the JWT plugin and the account API's real front and
   store on the local PostgreSQL. To be checked on a Vercel preview: sign-up, sign-in, Google, `iss` / `aud` of
   Neon's JWT against the account front's verifier.
-- Neon's real e-mails (the shared sender, their wording, their delay): the E2E reads the codes from the stand-in's
-  outbox (the same Better Auth Email OTP plugin). To be checked by a person on the public site.
+- The real e-mails (Neon's call, Resend, their delay): the E2E reads the codes from the stand-in's outbox (the same
+  Better Auth Email OTP plugin), and the account API's tests sign Neon's call themselves. To be checked by a person on
+  the public site.
 - A session ended in another tab: this tab keeps its stores until its next save answers 401.

@@ -1,5 +1,5 @@
-"""The account API's four alarms (infra/aws/account.yaml): what each one sends, and that its stack can create them.
-Failure modes written first: docs/audits/2026-12-25/FAILURE_MODES_ACCOUNT_ALARMS.md (A to E). The lines the real service
+"""The account API's six alarms (infra/aws/account.yaml): what each one sends, and that its stack can create them.
+Failure modes written first: docs/audits/2026-12-25/FAILURE_MODES_ACCOUNT_ALARMS.md (A to G). The lines the real service
 writes are checked against the filters in backend/account/test/alarm-lines.test.mjs."""
 
 import re
@@ -9,9 +9,10 @@ from test_alerts import AWS, DEPLOY, ROLES, alarm_emails, alarm_named, alarm_per
 
 TEMPLATE = (AWS / "account.yaml").read_text()
 README = (AWS / "README.md").read_text()
-FAILS, PAYS, UNDONE, DAILY = (f"vega-v2-account-{name}" for name in ("5xx", "payments", "left-undone", "daily-missing"))
+FAILS, PAYS, UNDONE, DAILY, CODES, QUOTA = (f"vega-v2-account-{name}" for name in ("5xx", "payments", "left-undone", "daily-missing", "codes-lost", "mail-limit"))
 # The figures drawn from the log, and the alarm on each.
-FIGURES = {"PaymentFailures": PAYS, "LeftUndone": UNDONE, "DailyRuns": DAILY}
+PAID = {"PaymentFailures": PAYS, "LeftUndone": UNDONE, "DailyRuns": DAILY}
+FIGURES = PAID | {"CodesLost": CODES, "MailsNearLimit": QUOTA}
 HOUR, DAY = 60, 24 * 60
 
 
@@ -64,6 +65,21 @@ class WhatIsSentTest(unittest.TestCase):
         # C7: beyond a day CloudWatch looks once an hour, at the hours already over.
         (first, _), *_ = alarm_transitions_1m(alarm_named(TEMPLATE, UNDONE), minutes(3 * DAY, {30: 1}))
         self.assertEqual(first - 2 * DAY, HOUR)
+
+    def test_F_a_code_is_lost(self):
+        self.sends(
+            CODES,
+            ("F1 one code", minutes(2 * DAY, {30: 1}), ["ALARM", "OK"]),
+            ("F5 an evening of them, one an hour", minutes(2 * DAY, {h * HOUR: 1 for h in range(6)}), ["ALARM", "OK"]),
+            ("F6 the limit again the next evening", minutes(3 * DAY, {0: 3, DAY: 2}), ["ALARM", "OK", "ALARM", "OK"]),
+        )
+
+    def test_G_the_limit_of_the_day_is_near(self):
+        self.sends(
+            QUOTA,
+            ("G1 the last twenty of a day", minutes(4 * DAY, {m: 1 for m in range(0, 200, 10)}), ["ALARM", "OK"]),
+            ("G3 five busy days", minutes(8 * DAY, {d * DAY + 20 * HOUR: 5 for d in range(5)}), ["ALARM", "OK"]),
+        )
 
     def test_D_the_daily_run_is_missing(self):
         # A multi-day alarm: once an hour, on the hours already over. Here an hour is worth its number of finished runs.
@@ -119,13 +135,13 @@ class TemplateTest(unittest.TestCase):
     def test_B8_D5_without_payments_none_is_created(self):
         self.assertRegex(TEMPLATE, r"\nConditions:\n(?:  .*\n)*?  Payments: !Not \[!Equals \[!Ref StripeSecretKey, ''\]\]\n")
         for metric, name in FIGURES.items():
-            self.assertRegex(alarm_named(TEMPLATE, name), r"^    Type: AWS::CloudWatch::Alarm\n    Condition: Payments\n", name)
-            self.assertRegex(filters()[metric], r"^    Type: AWS::Logs::MetricFilter\n    Condition: Payments\n", metric)
+            for block in (alarm_named(TEMPLATE, name), filters()[metric]):
+                self.assertEqual("    Condition: Payments\n" in block, metric in PAID, f"{name}: the codes leave with or without payments")
 
     def test_the_readme_says_what_to_do_for_each(self):
         section = README.split("## Alerts\n", 1)[1].split("\n## ", 1)[0]
         names = {prop(block, "AlarmName") for block in alarms(TEMPLATE).values()}
-        self.assertEqual(names, {FAILS, PAYS, UNDONE, DAILY})
+        self.assertEqual(names, {FAILS, PAYS, UNDONE, DAILY, CODES, QUOTA})
         for name in sorted(names):
             self.assertRegex(section, rf"(?m)^\| `{name}` \| Critical \(email\) \| .+ \| .+ \|$")
 

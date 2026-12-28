@@ -412,13 +412,14 @@ account_preflight() {
 /vega/v2/resend-api-key re_[A-Za-z0-9_]+ optional SecureString
 PREREQUISITES
     # Payments: all four or none. Half of them would take a payment and never open the plan, or never send its e-mails.
+    # Resend's two may stand alone: they send the sign-in e-mails (backend/account/FAILURE_MODES.md, S14).
     payments=()
     for name in stripe-secret-key stripe-webhook-secret resend-api-key mail-from; do
       [ -n "$(ssm_value "/vega/v2/$name" "$([ "$name" = mail-from ] || echo decrypt)")" ] && payments+=("$name")
     done
-    case "${#payments[@]}" in
-      0|4) ;;
-      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none (backend/account/DEPLOYMENT.md, section 7)") ;;
+    case "${payments[*]-}" in
+      ""|"resend-api-key mail-from"|"stripe-secret-key stripe-webhook-secret resend-api-key mail-from") ;;
+      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none, or the last two alone (backend/account/DEPLOYMENT.md, section 7)") ;;
     esac
     value=$(ssm_value /vega/v2/mail-from); pattern='^[^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>$'
     [ -z "$value" ] || [[ $value =~ $pattern ]] || problems+=("/vega/v2/mail-from: malformed (SSM String, a name and an address: Agonetic Sport <hello@agonetic.com>)")
@@ -2486,8 +2487,14 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
   stripe_key=$(ssm_value /vega/v2/stripe-secret-key decrypt)
   stripe_hook=$(ssm_value /vega/v2/stripe-webhook-secret decrypt)
   resend_key=$(ssm_value /vega/v2/resend-api-key decrypt)
+  if [ -n "$resend_key" ]; then
+    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$resend_key"
+    echo "account: sign-in e-mails ready (POST /account/auth-mail)"
+  else
+    echo "account: no SSM parameter /vega/v2/resend-api-key: POST /account/auth-mail answers 503 MAIL_UNAVAILABLE"
+  fi
   if [ -n "$stripe_key" ]; then
-    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook" "$resend_key"
+    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook"
     case "$stripe_key" in ?k_test_*) echo "account: payments open in Stripe's test mode" ;; *) echo "account: payments open" ;; esac
   else
     echo "account: no SSM parameter /vega/v2/stripe-secret-key: payments answer 503 PAYMENTS_UNAVAILABLE"

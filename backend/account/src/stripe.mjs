@@ -11,7 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LEVELS, PRICES, TRIAL_DAYS } from "../../../dashboard/shared/plan-access.js";
 import { CONSENT, LANGUAGES } from "./billing-texts.mjs";
-import { createMailer, isEnding, languageOf, mailsOwed, periodEnd, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
+import { isEnding, languageOf, mailerFromEnv, mailsOwed, periodEnd, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
 import { withTimeout } from "./session.mjs";
 import { StoreRefusal } from "./store-client.mjs";
 
@@ -650,18 +650,21 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   };
 }
 
-/** The provider from the environment, or null while Stripe is not connected. Half a configuration is an error. */
+/**
+ * The provider from the environment, or null while Stripe is not connected. Half a configuration is an error: a payment
+ * needs its e-mails, though Resend's two settings may stand alone (the sign-in e-mails, auth-mails.mjs).
+ */
 export function stripeFromEnv(env, { store, ...deps }) {
-  const names = ["VEGA_STRIPE_SECRET_KEY", "VEGA_STRIPE_WEBHOOK_SECRET", "VEGA_RESEND_API_KEY", "VEGA_MAIL_FROM"];
-  const missing = names.filter((name) => !env[name]);
-  if (missing.length === names.length) return null;
+  const stripe = ["VEGA_STRIPE_SECRET_KEY", "VEGA_STRIPE_WEBHOOK_SECRET"];
+  if (!stripe.some((name) => env[name])) return null;
+  const missing = [...stripe, "VEGA_RESEND_API_KEY", "VEGA_MAIL_FROM"].filter((name) => !env[name]);
   if (missing.length) throw new Error(`missing ${missing.join(", ")}`);
   return createStripeBilling({
     ...deps,
     store,
     secretKey: env.VEGA_STRIPE_SECRET_KEY,
     webhookSecret: env.VEGA_STRIPE_WEBHOOK_SECRET,
-    mailer: createMailer({ apiKey: env.VEGA_RESEND_API_KEY, from: env.VEGA_MAIL_FROM, ...(deps.fetch && { fetch: deps.fetch }) }),
+    mailer: mailerFromEnv(env, { ...(deps.fetch && { fetch: deps.fetch }), ...(deps.log && { log: deps.log }) }),
     site: env.VEGA_SITE_URL || "https://app.agonetic.com",
   });
 }

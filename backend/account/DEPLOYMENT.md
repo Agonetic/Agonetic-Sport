@@ -50,7 +50,7 @@ own permissions. It is deployed by the owner; the Deploy only reads its output.
 | `vega-v2-account-store` | Node 24 arm64, **in the VPC** (security group `vega-v2-account-sg`), no URL. The only code with a connection to schema `account` (login `vega_v2_account`, group `vega_account`, one connection per copy). Reserved concurrency 8. 256 MB, 10 s. |
 | Roles | The front's role may invoke the store (`lambda:InvokeFunction` on its ARN) and write its log; the store's role writes its log and manages its ENIs. No other role of the stack can invoke the store. Account administrators still can (IAM in one account cannot exclude them). |
 | Log groups | `/aws/lambda/vega-v2-account-front`, `/aws/lambda/vega-v2-account-store`, 14 days. One line per request or command; never a token, an account id, an IP or a body. |
-| Alarms | `vega-v2-account-5xx`, and once Stripe is connected `vega-v2-account-payments`, `vega-v2-account-left-undone` and `vega-v2-account-daily-missing`: e-mails to the topic `vega-v2-alerts` (`infra/aws/README.md`, Alerts, says what to do for each). |
+| Alarms | `vega-v2-account-5xx`, `vega-v2-account-codes-lost`, `vega-v2-account-mail-limit`, and once Stripe is connected `vega-v2-account-payments`, `vega-v2-account-left-undone` and `vega-v2-account-daily-missing`: e-mails to the topic `vega-v2-alerts` (`infra/aws/README.md`, Alerts, says what to do for each). |
 
 Parameters: `FrontReleaseKey`, `StoreReleaseKey` (`releases/v2-account/<sha256>.zip`),
 `AccountDatabaseUrl` (NoEcho), `NeonAuthUrl`, `SiteOrigins`, `PassKeys` (NoEcho), `PassKeyCurrent`,
@@ -315,7 +315,7 @@ unset STRIPE_SECRET_KEY
 `https://app.agonetic.com/conditions-generales-de-vente`. Without it Stripe refuses the payment page, which has the
 box to tick.
 
-**3. The four parameters.** A Deploy stops on an incomplete set. Set these in Systems Manager Parameter Store
+**3. The four parameters.** A Deploy stops on an incomplete set (Resend's two may stand alone: section 8). Set these in Systems Manager Parameter Store
 in us-east-2. Keep the three secrets on the server. Never include any of them in a browser build, a log or a ticket.
 
 - `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
@@ -368,5 +368,27 @@ A plan bought with a test card lasts a day at most, whatever Stripe says.
 legal fields (`dashboard/frontend/src/content/legal-identity.js`), and the switches of section 6. An account that paid
 in test mode gets a new customer by itself.
 
-To stop selling: delete `/vega/v2/stripe-secret-key` and the three others, then Deploy. Those who pay keep paying and
-renewals are no longer recorded: cancel the subscriptions in Stripe first.
+To stop selling: delete `/vega/v2/stripe-secret-key` and `/vega/v2/stripe-webhook-secret`, then Deploy. Keep Resend's two:
+the sign-in e-mails use them (section 8). Those who pay keep paying and renewals are no longer recorded: cancel the
+subscriptions in Stripe first.
+
+## 8. The sign-in e-mails
+
+The codes (address confirmation, forgotten password) and the reset link are made by Neon Auth and sent by us
+(`src/auth-mails.mjs`; FAILURE_MODES.md, section 15), through the Resend account and the sender of section 7. Neon's own
+sender is meant for tests ([production checklist](https://neon.com/docs/auth/production-checklist)).
+
+**To turn it on**, in this order: once the webhook is on, Neon sends nothing itself.
+
+1. `/vega/v2/resend-api-key` and `/vega/v2/mail-from` exist (section 7, step 3), and a Deploy (`all`) has run. Its log says
+   `account: sign-in e-mails ready`. Without a signature the route refuses:
+   `curl -s -X POST <FrontUrl>/account/auth-mail` answers `400 SIGNATURE_INVALID`, not `404`.
+2. Neon Console, Settings, Better Auth, Webhooks: URL `<FrontUrl>/account/auth-mail`, events `send.otp` and
+   `send.magic_link` and no other, 5 seconds.
+3. On the site, « Mot de passe oublié ? » with an address of ours: the code comes from our sender, in the site's language.
+
+**To give the e-mails back to Neon's sender**: turn the webhook off on the same page. It works at once, without a Deploy.
+
+**The limits.** Resend's free plan sends 100 e-mails a day, up to 00:00 UTC, all kinds together. An alarm rings at 80, and
+another when a code is refused (`infra/aws/README.md`, Alerts). The site adds its language to the browser's name it
+forwards to Neon (`dashboard/frontend/src/server/auth-language.js`), the only field of the webhook it can write in.

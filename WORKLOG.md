@@ -1,3 +1,18 @@
+# The sign-in e-mails leave from our own sender (28 December 2026, `claude/sign-in-mails`)
+
+## Goal
+Codes and reset links come from Agonetic Sport, in the site's language, and we know when one does not leave.
+
+## Decisions
+- Neon keeps making the codes; its webhook asks the account API to send them (`backend/account/src/auth-mails.mjs`). Not the site: it stands behind its own firewall and has no alarm.
+- Same layout as the subscription e-mails, with the code in large. The code is in the subject, to be read from a notification.
+- The owner stays on Resend's free plan (100 e-mails a day) for now: an alarm at 80, another when a code is refused.
+- Neon's webhook has no language: the site adds its own after the browser's name it forwards.
+- Resend's two settings no longer depend on Stripe's: selling can stop without stopping the codes.
+
+## Next
+Merge, Deploy, then Neon's webhook, in that order: `backend/account/DEPLOYMENT.md` section 8.
+
 # What each plan opens, and paying for it (24 December 2026, `claude/paywall-offres`)
 
 ## Goal

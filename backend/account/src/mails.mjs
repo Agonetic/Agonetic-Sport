@@ -1,5 +1,5 @@
 /**
- * The e-mails of a subscription, sent through Resend: confirmation, end of the trial, renewal, cancellation or its
+ * The mailer (Resend), and the e-mails of a subscription: confirmation, end of the trial, renewal, cancellation or its
  * return, a change of plan made or to come, a payment refused.
  * `mailsOwed` reads them off the subscription alone, so the webhook and the daily run ask the same question and a mail
  * that failed is sent by the next run. What was sent is written on the subscription at Stripe (metadata), which spares
@@ -102,7 +102,11 @@ export function mailsOwed(sub, now, next = null) {
   return owed.filter(({ kind, mark = kind, stamp }) => sub.metadata?.[`vega_mail_${mark}`] !== stamp);
 }
 
-const escape = (text) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+export const escape = (text) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/** The page every e-mail of ours is written in. `inner`: HTML, escaped by the caller. */
+export const page = (lang, subject, inner) =>
+  `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"><title>${escape(subject)}</title></head><body style="margin:0;padding:32px 24px;font:16px/1.55 system-ui,sans-serif;color:#101820;background:#fff"><div style="max-width:560px;margin:auto">${inner}</div></body></html>`;
 
 /** Where the terms this subscription accepted are read. */
 export const termsUrl = (sub, site) => site + (TERMS[sub.metadata?.vega_terms] ?? TERMS.eu);
@@ -110,7 +114,7 @@ export const termsUrl = (sub, site) => site + (TERMS[sub.metadata?.vega_terms] ?
 /** The language a subscriber bought in, one of ours. */
 export const languageOf = (sub) => (Object.hasOwn(MAILS, sub.metadata?.vega_lang ?? "") ? sub.metadata.vega_lang : "fr");
 /** How dates and amounts are written, where the language alone would give another country's way. */
-const LOCALES = { en: "en-GB", pt: "pt-BR" };
+export const LOCALES = { en: "en-GB", pt: "pt-BR" };
 
 /**
  * One mail, written: { subject, text, html }. `terms`: termsLines() of the terms accepted, for the confirmation.
@@ -152,41 +156,70 @@ export function writeMail(kind, sub, { site, contact, terms = [], next = null, l
   return {
     subject,
     text: [...lines, ...links.map(([name, url]) => `${name} : ${url}`), ...(terms.length ? ["* * *"] : []), ...terms.map(({ text }) => text)].join("\n\n"),
-    html: `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"><title>${escape(subject)}</title></head><body style="margin:0;padding:32px 24px;font:16px/1.55 system-ui,sans-serif;color:#101820;background:#fff"><div style="max-width:560px;margin:auto">${lines
-      .map((line) => `<p>${escape(line)}</p>`)
-      .join("")}<p>${links.map(([name, url]) => `<a href="${url}" style="color:#101820">${escape(name)}</a>`).join("<br>")}</p>${terms.length ? `<hr style="margin:32px 0;border:0;border-top:1px solid #d5d9de">` : ""}${terms
-      .map(({ heading, text }) => `<p style="font-size:14px">${heading ? `<b>${escape(text)}</b>` : escape(text)}</p>`)
-      .join("")}</div></body></html>`,
+    html: page(
+      lang,
+      subject,
+      `${lines.map((line) => `<p>${escape(line)}</p>`).join("")}<p>${links.map(([name, url]) => `<a href="${url}" style="color:#101820">${escape(name)}</a>`).join("<br>")}</p>${terms.length ? `<hr style="margin:32px 0;border:0;border-top:1px solid #d5d9de">` : ""}${terms
+        .map(({ heading, text }) => `<p style="font-size:14px">${heading ? `<b>${escape(text)}</b>` : escape(text)}</p>`)
+        .join("")}`,
+    ),
   };
 }
 
-/** `send(to, mail, key)`: true once Resend took it; the key makes a second identical request count once. */
-export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs = 4000, pauseMs = 500 }) {
+/** E-mails sent in the day from which each one says so: Resend's free plan stops at 100. */
+export const DAILY_WARNING = 80;
+
+/**
+ * `send(to, mail, key)`: true once Resend took it; the key makes a second identical request count once. `deliver` says
+ * more: { ok, status (0: no answer), name (Resend's own word for a refusal) }.
+ */
+export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs = 4000, pauseMs = 500, log = () => {} }) {
   const contact = /([^\s<>]+@[^\s<>]+)>?$/.exec(from ?? "")?.[1];
   if (!apiKey || !contact) throw new Error("a Resend key and a sender are required");
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function deliver(to, mail, key) {
+    const ask = () =>
+      withTimeout(timeoutMs, async (signal) => {
+        const response = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", "idempotency-key": key },
+          body: JSON.stringify({ from, to: [to], ...mail }),
+          redirect: "error",
+          signal,
+        });
+        const said = await response.json().catch(() => null);
+        // Given on the free plan alone (resend.com/docs/api-reference/rate-limit).
+        const used = Number(response.headers.get("x-resend-daily-quota"));
+        if (used >= DAILY_WARNING) log(JSON.stringify({ mail_quota: used }));
+        return { status: response.status, name: said?.name, wait: Number(response.headers.get("retry-after")) };
+      }).catch(() => ({ status: 0 }));
+    let answer = await ask();
+    // 409: this very mail is leaving, for the events of one purchase come together. Asked again, Resend gives its answer.
+    for (let tries = 4; answer.status === 409 && tries > 0; tries -= 1) {
+      await pause(pauseMs);
+      answer = await ask();
+    }
+    // More than ten requests in a second, for the whole account.
+    if (answer.status === 429 && answer.name === "rate_limit_exceeded") {
+      await pause(Math.min(1000, (answer.wait || 0) * 1000));
+      answer = await ask();
+    }
+    return { ok: answer.status >= 200 && answer.status < 300, status: answer.status, name: answer.name };
+  }
+
   return {
     /** The sender's address: people answer it. */
     contact,
-    async send(to, mail, key) {
-      const ask = () =>
-        withTimeout(timeoutMs, async (signal) => {
-          const response = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", "idempotency-key": key },
-            body: JSON.stringify({ from, to: [to], ...mail }),
-            redirect: "error",
-            signal,
-          });
-          await response.arrayBuffer().catch(() => {});
-          return response.status;
-        }).catch(() => 0);
-      let status = await ask();
-      // 409: this very mail is leaving, for the events of one purchase come together. Asked again, Resend gives its answer.
-      for (let tries = 4; status === 409 && tries > 0; tries -= 1) {
-        await new Promise((resolve) => setTimeout(resolve, pauseMs));
-        status = await ask();
-      }
-      return status >= 200 && status < 300;
-    },
+    deliver,
+    send: async (to, mail, key) => (await deliver(to, mail, key)).ok,
   };
+}
+
+/** The mailer from the environment, or null while Resend is not connected. One of its two settings alone is an error. */
+export function mailerFromEnv(env, deps = {}) {
+  const missing = ["VEGA_RESEND_API_KEY", "VEGA_MAIL_FROM"].filter((name) => !env[name]);
+  if (missing.length === 2) return null;
+  if (missing.length) throw new Error(`missing ${missing[0]}`);
+  return createMailer({ ...deps, apiKey: env.VEGA_RESEND_API_KEY, from: env.VEGA_MAIL_FROM });
 }

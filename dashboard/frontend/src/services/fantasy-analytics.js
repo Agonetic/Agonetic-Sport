@@ -695,7 +695,16 @@ export function currentClubFixtures(
   fixtures,
   { liveScores = {}, now = Date.now() } = {},
 ) {
-  const matchday = currentMatchday(fixtures, now);
+  // A roster may span several leagues. Their matchdays have separate clocks.
+  const editions = new Map();
+  for (const fx of fixtures) {
+    const league = fx.leagueId || fx.league?.id || fx.league_id || "";
+    if (!editions.has(league)) editions.set(league, []);
+    editions.get(league).push(fx);
+  }
+  const matchday = new Set();
+  for (const games of editions.values())
+    for (const id of currentMatchday(games, now)) matchday.add(id);
   const distance = (fx) => Math.abs(kickoffOf(fx) - now);
   const nearest = fixtures
     .filter((fx) => !isOff(fx))
@@ -719,19 +728,27 @@ const CARDS = {
 };
 
 /** A finished match's own answers (/api/matches/{id}/events and /players), its events as the live feed names them. */
-export function playedMatch(events, players) {
+export function playedMatch(events, players, fallback) {
   return {
-    events: (events?.events || []).map((e) => ({
-      type:
-        e.event_type === "goal"
-          ? e.is_own_goal
-            ? "own_goal"
-            : "goal"
-          : CARDS[e.event_type],
-      player: e.player?.id,
-      period: placeOf(e),
-    })),
-    players: new Map(playerRows(players).map((row) => [row.id, row])),
+    events:
+      events?.events?.map((e) => ({
+        type:
+          e.event_type === "goal"
+            ? e.is_own_goal
+              ? "own_goal"
+              : "goal"
+            : CARDS[e.event_type],
+        player: e.player?.id,
+        cancelled: e.cancelled,
+        period: placeOf(e),
+      })) ??
+      fallback?.events ??
+      null,
+    players: new Map(
+      playerRows(players)
+        .filter((row) => row.id)
+        .map((row) => [row.id, row]),
+    ),
   };
 }
 
@@ -758,14 +775,30 @@ export function estimateLiveFantasyFromVega({
       state = stateOf(fx, liveScores);
     const sh = live?.score?.home ?? fx.score_home ?? home.score ?? null;
     const sa = live?.score?.away ?? fx.score_away ?? away.score ?? null;
+    const events = played[fx.id]?.events ?? live?.events;
+    // A player's measured line can already be correct while another goal or
+    // assist is still missing. Publish the squad total only once the score ties out.
+    const complete =
+      state !== "finished" ||
+      (sh != null &&
+        sa != null &&
+        events?.filter(
+          (e) =>
+            !e.cancelled &&
+            e.period !== "penalties" &&
+            ["goal", "penalty_goal", "own_goal"].includes(e.type),
+        ).length ===
+          sh + sa);
     return {
       state,
       score: sh != null && sa != null ? `${sh}–${sa}` : "",
-      minute: live?.minute ?? (state === "finished" ? 90 : 0),
+      minute: live?.minute ?? null,
       opponentShort: shortClubCode((isHome ? away : home).name),
       isHome,
       goalsAgainst: isHome ? sa : sh,
-      events: played[fx.id]?.events || live?.events,
+      goalsFor: isHome ? sh : sa,
+      events,
+      complete,
       players: played[fx.id]?.players,
     };
   };
@@ -780,29 +813,55 @@ export function estimateLiveFantasyFromVega({
 
   const players = (squad?.players || []).map((p) => {
     const fx = matchOf(p.vegaTeamId);
-    const state = fx?.state || "upcoming";
+    const state = fx?.state ?? "unknown";
     if (state === "live") isLive = true;
 
-    const { goals, yellowCards, redCards, ...tally } = eventTally(
-      fx?.events,
-      (id) => Boolean(id) && id === p.vegaPlayerId,
-    );
-    // The base's events name no assist: a finished match's come with his minutes.
+    const upcoming = state === "upcoming";
+    const observed = upcoming || (p.vegaPlayerId && Array.isArray(fx?.events));
+    const tally = observed
+      ? eventTally(fx?.events, (id) => id && id === p.vegaPlayerId)
+      : null;
     const row = fx?.players?.get(p.vegaPlayerId);
-    const assists = tally.assists + (row?.assists || 0);
-
+    // Keep independently observed figures. A live assist can also be present
+    // in the player's totals. Missing minutes never stand for a full game.
+    const goals = row?.goals ?? tally?.goals ?? null;
+    const disputed =
+      (row?.goals != null && tally && row.goals !== tally.goals) ||
+      (row?.assists != null &&
+        tally?.assists > 0 &&
+        row.assists !== tally.assists);
+    const yellowCards = tally?.yellowCards ?? null,
+      redCards = tally?.redCards ?? null;
+    // Core events do not describe assists. Only infer none when no goal
+    // could have been assisted or the player was known not to have played.
+    const assists =
+      row?.assists ??
+      (state === "finished" && !tally?.assists
+        ? row?.minutes === 0 || fx.goalsFor === 0
+          ? 0
+          : null
+        : (tally?.assists ?? null));
     const pos = p.position || "M";
-    const measured = p.vegaPlayerId && fx?.players?.size;
-    const mins =
-      state === "upcoming" ? 0 : measured ? row?.minutes || 0 : fx.minute;
+    const measured = state === "finished" ? row?.minutes : fx?.minute;
+    const mins = upcoming
+      ? 0
+      : Number.isFinite(measured) && measured >= 0
+        ? measured
+        : null;
+    const eligible = mins >= 60 && (pos === "G" || pos === "D" || pos === "M");
     const cleanSheets =
-      mins >= 60 &&
-      fx.goalsAgainst === 0 &&
-      (pos === "G" || pos === "D" || pos === "M")
-        ? 1
-        : 0;
-    let rawPts = 0;
-    if (state !== "upcoming") {
+      eligible && state === "finished" && fx.goalsAgainst == null
+        ? null
+        : Number(eligible && fx.goalsAgainst === 0);
+    let rawPts = upcoming ? 0 : null;
+    if (
+      !upcoming &&
+      observed &&
+      !disputed &&
+      mins !== null &&
+      assists !== null &&
+      cleanSheets !== null
+    ) {
       const appPts = mins >= 60 ? 2 : mins > 0 ? 1 : 0;
       const csPts = cleanSheets ? (pos === "M" ? 1 : 4) : 0;
       rawPts =
@@ -819,14 +878,16 @@ export function estimateLiveFantasyFromVega({
       : p.isCaptain
         ? ruleset.captainMultiplier
         : 1;
-    const effectivePoints = rawPts * multiplier;
+    const effectivePoints = rawPts == null ? null : rawPts * multiplier;
     if (!p.isBench) {
-      liveTotal += effectivePoints;
+      if (effectivePoints == null || !fx?.complete) liveTotal = null;
+      else if (liveTotal != null) liveTotal += effectivePoints;
       if (state === "live") playingCount += 1;
       else if (state === "finished") finishedCount += 1;
-      else yetToPlayCount += 1;
+      else if (upcoming) yetToPlayCount += 1;
     } else {
-      benchTotal += rawPts;
+      if (rawPts == null || !fx?.complete) benchTotal = null;
+      else if (benchTotal != null) benchTotal += rawPts;
     }
     if (p.isCaptain) captainPoints = effectivePoints;
 
@@ -863,6 +924,7 @@ export function estimateLiveFantasyFromVega({
   return {
     ok: true,
     estimated: true,
+    incomplete: liveTotal == null || benchTotal == null,
     providerId,
     gameweek: squad?.gameweek || null,
     isLive,

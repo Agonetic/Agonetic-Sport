@@ -292,6 +292,18 @@ class TwoSources(Base):
             self.assertEqual(dict(self.x("SELECT period, count(*) FROM api.match_shots WHERE season_id = %s AND match_id = %s GROUP BY 1",
                                          SEASON, ids[0]).fetchall()), full)
 
+    def test_a_conflict_within_one_period_holds_both_preview_and_apply(self):
+        pair = self.final()
+        for match, shots in zip(pair, (6, 8)):
+            self.x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots)
+                      VALUES (%s,%s,%s,'first_half',%s)""", SEASON, match, self.home, shots)
+        before = self.state()
+        for dry in (True, False):
+            result = self.settle(dry_run=dry)
+            self.assertEqual((result["found"], result["merged"]), (0, 0), result)
+            self.assertEqual(self.state(), before)
+            self.assertEqual(self.ids(self.edition), set(pair))
+
     def test_a_shot_that_changes_while_waiting_for_a_lock_stops_the_plan(self):
         from vega.panna import fixture_doubles
         ours, theirs = self.final()

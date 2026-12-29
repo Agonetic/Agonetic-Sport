@@ -14,7 +14,7 @@ import psycopg
 from .identity_cli import _MATCH_REC_SELECT, _close_identity_reviews, _copy_loser_forecasts_prelock, _rollback_unmerged_copied_forecasts
 from .reconcile import (
     _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _different_forecasts, _drain_fixture_agg_pending,
-    _execute_match_merges, _league_coverage_conflict, _league_shot_annotations,
+    _execute_match_merges, _find_fk_table_conflict, _league_coverage_conflict, _league_shot_annotations, _load_core_match_table_cols,
 )
 
 NEAR = 2  # days between the two sources' dates of one match
@@ -215,6 +215,7 @@ def _plan(conn, calc):
     """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
     leaves once."""
     plan, unsure = {}, []
+    columns = None
     for pair, doubt in _candidates(conn):
         rule, gone, stays = pair
         if gone.id in plan or stays.id in plan:
@@ -222,6 +223,11 @@ def _plan(conn, calc):
         if rule == TWO_SOURCES:
             gone.details = {}
             conflict = _league_coverage_conflict(conn, gone.rec, stays.rec, plan=gone.details)
+            if not conflict:
+                # Match the locked payload check, including the period of each team's measurements.
+                if columns is None:
+                    columns = _load_core_match_table_cols(conn)
+                conflict = _find_fk_table_conflict(conn, gone.rec[1], gone.id, stays.id, core_table_cols=columns)
             if not conflict:
                 # A collector-only preview cannot clear measurements
                 # or histories it cannot inspect.

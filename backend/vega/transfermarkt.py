@@ -72,7 +72,7 @@ from psycopg.errors import DataError, IntegrityError
 
 from . import match_reports, planner
 from .sources import normalize
-from .sources.player_facts import two_people
+from .sources.player_facts import career_dates, plausible, two_people
 from .sources.tm_history import LEAGUES as TM_LEAGUES
 
 WRITE_REFUSED = (DataError, IntegrityError)  # 59aq: what the base refuses of a unit's write, never a dead reader
@@ -954,7 +954,7 @@ class Reader:
                       SELECT DISTINCT q.club_key AS club, pp.birth_date, {names} AS name FROM core.provider_squads q
                       JOIN clubs c ON c.club = q.club_key
                       JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
-                      WHERE q.provider = 'transfermarkt' AND pp.birth_date IS NOT NULL),
+                      WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND pp.birth_date IS NOT NULL),
                     confirmed AS (SELECT u.player_id FROM played u JOIN core.players p ON p.id = u.player_id
                                   JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date)
                SELECT DISTINCT u.club, p.id, p.birth_date FROM played u JOIN core.players p ON p.id = u.player_id
@@ -979,11 +979,17 @@ class Reader:
         claims = defaultdict(set)
         for club in clubs:
             for key, (player, _) in pick_players(ours[club], theirs[club]).items():
-                if player in doubted and people[key][0] is not None and two_people(doubted[player], people[key][0]):
+                # A second club can support the stored date with a slight discrepancy. Count
+                # every claim before deciding whether the sole claimant is a namesake.
+                if player in doubted:
                     claims[player].add(key)
                     claims[key].add(player)
         proved = {player: next(iter(claims[player])) for player in sorted(doubted) if len(claims[player]) == 1}
-        proved = {player: key for player, key in proved.items() if len(claims[key]) == 1}
+        proved = {player: key for player, key in proved.items()
+                  if len(claims[key]) == 1 and people[key][0] is not None and two_people(doubted[player], people[key][0])}
+        # A replacement must fit the whole career, including clubs without a linked squad.
+        careers = career_dates(self.conn, proved)
+        proved = {player: key for player, key in proved.items() if player in careers and plausible(people[key][0], *careers[player])}
         links = self.conn.execute(
             """SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'transfermarkt'
                AND (provider_key = ANY(%s) OR (is_current AND entity_id = ANY(%s)))""", (list(proved.values()), list(proved))).fetchall()

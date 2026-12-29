@@ -2,6 +2,7 @@
  * Match forecasts and season projections (/api/forecasts/…): what the model built on the
  * clubs' strengths gives for a match still to play, and a league replayed to its end.
  */
+import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
 import { seasonLabel } from "../model.js";
 import {
@@ -104,8 +105,9 @@ export function shareTriplet(home, draw, away, live = false) {
 
 /** True only while a match has not kicked off yet: prevents post-kickoff 404s on /api/forecasts/odds (PL-76). */
 export function isUpcomingForOdds(match, now = Date.now()) {
-  if (!match || match.status !== "not_started") return false;
-  const kickoff = Date.parse(match.timeUtc || "");
+  if (!match || match.status !== "not_started" || withoutResult(match, now))
+    return false;
+  const kickoff = Date.parse(match.timeUtc || match.time_utc || "");
   return !Number.isFinite(kickoff) || kickoff > now;
 }
 

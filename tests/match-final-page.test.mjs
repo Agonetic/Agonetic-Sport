@@ -96,7 +96,7 @@ async function open(t, { endpoints = false, minutes = 113, feed = null, base = b
         return { data: { state: say.base.summaryState || "ready", match: say.base } };
       },
     },
-    "../services/match-preview.js": { useCompetitionTable: () => null, tableRow: () => null, place: String, countdown: () => null },
+    "../services/match-preview.js": { useCompetitionTable: (_, enabled) => (say.preview = enabled, null), tableRow: () => null, place: String, countdown: () => null },
     "../services/match-reserve.js": { holdsOverviewRest: () => false, useHoldWindow: () => false, winProbabilityKey: (id) => "match-win-probability:" + id },
     "../services/match-grades.js": { useMatchGrades: () => new Map(), leadingPlayers: () => [], playerOf: () => null },
     "../services/forecasts.js": { useMatchWinProbability: () => null },
@@ -167,6 +167,7 @@ async function open(t, { endpoints = false, minutes = 113, feed = null, base = b
     },
     note: () => text("scoreboard-shootout"),
     mounts: () => mounts,
+    preview: () => say.preview,
     /** What a visitor sees: the view, the score, the state in words, and the feed's blocks. */
     seen: () => ({
       view: all((e) => e.type?.name === "MatchViewTabs")[0].props.view,
@@ -539,4 +540,11 @@ test("FW2 statistics arrive before a late goal on an open page with no event fee
   assert.ok(page.say.requests.some((s) => s >= 100 && s < 210));
   assert.deepEqual((await page.say.getEvents()).data?.events, [GOAL]);
   assert.equal(page.mounts(), 1);
+});
+
+test("a stale missing result offers context, without pre-match predictions or a countdown", async (t) => {
+  const base = baseOf("not_started", { home: { id: "t_h", name: "Un" }, away: { id: "t_a", name: "Deux" } });
+  const page = await open(t, { minutes: 4 * 24 * 60, base });
+  assert.equal(page.seen().status, "Sans résultat");
+  assert.equal(page.preview(), false);
 });

@@ -391,7 +391,11 @@ export function localizeMatchdaySummary(
   const played = matches.filter(
     (m) => m.status === "finished" || m.finished === true,
   ).length;
-  const coming = matches.filter((m) => !withoutResult(m)).length;
+  const coming = matches.filter(
+    (m) =>
+      (m.status === "not_started" || (!m.status && m.finished !== true)) &&
+      !withoutResult(m),
+  ).length;
   const state =
     played === n
       ? td(pluralKey("match.matchesPlayed", n), { count: n })

@@ -2281,7 +2281,7 @@ sys.exit(0 if (cur_max > (old_stopped + 65.0) or (now_ep - cur_min) >= 120.0) el
   fi
 }
 deploy_api_pkg_and_waf() {
-  local out_dir=$1 zip local_key waf_mode waf_probes local_acl
+  local out_dir=$1 zip local_key waf_mode waf_probes site_origin local_acl
   echo "== 7. Read API package"
   if zip=$(prebuilt_package api); then
     echo "read API package $(basename "$zip"): reused from CI artifact"
@@ -2304,7 +2304,8 @@ deploy_api_pkg_and_waf() {
     echo "== 7b. Web ACL of the distribution (us-east-1, mode ${WAF_MODE:-kept}, probes ${WAF_PROBES:-kept})"
     waf_mode=(); [ -n "${WAF_MODE:-}" ] && waf_mode=(Mode="$WAF_MODE")
     waf_probes=(); [ -n "${WAF_PROBES:-}" ] && waf_probes=(ProbeRules="$WAF_PROBES")
-    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
+    site_origin=$(ssm_value /vega/v2/site-origins); site_origin=${site_origin%%,*}
+    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${site_origin:+SiteOrigin="$site_origin"} ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
     local_acl=$(aws cloudformation describe-stacks --region us-east-1 --stack-name vega-v2-waf \
       --query "Stacks[0].Outputs[?OutputKey=='WebAclArn'].OutputValue" --output text)
   fi

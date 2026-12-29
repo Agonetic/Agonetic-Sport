@@ -15,37 +15,8 @@ Parameters:
     Default: auto
     AllowedValues: ['auto', 'on', 'off']
     Description: >-
-      auto: include the two $1/mo counting probe rules (500 and 3000) in Mode=Count and omit them
+      auto: include the two $1/mo counting probe rules (500 and 20000) in Mode=Count and omit them
       in Mode=Block (GH #191). on: always include probes. off: omit probes.
-  ApiLimit:
-    Type: Number
-    Default: 2500
-    MinValue: 300
-    MaxValue: 2000000000
-    Description: >-
-      Requests to the API (every path but /data/) one address may send in 5 minutes,
-      cache hits included (the web ACL sees every request before the cache).
-  AllLimit:
-    Type: Number
-    Default: 6000
-    MinValue: 1500
-    MaxValue: 2000000000
-    Description: Requests of any path, the image copies included, one address may send in 5 minutes.
-  HeavyLimit:
-    Type: Number
-    Default: 200
-    MinValue: 100
-    MaxValue: 2000000000
-    Description: >-
-      Whole selections of players (whole=1, about 1.4 MB each on the wire) one address may read in 5 minutes.
-  PassLimit:
-    Type: Number
-    Default: 600
-    MinValue: 300
-    MaxValue: 2000000000
-    Description: >-
-      Requests one account's pass may send in 10 minutes, whatever the addresses (the site sends a pass with
-      a reserved read only). Over it: 429 in both modes.
   RetryAfterSeconds:
     Type: Number
     Default: 60
@@ -66,6 +37,11 @@ Parameters:
     Default: ''
     AllowedPattern: '([A-Za-z0-9_-]{32,128})?'
     Description: The key being replaced, accepted too while the site moves to the new one; empty otherwise.
+  SiteOrigin:
+    Type: String
+    Default: https://app.agonetic.com
+    AllowedPattern: '(https://[a-z0-9.-]+|http://localhost:[0-9]+)'
+    Description: The site's address (the first of SSM /vega/v2/site-origins), which a browser sends as Origin with every read its pages make.
 Rules:
   CloudFrontScope:
     Assertions:
@@ -90,12 +66,19 @@ Resources:
         rate-limited:
           ContentType: APPLICATION_JSON
           Content: '{"ok":false,"available":false,"error":{"code":"RATE_LIMITED","message":"Trop de requêtes. Réessayez dans un instant.","retry":true}}'
-      # Rules in order: the two probes only ever count (they bracket ApiLimit, to choose
+      # Many people share one address: a school, a train, a mobile network. A first visit is some 150 image
+      # copies and 35 reads (measured 28 December 2026), so the two limits by address hold about 300 new visitors
+      # in 5 minutes, and what no page of the site sends has a low limit of its own (vega-v2-outside-per-ip).
+      # The limits are written in the rules, not as parameters: a deploy keeps a parameter's previous value, and
+      # a new default would never reach the stack.
+      # Rules in order: the two probes only ever count (they bracket the limit of the reads, to choose
       # it on a week of real traffic; omitted automatically in Mode=Block or ProbeRules=off, GH #191),
       # then the limits Mode sets. Each of these counts the requests of one address (the viewer's,
       # as CloudFront sees it: never a header the viewer writes) over the last 5 minutes.
-      # vega-v2-api-per-pass counts an account's: the front gives an account one and the same pass for ten
-      # minutes (backend/account/src/pass.mjs, passTimes). A made-up pass counts apart, and EdgeGate refuses it.
+      # vega-v2-api-per-ip: every path but /data/, cache hits included (the web ACL sees every request before
+      # the cache). vega-v2-all-per-ip: every path, the image copies included.
+      # vega-v2-api-per-pass counts an account's over 10 minutes: the front gives an account one and the same pass
+      # for ten minutes (backend/account/src/pass.mjs, passTimes). A made-up pass counts apart, and EdgeGate refuses it.
       # SiteKeyExempt: the requests that carry the site's key are left out of every count, when a key is set.
       Rules:
         - !If
@@ -126,12 +109,12 @@ Resources:
           - !Ref 'AWS::NoValue'
         - !If
           - IncludeProbes
-          - Name: vega-v2-api-probe-3000
+          - Name: vega-v2-api-probe-20000
             Priority: 1
             Action: {Count: {}}
             Statement:
               RateBasedStatement:
-                Limit: 3000
+                Limit: 20000
                 EvaluationWindowSec: 300
                 AggregateKeyType: IP
                 ScopeDownStatement: !If
@@ -148,7 +131,7 @@ Resources:
                                     - ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref PreviousSiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}
                               - {ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}}
                   - NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}}
-            VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: vega-v2-api-probe-3000}
+            VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: vega-v2-api-probe-20000}
           - !Ref 'AWS::NoValue'
         - Name: vega-v2-api-per-ip
           Priority: 2
@@ -166,7 +149,7 @@ Resources:
             - Count: {}
           Statement:
             RateBasedStatement:
-              Limit: !Ref ApiLimit
+              Limit: 12000
               EvaluationWindowSec: 300
               AggregateKeyType: IP
               ScopeDownStatement: !If
@@ -200,7 +183,7 @@ Resources:
             - Count: {}
           Statement:
             RateBasedStatement:
-              Limit: !Ref AllLimit
+              Limit: 60000
               EvaluationWindowSec: 300
               AggregateKeyType: IP
               ScopeDownStatement: !If
@@ -229,7 +212,7 @@ Resources:
                   - {Name: Access-Control-Expose-Headers, Value: Retry-After}
           Statement:
             RateBasedStatement:
-              Limit: !Ref PassLimit
+              Limit: 600
               EvaluationWindowSec: 600
               AggregateKeyType: CUSTOM_KEYS
               CustomKeys:
@@ -237,8 +220,8 @@ Resources:
               ScopeDownStatement:
                 SizeConstraintStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-pass}}, ComparisonOperator: GT, Size: 0, TextTransformations: [{Priority: 0, Type: NONE}]}
           VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: vega-v2-api-per-pass}
-        # The one read whose answer is large: a whole selection of players. At 2 500 in five minutes one
-        # address could take a terabyte a day; the pages ask for a few of them each.
+        # The one read whose answer is large (up to 1.4 MB): a whole selection of players. Under the limit of the
+        # other reads one address could take terabytes a day; the pages ask for a few of them each.
         - Name: vega-v2-heavy-per-ip
           Priority: 5
           Action: !If
@@ -255,7 +238,7 @@ Resources:
             - Count: {}
           Statement:
             RateBasedStatement:
-              Limit: !Ref HeavyLimit
+              Limit: 600
               EvaluationWindowSec: 300
               AggregateKeyType: IP
               ScopeDownStatement: !If
@@ -273,11 +256,69 @@ Resources:
                             - {ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}}
                 - {ByteMatchStatement: {FieldToMatch: {QueryString: {}}, PositionalConstraint: CONTAINS, SearchString: whole=, TextTransformations: [{Priority: 0, Type: URL_DECODE}]}}
           VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: vega-v2-heavy-per-ip}
+        # What no page of the site sends: anything from a server host, a read without the site's Origin, an
+        # image without the Sec-Fetch-Site every browser adds (Safari since 16.4). Scripts keep a limit of their
+        # own, so that the two above can hold a crowd. The list names server hosts only: never Cloudflare, Akamai
+        # or Fastly (Apple's Private Relay, WARP) nor the networks of VPN services, which carry real visitors.
+        - Name: vega-v2-outside-per-ip
+          Priority: 6
+          Action: !If
+            - Blocking
+            - Block:
+                CustomResponse:
+                  ResponseCode: 429
+                  CustomResponseBodyKey: rate-limited
+                  ResponseHeaders:
+                    - {Name: Retry-After, Value: !Ref RetryAfterSeconds}
+                    - {Name: Cache-Control, Value: no-store}
+                    - {Name: Access-Control-Allow-Origin, Value: '*'}
+                    - {Name: Access-Control-Expose-Headers, Value: Retry-After}
+            - Count: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 3000
+              EvaluationWindowSec: 300
+              AggregateKeyType: IP
+              ScopeDownStatement: !If
+                - HasSiteKey  # SiteKeyExempt
+                - AndStatement:
+                    Statements:
+                      - NotStatement:
+                          Statement: !If
+                              - HasPreviousSiteKey
+                              - OrStatement:
+                                  Statements:
+                                    - ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}
+                                    - ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref PreviousSiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}
+                              - {ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: x-vega-edge-key}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteKey, TextTransformations: [{Priority: 0, Type: NONE}]}}
+                      - OrStatement:
+                          Statements:
+                            - AsnMatchStatement: {AsnList: [16509, 14618, 8987, 396982, 15169, 8075, 16276, 24940, 213230, 212317, 14061, 63949, 20473, 51167, 40021, 12876, 31898, 45102, 37963, 132203, 45090, 136907, 8560, 47583, 60781, 28753, 30633, 197540, 40509]}
+                            - AndStatement:
+                                Statements:
+                                  - NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+                                  - NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: origin}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteOrigin, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+                            - AndStatement:
+                                Statements:
+                                  - {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}
+                                  - NotStatement: {Statement: {SizeConstraintStatement: {FieldToMatch: {SingleHeader: {Name: sec-fetch-site}}, ComparisonOperator: GT, Size: 0, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+                - OrStatement:
+                    Statements:
+                      - AsnMatchStatement: {AsnList: [16509, 14618, 8987, 396982, 15169, 8075, 16276, 24940, 213230, 212317, 14061, 63949, 20473, 51167, 40021, 12876, 31898, 45102, 37963, 132203, 45090, 136907, 8560, 47583, 60781, 28753, 30633, 197540, 40509]}
+                      - AndStatement:
+                          Statements:
+                            - NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+                            - NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: origin}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteOrigin, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+                      - AndStatement:
+                          Statements:
+                            - {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}
+                            - NotStatement: {Statement: {SizeConstraintStatement: {FieldToMatch: {SingleHeader: {Name: sec-fetch-site}}, ComparisonOperator: GT, Size: 0, TextTransformations: [{Priority: 0, Type: NONE}]}}}
+          VisibilityConfig: {SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: vega-v2-outside-per-ip}
         # The cut-off: it counts every request but the site's own, and refuses none. The spend guard
         # (guard.yaml) turns its action into a 429 while the traffic of the day would run up the bill,
         # then back. A deploy that rewrites this web ACL opens it; the guard closes it again in a minute.
         - Name: vega-v2-shutoff
-          Priority: 6
+          Priority: 7
           Action: {Count: {}}
           Statement: !If
             - HasSiteKey

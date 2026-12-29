@@ -328,18 +328,19 @@ Until VI-35 the distribution had no web ACL: one address asking reads the cache 
 | Rule | Counts | Limit | Action |
 |---|---|---|---|
 | `vega-v2-api-probe-500` | every path but `/data/` (present when `ProbeRules=on`, or `ProbeRules=auto` and `Mode=Count`) | 500 | count, always |
-| `vega-v2-api-probe-3000` | every path but `/data/` (present when `ProbeRules=on`, or `ProbeRules=auto` and `Mode=Count`) | 3000 | count, always |
-| `vega-v2-api-per-ip` | every path but `/data/` | `ApiLimit` (2500) | `Mode` |
-| `vega-v2-all-per-ip` | every path, image copies included | `AllLimit` (6000) | `Mode` |
-| `vega-v2-api-per-pass` | the requests that carry an account's pass, by pass and over 10 minutes, whatever the addresses | `PassLimit` (600) | block, always |
-| `vega-v2-heavy-per-ip` | the whole selections of players (`whole=`, about 1.4 MB each) | `HeavyLimit` (200) | `Mode` |
+| `vega-v2-api-probe-20000` | every path but `/data/` (present when `ProbeRules=on`, or `ProbeRules=auto` and `Mode=Count`) | 20000 | count, always |
+| `vega-v2-api-per-ip` | every path but `/data/` | 12000 | `Mode` |
+| `vega-v2-all-per-ip` | every path, image copies included | 60000 | `Mode` |
+| `vega-v2-api-per-pass` | the requests that carry an account's pass, by pass and over 10 minutes, whatever the addresses | 600 | block, always |
+| `vega-v2-heavy-per-ip` | the whole selections of players (`whole=`, up to 1.4 MB each) | 600 | `Mode` |
+| `vega-v2-outside-per-ip` | what no page of the site sends (below), image copies included | 3000 | `Mode` |
 | `vega-v2-shutoff` | every request but the site's own | none | count; the spend guard turns it into a 429 (above) |
 
 The rule per pass bounds what one subscriber can copy: an account holds one and the same pass for ten minutes (`backend/account/src/pass.mjs`), and the site sends it with the reserved reads only. Like the others it exists only with the web ACL (SSM `/vega/v2/waf-deploy`).
 
 `Mode=Count` (the first week, November 2026) only counts the requests over a limit; `Mode=Block` (the default since 28 December 2026, before the public launch) answers them `429` (JSON `RATE_LIMITED`, `Retry-After: 60`, open CORS, `no-store`) until the address's rate falls back under the limit (usually within 30 s of that). The site's clients do not retry an answer that asks for more than 2 s.
 
-**Probe rules (GH #191 / C7).** `ProbeRules` (`auto`, `on`, `off`; default `auto`) controls whether `vega-v2-api-probe-500` and `vega-v2-api-probe-3000` ($1/mo each) exist in the Web ACL. Under `ProbeRules=auto`, they are kept in `Mode=Count` and removed automatically as soon as `Mode=Block` is enabled (-$2/mo). Observed 7-day counts in `Mode=Count` (24 November – 1 December 2026, ~325k allowed): `probe-500` 22,630, `api-per-ip` (1500) 6,229, `all-per-ip` (6000) 5,418, `probe-3000` 0. To remove the probe rules immediately while staying in `Mode=Count` (or via `WAF_PROBES=off` in `deploy.sh`):
+**Probe rules (GH #191 / C7).** `ProbeRules` (`auto`, `on`, `off`; default `auto`) controls whether `vega-v2-api-probe-500` and `vega-v2-api-probe-20000` ($1/mo each) exist in the Web ACL. Under `ProbeRules=auto`, they are kept in `Mode=Count` and removed automatically as soon as `Mode=Block` is enabled (-$2/mo). Observed 7-day counts in `Mode=Count` (24 November – 1 December 2026, ~325k allowed): `probe-500` 22,630, `api-per-ip` (1500) 6,229, `all-per-ip` (6000) 5,418, `probe-3000` 0. To remove the probe rules immediately while staying in `Mode=Count` (or via `WAF_PROBES=off` in `deploy.sh`):
 
 ```sh
 aws cloudformation deploy --region us-east-1 --stack-name vega-v2-waf --template-file infra/aws/waf.yaml --no-fail-on-empty-changeset --parameter-overrides ProbeRules=off
@@ -361,7 +362,7 @@ aws cloudformation deploy --region us-east-1 --stack-name vega-v2-waf --template
 **Reading the counts.** Metrics are in CloudWatch, us-east-1, namespace `AWS/WAFV2`, dimensions `WebACL=vega-v2-api` and `Rule=<rule>` (`aws cloudwatch list-metrics --region us-east-1 --namespace AWS/WAFV2` lists them): `CountedRequests` in count mode, `BlockedRequests` in block mode, `AllowedRequests` on the rule `ALL`. A week's requests over each limit:
 
 ```sh
-for rule in vega-v2-api-probe-500 vega-v2-api-per-ip vega-v2-api-probe-3000 vega-v2-all-per-ip; do
+for rule in vega-v2-api-probe-500 vega-v2-api-per-ip vega-v2-api-probe-20000 vega-v2-all-per-ip; do
   echo "$rule $(aws cloudwatch get-metric-statistics --region us-east-1 --namespace AWS/WAFV2 --metric-name CountedRequests \
     --dimensions Name=WebACL,Value=vega-v2-api Name=Rule,Value=$rule --start-time "$(date -u -d '-7 days' +%FT%TZ)" \
     --end-time "$(date -u +%FT%TZ)" --period 604800 --statistics Sum --query 'Datapoints[0].Sum' --output text)"
@@ -377,7 +378,15 @@ aws wafv2 get-sampled-requests --region us-east-1 --scope CLOUDFRONT --web-acl-a
   --rule-metric-name vega-v2-api-per-ip --time-window StartTime=$(date -u -d '-3 hours' +%s),EndTime=$(date -u +%s) --max-items 500
 ```
 
-**Choosing the limit.** A page asks the API about 10 to 75 times when cold (its reads, plus one `/api/assets` per image not yet resolved; the copies under `/data/` are not counted), far less once the browser holds the images (a day). 2500 in 5 minutes is some thirty cold heavy pages; it was 1500 until the public launch, raised for the people who share a mobile network's address. After a week in count mode: if `vega-v2-api-per-ip` counted nothing from people (samples: browser user agents, home or mobile networks), keep it and block; if it did, raise `ApiLimit` above them (`vega-v2-api-probe-3000` says whether 3000 would do). `vega-v2-api-probe-500` says how close ordinary visitors come. A change of a limit resets the counts for up to a minute.
+**People who share an address, and scripts.** A school, a train or a mobile network shows one address for everyone behind it. Until 29 December 2026 one address had 2500 reads and 6000 requests in 5 minutes: about 40 first visits, since a visit is some 35 reads and 150 image copies (28 December 2026; far less once the browser holds the images, a day). Now the limits by address hold about 300 first visits in 5 minutes, and `vega-v2-outside-per-ip` keeps a low one for what no page of the site sends:
+
+- any request from a server host (`AsnMatchStatement`: AWS, Google Cloud, Azure, OVH, Hetzner…). Never put in that list a network of real visitors: Cloudflare, Akamai and Fastly (Apple's Private Relay, WARP), VPN services;
+- a read (outside `/data/`) whose `Origin` is not the site's (`SiteOrigin`, the first of SSM `/vega/v2/site-origins`): a browser sends it with every read a page makes;
+- an image copy without `Sec-Fetch-Site`, which every browser adds (Safari since 16.4; older ones share the low limit).
+
+The limits by address and the spend guard hold for everything, whatever a request looks like. Counting by device (JA4 fingerprint, user agent) was left out: half of a school's phones look the same.
+
+**Changing a limit.** The limits are written in the rules of `waf.yaml`, not as parameters: `aws cloudformation deploy` keeps a parameter's previous value, so a new default would never reach the stack. Change them there, with their test (`backend/tests/test_api_rate_limit.py`), then deploy `api`. People refused show as `BlockedRequests` of `vega-v2-api-per-ip` or `vega-v2-all-per-ip` (below: who, and what they asked). A change of a limit resets the counts for up to a minute.
 
 **Blocking, and back.** Block (only this stack changes; the next `deploy.sh` keeps it):
 
@@ -396,7 +405,7 @@ aws cloudformation update-stack --stack-name vega-v2-api --use-previous-template
 
 The end-to-end check, once blocking is on (from a workstation: it gets that address limited for a few minutes): `CONFIRM_RATE_LIMIT_E2E=1 VEGA_API_EDGE_KEY=<SSM value> node tests/e2e/rate-limit.e2e.mjs https://dngp6kh9jx2bl.cloudfront.net <evidence dir>`.
 
-Cost: $5 a month for the web ACL, $1 per active rule (5 in `Mode=Block`, 7 with the probes), $0.60 per million requests inspected, cache hits included.
+Cost: $5 a month for the web ACL, $1 per active rule (6 in `Mode=Block`, 8 with the probes), $0.60 per million requests inspected, cache hits included.
 <!-- END VI-35 web ACL -->
 
 ### Import test: one full season and one archive season
@@ -620,7 +629,7 @@ The base (`vega-football-db-postgres`) was filled from the sources themselves; t
 | Secrets Manager (managed master secret) | $0.40 |
 | Fargate ARM 0.5 vCPU / 4 GB, always on (the worker; 0.25 vCPU / 2 GB and ~$11 until 2026-11-13) | ~$22 |
 | Public IPv4 of the worker task | ~$3.6 |
-| AWS WAF (`vega-v2-waf` in `us-east-1`, Web ACL + 5 rules) | ~$10 + $0.60 per million requests |
+| AWS WAF (`vega-v2-waf` in `us-east-1`, Web ACL + 6 rules) | ~$11 + $0.60 per million requests |
 | Spend guard (`vega-v2-guard`) | ~$1 |
 | Route 53 external health check (`vega-v2-alerts-edge`) | ~$1.5–2.75 |
 | ECR (~150 MB arm64 image), CloudWatch Logs (JSON `SystemLogLevel: WARN`), Lambda, CloudFront, S3 | usage-based, ~$3–6 |
@@ -630,7 +639,7 @@ The base (`vega-football-db-postgres`) was filled from the sources themselves; t
 
 Notes (GH #167, #185–#189, #191, #193):
 - The backfill service (`vega-v2-backfill`, 1 vCPU / 2 GB, ~$1/day + public IPv4 while running) stays at `BackfillDesiredCount=0` once history is collected; Fargate Spot supports ARM64 (since September 2024) for interruptible burst/backfill/scheduled tasks (note for W11 / `#167`: splitting heavy daily compute out of the always-on worker lowers steady-state memory, and attaching `FARGATE_SPOT` capacity providers to the `vega-v2` ECS cluster requires adding `ecs:PutClusterCapacityProviders` to `deploy-roles.yaml` from the owner's Mac first).
-- AWS WAF (`#191`) drops `vega-v2-api-probe-500` and `vega-v2-api-probe-3000` automatically once `Mode=Block` (`ProbeRules=auto`) or immediately with `ProbeRules=off`, reducing the fixed cost by $2/month.
+- AWS WAF (`#191`) drops `vega-v2-api-probe-500` and `vega-v2-api-probe-20000` automatically once `Mode=Block` (`ProbeRules=auto`) or immediately with `ProbeRules=off`, reducing the fixed cost by $2/month.
 - `db.t4g` instances run in Unlimited burst mode ($0.075/vCPU-h above baseline, watched by `vega-v2-db-cpu-credits` and `vega-v2-db-cpu-surplus`) and are **not eligible** for AWS Database Savings Plans: once launch sizing (`#186`, e.g. `db.t4g.medium`, `db.t4g.large`, or `db.m7g.large`) is settled, use a 1-year RDS Reserved Instance (`#189`, −30 to −40 %) for `t4g` or evaluate Compute Savings Plans for Fargate/Lambda.
 - No NAT gateway, load balancer, or provisioned concurrency. No orphaned `statarena-*` snapshots, ECR repos, or Lambda log groups remain.
 

@@ -152,3 +152,12 @@ test("ranking never reapplies a recorded sanction, or invents one for the follow
   assert.equal(await points(sample.records.map((r) => r.id === id ? { ...r, points: -57 } : r)), -57);
   assert.equal(await points(sample.records.map((r) => ({ ...r, season: "2030/2031" }))), 6);
 });
+
+test("an archive without a scored calendar keeps the stored group response unchanged", async () => {
+  const sample = edition("Austria 2021");
+  const expected = await get({ ...sample, records: sample.records.map((r) => ({ ...r, is_current: true })) });
+  for (const fixtures of [[], sample.fixtures.map((f) => ({ ...f, status: "not_started", score_home: null, score_away: null }))]) {
+    const stored = await get({ ...sample, fixtures });
+    assert.deepEqual(stored, expected);
+  }
+});

@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { playedInGroups, groupTables } from "../group-tables.mjs";
-import { SPLIT_LEAGUES, splitTables } from "../split-tables.mjs";
+import { SPLIT_LEAGUES, settled, splitTables } from "../split-tables.mjs";
 import { checkedGoals, historicalTable } from "../standings-history.mjs";
 
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -144,7 +144,10 @@ export async function standingsBody(read, competition, season) {
   }
   if (rows[0].is_current) return body;
   if (playedInGroups(competition, edition)) {
-    const grouped = groupTables(competition, edition, await fixtures(), new Set(rows.map((r) => r.id)));
+    const matches = await fixtures();
+    // Older archives can carry a table alone. No scored calendar is not a partial group.
+    if (!matches.some(settled)) return body;
+    const grouped = groupTables(competition, edition, matches, new Set(rows.map((r) => r.id)));
     if (grouped) return { ...body, format: "split", tables: grouped };
     // Ecuador formerly played two single round-robins without the present groups.
     if (competition !== "l_1dmt9H" || Number(String(edition).slice(0, 4)) >= 2025)

@@ -1,4 +1,4 @@
-// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-12).
+// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-13).
 // Written before the code: on main, a page made again during an outage came without its data, and was kept so.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ const { workUnitAsyncStorage } =
   await import("../dashboard/node_modules/next/dist/server/app-render/work-unit-async-storage.external.js");
 const { unstable_cache } =
   await import("../dashboard/node_modules/next/cache.js");
-const { KEPT_GRACE_MS, pageReader, pageReads } =
+const { KEPT_GRACE_MS, pageReader, pageReads, readBeside } =
   await import("../dashboard/frontend/src/server/page-read.js");
 const { runWithDeadline } =
   await import("../dashboard/frontend/src/server/bootstrap-deadline.js");
@@ -25,18 +25,27 @@ const { prepareHomeBootstrap } =
 
 const ORIGIN = "https://api.test";
 
-/** Next's own `unstable_cache`, as a static page being made runs it, over a store kept from one making to the next. */
-function site() {
+/**
+ * Next's own `unstable_cache`, as a static page being made runs it, over a store kept from one making to the next.
+ * `answersIn(n)`: how long the store takes for the nth question of a making. `hosted`: it says itself that an answer is
+ * old, once its own time is past, as the hosting's does.
+ */
+function site({ answersIn, hosted } = {}) {
   const store = new Map();
-  let clock = 0;
+  let clock = 0,
+    questions = 0;
   const incrementalCache = {
     generateSimpleCacheKey: async (key) => key,
     get: async (key, { revalidate }) => {
       const entry = store.get(key);
+      if (answersIn)
+        await new Promise((done) => setTimeout(done, answersIn(questions++)));
       return (
         entry && {
           value: entry.value,
-          isStale: clock - entry.at > revalidate * 1000,
+          isStale:
+            clock - entry.at >
+            (hosted ? entry.value.revalidate : revalidate) * 1000,
         }
       );
     },
@@ -48,6 +57,7 @@ function site() {
     later: (ms) => (clock += ms),
     make: async (work) => {
       const page = { incrementalCache, route: "/loc/[lang]/matchs/e/[id]" };
+      questions = 0;
       const made = await workAsyncStorage.run(page, () =>
         workUnitAsyncStorage.run(
           { type: "prerender-legacy", revalidate: 300, tags: null },
@@ -386,20 +396,89 @@ test("KP-12: the key names the address and the format, never the code, whose let
   );
 });
 
-test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
-  const next = site(), then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
-  const read = reader({
-    keep: (ask, key, options) => unstable_cache(async () => ({ ...await ask(), at: then }), key, options),
+test("KP-13: a look at what is kept never stands for its renewal, whichever of the two the store answers first", async (t) => {
+  const HOUR = 3600_000;
+  const READ = {
+    waitMs: 60,
+    bareMs: 400,
+    budgetMs: 500,
+    keptS: 3600,
+    revalidate: 300,
+  };
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-29T12:00Z"),
   });
-  const marked = async (response) => withApi(response, () => next.make(async () => {
-    const seen = [];
-    const page = pageReads(read, Date.now());
-    for (const suffix of ["age", "date", "neither"])
-      await page.read("/api/" + suffix, { onReadAt: (at) => seen.push(at) });
-    return seen;
-  }));
-  const first = await marked((url) => Response.json({ n: 1 }, { headers: url.endsWith("/age")
-    ? { age: "3600" } : url.endsWith("/date") ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" } : {} }));
+  // `now`: made for the first time since a publication, a page uses what is kept at once.
+  for (const now of [false, true])
+    for (const readFirst of [true, false]) {
+      const next = site({
+        hosted: true,
+        answersIn: (n) => ((n === 0) === readFirst ? 0 : 20),
+      });
+      const page = (answer, options) =>
+        withApi(answer, () =>
+          next.make(() => readBeside(reader(), "/api/x", READ)(options)),
+        );
+      const later = (ms) => {
+        next.later(ms);
+        t.mock.timers.tick(ms);
+      };
+      const says = `now ${now}, the read first ${readFirst}`;
+      await page(() => Response.json({ n: 1 }));
+      // Older than a page may use: only its renewal gives the page its content back.
+      later(2 * HOUR);
+      assert.deepEqual(
+        await page(() => Response.json({ n: 2 }), { now }),
+        { n: 2 },
+        says,
+      );
+      // Two makings on, a page made while the API is down has it.
+      later(HOUR / 4);
+      await page(() => Response.json({ n: 3 }));
+      later(HOUR / 4);
+      await page(() => Response.json({ n: 4 }));
+      later(HOUR / 4);
+      const down = await page(DOWN, { now });
+      assert.ok(down?.n >= 3, `${says}: ${JSON.stringify(down)}`);
+    }
+});
+
+test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
+  const next = site(),
+    then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
+  const read = reader({
+    keep: (ask, key, options) =>
+      unstable_cache(
+        async () => ({ ...(await ask()), at: then }),
+        key,
+        options,
+      ),
+  });
+  const marked = async (response) =>
+    withApi(response, () =>
+      next.make(async () => {
+        const seen = [];
+        const page = pageReads(read, Date.now());
+        for (const suffix of ["age", "date", "neither"])
+          await page.read("/api/" + suffix, {
+            onReadAt: (at) => seen.push(at),
+          });
+        return seen;
+      }),
+    );
+  const first = await marked((url) =>
+    Response.json(
+      { n: 1 },
+      {
+        headers: url.endsWith("/age")
+          ? { age: "3600" }
+          : url.endsWith("/date")
+            ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" }
+            : {},
+      },
+    ),
+  );
   assert.deepEqual(first, [then - 3600_000, then - 86_400_000, then]);
   assert.deepEqual(await marked(DOWN), first);
   next.later(61_000);

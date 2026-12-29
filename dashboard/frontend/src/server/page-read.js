@@ -1,7 +1,7 @@
 /**
  * The API reads of the pages the server draws (entity-, home- and directory-bootstrap.js), kept between two makings
  * of a page: a failure of the API gives back its last answer, where the page used to be made again without its data and
- * served empty to everyone, even after the API was back (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-12).
+ * served empty to everyone, even after the API was back (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-13).
  *
  * `unstable_cache` rather than `fetch`'s own cache: both renew an old answer while a static page is made, but only the
  * first falls back on the one it had when the renewal throws.
@@ -76,6 +76,7 @@ export function readBeside(
   let answer, readAt;
   const read = fetchJson(path, {
     signal: AbortSignal.timeout(budgetMs),
+    last: true,
     ...(revalidate && { revalidate }),
     onKept: (at) => {
       readAt = at;
@@ -89,11 +90,11 @@ export function readBeside(
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const late = delay(waitMs);
   const tooLate = delay(bareMs);
-  const kept = fetchJson.kept?.(path, keptS);
   return async ({ now = false } = {}) => {
     if (!now) await Promise.race([read, late]);
     if (answer !== undefined) return answer;
-    const last = await kept;
+    // Only when it is needed: the last answer is not renewed in a page that looked at it (KP-13).
+    const last = await fetchJson.kept?.(path, keptS);
     if (last === undefined) await Promise.race([read, tooLate]);
     if (answer !== undefined) return answer;
     finishAfterPage(read);
@@ -125,14 +126,14 @@ export async function madeBefore(
 }
 
 /**
- * A page's reader: `(path, { revalidate, signal, onHeaders, onKept })` gives the answer's body, or null on a 404.
+ * A page's reader: `(path, { revalidate, signal, onHeaders, onKept, last })` gives the answer's body, or null on a 404.
  * Another refusal, or a failure with nothing kept, throws.
  *
  * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
  * read at `at`; the page must not pass it off as new.
  *
- * `kept(path, maxAge)`: the body of the last answer, `maxAge` seconds old at most, without asking the API; undefined
- * without one.
+ * `kept(path, maxAge)`: the body of the last answer of a read with `last`, `maxAge` seconds old at most, without asking
+ * the API; undefined without one.
  */
 export function pageReader({
   origin,
@@ -144,9 +145,13 @@ export function pageReader({
   // The key holds the format of what `ask` gives (another list of fields, another number) and the address, never the
   // server's own key to the API.
   const keyOf = (url) => ["page-1", url];
+  // Next renews an answer once in a page, with whoever comes first. The hosting says it is old once its time is past, also
+  // to one who takes it at any age: a look at what is kept, which has nothing to renew it with, then stood for its
+  // renewal, page after page. The look has its own copy, and the read's answer is always renewed (KP-13).
+  const lastOf = (url) => ["page-last-1", url];
   async function read(
     path,
-    { revalidate = usual, signal, onHeaders, onKept } = {},
+    { revalidate = usual, signal, onHeaders, onKept, last } = {},
   ) {
     const init = {
       headers: { Accept: "application/json", ...headers() },
@@ -159,6 +164,14 @@ export function pageReader({
       { revalidate },
     )();
     if (Date.now() - answer.at > revalidate * 1000) onKept?.(answer.at);
+    else if (last)
+      finishAfterPage(
+        keep(
+          named(async () => answer),
+          lastOf(url),
+          { revalidate },
+        )().catch(() => null),
+      );
     if (answer.status === 404) return null;
     if (answer.status >= 300)
       throw new Error(`Initial data refused (${answer.status})`);
@@ -176,7 +189,7 @@ export function pageReader({
     // Without one, the refusal is not kept: the next read asks.
     const answer = await keep(
       named(() => Promise.reject(new Error("Nothing kept"))),
-      keyOf(origin + path),
+      lastOf(origin + path),
       { revalidate: false },
     )().catch(() => null);
     return answer && Date.now() - answer.at <= maxAge * 1000

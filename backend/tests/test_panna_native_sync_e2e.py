@@ -68,6 +68,8 @@ AUDIT = ["--mode", "native-identity-audit"]
 REPLAY = ["--mode", "native-identity-replay"]
 BASELINE = ["--mode", "identity-baseline"]
 VERIFY = ["--mode", "identity-verify"]
+# These seal the reference themselves, once their matches are in it.
+SEALED_LATER = ("test_a_cup_tie_whose_club_played_another_that_day_goes_and_does_not_come_back",)
 HEALTHY = dict(status="ok", schema_ready=True, registry_ready=True, memberships=1, clubs=1,
                linked_players=1, linked_clubs=1, lineup_confirmed=1, tm_confirmed=0,
                candidates=0, conflicts=0, unresolved=0, observed_at="2026-11-28T14:20:00Z")
@@ -197,10 +199,13 @@ class NativeSync(unittest.TestCase):
         team = self.db.execute("INSERT INTO core.teams(name) VALUES ('Fixture club') RETURNING id").fetchone()[0]
         self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
                             VALUES ('team','opta','fixture_team',%s)""", (team,))
-        if self._testMethodName != "test_missing_baseline_blocks_import":
-            self.assertEqual(self.invoke(BASELINE), 0)
-            self.assertTrue(self.summary["ok"])
-            self.assertEqual(self.markers, [])
+        if self._testMethodName not in ("test_missing_baseline_blocks_import", *SEALED_LATER):
+            self.seal()
+
+    def seal(self):
+        self.assertEqual(self.invoke(BASELINE), 0)
+        self.assertTrue(self.summary["ok"])
+        self.assertEqual(self.markers, [])
 
     def invoke(self, args=SCHEDULED, *, collect=False):
         buf = io.StringIO()
@@ -700,6 +705,8 @@ class NativeSync(unittest.TestCase):
         self.load_facts()
         kept = {"drawn", "cancelled", "both", "yesterday", "alone", "friendly", "league"}
         self.assertEqual({key for key in kept if self._match(key)}, kept)
+        # They were in the base when the reference was sealed, as in production.
+        self.seal()
         # PitchAPI has this one too: Opta's list alone does not say that it is not to be played.
         self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_BOTHXX',%s)", (self._match("both")[0],))
         played = [fixture("sava", "Sava", "Trzic", "Played", ("9", "1")), fixture("rence", "Rence", "Tolmin", "Played", ("0", "2")),
@@ -721,9 +728,34 @@ class NativeSync(unittest.TestCase):
         # The source keeps them in its list: they are not created again the next night.
         rows = "SELECT xmin::text,* FROM core.matches ORDER BY id"
         before = self.db.execute(rows).fetchall()
-        sync._set_state(self.db, self.assets[name], "error")
-        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        # Nor does the import stop on their keys, gone on purpose (28 December 2026, 22:00 UTC: nothing was loaded, opta_keys_lost 2).
+        self.assertEqual(self._import_again(name), (0, 0))
         self.assertEqual(self.db.execute(rows).fetchall(), before)
+        recorded = "SELECT provider_key, entity_id, is_current FROM ops.identity_corrections ORDER BY 1"
+        self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
+        # The two of production left before the removal recorded it: migration 287 does, and nothing but these two.
+        record = next((Path(__file__).parents[1] / "sql").glob("*_replaced_ties_recorded.sql")).read_text()
+        self.assertIn("(792175,792187)", record)
+        self.db.execute("DELETE FROM ops.identity_corrections")
+        self.assertEqual(self._import_again(name), (1, 2))
+        for _ in range(2):
+            self.db.execute(record.replace("(792175,792187)", f"({gone[0]},{gone[1]})"))
+            self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
+        self.assertEqual(self._import_again(name), (0, 0))
+        # Given another day by the source, a tie removed does not come back, and does not stop the import either.
+        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=9)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
+        self.assertEqual(self._import_again(name), (0, 0))
+        self.assertEqual((self._match("drawn"), self._match("new")[1:]), (None, ("finished", 2, 0)))
+        # A key that goes with no command still stops it.
+        self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='alone'")
+        self.assertEqual(self._import_again(name), (1, 1))
+
+    def _import_again(self, name):
+        """The night after, with one file to read again: the exit code, and the sealed Opta keys that the import's own check misses."""
+        sync._set_state(self.db, self.assets[name], "error")
+        code = self.invoke(collect=True)
+        check = next(r for r in self.records if r.get("event", "").startswith("native_identity_guard"))
+        return code, check["opta_keys_lost"]
 
     def test_wait_for_independent_name_on_unchanged_fixtures(self):
         # A display spelling cannot authorize a club. A later source

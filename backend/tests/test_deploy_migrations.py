@@ -276,6 +276,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "284_joined_leagues_recorded.sql",
          # 285 adds ops.missing_match_data (-- vega:brief-lock); 286 writes the last six months' refusals there (-- vega:online).
          "285_missing_match_data.sql", "286_missing_match_data_past.sql",
+         # 287 records why the Opta keys of two removed cup ties are gone (-- vega:online).
+         "287_replaced_ties_recorded.sql",
          # 288 makes the ones 286 only wrote down due once (-- vega:online).
          "288_missing_match_data_asked_late.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no

@@ -140,8 +140,11 @@ export function boardMoments(
   return moments.sort((a, b) => a.at - b.at);
 }
 
-export const boardEnd = (moments, extra) =>
-  Math.max(extra ? 120 : 90, ...moments.map((m) => m.at)) + 0.6;
+export const boardEnd = (moments, extra) => {
+  const last = Math.max(extra ? 120 : 90, ...moments.map((m) => m.at));
+  // Match the slider's 0.05-minute steps. A max just below 91.2 stops the browser at 91.15.
+  return Math.round((last + 0.6) * 20) / 20;
+};
 
 /** A side's eleven at a minute: the starters' places, each held by whoever took it; a sent-off player leaves his. */
 export function elevenAt(lineup, moments, side, at) {

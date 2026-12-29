@@ -9,6 +9,7 @@
  * wear a « Données fictives » badge.
  */
 import { clubGround } from "./club-season.js";
+import { shotOnTarget } from "./match-shots.js";
 import {
   matchChances,
   rankExpectedPoints,
@@ -2083,14 +2084,13 @@ export const SITUATION_LABELS = {
   freeKick: "Coup franc direct",
   penalty: "Penalty",
 };
-const shotOutcome = (shot) =>
-  shot.isGoal
-    ? "goal"
-    : shot.isBlocked
-      ? "blocked"
-      : shot.isOnTarget
-        ? "saved"
-        : "off";
+function shotOutcome(shot) {
+  if (shot.isGoal) return "goal";
+  if (shot.isBlocked || shot.type === "BlockedShot" || shot.type === "Blocked")
+    return "blocked";
+  const framed = shotOnTarget(shot);
+  return framed == null ? null : framed ? "saved" : "off";
+}
 
 /**
  * The club's shots for and against, by situation, and their points on the map (VI-23 stage 3,

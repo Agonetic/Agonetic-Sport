@@ -589,7 +589,9 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
             [w("each"), number(totals.each, 2)],
             [
               w("framed"),
-              totals.shots ? share(totals.framed / totals.shots) : "–",
+              totals.shots && totals.framed != null
+                ? share(totals.framed / totals.shots)
+                : "–",
             ],
           ].map(([label, value]) => (
             <div key={label}>
@@ -626,7 +628,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
       </Tile>
       <Tile
         title={w("goalMouth")}
-        aside={`${totals.goals}/${totals.framed} ${w("onTarget")}`}
+        aside={`${totals.goals}/${totals.framed ?? "–"} ${w("onTarget")}`}
         className={s.mouthTile}
       >
         <GoalMouth shots={shots} read={read} onRead={setRead} />

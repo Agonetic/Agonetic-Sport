@@ -72,7 +72,14 @@ export function boardMoments(
   events,
   extra = boardExtraTime(review, events),
 ) {
-  const sideOf = (id) => (id === match.away.id ? "away" : "home");
+  const sideOf = (id) =>
+    id == null
+      ? null
+      : id === match.away.id
+        ? "away"
+        : id === match.home.id
+          ? "home"
+          : null;
   const moments = [];
   for (const row of attemptsOf(match, review, events)) {
     const at = boardClock(row, extra);
@@ -93,7 +100,8 @@ export function boardMoments(
       name: row.player,
       xg: row.shotXg,
       xgot: row.xgot,
-      framed: row.onTarget === true,
+      framed: row.onTarget ?? null,
+      insideBox: shot.insideBox ?? null,
       outcome: row.outcome,
       detail: [row.situation, row.body].filter(Boolean),
       score: row.score,
@@ -117,7 +125,8 @@ export function boardMoments(
         : null;
     const at = boardClock(event, extra);
     // A card without a player went to the bench's staff: no figure of the match counts it.
-    if (!kind || at === null || !event.player?.id) return;
+    const side = sideOf(event.team_id);
+    if (!kind || at === null || !event.player?.id || !side) return;
     moments.push({
       id: `event-${i}`,
       kind,
@@ -125,7 +134,7 @@ export function boardMoments(
       minute: event.minute,
       period: event.period,
       added: event.minute_added || 0,
-      side: sideOf(event.team_id),
+      side,
       card: CARDS[event.event_type],
       playerId: event.player?.id,
       name: event.player?.name,
@@ -212,17 +221,21 @@ export function boardTotals(moments, at, coverage = {}) {
     // The match's own count leaves out an attempt that the source gives to nobody.
     if (!moment.playerId) continue;
     side.shots++;
-    if (moment.framed) side.framed++;
-    if (
-      moment.from &&
-      moment.from.x >= 88.5 &&
-      Math.abs(moment.from.y - 34) <= 20.16
-    )
-      side.box++;
+    // Missing detail only affects that team, from that minute on.
+    if (moment.framed == null) side.framed = null;
+    else if (moment.framed && side.framed != null) side.framed++;
+    const inside =
+      moment.insideBox ??
+      (moment.from &&
+        moment.from.x >= 88.5 &&
+        Math.abs(moment.from.y - 34) <= 20.16);
+    if (inside == null) side.box = null;
+    else if (inside && side.box != null) side.box++;
   }
   for (const team of Object.values(totals)) {
     if (coverage.shots === false) team.shots = team.framed = team.box = null;
     if (coverage.xg === false) team.xg = null;
+    if (coverage.cards === false) team.cards = null;
   }
   return totals;
 }

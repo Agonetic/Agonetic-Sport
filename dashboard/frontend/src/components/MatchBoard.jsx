@@ -678,7 +678,7 @@ function SoFar({ totals }) {
         {["shots", "framed", "box", "xg", "cards"].map((key) => {
           const home = totals.home[key],
             away = totals.away[key],
-            sum = home + away;
+            sum = home == null || away == null ? null : home + away;
           return (
             <li key={key}>
               <b>{number(home, key === "xg" ? 2 : 0)}</b>
@@ -1075,7 +1075,11 @@ export default function MatchBoard({ match, review, past }) {
     !!review?.rows?.length &&
     !moments.some((m) => m.fromEvent) &&
     match.coverage?.shots !== false;
-  const coverage = { shots: measured, xg: measured && !!review.xgModel };
+  const coverage = {
+    shots: measured,
+    xg: measured && !!review.xgModel,
+    cards: told != null && match.coverage?.events !== false,
+  };
   const access = useAccess("matchAnalysis");
   const actions = useMatchSection(
     match,

@@ -22,6 +22,7 @@ import { Segments } from "./UI.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
 import { zoneLabel } from "./CompetitionStandings.jsx";
 import SelectPill from "./SelectPill.jsx";
+import { LockMark } from "./PlanGate.jsx";
 import SeasonPanel from "./SeasonPanel.jsx";
 import SeasonScatter, { ScatterAxes } from "./SeasonScatter.jsx";
 import TipArea from "./SeasonTip.jsx";
@@ -307,7 +308,7 @@ function Table({
   const body = useRef(null);
   const charted = all.some((r) => r.xpts != null);
   const hasOdds = all.some((r) => r.nextXpts != null);
-  const hasPlaces = all.some((r) => r.places);
+  const hasPlaces = all.some((r) => r.places || r.place);
   // A column keeps its place, empty, while its read runs: added after, it pushed the whole table aside.
   // Meanwhile the chart shows the points, already known.
   const axis = pointsAxis(rows);
@@ -495,7 +496,10 @@ function Table({
               <>
                 <th scope="col" className="sb-finish">
                   <div className="sb-key">
-                    <b>{td("league.finalPlace")}</b>
+                    <b>
+                      {td("league.finalPlace")}
+                      <LockMark feature="finalPlaces" />
+                    </b>
                     <span>
                       <i data-mark="now" />
                       {td("league.today")}
@@ -665,10 +669,13 @@ function Table({
                 {places && (
                   <>
                     <td className="sb-finish">
-                      {r.places ? (
+                      {r.places || r.place ? (
                         <>
                           <div className="sb-strip" aria-hidden="true">
-                            {r.places.map((p, i) => (
+                            {(
+                              r.places ||
+                              all.map((_, i) => +(i + 1 === r.place))
+                            ).map((p, i) => (
                               <i
                                 key={i}
                                 data-now={i === now || undefined}
@@ -677,7 +684,10 @@ function Table({
                                   "--p": Math.min(100, p * 430).toFixed(1),
                                 }}
                                 data-tip={[
-                                  `${name} · ${formatOrdinal(i + 1, lang)} · ${percent(p)}`,
+                                  `${name} · ${formatOrdinal(i + 1, lang)}`,
+                                  r.places
+                                    ? percent(p)
+                                    : p > 0 && td("comp.proj.likeliestPlace"),
                                   zones[i] && zoneLabel(zones[i], t),
                                 ]
                                   .filter(Boolean)
@@ -687,13 +697,15 @@ function Table({
                           </div>
                           <span className="sr-only">
                             {r.places
-                              .map((p, i) =>
-                                p >= 0.01
-                                  ? `${formatOrdinal(i + 1, lang)} ${percent(p, 0)}`
-                                  : "",
-                              )
-                              .filter(Boolean)
-                              .join(", ")}
+                              ? r.places
+                                  .map((p, i) =>
+                                    p >= 0.01
+                                      ? `${formatOrdinal(i + 1, lang)} ${percent(p, 0)}`
+                                      : "",
+                                  )
+                                  .filter(Boolean)
+                                  .join(", ")
+                              : formatOrdinal(r.place, lang)}
                           </span>
                         </>
                       ) : (

@@ -474,5 +474,12 @@
   "market.draw": "X",
   "market.opening": "Opening odds: {value}",
   "market.pricesNote": "Read on {date}. Best odds for each result in bold. Bookmakers licensed in France.",
-  "market.warning": "Gambling involves risks: debt, isolation, addiction. For help in France, call 09 74 75 13 13 (toll-free). 18+ only."
+  "market.warning": "Gambling involves risks: debt, isolation, addiction. For help in France, call 09 74 75 13 13 (toll-free). 18+ only.",
+  "finds.example": "One example",
+  "lock.weeklyJoin": "A free account opens one full analysis a week",
+  "lock.weeklyOpen": "Open this match",
+  "lock.weeklyNote": "Free with your account: one full analysis a week",
+  "lock.weeklyNext": "Next free analysis on {date}",
+  "lock.weeklyUsed": "This week’s free analysis is already open on another match",
+  "lock.weeklyFailed": "The match could not be opened. Try again."
 }

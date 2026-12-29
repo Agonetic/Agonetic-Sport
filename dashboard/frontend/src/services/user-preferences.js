@@ -25,7 +25,7 @@
  *   "defaultSeason": "2026/2027",    // "YYYY/YYYY" | null                       not chosen: null (no UI writes it)
  *   "onboarded": true,               // the home's competition picker was answered   not chosen: false
  *   "competition": "l_3FJFUl",       // the competition /competitions opens on   not chosen: null (country rule)
- *   "lists": [                       // 1 to 50 lists; ids /^[\w-]{1,80}$/, unique; name at most 60 characters
+ *   "lists": [                       // 1 to 100 lists; ids /^[\w-]{1,80}$/, unique; name at most 60 characters
  *     { "id": "main", "name": "Ma sélection", "entries": [   // at most 5000 entries, one per kind + id
  *       { "id": "t_aaaaa1", "kind": "clubs", "name": "Club", "season": "", "imageUrl": "" },
  *       { "id": "p_aaaab1", "kind": "players", "name": "Joueur", "season": "2026/2027",

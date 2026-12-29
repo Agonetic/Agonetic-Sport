@@ -26,6 +26,7 @@ import { chartTokens, RadarChart } from "./PlayerScoutCharts.jsx";
 import { countryLabel } from "../services/competition-selector.js";
 import { primeTeamAbsences } from "../services/team-absences.js";
 import {
+  CLUB_CORE,
   METRICS,
   PERFORMANCE_KEYS,
   PHASES,
@@ -127,6 +128,14 @@ const TAB_KEYS = [
   ["similar", "club.tab.similar"],
   ["info", "club.tab.info"],
 ];
+
+/** The tabs a plan opens whole. */
+const TAB_LOCKS = {
+  analysis: "clubStats",
+  advanced: "clubStats",
+  style: "clubStats",
+  similar: "similar",
+};
 
 /** The leagues « Styles de jeu » maps. */
 const MAPPED = new Set(EUROPE_FOCUS.slice(0, 5).map((l) => l.id));
@@ -325,13 +334,16 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
   const [chosenView, tabView, setTab] = useClubTab();
   const tab = tabOf(tabView);
   const [advancedView, setAdvancedView] = useState("carte");
+  const everyFigure = useAccess("clubStats") === "open";
   const needsDetail =
     tab === "squad" ||
-    tab === "analysis" ||
     tab === "matches" ||
-    tab === "style" ||
-    (tab === "advanced" &&
-      (advancedView === "cpa" || advancedView === "finition"));
+    // Locked, these tabs draw nothing: their matches are not read.
+    (everyFigure &&
+      (tab === "analysis" ||
+        tab === "style" ||
+        (tab === "advanced" &&
+          (advancedView === "cpa" || advancedView === "finition"))));
   const detailState = useClubDossier(
     needsDetail && baseDossier.detailed === false ? baseDossier.id : null,
     { detail: true },
@@ -347,7 +359,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
       TAB_KEYS.map(([key, msgKey]) => [
         key,
         td(msgKey),
-        key === "similar" && <LockMark feature="similar" />,
+        TAB_LOCKS[key] && <LockMark feature={TAB_LOCKS[key]} />,
       ]),
     [td],
   );
@@ -451,15 +463,27 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
           {open === "stats" && <Statistics dossier={whole} base={dossier} />}
           {open === "info" && <ClubDetails dossier={dossier} />}
           {open === "advanced" && (
-            <AdvancedStats
-              dossier={whole}
-              view={advancedView}
-              onView={setAdvancedView}
-              detailState={detailState}
-            />
+            <PlanGate
+              feature="clubStats"
+              title={td("club.tab.advanced")}
+              says="clubAdvanced"
+              parts={ADVANCED_VIEW_KEYS.map(([, label]) => td(label))}
+            >
+              <AdvancedStats
+                dossier={whole}
+                view={advancedView}
+                onView={setAdvancedView}
+                detailState={detailState}
+              />
+            </PlanGate>
           )}
           {open === "style" && (
-            <>
+            <PlanGate
+              feature="clubStats"
+              title={td("club.tab.style")}
+              says="style"
+              art="network"
+            >
               <Style dossier={whole} detailState={detailState} />
               {MAPPED.has(dossier.league?.id) && (
                 <ToolLink
@@ -469,7 +493,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
                   equipe={dossier.id}
                 />
               )}
-            </>
+            </PlanGate>
           )}
           {open === "matches" && (
             <Matches dossier={dossier} detailState={detailState} />
@@ -1043,6 +1067,10 @@ function Gaps({ self, other }) {
 
 function Comparison({ dossier, rival, onRival }) {
   const { td, lang, locale } = useI18n();
+  const everyFigure = useAccess("clubStats") === "open";
+  const compared = everyFigure
+    ? COMPARE_KEYS
+    : COMPARE_KEYS.filter((key) => CLUB_CORE.includes(key));
   const state = useClubDossier(rival?.id || null, { detail: false });
   const other = state.status === "ready" ? state.dossier : null;
   const self = dossier.self;
@@ -1165,7 +1193,7 @@ function Comparison({ dossier, rival, onRival }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {COMPARE_KEYS.map((key) => {
+                    {compared.map((key) => {
                       const a = self.values[key],
                         b = other.self.values[key],
                         better = METRICS[key].better;
@@ -1215,6 +1243,17 @@ function Comparison({ dossier, rival, onRival }) {
                   </tbody>
                 </table>
               </div>
+              {!everyFigure && (
+                <PlanGate
+                  row
+                  feature="clubStats"
+                  title={COMPARE_KEYS.filter((key) => !compared.includes(key))
+                    .map((key) =>
+                      localizeClubMetricShortLabel(key, td, METRICS[key].label),
+                    )
+                    .join(", ")}
+                />
+              )}
             </Card>
           </div>
           <Card

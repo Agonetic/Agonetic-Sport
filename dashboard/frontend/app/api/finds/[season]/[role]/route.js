@@ -1,16 +1,10 @@
-import { keptAnswer } from "../../../../../src/server/kept-list.js";
-import { currentSeason } from "../../../../../src/server/report-data.js";
+import { asPlan, keep } from "../../../../../src/server/list-routes.js";
+import { keptList } from "../../../../../src/server/kept-list.js";
 
-// The API's own copy is forgotten after fifteen quiet minutes, and working it out again takes up to 3.6 s.
-export const dynamic = "force-static";
-export const revalidate = 300;
+export const dynamic = "force-dynamic";
 
-export function generateStaticParams() {
-  const season = currentSeason().replace("/", "-");
-  return ["O", "M", "D"].map((role) => ({ season, role }));
-}
-
-export async function GET(_request, { params }) {
-  const { season, role } = await params;
-  return keptAnswer({ season, role });
+/** The players of « Pépites », for the plan that opens it. */
+export async function GET(request, { params }) {
+  const asked = await params;
+  return asPlan(request, "finds", (pass) => keptList(asked, { pass, keep }));
 }

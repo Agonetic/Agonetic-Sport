@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState } from "react";
 import Icon from "./Icon.jsx";
+import PlanGate from "./PlanGate.jsx";
 import { Segments } from "./UI.jsx";
 import SelectPill from "./SelectPill.jsx";
 import {
@@ -142,33 +143,6 @@ export function AdvancedPanel({ id, children }) {
           })}
         </div>
       </div>
-      <div className="advanced-field">
-        <span className="advanced-label">{t("filters.status")}</span>
-        <Segments
-          label={t("filters.matchStatusAria")}
-          value={advanced.role}
-          items={roleItems}
-          onChange={(role) => update(() => ({ role }))}
-        />
-      </div>
-      <div className="advanced-field">
-        <span className="advanced-label">{t("filters.venue")}</span>
-        <Segments
-          label={t("filters.matchVenueAria")}
-          value={advanced.venue}
-          items={venueItems}
-          onChange={(venue) => update(() => ({ venue }))}
-        />
-      </div>
-      <div className="advanced-field">
-        <span className="advanced-label">{t("filters.teamResult")}</span>
-        <Segments
-          label={t("filters.teamResult")}
-          value={advanced.result}
-          items={resultItems}
-          onChange={(result) => update(() => ({ result }))}
-        />
-      </div>
       {scoreFilterReady && (
         <div className="advanced-field">
           <label className="advanced-label" htmlFor={`${base}-score`}>
@@ -194,126 +168,165 @@ export function AdvancedPanel({ id, children }) {
           />
         </div>
       )}
-      <div className="advanced-field">
-        <span className="advanced-label">{t("filters.period")}</span>
-        <div className="advanced-dates">
-          <label className="advanced-date">
-            <input
-              type="date"
-              className="advanced-input"
-              aria-label={t("filters.fromDateAria")}
-              value={advanced.from}
-              max={advanced.to || undefined}
-              onChange={(e) => update(() => ({ from: e.target.value }))}
-            />
-            {!advanced.from && (
-              <span hidden aria-hidden="true">
-                {t("filters.fromDateAria")}
-              </span>
-            )}
-          </label>
-          <span aria-hidden="true">→</span>
-          <label className="advanced-date">
-            <input
-              type="date"
-              className="advanced-input"
-              aria-label={t("filters.toDateAria")}
-              value={advanced.to}
-              min={advanced.from || undefined}
-              onChange={(e) => update(() => ({ to: e.target.value }))}
-            />
-            {!advanced.to && (
-              <span hidden aria-hidden="true">
-                {t("filters.toDateAria")}
-              </span>
-            )}
-          </label>
+      <PlanGate
+        row
+        feature="playerStats"
+        title={[
+          t("filters.status"),
+          t("filters.venue"),
+          t("filters.teamResult"),
+          t("filters.period"),
+        ].join(" · ")}
+      >
+        <div className="advanced-field">
+          <span className="advanced-label">{t("filters.status")}</span>
+          <Segments
+            label={t("filters.matchStatusAria")}
+            value={advanced.role}
+            items={roleItems}
+            onChange={(role) => update(() => ({ role }))}
+          />
         </div>
-      </div>
-      <div className="advanced-field advanced-conditions">
-        <span className="advanced-label">
-          {f.filters.basis === "per90"
-            ? t("filters.avgPer90")
-            : t("filters.avgPerMatch")}
-        </span>
-        {advanced.conditions.map((condition, index) => (
-          <div className="advanced-condition" key={index}>
-            <SelectPill
-              className="advanced-select-pill"
-              label={t("filters.statIndexAria", { index: index + 1 })}
-              value={condition.key}
-              options={CONDITION_METRICS.map(([key, label]) => ({
-                value: key,
-                disabled: key !== condition.key && used.has(key),
-                label:
-                  key === "passAccuracy"
-                    ? t("filters.passAccuracyPct")
-                    : key === "xg" || key === "xa"
-                      ? label
-                      : localizeMetricLabel(key, t, label),
-              }))}
-              onChange={(val) =>
-                update((a) => ({
-                  conditions: a.conditions.map((c, i) =>
-                    i === index ? { ...c, key: val } : c,
-                  ),
-                }))
-              }
-            />
-            <span aria-hidden="true">≥</span>
-            <NumberField
-              className="advanced-input"
-              aria-label={t("filters.statMinAria", { index: index + 1 })}
-              min="0"
-              step="any"
-              value={condition.min}
-              onChange={(min) =>
-                min !== null &&
-                update((a) => ({
-                  conditions: a.conditions.map((c, i) =>
-                    i === index ? { ...c, min } : c,
-                  ),
-                }))
-              }
-            />
+        <div className="advanced-field">
+          <span className="advanced-label">{t("filters.venue")}</span>
+          <Segments
+            label={t("filters.matchVenueAria")}
+            value={advanced.venue}
+            items={venueItems}
+            onChange={(venue) => update(() => ({ venue }))}
+          />
+        </div>
+        <div className="advanced-field">
+          <span className="advanced-label">{t("filters.teamResult")}</span>
+          <Segments
+            label={t("filters.teamResult")}
+            value={advanced.result}
+            items={resultItems}
+            onChange={(result) => update(() => ({ result }))}
+          />
+        </div>
+        <div className="advanced-field">
+          <span className="advanced-label">{t("filters.period")}</span>
+          <div className="advanced-dates">
+            <label className="advanced-date">
+              <input
+                type="date"
+                className="advanced-input"
+                aria-label={t("filters.fromDateAria")}
+                value={advanced.from}
+                max={advanced.to || undefined}
+                onChange={(e) => update(() => ({ from: e.target.value }))}
+              />
+              {!advanced.from && (
+                <span hidden aria-hidden="true">
+                  {t("filters.fromDateAria")}
+                </span>
+              )}
+            </label>
+            <span aria-hidden="true">→</span>
+            <label className="advanced-date">
+              <input
+                type="date"
+                className="advanced-input"
+                aria-label={t("filters.toDateAria")}
+                value={advanced.to}
+                min={advanced.from || undefined}
+                onChange={(e) => update(() => ({ to: e.target.value }))}
+              />
+              {!advanced.to && (
+                <span hidden aria-hidden="true">
+                  {t("filters.toDateAria")}
+                </span>
+              )}
+            </label>
+          </div>
+        </div>
+        <div className="advanced-field advanced-conditions">
+          <span className="advanced-label">
+            {f.filters.basis === "per90"
+              ? t("filters.avgPer90")
+              : t("filters.avgPerMatch")}
+          </span>
+          {advanced.conditions.map((condition, index) => (
+            <div className="advanced-condition" key={index}>
+              <SelectPill
+                className="advanced-select-pill"
+                label={t("filters.statIndexAria", { index: index + 1 })}
+                value={condition.key}
+                options={CONDITION_METRICS.map(([key, label]) => ({
+                  value: key,
+                  disabled: key !== condition.key && used.has(key),
+                  label:
+                    key === "passAccuracy"
+                      ? t("filters.passAccuracyPct")
+                      : key === "xg" || key === "xa"
+                        ? label
+                        : localizeMetricLabel(key, t, label),
+                }))}
+                onChange={(val) =>
+                  update((a) => ({
+                    conditions: a.conditions.map((c, i) =>
+                      i === index ? { ...c, key: val } : c,
+                    ),
+                  }))
+                }
+              />
+              <span aria-hidden="true">≥</span>
+              <NumberField
+                className="advanced-input"
+                aria-label={t("filters.statMinAria", { index: index + 1 })}
+                min="0"
+                step="any"
+                value={condition.min}
+                onChange={(min) =>
+                  min !== null &&
+                  update((a) => ({
+                    conditions: a.conditions.map((c, i) =>
+                      i === index ? { ...c, min } : c,
+                    ),
+                  }))
+                }
+              />
+              <button
+                type="button"
+                className="advanced-remove"
+                aria-label={t("filters.removeConditionAria", {
+                  index: index + 1,
+                })}
+                onClick={() =>
+                  update((a) => ({
+                    conditions: a.conditions.filter((_, i) => i !== index),
+                  }))
+                }
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          ))}
+          {advanced.conditions.length < MAX_CONDITIONS && (
             <button
               type="button"
-              className="advanced-remove"
-              aria-label={t("filters.removeConditionAria", {
-                index: index + 1,
-              })}
+              className="inline-link advanced-add"
               onClick={() =>
                 update((a) => ({
-                  conditions: a.conditions.filter((_, i) => i !== index),
+                  conditions: [
+                    ...a.conditions,
+                    {
+                      key:
+                        CONDITION_METRICS.find(
+                          ([key]) => !used.has(key),
+                        )?.[0] || "goals",
+                      min: 1,
+                    },
+                  ],
                 }))
               }
             >
-              <Icon name="close" />
+              {t("filters.addCondition")}
             </button>
-          </div>
-        ))}
-        {advanced.conditions.length < MAX_CONDITIONS && (
-          <button
-            type="button"
-            className="inline-link advanced-add"
-            onClick={() =>
-              update((a) => ({
-                conditions: [
-                  ...a.conditions,
-                  {
-                    key:
-                      CONDITION_METRICS.find(([key]) => !used.has(key))?.[0] ||
-                      "goals",
-                    min: 1,
-                  },
-                ],
-              }))
-            }
-          >
-            {t("filters.addCondition")}
-          </button>
-        )}
-      </div>
+          )}
+        </div>
+      </PlanGate>
     </div>
   );
 }

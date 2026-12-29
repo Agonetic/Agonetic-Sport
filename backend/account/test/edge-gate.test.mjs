@@ -181,3 +181,18 @@ test("E14: the grouped read of the nations' analysis asks for the same level as 
   }
   assert.equal(edge.logged.at(-1), "nations.lines");
 });
+
+test("W6: a free account's pass opens the match it names as Plus does, there alone, at the edge as in gate.mjs", () => {
+  const held = signPass({ accountId: "acc_1", level: 1, match: "m_AbC123", now: NOW }, ring);
+  const both = (path, options) => {
+    const own = decide({ method: "GET", path, params: options?.params ?? [], headers: { "x-vega-pass": options?.held ?? held } }, { rules, keyring: ring, now: NOW });
+    assert.equal(ask(path, { held, ...options }).status ?? "open", own.status ?? "open", path);
+    return own.status ?? "open";
+  };
+  for (const under of ["", "/actions", "/network", "/players"]) assert.equal(both(`/api/matches/m_AbC123/advanced${under}`), "open");
+  assert.equal(both("/api/matches/m_AbC124/advanced"), 403);
+  for (const path of ["/api/players/p_AbC123/physical", "/api/forecasts/swap", "/api/players/m_AbC123/similar", "/api/teams/m_AbC123/passing"]) assert.equal(both(path), 403, path);
+  assert.equal(both("/api/read/players", { params: ["depth"] }), 403);
+  assert.equal(both("/api/matches/m_AbC123/advanced", { held: signPass({ accountId: "acc_1", level: 1, match: "m_AbC123", now: NOW - 5000 }, ring) }), 401);
+  assert.equal(both("/api/matches/m_AbC123/advanced", { held: forge({ sub: "a", lvl: 1, mat: "m_AbC123/../x", iat: NOW, exp: NOW + 60 }) }), 401);
+});

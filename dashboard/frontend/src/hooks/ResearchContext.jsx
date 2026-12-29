@@ -26,6 +26,11 @@ import {
   useBrowserState,
 } from "../services/browser-state.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { PlansLink } from "../components/PlanGate.jsx";
+import { signInHref } from "../services/account-links.js";
+import { refusedBy } from "../services/list-limits.js";
+import { paywallMode } from "../services/plan-access.js";
+import { useLevel } from "./useAccess.js";
 const ComparisonDialog = lazy(
   () => import("../components/PlayerComparison.jsx"),
 );
@@ -37,6 +42,30 @@ const researchStore = createBrowserStateStore({
   normalize: cleanResearch,
 });
 export const useResearch = () => useContext(Context);
+/** Where a refused favourite leads: a free account, or the plan that takes it. */
+function ToastOffer({ offer }) {
+  const { t } = useI18n();
+  if (offer === "account")
+    return (
+      <a
+        className="button"
+        href={signInHref("/", { create: true })}
+        onClick={(event) => {
+          const { pathname, search, hash } = window.location;
+          event.currentTarget.href = signInHref(pathname + search + hash, {
+            create: true,
+          });
+        }}
+      >
+        {t("account.signUp")}
+      </a>
+    );
+  return (
+    <PlansLink className="button" plan={offer}>
+      {t("account.plan.upgrade", { plan: t(`account.plan.${offer}`) })}
+    </PlansLink>
+  );
+}
 export function ResearchProvider({ children, initialState }) {
   const { t } = useI18n();
   const tRef = useRef(t);
@@ -67,7 +96,15 @@ export function ResearchProvider({ children, initialState }) {
     [initialState],
   );
   const [data, setData, ready] = useBrowserState(researchStore, serverData);
-  const [message, setMessage] = useState("");
+  const [message, setText] = useState("");
+  const [offer, setOffer] = useState(null);
+  const setMessage = useCallback((text, next = null) => {
+    setText(text);
+    setOffer(next);
+  }, []);
+  const level = useLevel();
+  const levelRef = useRef(level);
+  levelRef.current = paywallMode() ? level : null;
   const [comparing, setComparing] = useState(false);
   const [comparisonKind, setComparisonKind] = useState("players");
   const explainLimit = useCallback((kind) => {
@@ -78,9 +115,11 @@ export function ResearchProvider({ children, initialState }) {
     );
   }, []);
   useEffect(() => onFavoriteLimit(explainLimit), [explainLimit]);
+  // `own`: the person adds to their lists here, so the plan's limits count (services/list-limits.js).
   const update = useCallback(
-    (action) => {
+    (action, { own = false } = {}) => {
       let rejected,
+        refused = null,
         madeListRoom = false,
         madeEntryRoom = false;
       const saved = setData((before) => {
@@ -94,7 +133,8 @@ export function ResearchProvider({ children, initialState }) {
           )
         )
           rejected = "entries";
-        if (rejected) return before;
+        refused = own && refusedBy(before, next, levelRef.current);
+        if (rejected || refused) return before;
         // A merge can change the active list just as it reports a star or
         // list that did not fit. Clear a notice only when its limit eased.
         madeListRoom =
@@ -108,6 +148,11 @@ export function ResearchProvider({ children, initialState }) {
         return next;
       });
       if (rejected) explainLimit(rejected);
+      else if (refused)
+        setMessage(
+          tRef.current(`research.plan.${refused.reason}`, refused.limits),
+          refused.reason === "account" ? "account" : refused.plan,
+        );
       else if (!saved) setMessage(tRef.current("research.storageUnavailable"));
       else if (madeListRoom || madeEntryRoom)
         setMessage((previous) =>
@@ -117,7 +162,7 @@ export function ResearchProvider({ children, initialState }) {
             : previous,
         );
     },
-    [setData, explainLimit],
+    [setData, explainLimit, setMessage],
   );
   const currentList = useMemo(
     () =>
@@ -125,27 +170,30 @@ export function ResearchProvider({ children, initialState }) {
     [data.lists, data.activeList],
   );
   const toggleFavorite = useCallback(
-    (value) => {
+    (value, { own = true } = {}) => {
       const entry = cleanEntry(value);
       if (!entry) return;
-      update((previous) => ({
-        ...previous,
-        lists: previous.lists.map((list) =>
-          list.id !== previous.activeList
-            ? list
-            : {
-                ...list,
-                entries: list.entries.some(
-                  (item) => item.kind === entry.kind && item.id === entry.id,
-                )
-                  ? list.entries.filter(
-                      (item) =>
-                        !(item.kind === entry.kind && item.id === entry.id),
-                    )
-                  : [...list.entries, entry],
-              },
-        ),
-      }));
+      update(
+        (previous) => ({
+          ...previous,
+          lists: previous.lists.map((list) =>
+            list.id !== previous.activeList
+              ? list
+              : {
+                  ...list,
+                  entries: list.entries.some(
+                    (item) => item.kind === entry.kind && item.id === entry.id,
+                  )
+                    ? list.entries.filter(
+                        (item) =>
+                          !(item.kind === entry.kind && item.id === entry.id),
+                      )
+                    : [...list.entries, entry],
+                },
+          ),
+        }),
+        { own },
+      );
     },
     [update],
   );
@@ -234,6 +282,7 @@ export function ResearchProvider({ children, initialState }) {
       {message && (
         <div className="research-toast" role="status">
           {message}
+          {offer && <ToastOffer offer={offer} />}
           <button
             className="button button-ghost"
             aria-label={t("research.closeAlert")}

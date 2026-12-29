@@ -2672,7 +2672,6 @@
   "report.thread.playerPower": "Agonetic-score {score}/100, {rank} op de ranglijst.",
   "report.thread.playerSeason": "{goals} en {assists} in {matches} wedstrijden dit seizoen.",
   "report.thread.potm": "Speler van de wedstrijd: {name}, {grade}/10.",
-  "report.thread.titleChance": "{pct}% kans op de titel volgens onze simulaties.",
   "report.thread.wins_one": "{count} zege",
   "report.thread.wins_other": "{count} zeges",
   "shared.countryAria": "Land: {name}",
@@ -3190,5 +3189,11 @@
   "match.tab.board": "Bord",
   "player.tab.scouting": "Scouting",
   "match.figuresAwaited": "Deze cijfers komen in de uren na de wedstrijd. Ze zijn er nog niet.",
-  "match.figuresAbsent": "Sommige geavanceerde gegevens zijn niet beschikbaar voor deze wedstrijd."
+  "match.figuresAbsent": "Sommige geavanceerde gegevens zijn niet beschikbaar voor deze wedstrijd.",
+  "comp.proj.likeliestPlace": "Waarschijnlijkste plaats",
+  "comp.proj.eachPlace": "Kans op elke plaats",
+  "report.thread.likeliestPlace": "Waarschijnlijkste plaats: {place}.",
+  "player.cmp.everyFigure": "Vergelijking op alle statistieken",
+  "club.stats.main": "Belangrijkste cijfers",
+  "club.stats.every": "Alle statistieken"
 }

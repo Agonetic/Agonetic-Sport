@@ -6,10 +6,12 @@ import Link from "next/link";
 import { useFootballData } from "../../hooks/FootballContext.jsx";
 import { useStaticHydration } from "../../hooks/useStaticRender.js";
 import useToolState from "../../hooks/useToolState.js";
+import { useAccess, useDepth } from "../../hooks/useAccess.js";
+import PlanGate from "../PlanGate.jsx";
 import { useTools } from "../../i18n/tools.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { cone, PROFILES, rate } from "../../services/finds.js";
-import { LEAST, readFinds } from "../../services/finds-list.js";
+import { keptUrl, LEAST, readFinds, site } from "../../services/finds-list.js";
 import { json, useResource } from "../../services/resources.js";
 import { duelHref } from "../../services/duel.js";
 import { digitsOf, nameOf } from "../PlayerTruth.jsx";
@@ -28,12 +30,92 @@ import {
 
 const SHOWN = 12;
 
-const usePlayers = (season, role) =>
+const usePlayers = (season, role, depth) =>
   useResource(
     `tool-players:${season}:${role}`,
-    () => readFinds(season, role, { api: json }),
+    () => readFinds(season, role, { api: json, depth }),
     Boolean(season),
   );
+
+/** A find's figures: what he shows, and what is believed of him. */
+function Card({ name, parts, children }) {
+  const { t } = useI18n();
+  return (
+    <div className="an-card">
+      <strong>{name}</strong>
+      {parts.map((p) => (
+        <span className="an-line tool-part" key={p.key}>
+          <span>{nameOf(p.key, t)}</span>
+          <span>
+            {fmt(p.shown, digitsOf(p.key))} →{" "}
+            <b>{fmt(p.believed, digitsOf(p.key))}</b>
+          </span>
+        </span>
+      ))}
+      <span className="tool-links">{children}</span>
+    </div>
+  );
+}
+
+/** Without the plan: one name, the site's choice, and what the tool would give for the others. */
+function FindsExample({ season }) {
+  const f = useFootballData();
+  const { t } = useI18n();
+  const { tl } = useTools();
+  const read = useResource(
+    `tool-example:${season}`,
+    () => site(keptUrl("finds", season)),
+    Boolean(season),
+  );
+  const one = read.value?.player && read.value;
+  return (
+    <div className="an-grid">
+      {!one && !read.error ? (
+        <Skeleton label={t("ui.loading")} lines={6} />
+      ) : (
+        one && (
+          <Block
+            id="finds-example"
+            title={tl("finds.example")}
+            tools={
+              <span className="an-key">
+                {tl(`finds.role.${one.role}`)} · {tl(`finds.kind.${one.kind}`)}
+              </span>
+            }
+          >
+            <div className="an-rows tool-finds">
+              <div className="an-row">
+                <Face name={one.player.name} url={one.player.imageUrl} />
+                <span>
+                  <strong className="an-cut">{one.player.name}</strong>
+                  <small className="an-cut">
+                    {one.player.team} · {fmt(one.minutes, 0)}′
+                  </small>
+                </span>
+                <output>{percent(one.chance)}</output>
+              </div>
+            </div>
+            <Card name={one.player.name} parts={one.parts}>
+              <Link
+                href={f.href("/joueurs/", { id: one.player.id })}
+                prefetch={false}
+              >
+                {tl("finds.open")} →
+              </Link>
+            </Card>
+            <p className="an-note">{tl("finds.note")}</p>
+          </Block>
+        )
+      )}
+      <PlanGate
+        feature="finds"
+        title={t("nav.finds")}
+        says="finds"
+        parts={["O", "M", "D"].map((role) => tl(`finds.role.${role}`))}
+      />
+    </div>
+  );
+}
 
 function Funnel({ list, keys, role, most, shown, href, picked, onPick }) {
   const { tl } = useTools();
@@ -244,31 +326,19 @@ function FindsTool({ role, read, state, patch }) {
             </div>
             {!shown.length && <Empty>{tl("finds.none")}</Empty>}
             {one && (
-              <div className="an-card">
-                <strong>{one.player.name}</strong>
-                {one.parts.map((p) => (
-                  <span className="an-line tool-part" key={p.key}>
-                    <span>{nameOf(p.key, t)}</span>
-                    <span>
-                      {fmt(p.shown, digitsOf(p.key))} →{" "}
-                      <b>{fmt(p.believed, digitsOf(p.key))}</b>
-                    </span>
-                  </span>
-                ))}
-                <span className="tool-links">
-                  <Link href={href(one.player.id)} prefetch={false}>
-                    {tl("finds.open")} →
+              <Card name={one.player.name} parts={one.parts}>
+                <Link href={href(one.player.id)} prefetch={false}>
+                  {tl("finds.open")} →
+                </Link>
+                {peak && (
+                  <Link
+                    href={duelHref(f, one.player.id, peak.player.id)}
+                    prefetch={false}
+                  >
+                    {tl("link.versus", { player: peak.player.name })} →
                   </Link>
-                  {peak && (
-                    <Link
-                      href={duelHref(f, one.player.id, peak.player.id)}
-                      prefetch={false}
-                    >
-                      {tl("link.versus", { player: peak.player.name })} →
-                    </Link>
-                  )}
-                </span>
-              </div>
+                )}
+              </Card>
             )}
           </Block>
         </div>
@@ -282,11 +352,18 @@ export default function Finds() {
   const hydrating = useStaticHydration();
   const [state, patch] = useToolState(SHAPE);
   const role = Object.hasOwn(PROFILES, state.poste) ? state.poste : "O";
+  const access = useAccess("finds"),
+    { depth } = useDepth("playerStats"),
+    season = hydrating ? "" : f.season;
   // Asked beside the tool's texts, not after them, and for the season of the address (SP-4).
-  const read = usePlayers(hydrating ? "" : f.season, role);
+  const read = usePlayers(access === "open" ? season : "", role, depth);
   return (
     <ToolView name="finds">
-      <FindsTool role={role} read={read} state={state} patch={patch} />
+      {access === "open" ? (
+        <FindsTool role={role} read={read} state={state} patch={patch} />
+      ) : (
+        <FindsExample season={season} />
+      )}
     </ToolView>
   );
 }

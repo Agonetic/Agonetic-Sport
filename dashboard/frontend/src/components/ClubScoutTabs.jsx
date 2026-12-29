@@ -44,6 +44,7 @@ import { PercentilePizza } from "./PlayerScoutCharts.jsx";
 import {
   FAMILIES,
   METRICS,
+  CLUB_CORE,
   PERFORMANCE_KEYS,
   PHASES,
   competitionSelf,
@@ -1160,6 +1161,7 @@ export function Statistics({ dossier, base = dossier }) {
           METRICS[m].family === "physical" && dossier.self?.values?.[m] != null,
       ),
   );
+  const everyFigure = useAccess("clubStats") === "open";
   const [family, selectFamily] = useClubSection("all", "expected");
   const activeFamily =
     family === "expected" || families.includes(family) ? family : "all";
@@ -1169,6 +1171,87 @@ export function Statistics({ dossier, base = dossier }) {
       : activeFamily === "expected"
         ? []
         : [activeFamily];
+  const kpis = [
+    [
+      td("club.metric.ppm"),
+      fmtNum(v.ppm, 2, false, locale),
+      `${ordinal(self.ranks.ppm, lang)} / ${total}`,
+      undefined,
+      "Points / match",
+    ],
+    [
+      td("club.shots.fig.goals"),
+      `${self.record.gf}–${self.record.ga}`,
+      td("club.kpi.goalsPerMatch", {
+        gf: fmtNum(v.goalsFor, 2, false, locale),
+        ga: fmtNum(v.goalsAgainst, 2, false, locale),
+      }),
+      undefined,
+      "Buts",
+    ],
+    [
+      td("club.sitTable.xgFor"),
+      fmtNum(v.xg, 2, false, locale),
+      `${ordinal(self.ranks.xg, lang)} / ${total}`,
+      undefined,
+      "xG pour",
+    ],
+    [
+      td("club.sitTable.xgAgainst"),
+      fmtNum(v.xga, 2, false, locale),
+      `${ordinal(self.ranks.xga, lang)} / ${total}`,
+      undefined,
+      "xG contre",
+    ],
+    [
+      td("club.kpi.diffXgMatch"),
+      fmtNum(xgPaired.perMatch, 2, true, locale),
+      td("club.kpi.forMinusAgainst"),
+      Number.isFinite(xgPaired.perMatch)
+        ? xgPaired.perMatch >= 0
+          ? "up"
+          : "down"
+        : undefined,
+      "Diff. xG / match",
+    ],
+    [
+      td("club.kpi.cleanSheets"),
+      `${fmtNum(v.cleanSheets, 0, false, locale)}${pctSep}`,
+      td("club.kpi.matchesCount", {
+        count: self.rows?.length
+          ? self.rows.filter((row) => row.ga === 0).length
+          : (self.cleanSheetsCount ?? 0),
+      }),
+      undefined,
+      "Sans encaisser",
+    ],
+  ];
+  // Without the plan: the season's main figures, then what the plan adds, by its families' names.
+  if (!everyFigure)
+    return (
+      <div className={c.stack}>
+        <Kpis items={kpis} />
+        <Card title={td("club.stats.main")}>
+          <MetricTable
+            dossier={dossier}
+            keys={CLUB_CORE}
+            caption={td("club.stats.main")}
+          />
+        </Card>
+        <PlanGate
+          feature="clubStats"
+          title={td("club.stats.every")}
+          says="clubStats"
+          parts={[
+            td("club.expected.title"),
+            ...families.map((key) =>
+              localizeClubFamily(key, td, FAMILIES[key]),
+            ),
+          ]}
+        />
+        <p className={c.note}>{td("club.stats.footnote")}</p>
+      </div>
+    );
   return (
     <div className={c.stack}>
       <div className={s.toolbar}>
@@ -1187,65 +1270,7 @@ export function Statistics({ dossier, base = dossier }) {
         />
       </div>
       {/* The expected panel has its own competition and KPIs. */}
-      {activeFamily !== "expected" && (
-        <Kpis
-          items={[
-            [
-              td("club.metric.ppm"),
-              fmtNum(v.ppm, 2, false, locale),
-              `${ordinal(self.ranks.ppm, lang)} / ${total}`,
-              undefined,
-              "Points / match",
-            ],
-            [
-              td("club.shots.fig.goals"),
-              `${self.record.gf}–${self.record.ga}`,
-              td("club.kpi.goalsPerMatch", {
-                gf: fmtNum(v.goalsFor, 2, false, locale),
-                ga: fmtNum(v.goalsAgainst, 2, false, locale),
-              }),
-              undefined,
-              "Buts",
-            ],
-            [
-              td("club.sitTable.xgFor"),
-              fmtNum(v.xg, 2, false, locale),
-              `${ordinal(self.ranks.xg, lang)} / ${total}`,
-              undefined,
-              "xG pour",
-            ],
-            [
-              td("club.sitTable.xgAgainst"),
-              fmtNum(v.xga, 2, false, locale),
-              `${ordinal(self.ranks.xga, lang)} / ${total}`,
-              undefined,
-              "xG contre",
-            ],
-            [
-              td("club.kpi.diffXgMatch"),
-              fmtNum(xgPaired.perMatch, 2, true, locale),
-              td("club.kpi.forMinusAgainst"),
-              Number.isFinite(xgPaired.perMatch)
-                ? xgPaired.perMatch >= 0
-                  ? "up"
-                  : "down"
-                : undefined,
-              "Diff. xG / match",
-            ],
-            [
-              td("club.kpi.cleanSheets"),
-              `${fmtNum(v.cleanSheets, 0, false, locale)}${pctSep}`,
-              td("club.kpi.matchesCount", {
-                count: self.rows?.length
-                  ? self.rows.filter((row) => row.ga === 0).length
-                  : (self.cleanSheetsCount ?? 0),
-              }),
-              undefined,
-              "Sans encaisser",
-            ],
-          ]}
-        />
-      )}
+      {activeFamily !== "expected" && <Kpis items={kpis} />}
       <div className={c.stack}>
         {activeFamily === "expected" && (
           <ExpectedCard

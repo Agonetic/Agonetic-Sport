@@ -1,7 +1,7 @@
 /**
  * The pass: what a signed-in visitor shows to read what its level opens. A compact JWS
- * (header.payload.signature, base64url, HMAC-SHA256) carrying the account id and the
- * level, nothing else about the person. The account API signs it; the gate before the
+ * (header.payload.signature, base64url, HMAC-SHA256) carrying the account id, the level and
+ * the match a free account opened this week, nothing else about the person. The account API signs it; the gate before the
  * cache verifies it (gate.mjs). Failure modes: FAILURE_MODES.md, section 1.
  *
  * Times are whole seconds since the epoch.
@@ -23,6 +23,8 @@ const MIN_KEY_BYTES = 32;
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const KEY_ID = /^[A-Za-z0-9_-]{1,16}$/;
+/** A match as the site names it. */
+export const MATCH_ID = /^m_(?:[A-Za-z0-9]{6}|v[0-9]{7})$/;
 
 const seconds = (value, name) => {
   // Below 1e11: a clock given in milliseconds is a mistake, not a far future.
@@ -64,18 +66,19 @@ export function createKeyring({ current, keys }) {
 /** What signPass takes for a visitor's pass at `now`: the window's own times, 5 minutes left at least. */
 export const passTimes = (now) => ({ now: now - (now % PASS_WINDOW), lifetime: MAX_LIFETIME });
 
-/** A pass for `accountId` at `level`, issued at `now`, valid `lifetime` seconds. */
-export function signPass({ accountId, level, now, lifetime = DEFAULT_LIFETIME }, keyring) {
+/** A pass for `accountId` at `level`, issued at `now`, valid `lifetime` seconds; `match`: the one it opens as Plus does. */
+export function signPass({ accountId, level, match = null, now, lifetime = DEFAULT_LIFETIME }, keyring) {
   if (!validAccount(accountId)) throw new Error("invalid account id");
   if (!validLevel(level)) throw new Error("invalid level");
+  if (match !== null && !(typeof match === "string" && MATCH_ID.test(match))) throw new Error("invalid match");
   if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > MAX_LIFETIME) throw new Error("invalid lifetime");
   const iat = seconds(now, "now");
-  const body = `${encode({ alg: "HS256", typ: "JWT", kid: keyring.current })}.${encode({ sub: accountId, lvl: level, iat, exp: iat + lifetime })}`;
+  const body = `${encode({ alg: "HS256", typ: "JWT", kid: keyring.current })}.${encode({ sub: accountId, lvl: level, ...(match && { mat: match }), iat, exp: iat + lifetime })}`;
   return `${body}.${sign(keyring.keys.get(keyring.current), body).toString("base64url")}`;
 }
 
 /**
- * `{ ok: true, accountId, level, expiresAt }`, or `{ ok: false, reason }` with reason one of
+ * `{ ok: true, accountId, level, match, expiresAt }`, or `{ ok: false, reason }` with reason one of
  * format, header, key, signature, claims, lifetime, not-yet, expired. The reason is for the
  * verifier's own decisions and logs: only `expired` is told to a client (gate.mjs).
  */
@@ -95,10 +98,11 @@ export function verifyPass(token, keyring, now) {
   const expected = sign(key, `${parts[0]}.${parts[1]}`),
     given = Buffer.from(parts[2], "base64url");
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return fail("signature");
-  const { sub, lvl, iat, exp } = claims;
+  const { sub, lvl, mat = null, iat, exp } = claims;
+  if (mat !== null && !(typeof mat === "string" && MATCH_ID.test(mat))) return fail("claims");
   if (!validAccount(sub) || !validLevel(lvl) || !Number.isInteger(iat) || !Number.isInteger(exp)) return fail("claims");
   if (exp <= iat || exp - iat > MAX_LIFETIME) return fail("lifetime");
   if (iat > at + CLOCK_SKEW) return fail("not-yet");
   if (exp <= at) return fail("expired");
-  return { ok: true, accountId: sub, level: lvl, expiresAt: exp };
+  return { ok: true, accountId: sub, level: lvl, match: mat, expiresAt: exp };
 }

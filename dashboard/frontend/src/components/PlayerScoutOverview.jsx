@@ -66,6 +66,8 @@ import {
 } from "../i18n/details-client.js";
 import s from "./PlayerScout.module.css";
 import PlanGate from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
+import { openKeys } from "../services/public-half.js";
 
 /** Metric families of mock-up C, filled with the PitchAPI indicators. */
 export function scoutFamilies(group) {
@@ -212,6 +214,7 @@ function Pending({ ready, children }) {
 /** The season's six figures, for every competition or the one picked in the bar. */
 function SeasonKpis({ subject, season, mode }) {
   const { t, td, locale } = useI18n();
+  const everyFigure = useAccess("playerStats") === "open";
   const rate = contributionRate(subject);
   const stat = (key, title, relative) => {
     const current = appearanceMetric(subject, key, mode);
@@ -272,7 +275,7 @@ function SeasonKpis({ subject, season, mode }) {
           })
         : null,
     ],
-    ...stripFor(subject.role?.group).map((k) =>
+    ...stripFor(subject.role?.group, everyFigure).map((k) =>
       stat(
         k,
         k === "goals"
@@ -634,24 +637,26 @@ function ProductionTimeline({
   const index = new Map((matches || []).map((m) => [m.id, m]));
   const f = useFootball();
   const group = subject.role?.group;
+  // What a plan opens gives its place to the nearest figure everyone reads.
+  const kept = useAccess("playerStats") !== "open";
   const pair = {
     G: [
       ["saves", "goalsConceded"],
-      ["xgotFaced", "goalsPrevented"],
+      [kept ? "saves" : "xgotFaced", "goalsPrevented"],
       td("player.x.goalkeeping"),
       td("player.x.saves"),
-      "xGOT",
+      kept ? metricName("goalsPrevented", t, td) : "xGOT",
     ],
     D: [
       ["duelsWon", "interceptions"],
-      ["recoveries", "clearances"],
+      kept ? ["tackles", "interceptions"] : ["recoveries", "clearances"],
       td("player.x.defence"),
       "Duels",
-      td("player.x.regains"),
+      kept ? metricName("tackles", t, td) : td("player.x.regains"),
     ],
     M: [
-      ["passesFinalThird", "chancesCreated"],
-      ["recoveries", "duelsWon"],
+      [kept ? "passesAccurate" : "passesFinalThird", "chancesCreated"],
+      [kept ? "tackles" : "recoveries", "duelsWon"],
       td("player.x.midfield"),
       td("player.x.creation"),
       td("player.x.defence"),
@@ -873,22 +878,26 @@ function PerformanceTables({ subject, matches, onTab, chosen }) {
       : role === "D"
         ? ["duelsWon", "interceptions"]
         : role === "M"
-          ? ["passesFinalThird", "chancesCreated"]
+          ? ["passesAccurate", "chancesCreated"]
           : null;
-  const keys = cols
-    ? PIZZA_KEYS[role]
-    : [
-        "goals",
-        "xg",
-        "assists",
-        "xa",
-        "shots",
-        "shotsOnTarget",
-        "chancesCreated",
-        "dribbles",
-        "touchesBox",
-        "duelsWon",
-      ];
+  const everyFigure = useAccess("playerStats") === "open";
+  const keys = openKeys(
+    cols
+      ? PIZZA_KEYS[role]
+      : [
+          "goals",
+          "xg",
+          "assists",
+          "xa",
+          "shots",
+          "shotsOnTarget",
+          "chancesCreated",
+          "dribbles",
+          "touchesBox",
+          "duelsWon",
+        ],
+    everyFigure,
+  );
   const fmt = (v, n = 0) =>
     Number.isFinite(v) ? formatLocalizedNumber(v, n, locale) : "—";
   return (
@@ -1204,83 +1213,95 @@ export default function PlayerScoutOverview({
           <div className={s.block}>
             <RecentForm profile={subject} matches={matches} onTab={onTab} />
           </div>
-          <div className="ps-role">
-            <Card title={td("player.overview.statProfile")}>
-              <Pending ready={ready}>
-                <div className={s.profileSide}>
-                  <div>
-                    <h4 className={s.subTitle}>
-                      {td("player.overview.vegaByRole")}
-                    </h4>
-                    {best ? (
-                      <RankedBars items={localizedRoles} />
-                    ) : (
-                      <p className={s.note}>
-                        {td("player.overview.noRoleIndex")}
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <h4 className={s.subTitle}>
-                      {td("player.overview.skillScores")}
-                    </h4>
-                    {families.some((family) => family.value != null) ? (
-                      <RankedBars items={localizedFamilies} />
-                    ) : (
-                      <p className={s.note}>
-                        {td("player.overview.noSkillScore")}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                {(tags.length > 0 || onTab) && (
-                  <div className={s.profileTags}>
-                    <div className={c.tags}>
-                      {tags.map((tag) => (
-                        <span key={tag} className={c.tag}>
-                          {tag}
-                        </span>
-                      ))}
+          <PlanGate
+            feature="playerStats"
+            title={td("player.overview.statProfile")}
+            says="roles"
+            art="orbit"
+            parts={[
+              td("player.overview.skillScores"),
+              td("player.overview.traitsTitle"),
+              td("player.overview.scoutReading"),
+            ]}
+          >
+            <div className="ps-role">
+              <Card title={td("player.overview.statProfile")}>
+                <Pending ready={ready}>
+                  <div className={s.profileSide}>
+                    <div>
+                      <h4 className={s.subTitle}>
+                        {td("player.overview.vegaByRole")}
+                      </h4>
+                      {best ? (
+                        <RankedBars items={localizedRoles} />
+                      ) : (
+                        <p className={s.note}>
+                          {td("player.overview.noRoleIndex")}
+                        </p>
+                      )}
                     </div>
-                    {onTab && (
-                      <button
-                        type="button"
-                        className={s.profileLink}
-                        onClick={() => onTab("advanced")}
-                      >
-                        {td("player.overview.seeAdvanced")}
-                      </button>
-                    )}
+                    <div>
+                      <h4 className={s.subTitle}>
+                        {td("player.overview.skillScores")}
+                      </h4>
+                      {families.some((family) => family.value != null) ? (
+                        <RankedBars items={localizedFamilies} />
+                      ) : (
+                        <p className={s.note}>
+                          {td("player.overview.noSkillScore")}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                )}
-              </Pending>
-            </Card>
-          </div>
-          <div className={`${s.block} ${s.grid4}`}>
-            <Card
-              title={td("player.overview.traitsTitle")}
-              term="Points forts et faibles"
-              className={s.traitCard}
-            >
-              <Pending ready={ready}>
-                <TraitTable
-                  high={traits.high}
-                  low={traits.low}
-                  metrics={metrics}
-                />
-              </Pending>
-            </Card>
-            <Card
-              title={td("player.overview.scoutReading")}
-              term="Lecture du scout"
-              text={td("player.overview.scoutReadingSub")}
-            >
-              <Pending ready={ready}>
-                <ScoutReading profile={profile} best={best} traits={traits} />
-              </Pending>
-            </Card>
-            <PlayStyleCard id={profile.id} season={season} />
-          </div>
+                  {(tags.length > 0 || onTab) && (
+                    <div className={s.profileTags}>
+                      <div className={c.tags}>
+                        {tags.map((tag) => (
+                          <span key={tag} className={c.tag}>
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                      {onTab && (
+                        <button
+                          type="button"
+                          className={s.profileLink}
+                          onClick={() => onTab("advanced")}
+                        >
+                          {td("player.overview.seeAdvanced")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </Pending>
+              </Card>
+            </div>
+            <div className={`${s.block} ${s.grid4}`}>
+              <Card
+                title={td("player.overview.traitsTitle")}
+                term="Points forts et faibles"
+                className={s.traitCard}
+              >
+                <Pending ready={ready}>
+                  <TraitTable
+                    high={traits.high}
+                    low={traits.low}
+                    metrics={metrics}
+                  />
+                </Pending>
+              </Card>
+              <Card
+                title={td("player.overview.scoutReading")}
+                term="Lecture du scout"
+                text={td("player.overview.scoutReadingSub")}
+              >
+                <Pending ready={ready}>
+                  <ScoutReading profile={profile} best={best} traits={traits} />
+                </Pending>
+              </Card>
+              <PlayStyleCard id={profile.id} season={season} />
+            </div>
+          </PlanGate>
         </>
       )}
     </div>
@@ -1305,6 +1326,7 @@ export function PlayerGames({
 }) {
   const { t, td, lang, locale } = useI18n();
   const f = useFootball();
+  const everyFigure = useAccess("playerStats") === "open";
   const zone = useVisitorTimeZone();
   const next = upcomingFixtures(usePlayerFixtures(), {
     week: { start: "", end: "9999-12-31" },
@@ -1325,7 +1347,9 @@ export function PlayerGames({
   const selected = rows.find((r) => r.matchId === chosen) || rows[0];
   const group = profile.role?.group;
   const attack = !["M", "D", "G"].includes(group);
-  const cols = attack ? ["goals", "assists", "xg", "xa"] : stripFor(group);
+  const cols = attack
+    ? ["goals", "assists", "xg", "xa"]
+    : stripFor(group, everyFigure);
   const logCols = [
     ...cols,
     ...(attack ? ["shots", "dribbles"] : ["passesAccurate", "touches"]),
@@ -1678,6 +1702,7 @@ export function PlayerGames({
  *  percentile bar, the percentile and the rank in the position cohort. */
 export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
   const { t, td, lang, locale } = useI18n();
+  const everyFigure = useAccess("playerStats") === "open";
   const glossary = useGlossary(lang);
   const group = profile.role?.group;
   const sections = scoutFamilies(group);
@@ -1710,7 +1735,9 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
         )}
       </div>
       {sections.map((section) => {
-        const rows = section.keys.filter((key) => SCOUT_METRICS[key]);
+        const all = section.keys.filter((key) => SCOUT_METRICS[key]),
+          rows = openKeys(all, everyFigure),
+          kept = all.filter((key) => !rows.includes(key));
         const ranked = rows
           .map((key) => advancedMetric(profile, key, cohorts))
           .filter(Boolean);
@@ -1875,6 +1902,17 @@ export function PlayerScoutStats({ profile, cohorts, mode, ready }) {
                   </tbody>
                 </table>
               </div>
+              {kept.length > 0 && (
+                <PlanGate
+                  row
+                  feature="playerStats"
+                  title={kept
+                    .map((key) => localizedLabel(key, t, td))
+                    .join(", ")}
+                >
+                  {null}
+                </PlanGate>
+              )}
             </div>
           </section>
         );

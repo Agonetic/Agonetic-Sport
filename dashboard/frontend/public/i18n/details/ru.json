@@ -2798,7 +2798,6 @@
   "report.thread.playerPower": "Рейтинг Agonetic {score}/100, {rank} место.",
   "report.thread.playerSeason": "{goals} и {assists} в этом сезоне, матчей: {matches}.",
   "report.thread.potm": "Игрок матча: {name}, {grade}/10.",
-  "report.thread.titleChance": "{pct}% вероятности титула по нашим симуляциям.",
   "report.thread.wins_one": "{count} победа",
   "report.thread.wins_few": "{count} победы",
   "report.thread.wins_many": "{count} побед",
@@ -3332,5 +3331,11 @@
   "match.tab.board": "Табло",
   "player.tab.scouting": "Скаутинг",
   "match.figuresAwaited": "Эти данные появляются в первые часы после матча. Их пока нет.",
-  "match.figuresAbsent": "Часть расширенных данных для этого матча недоступна."
+  "match.figuresAbsent": "Часть расширенных данных для этого матча недоступна.",
+  "comp.proj.likeliestPlace": "Самое вероятное место",
+  "comp.proj.eachPlace": "Шансы на каждое место",
+  "report.thread.likeliestPlace": "Самое вероятное место: {place}.",
+  "player.cmp.everyFigure": "Сравнение по всем показателям",
+  "club.stats.main": "Основные показатели",
+  "club.stats.every": "Все показатели"
 }

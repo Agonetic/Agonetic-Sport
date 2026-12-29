@@ -123,7 +123,9 @@ test("a club's season: record, top players, projection and coming matches", () =
   assert.deepEqual([r.record.wins, r.record.losses, r.record.goalsFor, r.record.points], [1, 1, 2, 3]);
   // A regular plays 270 minutes or more: none here, so nobody is ranked; the list holds them all.
   assert.deepEqual([r.top.length, r.players.map((p) => p.name)], [0, ["Güler", "Mbappé", "Rarely"]]);
-  assert.deepEqual([r.outlook.position, r.outlook.title, r.outlook.top4, r.club.league], [2, 32.2, 100, "LaLiga"]);
+  // The report is open to all: a club's likeliest place, never the chances of each (COMPTES_SITE.md section 16).
+  assert.deepEqual([r.outlook.position, r.outlook.place, r.outlook.projectedPoints, r.club.league], [2, 2, 92.7, "LaLiga"]);
+  assert.doesNotMatch(JSON.stringify(r.outlook), /places|title|top4|0\.322|32\.2/);
   assert.equal(r.outlook.replays, null);
   const replayed = buildClubReport({
     id: "t1", season: "2026/2027", read, clubs: { rows: [] },

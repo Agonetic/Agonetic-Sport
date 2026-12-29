@@ -39,6 +39,7 @@ const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   "../services/account-onboarding.js": {},
   "../services/followed.js": followed,
   "../services/global-search-client.js": {},
+  "../services/public-half.js": await src("services/public-half.js"),
   // As the real one, a read not asked for is waiting (resources.js).
   "../services/resources.js": {
     json: () => assert.fail("no request in this test"),

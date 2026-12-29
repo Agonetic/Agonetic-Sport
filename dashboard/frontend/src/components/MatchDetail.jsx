@@ -71,6 +71,7 @@ const loadTable = codeOf(() => import("./MatchTable.jsx"));
 const MatchStandings = part(loadStandings);
 const MatchTable = part(loadTable);
 import MatchShotMap from "./MatchShotMap.jsx";
+import { LockMark } from "./PlanGate.jsx";
 import { StatRow } from "./StatRows.jsx";
 const loadContext = codeOf(() => import("./MatchContext.jsx"));
 const MatchContext = part(loadContext);
@@ -437,6 +438,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
         >
           <Icon name={icon} />
           {td(labelKey)}
+          {key === "analyses" && <LockMark feature="matchAnalysis" />}
         </button>
       ))}
     </div>

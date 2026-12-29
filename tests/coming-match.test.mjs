@@ -10,7 +10,7 @@
 //  CM-6 The browser's script asks only for what the HTML does not hold.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile } from "./support/render-component.mjs";
+import { compile, React } from "./support/render-component.mjs";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import { matchReadsAhead } from "../dashboard/frontend/src/server/match-reads-ahead.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
@@ -60,13 +60,13 @@ const refused = () => Promise.reject(new Error("Données indisponibles (HTTP 503
 /** What the page's own hooks ask, and the loader of each key. */
 async function hooks(answer) {
   const loaders = {};
-  const stubs = { "./resources.js": { json: answer, useResource: (key, loader) => ((loaders[key] = loader), { loading: true }) } };
+  const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json: answer, useResource: (key, loader, enabled = true) => (enabled && (loaders[key] = loader), { loading: enabled }) } };
   const from = async (file, ...others) => {
     const own = { ...stubs };
     for (const name of others) own[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
     return compile(`services/${file}`, own);
   };
-  (await from("forecasts.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js")).useMatchForecast(MATCH.id);
+  (await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js")).useMatchForecast(MATCH.id);
   (await from("match-preview-insights.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
   return { loaders, from };
 }

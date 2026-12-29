@@ -445,7 +445,7 @@ test("C14 a first sign-in cannot silently lose a local star in an already full a
 });
 
 test("C15 changing the active list on first sign-in cannot dismiss a warning that a local list did not fit", async (t) => {
-  const remote = contract({ lists: Array.from({length: 50}, (_, i) => listOf([player(i)], { id: "remote-" + i })) });
+  const remote = contract({ lists: Array.from({length: 100}, (_, i) => listOf([player(i)], { id: "remote-" + i })) });
   const page = await bookmarks(t, 0, { firstSignIn: true, remote });
   assert.equal(page.selected(), false);
   assert.match(page.message(), /listes/i);

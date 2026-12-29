@@ -895,6 +895,8 @@ const detailsFr = {
   "league.average": "Moyenne",
   "league.axisX": "Axe horizontal",
   "league.axisY": "Axe vertical",
+  "comp.proj.likeliestPlace": "Place la plus probable",
+  "comp.proj.eachPlace": "Chances à chaque place",
   "comp.proj.titleCol": "Titre",
   "comp.proj.titleColTitle": "Part des simulations où le club finit premier",
   "comp.proj.top4Title":
@@ -1356,6 +1358,8 @@ const detailsFr = {
   "club.upcoming.loss": "Défaite",
   "club.stats.familyAria": "Famille d’indicateurs",
   "club.stats.all": "Tout",
+  "club.stats.main": "Chiffres principaux",
+  "club.stats.every": "Toutes les statistiques",
   "club.stats.footnote":
     "↓ : indicateur concédé, centile inversé. Barres grises : indicateur de style, sans meilleur côté.",
   "club.style.title": "Identité de jeu",
@@ -2820,6 +2824,7 @@ const detailsFr = {
     "Un adversaire est commun si chacun des joueurs l’a affronté dans la sélection.",
   "player.duel.xper": "xA / 100 passes",
   "player.duel.level": "Égalité",
+  "player.cmp.everyFigure": "Comparaison sur toutes les statistiques",
   "player.cmp.modalTitle": "Comparer les joueurs",
   "player.cmp.selectAtLeastTwo":
     "Sélectionnez au moins deux joueurs ou saisons.",
@@ -3044,8 +3049,7 @@ const detailsFr = {
   "report.thread.draws_other": "{count} nuls",
   "report.thread.losses_one": "{count} défaite",
   "report.thread.losses_other": "{count} défaites",
-  "report.thread.titleChance":
-    "{pct} % de chances de titre selon nos simulations.",
+  "report.thread.likeliestPlace": "Place la plus probable : {place}.",
   "report.thread.potm": "Joueur du match : {name}, {grade}/10.",
   "match.highlights.title": "Résumé vidéo",
   "match.highlights.playAria":

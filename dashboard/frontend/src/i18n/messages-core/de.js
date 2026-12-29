@@ -899,9 +899,6 @@ export default {
   "report.endOfSeasonProjection": "Saisonend-Prognose",
   "report.projectionNote":
     "Nach {played} Spielen: {points} Punkte, {position}. Prognostizierte Punkte: {projected}.",
-  "report.placeOddsCaption": "Platzierungschancen",
-  "report.placeCol": "Platz",
-  "report.chanceCol": "Chance",
   "report.nextMatches": "Nächste Spiele",
   "report.theMatch": "Das Spiel",
   "report.roundWord": "Spieltag {round}",
@@ -1051,4 +1048,9 @@ export default {
   "broadcast.note.singleMatch": "Einzelspiel",
   "broadcast.note.konferenz": "Konferenz",
   "broadcast.otherCountries": "In weiteren Ländern verfügbar",
+  "research.plan.account":
+    "Ein kostenloses Konto speichert deine Favoriten und Listen.",
+  "research.plan.lists": "Dein Tarif speichert {lists} Listen.",
+  "research.plan.players": "Dein Tarif speichert {players} Spieler pro Liste.",
+  "account.signUp": "Konto erstellen",
 };

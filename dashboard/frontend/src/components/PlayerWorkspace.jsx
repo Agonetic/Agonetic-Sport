@@ -59,7 +59,7 @@ export default function PlayerWorkspace({
   const items = [
     ...(hasSaved ? [["lists", t("players.myLists")]] : []),
     ["table", t("players.performancesTab")],
-    ["finds", t("nav.finds")],
+    ["finds", t("nav.finds"), <LockMark key="lock" feature="finds" />],
     [
       "replace",
       t("players.replacementTab"),

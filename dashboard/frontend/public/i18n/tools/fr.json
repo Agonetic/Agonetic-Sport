@@ -474,5 +474,12 @@
   "market.draw": "N",
   "market.opening": "À l’ouverture : {value}",
   "market.pricesNote": "Relevées le {date}. En gras, la meilleure cote de chaque résultat. Bookmakers agréés en France.",
-  "market.warning": "Jouer comporte des risques : endettement, isolement, dépendance. Pour être aidé, appelez le 09 74 75 13 13 (appel non surtaxé). Interdit aux moins de 18 ans."
+  "market.warning": "Jouer comporte des risques : endettement, isolement, dépendance. Pour être aidé, appelez le 09 74 75 13 13 (appel non surtaxé). Interdit aux moins de 18 ans.",
+  "finds.example": "Un exemple",
+  "lock.weeklyJoin": "Un compte gratuit ouvre une analyse complète par semaine",
+  "lock.weeklyOpen": "Ouvrir ce match",
+  "lock.weeklyNote": "Offert avec votre compte : une analyse complète par semaine",
+  "lock.weeklyNext": "Prochaine analyse offerte le {date}",
+  "lock.weeklyUsed": "Votre analyse offerte de la semaine est déjà ouverte sur un autre match",
+  "lock.weeklyFailed": "Le match n’a pas pu s’ouvrir. Réessayez."
 }

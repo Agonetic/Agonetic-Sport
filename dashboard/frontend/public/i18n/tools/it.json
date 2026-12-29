@@ -474,5 +474,12 @@
   "market.draw": "X",
   "market.opening": "Apertura: {value}",
   "market.pricesNote": "Lette il {date}. In grassetto la quota migliore per ogni risultato. Bookmaker autorizzati in Francia.",
-  "market.warning": "Il gioco comporta rischi: indebitamento, isolamento, dipendenza. Aiuto in Francia: 09 74 75 13 13 (numero non maggiorato). Vietato ai minori di 18 anni."
+  "market.warning": "Il gioco comporta rischi: indebitamento, isolamento, dipendenza. Aiuto in Francia: 09 74 75 13 13 (numero non maggiorato). Vietato ai minori di 18 anni.",
+  "finds.example": "Un esempio",
+  "lock.weeklyJoin": "Un account gratuito apre un’analisi completa a settimana",
+  "lock.weeklyOpen": "Apri questa partita",
+  "lock.weeklyNote": "Gratis con il tuo account: un’analisi completa a settimana",
+  "lock.weeklyNext": "Prossima analisi gratuita il {date}",
+  "lock.weeklyUsed": "La tua analisi gratuita della settimana è già aperta su un’altra partita",
+  "lock.weeklyFailed": "Impossibile aprire la partita. Riprova."
 }

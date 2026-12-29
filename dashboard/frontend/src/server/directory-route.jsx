@@ -5,7 +5,6 @@ import Providers from "../../app/providers.jsx";
 import { prepareDirectoryBootstrap } from "./directory-bootstrap.js";
 import { readFirstClubs } from "./first-clubs.js";
 import { withTransferExample } from "./transfer-example.js";
-import { keptUrl } from "../services/finds-list.js";
 import { examplePage, viewQuery } from "../services/view-pages.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
 import { textFile } from "../i18n/text-file.js";
@@ -28,17 +27,14 @@ export async function renderDirectoryRoute(kind, Page, params) {
   if (withFirstClubs) bootstrap = await withFirstClubs(bootstrap);
   if (examplePage(`/${kind}`, view) === "transfer")
     bootstrap = await withTransferExample(bootstrap, lang);
-  // What a tool asks for once its code is there, asked with the page: its texts, and the list the site keeps for
-  // the season in progress (another season's address asks for its own).
+  // A tool's texts, asked with the page. Its list is not: it goes with a plan, which the page does not know yet.
   if (view) {
-    const season = bootstrap?.resources.manifest.defaultSeason,
-      list = { finds: "finds", styles: "styles" }[view];
     const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-    for (const url of [
-      !bootstrap?.resources[`tool-texts:${code}`] && textFile("tools", code),
-      season && list && keptUrl(list, season, view === "finds" && "O"),
-    ])
-      if (url) preload(url, { as: "fetch", crossOrigin: "anonymous" });
+    if (!bootstrap?.resources[`tool-texts:${code}`])
+      preload(textFile("tools", code), {
+        as: "fetch",
+        crossOrigin: "anonymous",
+      });
   }
   // These pages are static (force-static, ISR): their HTML is made without the query, at this time (GH #439).
   return (

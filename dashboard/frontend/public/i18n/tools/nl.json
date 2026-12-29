@@ -474,5 +474,12 @@
   "market.draw": "X",
   "market.opening": "Openingsnotering: {value}",
   "market.pricesNote": "Gelezen op {date}. Beste notering per uitslag vetgedrukt. In Frankrijk vergunde bookmakers.",
-  "market.warning": "Gokken brengt risico’s met zich mee: schulden, isolatie, verslaving. Hulp in Frankrijk: 09 74 75 13 13 (niet-toeslagnummer). Verboden onder 18 jaar."
+  "market.warning": "Gokken brengt risico’s met zich mee: schulden, isolatie, verslaving. Hulp in Frankrijk: 09 74 75 13 13 (niet-toeslagnummer). Verboden onder 18 jaar.",
+  "finds.example": "Een voorbeeld",
+  "lock.weeklyJoin": "Een gratis account opent één volledige analyse per week",
+  "lock.weeklyOpen": "Deze wedstrijd openen",
+  "lock.weeklyNote": "Gratis met je account: één volledige analyse per week",
+  "lock.weeklyNext": "Volgende gratis analyse op {date}",
+  "lock.weeklyUsed": "Je gratis analyse van deze week staat al open bij een andere wedstrijd",
+  "lock.weeklyFailed": "De wedstrijd kon niet worden geopend. Probeer het opnieuw."
 }

@@ -322,16 +322,12 @@ function PlayerTechnical({ r }) {
             stat("shots"),
             stat("shotsOnTarget"),
             stat("chancesCreated"),
-            stat("bigChancesCreated"),
             stat("passesAccurate"),
-            stat("passesFinalThird"),
-            stat("touchesBox"),
             stat("dribbles"),
             stat("duelsWon"),
             stat("duelsLost"),
             stat("tackles"),
             stat("interceptions"),
-            stat("recoveries"),
           ]}
         />
       </Card>
@@ -406,7 +402,7 @@ function PlayerTechnical({ r }) {
 }
 
 function ClubTechnical({ r }) {
-  const { lang, t } = useI18n();
+  const { lang, t, td } = useI18n();
   const rec = r.record,
     o = r.outlook;
   return (
@@ -518,9 +514,17 @@ function ClubTechnical({ r }) {
             })}
           </p>
           <Table
-            caption={t("report.placeOddsCaption")}
-            head={[t("report.placeCol"), t("report.chanceCol")]}
-            rows={o.places.map((x, i) => [formatOrdinal(i + 1, lang), pct(x)])}
+            caption={td("comp.proj.leagueCaption")}
+            head={[
+              t("ranking.club"),
+              t("competitions.colPts"),
+              td("comp.proj.projectedPts"),
+            ]}
+            rows={o.table.map((row) => [
+              row.name,
+              row.points,
+              fmt(row.projectedPoints, 1),
+            ])}
           />
         </Card>
       ) : null}

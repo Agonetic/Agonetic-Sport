@@ -681,6 +681,9 @@ test("PlayerLevelStatus returns null while loading (zero CLS above player hero) 
     "../services/player-profile.js": { percentile: () => 50 },
     "../services/format.js": { number: String },
     "./RankingDialog.jsx": { RankingDialog: () => null },
+    "./Icon.jsx": { __esModule: true, default: () => null },
+    "./PlanGate.jsx": { PlanPill: () => null },
+    "../hooks/useAccess.js": { useAccess: () => "open" },
     "./SettingsPicker.jsx": {
       __esModule: true,
       default: ({ label, text, display }) =>

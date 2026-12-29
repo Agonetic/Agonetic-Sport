@@ -10,15 +10,19 @@
  * `reads`: the reads that serve the feature alone, with every path under them, `*` for one segment.
  * `analysis`: worked out on the site's server from public facts and answered to the plan alone
  *   (frontend/src/server/reserved-analyses.js): neither its method nor its result reaches another browser.
+ * `list`: kept by the site's server, which answers to the plan alone (frontend/src/server/kept-list.js).
+ * `from`: worked out in the page from the reads of another feature, which refuses them below its own plan.
+ * `weekly`: a free account opens it on one match a week, which its pass names (backend/account/src/gate.mjs).
  * `exports`: the same server makes the file and refuses it without the plan; the table on screen is free.
  * `query`: the read belongs to the feature only when one of these parameters is present. `depth`: the same read is public
- *   without it, on the main figures alone, and the read API gives the rest with `depth=full` (docs/COMPTES_SITE.md section 15).
+ *   without it, on the main figures alone, and the read API gives the rest with `depth=full` (docs/COMPTES_SITE.md section 16).
  */
 export const LEVELS = { free: 1, plus: 2, pro: 3 };
 
 export const FEATURES = {
   matchAnalysis: {
     level: 2,
+    weekly: true,
     // And what is under it: actions, network, players. The summary's three figures are /territory.
     reads: ["/api/matches/*/advanced"],
   },
@@ -37,7 +41,7 @@ export const FEATURES = {
   // Every figure of a player, a period and a context; the main ones of his whole season are public (core-stats.js).
   playerStats: {
     level: 2,
-    reads: ["/api/read/players", "/api/read/player", "/api/read/club"],
+    reads: ["/api/read/players", "/api/read/player"],
     query: ["depth"],
   },
   playerDepth: {
@@ -51,6 +55,13 @@ export const FEATURES = {
       "/api/players/*/partners",
       "/api/players/*/physical",
     ],
+  },
+  // A club's style, trends, deserved points and every figure. The main ones, and each match's own, are public.
+  clubStats: {
+    level: 2,
+    reads: ["/api/read/club"],
+    query: ["depth"],
+    list: "/api/styles",
   },
   clubDepth: {
     level: 2,
@@ -75,6 +86,10 @@ export const FEATURES = {
   transfer: { level: 3, reads: ["/api/forecasts/signing"] },
   // Every pass of a player's season, with its place: the Passing view of his scouting page.
   passMaps: { level: 3, reads: ["/api/players/*/passes"] },
+  // Who is good despite few minutes; one name, the site's choice, is open to all: /api/finds/<season>.
+  finds: { level: 3, reads: [], list: "/api/finds" },
+  // The clubs where a player has the level, ranked in the page from figures that playerStats already opens.
+  fit: { level: 3, reads: [], from: "playerStats" },
   matchPlan: { level: 3, reads: [], analysis: "match-plan" },
   exports: { level: 3, reads: [], analysis: "shot-zones-file" },
 };
@@ -110,6 +125,15 @@ export function levelOfRead(url) {
       level = rule.level;
   return level;
 }
+
+/**
+ * Lists of favourites: how many, and how many players each takes. A limit only refuses what is added: what an account
+ * already holds stays. A visitor has none: a favourite is what a free account keeps.
+ */
+export const LISTS = {
+  free: { lists: 3, players: 10 },
+  paid: { lists: 100, players: 30 },
+};
 
 /**
  * The prices, in euro cents, taxes included. backend/account/scripts/stripe-setup.mjs creates them in Stripe, which

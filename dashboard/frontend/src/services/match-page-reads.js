@@ -99,6 +99,9 @@ const DRAWN = [
   "heatmaps",
   "territory",
 ];
+/** `depth`: the plan's own read, with the exact scores. */
+export const forecastKey = (matchId, depth) =>
+  `match-forecast:${matchId || "none"}${depth ? `:${depth}` : ""}`;
 export const winProbabilityKey = (id) =>
   `match-win-probability:${id || "none"}`;
 

@@ -50,6 +50,7 @@ test("the account routes, exactly", () => {
   assert.deepEqual(ACCOUNT_ROUTES, {
     session: ["POST"],
     onboarding: ["POST"],
+    match: ["POST"],
     billing: ["GET", "POST"],
     checkout: ["POST"],
     portal: ["POST"],

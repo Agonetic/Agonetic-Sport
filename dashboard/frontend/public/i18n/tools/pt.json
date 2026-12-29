@@ -474,5 +474,12 @@
   "market.draw": "X",
   "market.opening": "Abertura: {value}",
   "market.pricesNote": "Lidas em {date}. Em negrito, a melhor cotação de cada resultado. Casas licenciadas na França.",
-  "market.warning": "Jogar envolve riscos: endividamento, isolamento, dependência. Ajuda na França: 09 74 75 13 13 (sem tarifa adicional). Proibido para menores de 18 anos."
+  "market.warning": "Jogar envolve riscos: endividamento, isolamento, dependência. Ajuda na França: 09 74 75 13 13 (sem tarifa adicional). Proibido para menores de 18 anos.",
+  "finds.example": "Um exemplo",
+  "lock.weeklyJoin": "Uma conta gratuita abre uma análise completa por semana",
+  "lock.weeklyOpen": "Abrir este jogo",
+  "lock.weeklyNote": "Grátis com a sua conta: uma análise completa por semana",
+  "lock.weeklyNext": "Próxima análise grátis em {date}",
+  "lock.weeklyUsed": "A sua análise grátis da semana já está aberta noutro jogo",
+  "lock.weeklyFailed": "Não foi possível abrir o jogo. Tente novamente."
 }

@@ -2,14 +2,25 @@
 // What a block shows when the visitor's plan does not open it (docs/COMPTES_SITE.md section 14). With the paywall off,
 // PlanGate renders its children and the marks render nothing. A locked block is never mounted, so it asks nothing.
 import Link from "next/link";
-import { useId, useState } from "react";
-import { PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
-import { useAccess, useLevel } from "../hooks/useAccess.js";
+import { useContext, useId, useState } from "react";
+import { FEATURES, PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
+import {
+  MatchOfPage,
+  useAccess,
+  useLevel,
+  useWeekly,
+} from "../hooks/useAccess.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useTools } from "../i18n/tools.js";
 import { signInHref } from "../services/account-links.js";
-import { refreshLevel } from "../services/account-state.js";
-import { keepLockedPage, PLANS_PATH, planOf } from "../services/plan-access.js";
+import { openWeeklyMatch, refreshLevel } from "../services/account-state.js";
+import {
+  keepLockedPage,
+  paywallMode,
+  PLANS_PATH,
+  planOf,
+  playMatch,
+} from "../services/plan-access.js";
 import { askAnalysis } from "../services/reserved-analysis.js";
 import { download } from "../services/resources.js";
 import { Missing, Skeleton } from "./UI.jsx";
@@ -255,25 +266,77 @@ export function PlanLock({
             {level === 0 && <SignInLink />}
           </div>
         )}
+        <WeeklyOffer feature={feature} />
       </div>
     </section>
   );
 }
 
 /** Back to this very page once signed in: the address is read at the click, the tabs change it without a render. */
-function SignInLink() {
+function SignInLink({ to = signInHref, children }) {
   const { t } = useI18n();
   return (
     <a
       className={s.signIn}
-      href={signInHref("/")}
+      href={to("/")}
       onClick={(event) => {
         const { pathname, search, hash } = window.location;
-        event.currentTarget.href = signInHref(pathname + search + hash);
+        event.currentTarget.href = to(pathname + search + hash);
       }}
     >
-      {t("account.signIn")}
+      {children || t("account.signIn")}
     </a>
+  );
+}
+
+const signUp = (next) => signInHref(next, { create: true });
+/** On a match, what a free account opens: one whole a week, this one or, once chosen, the date of the next. */
+function WeeklyOffer({ feature }) {
+  const { locale } = useI18n();
+  const { tl } = useTools();
+  const match = useContext(MatchOfPage);
+  const level = useLevel();
+  const weekly = useWeekly();
+  const [state, setState] = useState("");
+  if (!match || !FEATURES[feature].weekly || (level !== 0 && level !== 1))
+    return null;
+  if (level === 0)
+    return (
+      <p className={s.weekly}>
+        <SignInLink to={signUp}>{tl("lock.weeklyJoin")}</SignInLink>
+      </p>
+    );
+  if (weekly)
+    return (
+      <p className={s.weekly}>
+        {weekly.until
+          ? tl("lock.weeklyNext", {
+              date: new Date(weekly.until).toLocaleDateString(locale, {
+                day: "numeric",
+                month: "long",
+              }),
+            })
+          : tl("lock.weeklyUsed")}
+      </p>
+    );
+  return (
+    <p className={s.weekly}>
+      <button
+        type="button"
+        disabled={state === "busy"}
+        onClick={async () => {
+          if (paywallMode() === "preview") return playMatch(match);
+          setState("busy");
+          const { ok } = await openWeeklyMatch(match);
+          setState(ok ? "" : "failed");
+        }}
+      >
+        {tl("lock.weeklyOpen")}
+      </button>
+      <span role="status">
+        {state === "failed" ? tl("lock.weeklyFailed") : tl("lock.weeklyNote")}
+      </span>
+    </p>
   );
 }
 
@@ -363,6 +426,34 @@ export function PlanRow({ feature, title }) {
     <PlansLink className={s.row} plan={plan} data-plan-lock={feature}>
       <span>{title}</span>
       <PlanBadge plan={plan} />
+    </PlansLink>
+  );
+}
+
+/** A choice in a bar (a period, a level) that the plan opens: what it is set to for everyone, and the way to the plans. */
+export function PlanPill({ feature, label, children, className }) {
+  const { t } = useI18n();
+  const plan = planOf(feature);
+  if (useLevel() === "error")
+    return (
+      <button
+        type="button"
+        className={className || "home-settings-segment"}
+        title={t("account.plan.failed")}
+        onClick={refreshLevel}
+      >
+        {children}
+      </button>
+    );
+  return (
+    <PlansLink
+      className={className || "home-settings-segment"}
+      plan={plan}
+      data-plan-lock={feature}
+      title={`${label} · ${t("account.plan.only", { plan: t(`account.plan.${plan}`) })}`}
+    >
+      {children}
+      <LockMark feature={feature} />
     </PlansLink>
   );
 }

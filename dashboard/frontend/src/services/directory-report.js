@@ -1,3 +1,4 @@
+import { openKeys } from "./public-half.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { buildCohorts, rankMetric } from "./scouting.js";
 
@@ -48,7 +49,8 @@ export function reportLeague(ids) {
 
 // Use the player's own competition sample, not the combined directory totals.
 // Keep the usual Agonetic completeness and minimum cohort size rules.
-export function positionReport(pool, id) {
+/** `everyFigure`: false leaves out those a plan opens (dashboard/shared/core-stats.js). */
+export function positionReport(pool, id, everyFigure = true) {
   const player = pool.find((p) => p.id === id);
   if (!player) return null;
   const group = player.role?.group;
@@ -93,7 +95,7 @@ export function positionReport(pool, id) {
   return {
     count: cohorts.groups.get(group)?.profiles.length || 0,
     minutes: player.minutes,
-    metrics: metrics.map((key) => ({
+    metrics: openKeys(metrics, everyFigure).map((key) => ({
       key,
       ...rankMetric(player, key, cohorts),
     })),

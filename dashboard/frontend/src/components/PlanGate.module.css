@@ -176,6 +176,39 @@
   text-decoration-color: rgb(244 241 234 / 0.35);
   text-underline-offset: 3px;
 }
+.weekly {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 6px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid rgb(244 241 234 / 0.16);
+  color: rgb(244 241 234 / 0.72);
+  font-size: 13px;
+}
+.weekly button {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid rgb(244 241 234 / 0.4);
+  border-radius: 999px;
+  background: none;
+  color: var(--vega-ivory);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.weekly button:hover {
+  border-color: var(--vega-ivory);
+}
+.weekly .signIn {
+  color: var(--vega-ivory);
+  text-decoration: underline;
+  text-decoration-color: rgb(244 241 234 / 0.35);
+  text-underline-offset: 3px;
+}
+.weekly a:focus-visible,
+.weekly button:focus-visible,
 .actions a:focus-visible,
 .actions button:focus-visible {
   outline: 2px solid var(--vega-ivory);

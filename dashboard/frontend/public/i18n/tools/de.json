@@ -474,5 +474,12 @@
   "market.draw": "X",
   "market.opening": "Eröffnungsquote: {value}",
   "market.pricesNote": "Abgerufen am {date}. Beste Quote je Ergebnis fett. In Frankreich lizenzierte Buchmacher.",
-  "market.warning": "Glücksspiel birgt Risiken: Verschuldung, Isolation, Sucht. Hilfe in Frankreich: 09 74 75 13 13 (gebührenfrei). Ab 18 Jahren."
+  "market.warning": "Glücksspiel birgt Risiken: Verschuldung, Isolation, Sucht. Hilfe in Frankreich: 09 74 75 13 13 (gebührenfrei). Ab 18 Jahren.",
+  "finds.example": "Ein Beispiel",
+  "lock.weeklyJoin": "Ein kostenloses Konto öffnet eine komplette Analyse pro Woche",
+  "lock.weeklyOpen": "Dieses Spiel öffnen",
+  "lock.weeklyNote": "Kostenlos mit deinem Konto: eine komplette Analyse pro Woche",
+  "lock.weeklyNext": "Nächste kostenlose Analyse am {date}",
+  "lock.weeklyUsed": "Deine kostenlose Analyse der Woche ist schon für ein anderes Spiel geöffnet",
+  "lock.weeklyFailed": "Das Spiel konnte nicht geöffnet werden. Versuche es erneut."
 }

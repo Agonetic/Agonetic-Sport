@@ -16,6 +16,9 @@ import { useTabStart } from "../hooks/useTabStart.js";
 import { Empty, Media, Modal } from "./UI.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 import Icon from "./Icon.jsx";
+import { LockMark } from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
+import { isOpenColumn } from "../services/public-half.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   localizeMetricDescription,
@@ -238,6 +241,7 @@ export function MetricInfo({ metric }) {
 
 export function MetricPicker({ label, value, onChange, includeMeta = false }) {
   const { t } = useI18n();
+  const everyFigure = useAccess("playerStats") === "open";
   const resolvedLabel = label ?? t("research.indicators");
   const [open, setOpen] = useState(false);
   const all = [
@@ -267,7 +271,10 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
                 <input
                   type="checkbox"
                   checked={value.includes(key)}
-                  disabled={value.length === 1 && value[0] === key}
+                  disabled={
+                    (value.length === 1 && value[0] === key) ||
+                    !isOpenColumn(key, everyFigure)
+                  }
                   onChange={() =>
                     onChange(
                       value.includes(key)
@@ -277,6 +284,9 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
                   }
                 />
                 {definition.label}
+                {!isOpenColumn(key, everyFigure) && (
+                  <LockMark feature="playerStats" />
+                )}
               </label>
             ))}
           </div>
@@ -533,11 +543,14 @@ function NewList() {
           name: name.trim(),
           entries: [],
         };
-        update((previous) => ({
-          ...previous,
-          lists: [...previous.lists, list],
-          activeList: list.id,
-        }));
+        update(
+          (previous) => ({
+            ...previous,
+            lists: [...previous.lists, list],
+            activeList: list.id,
+          }),
+          { own: true },
+        );
         setName(null);
       }}
     >

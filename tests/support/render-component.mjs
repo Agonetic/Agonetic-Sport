@@ -103,6 +103,24 @@ export function resolveI18nStub(name) {
   return null;
 }
 
+const children = ({ children }) => children ?? null,
+  nothing = () => null;
+/** The plans with the paywall off: every block open, no lock drawn (hooks/useAccess.js, components/PlanGate.jsx). */
+export function resolvePlanStub(name) {
+  if (/(^|\/)useAccess\.js$/.test(name))
+    return {
+      useAccess: () => "open",
+      useDepth: () => ({ open: true, depth: "" }),
+      useLevel: () => 4,
+      useWeekly: nothing,
+      usePlayedPlan: nothing,
+      MatchOfPage: { Provider: children },
+    };
+  if (/(^|\/)PlanGate\.jsx$/.test(name))
+    return { __esModule: true, default: children, LockMark: nothing, PlanLock: nothing, PlanPill: children, PlanRow: nothing, PlansLink: children, ExportButton: nothing };
+  return null;
+}
+
 /** `file` relative to dashboard/frontend/src; `stubs` by import specifier. Returns module.exports. */
 export async function compile(file, stubs) {
   const filename = path.join(root, "dashboard/frontend/src", file);
@@ -130,6 +148,8 @@ export async function compile(file, stubs) {
       }
       const i18n = resolveI18nStub(name);
       if (i18n) return i18n;
+      const plan = resolvePlanStub(name);
+      if (plan) return plan;
       throw Error("Unexpected import " + name);
     },
     mod,

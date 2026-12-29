@@ -13,6 +13,7 @@ import { sessionTokenCoalescer } from "./session-jwt-cache.js";
 export const ACCOUNT_ROUTES = Object.freeze({
   session: ["POST"],
   onboarding: ["POST"],
+  match: ["POST"],
   billing: ["GET", "POST"],
   checkout: ["POST"],
   portal: ["POST"],
@@ -152,7 +153,8 @@ export function decideAccountRequest(request) {
     path: path ? `/account/${path}` : "/account",
     method: request.method,
     withBody:
-      request.method === "PUT" || path === "checkout" || path === "portal",
+      request.method === "PUT" ||
+      ["checkout", "portal", "match"].includes(path),
     ifMatch,
     changes,
   };

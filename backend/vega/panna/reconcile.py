@@ -2457,6 +2457,7 @@ def reconcile_matches(
     dirty_matches: set[int] = set()
     dirty_editions: set[int] = set()
     dirty_team_editions: set[tuple[int, int]] = set()
+    metadata_teams: set[tuple[int, int]] = set()
 
     def _scores_ok(hs, as_, em_hs, em_as) -> bool:
         return (
@@ -2976,9 +2977,13 @@ def reconcile_matches(
                     rescheduled_watch_updates.append((new_day, vega_mid))
                 stats["updated"] += 1
                 dirty_matches.add(vega_mid)
-                dirty_editions.add(cur[10])
-                dirty_team_editions.add((cur[10], cur[12] or htid))
-                dirty_team_editions.add((cur[10], cur[13] or atid))
+                # Publish every revision. Only a change to the model inputs
+                # requires a recalculation of the teams and their competition.
+                if counted:
+                    dirty_editions.add(cur[10])
+                teams = dirty_team_editions if counted else metadata_teams
+                teams.add((cur[10], cur[12] or htid))
+                teams.add((cur[10], cur[13] or atid))
             coverage_pairs.add((cur[11], vega_mid))
             if not preserve_source:
                 prov_mids.add(vega_mid)
@@ -3070,7 +3075,9 @@ def reconcile_matches(
                          WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
                            OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
                            THEN core.matches.kickoff_at
-                         WHEN kickoff_at IS NOT NULL AND %s::date IS NOT NULL AND (kickoff_at AT TIME ZONE 'UTC')::date <> %s::date
+                         -- The local match day can differ from the UTC day.
+                         WHEN kickoff_at IS NOT NULL AND core.matches.match_date IS DISTINCT FROM %s::date
+                           AND (kickoff_at AT TIME ZONE 'UTC')::date <> %s::date
                            THEN NULL
                          ELSE kickoff_at
                        END,
@@ -3236,7 +3243,8 @@ def reconcile_matches(
                         [r[0] for r in scope_rows],
                     ),
                 )
-            dirty_teams = sorted({t for _e, t in dirty_team_editions if t})
+            dirty_editions.update(e for e, _t in metadata_teams if e)
+            dirty_teams = sorted({t for _e, t in dirty_team_editions | metadata_teams if t})
             ver_pairs = sorted(
                 {("home", 1)}
                 | {("match", m) for m in dirty_matches}

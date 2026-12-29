@@ -171,6 +171,8 @@ test("M9 an issuer set: its metadata, its tokens, and the keys still", async () 
     const metadata = await response.json();
     assert.equal(metadata.resource, ADDRESS);
     assert.deepEqual(metadata.authorization_servers, [ISSUER]);
+    // Who the person is, and neither their name nor their e-mail (M22).
+    assert.deepEqual(metadata.scopes_supported, ["openid"]);
   }
   const unknown = await post(call(1), { authorization: "" });
   assert.equal(unknown.headers.get("www-authenticate"), `Bearer realm="Agonetic Sport", resource_metadata="${SITE}/.well-known/oauth-protected-resource/mcp"`);

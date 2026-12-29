@@ -110,6 +110,7 @@ export async function startAccountApiStandIn({
     log,
     control,
     db,
+    store: client,
     async rows() {
       const out = {};
       for (const table of ["accounts", "preferences", "erasures"]) out[table] = (await db.query(`SELECT count(*)::int AS n FROM account.${table}`)).rows[0].n;

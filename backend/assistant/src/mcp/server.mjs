@@ -122,7 +122,9 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
     if (metadataPaths.includes(path)) {
       note.route = METADATA;
       if (request.method !== "GET" && request.method !== "HEAD") return refuse(405, "METHOD_NOT_ALLOWED", "Méthode non permise.", { allow: "GET, HEAD" });
-      const metadata = { resource: address, authorization_servers: [tokens.issuer], bearer_methods_supported: ["header"], resource_name: "Agonetic Sport", resource_documentation: `${siteOrigin}/plugins` };
+      // Who the person is, and nothing of theirs: without this list a client asks for their name and e-mail too. The right
+      // to stay signed in is the issuer's to offer, and clients add it (the MCP specification keeps it out of here).
+      const metadata = { resource: address, authorization_servers: [tokens.issuer], scopes_supported: ["openid"], bearer_methods_supported: ["header"], resource_name: "Agonetic Sport", resource_documentation: `${siteOrigin}/plugins` };
       return Response.json(metadata, { headers: { "access-control-allow-origin": "*" } });
     }
     if (path !== served) return refuse(404, "NOT_FOUND", "Adresse inconnue.");

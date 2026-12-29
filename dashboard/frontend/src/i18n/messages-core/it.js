@@ -901,9 +901,6 @@ export default {
   "report.endOfSeasonProjection": "Proiezione fine stagione",
   "report.projectionNote":
     "Dopo {played} partite: {points} punti, {position}. Punti previsti: {projected}.",
-  "report.placeOddsCaption": "Probabilità per posizione",
-  "report.placeCol": "Posizione",
-  "report.chanceCol": "Probabilità",
   "report.nextMatches": "Prossime partite",
   "report.theMatch": "La partita",
   "report.roundWord": "giornata {round}",
@@ -1052,4 +1049,10 @@ export default {
   "broadcast.note.singleMatch": "Partita integrale",
   "broadcast.note.konferenz": "Diretta Gol",
   "broadcast.otherCountries": "Disponibile in altri paesi",
+  "research.plan.account":
+    "Un account gratuito conserva i tuoi preferiti e le tue liste.",
+  "research.plan.lists": "Il tuo piano conserva {lists} liste.",
+  "research.plan.players":
+    "Il tuo piano conserva {players} giocatori per lista.",
+  "account.signUp": "Crea un account",
 };

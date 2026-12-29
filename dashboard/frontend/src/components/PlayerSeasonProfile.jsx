@@ -101,7 +101,8 @@ import {
   localizePeerGroup,
   localizeVegaParts,
 } from "../i18n/details-client.js";
-import PlanGate, { LockMark } from "./PlanGate.jsx";
+import PlanGate, { LockMark, PlanCount } from "./PlanGate.jsx";
+import { useTools } from "../i18n/tools.js";
 import { useAccess } from "../hooks/useAccess.js";
 
 /** The code of the tabs that are not drawn with the page. */
@@ -270,6 +271,7 @@ export default function PlayerSeasonProfile({
 }) {
   const f = useFootballData(),
     { t, td, locale } = useI18n(),
+    { tl } = useTools(),
     params = useStaticQuery(useSearchParams());
   const allTabs = useMemo(
     () =>
@@ -436,8 +438,12 @@ export default function PlayerSeasonProfile({
   // Peers restricted to the clubs closest to the player's club in level.
   const [level, setLevel] = useState(true);
   const splitStats = view === "stats" && statsPane !== "metrics";
-  const similarLocked = useAccess("similar") !== "open" && view === "similar";
-  const cohortView = COHORT_VIEWS.has(view) && !splitStats && !similarLocked;
+  // A locked tab compares him with nobody: its bar has no such choice.
+  const viewLocked =
+    useAccess(TAB_FEATURES[view] || "playerStats") !== "open" &&
+    view in TAB_FEATURES;
+  const everyFigure = useAccess("playerStats") === "open";
+  const cohortView = COHORT_VIEWS.has(view) && !splitStats && !viewLocked;
   const europe = useEuropeLevels(level && cohortView);
   const levelPeers = useMemo(
     () =>
@@ -562,8 +568,7 @@ export default function PlayerSeasonProfile({
     {
       enabled:
         deferredShots &&
-        (view === "analysis" ||
-          view === "scouting" ||
+        ((!viewLocked && (view === "analysis" || view === "scouting")) ||
           (showCurrentShots && shotsVisible)),
       refreshManifest: f.refreshManifest,
     },
@@ -778,7 +783,7 @@ export default function PlayerSeasonProfile({
                 state={level && !brought ? europe : { status: "ready" }}
               />
             )}
-            {cohortView && view !== "overview" && (
+            {cohortView && view !== "overview" && everyFigure && (
               <SettingsPicker
                 bare
                 pane="minutes"
@@ -899,7 +904,7 @@ export default function PlayerSeasonProfile({
             role="tabpanel"
             aria-label={tabs.find(([key]) => key === view)[1]}
           >
-            {view === "similar" && !similarLocked && sample}
+            {view === "similar" && !viewLocked && sample}
             <Apart
               code={TAB_CODE[view]}
               fallback={
@@ -911,39 +916,62 @@ export default function PlayerSeasonProfile({
             >
               {view === "overview" && overview}
               {view === "analysis" && (
-                <PlayerAnalysis
-                  key={`${id}:${f.season}`}
-                  view={reliability ? "reliability" : "analysis"}
-                  onView={change}
-                  id={id}
-                  name={identity.name}
-                  profile={profile}
-                  power={power}
-                  team={team}
-                  shots={shots}
-                  shotsPending={
-                    deferredShots && !shotDetails.value && !shotDetails.error
-                  }
-                />
+                <PlanGate
+                  feature="playerStats"
+                  title={td("analysis.player.age")}
+                  says="level"
+                  parts={[tl("truth.tab")]}
+                >
+                  <PlayerAnalysis
+                    key={`${id}:${f.season}`}
+                    view={reliability ? "reliability" : "analysis"}
+                    onView={change}
+                    id={id}
+                    name={identity.name}
+                    profile={profile}
+                    power={power}
+                    team={team}
+                    shots={shots}
+                    shotsPending={
+                      deferredShots && !shotDetails.value && !shotDetails.error
+                    }
+                  />
+                </PlanGate>
               )}
               {view === "scouting" && (
-                <PlayerScouting
-                  key={`${id}:${f.season}`}
-                  id={id}
-                  profile={profile}
-                  cohorts={cohorts}
-                  ready={comparisonsReady}
-                  matches={shotMatches}
-                  pending={
-                    deferredShots && !shotDetails.value && !shotDetails.error
-                  }
-                  zones={(row) => (
-                    <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
-                  )}
-                />
+                <PlanGate
+                  feature="playerStats"
+                  title={td("player.tab.scouting")}
+                  says="scouting"
+                  art="network"
+                >
+                  <PlayerScouting
+                    key={`${id}:${f.season}`}
+                    id={id}
+                    profile={profile}
+                    cohorts={cohorts}
+                    ready={comparisonsReady}
+                    matches={shotMatches}
+                    pending={
+                      deferredShots && !shotDetails.value && !shotDetails.error
+                    }
+                    zones={(row) => (
+                      <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
+                    )}
+                  />
+                </PlanGate>
               )}
               {view === "advanced" && (
-                <>
+                <PlanGate
+                  feature="playerStats"
+                  title={td("player.tab.advanced")}
+                  says="advanced"
+                  art="orbit"
+                  parts={[
+                    td("player.actions.title"),
+                    td("player.partners.title"),
+                  ]}
+                >
                   <PlayerAdvancedStats
                     profile={profile}
                     cohorts={cohorts}
@@ -961,7 +989,7 @@ export default function PlayerSeasonProfile({
                     <PlayerActionValues id={id} />
                     <PlayerPassPartners id={id} />
                   </PlanGate>
-                </>
+                </PlanGate>
               )}
               {view === "stats" && (
                 <>
@@ -1017,7 +1045,16 @@ export default function PlayerSeasonProfile({
                     />
                   ) : statsPane === "context" ? (
                     <div className={scout.grid2 + " ps-splits"}>
-                      <PlayerContextCompare key={scopeKey} profile={profile} />
+                      <PlanGate
+                        feature="playerStats"
+                        title={td("player.x.paneContext")}
+                        says="contexts"
+                      >
+                        <PlayerContextCompare
+                          key={scopeKey}
+                          profile={profile}
+                        />
+                      </PlanGate>
                       <PlanGate
                         feature="playerDepth"
                         title={td("player.halves.title")}
@@ -1131,12 +1168,19 @@ export default function PlayerSeasonProfile({
                 </>
               )}
               {view === "projection" && (
-                <Projection
-                  profile={profile}
-                  profiles={profiles}
-                  team={team}
-                  ready={comparisonsReady}
-                />
+                <PlanGate
+                  feature="fit"
+                  title={td("player.proj.heading")}
+                  says="fit"
+                  art="network"
+                >
+                  <Projection
+                    profile={profile}
+                    profiles={profiles}
+                    team={team}
+                    ready={comparisonsReady}
+                  />
+                </PlanGate>
               )}
               {view === "games" && games}
               {view === "compare" && (
@@ -1149,6 +1193,7 @@ export default function PlayerSeasonProfile({
               )}
             </Apart>
           </div>
+          <PlanCount features={tabs.map(([key]) => TAB_FEATURES[key])} />
         </ProfileLayout>
         {rankingKey && (
           <PlayerRankingDialog
@@ -1163,7 +1208,14 @@ export default function PlayerSeasonProfile({
   );
 }
 /** The tabs the visitor's plan may not open (dashboard/shared/plan-access.js). */
-const TAB_FEATURES = { physical: "playerDepth", similar: "similar" };
+const TAB_FEATURES = {
+  analysis: "playerStats",
+  scouting: "playerStats",
+  advanced: "playerStats",
+  physical: "playerDepth",
+  similar: "similar",
+  projection: "fit",
+};
 const COHORT_VIEWS = new Set([
   "scouting",
   "overview",

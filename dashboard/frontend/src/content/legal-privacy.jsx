@@ -25,7 +25,7 @@ export const privacy = {
   title: "Confidentialité",
   description:
     "Les données qu'Agonetic Sport traite, avec ou sans compte, la connexion avec Google, les prestataires, les cookies, la suppression du compte et vos droits.",
-  updated: "2026-12-28",
+  updated: "2026-12-29",
   intro: (
     <>
       Cette page explique quelles données le site Agonetic Sport (
@@ -198,6 +198,12 @@ export const privacy = {
                 "Les retrouver sur tous vos appareils",
                 "AWS",
                 "Jusqu'à la suppression du compte",
+              ],
+              [
+                "Avec un compte gratuit : le match choisi pour l'analyse offerte de la semaine et la date de ce choix",
+                "Ouvrir cette analyse, une par semaine",
+                "AWS",
+                "Jusqu'au choix suivant ou à la suppression du compte",
               ],
             ]}
           />

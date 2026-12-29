@@ -109,7 +109,7 @@ function ClubPreview({ club, onPick }) {
         </button>
       </header>
       {/* On a phone the form is below: it does not move when the figures arrive. */}
-      {!outlook && !settled && (
+      {!outlook && !figures?.place && !settled && (
         <dl className="scene-held" aria-hidden="true">
           <div>
             <dt>
@@ -121,12 +121,19 @@ function ClubPreview({ club, onPick }) {
           </div>
         </dl>
       )}
-      {outlook && (
+      {(outlook || figures?.place) && (
         <dl>
-          <div>
-            <dt>{t(`follow.${outlook.kind}`)}</dt>
-            <dd>{percent(outlook.chance)}</dd>
-          </div>
+          {outlook ? (
+            <div>
+              <dt>{t(`follow.${outlook.kind}`)}</dt>
+              <dd>{percent(outlook.chance)}</dd>
+            </div>
+          ) : (
+            <div>
+              <dt>{t("follow.finalPlace")}</dt>
+              <dd>{formatOrdinal(figures.place)}</dd>
+            </div>
+          )}
           {figures.projected != null && (
             <div>
               <dt>{t("follow.projected")}</dt>

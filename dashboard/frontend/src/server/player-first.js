@@ -17,6 +17,8 @@ import {
   profileTeam,
 } from "../services/player-cohort.js";
 import { playerDirectoryScope } from "../services/player-directory.js";
+import { paywallMode } from "../services/plan-access.js";
+import { publicProfile } from "../services/public-half.js";
 import { buildCohorts } from "../services/scouting.js";
 import {
   aggregateSeason,
@@ -75,7 +77,9 @@ async function made({
     FILTERS,
     matches,
   );
-  const subject = aggregateSeason(finishedAppearances(data, rows), id);
+  // The page's HTML is the same for all plans: the ranks on the main figures.
+  const whole = aggregateSeason(finishedAppearances(data, rows), id),
+    subject = paywallMode() ? publicProfile(whole) : whole;
   // Under these minutes the page ranks nobody, and says so by itself.
   if (!(subject.minutes >= MIN_SEASON_MINUTES)) return null;
   const head = await europe({ now: !again });

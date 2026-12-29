@@ -59,6 +59,8 @@ async function comparison(t, samples) {
       }),
     },
     "./UI.jsx": { AsyncState },
+    "../services/public-half.js": await src("services/public-half.js"),
+    "../hooks/useAccess.js": { useAccess: () => "open", useDepth: () => ({ open: true, depth: "" }) },
   };
   const nothing = new Proxy(
     {},

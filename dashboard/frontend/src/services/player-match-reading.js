@@ -5,7 +5,15 @@ const strips = {
   M: ["passesFinalThird", "chancesCreated", "recoveries", "xa"],
   O: ["goals", "xg", "assists", "xa"],
 };
-export const stripFor = (group) => strips[group] || strips.O;
+// The same on the figures everyone reads (dashboard/shared/core-stats.js).
+const publicStrips = {
+  ...strips,
+  G: ["saves", "goalsConceded", "goalsPrevented"],
+  D: ["interceptions", "duelsWon", "tackles", "passesAccurate"],
+  M: ["passesAccurate", "chancesCreated", "duelsWon", "xa"],
+};
+export const stripFor = (group, everyFigure = true) =>
+  (everyFigure ? strips : publicStrips)[group] || strips.O;
 
 export function matchReference(rows, target, mode) {
   const earlier = rows

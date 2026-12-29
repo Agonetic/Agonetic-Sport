@@ -5,7 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveI18nStub } from "./support/render-component.mjs";
+import { resolveI18nStub, resolvePlanStub } from "./support/render-component.mjs";
 import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
@@ -483,6 +483,8 @@ async function providers() {
         if (name in stubs) return stubs[name];
         const i18n = resolveI18nStub(name);
         if (i18n) return i18n;
+        const plan = resolvePlanStub(name);
+        if (plan) return plan;
         throw Error("Unexpected import " + name);
       },
       mod,

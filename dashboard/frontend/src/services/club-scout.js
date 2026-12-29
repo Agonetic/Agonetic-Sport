@@ -1977,6 +1977,20 @@ export const FAMILIES = {
   discipline: "Discipline",
   physical: "Physique",
 };
+/** The figures of a club's season that everyone reads; the others go with `clubStats` (dashboard/shared/plan-access.js). */
+export const CLUB_CORE = [
+  "ppm",
+  "goalsFor",
+  "goalsAgainst",
+  "cleanSheets",
+  "xg",
+  "xga",
+  "shots",
+  "shotsAgainst",
+  "shotsOnTarget",
+  "possession",
+  "passAccuracy",
+];
 /** Twelve performance axes for the pizza: one good/bad reading each. */
 export const PERFORMANCE_KEYS = [
   "xg",

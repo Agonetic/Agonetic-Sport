@@ -127,10 +127,10 @@ test("U3 the site's bounds", () => {
   const contract = validateContract({
     v: 1,
     leagues: many(300, (i) => `l_x${i}`),
-    lists: many(60, (i) => ({ id: `list${i}`, name: `L${i}`, entries: i ? [] : many(6000, (j) => entry("clubs", `t_x${j}`)) })),
+    lists: many(120, (i) => ({ id: `list${i}`, name: `L${i}`, entries: i ? [] : many(6000, (j) => entry("clubs", `t_x${j}`)) })),
   });
   assert.equal(contract.leagues.length, 200);
-  assert.equal(contract.lists.length, 50);
+  assert.equal(contract.lists.length, 100);
   assert.equal(contract.lists[0].entries.length, 5000);
 });
 

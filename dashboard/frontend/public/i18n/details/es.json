@@ -2672,7 +2672,6 @@
   "report.thread.playerPower": "Puntuación Agonetic {score}/100, {rank} del ranking.",
   "report.thread.playerSeason": "{goals} y {assists} en {matches} partidos esta temporada.",
   "report.thread.potm": "Jugador del partido: {name}, {grade}/10.",
-  "report.thread.titleChance": "{pct} % de opciones al título según nuestras simulaciones.",
   "report.thread.wins_one": "{count} victoria",
   "report.thread.wins_other": "{count} victorias",
   "shared.countryAria": "País: {name}",
@@ -3190,5 +3189,11 @@
   "match.tab.board": "Tablero",
   "player.tab.scouting": "Scouting",
   "match.figuresAwaited": "Estos datos llegan en las horas siguientes al partido. Todavía no están disponibles.",
-  "match.figuresAbsent": "Algunos datos avanzados no están disponibles para este partido."
+  "match.figuresAbsent": "Algunos datos avanzados no están disponibles para este partido.",
+  "comp.proj.likeliestPlace": "Puesto más probable",
+  "comp.proj.eachPlace": "Probabilidad de cada puesto",
+  "report.thread.likeliestPlace": "Puesto más probable: {place}.",
+  "player.cmp.everyFigure": "Comparación con todas las estadísticas",
+  "club.stats.main": "Cifras principales",
+  "club.stats.every": "Todas las estadísticas"
 }

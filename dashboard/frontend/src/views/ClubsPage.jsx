@@ -66,6 +66,7 @@ import {
   orderedCompetitions,
 } from "../services/competition-selector.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { LockMark } from "../components/PlanGate.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 import { loadClubProfile } from "../services/page-code.js";
 const EMPTY_FIXTURES = [];
@@ -85,7 +86,12 @@ function ClubsViewSwitch({
   if (savedFirst) tabs.reverse();
   tabs.push(
     ["opposition", t("research.compare"), activeView === "opposition"],
-    ["styles", t("nav.styles"), activeView === "styles"],
+    [
+      "styles",
+      t("nav.styles"),
+      activeView === "styles",
+      <LockMark key="lock" feature="clubStats" />,
+    ],
   );
   if (hasFantasy) {
     tabs.push([
@@ -100,7 +106,7 @@ function ClubsViewSwitch({
       data-secondary-nav={sticky ? "" : undefined}
       aria-label={t("clubs.viewAria")}
     >
-      {tabs.map(([view, label, current]) => (
+      {tabs.map(([view, label, current, lock]) => (
         <Link
           prefetch={false}
           key={view}
@@ -108,6 +114,7 @@ function ClubsViewSwitch({
           aria-current={current ? "page" : undefined}
         >
           {label}
+          {lock}
         </Link>
       ))}
     </nav>

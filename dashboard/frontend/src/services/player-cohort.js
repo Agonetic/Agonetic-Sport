@@ -2,6 +2,7 @@
  * The players a player is ranked among on his page: which are asked for, which are kept, and what the first view shows
  * of them. The page's own code and the server's (server/player-first.js) both read it: one question, the same ranks.
  */
+import { isCoreStat } from "../../../shared/core-stats.js";
 import { nationalFlagCode } from "./national-flags.js";
 import {
   cohortGroupParams,
@@ -143,7 +144,12 @@ PIZZA_KEYS.F = PIZZA_KEYS.O;
 /** His ranks on the axes of his position; without a reliable one, his figure alone. */
 export function percentileRanks(profile, cohorts) {
   return (PIZZA_KEYS[profile.role?.group] || PIZZA_KEYS.O)
-    .filter((key) => SCOUT_METRICS[key]?.rankable)
+    .filter(
+      (key) =>
+        SCOUT_METRICS[key]?.rankable &&
+        // Left out of what everyone reads, a figure of the plan is no gap in his season (public-half.js).
+        (isCoreStat(key) || profile.stats[key] || profile.ratios?.[key]),
+    )
     .map((key) => {
       const ranked = advancedMetric(profile, key, cohorts);
       return {

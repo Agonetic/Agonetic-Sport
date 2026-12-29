@@ -62,7 +62,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PU
 | --- | --- | --- |
 | M1 | The browser's choices are lost when the account already has some, or the account's are overwritten. | Per key: the account's value at its « not chosen » value takes the browser's; any other value of the account wins (`focus`, `theme`, `leagues`, `country`, `homePriority`, `defaultSeason`, `competition`, `comparison`, `researchSettings`). |
 | M2 | Onboarding is asked again. | `onboarded` is true if either is. |
-| M3 | Favourites added before signing in are lost, or duplicated. | `lists` united by id, the account's first; inside a list of the same id, entries united by kind + id, the account's first (its version of a shared entry kept). An untouched default list (« Ma sélection », empty) of either side is not a choice: it does not add a list. Bounds kept: 50 lists, 5000 entries. |
+| M3 | Favourites added before signing in are lost, or duplicated. | `lists` united by id, the account's first; inside a list of the same id, entries united by kind + id, the account's first (its version of a shared entry kept). An untouched default list (« Ma sélection », empty) of either side is not a choice: it does not add a list. Bounds kept: 100 lists, 5000 entries. |
 | M4 | Saved searches and indices are lost or doubled. | `views` and `templates` united by id, the account's first, 50 each at most. |
 | M5 | `activeList` names a list that no longer exists. | The account's when its lists are not the untouched default, else the browser's; always one of the merged lists. |
 | M6 | The merge yields something the site's contract would change or refuse. | The result is checked with `validateContract`; if it throws or alters the result, the account's contract is kept unchanged and the problem goes to `report`. |
@@ -405,6 +405,54 @@ The statement is the form: one sentence (`letter` in `i18n/subscription-server.j
 
 The e-mails of the site (withdrawal) use the variables of the feedback form (`RESEND_API_KEY`, `FEEDBACK_TO_EMAILS`,
 `FEEDBACK_FROM_EMAIL`); those of a subscription are sent by the account API.
+
+## 16. The plans of 29 December 2026: what is free, and the rest (`tests/public-half.test.mjs`, `tests/list-limits.test.mjs`, `tests/plan-count.test.mjs`, `backend/api/test/depth.test.mjs`)
+
+Before, a visitor opened 56 of the 60 tabs and a free account nothing more. The owner chose the split of xG Stat on 29 December 2026: the season's
+figures are free, digging is paid.
+
+| Plan | Opens |
+| --- | --- |
+| Visitor | Scores, tables, archives, rankings. A match: summary, line-ups, shot map, chances of winning. A player or a club: the season's main figures, percentiles. The likeliest final place. One example of each tool that finds players. |
+| Free account | Favourites, 3 lists of 10 players, « Suivi », one match's whole analysis a week. |
+| Plus | Every analysis of a match, every figure, periods and levels, « Stats avancées », « Scouting », physical, similar players; a club's style and trends; exact scores, the chance of each final place; 100 lists of 30. |
+| Pro | « Pépites », « Où peut-il jouer ? », a replacement, « S'il signe là », « Recruter », match plan, simulations, passes on the pitch, exports. |
+
+**One read, two halves.** `/api/read/players`, `/api/read/player`, `/api/read/club`, `/api/forecasts/match`, `/api/forecasts/season` and
+`/api/matches/{id}/preview` answer everyone with the public half. `depth=full` adds the rest, and the gate refuses the parameter below Plus. The
+figures everyone reads are one list, `dashboard/shared/core-stats.js`. The API says that it knows the parameter (`capabilities.depth` of its
+manifest): until it is deployed, the site takes the reserved parts out of the answer itself (`services/public-half.js`). So the site goes online
+first, then the API; until the API does, those parts are hidden, not refused.
+
+| # | What can go wrong | Expected outcome |
+| --- | --- | --- |
+| D1, D5 | A figure added to the records leaks to everyone. | It is reserved until `core-stats.js` names it. |
+| D2, D4 | The public half says something else than the whole. | It is the whole less the reserved figures, for a page, a profile and each match of a season. |
+| D3 | The reserved figures are guessed by filters or by the order of a list. | A period, a context, a condition or an order on one of them asks for the depth. |
+| D6 | The two halves share a cache entry. | Two addresses, two ETags. |
+| D7 | The styles of a coming match are in the public answer. | Without the depth it has neither the zones, the styles nor the similar sides. |
+| F1 | The exact score is worked out from the public forecast. | It has the three chances alone: no expected goals, no grid. |
+| F2, F6 | A projection's public half differs from one API to the other, or replaces the whole one in memory. | The points and the likeliest place, from either; two reads, kept apart. |
+| F3, F4 | A table empties without the chances. | A cup is sorted by strength, the nations by group and points; the league keeps its column, with the likeliest place. |
+| F5 | A main figure of a player is locked, or a reserved one stays. | The list of `core-stats.js`, no other. |
+| F7 | A list already over the limit is cut. | It stays whole and can be shortened; only an addition is refused, with the plan that takes it. Clubs, nations and fantasy squads do not count. |
+| P16 | The match of the week opens more than its analyses. | The features marked `weekly` in the grid, on that match, for a free account; the exact score stays with Plus. |
+| P17 | The pass of a free account reads another match. | Its `mat` claim names one: what is under `/api/matches/{id}/`, below Pro, at the edge as on the site. |
+| P18 | A public read asks for a pass, and splits the cache. | Only the read with `depth` is reserved. |
+| P19 | A page hides that some of it is paid, or tells a subscriber again. | One line under the tabs counts those that are free and those of each plan; nothing once all is open. |
+| R11, R12 | A list the site keeps (« Pépites », « Styles de jeu ») goes to a lower plan. | 401 or 403 and no row; read with the pass of who asks. Missing: 404. Out of reach: 503. |
+
+**The match of the week.** `POST /account/match` writes the choice (`account.weekly_matches`, one row an account) and gives a pass that names it.
+It holds seven days from the choice, and cannot be changed before (W1 to W8, `backend/account/FAILURE_MODES.md`, section 17).
+
+**What stays on screen only.** These are worked out by the browser from public facts, or are in a read that is everyone's: a lock hides them, no
+server refuses them.
+
+- « Tournants », « Banc de touche », « Chances », zones and « Modèles » of a match, and the bench of a coming one: shots, line-ups and events are public.
+- « Où peut-il jouer ? » (Pro) for a Plus account, which already reads the figures it is made of.
+- A club's figures over the season, which its public matches add up to; the opponent's card of « Style collectif ».
+- The limits of the lists: a list is what a person wrote, not our data.
+- The reserved figures of a season, for who adds up a player's matches one by one: a match's own page keeps every figure of that match.
 
 ## Not covered here
 

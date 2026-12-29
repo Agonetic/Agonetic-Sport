@@ -18,5 +18,6 @@ export * as tools from "./i18n/tools.js";
 export { default as useCrestColours } from "./hooks/useCrestColours.js";
 export { default as useBoxWidth } from "./hooks/useBoxWidth.js";
 export * as award from "./services/ballon-dor.js";
-export * as analysis from "./services/reserved-analysis.js";
 export * as pageCode from "./services/page-code.js";
+export * as half from "./services/public-half.js";
+export * as cards from "../../shared/player-discipline.js";

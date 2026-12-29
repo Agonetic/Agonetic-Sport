@@ -68,6 +68,7 @@ const loadTable = codeOf(() => import("./MatchTable.jsx"));
 const MatchStandings = part(loadStandings);
 const MatchTable = part(loadTable);
 import MatchShotMap from "./MatchShotMap.jsx";
+import { LockMark, PlanCount } from "./PlanGate.jsx";
 import { StatRow } from "./StatRows.jsx";
 const loadContext = codeOf(() => import("./MatchContext.jsx"));
 const MatchContext = part(loadContext);
@@ -355,6 +356,8 @@ const liveView = ["live", "match.tab.live", "activity"];
 const upcomingViews = ["context", "lineups", "standings"].map((key) =>
   views.find(([k]) => k === key),
 );
+/** The tabs the visitor's plan may not open. */
+const TAB_FEATURES = { analyses: "matchAnalysis" };
 function MatchViewTabs({ view, onChange, panelId, views }) {
   const { td } = useI18n();
   const refs = useRef([]);
@@ -435,6 +438,7 @@ function MatchViewTabs({ view, onChange, panelId, views }) {
         >
           <Icon name={icon} />
           {td(labelKey)}
+          {TAB_FEATURES[key] && <LockMark feature={TAB_FEATURES[key]} />}
         </button>
       ))}
     </div>
@@ -1814,6 +1818,7 @@ export default function MatchDetail({ match: initialMatch }) {
           )}
         </Apart>
       </div>
+      <PlanCount features={tabs.map(([key]) => TAB_FEATURES[key])} />
     </div>
   );
 }

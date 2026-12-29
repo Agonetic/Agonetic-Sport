@@ -61,6 +61,8 @@ import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
+import { publicProfile } from "../services/public-half.js";
+import { isOpenColumn } from "../services/scouting.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
@@ -200,7 +202,12 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     () => ({ key: f.compactMode ? "score" : "grade", direction: "desc" }),
     [f.compactMode],
   );
-  const sort = PLAYER_RANKINGS[ranking]?.sort || manualSort || defaultSort;
+  const everyFigure = useAccess("playerStats") === "open";
+  // A column kept from a plan that has ended sorts nothing any more.
+  const sort =
+    PLAYER_RANKINGS[ranking]?.sort ||
+    (isOpenColumn(manualSort?.key, everyFigure) && manualSort) ||
+    defaultSort;
   const setSort = (next) => {
     setManualSort(next);
     if (ranking) f.setFilters((current) => ({ ...current, ranking: "all" }));
@@ -385,10 +392,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     () => finishedAppearances(f.data, contextRows),
     [f.data, contextRows],
   );
-  const subject = useMemo(
-    () => (id ? aggregateSeason(summaryRows, id) : null),
-    [summaryRows, id],
-  );
+  // Without the plan that opens every figure, his season and his peers' hold the main ones (services/public-half.js).
+  const subject = useMemo(() => {
+    const season = id ? aggregateSeason(summaryRows, id) : null;
+    return everyFigure ? season : publicProfile(season);
+  }, [summaryRows, id, everyFigure]);
   const supportsCohortFilters =
     Boolean(id) && f.manifest?.capabilities?.playerCohortFilters === true;
   const subjectGroup = subject?.role?.group;
@@ -408,10 +416,17 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     (cohortHints.key !== expectedHintsKey || cohortHints.waitingLevel);
   // Similar profiles are worked out here, from the cohort: locked, it is not read.
   const similarLocked =
-    useAccess("similar") !== "open" && profileView === "similar";
+      useAccess("similar") !== "open" && profileView === "similar",
+    // So are these tabs: locked, nobody is compared.
+    fitLocked = useAccess("fit") !== "open" && profileView === "projection",
+    viewLocked =
+      similarLocked ||
+      fitLocked ||
+      (!everyFigure &&
+        ["analysis", "scouting", "advanced"].includes(profileView));
   const needsCohort =
     f.compactMode &&
-    !similarLocked &&
+    !viewLocked &&
     !waitingForLevelTeams &&
     (id
       ? Boolean(subjectGroup) &&
@@ -444,8 +459,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     clock: cohortParams.generation ? "" : compactGeneration(f.manifest),
   });
   const profiles = useMemo(
-    () => cohort.value?.data.players.map((row) => row.profile) || [],
-    [cohort.value],
+    () =>
+      cohort.value?.data.players.map((row) =>
+        everyFigure ? row.profile : publicProfile(row.profile),
+      ) || [],
+    [cohort.value, everyFigure],
   );
   const directoryRows = useMemo(() => {
     if (f.compactMode && directoryRead && activeFantasyFilter) {

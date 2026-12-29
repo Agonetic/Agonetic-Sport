@@ -12,6 +12,8 @@ import { useTools } from "../../i18n/tools.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { keptUrl, site } from "../../services/finds-list.js";
 import { useResource } from "../../services/resources.js";
+import { useAccess } from "../../hooks/useAccess.js";
+import PlanGate from "../PlanGate.jsx";
 import {
   STYLE_KEYS,
   styleEntries,
@@ -381,12 +383,22 @@ function AtlasTool({ read }) {
 
 export default function StyleAtlas() {
   const { season } = useFootballData(),
-    hydrating = useStaticHydration();
+    hydrating = useStaticHydration(),
+    open = useAccess("clubStats") === "open";
+  const { t } = useI18n();
   // Asked beside the tool's texts, not after them, and for the season of the address (SP-4).
-  const read = useClubs(hydrating ? "" : season);
+  const read = useClubs(hydrating || !open ? "" : season);
   return (
     <ToolView name="atlas">
-      <AtlasTool read={read} />
+      <PlanGate
+        feature="clubStats"
+        title={t("nav.styles")}
+        says="atlas"
+        art="network"
+        lines={12}
+      >
+        <AtlasTool read={read} />
+      </PlanGate>
     </ToolView>
   );
 }

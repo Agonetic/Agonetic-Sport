@@ -2672,7 +2672,6 @@
   "report.thread.playerPower": "Punteggio Agonetic {score}/100, {rank} in classifica.",
   "report.thread.playerSeason": "{goals} e {assists} in {matches} partite in questa stagione.",
   "report.thread.potm": "Migliore in campo: {name}, {grade}/10.",
-  "report.thread.titleChance": "{pct}% di probabilità di titolo secondo le nostre simulazioni.",
   "report.thread.wins_one": "{count} vittoria",
   "report.thread.wins_other": "{count} vittorie",
   "shared.countryAria": "Paese: {name}",
@@ -3190,5 +3189,11 @@
   "match.tab.board": "Lavagna",
   "player.tab.scouting": "Scouting",
   "match.figuresAwaited": "Questi dati arrivano nelle ore dopo la partita. Non sono ancora disponibili.",
-  "match.figuresAbsent": "Alcuni dati avanzati non sono disponibili per questa partita."
+  "match.figuresAbsent": "Alcuni dati avanzati non sono disponibili per questa partita.",
+  "comp.proj.likeliestPlace": "Posizione più probabile",
+  "comp.proj.eachPlace": "Probabilità di ogni posizione",
+  "report.thread.likeliestPlace": "Posizione più probabile: {place}.",
+  "player.cmp.everyFigure": "Confronto su tutte le statistiche",
+  "club.stats.main": "Cifre principali",
+  "club.stats.every": "Tutte le statistiche"
 }

@@ -74,7 +74,7 @@ async function ask(text, more = "minutes=0") {
   const statements = [];
   const read = (sql, values, options) => (statements.push({ sql, values }), reader.read(sql, values, options));
   const q = text === null ? "" : `&q=${encodeURIComponent(text)}`;
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?season=${S}&limit=100&${more}${q}`));
+  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&limit=100&${more}${q}`));
   const body = await response.json();
   assert.equal(response.status, 200, `${text} ${more} ${JSON.stringify(body).slice(0, 300)}`);
   return { players: body.data.players, total: body.pagination.total, statements };

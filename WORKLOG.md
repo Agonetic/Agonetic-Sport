@@ -1,3 +1,11 @@
+# What each plan opens (29 December 2026, `claude/offres-xgstat`)
+
+- hugo, not signed in: « i have access to 90% of the website so it doesnt incite people on to take subscirptions ». Checked: 56 tabs of 60 were free, and a free account opened nothing more. He asked for xG Stat's way of limiting, and chose the split on a card: the season's figures and percentiles free, digging is Plus, recruiting and exports are Pro.
+- The figures were in public reads, so a lock alone would have protected nothing. Six reads now have a public half and `depth=full`, refused at the edge below Plus. The two lists the site keeps are refused by the site. What the browser works out from public facts is hidden only, and said so (docs/COMPTES_SITE.md, section 16).
+- A free account now has a reason to exist: favourites, three lists, and one match's whole analysis a week, which its pass names.
+- Each lock is on the block, in place, with its name and its plan. A line at the foot of a page counts what is free and what is not.
+- To put online: the site, then a Deploy of `all` right after (backend/account/DEPLOYMENT.md, section 6).
+
 # League results, match previews and the periods of shots (29 December 2026)
 
 ## Decisions

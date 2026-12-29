@@ -290,6 +290,18 @@ aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/payw
 Check after the Deploy: `curl -i https://<ApiOrigin>/api/players/<id>/physical` answers `401 PASS_REQUIRED`;
 `/api/read/home` answers `200` as before; the founders' accounts see every block on the site.
 
+**The split of 29 December 2026** (docs/COMPTES_SITE.md, section 16) needs both halves, in this order:
+
+1. The site. It locks the blocks at once. With an API that does not know `depth` it takes the reserved parts out by itself.
+2. A Deploy of `all`: the API's two halves, the gate's new list, the migration `009_weekly_match.sql` and `POST /account/match`.
+
+The other way round, the site of the moment would lose the reserved figures for everyone, subscribers included. Between the two, the
+new locks hide without protecting, and the match of the week cannot be opened (the lock says so): do the second right after the first. To go back, the API
+first, then the site, for the same reason. The table can stay.
+
+Check after the Deploy: `/api/read/player?id=<id>&season=<season>` answers `200` without `recoveries`, the same with `&depth=full` answers
+`401 PASS_REQUIRED`, and the manifest has `capabilities.depth`.
+
 ## 7. Stripe
 
 The code is complete (`src/stripe.mjs`, `src/mails.mjs`); payments answer `503 PAYMENTS_UNAVAILABLE` until the four

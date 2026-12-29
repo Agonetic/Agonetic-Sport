@@ -100,7 +100,8 @@ function SignInSteps({ params }) {
     const followed = research?.data?.lists?.some((list) =>
       list.entries.some((e) => e.kind === "clubs" && e.id === club?.id),
     );
-    if (club && !followed) research?.toggleFavorite(club);
+    // Chosen while the account is made: the visitor's limits are not theirs any more.
+    if (club && !followed) research?.toggleFavorite(club, { own: false });
   };
   const form = useRef(null);
   const title = useRef(null);

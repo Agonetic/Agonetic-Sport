@@ -4,6 +4,8 @@
  */
 import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
+import { useHalves } from "../hooks/useHalves.js";
+import { publicForecast, publicProjection } from "./public-half.js";
 import { seasonLabel } from "../model.js";
 import {
   minuteOutcome,
@@ -12,7 +14,7 @@ import {
 } from "../../../shared/inplay.js";
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
-import { winProbabilityKey } from "./match-page-reads.js";
+import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import { effectiveLiveMinute, liveRunning } from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
@@ -31,13 +33,16 @@ export function seasonProjectionUrl(competitionId, season) {
   );
 }
 
-/** The projection's shared read: its key and loader. */
-export function seasonProjectionResource(competitionId, season) {
+/** The projection's shared read: its key and loader; `depth`, the reserved half with it. */
+export function seasonProjectionResource(competitionId, season, depth = "") {
   const normalized = seasonLabel(season);
   const url = seasonProjectionUrl(competitionId, normalized);
   return [
-    `season-projection:${competitionId || "none"}:${normalized || "none"}`,
-    () => (url ? json(url).catch(none) : Promise.resolve(null)),
+    `season-projection:${competitionId || "none"}:${normalized || "none"}${depth && ":" + depth}`,
+    () =>
+      url
+        ? json(depth ? `${url}&depth=${depth}` : url).catch(none)
+        : Promise.resolve(null),
   ];
 }
 
@@ -49,8 +54,10 @@ export function useSeasonProjection(competitionId, season) {
 /** The same, with `settled`: true once it is known whether the league has one (asked, answered or refused). */
 export function useSeasonProjectionState(competitionId, season) {
   const enabled = Boolean(seasonProjectionUrl(competitionId, season));
-  const resource = useResource(
-    ...seasonProjectionResource(competitionId, season),
+  const resource = useHalves(
+    "finalPlaces",
+    (depth) => seasonProjectionResource(competitionId, season, depth),
+    publicProjection,
     enabled,
   );
   return {
@@ -62,12 +69,17 @@ export function useSeasonProjectionState(competitionId, season) {
 /** A match's forecast, or null without one (a match played, a team without a strength). */
 export function useMatchForecast(matchId, enabled = true) {
   const on = Boolean(enabled && /^m_/.test(matchId || ""));
-  const resource = useResource(
-    `match-forecast:${matchId || "none"}`,
-    () =>
-      json(
-        "/api/forecasts/match?" + new URLSearchParams({ match: matchId }),
-      ).catch(none),
+  const resource = useHalves(
+    "matchScores",
+    (depth) => [
+      forecastKey(matchId, depth),
+      () =>
+        json(
+          "/api/forecasts/match?" +
+            new URLSearchParams({ match: matchId, ...(depth && { depth }) }),
+        ).catch(none),
+    ],
+    publicForecast,
     on,
   );
   return on && !resource.error ? (resource.value ?? null) : null;
@@ -290,8 +302,8 @@ export function matchForecastReading(answer, home, away) {
 
 const sum = (values) => values.reduce((total, value) => total + value, 0);
 
-/** The table's rows, by projected points: the title, the first four places, the last three,
- * and the club's coming league matches when the answer carries them. */
+/** The table's rows, by projected points: the title, the first four places, the last three (null without the places, which
+ * a plan opens), and the club's coming league matches when the answer carries them. */
 export function projectionRows(projection) {
   const teams = projection?.teams || [];
   return teams.map((team) => {
@@ -303,12 +315,15 @@ export function projectionRows(projection) {
       played: team.played,
       points: team.points,
       projectedPoints: team.projectedPoints,
-      title: places[0] ?? 0,
-      topFour: sum(places.slice(0, 4)),
+      place: team.place ?? null,
+      title: places.length ? places[0] : null,
+      topFour: places.length ? sum(places.slice(0, 4)) : null,
       bottomThree: places.length > 7 ? sum(places.slice(-3)) : null,
       next: team.next?.matches > 0 ? team.next : null,
       stages:
-        projection.format === "league-phase" ? cupStages(team.stages) : null,
+        projection.format === "league-phase" && team.stages
+          ? cupStages(team.stages)
+          : null,
     };
   });
 }
@@ -332,6 +347,7 @@ const KNOCKOUT_ROUNDS = [
 export function knockoutRows(projection) {
   const teams = projection?.teams || [];
   if (!teams.length) return { rows: [], current: null, rounds: [] };
+  // Without the chances, which a plan opens, the strongest first.
   const present = KNOCKOUT_ROUNDS.filter(([key]) =>
     teams.some((t) => Number(t.stages?.[key]) > 0),
   );
@@ -351,6 +367,7 @@ export function knockoutRows(projection) {
       (a, b) =>
         b.stages.win - a.stages.win ||
         b.stages.final - a.stages.final ||
+        b.elo - a.elo ||
         String(a.name).localeCompare(String(b.name)),
     );
   return { rows, current: current ?? null, rounds: later };

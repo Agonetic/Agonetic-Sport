@@ -2724,7 +2724,6 @@
   "report.thread.draws_other": "{count} nuls",
   "report.thread.losses_one": "{count} défaite",
   "report.thread.losses_other": "{count} défaites",
-  "report.thread.titleChance": "{pct} % de chances de titre selon nos simulations.",
   "report.thread.potm": "Joueur du match : {name}, {grade}/10.",
   "match.highlights.title": "Résumé vidéo",
   "match.highlights.playAria": "Lire le résumé vidéo sur YouTube ({broadcaster})",
@@ -3190,5 +3189,11 @@
   "match.tab.board": "Tableau",
   "player.tab.scouting": "Scouting",
   "match.figuresAwaited": "Ces chiffres arrivent dans les heures qui suivent le match. Ils ne sont pas encore là.",
-  "match.figuresAbsent": "Certaines données avancées ne sont pas disponibles pour ce match."
+  "match.figuresAbsent": "Certaines données avancées ne sont pas disponibles pour ce match.",
+  "comp.proj.likeliestPlace": "Place la plus probable",
+  "comp.proj.eachPlace": "Chances à chaque place",
+  "report.thread.likeliestPlace": "Place la plus probable : {place}.",
+  "player.cmp.everyFigure": "Comparaison sur toutes les statistiques",
+  "club.stats.main": "Chiffres principaux",
+  "club.stats.every": "Toutes les statistiques"
 }

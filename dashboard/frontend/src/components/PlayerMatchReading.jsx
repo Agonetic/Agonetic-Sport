@@ -16,11 +16,18 @@ import {
 } from "../services/player-match-reading.js";
 import { Missing, Segments } from "./UI.jsx";
 import PlanGate from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
 
 const measures = {
   G: ["saves", "goalsConceded", "xgotFaced", "goalsPrevented"],
   D: ["duelsWon", "interceptions", "clearances", "passesFinalThird"],
   M: ["passesFinalThird", "chancesCreated", "recoveries", "touches"],
+};
+const publicMeasures = {
+  G: ["saves", "goalsConceded", "goalsPrevented"],
+  D: ["duelsWon", "interceptions", "tackles", "passesAccurate"],
+  M: ["passesAccurate", "chancesCreated", "tackles", "touches"],
+  O: ["dribbles", "chancesCreated", "shots", "shotsOnTarget"],
 };
 const teamSide = (match, row) =>
   match?.home?.id === row.teamId
@@ -212,15 +219,13 @@ export default function MatchReading({
 }) {
   const { td, locale } = useI18n();
   const f = useFootball();
+  const everyFigure = useAccess("playerStats") === "open";
   const [mode, setMode] = useState("position");
   if (!row) return null;
   const ref = matchReference(profile.rows, row, mode);
-  const keys = measures[group] || [
-    "dribbles",
-    "chancesCreated",
-    "shots",
-    "touchesBox",
-  ];
+  const keys = everyFigure
+    ? measures[group] || ["dribbles", "chancesCreated", "shots", "touchesBox"]
+    : publicMeasures[group] || publicMeasures.O;
   const show = (v, n = 0) =>
     Number.isFinite(v) ? formatLocalizedNumber(v, n, locale) : "—";
   const href =

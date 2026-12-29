@@ -11,6 +11,7 @@ import {
 } from "../services/standings-zones.js";
 import { useEuropeanPlaces, ZoneLegend } from "./CompetitionStandings.jsx";
 import { Term } from "./Hint.jsx";
+import PlanGate from "./PlanGate.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatOrdinal } from "../i18n/engine.js";
 import { localizeRoundLabel } from "../i18n/details-client.js";
@@ -63,11 +64,26 @@ function Share({ value, tone }) {
   );
 }
 
+/** Under a projection's public half: what the plan adds to it. */
+export function ChancesLock({ parts }) {
+  const { td } = useI18n();
+  return (
+    <PlanGate
+      feature="finalPlaces"
+      title={td("league.finalPlace")}
+      says="season"
+      parts={parts}
+    >
+      {null}
+    </PlanGate>
+  );
+}
+
 /** A domestic cup replayed from its round in play (124): each club's Elo and opponent, then its chance of each later round. */
 function KnockoutProjection({ projection }) {
   const { t, td, locale } = useI18n();
   const { rows, current, rounds } = knockoutRows(projection);
-  if (!rows.length || !current) return null;
+  if (!rows.length) return null;
   return (
     <div className="season-projection-view">
       <div
@@ -93,7 +109,9 @@ function KnockoutProjection({ projection }) {
                 data-first
                 title={td("comp.proj.drawnOpponentTitle")}
               >
-                {localizeRoundLabel(current.label, td, locale)}
+                {current
+                  ? localizeRoundLabel(current.label, td, locale)
+                  : td("comp.proj.nextOppCol")}
               </th>
               {rounds.map((round, i) => (
                 <th
@@ -150,6 +168,9 @@ function KnockoutProjection({ projection }) {
           </tbody>
         </table>
       </div>
+      {!current && (
+        <ChancesLock parts={ROUNDS.map(([, , label]) => td(label))} />
+      )}
       <p className="standings-note">
         {td("comp.proj.cupNote", {
           replays: number(projection.model?.replays || 0),
@@ -181,7 +202,9 @@ function LeagueProjection({ projection, competition, season }) {
   const rows = projectionRows(projection);
   const places = useEuropeanPlaces(competition, season);
   if (!rows.length) return null;
-  const cup = rows.some((row) => row.stages);
+  const cup = projection.format === "league-phase",
+    // The public half (public-half.js): the points and each club's likeliest place.
+    half = !rows.some((row) => row.stages || row.title !== null);
   const zones = cup
     ? leaguePhaseZones(rows.length)
     : tableZones(rows.length, {
@@ -227,7 +250,9 @@ function LeagueProjection({ projection, competition, season }) {
               <th scope="col" title={td("comp.proj.projectedPtsTitle")}>
                 <Term label="Pts projetés">{td("comp.proj.projectedPts")}</Term>
               </th>
-              {cup ? (
+              {half ? (
+                <th scope="col">{td("comp.proj.likeliestPlace")}</th>
+              ) : cup ? (
                 <>
                   {PHASE.map(([key, canonical, rangeKey, titleKey], i) => (
                     <th
@@ -294,7 +319,9 @@ function LeagueProjection({ projection, competition, season }) {
                 <td className="standings-points">{row.points}</td>
                 <td>{row.played}</td>
                 <td>{number(Math.round(row.projectedPoints))}</td>
-                {cup ? (
+                {half ? (
+                  <td>{row.place ? formatOrdinal(row.place, lang) : "—"}</td>
+                ) : cup ? (
                   <>
                     {PHASE.map(([key, , , , tone], i) => (
                       <Heat
@@ -343,6 +370,19 @@ function LeagueProjection({ projection, competition, season }) {
         </table>
       </div>
       <ZoneLegend zones={zones} places={places} />
+      {half && (
+        <ChancesLock
+          parts={
+            cup
+              ? ROUNDS.map(([, , label]) => td(label))
+              : [
+                  td("comp.proj.titleCol"),
+                  td("match.preview.top4"),
+                  td("match.preview.bottom3"),
+                ]
+          }
+        />
+      )}
       <p className="standings-note">
         {td("comp.proj.leagueNote", {
           replays: number(projection.model?.replays || 0),

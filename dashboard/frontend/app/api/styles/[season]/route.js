@@ -1,14 +1,12 @@
-import { keptAnswer } from "../../../../src/server/kept-list.js";
-import { currentSeason } from "../../../../src/server/report-data.js";
+import { asPlan, keep } from "../../../../src/server/list-routes.js";
+import { keptList } from "../../../../src/server/kept-list.js";
 
-// Ten answers of the API and five leagues to rank: once for everyone.
-export const dynamic = "force-static";
-export const revalidate = 300;
+export const dynamic = "force-dynamic";
 
-export function generateStaticParams() {
-  return [{ season: currentSeason().replace("/", "-") }];
-}
-
-export async function GET(_request, { params }) {
-  return keptAnswer({ season: (await params).season });
+/** The clubs of « Styles de jeu », for the plan that opens it. */
+export async function GET(request, { params }) {
+  const { season } = await params;
+  return asPlan(request, "clubStats", (pass) =>
+    keptList({ season }, { pass, keep }),
+  );
 }

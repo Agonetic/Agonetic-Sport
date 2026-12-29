@@ -132,7 +132,9 @@ A budget only mails, hours late. This function runs every minute, reads what was
 | Door | Closes at (5 minutes, or 24 hours) | Closed means | Opens again |
 |---|---|---|---|
 | the live broadcast | 1 M messages delivered, or 20 M (about $20); 300 k connections or subscriptions, or 5 M | nothing is broadcast and the public key opens nothing; the site reads the live state every 30 s instead | an hour after the last peak, and once the last 24 hours are under the daily limit |
-| the read API | 25 GB or 3 M requests, or 1 TB (about $90) or 60 M requests | the web ACL's rule `vega-v2-shutoff` answers 429 to everyone but the site's server | the same |
+| the read API | 25 GB or 3 M requests, or 1 TB (about $90) or 60 M requests | the web ACL's rule `vega-v2-shutoff` answers 429 to everyone but the site's server; without a web ACL on the distribution, the distribution itself is disabled | the same |
+
+Without the web ACL (SSM `/vega/v2/waf-deploy` off, below), closing takes minutes instead of seconds, and it closes the API to the site's server too: the pages keep their last data, and signed-in readers lose what the account API gives. The guard marks the distribution's comment `[closed by vega-v2-guard]` and enables again only what it marked, so a distribution disabled by hand stays disabled.
 
 In December 2026 the busiest day served 6.5 GB and 584 k requests. Each change is mailed through `vega-v2-alerts`, and the alarm `vega-v2-guard-down` mails when the guard fails or stops. It costs about $1 a month.
 
@@ -141,6 +143,14 @@ The owner deploys it once with his own credentials, after the live stack and the
 ```sh
 aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-guard --template-file infra/aws/guard.yaml --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides Mode=cut EventsApiId=<aws appsync list-apis, vega-v2-live> DistributionId=E2NNDNWK491L8W
 ```
+
+After a change to its role, check once that it may write the distribution. This writes the configuration back as it is, and changes nothing for visitors:
+
+```sh
+aws lambda invoke --profile agonetic --region us-east-2 --function-name vega-v2-guard --cli-binary-format raw-in-base64-out --payload '{"rehearse": true}' /dev/stdout
+```
+
+An answer without `FunctionError` is a pass.
 
 `Scale=3` multiplies every limit, for a day when many people are expected. To open a closed door at once, raise `Scale` the same way: the next run opens it.
 
@@ -394,7 +404,7 @@ The limits by address and the spend guard hold for everything, whatever a reques
 aws cloudformation deploy --region us-east-1 --stack-name vega-v2-waf --template-file infra/aws/waf.yaml --no-fail-on-empty-changeset --parameter-overrides Mode=Block
 ```
 
-`Mode=Count` the same way is the way back (a minute or so). `WAF_MODE=Block|Count bash infra/aws/deploy.sh` does the same within a full deploy. To detach the web ACL from the distribution altogether (the distribution then behaves as before VI-35; the next `deploy.sh` attaches it again):
+`Mode=Count` the same way is the way back (a minute or so). `WAF_MODE=Block|Count bash infra/aws/deploy.sh` does the same within a full deploy. To detach the web ACL from the distribution altogether (no limit per address or per pass is left on the read API, and the spend guard disables the distribution instead of the rule), first keep the next `deploy.sh` from attaching it again with `aws ssm put-parameter --name /vega/v2/waf-deploy --type String --value off --overwrite`, then:
 
 ```sh
 aws cloudformation update-stack --stack-name vega-v2-api --use-previous-template --capabilities CAPABILITY_IAM --parameters ParameterKey=WebAclArn,ParameterValue= \
@@ -402,6 +412,8 @@ aws cloudformation update-stack --stack-name vega-v2-api --use-previous-template
   ParameterKey=MediaBaseUrl,UsePreviousValue=true ParameterKey=ReservedConcurrency,UsePreviousValue=true \
   ParameterKey=PassKeys,UsePreviousValue=true
 ```
+
+Detached, the web ACL still costs its monthly fee: `aws cloudformation delete-stack --region us-east-1 --stack-name vega-v2-waf` ends it, once the distribution's `WebACLId` reads empty. To put it back, set the SSM value to `on` and deploy `api`: `deploy.sh` creates the stack again (in `Block`, its default) and attaches it.
 
 The end-to-end check, once blocking is on (from a workstation: it gets that address limited for a few minutes): `CONFIRM_RATE_LIMIT_E2E=1 VEGA_API_EDGE_KEY=<SSM value> node tests/e2e/rate-limit.e2e.mjs https://dngp6kh9jx2bl.cloudfront.net <evidence dir>`.
 

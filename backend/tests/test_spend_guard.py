@@ -12,8 +12,13 @@ Failure modes, and what is expected:
 - an update of the web ACL that forgets a field erases it (the 429's body, the limits) -> every field
   read is written back, with the lock token;
 - the watch mode writes -> it never does;
-- the live namespace or the web ACL cannot be read or no longer holds what the guard turns (a template
-  changed, the firewall was removed) -> the other door is still guarded, and the run fails: the
+- the web ACL is taken off the distribution (SSM /vega/v2/waf-deploy off, then deleted) -> the API is still
+  cut, by disabling the distribution, then given back exactly as the template wrote it; attached again
+  while closed -> the distribution opens and the web ACL's rule closes instead;
+- the owner disabled the distribution by hand -> the guard never enables it;
+- an update of the distribution that forgets a field erases it -> all that was read is written back, with its ETag;
+- the live namespace, the distribution or the attached web ACL cannot be read or no longer holds what the
+  guard turns (a template changed, the web ACL was deleted while attached) -> the other door is still guarded, and the run fails: the
   alarm vega-v2-guard-down mails;
 - a deploy opens a closed door -> the next run closes it (the figures alone decide);
 - the workflow's roles could change the guard -> deploy.sh does not know it.
@@ -48,7 +53,7 @@ def block(text, head):
 
 
 class Aws:
-    """The five clients the guard uses, over one state."""
+    """The six clients the guard uses, over one state."""
 
     def __init__(self, figures=None):
         self.figures = figures or {}  # metric: [(minutes ago, sum)]
@@ -60,6 +65,8 @@ class Aws:
                     "VisibilityConfig": {"MetricName": "vega-v2-api"},
                     "Rules": [{"Name": "vega-v2-api-per-ip", "Priority": 2, "Action": {"Block": {}}},
                               {"Name": "vega-v2-shutoff", "Priority": 6, "Action": {"Count": {}}, "Statement": {"NotStatement": {}}}]}
+        self.distribution = {"CallerReference": "r", "Comment": "Vega read API", "Enabled": True, "WebACLId": "arn", "Origins": {"Quantity": 1}}
+        self.etag = 1
         self.acls, self.writes, self.mails, self.asked = True, [], [], []
 
     def client(self, service, region_name=None):
@@ -98,17 +105,27 @@ class Aws:
         self.writes.append("acl")
         self.acl = {**{f: self.acl[f] for f in ("Name", "Id", "ARN", "Capacity")}, **deepcopy(k)}
 
+    def cloudfront_get_distribution_config(self, Id):
+        assert Id == "DIST"
+        return {"DistributionConfig": deepcopy(self.distribution), "ETag": f"E{self.etag}"}
+
+    def cloudfront_update_distribution(self, Id, IfMatch, DistributionConfig):
+        assert (Id, IfMatch) == ("DIST", f"E{self.etag}")
+        assert len(DistributionConfig["Comment"]) <= 128
+        self.writes.append("distribution")
+        self.distribution, self.etag = deepcopy(DistributionConfig), self.etag + 1
+
     def sns_publish(self, TopicArn, Subject, Message):
         assert len(Subject) < 100
         self.mails.append((Subject, Message))
 
 
-def run(aws, mode="cut", scale="1"):
+def run(aws, mode="cut", scale="1", event=None):
     env = {"EVENTS_API": "api1", "DISTRIBUTION": "DIST", "MODE": mode, "SCALE": scale, "TOPIC": "topic", "AWS_REGION": "us-east-2"}
     module = {}
     with mock.patch.dict("sys.modules", {"boto3": types.SimpleNamespace(client=aws.client)}), mock.patch.dict("os.environ", env), redirect_stdout(StringIO()) as out:
         exec(compile(block(GUARD, "ZipFile"), "guard", "exec"), module)
-        module["handler"]({}, None)
+        module["handler"](event or {}, None)
     return out.getvalue()
 
 
@@ -199,6 +216,70 @@ class ApiTest(unittest.TestCase):
         self.assertIn("SearchString: !Ref SiteKey", rule.group(1))
 
 
+class ApiWithoutFirewallTest(unittest.TestCase):
+    FLOOD = {"BytesDownloaded": [(3, 9e12)]}
+
+    def bare(self, figures=None):
+        aws = Aws(figures)
+        aws.distribution["WebACLId"], aws.acls = "", False
+        return aws
+
+    def test_a_flood_disables_the_distribution_then_it_comes_back_as_it_was(self):
+        aws = self.bare(self.FLOOD)
+        before = deepcopy(aws.distribution)
+        run(aws)
+        self.assertFalse(aws.distribution["Enabled"])
+        self.assertEqual({**aws.distribution, "Enabled": True, "Comment": before["Comment"]}, before)
+        self.assertEqual((aws.writes, [s for s, _ in aws.mails]), (["distribution"], ["Agonetic spend guard: api closed"]))
+        run(aws)
+        self.assertEqual((len(aws.writes), len(aws.mails)), (1, 1), "already closed: nothing again")
+        aws.figures = {}
+        run(aws)
+        self.assertEqual(aws.distribution, before)
+        self.assertEqual(aws.mails[-1][0], "Agonetic spend guard: api open again")
+        run(aws)
+        self.assertEqual((len(aws.writes), len(aws.mails)), (2, 2))
+
+    def test_a_normal_day_writes_nothing(self):
+        aws = self.bare(NORMAL)
+        run(aws)
+        self.assertEqual((aws.writes, aws.mails), ([], []))
+
+    def test_a_distribution_disabled_by_hand_stays_so(self):
+        for figures in ({}, self.FLOOD):
+            aws = self.bare(figures)
+            aws.distribution["Enabled"] = False
+            run(aws)
+            self.assertEqual((aws.writes, aws.distribution["Enabled"]), ([], False))
+
+    def test_a_deploy_or_a_hand_that_opens_it_is_closed_again(self):
+        aws = self.bare(self.FLOOD)
+        run(aws)
+        closed = deepcopy(aws.distribution)
+        aws.distribution["Enabled"] = True
+        run(aws)
+        self.assertEqual(aws.distribution, closed, "one mark, not two")
+
+    def test_the_firewall_attached_again_takes_over(self):
+        aws = self.bare(self.FLOOD)
+        run(aws)
+        aws.distribution["WebACLId"], aws.acls = "arn", True
+        run(aws)
+        self.assertEqual((aws.distribution["Enabled"], aws.distribution["Comment"]), (True, "Vega read API"))
+        self.assertIn("Block", aws.acl["Rules"][1]["Action"])
+
+    def test_the_rehearsal_writes_the_distribution_back_unchanged_and_nothing_else(self):
+        aws = self.bare(self.FLOOD)
+        before = deepcopy(aws.distribution)
+        run(aws, event={"rehearse": True})
+        self.assertEqual((aws.distribution, aws.writes, aws.mails), (before, ["distribution"], []))
+
+    def test_the_template_leaves_room_for_the_mark(self):
+        comment = re.search(r"\n        Comment: (Vega read API .*)\n        Enabled: true\n", (AWS / "api.yaml").read_text())
+        self.assertTrue(comment)
+        self.assertLessEqual(len(comment.group(1) + " [closed by vega-v2-guard]"), 128)
+
+
 class OwnFailuresTest(unittest.TestCase):
     def test_watching_writes_nothing(self):
         aws = Aws({"OutboundMessages": [(3, 9e6)], "BytesDownloaded": [(3, 9e12)]})
@@ -211,7 +292,7 @@ class OwnFailuresTest(unittest.TestCase):
         run(aws, scale="2")
         self.assertEqual(aws.writes, [])
 
-    def test_a_missing_firewall_fails_the_run_but_the_live_is_still_cut(self):
+    def test_a_firewall_deleted_while_attached_fails_the_run_but_the_live_is_still_cut(self):
         aws = Aws({"OutboundMessages": [(3, 1_200_000)]})
         aws.acls = False
         with self.assertRaisesRegex(RuntimeError, "guard failed: api"):
@@ -235,10 +316,11 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("--region us-east-2", command[0])
 
     def test_its_role_changes_the_two_doors_and_nothing_else(self):
-        actions = set(re.findall(r"'((?:logs|cloudwatch|wafv2|appsync|sns|iam|lambda):\w+)'", GUARD.split("Policies:")[1].split("  Guard:\n")[0]))
+        actions = set(re.findall(r"'((?:logs|cloudwatch|cloudfront|wafv2|appsync|sns|iam|lambda):\w+)'", GUARD.split("Policies:")[1].split("  Guard:\n")[0]))
         self.assertEqual({a for a in actions if not re.search(r":(Get|List)", a)}, {
-            "logs:CreateLogStream", "logs:PutLogEvents", "wafv2:UpdateWebACL", "appsync:UpdateApi", "appsync:UpdateChannelNamespace", "sns:Publish"})
+            "logs:CreateLogStream", "logs:PutLogEvents", "wafv2:UpdateWebACL", "cloudfront:UpdateDistribution", "appsync:UpdateApi", "appsync:UpdateChannelNamespace", "sns:Publish"})
         self.assertIn("global/webacl/vega-v2-api/*", GUARD)
+        self.assertIn(":distribution/${DistributionId}'", GUARD)
 
     def test_an_alarm_says_when_it_stops(self):
         alarm = GUARD.split("  GuardDownAlarm:\n")[1]

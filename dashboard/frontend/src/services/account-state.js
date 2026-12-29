@@ -29,6 +29,7 @@ import {
   onlyMerged,
 } from "./account-sync.js";
 import { paywallMode, providePass } from "./plan-access.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { clearPreferences, setPreferencesSync } from "./user-preferences.js";
 
 const initial = () => ({
@@ -129,6 +130,7 @@ function attach() {
     readLocal: () => (readLocal ? readLocal() : null),
     opened: opened ?? undefined,
     onStatus: (sync) => current?.adapter === adapter && set({ sync }),
+    onFull: (kind) => current?.adapter === adapter && notifyFavoriteLimit(kind),
     onSessionLost: () => refreshSession({ force: true }),
   });
   opened = null;

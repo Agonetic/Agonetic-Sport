@@ -18,6 +18,7 @@ import {
   mergeThreeWay,
   withAdditions,
 } from "./account-merge.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { LIMITS, validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
@@ -398,7 +399,10 @@ export function createAccountAdapter({
   storage = browserStorage(),
   onStatus = () => {},
   onSessionLost = () => {},
+  onFull = notifyFavoriteLimit,
 }) {
+  const merge = (from, mine, theirs) =>
+    mergeThreeWay(from, mine, theirs, onFull);
   let base = null,
     revision = null,
     loaded = false,
@@ -496,10 +500,16 @@ export function createAccountAdapter({
         return theirs;
       }
       ((left = null), (opened = local));
-      const { contract: merged, error } = mergeFirstSignIn(theirs, local);
+      let rejected;
+      const { contract: merged, error } = mergeFirstSignIn(theirs, local, {
+        onFull: (kind) => {
+          rejected = kind;
+        },
+      });
       if (error) report(error);
       if (JSON.stringify(merged) === JSON.stringify(theirs)) {
         base = theirs;
+        if (rejected) onFull(rejected);
         markMerged(storage, accountId);
         return theirs;
       }
@@ -509,6 +519,7 @@ export function createAccountAdapter({
         if (stale(failure) && round < ROUNDS) continue;
         throw failure;
       }
+      if (rejected) onFull(rejected);
       markMerged(storage, accountId);
       return merged;
     }
@@ -516,6 +527,7 @@ export function createAccountAdapter({
 
   async function saveOnce(contract) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
+    let rejected;
     let sending = contract,
       from = base,
       over = base;
@@ -526,6 +538,8 @@ export function createAccountAdapter({
     for (let round = 0; ; round++) {
       try {
         await put(sending, revision, over);
+        // Only report the merge that actually won the revision race.
+        if (rejected) onFull(rejected);
         const mine =
           sending === contract
             ? unsent.mine
@@ -546,7 +560,10 @@ export function createAccountAdapter({
         );
       over = validateContract(held.contract);
       if (round === 0) from = shared(known, over);
-      sending = mergeThreeWay(from, contract, over);
+      rejected = undefined;
+      sending = mergeThreeWay(from, contract, over, (kind) => {
+        rejected = kind;
+      });
       keep(onItsWay);
     }
   }
@@ -583,7 +600,7 @@ export function createAccountAdapter({
       }),
     report,
     /** For the seam: what changed here while a save was under way, onto the contract that save gave back. */
-    merge: mergeThreeWay,
+    merge,
     /** The browser's contract changed: kept until it is saved. */
     keep() {
       const local = readLocal();
@@ -601,12 +618,12 @@ export function createAccountAdapter({
         mine = local;
       if (left) {
         from = shared(left, theirs);
-        mine = mergeThreeWay(opened, local, left.mine);
+        mine = merge(opened, local, left.mine);
       }
       // No write since: the save of the page that went may still be on its way.
       const { sent, lost } = left?.revision === revision ? left : {};
       left = null;
-      const out = same(mine, from) ? theirs : mergeThreeWay(from, mine, theirs);
+      const out = same(mine, from) ? theirs : merge(from, mine, theirs);
       keep({ base: theirs, revision, mine: out, sent, lost });
       return out;
     },

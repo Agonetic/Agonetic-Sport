@@ -6,6 +6,7 @@ import React, {
   Suspense,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,8 @@ import {
   cleanSettings,
   comparisonKey,
   EMPTY_RESEARCH,
+  FAVORITE_LIMITS,
+  onFavoriteLimit,
   RESEARCH_KEY,
 } from "../services/research-storage.js";
 import {
@@ -67,12 +70,51 @@ export function ResearchProvider({ children, initialState }) {
   const [message, setMessage] = useState("");
   const [comparing, setComparing] = useState(false);
   const [comparisonKind, setComparisonKind] = useState("players");
+  const explainLimit = useCallback((kind) => {
+    setMessage(
+      tRef.current(
+        kind === "lists" ? "research.listsFull" : "research.listFull",
+      ),
+    );
+  }, []);
+  useEffect(() => onFavoriteLimit(explainLimit), [explainLimit]);
   const update = useCallback(
     (action) => {
-      if (!setData(action))
-        setMessage(tRef.current("research.storageUnavailable"));
+      let rejected,
+        madeRoom = false;
+      const saved = setData((before) => {
+        const next = typeof action === "function" ? action(before) : action;
+        // Check the fresh browser state, including edits made in another tab,
+        // before normalization would silently truncate the attempted addition.
+        if (next.lists.length > FAVORITE_LIMITS.lists) rejected = "lists";
+        else if (
+          next.lists.some(
+            (list) => list.entries.length > FAVORITE_LIMITS.entries,
+          )
+        )
+          rejected = "entries";
+        if (rejected) return before;
+        madeRoom =
+          next.activeList !== before.activeList ||
+          next.lists.length < before.lists.length ||
+          next.lists.some(
+            (list, i) =>
+              list.id === before.lists[i]?.id &&
+              list.entries.length < before.lists[i].entries.length,
+          );
+        return next;
+      });
+      if (rejected) explainLimit(rejected);
+      else if (!saved) setMessage(tRef.current("research.storageUnavailable"));
+      else if (madeRoom)
+        setMessage((previous) =>
+          previous === tRef.current("research.listFull") ||
+          previous === tRef.current("research.listsFull")
+            ? ""
+            : previous,
+        );
     },
-    [setData],
+    [setData, explainLimit],
   );
   const currentList = useMemo(
     () =>

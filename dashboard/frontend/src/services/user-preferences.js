@@ -51,7 +51,7 @@
  * Lists, entries, views, templates, comparison and researchSettings follow research-storage.js (cleanResearch), so
  * the site and the contract share one set of rules.
  */
-import { cleanResearch } from "./research-storage.js";
+import { cleanResearch, FAVORITE_LIMITS } from "./research-storage.js";
 import { HOME_PRIORITIES } from "./home-priority.js";
 import { normalizeLanguage } from "../i18n/config.js";
 import { cleanFantasyLinks } from "./fantasy-leagues.js";
@@ -69,8 +69,7 @@ export const VISIT_KEYS = Object.freeze([PRESELECT_KEY]);
 
 /** The site's bounds (research-storage.js, the home's favourites, the API's identifiers()). */
 export const LIMITS = Object.freeze({
-  lists: 50,
-  entries: 5000,
+  ...FAVORITE_LIMITS,
   leagues: 200,
   views: 50,
   templates: 50,

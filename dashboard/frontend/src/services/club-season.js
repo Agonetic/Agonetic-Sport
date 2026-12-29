@@ -50,15 +50,26 @@ const played = (rows, from = "") =>
   (rows || []).filter((row) => row.minutes > 0 && row.date >= from);
 
 /**
- * Whether a player's next season is worth a read, from his matches of the site's (`rows`): he played there for a club that is on the next
- * one, or not at all for thirty days (a transfer, a first season).
+ * A competition already indexed in the other season warrants a comparison. Without
+ * the index, a single appearance in a month followed by a missed week can be the
+ * last one before a transfer. A regular still needs only his current season.
  */
-export function mayPlayAhead(manifest, rows, now = Date.now()) {
+export function mayPlayAhead(
+  manifest,
+  rows,
+  now = Date.now(),
+  indexed = false,
+) {
   const ahead = manifest?.clubsAhead;
-  if (!ahead) return false;
-  const month = new Date(now - 30 * 86_400_000).toISOString().slice(0, 10);
+  if (!ahead || !manifest.seasons?.some((entry) => entry.id === ahead.season))
+    return false;
+  const since = (days) =>
+    new Date(now - days * 86_400_000).toISOString().slice(0, 10);
+  const recent = played(rows, since(30));
   return (
-    !played(rows, month).length ||
+    indexed ||
+    !recent.length ||
+    (recent.length === 1 && recent[0].date < since(7)) ||
     played(rows).some((row) => ahead.clubs.includes(row.teamId))
   );
 }

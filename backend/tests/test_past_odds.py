@@ -184,8 +184,9 @@ class ReportTest(unittest.TestCase):
               (i, *m.chances, m.home_goals, m.away_goals, m.rho, m.kickoff, m.computed_at, m.computed_at))
             if m.price_home:
                 x("""INSERT INTO core.market_odds(match_id, season_id, kickoff_at, home, draw, away, bookmakers, goals_line, goals_over, goals_under,
-                                                  goals_bookmakers, fetched_at) VALUES (%s, 2026, %s, %s, %s, %s, 9, %s, %s, %s, 5, %s)""",
-                  (i, m.kickoff, *m[-6:], m.kickoff - timedelta(days=1)))
+                                                  goals_bookmakers, fetched_at, quoted_edition_id, quoted_home_id, quoted_away_id, quoted_kickoff_at)
+                     VALUES (%s, 2026, %s, %s, %s, %s, 9, %s, %s, %s, 5, %s, %s, %s, %s, %s)""",
+                  (i, m.kickoff, *m[-6:], m.kickoff - timedelta(days=1), 29 + m.league, m.home, m.away, m.kickoff))
 
     @classmethod
     def tearDownClass(cls):
@@ -219,6 +220,13 @@ class ReportTest(unittest.TestCase):
         for change in ("fetched_at = kickoff_at", "home = 1", "goals_line = NULL", "goals_bookmakers = 0"):
             with self.assertRaises(psycopg.errors.CheckViolation):
                 self.db.execute(f"UPDATE core.market_odds SET {change} WHERE match_id = 700")
+
+    def test_a_reassigned_or_rescheduled_match_loses_the_old_market(self):
+        for change in ("home_team_id = away_team_id, away_team_id = home_team_id", "kickoff_at = kickoff_at + interval '30 minutes'",
+                       "competition_season_id = 31"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                self.db.execute(f"UPDATE core.matches SET {change} WHERE id=700")
+                self.assertTrue(self.report(FIRST + timedelta(days=30))[0].startswith("past odds: priced=4 with_goals=4 "))
 
 
 if __name__ == "__main__":

@@ -14,8 +14,13 @@ from pathlib import Path
 import re
 import sys
 
+from . import SourceError
+from .wikidata import _claim_verified_id
+
 BATCH = 4  # per hourly run: about twenty a night (schedule.GLOBAL_NIGHT_WINDOW_UTC)
 PERIOD = timedelta(days=7)
+RETRY = timedelta(hours=1)
+FAILED = object()
 MESSI = "p_1mZO3B"
 SCRIPTS = Path(os.environ.get("VEGA_ARCHIVE_SCRIPTS", Path(__file__).resolve().parents[3] / "backend/archives/builders"))
 QID = re.compile(r"^https://www\.wikidata\.org/wiki/(Q[1-9]\d{0,11})$")
@@ -34,7 +39,7 @@ def collect(name, observations):
 
 
 def scopes(now):
-    return {"players": timedelta(hours=1)}
+    return {"players": RETRY}
 
 
 def candidates(conn, now, limit):
@@ -53,12 +58,15 @@ def candidates(conn, now, limit):
            SELECT p.id, p.name FROM core.players p
            LEFT JOIN played x ON x.player_id = p.id
            WHERE (x.player_id IS NOT NULL OR p.id IS NOT DISTINCT FROM %s)
+             AND (p.honours_retry_at IS NULL OR p.honours_retry_at <= %s)
              AND (p.honours_checked_at IS NULL OR p.honours_checked_at < %s
                   OR (p.id IS NOT DISTINCT FROM %s AND p.honours_checked_at < %s))
            ORDER BY (p.id IS NOT DISTINCT FROM %s) DESC,
-             least(row_number() OVER (ORDER BY x.minutes DESC NULLS LAST, p.id),
-                   row_number() OVER (ORDER BY p.honours_checked_at NULLS FIRST, x.minutes DESC NULLS LAST, p.id)), p.id LIMIT %s""",
-        (now, messi, now - PERIOD, messi, now - timedelta(days=1), messi, limit),
+             -- Interleave the oldest retries with the most played and the longest waiting.
+             least(row_number() OVER (ORDER BY p.honours_retry_at NULLS FIRST, x.minutes DESC NULLS LAST, p.id),
+                   row_number() OVER (PARTITION BY p.honours_retry_at IS NULL ORDER BY p.honours_retry_at,
+                                      p.honours_checked_at NULLS FIRST, x.minutes DESC NULLS LAST, p.id)), p.id LIMIT %s""",
+        (now, messi, now, now - PERIOD, messi, now - timedelta(days=1), messi, limit),
     ).fetchall()
     out = []
     for player, name in rows:
@@ -76,30 +84,36 @@ def candidates(conn, now, limit):
     return out
 
 
+def _complete(body):
+    if not isinstance(body, dict) or not QID.fullmatch(str(body.get("identitySourceUrl") or "")):
+        return False
+    rows = body.get("honours")
+    if not isinstance(rows, list) or not rows:
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("category") not in ("team", "individual"):
+            return False
+        for field in ("name", "team") if row["category"] == "team" else ("name",):
+            if not isinstance(row.get(field), str) or not row[field].strip():
+                return False
+        seasons = row.get("seasons")
+        if not isinstance(seasons, list) or not seasons or any(not isinstance(s, str) or not s.strip() for s in seasons):
+            return False
+    return True
+
+
 def save(conn, player, body, now):
-    qid = QID.match(str(body.get("identitySourceUrl") or ""))
-    if not qid:
+    qid = QID.fullmatch(body["identitySourceUrl"]).group(1)
+    if not _claim_verified_id(conn, "player", player, qid):
         return False
-    owner = conn.execute(
-        "SELECT entity_id FROM core.provider_ids WHERE entity_type='player' AND provider='wikidata' AND provider_key=%s", (qid.group(1),)
-    ).fetchone()
-    if owner and owner[0] != player:  # this footballer is another player already
-        return False
-    if not owner:
-        conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='player' AND entity_id=%s AND provider='wikidata'", (player,))
-        conn.execute("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player','wikidata',%s,%s)", (qid.group(1), player))
     conn.execute("DELETE FROM core.player_honour_titles WHERE player_id=%s", (player,))
-    seq = 0
-    for row in body.get("honours") or []:
-        if row.get("category") not in ("team", "individual") or not row.get("name") or not row.get("seasons"):
-            continue
+    for seq, row in enumerate(body["honours"]):
         conn.execute(
             "INSERT INTO core.player_honour_titles(player_id, seq, category, name, team, seasons) VALUES (%s,%s,%s,%s,%s,%s)",
             (player, seq, row["category"], row["name"], row.get("team") if row["category"] == "team" else None, list(row["seasons"])),
         )
-        seq += 1
     conn.execute(
-        """UPDATE core.players SET honours_source_url=%s, honours_revision=%s, honours_fetched_at=%s, honours_checked_at=%s, updated_at=now()
+        """UPDATE core.players SET honours_source_url=%s, honours_revision=%s, honours_fetched_at=%s, honours_checked_at=%s, honours_retry_at=NULL, updated_at=now()
            WHERE id=%s""",
         (body.get("sourceUrl"), body.get("revision"), body.get("fetchedAt") or now, now, player),
     )
@@ -107,7 +121,7 @@ def save(conn, player, body, now):
 
 
 def prepare(conn, get, scope, now):
-    """[(player, his page or None)] of the players due, read with no transaction open: Wikidata, then Wikipedia."""
+    """Read outside transactions. None is a completed search with no unique answer, FAILED needs a retry."""
     if scope != "players":
         raise ValueError(scope)
     read = []
@@ -115,17 +129,22 @@ def prepare(conn, get, scope, now):
         try:
             read.append((player, collect(name, observations)))
         except Exception:  # the collector's network or parsing error: retried on a later run
-            read.append((player, None))
+            read.append((player, FAILED))
     return read
 
 
 def run(conn, get, scope, now, prepared=None):
-    written = unresolved = 0
+    written = unresolved = failed = 0
     for player, body in prepared if prepared is not None else prepare(conn, get, scope, now):
         with conn.transaction():
-            if body and save(conn, player, body, now):
+            if body is not None and not _complete(body):
+                failed += 1
+                conn.execute("UPDATE core.players SET honours_retry_at=%s WHERE id=%s", (now + RETRY, player))
+            elif body and save(conn, player, body, now):
                 written += 1
             else:
                 unresolved += 1
-                conn.execute("UPDATE core.players SET honours_checked_at=%s WHERE id=%s", (now, player))
+                conn.execute("UPDATE core.players SET honours_checked_at=%s, honours_retry_at=NULL WHERE id=%s", (now, player))
+    if failed:
+        return written, unresolved, SourceError("HONOURS_FAILED")
     return written, unresolved

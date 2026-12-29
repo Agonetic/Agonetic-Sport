@@ -3,7 +3,9 @@
   "ignoreCommand": "bash vercel-ignore.sh || exit 1",
   "git": {
     "deploymentEnabled": {
-      "main": true
+      "**": false,
+      "main": true,
+      "preview/**": true
     }
   }
 }

@@ -27,7 +27,7 @@ const PAST_THE_WAIT = reserve.HOLD_MS + 1000;
 test("the held reads carry the names their own hooks give them", async () => {
   const forecasts = await read("services/forecasts.js");
   assert.ok(forecasts.includes('`match-forecast:${matchId || "none"}`'));
-  assert.ok(forecasts.includes('`match-win-probability:${matchId || "none"}`'));
+  assert.ok(forecasts.includes("winProbabilityKey(matchId)"), "the hook reads under the shared key");
   assert.equal(reserve.forecastKey("m_4dn4R5"), "match-forecast:m_4dn4R5");
   assert.equal(reserve.winProbabilityKey("m_4dn4R5"), "match-win-probability:m_4dn4R5");
   assert.equal(reserve.forecastKey(undefined), "match-forecast:none");
@@ -93,12 +93,14 @@ test("an upcoming match draws its preview and its strip at once, when the foreca
     { forecast: SETTLED, context: PENDING, open: true },
     { forecast: PENDING, context: SETTLED, open: true },
   ]) {
-    const { preview, strip } = await heldPreview(state);
+    const { preview, strip, askedByPreview } = await heldPreview(state);
     // The loading mark the panel keeps its height on, and nothing of the preview yet.
     assert.match(preview, /data-page-loading=""/);
     assert.doesNotMatch(preview, /data-preview/);
     assert.match(strip, /data-reserved/);
     assert.doesNotMatch(strip, /data-strip/);
+    if (state.forecast === PENDING && state.context === PENDING)
+      assert.deepEqual([...askedByPreview].sort(), ["absences", "context", "forecast", "insights", "odds", "probability"]);
   }
   for (const state of [
     { forecast: SETTLED, context: SETTLED, open: true },
@@ -125,11 +127,6 @@ test("the preview waits for its insights, which decide how its style card opens;
     { ...waiting, open: false },
   ])
     assert.match((await heldPreview(state)).preview, /data-preview/);
-});
-
-test("the preview's reads all leave from the first render, none later for being waited on", async () => {
-  const { askedByPreview } = await heldPreview({ forecast: PENDING, context: PENDING, insights: PENDING, open: true });
-  assert.deepEqual([...askedByPreview].sort(), ["absences", "context", "forecast", "insights", "odds", "probability"]);
 });
 
 async function kpis(state) {

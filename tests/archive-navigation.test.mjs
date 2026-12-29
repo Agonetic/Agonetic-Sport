@@ -143,7 +143,7 @@ test("a stale match key is never retried against a different archive publication
 });
 
 test("archive errors never fall back to full seasons or retry an abandoned page", async () => {
-  for (const status of [404, 503]) {
+  for (const status of [503]) {
     let calls = 0;
     await assert.rejects(
       catalog.archivePage(

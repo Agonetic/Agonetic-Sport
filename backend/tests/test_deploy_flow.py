@@ -10,6 +10,7 @@ migrated with production's tree (e4014803). Evidence: one JSON per Deploy run (t
 environment without PATH, the log, every call) in VEGA_DEPLOY_FLOW_EVIDENCE, else <tmp>/vega-deploy-flow/<time>/.
 Rerun: PYTHONPATH=backend:backend/tests python3 -m unittest -v test_deploy_flow (DOCKER_CONTEXT=colima on the Mac).
 """
+import copy
 import hashlib
 import json
 import os
@@ -163,6 +164,8 @@ class DeployFlowTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-m", "vega.migrate"], cwd=cls.production / "backend", env=env, capture_output=True, text=True, timeout=600)
         assert done.returncode == 0, done.stderr
         cls.scenarios = 0
+        cls.initial_run = None
+        cls.initial_db = f"{cls.prefix}_s00"
 
     @classmethod
     def tearDownClass(cls):
@@ -190,6 +193,7 @@ class DeployFlowTest(unittest.TestCase):
         self.db_name = f"{type(self).prefix}_s{self.scenarios:02d}"
         self.recreate(self.db_name, type(self).prod_db)
         self.repo = Repo(self.tmp / f"repo-{self.scenarios:02d}")
+        self.initial_commit = self.repo.head
 
     def db(self):
         return psycopg.connect(sibling(self.db_name), autocommit=True)
@@ -293,6 +297,34 @@ class DeployFlowTest(unittest.TestCase):
         run = self.deploy(state or self.production_state(), extra)
         self.assertEqual(run.code, 0, run.log)
         return run
+
+    def after_first_deploy(self):
+        """Start a scenario on the unchanged tree, already deployed. Run that setup once per process.
+
+        Each scenario owns its database, images and service state. Custom initial conditions still go through
+        deployed(), and GH157-a exercises the first deployment and its replay directly.
+        """
+        self.assertEqual(self.repo.head, self.initial_commit)
+        cls = type(self)
+        if cls.initial_run is None:
+            seed = self.production_state()
+            seed["images_dir"] = str(self.tmp / "images-initial")
+            run = self.deployed(seed)
+            self.recreate(cls.initial_db, self.db_name)
+            cls.initial_run = run
+        else:
+            self.recreate(self.db_name, cls.initial_db)
+
+        first = copy.deepcopy(cls.initial_run)
+        state = first.state
+        state["migrate"]["dsn"] = sibling(self.db_name)
+        source = Path(state["images_dir"])
+        images = shutil.copytree(source, self.tmp / f"images-{self.scenarios:02d}")
+        state["images_dir"] = str(images)
+        for tag, path in state["images"].items():
+            if Path(path).is_relative_to(source):
+                state["images"][tag] = str(images / Path(path).relative_to(source))
+        return first
 
     def assert_done(self, run):
         self.assertEqual(run.code, 0, run.log)
@@ -402,7 +434,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-e, f, g: migrations while collecting, or not -----------------------------------------------------------
 
     def test_GH157_e_a_marked_migration_applies_while_the_worker_runs(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_online_probe.sql", "-- A probe of GH157-e.\n-- vega:online\nCREATE TABLE ops.online_probe (id integer);\n")
         self.repo.commit("a marked migration")
         run = self.deploy(first.state)
@@ -422,7 +454,7 @@ class DeployFlowTest(unittest.TestCase):
 
     def test_BL1_a_brief_lock_applies_while_the_worker_runs(self):
         """docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md."""
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_brief_probe.sql", "-- vega:brief-lock\nSET LOCAL lock_timeout = '3s';\nALTER TABLE core.seasons ADD COLUMN brief_probe boolean NOT NULL DEFAULT false;\n")
         self.repo.commit("a migration that locks for an instant")
         run = self.deploy(first.state)
@@ -433,7 +465,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual((worker["stops"], worker["replacements"]), (before["stops"], before["replacements"] + 1))
 
     def test_BL4_a_brief_lock_that_lasts_stops_the_services_once(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_brief_probe.sql", "-- vega:brief-lock\nSET LOCAL lock_timeout = '3s';\nALTER TABLE core.seasons ADD COLUMN brief_probe integer;\nSELECT pg_sleep(7);\n")
         self.repo.commit("a migration that locks for longer")
         run = self.deploy(first.state)
@@ -446,7 +478,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assert_released(run)
 
     def test_GH157_f_an_unmarked_migration_stops_the_services_once(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "-- A probe of GH157-f (not marked).\nCREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("an unmarked migration")
         run = self.deploy(first.state)
@@ -469,7 +501,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assert_released(run)
 
     def test_MW9_the_deploy_goes_on_once_the_migrations_container_has_ended(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("an unmarked migration")
         state = first.state
@@ -497,7 +529,7 @@ class DeployFlowTest(unittest.TestCase):
         self.repo.commit("the worker's code")
 
     def test_WS1_the_other_stacks_are_updated_while_the_worker_is_replaced(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.worker_code_changed()
         state = first.state
         state["faults"]["updating_until"] = {"vega-v2-worker": "vega-v2-alerts"}
@@ -513,7 +545,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assert_released(run)
 
     def test_WS2_a_worker_update_that_rolls_back_fails_the_deploy(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.worker_code_changed()
         state = first.state
         state["faults"]["deploy"] = {"vega-v2-worker": "fail"}
@@ -539,7 +571,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(retry.state["services"]["worker"]["image"], retry.identity())
 
     def test_WS3_another_step_that_fails_says_that_the_worker_update_goes_on(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.worker_code_changed()
         state = first.state
         state["faults"]["updating_until"] = {"vega-v2-worker": "never"}
@@ -556,7 +588,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertIn("vega-v2-worker is UPDATE_IN_PROGRESS", retry.log)
 
     def test_WS3_a_worker_update_that_failed_too_is_said(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.worker_code_changed()
         state = first.state
         state["faults"]["deploy"] = {"vega-v2-worker": "fail", "vega-v2-live": "fail"}
@@ -568,7 +600,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assert_released(run)
 
     def test_WS8_WS9_a_count_or_the_template_changed_one_step_after_the_other(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.worker_code_changed()
         state = json.loads(json.dumps(first.state))
         state["faults"]["deploy"] = {"vega-v2-worker": "fail"}
@@ -584,7 +616,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertNotIn("replaced in the background", run.out)
 
     def test_WS4_after_a_stop_the_worker_runs_before_anything_else_is_updated(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("an unmarked migration")
         run = self.deploy(first.state)
@@ -598,7 +630,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertLess(cleared, min(i for i in live if i > made[-1]), "nothing else is updated before")
 
     def test_GH157_g_an_older_image_never_runs_on_a_newer_base(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         older = self.repo.head
         self.repo.write("backend/sql/180_online_probe.sql", "-- vega:online\nCREATE TABLE ops.online_probe (id integer);\n")
         self.repo.commit("a marked migration")
@@ -620,7 +652,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-h, i: the full migrate fails, then a retry -------------------------------------------------------------
 
     def test_GH157_h_i_a_failed_full_migrate_keeps_the_services_stopped_until_a_retry_succeeds(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.write("backend/sql/181_breaks.sql", "CREATE TABLE ops.half_done (id integer);\nSELECT 1 / 0;\n")
         self.repo.commit("a migration that fails")
@@ -651,7 +683,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-j: known compatible, restored at once ------------------------------------------------------------------
 
     def test_GH157_j_a_failure_before_the_template_or_image_changed_restores_the_services(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -672,9 +704,11 @@ class DeployFlowTest(unittest.TestCase):
     def test_GH157_k_a_backfill_stopped_on_purpose_stays_stopped(self):
         first = self.deployed(extra={"BACKFILL_DESIRED_COUNT": "0"})
         self.assertEqual(first.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(first.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         again = self.deploy(first.state)
         self.assert_done(again)
         self.assertEqual(again.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(again.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         state = self.production_state()
         state["denied"] = ["cloudformation:DescribeStacks:vega-v2-worker"]
         refused = self.deploy(state)
@@ -699,7 +733,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(run.deploy_state()["owner"], "gh-555-1", "the other run's state is kept")
 
     def test_GH157_l_m_a_killed_run_is_taken_over_and_its_counts_restored(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         state = first.state
         # What a Deploy killed after stopping the services left: the services at 0, the stack at 0, the saved counts.
         for name in ("worker", "backfill"):
@@ -723,7 +757,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(run.worker_changes(), [])
 
     def test_GH157_m_sigkill_after_the_stop_then_a_new_deploy(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -759,7 +793,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-n: a failure on the online path --------------------------------------------------------------------
 
     def test_GH157_n_a_failure_on_the_online_path_never_stops_the_services(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_online_breaks.sql", "-- vega:online\nCREATE TABLE ops.online_half (id integer);\nSELECT 1 / 0;\n")
         self.repo.commit("a marked migration that fails")
         run = self.deploy(first.state)
@@ -779,7 +813,7 @@ class DeployFlowTest(unittest.TestCase):
         return [c["argv"][:2] for c in run.calls[index + 1:] if c["tool"] == "aws" and c["argv"][:2] in self.CHANGES]
 
     def test_GH157_o_taken_over_during_the_push_the_run_stops_at_its_next_change(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("dashboard/frontend/src/services/format.js", (self.repo.path / "dashboard/frontend/src/services/format.js").read_text() + "\n// edit o\n")
         self.repo.commit("a new image")
         state = first.state
@@ -797,7 +831,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157.3 (reviews of 26 Nov 2026): one authority, takeovers of dead runs only, durable intents, counts ---------
 
     def test_GH157_w_a_migrate_task_still_running_is_waited_for_by_the_next_deploy(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -831,7 +865,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH158: the image named by its inputs --------------------------------------------------------------------------
 
     def test_GH158_a_b_a_site_edit_rebuilds_only_when_the_image_copies_the_file(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("dashboard/frontend/src/components/_ci_ignored_probe.jsx", "export default function Probe() { return null; }\n// edit\n")
         self.repo.commit("a component the image does not copy")
         same = self.deploy(first.state)
@@ -850,7 +884,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(changed.state["services"]["worker"]["stops"], first.state["services"]["worker"]["stops"])
 
     def test_GH158_d_same_image_reconciles_counts_and_a_rotated_password(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         stopped = self.deploy(first.state, {"WORKER_DESIRED_COUNT": "0"})
         self.assert_done(stopped)
         w = stopped.state["services"]["worker"]
@@ -1130,12 +1164,14 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual([a[:2] for a in aws if a[:2] in (["s3", "cp"], ["ecs", "run-task"], ["ssm", "put-parameter"])], [])
 
     def test_VI135_i_api_only_deploy_and_guards(self):
-        first = self.deployed()  # DeployGrants=2: api mode does not need ECR pull (DeployGrants 3)
+        first = self.after_first_deploy()  # DeployGrants=2: api mode does not need ECR pull (DeployGrants 3)
         self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// VI-135 api edit\n")
         self.repo.commit("api-only edit")
         run = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "WAF_MODE": "Count", "PITCHAPI_API_KEY_FILE": str(self.tmp / "missing")})
         self.assert_done(run)
         self.assert_only_the_api(run)
+        waf = next(a for a in run.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual([arg for arg in waf if arg.startswith("Mode=")], ["Mode=Count"])
         self.assertEqual(run.state["services"], first.state["services"], "worker and backfill untouched")
         self.assertEqual(run.deploy_state()["deployed"]["api"], self.repo.head)
         self.assert_released(run)
@@ -1498,8 +1534,11 @@ class DeployFlowTest(unittest.TestCase):
         api_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-api")
         self.assertIn(f"ReleaseKey=releases/v2-api/{pkgs['api']['filename']}", api_deploy)
         waf_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual(waf_deploy[waf_deploy.index("--region") + 1], "us-east-1")
         self.assertIn("ProbeRules=off", waf_deploy)
-        self.assertNotIn("Mode=Block", waf_deploy)
+        self.assertFalse(any(arg.startswith("Mode=") for arg in waf_deploy))
+        acl = reused.state["stacks"]["vega-v2-waf"]["outputs"]["WebAclArn"]
+        self.assertIn(f"WebAclArn={acl}", api_deploy)
         self.assert_released(reused)
 
         # 2. Commit mismatch (D10-2) -> falls back to local npm ci + package_api.py build.
@@ -1531,7 +1570,7 @@ class DeployFlowTest(unittest.TestCase):
     def test_TrackA_F12_blocking_migration_disables_drains_and_restores_panna_schedule(self):
         """Blocking DDL disables PannaScheduleState, refuses to migrate while vega-v2-panna-sync is
         RUNNING or STOPPING, and restores PannaScheduleState=ENABLED once clear."""
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.assert_done(first)
         enabled = self.deploy(first.state, {"PANNA_SCHEDULE_STATE": "ENABLED"})
         self.assert_done(enabled)

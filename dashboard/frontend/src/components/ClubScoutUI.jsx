@@ -1,4 +1,5 @@
 "use client";
+import { withoutResult } from "../services/fixtures.js";
 import React, { useId, useState } from "react";
 import Link from "next/link";
 import ClubSkeleton from "./ClubSkeleton.jsx";
@@ -1858,7 +1859,7 @@ export function SituationTable({ profile }) {
  */
 export function MatchRowLink({ match, className, children }) {
   const f = useFootballData();
-  const upcoming = match.status === "not_started";
+  const upcoming = match.status === "not_started" && !withoutResult(match);
   if (!match.id || String(match.id).startsWith("uefa:"))
     return <div className={className}>{children}</div>;
   return (

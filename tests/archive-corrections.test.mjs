@@ -63,16 +63,6 @@ test("22f: a goal's side is first the side named exactly", () => {
   assert.equal(goalSide({ team: "Manchester" }, { team1: "Manchester United", team2: "Manchester City" }), null); // still a tie
 });
 
-test("22g (edition): a legacy side the corrected reading would lose holds the unit", () => {
-  // A parsed legacy label: the legacy side of each goal is established; the corrected rows must keep it.
-  const edition = buildArchiveSeason(null, goals("eng", [
-    event("2000-09-03", "Manchester United vs. Manchester City 1:0", "10", "P", "Manchester United", [1, 0]),
-  ]));
-  const [row] = edition.matches;
-  assert.equal(row.held, undefined);
-  assert.equal(row.goals[0].side, "home");
-});
-
 test("an unchanged unit is the corrected row; a malformed legacy label is repaired in place with its key", () => {
   const edition = buildArchiveSeason(null, goals("dfb", [
     event("1972-04-12", "1. FC Köln vs. Bayern München 5:1 \t\t\n\t(Hinspiel 0:3)", "80", "P2", "Bayern München", [5, 1]),

@@ -1,4 +1,4 @@
-import { validDay } from "./fixtures.js";
+import { validDay, withoutResult } from "./fixtures.js";
 
 function matchStatus(match) {
   if (match.status) return match.status;
@@ -22,11 +22,13 @@ function matchDate(match) {
   return { day, time: Number.isFinite(parsed) ? parsed : null };
 }
 
-/** Results newest first; upcoming matches in the order they will be played. */
-export function orderCompetitionMatches(matches, { status }) {
+/** Results newest first; upcoming matches in the order they will be played, without those nobody gave a result to. */
+export function orderCompetitionMatches(matches, { status, now = Date.now() }) {
   const direction = status === "not_started" ? 1 : -1;
   return (matches || [])
-    .filter((match) => matchStatus(match) === status)
+    .filter(
+      (match) => matchStatus(match) === status && !withoutResult(match, now),
+    )
     .map((match, index) => ({ match, index, ...matchDate(match) }))
     .sort((a, b) => {
       if (!a.day || !b.day) return a.day ? -1 : b.day ? 1 : a.index - b.index;

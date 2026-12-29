@@ -62,3 +62,40 @@ export function matchChances(match, side, xgFor, xgAgainst) {
   const [win, loss] = side === "home" ? [home, away] : [away, home];
   return { win, draw, loss, xpts: 3 * win + draw };
 }
+
+/**
+ * Expected positions for the league and Europe. The preview uses the same keys
+ * in api.match_preview_bundle. Sum the four-decimal odds in whole units before
+ * division so 1.09 over one game ties 3.27 over three. The paired goals are
+ * PostgreSQL real aggregates.
+ * A club with no measurements sorts after all clubs with one or more.
+ */
+export function rankExpectedPoints(clubs, perMatch = false) {
+  const goalTotal = (n) => Number(Math.fround(n).toPrecision(6));
+  const covered =
+    !perMatch &&
+    clubs.every((club) => club.pairedMatches === club.record.matches);
+  clubs
+    .map((club) => {
+      const divisor = club.pairedMatches && (covered ? 1 : club.pairedMatches);
+      return {
+        club,
+        points: divisor
+          ? Math.round(club.pairedExpectedPoints * 1e4) / divisor
+          : -Infinity,
+        difference: divisor
+          ? Math.fround(
+              (goalTotal(club.pairedXgFor) - goalTotal(club.pairedXgAgainst)) /
+                divisor,
+            )
+          : -Infinity,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.points - a.points ||
+        b.difference - a.difference ||
+        (a.club.id < b.club.id ? -1 : a.club.id > b.club.id ? 1 : 0),
+    )
+    .forEach(({ club }, index) => (club.xptsPosition = index + 1));
+}

@@ -62,24 +62,16 @@ function page({ files = [A, B, CSS], site, seen = {}, records = true, before = (
 
 test("LC-1 a file that the connection lost comes back, runs once, and its address stays one tag", async () => {
   const p = page({ site: () => 200 });
-  let told = 0;
+  let told = 0, came = 0;
   p.tag(A)[0].addEventListener("error", () => told++);
+  p.tag(CSS)[0].addEventListener("load", () => came++);
   p.lose(A);
   p.lose(CSS);
   await p.pass(1000);
   assert.deepEqual(p.ran.sort(), [A, CSS]);
-  assert.deepEqual([p.tag(A).length, p.tag(CSS).length, told], [1, 1, 0]);
+  assert.deepEqual([p.tag(A).length, p.tag(CSS).length, told, came], [1, 1, 0, 1]);
   await p.pass(600_000);
   assert.equal(p.sent.length, 2, "nothing is asked once the page is whole");
-});
-
-test("LC-1 who waits for the lost tag hears that its file came", async () => {
-  const p = page({ site: () => 200 });
-  let came = 0;
-  p.tag(CSS)[0].addEventListener("load", () => came++);
-  p.lose(CSS);
-  await p.pass(1000);
-  assert.equal(came, 1);
 });
 
 test("LC-2 a line that is down gets one request at a time for all the files, more and more seldom, then none", async () => {
@@ -154,17 +146,15 @@ test("LC-5 a file lost before the script could hear it is found", async () => {
   const p = page({ files: [A, B, CSS], site: () => 200, seen: { [A]: { responseEnd: 900, responseStatus: 0 } }, before: (s) => { s.tag(CSS)[0].sheet = null; } });
   await p.pass(1000);
   assert.deepEqual(p.ran.sort(), [A, CSS]);
+  // The same missing-style recovery must also recognize a present but empty or unreadable sheet.
+  for (const sheet of [{ cssRules: [] }, { get cssRules() { throw new Error("Cannot access rules"); } }]) {
+    const style = page({ files: [CSS], site: () => 200, before: (s) => { s.tag(CSS)[0].sheet = sheet; } });
+    await style.pass(1000);
+    assert.deepEqual(style.ran, [CSS]);
+  }
   await p.say("load");
   await p.pass(1000);
   assert.deepEqual(p.ran.sort(), [A, B, CSS]);
-});
-
-test("LC-5 a lost style is found whether the browser gives no sheet, an empty one, or one that refuses to be read", async () => {
-  for (const sheet of [null, { cssRules: [] }, { get cssRules() { throw new Error("Cannot access rules"); } }]) {
-    const p = page({ files: [CSS], site: () => 200, before: (s) => { s.tag(CSS)[0].sheet = sheet; } });
-    await p.pass(1000);
-    assert.deepEqual(p.ran, [CSS]);
-  }
 });
 
 test("LC-5 a file that came, heard or on record, is not asked again", async () => {

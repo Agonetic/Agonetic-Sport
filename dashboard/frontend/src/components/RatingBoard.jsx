@@ -3,6 +3,7 @@ import React, { useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useEntryState } from "../hooks/useEntryState.js";
+import { dialogOpener } from "../services/dialog-opener.js";
 import { number } from "../services/format.js";
 import { Media } from "./UI.jsx";
 import Icon from "./Icon.jsx";
@@ -253,6 +254,7 @@ export function PlayerDetail({
   useLayoutEffect(() => {
     if (!narrow) return;
     const element = dialog.current;
+    dialogOpener();
     element.showModal();
     return () => element.close();
   }, [narrow]);

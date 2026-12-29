@@ -132,52 +132,42 @@ class NationMatchCopies(unittest.TestCase):
         key = TEAMS[opponent][1]
         return [m for m in self.page["matches"] if m["date"] == day and key in (m["home"]["id"], m["away"]["id"])]
 
-    def test_43k_a_copy_of_the_day_before_is_one_match_the_native_one(self):
-        for native_day, copy_day, opponent in (("2026-06-17", "2026-06-16", 2), ("2026-06-28", "2026-06-27", 4), ("2026-07-12", "2026-07-11", 7)):
-            with self.subTest(opponent=TEAMS[opponent][0]):
-                self.assertEqual(self.on(copy_day, opponent), [])
-                [kept] = self.on(native_day, opponent)
-                self.assertEqual((kept["competition"], kept["edition"], "id" in kept), ("World Cup", None, True))
-
-    def test_43l_43p_another_score_or_two_days_are_two_matches(self):
-        self.assertEqual([len(self.on("2022-11-22", 10)), len(self.on("2022-11-21", 10))], [1, 1])
-        self.assertEqual([len(self.on("2022-11-26", 11)), len(self.on("2022-11-24", 11))], [1, 1])
-
-    def test_43m_one_day_apart_in_one_edition_are_two_matches(self):
-        self.assertEqual([len(self.on("2022-11-30", 13)), len(self.on("2022-12-01", 13))], [1, 1])
-
-    def test_43n_copies_of_one_day_are_one_match(self):
+    def test_43k_to_43p_the_page_keeps_exactly_the_played_matches(self):
+        # 2026 has eight originals. In 2022 keep both scores against Saudi Arabia, both dates
+        # against Mexico and both games against Poland, but just the originals against France and Australia.
+        played = [m for m in self.page["matches"] if m["date"] < "2027-01-01"]
+        kept = {*range(101, 109), *range(301, 307), 401, 402, 501}
+        self.assertCountEqual(
+            [(m["date"], m["home"]["id"], m["away"]["id"]) for m in played],
+            [(day, TEAMS[home][1], TEAMS[away][1]) for key, _, day, home, away, *_ in MATCHES if key in kept],
+        )
         self.assertEqual([m["round"] for m in self.on("2022-12-03", 14)], ["1/8"])
+        for match in played:
+            if match["date"].startswith("2026-"):
+                self.assertEqual((match["competition"], match["edition"]), ("World Cup", None))
+                self.assertIn("id", match)
 
     def test_43o_an_archive_match_is_labelled_with_its_own_edition(self):
         [final] = self.on("1978-06-25", 16)
         self.assertEqual((final["competition"], final["edition"]), ("World Cup 1978", "open-cups:world-cup-history:1978"))
 
     def test_43q_the_kept_match_takes_the_shoot_out_and_round_of_its_copy(self):
-        self.assertEqual(self.on("2022-12-17", 12), [])
         [final] = self.on("2022-12-18", 12)
         self.assertEqual((final["homePenalties"], final["awayPenalties"], final["round"], "id" in final), (4, 2, "Final", True))
 
     def test_43r_argentina_world_cup_2026_has_eight_matches(self):
-        wc = [m for m in self.page["matches"] if m["date"] and m["date"].startswith("2026-0") and m["competition"].startswith("World Cup")]
-        self.assertEqual(len(wc), 8)
         [run] = [t for t in self.page["tournaments"] if t["label"] == "Coupe du monde 2026"]
         self.assertEqual((run["matches"], run["stage"]), (8, "Finaliste"))
 
     def test_unscored_copies_one_day_apart_are_one_match(self):
         self.assertEqual(len(self.on("2027-03-20", 15)) + len(self.on("2027-03-19", 15)), 1)
 
-    def test_the_list_counts_the_matches_the_page_lists(self):
-        [own] = [n for n in self.listing["nations"] if n["id"] == TEAMS[ARG][1]]
-        self.assertEqual(own["matches"], len(self.page["matches"]))
-        self.assertEqual(len(self.page["matches"]), 8 + 8 + 1 + 1)
-
     def test_58a_to_58d_the_last_match_is_a_played_one(self):
         # FAILURE_MODES §58, written before the code: the friendly of 20 March 2027 is a fixture, not the last match.
         [own] = [n for n in self.listing["nations"] if n["id"] == TEAMS[ARG][1]]
         self.assertEqual(own["lastMatch"], "2026-07-19")  # red before §58: 2027-03-20
         self.assertEqual(self.page["lastMatch"], "2026-07-19")
-        self.assertEqual(own["matches"], 18)  # 58c: the matches held, as the page lists them
+        self.assertEqual((own["matches"], len(self.page["matches"])), (18, 18))  # 58c: the matches held, as the page lists them
         # 58d: Brazil holds that fixture alone: listed, no last match.
         [brazil] = [n for n in self.listing["nations"] if n["id"] == TEAMS[15][1]]
         self.assertEqual(brazil["matches"], 1)

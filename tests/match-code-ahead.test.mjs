@@ -409,3 +409,23 @@ test("the code of a match, a player and a club has one loader, so the read ahead
   assert.doesNotMatch(shell, /PlayerPage|PlayerSeasonProfile/);
   assert.match(await fs.readFile(path.join(folder, "shared-modules.js"), "utf8"), /"\.\/services\/page-code\.js"/);
 });
+
+for (const [query, expected, saveData = false] of [
+  ["", "club"], ["?tab=players", "player"], ["?role=goalkeeper", "player"],
+  ["?role=goalkeeper&tab=unknown", "player"], ["?tab=clubs&role=goalkeeper", "club"],
+  ["?tab=nations", null], ["?tab=nations&role=goalkeeper", null],
+  ["?tab=players", null, true],
+]) {
+  test("a quiet scroll warms only the ranking's destination " + query + " saving=" + saveData, async (t) => {
+    const address = new URL("/power-ranking/" + query, HOME).href;
+    const target = expected === "player" ? "/joueurs/?id=p_" : expected === "club" ? "/clubs/?id=t_" : "/nations/?id=t_";
+    const links = Array.from({ length: 8 }, (_, i) => ({
+      getAttribute: () => target + String(i).padStart(6, "0"),
+      getBoundingClientRect: () => ({ width: 120, top: i * 44, bottom: i * 44 + 40 }),
+    }));
+    const { asked, fire, wait } = await mount(t, { address, links, connection: { saveData, effectiveType: "4g" } });
+    fire("scroll");
+    wait(300);
+    assert.deepEqual(asked.code, expected ? ["ahead " + expected] : []);
+  });
+}

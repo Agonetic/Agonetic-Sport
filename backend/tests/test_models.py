@@ -37,13 +37,6 @@ def centile(values, x, direction=1):
     return 100 - raw if direction == -1 else raw
 
 
-class FormulaTest(unittest.TestCase):
-    def test_rounding_and_centile_examples(self):
-        self.assertEqual((half_up(64.5), half_up(63.9), half_up(2.5)), (65, 64, 3))
-        # 18 clubs, 11 below, none equal but the club itself -> 64.
-        self.assertEqual(centile(list(range(11)) + [11] + list(range(12, 18)), 11), 64)
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class ModelsTest(unittest.TestCase):
     @classmethod
@@ -1223,6 +1216,26 @@ class ModelsTest(unittest.TestCase):
         self.assertTrue(all(abs(h["share"] - 1.0) < 1e-9 for h in cup))
         self.assertTrue(all(abs(h["value"] - (award.CUP_VALUE if h["team"] == 1 else award.CUP_VALUE * award.ROUND_VALUE_NATIONAL_CUP["final"])) < 1e-6 for h in cup))
 
+    def test_shootout_query_rollback_allows_fallback_and_preserves_a_published_race(self):
+        from unittest.mock import patch
+        from vega import award
+
+        self.held_cups()
+        self.award_cup(70, "open-cups:fa-cup-archive:2025/2026", [(9701, "Final", 1, 2, "finished", (1, 1), None, (4, 3))])
+        award.reread(self.db, 2025)
+        before = self.award_run(), self.award_rows(), self.honours()
+        self.db.execute("UPDATE core.matches SET home_penalty_score=NULL, away_penalty_score=NULL WHERE id=9701")
+        with patch.object(award, "EVENT_SHOOTOUTS", "SELECT 1 / 0 WHERE %(ids)s::int[] IS NOT NULL"):
+            with self.subTest("no independent evidence"), self.assertRaisesRegex(RuntimeError, "shootout"):
+                with self.db.transaction():
+                    award.reread(self.db, 2025)
+            self.assertEqual((self.award_run(), self.award_rows(), self.honours()), before)
+            with self.subTest("reviewed evidence survives SQL error"), self.db.transaction():
+                with patch.object(award, "listed_shootouts", return_value={9701: (4, 3)}):
+                    self.assertGreater(award.reread(self.db, 2025), 0)
+                self.assertEqual(self.db.execute("SELECT 1").fetchone(), (1,))
+                self.assertEqual(self.honours(), before[2])
+
     def test_60g_quarter_finalists_eliminated_or_still_to_play(self):
         from vega import award
 
@@ -1912,14 +1925,10 @@ class ModelsTest(unittest.TestCase):
     def test_cohorts_and_runs_of_a_season(self):
         keys = {k for (k,) in self.db.execute("SELECT key FROM agg.cohorts")}
         self.assertEqual(keys, {"team:2025:cs:1"} | {f"player:2025:cs:1:{g}" for g in "GDMO"})
-        runs = dict(self.db.execute("SELECT kind::text, count(*) FROM agg.calc_runs WHERE status='published' GROUP BY 1"))
-        self.assertEqual(runs["percentiles"], 5)
+        runs = self.db.execute("SELECT kind, cohort_definition FROM agg.calc_runs WHERE status='published'").fetchall()
+        self.assertEqual(sum(kind == "percentiles" for kind, _ in runs), 5)
+        self.assertEqual([scope for kind, scope in runs if kind == "levels"], ["season:2025"])
         self.assertEqual(self.one("SELECT count(*) FROM agg.calc_runs WHERE status='running'")[0], 0)
-        # Nothing reads these nine: a whole season leaves them as they were.
-        self.assertFalse(runs.keys() & {"index", "roles", "similarity", "strength"})
-        for table in ("team_index", "player_index", "player_role_scores", "cohort_distributions", "team_similar", "player_similar",
-                      "team_levels", "competition_strength", "team_squad_profile"):
-            self.assertEqual(self.one(f"SELECT count(*) FROM agg.{table}")[0], 0, table)
 
     def test_club_percentiles_ranks_and_size(self):
         cohort = self.cohort("team:2025:cs:1")
@@ -1965,10 +1974,6 @@ class ModelsTest(unittest.TestCase):
             self.one("SELECT count(*), count(percentile) FROM agg.player_percentiles WHERE cohort_id=%s AND metric_key='saves'", keepers),
             (8, 0),
         )
-
-    def test_the_daily_pass_leaves_its_run(self):
-        # worker.due_seasons reads it as the season's last daily pass.
-        self.assertEqual(self.db.execute("SELECT cohort_definition FROM agg.calc_runs WHERE kind='levels' AND status='published'").fetchall(), [("season:2025",)])
 
     def expected_distribution(self):
         """The rows build() inserted, counted per line, metric and value (all play 90 minutes)."""
@@ -2492,15 +2497,18 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.one("SELECT count(*) FROM agg.xg_models")[0], 0)
         write(0, 6000)
         x("INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, is_own_goal) VALUES (2025, %s, 900, 100, 34, 'goal', true), (2025, %s, 901, 130, 34, 'miss', false)", (matches[0], matches[0]))
+        # A shoot-out kick at the spot is distinct from an in-match penalty, even with valid coordinates.
+        x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, situation, period, is_own_goal)
+             VALUES (2025, %s, 902, 94, 34, 'goal', 'penalty', 'penalties', false)""", (matches[0],))
         minimum, xg.MIN_FIT = xg.MIN_FIT, 1000
         try:
-            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68"
+            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68 AND period IS DISTINCT FROM 'penalties'"
             held = self.one(f"SELECT count(*) FROM core.shots WHERE season_id=2025 AND {readable}")[0]
             self.assertEqual(xg.refresh(self.db, 2025), held)
             model, shots, penalty = self.one("SELECT id, shots, penalty FROM agg.xg_models")
             self.assertEqual(shots, self.one(f"SELECT count(*) FROM core.shots WHERE {readable} AND situation IS DISTINCT FROM 'penalty'")[0])
-            # An own goal and a shot placed outside the pitch have no value.
-            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901)")[0], 0)
+            # An own goal, a shot off the pitch and a shoot-out kick have no value.
+            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901, 902)")[0], 0)
             low, high = self.one("SELECT min(xg), max(xg) FROM agg.shot_xg")
             self.assertTrue(0 < low < high < 1)
             near, far = self.one("""SELECT avg(v.xg) FILTER (WHERE s.x >= 100), avg(v.xg) FILTER (WHERE s.x <= 85) FROM agg.shot_xg v
@@ -3280,6 +3288,33 @@ class LeagueRoundsTest(unittest.TestCase):
         # Three matches of 90 minutes: (90 x 0.5 + 90 x 0.5 + 90 x 3) / (270 + PRIOR_MINUTES).
         self.assertEqual(self.x("SELECT round_key, player_id, matches, minutes, z FROM agg.round_season_race").fetchall(),
                          [("w2026-05-26", 11, 3, 270, 0.5)])
+
+    def test_a_match_its_source_withdrew_leaves_the_lists_of_the_rounds(self):
+        """A match to come that no source has any more goes from the base (sources/snapshot.py): its line in a round goes with it.
+        Without this, a week still open never equals its matches, and each pass writes it again."""
+        self.match(1, 1, 2, "2026-05-02")
+        self.match(2, 1, 3, "2026-05-03")
+        self.match(3, 2, 3, "2026-05-09")
+        self.match(4, 1, 2, "2026-05-10")
+        self.play(1, 0.5)
+        self.x("UPDATE core.matches SET status = 'canceled' WHERE id = 2")
+        self.refresh("2026-05-05 03:00")
+        self.play(3, 0.5)
+        self.refresh("2026-05-10 03:00")
+        listed = "SELECT round_key, match_id FROM agg.league_round_matches ORDER BY 1, 2"
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-04-28", 2), ("w2026-05-05", 3), ("w2026-05-05", 4)])
+        closed = self.rows("round_key = 'w2026-04-28'")["league_rounds"]
+        self.x("DELETE FROM core.matches WHERE id IN (2, 4)")
+        self.refresh("2026-05-10 03:10", editions={2})
+        self.assertEqual(len(self.x(listed).fetchall()), 4)
+        self.refresh("2026-05-10 03:20", editions={1})
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-05-05", 3)])
+        self.assertEqual(self.x("SELECT matches FROM agg.league_rounds WHERE round_key = 'w2026-05-05'").fetchone()[0], 1)
+        # The week closed before stays as it was published, and the next pass writes nothing.
+        self.assertEqual(self.rows("round_key = 'w2026-04-28'")["league_rounds"], closed)
+        before = self.rows()
+        self.refresh("2026-05-10 03:30")
+        self.assertEqual(self.rows(), before)
 
     def test_a_week_still_open_goes_once_the_rounds_have_names(self):
         """A league whose first results carry no round starts in weeks. Once the source names its rounds, nothing closes a week

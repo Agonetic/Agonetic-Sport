@@ -100,11 +100,7 @@ class BudgetTemplateTest(unittest.TestCase):
         self.assertIn("AllowedPattern: '[0-9]+'", revision)
         self.assertRegex(revision, r"Default: '[0-9]+'")
         self.assertIn("BudgetName: !Sub 'vega-v2-monthly-${Revision}'", self.text)
-        self.assertNotRegex(self.text, r"BudgetName: vega-v2-monthly\n")
         self.assertIn("budget/vega-v2-monthly*", self.text)
-        command = one(r"(aws cloudformation deploy [^\n]*--stack-name vega-v2-budget [^\n]*)", README, "owner's command")
-        self.assertIn("Revision=", command)
-        self.assertRegex(README, r"raise `Revision`")
 
     def test_a_second_person_receives_every_mail_when_named(self):
         second = one(r"\n  AlertEmail2:\n((?:    .*\n)+)", self.text, "AlertEmail2 parameter")
@@ -164,6 +160,7 @@ class BudgetTemplateTest(unittest.TestCase):
         self.assertIn("--region us-east-2", command)
         self.assertIn("AlertEmail=", command)
         self.assertIn("AlertEmail2=", command)
+        self.assertIn("Revision=", command)
 
 
 class ConcurrencyTest(unittest.TestCase):

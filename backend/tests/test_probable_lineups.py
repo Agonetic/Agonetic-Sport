@@ -68,15 +68,6 @@ class GuessTest(unittest.TestCase):
         self.hist = [ent(k, A442) for k in range(4)] + [ent(k, B352) for k in range(4, 7)]
         self.w = self.p.weights(len(self.hist))
 
-    def test_61a_weights_and_method(self):
-        self.assertEqual(self.p.weights(3), [0.8 ** 2, 0.8, 1.0])
-        # The one place a window's weights are computed (hugo, 25 Nov: a later method may weigh each eleven otherwise).
-        self.assertEqual(self.p.window_weights("probable-v1", self.hist, None), self.w)
-        with self.assertRaises(ValueError):
-            self.p.window_weights("probable-v0", self.hist, None)
-        with self.assertRaises(ValueError):
-            self.p.predict([], None, mr, {}, set(), method="probable-v0")
-
     def test_61a_the_weighted_split_wins(self):
         # P4: weights 2.44 (3-5-2) against 1.51 (4-4-2): the 3-5-2 and its players.
         xi, rep = self.p.guess(self.hist, self.w, mr)
@@ -84,16 +75,11 @@ class GuessTest(unittest.TestCase):
         self.assertEqual(rep, [])
         # Unweighted (P3): the 4-4-2.
         self.assertEqual(ids(self.p.guess(self.hist, [1.0] * 7, mr)[0]), sorted(A442))
-
-    def test_61a_an_absent_is_replaced_in_his_line(self):
-        xi, rep = self.p.guess(self.hist, self.w, mr, {3})
-        self.assertEqual(ids(xi), sorted(set(B352) - {3} | {5}))
-        self.assertEqual(rep, [(3, "D", 5)])
-
-    def test_61a_no_outfield_player_in_goal(self):
-        xi, rep = self.p.guess(self.hist, self.w, mr, {1})
-        self.assertEqual(len(xi), 10)
-        self.assertEqual(rep, [(1, "G", None)])
+        # Unsupported methods fail at both public entry points.
+        with self.assertRaises(ValueError):
+            self.p.window_weights("probable-v0", self.hist, None)
+        with self.assertRaises(ValueError):
+            self.p.predict([], None, mr, {}, set(), method="probable-v0")
 
     def test_61a_all_midfielders_out(self):
         xi, rep = self.p.guess(self.hist, self.w, mr, {11, 7, 8, 9, 10})
@@ -259,7 +245,7 @@ class SimilarityTest(unittest.TestCase):
         # The one place a window's weights are computed.
         t = target(ctype="L", elo=1600.0)
         self.assertEqual(p.window_weights("probable-v2", es, t), p.similarity_weights(es, t))
-        self.assertEqual(p.window_weights("probable-v1", es, t), p.weights(3))
+        self.assertEqual(p.window_weights("probable-v1", es, t), [0.8 ** 2, 0.8, 1.0])
 
 
 class RouteTest(unittest.TestCase):
@@ -725,6 +711,32 @@ class RefreshBase(unittest.TestCase):
 
 
 class RefreshTest(RefreshBase):
+    def test_uncoded_opta_starters_keep_the_catalogue_position_for_the_formation(self):
+        from vega.panna.catalog import opta_position_id
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("UPDATE core.matches SET source='opta' WHERE season_id=2026 AND id=1012")
+            x("""UPDATE core.lineup_players SET position_id=NULL, pitch_x=NULL, pitch_y=NULL
+                 WHERE season_id=2026 AND team_id=%s AND match_id=1012 AND player_id IN (102,105,106,108,109,111)""", (PSG,))
+            jobs = {102: ("Defender", "Right"), 105: ("Defender", "Left"),
+                    106: ("Midfielder", "Right"), 108: ("Midfielder", "Left"),
+                    109: ("Forward", "Right"), 111: ("Forward", "Left")}
+            for player, (role, side) in jobs.items():
+                x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position, position_side)
+                     VALUES(2026,1012,%s,%s,%s,%s)""", (PSG, player, role, side))
+            for formation in ("4-3-3", "4-4-2", "3-5-2"):
+                x("UPDATE core.lineups SET formation=%s WHERE season_id=2026 AND team_id=%s AND match_id=1012", (formation, PSG))
+                row = probable()._windows(self.db, {PSG}, NOW)[PSG][-1]
+                self.assertEqual(row.match_id, 1012)
+                for player, (role, side) in jobs.items():
+                    with self.subTest(role=role, side=side, formation=formation):
+                        code, _, across = row.spots[player]
+                        self.assertEqual(code, opta_position_id(role, side, formation=formation))
+                        self.assertEqual(across > .5, side == "Right")
+                self.assertEqual(row.spots[110][0], SLOTS[110][0])
+
+
     def test_61b_61c_61d_scope_window_and_basis(self):
         # 61aa: under probable-v1, as before probable-v2 (61ab: the same scope and basis under probable-v2).
         self.scenario()

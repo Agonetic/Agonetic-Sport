@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections import Counter
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -214,6 +215,10 @@ def drain(inbox, done, pins, score):
 
     deadline = time.monotonic() + 300
     processed = rejected = deferred = 0
+    # A model outage gets at most its share of the retry budget. Leave
+    # excess deliveries pending and keep looking for another model.
+    per_model = max(1, 32 // max(1, len(pins)))
+    failures = Counter()
     done.mkdir(exist_ok=True)
     for path in sorted(inbox.glob("*.json"), key=lambda p: p.stat().st_mtime_ns):
         if processed + rejected >= 8 or deferred >= 32 or time.monotonic() >= deadline:
@@ -221,6 +226,7 @@ def drain(inbox, done, pins, score):
         dest = done / path.name
         if dest.exists():
             continue
+        model = None
         try:
             raw = path.read_bytes()
             if sha256(raw).hexdigest() != path.stem:
@@ -229,6 +235,9 @@ def drain(inbox, done, pins, score):
             m = data["model"]
             if pins[m] != data["release"]:
                 raise ValueError("release changed")
+            model = m
+            if failures[model] >= per_model:
+                continue
             req = inference_request(m, data["request"], datetime.now(UTC))
             response = score(m, req)
             save(dest, {"state": "complete", "response": response})
@@ -241,4 +250,5 @@ def drain(inbox, done, pins, score):
             # one request must not suppress all other fixtures on this tick.
             print("Deferred", path.stem, type(exc).__name__)
             deferred += 1
+            failures[model] += 1
     return {"processed": processed, "rejected": rejected, "deferred": deferred}

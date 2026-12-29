@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from .. import joined_details
 from ..sources import normalize
 from .catalog import (
     OPTA_GK_ZERO_COLS,
@@ -186,6 +187,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
     if not rows:
         return 0, set()
+    cols, rows = joined_details.supplement(conn, target_table, cols, rows)
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -270,9 +272,10 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]]) -> 
 def _opta_team_map(conn) -> dict[str, int]:
     from .reep import load_quarantined_reep_keys
 
-    from .native_identity import native_holds
+    from .native_identity import native_holds, undisputed_keys
 
     native = native_holds(conn, "team")
+    undisputed = undisputed_keys(conn, "team") if native else set()  # a club another key names keeps its line-ups too (PN-201)
     quarantined = load_quarantined_reep_keys(conn, "team", "opta")
     merged = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
     out: dict[str, int] = {}
@@ -289,7 +292,7 @@ def _opta_team_map(conn) -> dict[str, int]:
             while tid in merged and tid not in seen:
                 seen.add(tid)
                 tid = merged[tid]
-            if not native or not native.blocked(pkey, tid):
+            if not native or not native.blocked(pkey, tid) or pkey in undisputed:
                 out[pkey] = tid
     return out
 
@@ -349,6 +352,9 @@ def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: 
                RETURNING match_id""",
             (fam, mids),
         ).fetchall())
+        # A late file can fill the gap after the very last scheduled retry.
+        # The planner sees only rows with a due date, so close these here.
+        conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=%s", (mids, fam))
         # PN-83 / P1-11: Clear PitchAPI's stale ops.family_state.fingerprint on Opta takeover so a future
         # PitchAPI rollback/re-ingest always detects the change and rewrites rows cleanly.
         conn.execute(
@@ -1985,7 +1991,8 @@ def load_shot_events(
                 ).fetchall()
             }
 
-            kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots")
+            kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
+                              incoming_keys={m: [shot[2] for shot in shots] for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs})
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue

@@ -16,11 +16,11 @@ import {
 import { EntityRouteContext } from "../src/hooks/useEntityRoute.js";
 import { ResearchProvider } from "../src/hooks/ResearchContext.jsx";
 import {
+  ACCOUNT_ROUTES,
   publicPathname,
   routeExists,
   routeNeedsSeason,
 } from "../src/services/route-data.js";
-import { SIGN_IN_PATH } from "../src/services/account-links.js";
 import ResourceBootstrap from "../src/components/ResourceBootstrap.jsx";
 import PreferencesSync from "../src/components/PreferencesSync.jsx";
 import AccountSync from "../src/components/AccountSync.jsx";
@@ -195,12 +195,12 @@ function DataProviders({
 }) {
   const params = useStaticQuery(useSearchParams());
   const segments = useSelectedLayoutSegments();
-  // Only the optional club picker needs a season. Check the selected page too:
-  // a changed address alone must not open another page without its data.
-  const signIn =
+  // Signing in and managing the account still work during a football outage.
+  // A changed address alone must not open another page without its data.
+  const account =
     persistent &&
-    pathname === SIGN_IN_PATH &&
-    `/${segments[0]}` === SIGN_IN_PATH;
+    ACCOUNT_ROUTES.has(pathname) &&
+    `/${segments[0]}` === pathname;
   const deferToPageBootstrap =
     persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
@@ -208,7 +208,7 @@ function DataProviders({
       <FootballProvider
         loadData={routeNeedsSeason(pathname, params)}
         initialState={bootstrap?.state}
-        allowWithoutManifest={signIn}
+        allowWithoutManifest={account}
         passthroughWhileBootstrapping={deferToPageBootstrap}
       >
         <ResearchProvider initialState={bootstrap?.state}>

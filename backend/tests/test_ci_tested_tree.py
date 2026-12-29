@@ -132,13 +132,18 @@ class TestedTreeTest(unittest.TestCase):
     def test_TT1_the_same_tree_and_parent_already_green_run_no_suite(self):
         before = self.pull_request()
         self.assertSuitesRun(before)
+        self.assertRegex(before["tested"], r"^suites-[0-9a-f]{40}-on-[0-9a-f]{40}$")
         self.squash()
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), self.git("rev-parse", self.tested + "^{tree}"))
         after = self.play("push")
+        self.assertNotIn("tested", after)
         self.assertEqual((after["suites"], after["parts"]), ("[]", "[]"))
         for zone in ("site", "infra", "image", "package"):
             self.assertEqual(after[zone], before[zone], zone)
         self.assertEqual(after["image"], "true")
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event):
+                self.assertSuitesRun(self.play(event, full="true"))
 
     def test_TT2_main_moved_before_the_merge(self):
         self.pull_request()
@@ -163,20 +168,6 @@ class TestedTreeTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), self.git("rev-parse", self.tested + "^{tree}"))
         self.assertSuitesRun(self.play("push"))
 
-    def test_TT3_a_run_that_is_not_green_proves_nothing(self):
-        self.pull_request()
-        self.squash()
-        for status, conclusion in (("completed", "failure"), ("completed", "cancelled"), ("in_progress", None)):
-            with self.subTest(conclusion or status):
-                self.recorded().update(status=status, conclusion=conclusion)
-                self.assertSuitesRun(self.play("push"))
-
-    def test_TT3b_a_newer_red_run_on_the_same_tree_wins(self):
-        name = self.pull_request()["tested"]
-        self.proof(name, self.run_of("f" * 40, 31, event="pull_request", head_branch="work", conclusion="failure"))
-        self.squash()
-        self.assertSuitesRun(self.play("push"))
-
     def test_TT4_a_parent_that_is_not_green(self):
         self.pull_request()
         first = self.git("rev-parse", "main^")
@@ -190,7 +181,9 @@ class TestedTreeTest(unittest.TestCase):
         self.squash()
         green = dict(self.recorded())
         for label, changes in (("fork", {"head_repository": fork}), ("workflow", {"path": ".github/workflows/pilot.yml"}),
-                               ("event", {"event": "workflow_dispatch"})):
+                               ("event", {"event": "workflow_dispatch"}),
+                               ("failed", {"conclusion": "failure"}), ("cancelled", {"conclusion": "cancelled"}),
+                               ("in progress", {"status": "in_progress", "conclusion": None})):
             with self.subTest(label):
                 self.recorded().update({**green, **changes})
                 self.assertSuitesRun(self.play("push"))
@@ -201,6 +194,9 @@ class TestedTreeTest(unittest.TestCase):
         # The control: the same answers, green and not expired, do start nothing.
         self.world["artifacts"][name][0]["expired"] = False
         self.assertEqual(self.play("push")["parts"], "[]")
+        # The earlier proof is valid, but the latest result for these exact files wins.
+        self.proof(name, self.run_of("f" * 40, 31, event="pull_request", head_branch="work", conclusion="failure"))
+        self.assertSuitesRun(self.play("push"))
 
     def test_TT6_an_api_that_fails_or_answers_something_else(self):
         name = self.pull_request()["tested"]
@@ -216,9 +212,6 @@ class TestedTreeTest(unittest.TestCase):
                 self.assertSuitesRun(self.play("push"))
 
     def test_TT7_only_a_pull_request_that_starts_suites_leaves_a_proof(self):
-        self.assertRegex(self.pull_request()["tested"], r"^suites-[0-9a-f]{40}-on-[0-9a-f]{40}$")
-        self.squash()
-        self.assertNotIn("tested", self.play("push"))
         self.git("switch", "-q", "-c", "text", self.parent)
         self.commit("docs/note.md", "nothing runs\n")
         self.git("switch", "-q", "--detach", self.parent)
@@ -226,13 +219,6 @@ class TestedTreeTest(unittest.TestCase):
         outputs = self.play("pull_request", "refs/pull/8/merge")
         self.assertEqual(outputs["parts"], "[]")
         self.assertNotIn("tested", outputs)
-
-    def test_TT8_a_manual_run_or_a_forced_push_runs_everything(self):
-        self.pull_request()
-        self.squash()
-        for event in ("push", "workflow_dispatch"):
-            with self.subTest(event):
-                self.assertSuitesRun(self.play(event, full="true"))
 
     def test_the_proof_is_kept_a_day_and_never_fails_the_run(self):
         upload = re.search(r"if: steps\.zones\.outputs\.tested != ''\n(.*?)\n(?=      - |  \w)", CI, re.S)

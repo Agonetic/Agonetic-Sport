@@ -15,6 +15,7 @@ from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gc
+import inspect
 import json
 import os
 import signal
@@ -520,10 +521,12 @@ class Worker:
         self._lineup_seen = {}  # matches whose line-ups gave no forecast: lineup.forecast_matches
         self._probable = None  # when our probable elevens were last computed (probable.refresh, §61)
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
+        self._match_pages = None  # which finished match's page is kept ready next, and when (match_pages.Keeper)
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
         self._highlights_room = 0  # requests the day's whole passes have spared, that these looks may make
+        self._highlights_lock = threading.Lock()
         self._highlights_day = None  # of YouTube's daily allowance
         self._retry_at = {}  # step of the daily pass that failed -> when it is tried again
         self._persisted_retry_at = {}  # persisted step name -> retry_at loaded from ops.daily_steps (#164)
@@ -586,12 +589,7 @@ class Worker:
 
     def _load_daily_steps(self):
         """Hydrate persisted daily watermarks and failure backoffs from ops.daily_steps (#164)."""
-        try:
-            rows = self.conn.execute(
-                "SELECT step, last_success_on, last_success_at, retry_at FROM ops.daily_steps"
-            ).fetchall()
-        except psycopg.Error:
-            return
+        steps = _read_daily_steps(self.conn)
         date_attrs = {
             "scope": "_scoped",
             "archive twins": "_archive_twins",
@@ -602,7 +600,7 @@ class Worker:
             "signings": "_signings",
             "award due": "_award",
         }
-        for name, last_on, last_at, retry_at in rows:
+        for name, (last_on, last_at, retry_at) in steps.items():
             if name in date_attrs and last_on is not None:
                 setattr(self, date_attrs[name], last_on)
             elif name == "probable lineups" and last_at is not None:
@@ -638,8 +636,11 @@ class Worker:
                        ON CONFLICT (step) DO UPDATE SET retry_at = EXCLUDED.retry_at, updated_at = now()""",
                     (name, retry_at),
                 )
-        except psycopg.Error:
-            pass
+        except psycopg.Error as error:
+            # The step's work may already have committed. Keep its in-process
+            # watermark, but do not report the pass as fully durable.
+            self._last_daily_errors.append("progress " + name)
+            print(f"daily progress=write step={name} error={error_code(error)}", flush=True)
 
     def _retry_deadline(self, step):
         name = " ".join(str(part) for part in step)
@@ -724,9 +725,13 @@ class Worker:
         not a match's data (a calendar) runs alone, once the ones before it are written. Returns whether it looked."""
         now = self.clock()
         if (not self.ahead_interval or self._settling or self.client._pacer is None or self.client.slowed
-                or self._provider_paused_until is not None or (self._alone_until is not None and now < self._alone_until)
+                or self._provider_paused_until is not None
+                or (self._alone_until is not None and (now < self._alone_until or self._held))
                 or self._switched_off()):
             return False
+        # Only a new batch, after every in-flight response from the failed
+        # batch has been consumed, can count towards a faster pace.
+        self._alone_until = None
         # A write that lasted may have outlived their leases: ours again before anything is claimed.
         if self._held and min(job["lease_until"] for job, _ in self._held) < now + timedelta(seconds=HELD_SECONDS / 2):
             for job, _ in self._held:
@@ -744,7 +749,9 @@ class Worker:
             else:
                 break
             answer = None
-            if job["family"] in DETAIL_ENDPOINTS:
+            # The sixth and later tries get just one short, logged request.
+            # Do not first send the normal thirty-second speculative call.
+            if job["family"] in DETAIL_ENDPOINTS and job["attempts"] <= MAX_ATTEMPTS:
                 try:
                     endpoint = "/matches/" + self._provider_key("match", job["entity_id"]) + DETAIL_ENDPOINTS[job["family"]][0]
                     wait = self.client._pacer.acquire(interval)
@@ -814,9 +821,13 @@ class Worker:
         job["lease_until"] = now + timedelta(seconds=seconds)
         return True
 
-    def _release(self, job):
+    def _pause_provider(self, until):
+        if self._provider_paused_until is None or until > self._provider_paused_until:
+            self._provider_paused_until = until
+
+    def _release(self, job, *, run_after=None):
         try:
-            return release(self.conn, job["id"], job["lease_token"], now=self.clock())
+            return release(self.conn, job["id"], job["lease_token"], now=self.clock(), run_after=run_after)
         except psycopg.Error:
             return None  # its lease ends by itself
 
@@ -903,13 +914,19 @@ class Worker:
             if ahead is not None and limited:
                 self._refused_ahead()
             self._alone(RECOVER_AFTER if limited else ALONE_FOR, code if refused else "slow_answer")
-        elif ahead is not None:
+        elif ahead is not None and self._alone_until is None:
             self._good_answer(ahead.seconds)
+        if code == "RATE_LIMIT_EXCEEDED":
+            # The client bounds a blocking sleep. The queue can defer the
+            # full provider deadline, even when shorter answers arrive later.
+            self._pause_provider(self.clock() + timedelta(seconds=retry_after or MAX_RETRY_AFTER))
         if ahead is not None and refused and code in TRANSIENT:
-            # Not the job's failure yet: it is asked for again, alone, with the client's own attempts, after what the provider asked.
-            if code == "RATE_LIMIT_EXCEEDED":
-                self._provider_paused_until = self.clock() + timedelta(seconds=min(retry_after or MAX_RETRY_AFTER, MAX_RETRY_AFTER))
-            self._release(job)
+            # The job will run alone. Preserve a server's delay on that job
+            # without delaying unrelated matches or other providers.
+            # A rate limit already pauses this whole queue. Keep its original
+            # order instead of moving a refused score behind newer jobs.
+            due = self.clock() + timedelta(seconds=retry_after) if retry_after and code != "RATE_LIMIT_EXCEEDED" else None
+            self._release(job, run_after=due)
             return True
         if code == "STOPPED":
             try:
@@ -935,8 +952,7 @@ class Worker:
                 delay = 900.0
                 outcome_label = "billing_error"
             pause_until = now + timedelta(seconds=delay)
-            if self._provider_paused_until is None or pause_until > self._provider_paused_until:
-                self._provider_paused_until = pause_until
+            self._pause_provider(pause_until)
             try:
                 released = release(
                     self.conn,
@@ -1083,6 +1099,14 @@ class Worker:
             print(f"calculator error={error_code(error)}", flush=True)
             return 0
 
+    def signing_ideas(self):
+        """Catch price and eligibility changes without relaunching the daily model."""
+        try:
+            from .signing import refresh_ideas
+            refresh_ideas(self.calc_conn)
+        except Exception as error:
+            print(f"signing ideas error={error_code(error)}", flush=True)
+
     def home_snapshots(self):
         """The homes everyone opens, kept ready (home_snapshots.py): one scope when it is due. In the calculator's
         process, which writes agg: the collection never waits for it."""
@@ -1097,6 +1121,21 @@ class Worker:
         except Exception as error:
             emit_metric("home_snapshots", (time.monotonic() - started) * 1000, outcome="error")
             print(f"home snapshots error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+
+    def match_pages(self):
+        """The finished matches' pages, kept ready (match_pages.py): one when it is due. In the calculator's process, as
+        the homes: what it writes of a match's grades and xG is what makes its page due."""
+        started = time.monotonic()
+        try:
+            if self._match_pages is None:
+                from . import match_pages
+
+                self._match_pages = match_pages.keeper()
+            if self._match_pages.step(self.calc_conn) == "written":
+                emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="ok")
+        except Exception as error:
+            emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="error")
+            print(f"match pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
 
     def lineup_forecasts(self, *, calc_conn=None):
         """The forecast of the matches about to start, read again with their two confirmed
@@ -1197,10 +1236,20 @@ class Worker:
                 "SELECT 1 FROM ops.daily_steps WHERE step = 'probable lineups' AND (last_success_at > %s OR retry_at > %s)",
                 (now - 2 * probable.EVERY, now - probable.EVERY),
             ).fetchone() is None
-        except psycopg.Error:
+        except psycopg.Error as error:
+            print(f"daily progress=probable error={error_code(error)}", flush=True)
             return False
 
     def match_highlights(self, now=None, *, stop=None):
+        """One pass owns the worker's saved requests until its attempts are charged."""
+        if not self._highlights_lock.acquire(blocking=False):
+            return None
+        try:
+            return self._match_highlights(now, stop=stop)
+        finally:
+            self._highlights_lock.release()
+
+    def _match_highlights(self, now=None, *, stop=None):
         """Lightweight YouTube highlight poll (highlights.EVERY = 30m, and a look for the matches just
         played in between, highlights.LOOK_EVERY): runs inside the isolated
         --side-work media child process under --side-work ecs so network stalls never block score
@@ -1358,7 +1407,7 @@ class Worker:
             if self.source_get is not None and not stop():
                 # Rankings and other sources first: the levels read the UEFA coefficients.
                 from . import sources
-                from .sources import uefa
+                from .sources import identity, uefa
 
                 def run_sources():
                     for (name, scope), outcome in sources.run_due(self.conn, self.source_get, now).items():
@@ -1367,12 +1416,9 @@ class Worker:
                         with self.conn.transaction():
                             # As every source scope (sources.LOCK_WAIT): never wait on another writer.
                             self.conn.execute(f"SET LOCAL lock_timeout = '{sources.LOCK_WAIT}'")
-                            merged_uefa = uefa.reconcile_teams(self.conn, calc_conn=cc)
-                        if merged_uefa:
-                            # PN-98: Purge merged UEFA team agg.* rows strictly AFTER self.conn commits!
-                            from .panna.reconcile import purge_merged_team_agg
-
-                            purge_merged_team_agg(self.conn, cc, dry_run=False, rebuild_historical=False)
+                            uefa.reconcile_teams(self.conn, calc_conn=cc)
+                        # The calculator can only see committed merges (PN-98).
+                        identity.finish_team_merges(self.conn, cc)
 
                 self._daily_step(("sources",), now, run_sources)
             if stop():
@@ -2213,6 +2259,14 @@ def _active_daily_backoffs(worker, now):
     return sorted(active)
 
 
+def _call_daily(worker, stop):
+    """Select the legacy no-argument contract before starting the job."""
+    daily = worker.daily
+    if not inspect.signature(daily).parameters:
+        return daily()
+    return daily(stop=stop)
+
+
 def run_daily_once(worker, *, stop=None, lock_held=False):
     """Execute one complete heavy daily pass guarded by a non-blocking PG advisory lock (#167 / W11)."""
     stop = stop or (lambda: False)
@@ -2223,10 +2277,7 @@ def run_daily_once(worker, *, stop=None, lock_held=False):
         print("daily once skipped=locked", flush=True)
         return "skipped_locked"
     try:
-        try:
-            worker.daily(stop=stop)
-        except TypeError:
-            worker.daily()
+        _call_daily(worker, stop)
         failed_steps = list(worker._last_daily_errors)
         now = worker.clock()
         backoff_steps = _active_daily_backoffs(worker, now)
@@ -2256,8 +2307,10 @@ def _read_daily_steps(conn):
         rows = conn.execute(
             "SELECT step, last_success_on, last_success_at, retry_at FROM ops.daily_steps"
         ).fetchall()
-    except psycopg.Error:
-        return {}
+    except psycopg.Error as error:
+        # Unknown progress is not evidence that every daily step is due.
+        print(f"daily progress=read error={error_code(error)}", flush=True)
+        raise
     return {name: (last_on, last_at, retry_at) for name, last_on, last_at, retry_at in rows}
 
 
@@ -2755,10 +2808,7 @@ def side_loop(worker, *, stop, daily_every=SIDE_DAILY_EVERY, media_every=SIDE_ME
                 and elapsed_daily < idle_max
             )
             if not unchanged:
-                try:
-                    worker.daily(stop=stop)
-                except TypeError:
-                    worker.daily()
+                _call_daily(worker, stop)
                 last_daily = clock()  # counted from the end, as the planning round
                 last_version = cur_version
                 last_day = cur_day
@@ -2798,18 +2848,21 @@ def media_loop(worker, *, stop, media_every=SIDE_MEDIA_EVERY, sleep=time.sleep, 
 def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.monotonic):
     """Dedicated lightweight aggregate & cohort calculator process (#159, PERF-WRK-3/4)."""
     last_calc = float("-inf")
+    last_ideas = float("-inf")
     try:
         while not stop():
             if worker.calc_conn.closed:
                 raise psycopg.OperationalError("connection lost")
             if hasattr(worker, "home_snapshots"):
                 worker.home_snapshots()
+            if hasattr(worker, "match_pages"):
+                worker.match_pages()
             tick = clock()
+            if tick - last_ideas >= 300 and hasattr(worker, "signing_ideas"):
+                worker.signing_ideas()
+                last_ideas = tick
             if tick - last_calc >= every:
-                try:
-                    done = worker.calculate(defer_rollups=True, clock=clock)
-                except TypeError:
-                    done = worker.calculate()
+                done = worker.calculate(defer_rollups=True, clock=clock)
                 last_calc = clock()
                 if done:
                     continue
@@ -2952,6 +3005,30 @@ def retry_standings(argv):
         return {"status": "ok"}
 
 
+def read_source(argv):
+    """Read one source now (`--read-source open_matchday`, or one of its scopes, `vega:editorial_lists`), whatever its period
+    and the night window, under the daily lock and without running models."""
+    from . import sources
+    from .sources import http
+
+    if len(argv) != 2 or argv[0] != "--read-source":
+        return {"status": "error"}
+    name, separator, scope = argv[1].partition(":")
+    if separator and not scope:
+        return {"status": "error", "code": "UNKNOWN_SOURCE"}
+    adapter = sources.adapters().get(name)
+    known = adapter.scopes(_now()) if adapter else {}
+    asked = [scope] if scope else list(known)
+    if not asked or any(one not in known for one in asked):
+        return {"status": "error", "code": "UNKNOWN_SOURCE"}
+    with connect(os.environ["V2_DATABASE_URL"]) as conn:
+        if not try_acquire_daily_lock(conn):
+            return {"status": "error", "code": "DAILY_LOCKED"}
+        results = sources.run_due(conn, http.json_getter(), names={name}, scopes=dict.fromkeys(asked, timedelta(0)))
+    outcomes = {one: results.get((name, one), "skipped") for one in asked}
+    return {"status": "ok" if set(outcomes.values()) == {"ok"} else "error", "source": name, "outcomes": outcomes}
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -2962,6 +3039,14 @@ def main(argv=None):
         except Exception:
             result = {"status": "error"}
         print(json.dumps({"event": "standings_retry", **result}), flush=True)
+        return 1 if result["status"] == "error" else 0
+    parser.add_argument("--read-source", metavar="SOURCE[:SCOPE]", help="read one source now, at any hour, and exit")
+    if any(arg.startswith("--read-source") for arg in argv):
+        try:
+            result = read_source(argv)
+        except Exception as error:
+            result = {"status": "error", "code": type(error).__name__}
+        print(json.dumps({"event": "source_read", **result}), flush=True)
         return 1 if result["status"] == "error" else 0
     parser.add_argument("--capture-fixture-results", metavar="LEAGUES",
                         help="only capture independent results for 1–8 comma-separated current league keys")

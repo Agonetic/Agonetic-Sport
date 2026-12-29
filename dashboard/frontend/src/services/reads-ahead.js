@@ -1,3 +1,5 @@
+import { askMatchPage, PAGE_TIMEOUT_MS } from "./match-page-reads.js";
+
 /**
  * What the page's HTML asked before the page's code was there (server/match-reads-ahead.js): the code takes those
  * answers instead of asking again. An address nobody asked early, an answer that failed or that is too old: the
@@ -5,25 +7,72 @@
  */
 const KEEP_MS = 60_000;
 
-/** The answer to `input` asked by the page's HTML, once, or null. */
-async function answerAhead(input, { method = "GET", signal } = {}) {
-  const ahead = globalThis.window?.__vegaReadsAhead;
-  const read = ahead?.reads?.[input];
-  if (!read || method !== "GET" || Date.now() - ahead.at > KEEP_MS) return null;
+/** The transport owns all rate limits, including a busy upstream without a Retry-After header. */
+export function apiThrottled(response, hasDelay) {
+  return (
+    response.status === 429 ||
+    (response.status === 503 &&
+      (hasDelay ||
+        /^(?:TooManyRequestsException|ThrottlingException)(?::|$)/i.test(
+          response.headers?.get?.("x-amzn-errortype") || "",
+        )))
+  );
+}
+
+/** What `read` gives, unless the reader leaves: it then leaves it for the next one. */
+async function waited(read, signal) {
+  signal?.throwIfAborted();
   let leave;
   const left = new Promise((resolve) => {
     leave = () => resolve(null);
     signal?.addEventListener("abort", leave, { once: true });
   });
-  const response = await Promise.race([read, left]);
+  const answer = await Promise.race([read, left]);
   signal?.removeEventListener("abort", leave);
-  // A reader that leaves leaves it for the next one; a body is read once.
   signal?.throwIfAborted();
+  return answer;
+}
+
+/** The answer to `input` asked by the page's HTML, once, or null. */
+async function answerAhead(input, { method = "GET", signal } = {}) {
+  const ahead = globalThis.window?.__vegaReadsAhead;
+  const read = ahead?.reads?.[input];
+  if (!read || method !== "GET" || Date.now() - ahead.at > KEEP_MS) return null;
+  const response = await waited(read, signal);
+  // A body is read once.
   if (ahead.reads[input] !== read) return null;
   delete ahead.reads[input];
+  // A transient failure while loading the page says nothing about availability
+  // when the visitor actually needs the data. Replace this one early GET only.
+  if (
+    response &&
+    [408, 500, 502, 503, 504].includes(response.status) &&
+    !response.headers.has("retry-after") &&
+    !apiThrottled(response, false)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    return null;
+  }
   return response;
 }
 
+/** The answer to `input` in the one answer of the match's page (match-page-reads.js), once, or null. */
+async function partOfPage(input, { method = "GET", signal } = {}) {
+  const page = globalThis.window?.__vegaMatchPage;
+  const part = method === "GET" && page?.left?.get(input);
+  if (!part) return null;
+  page.answer ||= askMatchPage(page.url, PAGE_TIMEOUT_MS);
+  const answer = await waited(page.answer, signal);
+  const held = page.left.delete(input) && answer?.parts?.[part];
+  if (!held || Date.now() > answer.until) return null;
+  return Response.json(held.body, { status: held.status });
+}
+
 export async function fetchAhead(input, options) {
-  return (await answerAhead(input, options)) || fetch(input, options);
+  return (
+    (await answerAhead(input, options)) ||
+    (await partOfPage(input, options)) ||
+    fetch(input, options)
+  );
 }

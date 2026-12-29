@@ -24,12 +24,8 @@ test("LOT1C-1: prepareEntityBootstrap handles player/club/match, Agonetic-native
     "../dashboard/frontend/src/server/entity-bootstrap.js"
   );
 
-  // Supports both PitchAPI 6-char IDs and Agonetic-native [ptm]_v\d{7} IDs
-  assert.equal(resolveEntityId("player", "p_2e0FPo"), "p_2e0FPo");
-  assert.equal(resolveEntityId("player", "p_v0000123"), "p_v0000123");
-  assert.equal(resolveEntityId("club", "t_0tnX1I"), "t_0tnX1I");
+  // The full reads below and LOT1C-9 cover the other valid forms.
   assert.equal(resolveEntityId("club", "t_v0000456"), "t_v0000456");
-  assert.equal(resolveEntityId("match", "m_8kQ2pL"), "m_8kQ2pL");
   assert.equal(resolveEntityId("match", "m_v0000789"), "m_v0000789");
   assert.equal(resolveEntityId("player", "t_0tnX1I"), null);
   assert.equal(resolveEntityId("club", "bad"), null);

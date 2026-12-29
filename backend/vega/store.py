@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import psycopg
 from psycopg import sql
 
-from . import ml_observations
+from . import joined_details, ml_observations
 from .normalize import NormalizedFamily, number
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
@@ -393,7 +393,7 @@ class Store:
             # Flush before commit, while the key and entity locks still hold.
             # One statement covers a whole lineup, even on a fingerprint hit.
             if frame["player_spellings"]:
-                self._write_player_spellings(frame["player_spellings"])
+                self._write_spellings(frame["player_spellings"])
         except BaseException:
             self._cache_stack.pop()
             raise
@@ -967,14 +967,17 @@ class Store:
         except StoreError:
             return False
 
-    def _write_player_spellings(self, spellings, kind="player"):
+    def _write_spellings(self, spellings, kind="player"):
+        from .sources import team_name_key
+
         ids, names = zip(*spellings)
+        keys = [team_name_key(name) for name in names] if kind == "team" else None
         self.conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT %s, id, name, lower(name), 'source_spelling', 'pitchapi'
-               FROM unnest(%s::integer[], %s::text[]) AS observed(id, name)
+               SELECT %s, id, name, coalesce(team_key, lower(name)), 'source_spelling', 'pitchapi'
+               FROM unnest(%s::integer[], %s::text[], %s::text[]) AS observed(id, name, team_key)
                ON CONFLICT DO NOTHING""",
-            (kind, list(ids), list(names)),
+            (kind, list(ids), list(names), keys),
         )
 
     def _reference_row(self, kind, key, fields):
@@ -1173,11 +1176,7 @@ class Store:
                 # PN-09: Opta canonical name & populated fields prevail over PitchAPI; record PitchAPI spelling.
                 pitch_name = row.pop("name", None)
                 if isinstance(pitch_name, str) and pitch_name.strip():
-                    self.conn.execute(
-                        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                           VALUES (%s, %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                        (kind, ident, pitch_name.strip(), pitch_name.strip()),
-                    )
+                    self._write_spellings([(ident, pitch_name.strip())], kind)
             if row:
                 updates = {}
                 for col_name, new_val in row.items():
@@ -1208,7 +1207,7 @@ class Store:
             if self._cache_stack:
                 self._cache_stack[-1]["player_spellings"][spelling] = None
             else:
-                self._write_player_spellings([spelling])
+                self._write_spellings([spelling])
         self._cache_set("resolve", (kind, key), ident)
         self._cache_set("key_current", (kind, key), True)
         if changed and kind in ("team", "player", "competition"):
@@ -1376,7 +1375,7 @@ class Store:
                     else:
                         self._cache_stack[-1]["player_spellings"][(ident, name.strip())] = None
             if spellings:
-                self._write_player_spellings(spellings, kind)
+                self._write_spellings(spellings, kind)
         return known
 
     def season(self, label):
@@ -1895,6 +1894,17 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    # A league decision can close an abandoned fixture while the primary
+                    # calendar still lists it as upcoming. Keep its original public key.
+                    if (current[4] == "vega" and live_status == "finished"
+                            and self.conn.execute(
+                                """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
+                                   AND entity_id=%s AND is_current AND provider_key LIKE 'league-sheet:%%'""", (mid,)
+                            ).fetchone()):
+                        if incoming_status not in ("finished", "awarded") or None in (row.get("home_score"), row.get("away_score")):
+                            ids_out[orig_idx] = mid
+                            continue
+                        row.pop("source", None)
                     # PN-56j / PN-56p: Reject stale earlier-dated or undated in_play/finished rewind over a dated
                     # postponed match, while permitting an explicit earlier-dated not_started reschedule (Fable R3 P2).
                     if (
@@ -2299,6 +2309,7 @@ class Store:
             )
             if changed:
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
+                details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):
                     self.conn.execute(
                         sql.SQL(
@@ -2308,13 +2319,17 @@ class Store:
                     )
                 for table in tables:
                     grouped = {}
+                    prepared = []
                     for item in batch.rows.get("core." + table, []):
                         row = self._row(item)
                         row.update(season_id=sid, match_id=mid)
                         if set(row) - self.columns[table]:
                             raise StoreError("UNKNOWN_COLUMN")
-                        cols = tuple(row)
-                        grouped.setdefault(cols, []).append([row[c] for c in cols])
+                        prepared.append(row)
+                    if details:
+                        joined_details.enrich(table, details, prepared)
+                    for row in prepared:
+                        grouped.setdefault(tuple(row), []).append(list(row.values()))
                     if grouped:
                         with self.conn.cursor() as cur:
                             for cols, param_rows in grouped.items():
@@ -2351,6 +2366,8 @@ class Store:
                 "INSERT INTO ops.family_state(match_id,family,fingerprint,status,last_success_at,last_attempt_at) VALUES(%s,%s,%s,%s,now(),now()) ON CONFLICT(match_id,family) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,status=EXCLUDED.status,last_success_at=now(),last_attempt_at=now(),updated_at=now()",
                 (mid, family, fingerprint, batch.coverage),
             )
+            if status == "finished":
+                self._note_missing(mid, family, "unavailable" if batch.coverage != "ok" else None if any(batch.rows.values()) else "empty")
             if self._has_provenance and batch.coverage == "ok":
                 self.conn.execute(
                     "INSERT INTO ops.family_provenance(match_id,family,provider,updated_at) VALUES(%s,%s,'pitchapi',now()) ON CONFLICT(match_id,family) DO UPDATE SET provider='pitchapi',updated_at=now()",
@@ -2371,6 +2388,24 @@ class Store:
                         batch=batch, resolve=self.resolve, received_at=receipt,
                     )
             return changed
+
+    def _note_missing(self, mid, family, reason):
+        """What a finished match still lacks after this answer, and when it is asked for again; None: it has the family."""
+        from .jobs import ASK_AGAIN, ASK_AGAIN_FOR, EXPECTED_FAMILIES
+
+        if family not in EXPECTED_FAMILIES:
+            return
+        if reason is None:
+            self.conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=%s AND family=%s", (mid, family))
+            return
+        self.conn.execute(
+            """INSERT INTO ops.missing_match_data AS d (match_id,family,reason,requests,next_request_at)
+               SELECT m.id, %(family)s, %(reason)s, 1, CASE WHEN m.kickoff_at > now() - %(for)s THEN now() + (%(waits)s::interval[])[1] END
+               FROM core.matches m WHERE m.id=%(mid)s
+               ON CONFLICT(match_id,family) DO UPDATE SET reason=EXCLUDED.reason, requests=d.requests+1, last_request_at=now(),
+                 next_request_at=CASE WHEN EXCLUDED.next_request_at IS NOT NULL THEN now() + (%(waits)s::interval[])[d.requests+1] END""",
+            {"mid": mid, "family": family, "reason": reason, "for": ASK_AGAIN_FOR, "waits": list(ASK_AGAIN)},
+        )
 
     def record_failure(self, mid, family, code, *, lease=None):
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
@@ -2397,6 +2432,19 @@ class Store:
             )
             # An attempt failure belongs to ops; core coverage describes the last
             # committed facts. Neither successful data nor its cache version changes.
+            from .jobs import EXPECTED_FAMILIES
+
+            if family in EXPECTED_FAMILIES:
+                # Missing, unless its rows are there. No date: the job has its own retries.
+                self.conn.execute(
+                    sql.SQL(
+                        """INSERT INTO ops.missing_match_data(match_id,family,reason,requests)
+                           SELECT m.id,%s,'error',0 FROM core.matches m
+                           LEFT JOIN core.match_coverage c ON c.season_id=m.season_id AND c.match_id=m.id
+                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok' ON CONFLICT DO NOTHING"""
+                    ).format(sql.Identifier(family)),
+                    (family, mid),
+                )
 
     def log_attempt(
         self,

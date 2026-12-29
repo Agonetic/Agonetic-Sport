@@ -130,7 +130,7 @@ class ConnectTest(unittest.TestCase):
     def test_remote_needs_tls_and_a_v2_database(self):
         for dsn in (
             "postgresql://u:p@db.example.com/vega_v2",
-            "postgresql://u:p@db.example.com/statarena?sslmode=require",
+            "postgresql://u:p@db.example.com/another_base?sslmode=require",
         ):
             with self.assertRaises(StoreError):
                 connect(dsn)
@@ -272,18 +272,64 @@ class SideProcessTest(unittest.TestCase):
         self.assertEqual(out.getvalue().count("side process exit=7 restart_in=3600"), 1)
         self.assertIn("side process error=WORKER_FILENOTFOUNDERROR", out.getvalue())
 
+    def test_internal_type_errors_never_restart_a_job_without_its_options(self):
+        from vega import worker as jobs
+
+        for mode in ("once", "side", "calc"):
+            with self.subTest(mode=mode):
+                calls = []
+                stopped = []
+                stop = lambda: bool(stopped)
+                def started(**options):
+                    calls.append(options)
+                    if len(calls) == 1:
+                        raise TypeError("inside an already started operation")
+                connection = types.SimpleNamespace(closed=False, execute=lambda *a: types.SimpleNamespace(fetchone=lambda: (1,)))
+                runner = types.SimpleNamespace(conn=connection, calc_conn=connection, daily=started, calculate=started,
+                    clock=lambda: datetime.now(timezone.utc), schedule_windows=False, _last_daily_errors=[],
+                    mirror=lambda: None, publish=lambda **kw: None, _last_publish_error=None)
+                with (contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch.object(jobs.calculator, "flush_deferred_rollups"),
+                      self.assertRaisesRegex(TypeError, "already started")):
+                    if mode == "once":
+                        jobs.run_daily_once(runner, lock_held=True, stop=stop)
+                    else:
+                        (jobs.side_loop if mode == "side" else jobs.calc_loop)(runner, stop=stop, sleep=stopped.append)
+                self.assertEqual(len(calls), 1)
+                if mode == "calc":
+                    self.assertTrue(calls[0]["defer_rollups"])
+                else:
+                    self.assertIs(calls[0]["stop"], stop)
+
+    def test_transport_internal_type_error_does_not_send_a_second_request(self):
+        calls = []
+        class FailingClient(PitchClient):
+            def _request(self, request, timeout, *, wall_clock=None):
+                calls.append(wall_clock)
+                raise TypeError("after sending")
+        client = FailingClient("pk_test_synthetic", interval=0, retries=0)
+        clock = lambda: 10
+        with self.assertRaisesRegex(TypeError, "after sending"):
+            client._attempt("https://offline.invalid/leagues", 5, clock)
+        self.assertEqual(calls, [clock])
+
     def test_the_side_loop_keeps_its_rhythms_and_ends_with_the_database(self):
-        calls, now = [], [0.0]
-        conn = lambda: types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
-        worker = types.SimpleNamespace(conn=conn(), calc_conn=conn(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
+        calls, recycled, now = [], [], [0.0]
+        def connection():
+            return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
+
+        worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
                                        daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds
 
-        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0])
+        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0],
+                  recycle=lambda: recycled.append(True))
         # Five minutes at 60 s cadence: a daily pass each minute, image copies at start and end.
         self.assertEqual((calls.count("daily"), calls.count("mirror")), (6, 2))
+        self.assertEqual(len(recycled), 6)  # one connection recycle after every daily pass
+        # The default cadence also runs when the database has no version yet.
+        worker.conn.execute = lambda sql: types.SimpleNamespace(fetchone=lambda: None)
         calls.clear()
         now[0] = 0.0
         side_loop(worker, stop=lambda: now[0] > 300, sleep=sleep, clock=lambda: now[0])
@@ -345,6 +391,107 @@ class WorkerTest(unittest.TestCase):
         self.now = value
         return planner.plan(self.db, value)
 
+    def _source_merge(self, interrupt=None):
+        from vega import sources
+        from vega.sources import identity, uefa
+        from vega.panna import ownership, reconcile
+
+        x = self.db.execute
+        x("INSERT INTO core.competitions(id,name) VALUES (900,'League'),(901,'Cup')")
+        with self.db.transaction():
+            for year in (2019, 2025, 2026):
+                Store(self.db).season(f"{year}/{year + 1}")
+        x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label)
+             VALUES (900,900,2026,'live'),(901,900,2019,'old'),(902,900,2025,'partial'),(903,901,2026,'new')""")
+        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B'),(902,'AA'),(903,'Other')")
+        x("UPDATE core.teams SET merged_into=901 WHERE id=903")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+             VALUES ('team','openfootball','A',900), ('team','pitchapi','t_aaaaaa',902)""")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+             VALUES (900,900,2026,'openfootball','finished',900,901,1,0,'2026-03-01'),
+                    (901,902,2025,'openfootball','finished',900,901,1,0,'2025-03-01'),
+                    (902,903,2026,'openfootball','finished',900,901,2,1,'2026-05-01')""")
+        x("""INSERT INTO agg.standings(competition_season_id,team_id,played,points)
+             VALUES (900,900,1,3),(900,901,1,0),(901,900,38,78),(901,901,38,82),
+                    (901,903,38,23),(902,900,31,65),(902,901,31,62)""")
+        historical = lambda: x("""SELECT competition_season_id,team_id,played,points FROM agg.standings
+                                 WHERE competition_season_id IN (901,902) ORDER BY 1,2""").fetchall()
+        before = historical()
+        queued = lambda: x("""SELECT competition_season_id,revision FROM ops.dirty_scopes
+                             WHERE scope_kind='competition_season' ORDER BY 1""").fetchall()
+        self.assertEqual(queued(), [])
+        merges = []
+        def source_pass(conn, get, now):
+            if not merges:
+                with conn.transaction():
+                    identity.merge_teams(conn, [(900, 902, "openfootball", "A")], identity.team_columns(conn, [900]))
+                merges.append(900)
+            return {}
+
+        def daily():
+            done = []
+            def sources_only(key, now, step, **kw):
+                if key != ("sources",):
+                    return False, None
+                step()
+                done.append(True)
+                return True, None
+            with connect_local(DSN) as collect, connect_local(DSN) as calc:
+                collect.execute("SET ROLE vega_collect")
+                calc.execute("SET ROLE vega_calc")
+                w = Worker(Store(collect), self.worker.client, calc_conn=calc, source_get=object())
+                with (unittest.mock.patch.object(w, "_daily_step", sources_only),
+                      unittest.mock.patch.object(w, "probable_lineups"),
+                      unittest.mock.patch.object(w, "match_highlights"),
+                      unittest.mock.patch.object(sources, "run_due", source_pass),
+                      unittest.mock.patch.object(uefa, "reconcile_teams", return_value=0)):
+                    w.daily(stop=lambda: bool(done))
+                self.assertEqual(done, [True])
+
+        if interrupt:
+            point = (reconcile, "purge_merged_team_agg") if interrupt == "before" else (ownership, "_load_agg_table_pks")
+            with unittest.mock.patch.object(*point, side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                daily()
+            self.assertEqual(x("SELECT merged_into FROM core.teams WHERE id=900").fetchone(), (902,))
+            self.assertEqual(historical(), before)
+            self.assertEqual(queued(), [] if interrupt == "before" else [(900, 1), (903, 1)])
+        expected = [(900, 1), (903, 1)]
+        if interrupt == "mixed":
+            # A different source has just committed before the restart. Its
+            # cleanup must not queue the interrupted editions a second time.
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (904,901,2025,'later')")
+            x("INSERT INTO core.teams(id,name) VALUES (904,'D'),(905,'DD')")
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+                 VALUES (904,904,2025,'openfootball','finished',904,901,2,0,'2025-03-14')""")
+            with self.db.transaction():
+                identity.merge_teams(self.db, [(904, 905, "openfootball", "D")], identity.team_columns(self.db, [904]))
+            expected.append((904, 1))
+        daily()
+        with self.subTest("safe editions including an edition without standings"):
+            self.assertEqual(queued(), expected)
+        with self.subTest("retained history and partial seasons are rekeyed without rebuilding"):
+            self.assertEqual(historical(), sorted((e, 902 if t == 900 else t, n, pts) for e, t, n, pts in before))
+        self.assertEqual(x("SELECT team_id FROM agg.standings WHERE competition_season_id=900").fetchall(), [(901,)])
+        unchanged = lambda: x("SELECT xmin::text,* FROM agg.standings ORDER BY id").fetchall()
+        original = unchanged()
+        with unittest.mock.patch.object(reconcile, "purge_merged_team_agg", side_effect=AssertionError("empty sweep")):
+            daily()
+        self.assertEqual(unchanged(), original)
+        self.assertEqual(queued(), expected)
+        self.assertEqual(merges, [900])
+
+    def test_merges_queued_before_an_interruption_are_distinct_from_new_work(self):
+        self._source_merge("mixed")
+
+    def test_ordinary_team_merge_cleans_only_its_editions_without_a_uefa_merge(self):
+        self._source_merge()
+
+    def test_merge_recovers_after_commit_and_before_calculator(self):
+        self._source_merge("before")
+
+    def test_merge_recovers_after_queue_without_a_second_revision(self):
+        self._source_merge("after")
+
     def test_connections_see_a_dead_database_within_a_minute(self):
         got = self.db.info.get_parameters()
         self.assertEqual(
@@ -380,7 +527,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(publish(self.db, self.now + PUBLISH_EVERY), start + 4)
         self.assertEqual(generation(), start + 4)
 
-    def match_day(self, minutes, matches, pieces=()):
+    def match_day(self, minutes, matches, pieces=(), *, requests=None):
         """The worker's loop for `minutes` of a clock of its own, published at its start, something else changing all the
         time: the publications as (second, matches final and in the tables, player grades asked for since the last).
         matches: {key: the second its last whistle blows}; pieces: (second, family) from which that detail answers."""
@@ -396,6 +543,8 @@ class WorkerTest(unittest.TestCase):
         def answer(request, timeout):
             clock[0] += 0.5
             path = urlparse(request.full_url).path.removeprefix("/v1")
+            if requests is not None:
+                requests.append((clock[0], path))
             for key, (home, away) in pairs.items():
                 over = clock[0] >= matches[key]
                 self.api.routes["/matches/" + key] = match(key, kickoff, "finished" if over else "in_play", (1, 0), home=home, away=away)
@@ -448,19 +597,20 @@ class WorkerTest(unittest.TestCase):
             self.assertGreaterEqual(second - before, every)
             before = second
 
-    def test_matches_ending_together_share_their_publications(self):
-        # Eight matches in the same minute: never two publications in a minute, all of them out before the rhythm's turn.
-        seen = self.match_day(9, {f"m_{n}aaaaa": 70 for n in range(8)})
-        seconds = [0, *(second for second, _, _ in seen)]
-        self.assertGreaterEqual(min(b - a for a, b in zip(seconds, seconds[1:])), PUBLISH_ENDED_AFTER.total_seconds())
-        self.assertLess(next(second for second, ready, _ in seen if ready == 8), PUBLISH_EVERY.total_seconds())
-
     def test_the_grades_of_matches_ending_together_do_not_wait_for_the_rest_of_the_first_ones(self):
         # Eight matches in the same minute: what the players' grades are made from is read for all of them, the statistics
         # last in each match (they alone make it due for its grades), then the shots, the heat maps... None is dropped.
         keys = [f"m_{n}aaaaa" for n in range(8)]
-        self.match_day(4, dict.fromkeys(keys, 70))
-        asked = [path.removeprefix("/matches/").partition("/")[::2] for path in self.api.calls if path.startswith("/matches/")]
+        requests = []
+        seen = self.match_day(9, dict.fromkeys(keys, 70), requests=requests)
+        # One publication window for the eight final scores. Watch long enough to catch a second burst.
+        seconds = [0, *(second for second, _, _ in seen)]
+        self.assertGreaterEqual(min(b - a for a, b in zip(seconds, seconds[1:])), PUBLISH_ENDED_AFTER.total_seconds())
+        self.assertLess(next(second for second, ready, _ in seen if ready == 8), PUBLISH_EVERY.total_seconds())
+
+        # Details for all eight games must still arrive within the original four minutes.
+        asked = [path.removeprefix("/matches/").partition("/")[::2] for second, path in requests
+                 if second <= 4 * 60 and path.startswith("/matches/")]
         asked = [(key, family) for key, family in asked if family]
         first = ("events", "lineups", "advanced/players", "players")
         self.assertEqual({family for _, family in asked[:8 * len(first)]}, set(first))
@@ -1356,7 +1506,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((goals, minutes), (2, 1))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
-        # A at +24 h: the provider corrected the score, details are fetched once more.
+        # A at +24 h: the provider corrected the score, details are fetched once more. What the match lacked was asked again
+        # 2 and 12 hours after the whistle (test_missing_data).
+        self.db.execute("UPDATE ops.missing_match_data SET next_request_at=NULL")
         self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", a_kick, "finished", (2, 1))
         self.at(start + timedelta(hours=24, minutes=1))
         self.worker.lanes = ("score",)
@@ -1511,6 +1663,30 @@ class WorkerTest(unittest.TestCase):
             self.db.execute("SELECT kind::text FROM ops.data_warnings WHERE match_id=%s", (self.mid("m_eeeeee"),)).fetchone()[0],
             "score_never_final",
         )
+
+    def test_overdue_limit_applies_to_due_matches_after_active_and_recent_checks(self):
+        x = self.db.execute
+        with self.db.transaction():
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id, name) VALUES (7100,'Rolling calendar')")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES(7100,7100,2025)")
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,kickoff_at)
+                 SELECT 7100+n,7100,2025,'pitchapi','not_started',%s::timestamptz - n * interval '12 hours'
+                 FROM generate_series(1,406) n""", (self.now,))
+            x("""INSERT INTO ops.fetch_jobs(lane,family,entity_type,entity_id,updated_at,state)
+                 SELECT 'score','summary','match',7100+n,%s::timestamptz - interval '23 hours','done'
+                 FROM generate_series(1,201) n""", (self.now,))
+            # A pending job also takes no place. The oldest entry is outside the rolling window.
+            x("INSERT INTO ops.fetch_jobs(lane,family,entity_type,entity_id) VALUES ('score','summary','match',7302)")
+            x("UPDATE core.matches SET kickoff_at=%s WHERE id=7506", (self.now - timedelta(days=366),))
+            x("UPDATE core.matches SET kickoff_at=%s WHERE id=7505", (self.now - timedelta(days=365),))
+            self.assertEqual(self.at(self.now)["overdue"], 200)
+            self.assertEqual(self.at(self.now)["overdue"], 3)
+            self.assertEqual(self.at(self.now)["overdue"], 0)
+            queued = x("""SELECT entity_id FROM ops.fetch_jobs WHERE family='summary' AND state='pending'
+                          AND entity_id BETWEEN 7101 AND 7506 ORDER BY 1""").fetchall()
+            self.assertEqual(queued, [(i,) for i in range(7302, 7506)])
+            self.assertEqual(planner._overdue(self.db, self.now + timedelta(hours=2)), 200)
 
     def test_a_match_left_not_started_after_its_kickoff_is_asked_again_once_a_day(self):
         start = self.now
@@ -1701,9 +1877,16 @@ class WorkerTest(unittest.TestCase):
 
     def test_an_outage_at_the_whistle_loses_no_match(self):
         """docs/audits/2026-12-26/FAILURE_MODES_PROVIDER_OUTAGE.md, A1-A3."""
-        for error, minutes in (((503, "INTERNAL_SERVER_ERROR"), 12), (TimeoutError("synthetic"), 45), ((429, "RATE_LIMIT_EXCEEDED"), 180), ((502, None), 8)):
+        outages = (
+            ((503, "INTERNAL_SERVER_ERROR"), 12),
+            (TimeoutError("synthetic"), 45),
+            ((429, "RATE_LIMIT_EXCEEDED"), 180),
+            ((502, None), 8),
+        )
+        for index, (error, minutes) in enumerate(outages):
             with self.subTest(error=error, minutes=minutes):
-                self.setUp()
+                if index:
+                    self.setUp()
                 path, start = self.ended(), self.now
                 tries = self.outage(error, start + timedelta(minutes=minutes), path)[path]
                 self.assertLess(tries[-1] - minutes, 10)
@@ -1714,9 +1897,10 @@ class WorkerTest(unittest.TestCase):
 
     def test_an_outage_after_the_whistle_loses_no_detail(self):
         """A4: the result is in, the twelve details meet the outage; two minutes or two hours, all of them are read."""
-        for minutes in (2, 45, 120):
+        for index, minutes in enumerate((2, 120)):
             with self.subTest(minutes=minutes):
-                self.setUp()
+                if index:
+                    self.setUp()
                 path, start = self.ended(), self.now
                 self.worker.lanes = ("score",)
                 self.drain()
@@ -2449,6 +2633,59 @@ class WorkerTest(unittest.TestCase):
                 started = Worker(self.worker.store, self.worker.client, clock=lambda: self.now + timedelta(minutes=minutes), source_get=lambda *a, **kw: None)
                 started.match_highlights()
                 self.assertEqual(len(polls), polled)
+
+    def test_daily_progress_read_failures_never_look_like_empty_progress(self):
+        from vega import worker as jobs
+
+        with connect_local(DSN) as denied, contextlib.redirect_stdout(io.StringIO()) as log:
+            denied.execute("SET ROLE vega_read")
+            for read in (lambda: Worker(types.SimpleNamespace(conn=denied), None), lambda: jobs._read_daily_steps(denied)):
+                with self.subTest(read=read), self.assertRaises(psycopg.Error):
+                    read()
+            with unittest.mock.patch.object(self.worker, "conn", denied):
+                self.assertFalse(self.worker.probable_lineups_late())
+        self.assertIn("daily progress=read", log.getvalue())
+        self.assertIn("daily progress=probable", log.getvalue())
+        self.assertIn("DATABASE_42501", log.getvalue())
+        self.assertNotIn("permission denied", log.getvalue().lower())
+
+    def test_failed_progress_write_preserves_old_success_and_never_reports_a_clean_pass(self):
+        from vega import worker as jobs
+
+        now, prev = self.now, self.now - timedelta(days=1)
+        w, x = self.worker, self.db.execute
+        w._persist_daily_step("scope", success_at=prev)
+        w._persist_daily_step("archives", success_at=now)
+        progress = lambda: x("""SELECT step,last_success_at,retry_at FROM ops.daily_steps
+                               WHERE step IN ('scope','archives') ORDER BY 1""").fetchall()
+        before = progress()
+        def idempotent():
+            x("INSERT INTO core.teams(id,name) VALUES (7101,'Reconciled') ON CONFLICT DO NOTHING")
+        def daily(*, stop):
+            w._last_daily_errors = []
+            w._daily_step(("scope",), now, idempotent, persist_success=True)
+        with (connect_local(DSN) as denied, contextlib.redirect_stdout(io.StringIO()) as log,
+              unittest.mock.patch.object(w, "conn", denied), unittest.mock.patch.object(w, "daily", daily),
+              unittest.mock.patch.object(w, "publish")):
+            denied.execute("SET ROLE vega_read")
+            result = jobs.run_daily_once(w, lock_held=True)
+            self.assertEqual(progress(), before)
+            w._persist_daily_step("archives", retry_at=now + RETRY_DAILY_AFTER)
+            w._persist_daily_step("archives", clear_retry=True)
+        with self.subTest("status"):
+            self.assertEqual(result, "partial_error")
+        with self.subTest("report"):
+            self.assertEqual(log.getvalue().count("daily progress=write"), 3)
+            self.assertIn("DATABASE_42501", log.getvalue())
+            self.assertNotIn("permission denied", log.getvalue().lower())
+        original = x("SELECT xmin::text FROM core.teams WHERE id=7101").fetchone()
+        self.assertIsNotNone(original)
+        restored = Worker(Store(self.db), None, clock=lambda: now)
+        self.assertEqual((restored._scoped, restored._archives), (prev.date(), now.date()))
+        self.assertEqual(restored._daily_step(("scope",), now, idempotent, persist_success=True), (True, None))
+        self.assertEqual(progress(), [("archives", now, None), ("scope", now, None)])
+        self.assertEqual(x("SELECT xmin::text FROM core.teams WHERE id=7101").fetchone(), original)
+        self.assertEqual(Worker(Store(self.db), None)._scoped, now.date())
 
     def test_W11_daily_once_advisory_lock_skips_when_held_and_releases_after_pass(self):
         from unittest.mock import patch

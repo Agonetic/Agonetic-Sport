@@ -112,6 +112,55 @@ export const liveRunning = (live) =>
     live && live.status !== "scheduled" && live.families?.score !== "core",
   );
 
+/**
+ * A player's performance ({ row, match } of /api/read/performance) while his match is played: the base has neither the
+ * score nor his figures before the match's statistics are in, so they come from the feed. A figure the base has stays.
+ * His goals and assists are said only when the feed names as many goals as the score counts, and only once he has played.
+ */
+export function livePerformance(row, match, live) {
+  const score = live?.score;
+  if (
+    !match ||
+    match.home.score != null ||
+    live?.match !== match.id ||
+    !liveRunning(live) ||
+    !Number.isInteger(score?.home) ||
+    !Number.isInteger(score?.away)
+  )
+    return { row, match };
+  const scored = {
+    ...match,
+    home: { ...match.home, score: score.home },
+    away: { ...match.away, score: score.away },
+  };
+  const events = (live.events || []).filter(
+    (e) => e && !e.cancelled && e.period !== "penalties",
+  );
+  const goals = events.filter((e) => GOALS.has(e.type));
+  const isPlaying =
+    row.starter === true ||
+    events.some((e) => e.type === "substitution" && e.player === row.playerId);
+  if (
+    !isPlaying ||
+    goals.length !== score.home + score.away ||
+    goals.some((e) => !e.player)
+  )
+    return { row, match: scored };
+  const count = (test) => goals.filter(test).length;
+  return {
+    row: {
+      ...row,
+      goals:
+        row.goals ??
+        count((e) => e.type !== "own_goal" && e.player === row.playerId),
+      assists:
+        row.assists ??
+        count((e) => e.type === "goal" && e.relatedPlayer === row.playerId),
+    },
+    match: scored,
+  };
+}
+
 function abandonedStatusInfo(reason) {
   if (reason === "postponed")
     return {

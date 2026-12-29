@@ -16,7 +16,10 @@ function site(at, start = performance.now()) {
     if (!pages.has(name))
       pages.set(name, React.lazy(() => wait(ms).then(() => ({ default: () => {
         if (name !== "bare") usePageThere();
-        React.useEffect(() => { (at[name] ||= []).push(now()); }, []);
+        React.useEffect(() => {
+          (at[name] ||= []).push(now());
+          at.mounted.resolve(name);
+        }, []);
         return h(Body);
       } }))));
     return pages.get(name);
@@ -25,12 +28,12 @@ function site(at, start = performance.now()) {
   const Router = ({ route: [name, ms, Body] }) => { at.tries++; return h(React.Suspense, { key: name, fallback: h(Loading) }, h(pageOf(name, ms, Body))); };
   return (...route) => h(PageDraw, null, h(Router, { route }));
 }
-const seen = () => ({ skeletons: [], tries: 0 });
+const seen = () => ({ skeletons: [], tries: 0, mounted: Promise.withResolvers() });
 
-test("PD-2: a page that takes longer than 300 ms is not asked for: drawn by React, as before", async (t) => {
+test("PD-2: a page that takes longer than 300 ms is not asked for: drawn by React, as before", { timeout: 5000 }, async (t) => {
   const at = seen();
   drawn(t, site(at)("a", 400));
-  await wait(550);
+  assert.equal(await at.mounted.promise, "a");
   assert.equal(at.a.length, 1);
   assert.equal(at.tries, 1);
   assert.equal(at.skeletons.length, 1);
@@ -114,18 +117,18 @@ test("PD-9: the skeleton left before its page came: nothing goes on", async (t) 
   assert.deepEqual(errors, []);
 });
 
-test("PD-10: a page that still misses something once it is prepared is asked for once, then left to React", async (t) => {
+test("PD-10: a page that still misses something once it is prepared is asked for once, then left to React", { timeout: 5000 }, async (t) => {
   const at = seen(), Late = React.lazy(() => wait(200).then(() => ({ default: () => h("b") })));
   drawn(t, site(at)("a", 60, () => h(Late)));
-  await wait(700);
+  assert.equal(await at.mounted.promise, "a");
   assert.equal(at.a.length, 1);
   assert.equal(at.tries, 2);
 });
 
-test("PD-11: a page without the frame that says it (terms, sign-in) is drawn by React, as before", async (t) => {
+test("PD-11: a page without the frame that says it (terms, sign-in) is drawn by React, as before", { timeout: 5000 }, async (t) => {
   const at = seen();
   drawn(t, site(at)("bare", 60));
-  await wait(500);
+  assert.equal(await at.mounted.promise, "bare");
   assert.equal(at.bare.length, 1);
   assert.equal(at.tries, 1);
 });

@@ -101,6 +101,9 @@ def json_getter(*, interval=0.5, retries=3, timeout=30, sleep=time.sleep, clock=
                     return body
                 return body.decode("utf-8") if as_text else json.loads(body)
             except HTTPError as error:
+                # HTTPError owns a separate file wrapper, even with no body.
+                # Release it before either waiting for a retry or returning.
+                error.close()
                 if (error.code == 429 or error.code >= 500) and attempt < retries:
                     ra = _retry_after(error.headers.get("Retry-After") if error.headers else None)
                     sleep(max(_jitter(0.5 * 2**attempt), ra))

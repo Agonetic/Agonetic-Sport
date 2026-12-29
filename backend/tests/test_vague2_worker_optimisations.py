@@ -1281,6 +1281,10 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                         self.send_header("Connection", "keep-alive")
                         self.end_headers()
                         self.wfile.write(body)
+                elif self.path == "/refused":
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                 elif self.path == "/big":
                     body = b"B" * 4096
                     self.send_response(200)
@@ -1321,7 +1325,18 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
 
             getter = src_http.json_getter(interval=0, retries=1, timeout=5, sleep=lambda _: None)
             getter.pool.connection_pool_kw["maxsize"] = 1
-            self.assertEqual(getter(f"http://127.0.0.1:{port}/flaky"), {"ok": True})
+            # Keep the actual HTTP errors alive until after the retry. Their
+            # file wrappers must close immediately even without collection.
+            errors = []
+            class ObservedError(src_http.HTTPError):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    errors.append(self)
+            with mock.patch.object(src_http, "HTTPError", ObservedError):
+                self.assertEqual(getter(f"http://127.0.0.1:{port}/flaky"), {"ok": True})
+                with self.assertRaisesRegex(src_http.SourceError, "HTTP_401"):
+                    getter(f"http://127.0.0.1:{port}/refused")
+            self.assertEqual([(e.code, e.closed) for e in errors], [(500, True), (401, True)])
             with self.assertRaises(src_http.SourceError):
                 getter(f"http://127.0.0.1:{port}/big", as_bytes=True, max_bytes=128)
             self.assertEqual(getter(f"http://127.0.0.1:{port}/img", as_bytes=True), b"OKAY")

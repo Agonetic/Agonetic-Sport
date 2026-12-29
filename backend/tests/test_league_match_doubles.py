@@ -443,12 +443,44 @@ class Nightly(Base):
     def run_cli(self, *argv, result=None):
         from vega.panna import __main__ as cli
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(cli, "run_sync", return_value=dict(result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1})) as sync:
+        with patch.object(cli, "run_sync", return_value=dict(result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True})) as sync:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
         self.synced = sync
         lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
         return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
+
+    def test_incomplete_or_empty_sync_does_not_run_destructive_repairs(self):
+        before = self.state()
+        for status, errors, assets in (("partial", 1, 0), ("ok", 1, 1), ("ok", 0, 0), ("degraded", 0, 1)):
+            with self.subTest(status=status, errors=errors, assets=assets):
+                _, _, done = self.run_cli("--mode", "sync", result=dict(status=status, errors=errors, assets_processed=assets,
+                                                                        identity_source="disabled"))
+                self.assertEqual(self.state(), before)
+                self.assertFalse({"fixture_doubles", "club_doubles", "replaced_ties", "player_doubles"} & done.keys())
+
+    def test_blocked_native_precheck_leaves_the_calendar_whole(self):
+        from vega.panna import __main__ as cli
+        before = self.state()
+        with patch("vega.panna.sync._native_guard_ok", return_value=False) as guard, \
+                patch("vega.panna.sync.discover_github_assets") as discover, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, "--mode", "sync",
+                             "--native-identity", "--report-identity-separately"])
+        self.assertEqual((guard.call_count, discover.call_count, code), (1, 0, 1))
+        self.assertEqual(self.state(), before)
+
+    def test_an_unproven_calendar_does_not_authorise_cleanup(self):
+        before = self.state()
+        for ready in (False, None, "true", 1, "missing"):
+            with self.subTest(ready=ready):
+                summary = {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1}
+                if ready != "missing":
+                    summary["calendar_ready"] = ready
+                with patch("vega.panna.fixture_doubles.after_import") as cleanup:
+                    self.run_cli("--mode", "sync", result=summary)
+                    cleanup.assert_not_called()
+                self.assertEqual(self.state(), before)
 
     def test_ld15_after_the_import(self):
         code, _, result = self.run_cli("--mode", "sync")

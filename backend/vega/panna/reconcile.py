@@ -1704,74 +1704,80 @@ def reconcile_teams(
     return {**held_back, **linked}, stats
 
 
-def _resolve_venue(conn, venue_id: str | None, venue_name: str | None, lat: float | None, lon: float | None, cache: dict[str, int | None]) -> int | None:
+def _fixture_identity(conn, kind, source_id, name, cache, lat=None, lon=None):
+    """Only real Opta keys can disambiguate a name. Old generated name aliases cannot."""
     from .reep import load_retired_native_keys
 
-    if not venue_name:
+    if not source_id and not name:
         return None
-    key = venue_id or f"name:{normalize(venue_name)}"
-    if key in cache:
+    key = source_id or f"name:{normalize(name)}"
+    independent = not key.startswith("name:")
+    if independent and key in cache:
         return cache[key]
     found = conn.execute(
-        "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type='venue' AND provider='opta' AND provider_key=%s",
-        (key,),
+        """SELECT entity_id, is_current FROM core.provider_ids
+           WHERE entity_type=%s AND provider='opta' AND provider_key=%s""", (kind, key)
     ).fetchone()
     if found:
-        if not found[1] and ("opta", key) in load_retired_native_keys(conn, "venue"):
+        if not found[1] and ("opta", key) in load_retired_native_keys(conn, kind):
             cache[key] = None
             return None
-        cache[key] = found[0]
-        return found[0]
-    by_name = conn.execute("SELECT id FROM core.venues WHERE lower(name)=lower(%s) LIMIT 1", (venue_name,)).fetchone()
-    if by_name:
-        vid = by_name[0]
-        if lat is not None and lon is not None:
-            conn.execute(
-                "UPDATE core.venues SET latitude=coalesce(latitude,%s), longitude=coalesce(longitude,%s), updated_at=now() WHERE id=%s",
-                (lat, lon, vid),
-            )
+        if independent:
+            cache[key] = found[0]
+            return found[0]
+    if not name or not name.strip():
+        return None
+
+    if kind == "venue":
+        # Compare the same precision as the stored coordinates. Partial locations
+        # can contradict a unique name, but cannot distinguish two namesakes.
+        rows = conn.execute(
+            """SELECT id, latitude=%s::real, longitude=%s::real
+               FROM core.venues WHERE lower(name)=lower(%s)""", (lat, lon, name)
+        ).fetchall()
+        if len(rows) > 1:
+            candidates = [ident for ident, same_lat, same_lon in rows if same_lat and same_lon]
+        else:
+            candidates = [ident for ident, same_lat, same_lon in rows if same_lat is not False and same_lon is not False]
     else:
-        vid = conn.execute(
-            "INSERT INTO core.venues(name, latitude, longitude) VALUES (%s, %s, %s) RETURNING id",
-            (venue_name, lat, lon),
+        rows = conn.execute("SELECT id FROM core.referees WHERE lower(name)=lower(%s) LIMIT 2", (name,)).fetchall()
+        candidates = [row[0] for row in rows]
+    if rows:
+        if len(candidates) != 1:
+            return None
+        ident = candidates[0]
+    elif found:
+        return None
+    elif kind == "venue":
+        ident = conn.execute(
+            "INSERT INTO core.venues(name, latitude, longitude) VALUES (%s, %s, %s) RETURNING id", (name, lat, lon)
         ).fetchone()[0]
-    conn.execute(
-        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('venue','opta',%s,%s,true) ON CONFLICT DO NOTHING",
-        (key, vid),
-    )
-    cache[key] = vid
-    return vid
+    else:
+        ident = conn.execute("INSERT INTO core.referees(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+
+    if independent:
+        claimed = conn.execute(
+            """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+               VALUES (%s,'opta',%s,%s,true) ON CONFLICT DO NOTHING RETURNING entity_id""",
+            (kind, key, ident),
+        ).fetchone()
+        if not claimed:  # an existing key on this entity, or this key on another
+            return None
+        cache[key] = ident
+    if kind == "venue" and rows and lat is not None and lon is not None:
+        conn.execute(
+            """UPDATE core.venues SET latitude=coalesce(latitude,%s), longitude=coalesce(longitude,%s), updated_at=now()
+               WHERE id=%s AND (latitude IS NULL OR longitude IS NULL)""", (lat, lon, ident)
+        )
+    return ident
+
+
+def _resolve_venue(conn, venue_id: str | None, venue_name: str | None, lat: float | None, lon: float | None, cache: dict[str, int | None]) -> int | None:
+    return _fixture_identity(conn, "venue", venue_id, venue_name, cache, lat, lon)
 
 
 def _resolve_referee(conn, ref_id: str | None, ref_name: str | None, cache: dict[str, int | None]) -> int | None:
-    from .reep import load_retired_native_keys
-
-    if not ref_name:
-        return None
-    key = ref_id or f"name:{normalize(ref_name)}"
-    if key in cache:
-        return cache[key]
-    found = conn.execute(
-        "SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type='referee' AND provider='opta' AND provider_key=%s",
-        (key,),
-    ).fetchone()
-    if found:
-        if not found[1] and ("opta", key) in load_retired_native_keys(conn, "referee"):
-            cache[key] = None
-            return None
-        cache[key] = found[0]
-        return found[0]
-    by_name = conn.execute("SELECT id FROM core.referees WHERE lower(name)=lower(%s) LIMIT 1", (ref_name,)).fetchone()
-    if by_name:
-        rid = by_name[0]
-    else:
-        rid = conn.execute("INSERT INTO core.referees(name) VALUES (%s) RETURNING id", (ref_name,)).fetchone()[0]
-    conn.execute(
-        "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current) VALUES ('referee','opta',%s,%s,true) ON CONFLICT DO NOTHING",
-        (key, rid),
-    )
-    cache[key] = rid
-    return rid
+    return _fixture_identity(conn, "referee", ref_id, ref_name, cache)
 
 
 _RECOGNIZED_UNPLAYED_RAW_STATUSES = frozenset({

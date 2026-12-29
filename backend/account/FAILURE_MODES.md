@@ -52,7 +52,7 @@ the key (`kid`); the payload is `{ sub, lvl, iat, exp }`.
 | P11 | A signing key shorter than 32 bytes. | Signing and verification refuse to start. |
 | P12 | Signature comparison leaks timing. | Signatures are compared in constant time. |
 | P13 | Extra claims in the payload (an e-mail, a name). | Signing only writes `sub`, `lvl`, `iat`, `exp`; verification returns only these. |
-| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past `PassLimit`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
+| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past the limit of `vega-v2-api-per-pass`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
 
 ## 2. The gate (`src/gate.mjs`, `test/gate.test.mjs`)
 
@@ -364,7 +364,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | K10 | From test mode to live. | New customers are made; what a test card bought ends a day after the purchase, however often it is read again. |
 | K11 | The account is deleted. | The open payment pages are closed, then Stripe is asked. Refused while a subscription still renews, as Stripe says it and not only the base; allowed once cancelled. One that waits for a payment (refused, given up, paused) is stopped, cancelled or not. What was read is written, should an event be late. What goes on all the same, paid or taken up again after the deletion, is stopped, with an alert in the log; a period begun within the days of a withdrawal is refunded, an older one is not. |
 | K12 | Half of the configuration. | The payments alone stay closed, and the log names what is missing. |
-| K13 | Half of the parameters, or a wrong value, at the Deploy. | It stops before any change. |
+| K13 | Half of the parameters, or a wrong value, at the Deploy. | It stops before any change. Resend's two alone are allowed (S14). |
 | K14 | Stripe renews, and says so an hour late or not at all. | The plan stays open two days past its term; the daily run reads what was missed. Not for a subscription that ends. |
 | K15 | « Mon compte » shows a state older than Stripe's. | `POST /account/billing` reads Stripe again, then answers as `GET`. Stripe silent: the last state known. |
 | K16 | The portal does not take the change asked for (a payment late, a change already planned). | It opens on its first page. |
@@ -396,3 +396,46 @@ test mode (`DEPLOYMENT.md`, section 7).
 
 Known limits: a withdrawal more than 14 days after the subscription began is « late », also when the person moved up to Pro
 since: a person decides whether the difference is owed. An address changed in the portal is the invoices', not the account's.
+
+## 15. The sign-in e-mails (`src/auth-mails.mjs`, `src/auth-texts.mjs`, `test/auth-mails.test.mjs`)
+
+Written on 28 December 2026. Neon Auth makes the codes (address confirmation, forgotten password) and the reset link, and
+asks `POST /account/auth-mail` to send them: once its webhook holds `send.otp` and `send.magic_link`, Neon sends nothing
+itself. For a code or a reset link it tells the person « sent » whatever we answer, so only our own log and alarm know of
+a loss. Neon tries three times at once, 15 seconds in all, after a 5xx, a 408 or a 429; never after another 4xx
+([Neon's webhooks](https://neon.com/docs/auth/guides/webhooks), read on 28 December 2026).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| S1 | Somebody else than Neon posts to the route, changes the body, or sends a captured call again later. | `400 SIGNATURE_INVALID`, no e-mail: signature of the raw body and its time by a key of Neon's set (section 4), 5 minutes of tolerance. |
+| S2 | Neon changes its signature or its keys, and every code is refused. | A call that carries Neon's headers and fails is counted as a lost code. One without them is a stranger's, and is not. |
+| S3 | The key set cannot be read. | `503`: Neon asks again. |
+| S4 | Neon asks twice for the same e-mail (its first try was too long). | One e-mail: the event's id is Resend's idempotency key, and the text is the same at each try (the minutes left are counted from the event, not from now). |
+| S5 | Resend does not answer, or fails. | `503`, and Neon asks again. The last try, or one with no time left for another, is counted as lost. |
+| S6 | More than ten requests a second reach Resend. | One more try after the wait it names, a second at most, inside the same call. |
+| S7 | The 100 e-mails of the day (or the month's) are used up, or the key or the domain is refused. | `422`, so that Neon does not insist, and counted as lost at once. |
+| S8 | The day's limit comes near. | From 80 e-mails, each one leaves a line, and an alarm says so before anybody is refused. A paid plan sends no such figure: no line. |
+| S9 | The address cannot receive mail (Resend answers 422). | `422`, a line, not counted: nothing for us to repair. |
+| S10 | The e-mail comes in another language than the site's. | The site adds the language to the browser's name it forwards; English when there is none, or an unknown one. |
+| S11 | Neon asks for something this code does not know: a new kind of code, a text message, another event. | A new kind of code leaves with a neutral sentence. A text message or another event: `200`, nothing leaves, and the log says « ignored ». |
+| S12 | A signed event has no address, no code, or a link that is not https. | `422`, nothing leaves, counted as lost. |
+| S13 | A code, a link or an address reaches a log. | Never: a line holds the kind, the reason and Resend's status. |
+| S14 | Payments are closed, or their settings are wrong. | The codes go on: they need Resend's two settings only. |
+| S15 | Resend's settings are missing or wrong while Neon counts on us. | `503`, counted as lost. The rest of the account API goes on. |
+
+Not covered: a call that never reaches us (the ten copies busy, the function's address deleted) leaves no line of ours, and
+Neon keeps no log of its deliveries. To give the e-mails back to Neon's own sender: `DEPLOYMENT.md`, section 8.
+
+## 16. The look of the e-mails (`dashboard/shared/mail-page.js`, `tests/mail-page.test.mjs`)
+
+Written on 29 December 2026. One page for the codes, the subscription and the receipt of a withdrawal (the site's).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| E1 | A person answers, and nobody reads it. | Every e-mail says not to reply and gives the contact, in the 8 languages. A subscriber's answer reaches the contact all the same (`Reply-To`): a cancellation or a withdrawal may be written that way. An answer to a code goes nowhere. |
+| E2 | The pictures are refused, or the symbol's file leaves the site. | « Agonetic » is text and stays, and the e-mail says the same. The file's address never changes: the e-mails already sent read it. |
+| E3 | A name typed in the withdrawal form holds a tag. | It is written as text. |
+| E4 | The reader's app is dark. | Apple Mail takes our dark colours. An app that turns the colours round (Gmail) leaves the symbol whole: its night is in the picture. |
+| E5 | The page is over 102 KB and Gmail cuts it. | About 28 KB with the terms of sale in full. |
+| E6 | The code is copied with spaces in it. | One word: the space between its figures is drawn. |
+| E7 | A box or a rounded corner comes back. | A test refuses it: the owner turned the first design down for that. |

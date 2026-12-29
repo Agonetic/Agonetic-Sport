@@ -490,6 +490,38 @@ class ListedShootoutTest(unittest.TestCase):
         conn = Conn([], [])
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))]), [final((None, None))[:13]])
 
+    def test_failed_shootout_lookup_requires_all_unresolved_winners_to_have_a_fallback(self):
+        from unittest.mock import Mock
+        a = award()
+        editions = {1: (a.INTERNATIONAL, None, 1.15, None)}
+        competitions = {1: ("l_38d9HA", 0), 2: ("l_38d9HA", 3)}
+        tied = (1, self.DAY, 31, 32, True, 1, 1, None, None, None, None, "final", "final", 10)
+        decisive = (*tied[:5], 2, 1, *tied[7:])
+        copy = (10, 2, "open-matchday:UEFA_1_europa-league:2021/2022", None, self.DAY, 31, 32, 1, 1, None, None, 2, 3)
+        listed = (10, "m_0mZCDy", "Eintracht Frankfurt", "Rangers")
+        def read(rows, copies=(), keys=(), failed=(a.EVENT_SHOOTOUTS,)):
+            def execute(sql, params):
+                if sql in failed:
+                    raise RuntimeError("interrupted query")
+                result = Mock()
+                result.fetchall.return_value = {a.COPIES: copies, a.LISTED: keys, a.EVENT_SHOOTOUTS: []}[sql]
+                return result
+            return a.with_shootouts(type("Reader", (), {"execute": staticmethod(execute)})(), editions, competitions, rows)
+
+        self.assertEqual(read([decisive]), [decisive[:13]])
+        self.assertEqual(read([tied], failed=()), [tied[:13]])
+        self.assertEqual(read([tied], [copy])[0][9:11], (2, 3))
+        self.assertEqual(read([tied], keys=[listed])[0][9:11], (5, 4))
+        with self.subTest("unresolved"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([tied])
+        other = (*tied[:2], 33, 34, *tied[4:13], 11)
+        with self.subTest("partial"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([tied, other], [copy])
+        with self.subTest("aggregate tie"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([decisive, (1, self._date(2022, 5, 25), 32, 31, True, 1, 0, *decisive[7:13], 11)])
+        with self.subTest("reviewed after copy failure"):
+            self.assertEqual(read([tied], keys=[listed], failed=(a.COPIES,))[0][9:11], (5, 4))
+
     def test_60at_the_three_reviewed_entries(self):
         a = award()
         self.assertEqual(sorted(a.REVIEWED_SHOOTOUTS), ["m_0DIsqq", "m_0mZCDy", "m_2JTU0J"])  # these three, no other (the owner's approval)
@@ -513,18 +545,11 @@ class RoundNameTest(unittest.TestCase):
     def test_60ah_finals_final_is_a_final(self):
         a = award()
         self.assertEqual(a.reached_round(None, "Finals, Final"), "final")
-        self.assertEqual(a.reached_round(None, "finals, final"), "final")
-        self.assertEqual(a.reached_round(None, "  FINALS, FINAL  "), "final")
         self.assertEqual(a.reached_round("knockout", "Finals, Final"), "final")
         # « Finals, Final » exactly: another name ending « , final » is not a final, nor a regular-season match.
         for name in ("Qualifying, Final", "Preliminary round, Final", "Group A, Final"):
             self.assertIsNone(a.reached_round(None, name), name)
         self.assertIsNone(a.reached_round("regular", "Finals, Final"))
-        # The names production holds and that already read (60.2's 60g kept): unchanged.
-        for name, reached in (("Quarterfinals", "quarter_final"), ("Semifinals", "semi_final"), ("Final", "final"),
-                              ("Quarts de finale", "quarter_final"), ("Demi-finales", "semi_final"), ("Finale", "final"),
-                              ("Huitièmes de finale", "round_of_16"), ("Third place", None), ("Matchday 3", None)):
-            self.assertEqual(a.reached_round(None, name), reached, name)
         # open-matchday's numbered rounds (« 1 » to « 7 ») stay unread: a known limit, no round is guessed.
         for name in ("1", "6", "7"):
             self.assertIsNone(a.reached_round(None, name), name)

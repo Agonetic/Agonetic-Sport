@@ -59,6 +59,23 @@ class Players(clubs.Base):
     def merged(self):
         return dict(self.x("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall())
 
+    def test_selected_player_does_not_clean_a_previous_unrelated_merge(self):
+        for edition in (*self.leagues.values(), *self.cups.values()):
+            self.dirty(edition)
+        self.calculate()
+        old, old_kept = self.left["M. Demir"], self.kept["Muhammet Demir"]
+        self.x("UPDATE core.players SET merged_into = %s WHERE id = %s", old_kept, old)
+        before = self.sums(old)
+        self.assertEqual(len(before), 2)
+        pair = {self.left["I. Daf"]: self.kept["Ilan Daf"]}
+        for selected in ({}, {old: self.kept["Ilan Daf"]}, pair):
+            self.repair(dry_run=True, only=selected)
+            self.repair(only=selected)
+            self.assertEqual(self.sums(old), before)
+        self.assertEqual(self.merged(), {old: old_kept, **pair})
+        self.repair(only={old: old_kept})
+        self.assertEqual(self.sums(old), set())
+
     def test_the_search_finds_both(self):
         self.assertEqual(self.repair(dry_run=True)["pairs_found"], 2)
 
@@ -137,6 +154,38 @@ class Competitions(clubs.Base):
     def edition(self, country, season):
         return self.one("SELECT id FROM core.competition_seasons WHERE competition_id = %s AND season_id = %s", self.kept[country], season)
 
+    def test_a_past_edition_without_a_peer_keeps_its_publication(self):
+        previous = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2021", self.left["IRL"])
+        absent = self.club("Former club")
+        self.x("""INSERT INTO agg.standings(competition_season_id, team_id, position, played, won, drawn, lost, goals_for, goals_against, points)
+                  VALUES (%s, %s, 8, 9, 1, 1, 7, 5, 20, 4)""", previous, absent)
+        published = self.table(previous)
+        self.assertEqual(len(published), 5)
+        for dry in (True, False, False):
+            self.repair(only={self.left["IRL"]: self.kept["IRL"]}, dry_run=dry)
+            self.assertEqual(self.table(previous if dry else self.edition("IRL", 2021)), published)
+
+    def test_a_partial_or_adjusted_table_cannot_be_joined_into_an_existing_edition(self):
+        previous = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2025", self.left["IRL"])
+        target = self.edition("IRL", 2025)
+        for column in ("points", "goals_for", "played"):
+            self.x(f"UPDATE agg.standings SET {column}={column}+1 WHERE competition_season_id=%s", previous)
+            before = self.table(previous), self.table(target)
+            for dry in (True, False):
+                done = self.repair(only={self.left["IRL"]: self.kept["IRL"]}, dry_run=dry)
+                self.assertEqual((done["competitions_merged"], done["competitions_found"]), (0, 0), done)
+                self.assertEqual((self.table(previous), self.table(target)), before)
+                self.assertIsNone(self.edition("IRL", 2021))
+            self.x(f"UPDATE agg.standings SET {column}={column}-1 WHERE competition_season_id=%s", previous)
+        self.x("UPDATE core.matches SET match_date=NULL WHERE competition_season_id=%s", previous)
+        done = self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual(done["competitions_merged"], 0)
+
+    def test_replacement_is_published_before_the_old_edition_retires(self):
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual([r[0] for r in self.x("SELECT played FROM agg.standings WHERE competition_season_id=%s ORDER BY played",
+                                              self.edition("IRL", 2025)).fetchall()], [1, 1, 2, 2])
+
     def test_the_checked_league_takes_its_old_seasons_and_their_tables(self):
         done = self.repair(only={self.left["IRL"]: self.kept["IRL"]})
         self.assertEqual((done["competitions_merged"], done["not_found"]), (1, []), done)
@@ -144,6 +193,48 @@ class Competitions(clubs.Base):
         self.assertEqual(sorted(n for n, _ in self.table(self.edition("IRL", 2025)).values()), [1, 1, 2, 2])
         self.assertEqual(self.one("SELECT count(*) FROM core.competitions WHERE id = %s", self.left["ISL"]), 1)
         self.assertIsNone(self.edition("ISL", 2021))
+
+    def guard(self):
+        """The Opta import's own check before it writes: what it counts, or what stops it."""
+        from vega.panna.identity_guard import IdentityChanged, require_preserved
+        try:
+            report = require_preserved(self.db)
+            self.x("RESET vega.native_identity_batch")
+        except IdentityChanged as stopped:
+            return "stopped", stopped.report["opta_keys_lost"]
+        return "goes on", report["opta_keys_lost"]
+
+    def owner(self, key):
+        return self.x("SELECT entity_id, is_current FROM core.provider_ids WHERE entity_type = 'competition' AND provider = 'opta' AND provider_key = %s", key).fetchone()
+
+    def test_the_import_goes_on_after_a_league_is_joined(self):
+        # 28 December 2026: three leagues joined at night, and the next import stopped on their three Opta keys, moved by no merge it knew.
+        from vega.panna.identity_guard import baseline_report
+        baseline_report(self.db, create=True)
+        self.assertEqual(self.guard(), ("goes on", 0))
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual(self.owner("Irish_Premier"), (self.kept["IRL"], True))
+        self.assertEqual(self.guard(), ("goes on", 0))
+        self.assertEqual(self.x("SELECT provider_key, entity_id, is_current, actor FROM ops.identity_corrections").fetchall(), [("Irish_Premier", self.kept["IRL"], True, "repair-entities")])
+        # The same key on another league afterwards is still what the check is there for.
+        self.x("UPDATE core.provider_ids SET entity_id = %s WHERE entity_type = 'competition' AND provider_key = 'Irish_Premier'", self.kept["ISL"])
+        self.assertEqual(self.guard(), ("stopped", 1))
+
+    def test_the_leagues_joined_before_are_recorded_once(self):
+        from vega.panna.identity_guard import baseline_report
+        record = next((ROOT / "sql").glob("*_joined_leagues_recorded.sql")).read_text()
+        baseline_report(self.db, create=True)
+        # As the repair left them until 28 December 2026: joined, and nothing recorded.
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.x("DELETE FROM ops.identity_corrections")
+        self.x("UPDATE core.provider_ids SET entity_id = %s WHERE entity_type = 'competition' AND provider = 'opta' AND provider_key = 'Icelandic_Premier'", self.kept["ISL"])
+        self.assertEqual(self.guard(), ("stopped", 2))
+        for _ in range(2):
+            with self.db.transaction():
+                self.x(record)
+            # The Icelandic key moved while its league is still there: no merge explains it, so it still stops the import.
+            self.assertEqual(self.guard(), ("stopped", 1))
+            self.assertEqual(self.x("SELECT provider_key, entity_id, is_current FROM ops.identity_corrections").fetchall(), [("Irish_Premier", self.kept["IRL"], True)])
 
     def test_no_club_or_match_is_joined_on_the_way(self):
         # Two records of one club, which the next stage of the whole repair joins.

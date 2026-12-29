@@ -36,13 +36,9 @@ test("94b goals that do not add up to the final score leave the match out", () =
     row(2, 0, { goals: [goal(20, true, "first_half")] }),
     row(1, 0, { goals: [goal(20, false, "first_half")] }), // the right number, the wrong side
     row(1, 0, { goals: [goal(20, true, "first_half"), goal(99, true, "extra_time")] }),
+    row(0, 0, { goals: [goal(105, true, "extra_time")] }), // a false 0–0 is not a goalless match
   );
   assert.deepEqual([s.matches, s.minutes, s.scoredFirst.matches, s.concededFirst.matches], [0, null, 0, 0]);
-});
-
-test("94c a match shown 0-0 whose events hold goals is not goalless", () => {
-  const s = states(row(0, 0, { goals: [goal(105, true, "extra_time")] }));
-  assert.deepEqual([s.matches, s.goalless], [0, 0]);
 });
 
 test("94e a match with shots is read from them alone", () => {

@@ -167,6 +167,47 @@ test("K4: a plan is changed in the portal, never bought twice, even when the bas
   assert.ok(s.stripe.calls.at(-1).params.configuration, "with our own portal, whose rules are known");
 });
 
+test("Concurrent offers never redirect to another price, trial or terms", { skip, timeout: 15000 }, async () => {
+  for (const other of [{ plan: "pro", interval: "year" }, { interval: "year" }, { terms: "uk" }, {}]) {
+    for (const first of [0, 1]) {
+      const s = await open(), orders = [order, { ...order, ...other }];
+      const both = Promise.withResolvers(), created = Promise.withResolvers(), gates = orders.map(() => Promise.withResolvers());
+      let waiting = 0, made = 0;
+      s.stripe.travel = async (method, path, after) => {
+        if (method !== "POST" || path !== "checkout/sessions") return;
+        if (!after) {
+          const index = waiting++;
+          if (waiting === 2) both.resolve();
+          await gates[index].promise;
+        } else {
+          if (++made === 1) gates[1 - first].resolve();
+          if (made === 2) created.resolve();
+          await created.promise;
+        }
+      };
+      const requests = orders.map((o) => s.ask("POST", "/account/checkout", o));
+      await both.promise;
+      gates[first].resolve();
+      const responses = await Promise.all(requests);
+      const pages = [...s.stripe.kept.sessions.values()].filter((p) => p.status === "open");
+      assert.equal(pages.length, 1);
+      const [winner] = pages;
+      assert.equal(responses.filter((r) => r.status === 200).length, Object.keys(other).length ? 1 : 2);
+      for (const [i, response] of responses.entries()) {
+        if (response.status !== 200) {
+          assert.deepEqual([response.status, response.code, response.body.url], [409, "CHECKOUT_SUPERSEDED", undefined]);
+          continue;
+        }
+        const { plan, interval, terms } = orders[i];
+        assert.equal(response.body.url, winner.url);
+        assert.equal(winner.asked.line_items[0].price, s.price(`vega_${plan}_${interval}`).id);
+        assert.equal(winner.asked.subscription_data.metadata.vega_terms, terms);
+        assert.equal(response.body.hasTrial, !!winner.asked.subscription_data.trial_period_days);
+      }
+    }
+  }
+});
+
 test("K17: two orders sent at the same instant are one payment page", { skip }, async () => {
   const s = await open();
   const pages = await Promise.all([1, 2, 3].map(() => s.ask("POST", "/account/checkout", order)));
@@ -554,16 +595,191 @@ test("R3: after the 14 days nothing is refunded and the plan goes on; three days
   assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
 });
 
-test("R7: two plans bought by accident are both withdrawn from at once", { skip }, async () => {
+async function twoPaid() {
+  const s = await open(), first = await s.buy({ plan: "pro" }), page = s.session();
+  page.status = "open";
+  s.held(first).start_date -= 1;
+  s.stripe.pay(page.id);
+  return s;
+}
+
+test("A two-contract withdrawal replays both amounts after restart and concurrent retries", { skip }, async () => {
+  const s = await twoPaid();
+  const first = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([first.body.outcome, first.body.paid, first.body.refunded], ["done", 3998, 3998]);
+  const next = await open({ id: s.id, stripe: s.stripe });
+  const results = await Promise.all([next, s].map((app) => app.ask("POST", "/account/withdrawal")));
+  for (const { body } of results) assert.deepEqual(body, { ...first.body, again: true });
+  assert.deepEqual(s.refunds(), [1999, 1999]);
+});
+
+test("Either refused refund prevents a success receipt on a retry", { skip }, async () => {
+  for (const index of [0, 1]) {
+    const s = await twoPaid();
+    const refused = [...s.stripe.kept.invoices.values()][index].payments.data[0].payment.payment_intent;
+    s.stripe.refuse = (method, path, p) => method === "POST" && path === "refunds" && p.payment_intent === refused && 400;
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    assert.deepEqual([...s.stripe.kept.subscriptions.values()].map((sub) => sub.status), ["canceled", "canceled"]);
+    const next = await open({ id: s.id, stripe: s.stripe });
+    assert.notEqual((await next.ask("POST", "/account/withdrawal")).body.outcome, "done");
+    assert.deepEqual(s.refunds(), [1999]);
+  }
+});
+
+test("A refused refund stays with support when stopping the subscription also fails", { skip }, async () => {
+  for (const index of [0, 1]) {
+    const s = await twoPaid();
+    const invoices = [...s.stripe.kept.invoices.values()];
+    const bad = invoices[index], other = invoices[1 - index];
+    const refused = bad.payments.data[0].payment.payment_intent;
+    s.stripe.refuse = (method, path, p) => method === "POST" && path === "refunds" && p.payment_intent === refused && 400;
+    s.stripe.fail = (method, path) => method === "DELETE" && path === "subscriptions/" + bad.subscription;
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    assert.equal(s.stripe.kept.subscriptions.get(bad.subscription).status, "active");
+    const refusedCalls = () => s.stripe.calls.filter((c) => c.path === "refunds" && c.method === "POST" && c.params.payment_intent === refused).length;
+    assert.equal(refusedCalls(), 1);
+    s.stripe.refuse = s.stripe.fail = null;
+    const next = await open({ id: s.id, stripe: s.stripe }); // clears the request log
+    for (let i = 0; i < 2; i++) {
+      const retry = await next.ask("POST", "/account/withdrawal");
+      assert.deepEqual([retry.body.outcome, retry.body.unresolved], ["none", true]);
+      assert.deepEqual([...s.stripe.kept.subscriptions.values()].map((sub) => sub.status), ["canceled", "canceled"]);
+      assert.deepEqual([...s.stripe.kept.refunds.values()].map((r) => r.payment_intent), [other.payments.data[0].payment.payment_intent]);
+      assert.equal(refusedCalls(), 0);
+    }
+  }
+});
+
+test("An interrupted second refund keeps the date and total of the first statement", { skip }, async () => {
+  for (const lost of [false, true]) {
+    const s = await twoPaid();
+    let attempts = 0;
+    s.stripe.travel = async (method, path, after) => {
+      if (method === "POST" && path === "refunds" && after === lost && ++attempts === 2) throw new Error("offline");
+    };
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    s.stripe.travel = null;
+    const next = await open({ id: s.id, stripe: s.stripe });
+    next.at.offset = 19 * DAY;
+    const { body } = await next.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.paid, body.refunded], ["done", 3998, 3998]);
+    assert.deepEqual(s.refunds(), [1999, 1999]);
+  }
+});
+
+test("A paid obligation after one hundred zero invoices is included exactly once", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro" });
+  for (let i = 0; i < 100; ++i) s.stripe.bill(sub.id, [{ amount: 0, period: { start: s.whole(), end: s.whole() + DAY } }]);
+  for (let i = 0; i < 2; ++i) {
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.paid, body.refunded], [1999, 1999]);
+  }
+  assert.equal(s.stripe.calls.filter((c) => c.path === "invoices" && c.params.starting_after).length, 2);
+  assert.deepEqual(s.refunds(), [1999]);
+});
+
+test("A zero trial invoice cannot replace a paid renewal when a statement is replayed", { skip }, async () => {
+  const s = await open(), sub = await s.buy();
+  renew(s, sub);
+  s.held(sub).status = "active";
+  const invoice = [...s.stripe.kept.invoices.values()].find((one) => one.amount_paid > 0);
+  const first = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([first.body.outcome, first.body.paid, first.body.refunded], ["done", 699, 699]);
+  const next = await open({ id: s.id, stripe: s.stripe });
+  s.stripe.kept.invoices.delete(invoice.id);
+  assert.equal((await next.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  s.stripe.kept.invoices.set(invoice.id, invoice);
+  assert.deepEqual((await next.ask("POST", "/account/withdrawal")).body, { ...first.body, again: true });
+  assert.deepEqual(s.refunds(), [699]);
+});
+
+test("An incomplete amount or service period cannot certify a settled withdrawal", { skip }, async () => {
+  for (const bad of ["amount", "start", "end"]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    const line = [...s.stripe.kept.invoices.values()][0].lines.data[0];
+    const fields = bad === "amount" ? line : line.period, saved = fields[bad];
+    delete fields[bad];
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED", bad);
+    assert.deepEqual([s.held(sub).status, s.refunds()], ["active", []]);
+    fields[bad] = saved;
+    assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 1999);
+  }
+});
+
+test("Simultaneous first statements agree across both contracts and debit each payment once", { skip }, async () => {
+  const s = await twoPaid();
+  const next = await open({ id: s.id, stripe: s.stripe });
+  const calls = await Promise.all([s, next].map((app) => app.ask("POST", "/account/withdrawal")));
+  for (const { body } of calls) assert.deepEqual([body.outcome, body.paid, body.refunded], ["done", 3998, 3998]);
+  assert.deepEqual(s.refunds(), [1999, 1999]);
+});
+
+test("A disappeared paid invoice on either contract cannot turn a full receipt into half a receipt", { skip }, async () => {
+  for (const index of [0, 1]) {
+    const s = await twoPaid();
+    assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 3998);
+    const invoice = [...s.stripe.kept.invoices.values()][index];
+    s.stripe.kept.invoices.delete(invoice.id);
+    const next = await open({ id: s.id, stripe: s.stripe });
+    const retry = await next.ask("POST", "/account/withdrawal");
+    assert.equal(retry.code, "PAYMENTS_FAILED");
+    s.stripe.kept.invoices.set(invoice.id, invoice);
+    assert.equal((await next.ask("POST", "/account/withdrawal")).body.refunded, 3998);
+    assert.deepEqual(s.refunds(), [1999, 1999]);
+  }
+});
+
+test("An empty list of lines is not proof of a zero refund", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro" });
+  const invoice = [...s.stripe.kept.invoices.values()][0], lines = invoice.lines;
+  invoice.lines = { data: [], has_more: false };
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.equal(s.held(sub).status, "active");
+  invoice.lines = lines;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 1999);
+});
+
+test("A pending refund cannot be announced as complete, even after cancellation", { skip }, async () => {
+  const s = await twoPaid();
+  s.stripe.refundStatus = "pending";
+  for (let i = 0; i < 2; i++) assert.notEqual((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
+  for (const refund of s.stripe.kept.refunds.values()) refund.status = "succeeded";
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 3998);
+  assert.deepEqual(s.refunds(), [1999, 1999]);
+});
+
+test("A later contract outside its window never inherits a different statement's refund", { skip }, async () => {
   const s = await open();
-  const first = await s.buy({ plan: "pro" });
-  const second = Object.assign(structuredClone(s.stripe.kept.subscriptions.get(first.id)), { id: "sub_twin" });
-  s.stripe.kept.subscriptions.set(second.id, second);
-  s.stripe.bill(second.id, [{ amount: 1999, period: { start: s.whole(), end: s.whole() + 30 * DAY } }]);
-  const { body } = await s.ask("POST", "/account/withdrawal");
-  assert.deepEqual([body.outcome, body.refunded, body.paid], ["done", 3998, 3998]);
-  assert.deepEqual([...s.stripe.kept.subscriptions.values()].map(({ status }) => status), ["canceled", "canceled"]);
-  assert.equal(await s.level(), 1);
+  await s.buy({ plan: "pro" });
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.paid, 1999);
+  s.at.offset += DAY;
+  await s.buy({ plan: "pro" });
+  s.at.offset += 18 * DAY;
+  assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, { outcome: "late", email: s.email });
+  assert.deepEqual(s.refunds(), [1999]);
+});
+
+test("A new subscription starts a fresh statement, keeping prior refunds separate", { skip }, async () => {
+  const s = await twoPaid();
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 3998);
+  s.at.offset += DAY;
+  await s.buy({ plan: "pro" });
+  for (let i = 0; i < 2; i++) {
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.paid, body.refunded], [1999, 1999]);
+  }
+  assert.deepEqual(s.refunds(), [1999, 1999, 1999]);
+});
+
+test("An incomplete paid-invoice snapshot cannot yield a zero refund receipt", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro" });
+  const [invoice] = s.stripe.kept.invoices.values();
+  const details = invoice.payments;
+  invoice.payments = { data: [], has_more: true };
+  const failed = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([failed.code, s.held(sub).status, s.refunds()], ["PAYMENTS_FAILED", "active", []]);
+  invoice.payments = details;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 1999);
 });
 
 test("R4: the unused part counts a change of plan line by line", () => {
@@ -865,7 +1081,9 @@ test("M1: each mail once: the confirmation, the end of the trial, the cancellati
   const sub = await s.buy(), held = s.stripe.kept.subscriptions.get(sub.id);
   await s.hook(s.stripe.event("customer.subscription.updated", held));
   const [mail] = s.sent;
-  assert.deepEqual([s.sent.length, mail.to, mail.from], [1, [s.email], "Agonetic Sport <hello@app.example>"]);
+  // It asks not to reply; a subscriber who does is read all the same.
+  assert.deepEqual([s.sent.length, mail.to, mail.from, mail.reply_to], [1, [s.email], "Agonetic Sport <noreply@app.example>", "hello@app.example"]);
+  for (const body of [mail.text, mail.html]) assert.match(body, /merci de ne pas y répondre/);
   assert.equal(mail.subject, "Votre abonnement Agonetic Sport Plus");
   assert.match(mail.text, /6,99\s€ par mois/);
   for (const url of ["/compte", "/conditions-generales-de-vente", "/retractation"]) assert.ok(mail.text.includes(SITE_URL + url), url);
@@ -946,7 +1164,7 @@ test("M7: a change of plan is told, made or planned, and a cancellation taken ba
   assert.deepEqual(subjects(), [], "once");
   held.items.data[0].price = s.price("vega_plus_month");
   await s.change(sub, { schedule: null });
-  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\.\n\nVous payez 6,99\s€ par mois/);
+  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\n\nVous payez 6,99\s€ par mois/);
   assert.deepEqual(subjects(), ["Votre abonnement passe à Agonetic Sport Plus"]);
   await s.change(sub, { cancel_at_period_end: true, canceled_at: s.whole() });
   assert.deepEqual(subjects(), ["Résiliation de votre abonnement Agonetic Sport Plus"]);
@@ -1055,6 +1273,8 @@ test("M4: every text in every language, no blank left, under Stripe's limit", ()
       const all = mail.subject + mail.text + mail.html;
       assert.doesNotMatch(all, /undefined|\{\w+\}|NaN|Invalid/, `${lang} ${kind}`);
       assert.match(all, /Agonetic Sport Pro/);
+      // The price stands out where one is or will be paid, and nowhere else.
+      assert.equal(/class="rows line"/.test(mail.html), !["cancelled", "ended"].includes(kind), `${lang} ${kind}`);
     }
     assert.deepEqual(Object.keys(MAILS[lang]).sort(), Object.keys(MAILS.fr).sort());
   }
@@ -1084,6 +1304,29 @@ test("P2: the webhook's secret, given once: the script makes sure it can keep it
   writeFileSync(stub, `import { createStripeStandIn } from ${JSON.stringify(new URL("./stripe-stand-in.mjs", import.meta.url).href)};
     const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
     if (process.env.STANDING) stripe.kept.endpoints.set("we_1", { id: "we_1", url: "https://account.example/account/stripe", enabled_events: ["*"] });
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const open = fs.openSync, write = fs.writeSync, flush = fs.fsyncSync;
+    let destination;
+    fs.openSync = (path, ...args) => {
+      const fd = open(path, ...args);
+      if (path === process.argv[3]) destination = fd;
+      return fd;
+    };
+    fs.writeSync = (fd, data, ...args) => {
+      if (fd !== destination) return write(fd, data, ...args);
+      if (process.env.WRITE === "zero") return 0;
+      if (process.env.WRITE === "short") {
+        if (typeof data === "string") return write(fd, data.slice(0, 1), ...args);
+        return write(fd, data, args[0] ?? 0, 1);
+      }
+      return write(fd, data, ...args);
+    };
+    fs.fsyncSync = (fd) => {
+      if (fd === destination && process.env.WRITE === "full") throw new Error("storage full");
+      return flush(fd);
+    };
+    syncBuiltinESMExports();
     globalThis.fetch = stripe.fetch;
     process.on("exit", () => console.log("calls=" + stripe.calls.length));`);
   const run = (to, more = {}) => spawnSync(process.execPath, ["--import", pathToFileURL(stub).href, fileURLToPath(script), "https://account.example/", to],
@@ -1103,6 +1346,17 @@ test("P2: the webhook's secret, given once: the script makes sure it can keep it
   assert.equal(kept.status, 0, kept.stderr);
   assert.deepEqual([readFileSync(file, "utf8"), statSync(file).mode & 0o777], ["whsec_madehere", 0o600]);
   assert.doesNotMatch(kept.stdout + kept.stderr, /whsec|sk_/);
+
+  const partial = join(folder, "partial.txt");
+  const short = run(partial, { WRITE: "short" });
+  assert.equal(short.status, 0, short.stderr);
+  assert.equal(readFileSync(partial, "utf8"), "whsec_madehere");
+  for (const mode of ["zero", "full"]) {
+    const failed = run(join(folder, mode), { WRITE: mode });
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /webhook/i);
+    assert.doesNotMatch(failed.stdout + failed.stderr, /whsec|sk_|\bdone\b/);
+  }
 
   // No secret to keep, no empty file left for the next run to stumble on.
   rmSync(file);
@@ -1146,4 +1400,28 @@ test("Setup keeps the destination, other events and custom descriptions when add
   Object.assign(endpoint, { enabled_events: ["*"], description: "Operations" });
   await run();
   assert.deepEqual([endpoint.enabled_events, endpoint.description, stripe.kept.endpoints.size], [["*"], "Operations", 1]);
+});
+
+test("Setup does not register a second destination when the existing one is past the first page", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  for (let i = 0; i < 100; ++i) {
+    const id = "we_" + i;
+    stripe.kept.endpoints.set(id, { id, url: "https://other.example/" + i, enabled_events: ["*"] });
+  }
+  stripe.kept.endpoints.set("we_present", { id: "we_present", url: "https://account.example/account/stripe", enabled_events: ["*"] });
+  const result = await setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
+  assert.equal(result.webhookSecret, null);
+  assert.equal(stripe.kept.endpoints.size, 101);
+});
+
+test("Setup reports recovery when registration succeeded without returning the one-time value", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  const fetch = async (url, options) => {
+    const answer = await stripe.fetch(url, options);
+    if (options.method !== "POST" || !url.endsWith("/webhook_endpoints")) return answer;
+    const { secret, ...rest } = await answer.json();
+    return Response.json(rest);
+  };
+  await assert.rejects(setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch, say() {} }), /recover/i);
+  assert.equal(stripe.kept.endpoints.size, 1);
 });

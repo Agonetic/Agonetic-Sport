@@ -31,6 +31,10 @@ before(async () => {
     for (const table of ["core.player_match_stats", "core.lineup_players"])
       await owner.query(`UPDATE ${table} SET team_id=${club} WHERE season_id=2025 AND match_id=${match} AND player_id=30001+(${match}*26+1)%3000`);
   finished = (await owner.query("SELECT id FROM core.matches WHERE season_id=2025 AND status='finished' ORDER BY id")).rows.map((r) => r.id);
+  // Three players without any known position, one of them placed by his latest match on the bench.
+  const [lost] = (await owner.query("SELECT array_agg(player_id) ids FROM (SELECT player_id FROM core.lineup_players WHERE season_id=2025 AND match_id>300000 GROUP BY 1 ORDER BY 1 LIMIT 3) q")).rows;
+  for (const table of ["core.lineup_players", "core.player_match_stats"])
+    await owner.query(`UPDATE ${table} SET position_id=NULL WHERE season_id=2025 AND match_id>300000 AND player_id=ANY($1)`, [lost.ids]);
   // Only now, or each foreign key check of the rows above plans again. From here each batch is planned for its own matches: the plan
   // PostgreSQL keeps after a few calls expects ten of them, and a season took 30 s to rebuild instead of 2.5.
   await owner.query("SET plan_cache_mode=force_custom_plan");
@@ -98,8 +102,9 @@ const plain = async (where, number) => (await owner.query(`
   WHERE x.matches>0 AND x.minutes/x.matches>=1 ORDER BY ${NUMBERS[number][1]} DESC NULLS LAST,${FOLD},k.name COLLATE "C",k.public_id`)).rows;
 const seen = ({ players }) => players.map((p) => p.id);
 
-test("A1-A3: the plain statement's players for every filter, whatever is prepared", { skip }, async () => {
-  const wanted = {}, first = {};
+test("A1-A3, A8: every filter and position returns the same players from raw, prepared or corrected appearances", { skip }, async () => {
+  const wanted = {}, first = {}, byRole = {};
+  const roleFilters = ["venue=home", "role=starter&result=win", "from=2025-07-05"];
   for (const [filter, where] of FILTERS) {
     wanted[filter] = await plain(where, "grade");
     assert.ok(wanted[filter].length > 5 * LIMIT, `${filter}: enough players: ${wanted[filter].length}`);
@@ -112,20 +117,48 @@ test("A1-A3: the plain statement's players for every filter, whatever is prepare
       assert.equal(answer.total, wanted[filter].length, name);
       assert.deepEqual(seen(answer), rows.map((r) => r.id), name);
       assert.deepEqual(answer.players.map((p) => p.matches), rows.map((r) => r.matches), name);
-      first[filter] ??= answer;
-      assert.deepEqual(answer, first[filter], `${name}: every field of the page`);
+      assert.deepEqual(answer.players.map((p) => p.profile.minutes), rows.map((r) => r.minutes), name);
+      if (state === "none") first[filter] = answer;
+      else assert.deepEqual(answer, first[filter], `${name}: every field of the page`);
     }
+    // A8 uses the same four snapshots. Rebuilding them costs more than the position reads themselves.
+    for (const filter of roleFilters)
+      for (const group of ["G", "D", "M", "O"]) {
+        const { statements: _, ...answer } = await ask(`${filter}&group=${group}&minutes=0&limit=${LIMIT}`), name = `${filter} ${group}`;
+        if (state === "none") byRole[name] = answer;
+        else assert.deepEqual(answer, byRole[name], `${name} ${state}`);
+      }
+  }
+  // A8. The role a player held most in the kept matches: by group (AM and A are one), then alone; ties go to the first league,
+  // then to the earliest match. Without any, his latest match's.
+  for (const filter of roleFilters) {
+    const everyone = await ask(`${filter}&minutes=0&limit=1`), totals = [];
+    for (const group of ["G", "D", "M", "O"]) {
+      // The reference: the whole selection, which works every player's role out as it did.
+      const whole = await ask(`${filter}&group=${group}&minutes=0&whole=1&detail=profile`), page = byRole[`${filter} ${group}`];
+      assert.equal(page.total, whole.total, `${filter} ${group}`);
+      assert.deepEqual(seen(page), seen(whole).slice(0, LIMIT), `${filter} ${group}`);
+      totals.push(page.total);
+    }
+    assert.ok(totals.filter((n) => n > LIMIT).length >= 3, String(totals));
+    assert.ok(totals.reduce((a, b) => a + b, 0) <= everyone.total, "nobody holds two groups");
   }
 });
 
 for (const number of ["grade", "goals", "xg"])
-  test(`A4, A5: home matches by ${number}: the pages end to end are the whole list`, { skip }, async () => {
+  test(`A4, A5: home matches by ${number} keep their order across page boundaries`, { skip }, async () => {
     await reach("half");
-    const wanted = (await plain(HOME, number)).map((r) => r.id), pages = [], [sort] = NUMBERS[number];
-    for (let page = 1; page <= Math.ceil(wanted.length / 100); page++) pages.push(...seen(await ask(`venue=home${sort}&limit=100&page=${page}`)));
-    assert.deepEqual(pages, wanted);
-    const past = await ask(`venue=home${sort}&limit=100&page=${Math.ceil(wanted.length / 100) + 1}`);
-    assert.deepEqual([past.players, past.total], [[], wanted.length]);
+    const wanted = (await plain(HOME, number)).map((r) => r.id), [sort] = NUMBERS[number];
+    const size = 100, last = Math.ceil(wanted.length / size);
+    // All three sorts use the same tie and offset logic. Walk it end to end for grades. For the other
+    // metrics check the first boundary, both sides of the 500-player plan change and the final boundary.
+    const pages = number === "grade" ? Array.from({ length: last + 1 }, (_, i) => i + 1) : [1, 2, 5, 6, last, last + 1];
+    assert.ok(last > 6, "a page beyond the plan change");
+    for (const page of pages) {
+      const answer = await ask(`venue=home${sort}&limit=${size}&page=${page}`);
+      assert.equal(answer.total, wanted.length, `page ${page}`);
+      assert.deepEqual(seen(answer), wanted.slice((page - 1) * size, page * size), `page ${page}`);
+    }
   });
 
 test("A6, A7: named leagues and the whole season agree, short period or long", { skip }, async () => {
@@ -135,38 +168,6 @@ test("A6, A7: named leagues and the whole season agree, short period or long", {
     const answer = await ask(`${filter}${LEAGUES}&sort=goals&basis=total&limit=${LIMIT}`);
     assert.equal(answer.total, wanted.length, filter);
     assert.deepEqual(seen(answer), wanted.slice(0, LIMIT).map((r) => r.id), filter);
-  }
-});
-
-// A8. The role a player held most in the kept matches: by group (AM and A are one), then alone; ties go to the first league,
-// then to the earliest match. Without any, his latest match's.
-test("A8: a position with these filters, whatever is prepared: the role held in the matches kept", { skip }, async () => {
-  // Three players without any known position, one of them placed by his latest match on the bench.
-  const [lost] = (await owner.query("SELECT array_agg(player_id) ids FROM (SELECT player_id FROM core.lineup_players WHERE season_id=2025 AND match_id>300000 GROUP BY 1 ORDER BY 1 LIMIT 3) q")).rows;
-  for (const table of ["core.lineup_players", "core.player_match_stats"])
-    await owner.query(`UPDATE ${table} SET position_id=NULL WHERE season_id=2025 AND match_id>300000 AND player_id=ANY($1)`, [lost.ids]);
-  const filters = ["venue=home", "role=starter&result=win", "from=2025-07-05"], first = {};
-  current = null; // the appearances have changed
-  for (const state of Object.keys(STATES)) {
-    await reach(state);
-    for (const filter of filters)
-      for (const group of ["G", "D", "M", "O"]) {
-        const { statements: _, ...answer } = await ask(`${filter}&group=${group}&minutes=0&limit=${LIMIT}`), name = `${filter} ${group}`;
-        first[name] ??= answer;
-        assert.deepEqual(answer, first[name], `${name} ${state}`);
-      }
-  }
-  for (const filter of filters) {
-    const everyone = await ask(`${filter}&minutes=0&limit=1`), totals = [];
-    for (const group of ["G", "D", "M", "O"]) {
-      // The reference: the whole selection, which works every player's role out as it did.
-      const whole = await ask(`${filter}&group=${group}&minutes=0&whole=1&detail=profile`), page = first[`${filter} ${group}`];
-      assert.equal(page.total, whole.total, `${filter} ${group}`);
-      assert.deepEqual(seen(page), seen(whole).slice(0, LIMIT), `${filter} ${group}`);
-      totals.push(page.total);
-    }
-    assert.ok(totals.filter((n) => n > LIMIT).length >= 3, String(totals));
-    assert.ok(totals.reduce((a, b) => a + b, 0) <= everyone.total, "nobody holds two groups");
   }
 });
 
@@ -188,9 +189,17 @@ async function plan({ sql, values, options }, memory = "512kB") {
     await owner.query("ROLLBACK");
   }
 }
-test("B1, B3: home matches of one position: no disk, the index alone", { skip }, async () => {
+
+// The plan checks only read the prepared facts. Refresh their visibility map once for all five plans.
+async function indexed() {
+  if (current === "indexed") return;
   await reach("all");
   await vacuum(owner, "agg.dated_player_facts");
+  current = "indexed";
+}
+
+test("B1, B3: home matches of one position: no disk, the index alone", { skip }, async () => {
+  await indexed();
   const { statements } = await ask(`venue=home&group=D&limit=${LIMIT}`);
   const { facts, temp } = await plan(statements.find((s) => /dated_player_facts/.test(s.sql)), "2MB");
   assert.equal(temp, 0, "temporary blocks");
@@ -198,8 +207,7 @@ test("B1, B3: home matches of one position: no disk, the index alone", { skip },
 });
 for (const [filter, where] of FILTERS.filter(([f]) => ["venue=home", "role=starter", "result=win", "from=2025-07-05"].includes(f)))
   test(`B1-B3: ${filter}: no disk, the page's players alone, the index alone`, { skip }, async () => {
-    await reach("all");
-    await vacuum(owner, "agg.dated_player_facts");
+    await indexed();
     const { statements } = await ask(`${filter}&limit=${LIMIT}`);
     const { tables, facts, temp } = await plan(statements.find((s) => /dated_player_facts/.test(s.sql)));
     assert.equal(temp, 0, "temporary blocks");
@@ -217,8 +225,8 @@ for (const [filter, where] of FILTERS.filter(([f]) => ["venue=home", "role=start
 const hidden = async () => (await owner.query("SELECT relpages-relallvisible n FROM pg_class WHERE oid='agg.dated_player_facts'::regclass")).rows[0].n;
 const rewrite = (matches) => owner.query("UPDATE agg.dated_player_facts SET minutes=minutes WHERE match_id IN (SELECT match_id FROM agg.dated_player_facts GROUP BY 1 ORDER BY 1 DESC LIMIT $1)", [matches]);
 test("D1: a few dead rows do not keep their pages out of the index-only read", { skip }, async () => {
-  await reach("all");
-  await vacuum(owner, "agg.dated_player_facts");
+  await indexed();
+  current = null; // This test rewrites facts.
   const passes = async () => {
     await rewrite(2);
     for (let i = 0; i < 2; i += 1) await owner.query("VACUUM (ANALYZE) agg.dated_player_facts");

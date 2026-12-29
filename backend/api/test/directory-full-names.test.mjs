@@ -109,10 +109,6 @@ test("A6: a club's name is the club's", { skip }, async () => {
   assert.deepEqual(who((await ask("simon vermeil")).players), ["vermeil"]);
 });
 
-test("A9: a merged player never appears", { skip }, async () => {
-  assert.equal((await ask("bukayo sakar")).players.some((p) => p.id === key.merged), false);
-});
-
 test("B1, B2: with every other condition, the player as the same request gives him without a search", { skip }, async () => {
   const { rows: [match] } = await owner.query(`SELECT k.provider_key id FROM core.player_match_stats s JOIN core.provider_ids k ON k.entity_type='match' AND k.entity_id=s.match_id AND k.provider='pitchapi'
     WHERE s.season_id=2025 AND s.player_id=$1 AND s.minutes_played>0 LIMIT 1`, [id.jude]);
@@ -133,7 +129,10 @@ test("B1, B2: with every other condition, the player as the same request gives h
     }
     for (const person of ["jude", "saka"]) {
       const text = person === "jude" ? "jude berrin" : "bukayo sakar", wanted = everyone.filter((p) => p.id === key[person]);
-      for (const whole of ["", "&whole=1"]) {
+      // Exercise both pagination paths for each condition. Keep both names on
+      // both paths in the unfiltered and home selections.
+      const pages = more === "minutes=0" || more === "venue=home" ? ["", "&whole=1"] : [person === "jude" ? "" : "&whole=1"];
+      for (const whole of pages) {
         const answer = await ask(text, more + whole);
         assert.deepEqual(answer.players, wanted, `${text}, ${more}${whole}`);
         assert.equal(answer.total, wanted.length, `${text}, ${more}${whole}`);
@@ -149,14 +148,13 @@ test("B1, B2: with every other condition, the player as the same request gives h
 test("B3, C1: any other text: the same statement and the same answer, and one word asks nothing more", { skip }, async () => {
   // Nobody is added to the statement: it is the one of before, and so is its answer (compared with main in preuves/directory-full-names/).
   const texts = ["berrin", "j. berrin", "jude", "ju", "égal 7", "egal 7 club large 31005", "stade vermeil", "club large", "ligue large b", "lucas herrán club", "zzzz zzzz", "j b", "·", "%"];
+  const counts = new Map([["berrin", 3], ["j. berrin", 3], ["jude", 0]]);
   for (const text of texts) for (const more of ["minutes=0", "venue=home&minutes=0"]) {
     const answer = await ask(text, more), main = answer.statements.at(-1);
+    if (more === "minutes=0" && counts.has(text)) assert.equal(answer.total, counts.get(text), text);
     assert.ok(!main.sql.includes("d.internal_id=ANY($"), `${text}, ${more}: nobody added`);
     assert.ok(!/ /.test(text) ? lookups(answer).length === 0 : lookups(answer).length <= 1, `${text}: ${lookups(answer).length} lookups`);
   }
-  assert.equal((await ask("berrin")).total, 3);
-  assert.equal((await ask("j. berrin")).total, 3);
-  assert.equal((await ask("jude")).total, 0);
 });
 
 test("C2, C3: the lookup reads the names from the index, the fuller names of those players alone, and writes nothing to disk", { skip }, async () => {

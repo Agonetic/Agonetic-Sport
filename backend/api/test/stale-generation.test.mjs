@@ -134,6 +134,9 @@ test("the current generation: the answer without it, leaf for leaf, from the sam
     assert.deepEqual(compared.diff, [], `${path}: what one answer has and the other has not`);
     assert.ok(compared.pinned >= 3 && compared.pinned === compared.free, `${path}: ${compared.pinned} and ${compared.free} leaves`);
     // The pinned read: the generation, then the very statement the read without it sends.
+    const single = path.startsWith("/api/clubs/europe?") || (path.startsWith("/api/fixtures/season?") && !path.includes("detail=nav"));
+    assert.equal(free.statements.length, single ? 1 : 2, path);
+    assert.ok(free.statements.every(({ sql }) => !sql.includes("SELECT generation::text AS generation FROM api.publication")), path);
     assert.equal(pinned.statements.length, 2, path);
     assert.deepEqual([pinned.statements[1].sql, pinned.statements[1].values], [free.statements.at(-1).sql, free.statements.at(-1).values], path);
     const [generation, read] = await Promise.all(pinned.statements.map(explain));
@@ -165,9 +168,6 @@ test("a stale generation on a read that fences it inside: that read's statement 
   const ask = recorder();
   const current = await currentGeneration();
   for (const path of FENCED_INSIDE) {
-    const pinned = await ask(`${path}&generation=${current}`);
-    assert.equal(pinned.response.status, 200, path);
-    assert.equal(pinned.statements.filter(({ sql }) => READ.test(sql)).length, 1, `${path}: the pinned read's statement`);
     for (const [what, init] of [["GET", {}], ["HEAD", { method: "HEAD" }], ["If-None-Match", { headers: { "If-None-Match": 'W/"x"' } }]])
       for (const generation of [String(BigInt(current) + 1n), "0", "9223372036854775807"]) {
         const where = `${path} ${what} generation=${generation}`;
@@ -191,6 +191,9 @@ test("pinned to the current generation, a read that fences it inside answers as 
     const free = await ask(path);
     assert.deepEqual([pinned.response.status, free.response.status], [200, 200], path);
     assert.deepEqual([pinned.body.meta.generation, free.body.meta.generation], [current, current], path);
+    assert.equal(pinned.statements.filter(({ sql }) => READ.test(sql)).length, 1, path);
+    if (path.startsWith("/api/read/home?")) assert.equal(pinned.statements.length, 2, path);
+    assert.ok(free.statements.every(({ sql }) => !sql.includes("SELECT generation::text AS generation FROM api.publication")), path);
     const [compared] = await context.reader.read(LEAVES_DIFF, [JSON.stringify(pinned.body.data), JSON.stringify(free.body.data)]);
     assert.deepEqual(compared.diff, [], `${path}: what one answer has and the other has not`);
     assert.ok(compared.pinned >= 3 && compared.pinned === compared.free, `${path}: ${compared.pinned} and ${compared.free} leaves`);

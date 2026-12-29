@@ -61,7 +61,8 @@ test("GH432-6: withWeeklyMatchdays partitions round-less MLS fixtures by Tuesday
   assert.equal(defaultMatchday(weekly, "finished"), "week:2026-02-24");
 });
 
-test("a matchday's line gives its days in Paris and its state (§ 83)", () => {
+test("a matchday's line gives its days in Paris and its state (§ 83)", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-27T12:00:00Z") });
   const td = makeTd(frDetails);
   const at = (kickoff, status = "finished") => ({ date: kickoff.slice(0, 10), time_utc: kickoff, status });
   const line = (...matches) => localizeMatchdaySummary({ matches }, td, "fr-FR");

@@ -57,17 +57,6 @@ const draw = (component) => {
   return [...asked];
 };
 
-test("F14 a row far from the screen reads nothing", () => {
-  answers = {};
-  const reads = draw(() => {
-    const notes = usePlayerNotes(ID, false);
-    assert.equal(notes.settled, false);
-    assert.deepEqual(notes.grades, []);
-    return null;
-  });
-  assert.deepEqual(reads, []);
-});
-
 test("F14 a row on screen reads its grades first, then its score and absence, even when the grades are refused", () => {
   const Row = () => (usePlayerNotes(ID, true), null);
   answers = {};
@@ -76,26 +65,6 @@ test("F14 a row on screen reads its grades first, then its score and absence, ev
   assert.deepEqual(draw(Row), [GRADES, SCORE, ABSENCES]);
   answers = { [GRADES]: { error: "HTTP 503" } };
   assert.deepEqual(draw(Row), [GRADES, SCORE, ABSENCES]);
-});
-
-test("F14 a row that leaves the screen asks for nothing more and keeps what it read", () => {
-  answers = {
-    [GRADES]: { value: answer },
-    [SCORE]: { value: { player: { score: 68.4 } } },
-    [ABSENCES]: { value: null },
-  };
-  let notes;
-  draw(() => {
-    const [near, setNear] = React.useState(true);
-    if (!near) asked.clear();
-    notes = usePlayerNotes(ID, near);
-    if (near && notes.score != null) setNear(false);
-    return null;
-  });
-  assert.deepEqual([...asked], []);
-  assert.equal(notes.grades[0].grade, 71);
-  assert.equal(notes.score, 68.4);
-  assert.equal(notes.team.name, "Club");
 });
 
 function observe(t) {
@@ -243,26 +212,34 @@ test("F14 an offscreen player joins the top on sight, then keeps only the curren
   document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
   const players = [...entries(6), { kind: "players", id: ID, name: "Last" }];
   const best = [];
-  const tab = await expanded(t, players, usePlayerNotes, (input) => {
+  let lastNotes;
+  const readNotes = (id, near) => (lastNotes = usePlayerNotes(id, near));
+  const tab = await expanded(t, players, readNotes, (input) => {
     const top = followed.highlights(input);
     best.push(top.grade?.match.grade);
     return top;
   });
   const show = (value) => render(h(Season.Provider, { value }, tab));
   asked.clear();
-  answers = { [GRADES]: { value: answer } };
+  answers = {
+    [GRADES]: { value: answer },
+    [SCORE]: { value: { player: { score: 68.4 } } },
+    [ABSENCES]: { value: null },
+  };
   await show("2026/2027");
   assert.deepEqual(best, [undefined], "unread rows leave the top alone");
-  assert.equal(asked.has(GRADES), false);
+  assert.deepEqual([...asked].filter((key) => key.includes(ID)), []);
   assert.equal(watches.length, 1);
   const [watch] = watches;
   await watch.see(true);
   assert.equal(best.at(-1), 71);
-  assert.equal(asked.has(GRADES), true);
+  assert.deepEqual([...asked].filter((key) => key.includes(ID)), [GRADES, SCORE, ABSENCES]);
   asked.clear();
   await watch.see(false);
-  assert.equal(asked.has(GRADES), false);
+  assert.deepEqual([...asked].filter((key) => key.includes(ID)), []);
   assert.equal(best.at(-1), 71);
+  assert.equal(lastNotes.score, 68.4);
+  assert.equal(lastNotes.team.name, "Club");
   const known = best.length;
   await watch.see(true);
   await watch.see(false);
@@ -270,7 +247,7 @@ test("F14 an offscreen player joins the top on sight, then keeps only the curren
   asked.clear();
   await show("2027/2028");
   assert.equal(best.at(-1), undefined);
-  assert.equal([...asked].some((key) => key.includes(ID)), false);
+  assert.deepEqual([...asked].filter((key) => key.includes(ID)), []);
   await show("2026/2027");
   assert.equal(best.at(-1), 71);
 });

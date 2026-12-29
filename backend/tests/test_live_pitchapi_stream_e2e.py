@@ -20,7 +20,6 @@ import io
 import json
 import os
 from pathlib import Path
-import random
 import re
 import socket
 import statistics
@@ -489,17 +488,11 @@ class SseWireContractTest(unittest.TestCase):
         self.assertEqual(whole, expected)
         self.assertEqual(parser.retry, 1500)
         self.assertEqual(parser.comments, 2)
-        # Every split position, then every byte alone: the same events (inside UTF-8 characters, between \r and \n).
-        for cut in range(1, len(wire)):
-            _, split = self._events(SseParser, [wire[:cut], wire[cut:]])
-            self.assertEqual(split, expected, f"split at byte {cut}")
+        # A byte at a time exercises every possible chunk boundary, including UTF-8 and CRLF splits.
         _, bytewise = self._events(SseParser, [wire[i:i + 1] for i in range(len(wire))])
         self.assertEqual(bytewise, expected)
-        rng = random.Random(360)
-        for _ in range(200):
-            cuts = sorted(rng.sample(range(1, len(wire)), rng.randint(1, 12)))
-            parts = [wire[a:b] for a, b in zip([0, *cuts], [*cuts, len(wire)])]
-            self.assertEqual(self._events(SseParser, parts)[1], expected)
+        # A partial event can also carry on in a chunk containing later events.
+        self.assertEqual(self._events(SseParser, [wire[i:i + 17] for i in range(0, len(wire), 17)])[1], expected)
         # A \r ending one read and \n starting the next is ONE line end, not an empty line dispatching early.
         _, crlf = self._events(SseParser, [b"data: a\r", b"\ndata: b\r", b"\n\r", b"\n"])
         self.assertEqual(crlf, [("message", "a\nb")])

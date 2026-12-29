@@ -1,5 +1,6 @@
 // What a person follows, and what the site knows about it (docs/COMPTES_SITE.md, section 12, F1 to F9).
 // Pure: reads only, never throws.
+import { withoutResult } from "./fixtures.js";
 import { cleanEntry } from "./research-storage.js";
 
 const KINDS = ["clubs", "players", "nations"];
@@ -162,7 +163,7 @@ export function clubFigures(id, { matches, table, projection } = {}) {
         score: `${m.gf}–${m.ga}`,
         opponent: m.opponent?.name || "",
       })),
-    next: own.filter((m) => m.status === "not_started"),
+    next: own.filter((m) => m.status === "not_started" && !withoutResult(m)),
   };
 }
 

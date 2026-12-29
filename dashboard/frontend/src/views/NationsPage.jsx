@@ -2,7 +2,8 @@
 import "../players-pills.css";
 import "../team-pages.css";
 /** /nations/: national teams ranked in the Power Ranking Club design; /nations/?id=: one nation's page. */
-import React, { useState } from "react";
+import React from "react";
+import { useEntryState } from "../hooks/useEntryState.js";
 import { useSearchParams } from "next/navigation";
 import { useItemTop } from "../hooks/useItemTop.js";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
@@ -24,7 +25,7 @@ export default function NationsPage() {
   // rest of the address (season, nationView) is never known while it hydrates.
   const params = useStaticQuery(useSearchParams());
   const id = params?.get("id") || "";
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useEntryState(`nations:${f.season}:query`, "");
   const seasons = f.manifest?.seasons || [];
 
   const indexActions = !id ? (

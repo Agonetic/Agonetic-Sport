@@ -278,3 +278,67 @@ test("WR-35g: a club's validators follow the rates its next match's line-ups giv
     await owner.query("DROP TABLE wr35g");
   }
 });
+
+test("club validators cover the forecast actually shown before play, live and during a suspension", { skip }, async () => {
+  const match = "api.internal_id('match','m_aaaaa6')";
+  const where = " WHERE match_id=" + match;
+  const club = "/api/read/club?season=2025/2026&leagues=all&team=";
+  const paths = ["t_aaaaa2", "t_aaaaa3"].flatMap((t) => [club + t, club + t + "&generation=7"]);
+  const controls = [club + "t_aaaaa1", paths[0] + "&played=1"];
+  async function ask(path, etag) {
+    const { response, body } = await get(path, etag ? { "if-none-match": etag } : {});
+    const fixture = body?.data.fixtures.find((f) => f.id === "m_aaaaa6");
+    return { status: response.status, tag: response.headers.get("etag"), rates: fixture?.rates, forecast: fixture?.forecast };
+  }
+  async function changed(sql) {
+    const saved = await Promise.all([...paths, ...controls].map(async (path) => {
+      const first = await ask(path);
+      assert.equal(first.status, 200, path);
+      assert.ok(first.tag);
+      assert.equal((await ask(path, first.tag)).status, 304, path);
+      return first;
+    }));
+    assert.equal((await owner.query(sql + where)).rowCount, 1);
+    for (const [i, path] of [...paths, ...controls].entries()) {
+      const { tag, rates, forecast } = saved[i];
+      const fresh = await ask(path);
+      const next = await ask(path, tag);
+      if (controls.includes(path)) {
+        assert.equal(next.status, 304, path);
+      } else {
+        assert.deepEqual(fresh.forecast, forecast);
+        assert.notDeepEqual(fresh.rates, rates);
+        assert.equal(next.status, 200, sql + " " + path);
+        assert.deepEqual(next.rates, fresh.rates);
+        assert.equal((await ask(path, next.tag)).status, 304, path);
+      }
+    }
+  }
+
+  const tables = ["match_forecasts", "match_lineup_forecasts", "match_forecast_log"];
+  for (const table of tables) await owner.query("CREATE TEMP TABLE saved_" + table + " AS SELECT * FROM agg." + table + where);
+  try {
+    await owner.query("UPDATE core.matches SET status='in_play' WHERE id=" + match);
+    await changed("UPDATE agg.match_lineup_forecasts SET home_goals=1.28,away_goals=.82");
+    await owner.query("UPDATE core.matches SET status='suspended' WHERE id=" + match);
+    await changed("UPDATE agg.match_lineup_forecasts SET home_goals=1.45,away_goals=1.05");
+    await owner.query("DELETE FROM agg.match_forecasts" + where);
+    await owner.query("DELETE FROM agg.match_forecast_log" + where);
+    await changed("UPDATE agg.match_lineup_forecasts SET home_goals=1.7,away_goals=.92");
+    await owner.query("DELETE FROM agg.match_lineup_forecasts" + where);
+    await owner.query("INSERT INTO agg.match_forecast_log(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,rho," +
+      "home_elo,away_elo,home_form,away_form,model_version,kickoff_at,first_computed_at,computed_at) " +
+      "SELECT id,season_id,.5,.3,.2,1.411,.7,0,1500,1500,0,0,'log',now()+interval '1 hour',now(),now() FROM core.matches WHERE id=" + match);
+    await changed("UPDATE agg.match_forecast_log SET home_goals=1.02,away_goals=.45");
+    await owner.query("UPDATE core.matches SET status='not_started' WHERE id=" + match);
+    await owner.query("INSERT INTO agg.match_forecasts SELECT * FROM saved_match_forecasts");
+    await changed("UPDATE agg.match_forecasts SET home_goals=1.416,away_goals=1.416");
+  } finally {
+    await owner.query("UPDATE core.matches SET status='not_started' WHERE id=" + match);
+    for (const table of tables) {
+      await owner.query("DELETE FROM agg." + table + where);
+      await owner.query("INSERT INTO agg." + table + " SELECT * FROM saved_" + table);
+      await owner.query("DROP TABLE saved_" + table);
+    }
+  }
+});

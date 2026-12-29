@@ -507,13 +507,6 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         c2.fetch("/leagues")
         self.assertTrue(any(abs(w - 0.5) < 0.05 for w in p_waits), f"expected 0.5s shared wait, got {p_waits}")
 
-    def test_VAGUE2_6_urllib3_pooling_and_requirements(self):
-        import urllib3
-        from vega.pitchapi import PitchClient
-
-        c = PitchClient("pk_test_1234")
-        self.assertIsInstance(getattr(c, "_pool", None), urllib3.PoolManager)
-
     def test_VAGUE2_7_daily_steps_persisted_across_restart(self):
         from vega import award, lineup
         from vega.store import Store
@@ -1232,9 +1225,11 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         import threading
         from urllib.parse import urlparse as real_urlparse, urlsplit as real_urlsplit
         from vega import media
+        from vega.pitchapi import PitchClient
         from vega.sources import http as src_http
 
         flaky_hits = [0]
+        pitch_requests = []
 
         class KeepAliveHandler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -1255,8 +1250,12 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                         self.wfile.write(body)
                     except OSError:
                         pass
-                elif self.path == "/img":
-                    body = b"OKAY"
+                elif self.path in ("/img", "/leagues"):
+                    if self.path == "/leagues":
+                        pitch_requests.append(self.connection)
+                        body = b'{"data":[]}'
+                    else:
+                        body = b"OKAY"
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(body)))
                     self.send_header("Connection", "keep-alive")
@@ -1282,6 +1281,10 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
                         self.send_header("Connection", "keep-alive")
                         self.end_headers()
                         self.wfile.write(body)
+                elif self.path == "/refused":
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                 elif self.path == "/big":
                     body = b"B" * 4096
                     self.send_response(200)
@@ -1301,6 +1304,15 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
         orig_urlsplit = media.urlsplit
         orig_urlparse = src_http.urlparse
         try:
+            # VAGUE2-6. Two complete reads by the same client should use the same connection.
+            with mock.patch("vega.pitchapi.BASE_URL", f"http://127.0.0.1:{port}"), contextlib.closing(
+                PitchClient("pk_test_1234", interval=0, retries=0, timeout=5)
+            ) as client:
+                for _ in range(2):
+                    self.assertEqual(client.fetch("/leagues").data, [])
+                self.assertEqual(len(pitch_requests), 2)
+                self.assertIs(pitch_requests[0], pitch_requests[1])
+
             # Force scheme check to accept our local HTTP/1.1 keep-alive test server without altering pool URLs.
             media.allowed = lambda u: True
             media.urlsplit = lambda u: real_urlsplit(u)._replace(scheme="https")
@@ -1313,7 +1325,18 @@ class Vague2WorkerOptimisationsTest(unittest.TestCase):
 
             getter = src_http.json_getter(interval=0, retries=1, timeout=5, sleep=lambda _: None)
             getter.pool.connection_pool_kw["maxsize"] = 1
-            self.assertEqual(getter(f"http://127.0.0.1:{port}/flaky"), {"ok": True})
+            # Keep the actual HTTP errors alive until after the retry. Their
+            # file wrappers must close immediately even without collection.
+            errors = []
+            class ObservedError(src_http.HTTPError):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, **kwargs)
+                    errors.append(self)
+            with mock.patch.object(src_http, "HTTPError", ObservedError):
+                self.assertEqual(getter(f"http://127.0.0.1:{port}/flaky"), {"ok": True})
+                with self.assertRaisesRegex(src_http.SourceError, "HTTP_401"):
+                    getter(f"http://127.0.0.1:{port}/refused")
+            self.assertEqual([(e.code, e.closed) for e in errors], [(500, True), (401, True)])
             with self.assertRaises(src_http.SourceError):
                 getter(f"http://127.0.0.1:{port}/big", as_bytes=True, max_bytes=128)
             self.assertEqual(getter(f"http://127.0.0.1:{port}/img", as_bytes=True), b"OKAY")

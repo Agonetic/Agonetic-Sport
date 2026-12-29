@@ -2,8 +2,8 @@
 # Deploy the backend, from the repository root. The same steps run in
 # .github/workflows/deploy.yml (vega-v2-deploy role) and on a workstation:
 #
-#   aws login --profile statarena
-#   AWS_PROFILE=statarena PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
+#   aws login --profile agonetic
+#   AWS_PROFILE=agonetic PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
 #
 # Steps (FAILURE_MODES_OPTIMISATIONS.md GH157/GH158): the preflight (the account's, the roles' grants) and the Deploy's
 # own state (s3://<release bucket>/deploy/state.json, infra/aws/deploy_state.py: which run deploys, what it stopped);
@@ -412,13 +412,14 @@ account_preflight() {
 /vega/v2/resend-api-key re_[A-Za-z0-9_]+ optional SecureString
 PREREQUISITES
     # Payments: all four or none. Half of them would take a payment and never open the plan, or never send its e-mails.
+    # Resend's two may stand alone: they send the sign-in e-mails (backend/account/FAILURE_MODES.md, S14).
     payments=()
     for name in stripe-secret-key stripe-webhook-secret resend-api-key mail-from; do
       [ -n "$(ssm_value "/vega/v2/$name" "$([ "$name" = mail-from ] || echo decrypt)")" ] && payments+=("$name")
     done
-    case "${#payments[@]}" in
-      0|4) ;;
-      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none (backend/account/DEPLOYMENT.md, section 7)") ;;
+    case "${payments[*]-}" in
+      ""|"resend-api-key mail-from"|"stripe-secret-key stripe-webhook-secret resend-api-key mail-from") ;;
+      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none, or the last two alone (backend/account/DEPLOYMENT.md, section 7)") ;;
     esac
     value=$(ssm_value /vega/v2/mail-from); pattern='^[^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>$'
     [ -z "$value" ] || [[ $value =~ $pattern ]] || problems+=("/vega/v2/mail-from: malformed (SSM String, a name and an address: Agonetic Sport <hello@agonetic.com>)")
@@ -426,8 +427,8 @@ PREREQUISITES
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
     case "$status" in
       ""|CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE|IMPORT_ROLLBACK_COMPLETE) ;;
-      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
-      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile statarena --region us-east-2 --stack-name vega-v2-account)") ;;
+      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
+      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile agonetic --region us-east-2 --stack-name vega-v2-account)") ;;
       *) problems+=("stack vega-v2-account is $status: CloudFormation cannot update it now (backend/account/DEPLOYMENT.md, section 3)") ;;
     esac
   fi
@@ -1111,6 +1112,36 @@ if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = worker ]; then
     exit 1
   fi
 fi
+if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = alerts ]; then
+# --- Alerts (alerts.yaml here, alerts-edge.yaml in us-east-1; README, Alerts) ---
+# Read the addresses before any stack changes. Only an absent parameter or an explicit
+# empty list means no subscribers. A transient failure must leave the subscriptions alone.
+if call ssm get-parameter --name /vega/v2/alert-email --with-decryption --query Parameter.Value --output text; then
+  alert_emails=$AWS_OUT
+  AWS_OUT=
+  if [ "$alert_emails" = None ]; then
+    echo "deploy: SSM returned no value for the alert addresses" >&2
+    exit 1
+  fi
+elif [ "$AWS_CODE" = ParameterNotFound ]; then
+  alert_emails=
+else
+  echo "deploy: could not read alert addresses ($AWS_CODE)" >&2
+  exit 1
+fi
+alert_emails=${alert_emails//[[:space:]]/}
+IFS=, read -r alert_email alert_email2 alert_more <<<"$alert_emails" || true
+if [ -n "$alert_email" ]; then
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::add-mask::$alert_email"
+    [ -n "$alert_email2" ] && echo "::add-mask::$alert_email2"
+  fi
+  [ -n "$alert_more" ] && echo "alerts: /vega/v2/alert-email holds more than two addresses: the first two are subscribed (README, Alerts)"
+else
+  alert_email2=
+  echo "alerts: no SSM parameter /vega/v2/alert-email: the alarms notify a topic with no e-mail subscription (README, Alerts)"
+fi
+fi
 # A partial run changes its own stacks alone: their operations in progress are the ones it awaits.
 case "$COMPONENTS" in
   worker) STACKS="vega-v2-worker:$AWS_REGION" ;;
@@ -1123,10 +1154,21 @@ if [ -n "$WORKER_STACK" ]; then
   call cloudformation describe-stacks --stack-name vega-v2-worker --query 'Stacks[0].Parameters[].ParameterKey' --output text ||
     { echo "deploy: the stack vega-v2-worker could not be read ($AWS_CODE): nothing is changed" >&2; exit 1; }
   WORKER_KEYS=$AWS_OUT
-  CUR_IMAGE=$(worker_param ImageTag) CUR_COUNT=$(worker_param DesiredCount) CUR_BACKFILL=$(worker_param BackfillDesiredCount)
-  CUR_SECRETS=$(worker_param SecretsRevision) CUR_DIGEST=$(worker_param TemplateDigest)
+  # Each assignment must fail separately under set -e. A later successful read
+  # would otherwise mask an earlier failure and could restart a paused service.
+  CUR_IMAGE=$(worker_param ImageTag)
+  CUR_COUNT=$(worker_param DesiredCount)
+  CUR_BACKFILL=$(worker_param BackfillDesiredCount)
+  if ! [[ $CUR_COUNT =~ ^[01]$ && $CUR_BACKFILL =~ ^[01]$ ]]; then
+    echo "deploy: could not establish the worker and backfill counts" >&2
+    exit 1
+  fi
+  CUR_SECRETS=$(worker_param SecretsRevision)
+  CUR_DIGEST=$(worker_param TemplateDigest)
   if [ "$COMPONENTS" = all ]; then
-    CUR_TASK_IMAGE=$(worker_param TaskImageTag) CUR_ACCOUNT=$(worker_param Account) CUR_PANNA=$(worker_param Panna)
+    CUR_TASK_IMAGE=$(worker_param TaskImageTag)
+    CUR_ACCOUNT=$(worker_param Account)
+    CUR_PANNA=$(worker_param Panna)
     if worker_has_param PannaScheduleState; then
       CUR_PANNA_SCHEDULE=$(worker_param PannaScheduleState)
     fi
@@ -2280,7 +2322,7 @@ sys.exit(0 if (cur_max > (old_stopped + 65.0) or (now_ep - cur_min) >= 120.0) el
   fi
 }
 deploy_api_pkg_and_waf() {
-  local out_dir=$1 zip local_key waf_mode waf_probes local_acl
+  local out_dir=$1 zip local_key waf_mode waf_probes site_origin local_acl
   echo "== 7. Read API package"
   if zip=$(prebuilt_package api); then
     echo "read API package $(basename "$zip"): reused from CI artifact"
@@ -2303,7 +2345,8 @@ deploy_api_pkg_and_waf() {
     echo "== 7b. Web ACL of the distribution (us-east-1, mode ${WAF_MODE:-kept}, probes ${WAF_PROBES:-kept})"
     waf_mode=(); [ -n "${WAF_MODE:-}" ] && waf_mode=(Mode="$WAF_MODE")
     waf_probes=(); [ -n "${WAF_PROBES:-}" ] && waf_probes=(ProbeRules="$WAF_PROBES")
-    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
+    site_origin=$(ssm_value /vega/v2/site-origins); site_origin=${site_origin%%,*}
+    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${site_origin:+SiteOrigin="$site_origin"} ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
     local_acl=$(aws cloudformation describe-stacks --region us-east-1 --stack-name vega-v2-waf \
       --query "Stacks[0].Outputs[?OutputKey=='WebAclArn'].OutputValue" --output text)
   fi
@@ -2379,26 +2422,8 @@ if [ "$COMPONENTS" = all ] && [ "${IMPORT_ARCHIVES:-false}" = true ] && [ -n "$A
 fi
 if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = alerts ]; then
 if [ "$COMPONENTS" = alerts ]; then set_state deployed.alerts=dirty; fi
-# --- Alerts (alerts.yaml here, alerts-edge.yaml in us-east-1; README, Alerts) ---
-# After the read API stack: the edge stack names its distribution. The addresses are never
-# in the repository: SSM /vega/v2/alert-email, set once by the account owner, one address
-# or two separated by a comma (two people run the service). Without it the topics have no
-# subscription and the deploy goes on.
+# After the read API stack, which supplies the distribution to watch.
 hold_state
-alert_emails=$(aws ssm get-parameter --name /vega/v2/alert-email --with-decryption --query Parameter.Value --output text 2>/dev/null || true)
-[ "$alert_emails" = None ] && alert_emails=
-alert_emails=${alert_emails//[[:space:]]/}
-IFS=, read -r alert_email alert_email2 alert_more <<<"$alert_emails" || true
-if [ -n "$alert_email" ]; then
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    echo "::add-mask::$alert_email"
-    [ -n "$alert_email2" ] && echo "::add-mask::$alert_email2"
-  fi
-  [ -n "$alert_more" ] && echo "alerts: /vega/v2/alert-email holds more than two addresses: the first two are subscribed (README, Alerts)"
-else
-  alert_email2=
-  echo "alerts: no SSM parameter /vega/v2/alert-email: the alarms notify a topic with no e-mail subscription (README, Alerts)"
-fi
 watch_worker=true; [ "$COUNT" = 0 ] && watch_worker=false
 watch_backfill=true; [ "$BACKFILL" = 0 ] && watch_backfill=false
 watch_live=false; [ -n "${LIVE_PROVIDER:-}" ] && watch_live=true
@@ -2486,8 +2511,14 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
   stripe_key=$(ssm_value /vega/v2/stripe-secret-key decrypt)
   stripe_hook=$(ssm_value /vega/v2/stripe-webhook-secret decrypt)
   resend_key=$(ssm_value /vega/v2/resend-api-key decrypt)
+  if [ -n "$resend_key" ]; then
+    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$resend_key"
+    echo "account: sign-in e-mails ready (POST /account/auth-mail)"
+  else
+    echo "account: no SSM parameter /vega/v2/resend-api-key: POST /account/auth-mail answers 503 MAIL_UNAVAILABLE"
+  fi
   if [ -n "$stripe_key" ]; then
-    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook" "$resend_key"
+    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook"
     case "$stripe_key" in ?k_test_*) echo "account: payments open in Stripe's test mode" ;; *) echo "account: payments open" ;; esac
   else
     echo "account: no SSM parameter /vega/v2/stripe-secret-key: payments answer 503 PAYMENTS_UNAVAILABLE"

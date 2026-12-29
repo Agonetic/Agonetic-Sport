@@ -31,11 +31,15 @@ RHO = -0.06  # of the grid the prices are read on
 WARM_UP = timedelta(days=14)
 END = datetime(2027, 7, 1, tzinfo=timezone.utc)
 
-# Every forecast kept of the editions whose prices are read, with its match and the prices read before the kick-off.
-READ = """
+# A reschedule or an identity correction invalidates a price, even when the
+# match id stays. An unverified price cannot admit an entire edition either.
+OWNED = """o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
+  AND o.quoted_edition_id = m.competition_season_id AND o.quoted_home_id = m.home_team_id
+  AND o.quoted_away_id = m.away_team_id AND o.quoted_kickoff_at = m.kickoff_at"""
+READ = f"""
 WITH priced AS (
   SELECT DISTINCT m.season_id, m.competition_season_id
-  FROM core.market_odds o JOIN core.matches m ON m.id = o.match_id AND m.season_id = o.season_id
+  FROM core.market_odds o JOIN core.matches m ON {OWNED}
 )
 SELECT cs.competition_id AS league, m.kickoff_at AS kickoff, m.home_team_id AS home, m.away_team_id AS away,
   m.status = 'finished' AS finished, coalesce(m.home_score_90, m.home_score) AS home_score,
@@ -46,7 +50,7 @@ FROM priced p
 JOIN core.competition_seasons cs ON cs.id = p.competition_season_id
 JOIN core.matches m ON m.competition_season_id = p.competition_season_id AND m.season_id = p.season_id
 JOIN agg.match_forecast_log f ON f.match_id = m.id AND f.season_id = m.season_id AND f.computed_at < m.kickoff_at
-LEFT JOIN core.market_odds o ON o.match_id = m.id AND o.season_id = m.season_id AND o.fetched_at < m.kickoff_at
+LEFT JOIN core.market_odds o ON {OWNED}
 ORDER BY m.kickoff_at, m.id"""
 
 

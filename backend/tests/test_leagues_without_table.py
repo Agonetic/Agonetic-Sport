@@ -278,10 +278,14 @@ class Refused(CopyBase):
     def test_02_a_match_opta_moved_is_one_match(self):
         day = str(date.fromisoformat(OPTA[0]) + timedelta(days=1))
         found = self.by_opta(OPTA, day)
-        self.assertEqual(self.read([(day, *g[1:3], (2, 1)) if g == OPTA else g for g in CALENDAR]), [])
+        games = [(day, *g[1:3], (2, 1)) if g == OPTA else g for g in CALENDAR]
+        self.assertEqual(self.read(games), [])
         self.assertEqual(self.row(found), (self.opta, day, "finished", 2, 1, "opta"))
         self.whole({OPTA[:3]: day})
         self.assertEqual(self.one("SELECT count(*) FROM core.matches"), len(CALENDAR) + 12)  # Ludo's twelve, twice
+        first = self.state()
+        self.assertEqual(self.read(games), [])
+        self.assertEqual(self.state(), first)
 
     def test_02_a_match_opta_moved_to_the_spring_and_the_file_not_yet(self):
         day = str(date.fromisoformat(OPTA[0]) + timedelta(days=160))
@@ -370,15 +374,6 @@ class Refused(CopyBase):
         self.assertEqual(self.read(), [])
         self.whole()
 
-    def test_07_the_same_file_again_writes_nothing(self):
-        day = str(date.fromisoformat(OPTA[0]) + timedelta(days=1))
-        self.by_opta(OPTA, day)
-        games = [(day, *g[1:3], (2, 1)) if g == OPTA else g for g in self.without(OPTA_PLAYED)]
-        self.read(games)
-        first = self.state()
-        self.assertEqual(self.read(games), [])
-        self.assertEqual(self.state(), first)
-
     def test_08_two_meetings_on_the_same_ground_are_two_matches(self):
         again = (str(date.fromisoformat(OPTA_PLAYED[0]) + timedelta(days=154)), *OPTA_PLAYED[1:3], None)
         self.db.execute("DELETE FROM core.provider_ids WHERE provider = 'opta' AND entity_type = 'match' AND entity_id = %s", (self.stored(*OPTA_PLAYED[:3]),))
@@ -466,6 +461,134 @@ class Tables(Base):
     def run_scope(self, body=None, now=NOW):
         with self.db.transaction():
             return sportscore.run(self.db, lambda url: body or self.widget(), "standings:" + KEY, now)
+
+    def test_complete_table_rejects_bad_goals_even_when_the_errors_cancel(self):
+        edition = self.seed()
+        self.assertEqual(self.run_scope(), (4, 0))
+
+        def state():
+            return self.db.execute("""SELECT team_id, goals_for, goals_against, points, as_of, xmin::text
+                                      FROM core.standings_official WHERE competition_season_id=%s ORDER BY 1""", (edition,)).fetchall()
+
+        before = state()
+        for balanced in (False, True):
+            with self.subTest(balanced):
+                body = self.widget()
+                rows = body["tables"][0]["rows"]
+                rows[1]["ga"] += 400 if not balanced else 1
+                if balanced:
+                    rows[3]["gf"] += 1
+                with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+                    self.run_scope(body, NOW + timedelta(hours=1))
+                self.assertEqual(state(), before)
+        # A corrected result attests both changed goal counts. Points need not equal three per win.
+        self.db.execute("""UPDATE core.matches SET home_score=2 WHERE competition_season_id=%s
+                           AND home_team_id=%s AND away_team_id=%s""", (edition, *self.ids[:2]))
+        body = self.widget()
+        a, b, *_ = body["tables"][0]["rows"]
+        a.update(gf=4, pts=8)
+        b.update(ga=2)
+        self.assertEqual(self.run_scope(body, NOW + timedelta(hours=2)), (4, 0))
+        self.assertEqual(state()[0][1:4], (4, 0, 8))
+        self.assertEqual(self.run_scope(body, NOW + timedelta(hours=3)), (0, 0))
+
+    def test_full_goal_counts_when_optional_outcomes_are_omitted(self):
+        self.seed()
+        body = self.widget()
+        rows = body["tables"][0]["rows"]
+        for row in rows:
+            for field in ("w", "d", "l"):
+                row.pop(field)
+        self.assertEqual(self.run_scope(body), (4, 0))
+        rows[1]["ga"] += 400
+        with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+            self.run_scope(body, NOW + timedelta(hours=1))
+
+    def test_complementary_groups_include_carry_over_once(self):
+        edition = self.seed()
+        rnd = self.one("INSERT INTO core.rounds(competition_season_id, name, stage) VALUES (%s, 'Split', 'playoff') RETURNING id", edition)
+        for h, a in ((0, 1), (2, 3)):
+            mid = self.match(edition, str((NOW - timedelta(days=1)).date()), self.ids[h], self.ids[a], (1, 0), f"extra-{h}")
+            self.db.execute("UPDATE core.matches SET round_id=%s WHERE id=%s", (rnd, mid))
+        body = self.widget()
+        rows = body["tables"][0]["rows"]
+        for n, row in enumerate(rows):
+            row["promo_name"] = "Title Playoffs" if n < 2 else "Relegation Playoffs"
+        final = [dict(row, p=row["p"]+1, w=row["w"]+int(i%2 == 0), l=row["l"]+i%2,
+                      gf=row["gf"]+int(i%2 == 0), ga=row["ga"]+i%2, pts=row["pts"]+3*int(i%2 == 0))
+                 for i, row in enumerate(rows)]
+        body["tables"].extend([{"rows": final[:2]}, {"rows": final[2:]}])
+        self.assertEqual(self.run_scope(body), (8, 0))  # neither group balances on its own
+        final[0]["ga"] += 400
+        with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+            self.run_scope(body, NOW + timedelta(hours=1))
+        final[0]["ga"] -= 399
+        final[2]["gf"] += 1
+        with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+            self.run_scope(body, NOW + timedelta(hours=2))
+        self.assertEqual(self.one("SELECT max(goals_against) FROM core.standings_official WHERE competition_season_id=%s", edition), 4)
+        # In a split starting at zero, only the two new games form the comparison.
+        split = [dict(row, p=1, w=int(i % 2 == 0), l=i % 2, gf=int(i % 2 == 0), ga=i % 2,
+                      pts=3 * int(i % 2 == 0)) for i, row in enumerate(rows)]
+        body["tables"][1]["rows"], body["tables"][2]["rows"] = split[:2], split[2:]
+        split[1]["ga"] += 1
+        split[0]["gf"] += 1
+        # A separate first observation, as regulations can differ between seasons.
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("DELETE FROM core.standings_official WHERE competition_season_id=%s", (edition,))
+            with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+                self.run_scope(body, NOW + timedelta(hours=3))
+            split[1]["ga"] -= 1
+            split[0]["gf"] -= 1
+            self.assertEqual(self.run_scope(body, NOW + timedelta(hours=4)), (8, 0))
+
+
+    def test_named_groups_with_a_repeated_whole_league_do_not_hide_corrupt_goals(self):
+        self.seed()
+        body = self.widget()
+        self.assertEqual(self.run_scope(body), (4, 0))
+        first = body["tables"][0]
+        first["group"] = "League"
+        # Both subgroups contain the regular games. Neither balances in isolation.
+        rows = [dict(row) for row in first["rows"]]
+        body["tables"].extend([{"group": "Champion Additional", "rows": rows[:2]},
+                               {"group": "Relegation Play-Off", "rows": rows[2:]}])
+        self.assertEqual(self.run_scope(body, NOW + timedelta(minutes=10)), (8, 0))
+        rows[0]["ga"] += 400
+        with self.assertRaisesRegex(SourceError, "INCONSISTENT_GOALS"):
+            self.run_scope(body, NOW + timedelta(hours=1))
+
+    def test_official_counts_ahead_identify_the_stale_game_without_inventing_a_result(self):
+        edition = self.seed(games=5)
+        home, away = self.ids[1:3]
+        mid = self.one("""SELECT id FROM core.matches WHERE competition_season_id=%s
+                          AND home_team_id=%s AND away_team_id=%s""", edition, home, away)
+
+        def diagnostics():
+            return self.db.execute("""SELECT message FROM ops.parse_failures WHERE competition_season_id=%s
+                                       AND error_code='CALENDAR_BEHIND' ORDER BY id""", (edition,)).fetchall()
+
+        self.assertEqual(self.run_scope(), (4, 0))
+        self.assertEqual(self.run_scope(now=NOW + timedelta(hours=1)), (0, 0))
+        self.assertEqual(len(diagnostics()), 1)
+        message = diagnostics()[0][0]
+        for text in (f"{home}:3/2", f"{away}:3/2", f"stale={mid}"):
+            self.assertIn(text, message)
+        self.assertEqual(self.one("SELECT status FROM core.matches WHERE id=%s", mid), "not_started")
+        self.assertEqual(self.one("SELECT count(*) FROM core.standings_official WHERE competition_season_id=%s", edition), 4)
+        self.db.execute("UPDATE core.matches SET kickoff_at=%s WHERE id=%s", (NOW + timedelta(days=5), mid))
+        self.run_scope(now=NOW + timedelta(hours=2))
+        self.assertNotIn(f"stale={mid}", diagnostics()[-1][0])
+        self.db.execute("UPDATE core.matches SET kickoff_at=NULL, status='awarded' WHERE id=%s", (mid,))
+        self.run_scope(now=NOW + timedelta(hours=3))
+        self.assertIn(f"awarded={mid}", diagnostics()[-1][0])
+        n = len(diagnostics())
+        self.db.execute("UPDATE core.matches SET home_score=1, away_score=0 WHERE id=%s", (mid,))
+        self.run_scope(now=NOW + timedelta(hours=4))
+        self.assertEqual(len(diagnostics()), n, "a scored award explains the apparent gap")
+        self.db.execute("UPDATE core.matches SET status='finished', home_score=1, away_score=0 WHERE id=%s", (mid,))
+        self.run_scope(now=NOW + timedelta(hours=5))
+        self.assertEqual(len(diagnostics()), n)
 
     def test_a1_a3_a4_an_opta_league_gets_its_official_table(self):
         edition = self.seed()

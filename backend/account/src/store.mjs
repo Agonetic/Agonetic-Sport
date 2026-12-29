@@ -49,6 +49,8 @@ const COMMANDS = {
   putPreferences: { required: ["preferences"], optional: ["ifMatch"] },
   export: { required: [], optional: [] },
   erase: { required: [], optional: [] },
+  beginWithdrawal: { required: ["customerId", "ids", "at"], optional: [] },
+  recordWithdrawalAmount: { required: ["customerId", "subscriptionId", "currency", "paid", "due"], optional: ["refused"] },
   getCustomer: { required: [], optional: [] },
   saveCustomer: { required: ["customerId"], optional: [] },
   recordSubscription: { required: ["customerId", "subscription"], optional: [] },
@@ -75,6 +77,18 @@ function checked(command) {
   if (required.some((field) => command[field] === undefined)) return null;
   if (typeof command.accountId !== "string" || !ACCOUNT_ID.test(command.accountId)) return null;
   if (required.includes("customerId") && !CUSTOMER_ID.test(command.customerId)) return null;
+  if (command.command === "beginWithdrawal") {
+    const { ids, at } = command;
+    if (!Array.isArray(ids) || !ids.every((key) => typeof key === "string" && /^sub_[A-Za-z0-9]{1,64}$/.test(key))
+      || new Set(ids).size !== ids.length || !Number.isSafeInteger(at) || at < 1) return null;
+  }
+  if (command.command === "recordWithdrawalAmount") {
+    if (Object.hasOwn(command, "refused") && command.refused !== true) return null;
+    const { subscriptionId, currency, paid, due } = command;
+    if (typeof subscriptionId !== "string" || !/^sub_[A-Za-z0-9]{1,64}$/.test(subscriptionId)
+      || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)
+      || !Number.isSafeInteger(paid) || !Number.isSafeInteger(due) || due < 0 || due > paid) return null;
+  }
   if (Object.hasOwn(command, "ifMatch") && !(Number.isSafeInteger(command.ifMatch) && command.ifMatch >= 1)) return null;
   return command;
 }
@@ -102,6 +116,9 @@ async function exportOf(client, id) {
   ).rows[0];
   const grant = (await client.query("SELECT level, reason, granted_at FROM account.grants WHERE account_id = $1", [id])).rows[0];
   const customer = (await client.query("SELECT customer_id, created_at FROM account.stripe_customers WHERE account_id = $1", [id])).rows[0];
+  const withdrawals = (await client.query(
+    "SELECT subscription_id, requested_at, paid, due, currency, refused FROM account.withdrawals WHERE account_id=$1 ORDER BY created_at, ordinal", [id],
+  )).rows;
   const subscriptions = (
     await client.query(
       "SELECT subscription_id, level, status, current_period_end, cancel_at_period_end, access_until, billed_amount, billed_interval, next_level, next_amount, next_interval, event_created, updated_at FROM account.subscriptions WHERE account_id = $1 ORDER BY subscription_id",
@@ -124,6 +141,11 @@ async function exportOf(client, id) {
     preferences: await readDocument(client, id),
     stripe: {
       customer: customer ? { customerId: customer.customer_id, createdAt: iso(customer.created_at) } : null,
+      ...(withdrawals.length && { withdrawals: withdrawals.map((w) => ({
+        subscriptionId: w.subscription_id, requestedAt: new Date(Number(w.requested_at) * 1000).toISOString(),
+        ...(w.refused && { refused: true }),
+        ...(w.paid != null && { paid: Number(w.paid), due: Number(w.due), currency: w.currency }),
+      })) }),
       subscriptions: subscriptions.map((s) => ({
         subscriptionId: s.subscription_id,
         level: s.level,
@@ -370,6 +392,50 @@ export function createStore({ pool, hooks = {} }) {
         // Another customer took the place of one Stripe no longer knows (test, then live): its subscriptions go with it.
         if (rowCount) await client.query("DELETE FROM account.subscriptions WHERE account_id = $1", [id]);
         return { customerId };
+      }, { write: true }),
+    // Save the complete declaration before refunding even one payment. Retries
+    // see only the contracts still running, sometimes none. The account lock
+    // makes concurrent first calls agree on the date and membership.
+    beginWithdrawal: (id, { customerId, ids, at }) =>
+      transaction(id, async (client) => {
+        if (!(await client.query("SELECT 1 FROM account.stripe_customers WHERE account_id=$1 AND customer_id=$2", [id, customerId])).rowCount)
+          throw new Refusal("INVALID_COMMAND", "customer changed");
+        const { rows } = await client.query(
+          `SELECT subscription_id, requested_at, refused FROM account.withdrawals
+           WHERE statement_id = (SELECT statement_id FROM account.withdrawals
+             WHERE account_id=$1 AND customer_id=$2 AND (cardinality($3::text[])=0 OR subscription_id=ANY($3))
+             ORDER BY created_at DESC LIMIT 1) ORDER BY ordinal`,
+          [id, customerId, ids],
+        );
+        if (rows.length) {
+          const saved = rows.map((r) => r.subscription_id);
+          if (!ids.every((key) => saved.includes(key))) throw new Refusal("INVALID_COMMAND", "inconsistent withdrawal");
+          const refused = rows.filter((r) => r.refused).map((r) => r.subscription_id);
+          return { ids: saved, at: Number(rows[0].requested_at), ...(refused.length && { refused }) };
+        }
+        if (!ids.length) return null;
+        await client.query(
+          `WITH statement AS (SELECT gen_random_uuid() AS id)
+           INSERT INTO account.withdrawals(account_id, customer_id, subscription_id, statement_id, requested_at, ordinal)
+           SELECT $1, $2, s.key, statement.id, $4, s.n
+           FROM unnest($3::text[]) WITH ORDINALITY AS s(key, n) CROSS JOIN statement`, [id, customerId, ids, at]);
+        return { ids, at };
+      }, { write: true }),
+    // Never replace a recorded sum with the smaller one of an incomplete
+    // invoice history. Concurrent retries read the first writer's amounts.
+    recordWithdrawalAmount: (id, { customerId, subscriptionId, paid, due, currency, refused = false }) =>
+      transaction(id, async (client) => {
+        const values = [id, customerId, subscriptionId, paid, due, currency];
+        const saved = await client.query(
+          `UPDATE account.withdrawals w SET paid=$4, due=$5, currency=$6, refused=$7
+           WHERE w.account_id=$1 AND w.customer_id=$2 AND w.subscription_id=$3
+             AND ((NOT $7 AND w.paid IS NULL) OR ($7 AND NOT w.refused AND w.paid=$4 AND w.due=$5 AND w.currency=$6))
+             AND EXISTS (SELECT 1 FROM account.stripe_customers c WHERE c.account_id=w.account_id AND c.customer_id=w.customer_id)
+           RETURNING refused`, [...values, refused]);
+        const kept = saved.rowCount ? saved : await client.query(
+          `SELECT refused FROM account.withdrawals w JOIN account.stripe_customers c USING (account_id, customer_id)
+           WHERE w.account_id=$1 AND w.customer_id=$2 AND w.subscription_id=$3 AND w.paid=$4 AND w.due=$5 AND w.currency=$6`, values);
+        return { matches: Boolean(kept.rowCount), ...(kept.rows[0]?.refused && { refused: true }) };
       }, { write: true }),
     // A subscription as Stripe describes it at `readAt`; one read earlier never replaces it (sql/001). What sql/005
     // added is written beside, over the same reading.

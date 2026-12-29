@@ -1,11 +1,12 @@
+import { shotOnTarget } from "./match-shots.js";
+
 export function shotOutcome(s) {
   if (s.isOwnGoal) return "Contre son camp";
   if (s.isGoal) return "But";
   if (s.isBlocked || ["BlockedShot", "Blocked"].includes(s.type))
     return "Bloqué";
   if (s.type === "Post" || s.type === "post") return "Poteau";
-  if (s.isOnTarget === true || s.type === "AttemptSaved")
-    return "Cadré sans but";
+  if (shotOnTarget(s)) return "Cadré sans but";
   if (["miss", "Miss", "MissedShots", "MissedShot"].includes(s.type))
     return "Non cadré";
   return "Résultat inconnu";
@@ -92,13 +93,9 @@ export function strikeQuality(shots) {
     onTarget = 0;
   for (const shot of shots || []) {
     if (!shot || shot.isOwnGoal || !Number.isFinite(shot.xg)) continue;
-    const framed = shot.isGoal === true || shot.isOnTarget === true;
-    if (framed && !Number.isFinite(shot.xgot)) continue;
-    const after = framed
-      ? shot.xgot
-      : Number.isFinite(shot.xgot)
-        ? shot.xgot
-        : 0;
+    const framed = shotOnTarget(shot);
+    if (framed !== false && !Number.isFinite(shot.xgot)) continue;
+    const after = framed === false ? 0 : shot.xgot;
     value += after - shot.xg;
     counted++;
     // The source also marks a blocked shot as on target, with an xGOT of 0: it never reached the goal.

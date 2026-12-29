@@ -34,7 +34,7 @@ function usePreviewReads(match) {
   useUpcomingAbsences(match);
   // Nothing waits for these two: their blocks are lower in the preview, or in its own code's next piece.
   useMatchWinProbability(match.id);
-  useMatchOdds(match.id, isUpcomingForOdds(match));
+  useMatchOdds(match, isUpcomingForOdds(match));
   return {
     forecast: useResourceState(forecastKey(match.id)),
     context: useMatchContext(match),

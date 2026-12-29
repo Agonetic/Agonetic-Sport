@@ -379,6 +379,7 @@ export default {
   "calendar.canceled": "Отменён",
   "calendar.abandoned": "Прерван",
   "calendar.suspended": "Приостановлен",
+  "calendar.withoutResult": "Нет результата",
   "calendar.awarded": "Тех. победа",
   "calendar.tbd": "Уточняется",
   "calendar.timeTbd": "Время уточняется",
@@ -966,6 +967,10 @@ export default {
   "account.cancel": "Отмена",
   "account.signOutAnyway": "Всё равно выйти",
   "research.defaultList": "Моя подборка",
+  "research.listFull":
+    "Избранное не добавлено. Список заполнен. Выберите другой список или удалите одну из записей.",
+  "research.listsFull":
+    "Достигнут лимит списков. Выберите существующий список или удалите один из них.",
   "research.storageUnavailable":
     "Локальное хранилище недоступно. Ваши поиски сохранятся в этой вкладке.",
   "research.compareMax4": "В сравнении уже выбрано четыре игрока или сезона.",

@@ -4,6 +4,7 @@ import {
   evictSessionForAuthRequest,
   neonAuth,
 } from "../../../../src/server/neon-auth.js";
+import { withMailLanguage } from "../../../../src/server/auth-language.js";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,9 @@ function handle(method) {
     evictSessionForAuthRequest(request);
     let response = null;
     try {
-      response = await auth.handler()[method](request, context);
+      response = await auth
+        .handler()
+        [method](withMailLanguage(request), context);
       response.headers.set("cache-control", "no-store");
       return response;
     } finally {

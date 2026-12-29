@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Afgelast",
   "calendar.abandoned": "Gestaakt",
   "calendar.suspended": "Gestaakt",
+  "calendar.withoutResult": "Geen uitslag",
   "calendar.awarded": "Toegekend",
   "calendar.tbd": "Nog onbekend",
   "calendar.timeTbd": "Aanvang nog onbekend",
@@ -961,6 +962,10 @@ export default {
   "account.cancel": "Annuleren",
   "account.signOutAnyway": "Toch uitloggen",
   "research.defaultList": "Mijn selectie",
+  "research.listFull":
+    "Favoriet niet toegevoegd. Deze lijst is vol. Kies een andere lijst of verwijder een favoriet.",
+  "research.listsFull":
+    "Je hebt het maximumaantal lijsten bereikt. Gebruik een bestaande lijst of verwijder er een.",
   "research.storageUnavailable":
     "Lokale opslag niet beschikbaar. Je zoekopdrachten blijven bruikbaar in dit tabblad.",
   "research.compareMax4": "De vergelijking bevat al vier spelers of seizoenen.",

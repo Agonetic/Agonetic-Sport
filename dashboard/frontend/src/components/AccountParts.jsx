@@ -456,6 +456,8 @@ export function useAccountPage() {
   const f = useFootballData();
   const sync = accountSyncOn();
   const [leaving, setLeaving] = useState(false);
+  // A tab change remounts the controls, but it does not cancel a request already sent.
+  const [deletionError, setDeletionError] = useState("");
   const [unsaved, setUnsaved] = useState(false);
   const [theme, chooseTheme] = useTheme();
   // The same loaded stores as PreferencesSync. Research already validates each list on read and update.
@@ -551,6 +553,8 @@ export function useAccountPage() {
     leave,
     keep: () => setUnsaved(false),
     setLeaving,
+    deletionError,
+    setDeletionError,
   };
 }
 
@@ -825,35 +829,37 @@ export function DeleteAction({
   buttonClassName = "account-button account-button-danger",
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const {
+    leaving: busy,
+    deletionError: error,
+    setDeletionError: setError,
+  } = page;
 
   async function erase(event) {
     event.preventDefault();
     if (typed.trim().toUpperCase() !== CONFIRM || busy) return;
-    setBusy(true);
     setError("");
     page.setLeaving(true);
     const out = await eraseAccount();
-    // The page says it in the account's place (views/AccountPage.jsx), which is much shorter.
-    if (out.ok) {
-      window.scrollTo(0, 0);
-      return page.setLeaving("erased");
-    }
+    if (out.ok) return router.replace("/");
     page.setLeaving(false);
-    setBusy(false);
     setError(localizeDeletionError(out.error, t));
   }
 
-  if (!open)
+  if (!open && !error)
     return (
       <div className={`account-action ${className}`.trim()}>
         <button
           className={buttonClassName}
+          disabled={busy}
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            router.prefetch("/"); // where the deletion ends
+            setOpen(true);
+          }}
         >
           <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
           <span>{t("account.deleteAccount")}</span>
@@ -861,48 +867,49 @@ export function DeleteAction({
       </div>
     );
 
+  const prompt = t("account.deleteConfirmPrompt", { word: CONFIRM });
   return (
     <form
-      className={`account-action account-form account-form-danger ${className}`.trim()}
+      className={`account-action account-erase ${className}`.trim()}
       onSubmit={erase}
+      aria-busy={busy}
     >
-      <label className="signin-field">
-        <span>{t("account.deleteConfirmPrompt", { word: CONFIRM })}</span>
-        <input
-          name="confirm"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck="false"
-          autoFocus
-          value={typed}
-          onChange={(event) => setTyped(event.target.value)}
-        />
-      </label>
+      <input
+        name="confirm"
+        disabled={busy}
+        aria-label={prompt}
+        placeholder={prompt}
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck="false"
+        autoFocus
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+      />
+      <button
+        className="account-btn-outline"
+        disabled={busy}
+        type="button"
+        onClick={() => {
+          setOpen(false);
+          setTyped("");
+          setError("");
+        }}
+      >
+        {t("account.cancel")}
+      </button>
+      <button
+        className="account-button account-button-danger"
+        type="submit"
+        disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
+      >
+        {t("account.deletePermanent")}
+      </button>
       {error && (
         <p className="account-error" role="alert">
           {error}
         </p>
       )}
-      <span className="account-actions">
-        <button
-          className="account-btn-ghost"
-          type="button"
-          onClick={() => {
-            setOpen(false);
-            setTyped("");
-            setError("");
-          }}
-        >
-          {t("account.cancel")}
-        </button>
-        <button
-          className="account-button account-button-danger"
-          type="submit"
-          disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
-        >
-          {t("account.deletePermanent")}
-        </button>
-      </span>
     </form>
   );
 }

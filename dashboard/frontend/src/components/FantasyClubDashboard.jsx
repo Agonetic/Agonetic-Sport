@@ -82,6 +82,41 @@ import FantasyHistoryPane from "./fantasy/FantasyHistoryPane.jsx";
 import FantasyLeaguePane from "./fantasy/FantasyLeaguePane.jsx";
 import FantasyUpgradeDrawer from "./fantasy/FantasyUpgradeDrawer.jsx";
 
+// A Fantrax squad can span leagues. Resolve its clubs in bounded batches
+// instead of applying the provider's example league to the whole squad.
+async function fantasyFixtures(league, teams, season, signal) {
+  const leagues = new Set();
+  if (league) leagues.add(league);
+  else {
+    for (let i = 0; i < teams.length; i += 8) {
+      const ids = teams.slice(i, i + 8);
+      const result = await fetchApiJson(
+        "/api/scouting/routes?" + new URLSearchParams({ team: ids.join(",") }),
+        { signal },
+      );
+      const routes = (result.data ?? result).clubRoutes;
+      for (const id of ids) {
+        const choices = routes?.[id]?.[season];
+        if (choices?.length !== 1)
+          throw new Error("Unresolved fantasy calendar");
+        leagues.add(choices[0]);
+      }
+    }
+  }
+  const matches = [];
+  for (const id of leagues) {
+    const result = await fetchApiJson(
+      "/api/fixtures/season?" +
+        new URLSearchParams({ league: id, season, detail: "nav" }),
+      { signal },
+    );
+    const games = result.matches ?? result.data?.matches;
+    if (!Array.isArray(games)) throw new Error("Missing fantasy calendar");
+    for (const game of games) matches.push({ ...game, leagueId: id });
+  }
+  return matches;
+}
+
 const TAB_IDS = ["squad", "planner", "live", "history", "league"];
 
 const METRIC_LABELS = {
@@ -380,28 +415,28 @@ export default function FantasyClubDashboard() {
   const leagueIdForFixtures = hasPublishedLeague
     ? active?.provider?.leagueId || ""
     : "";
+  const byClub = active?.providerId === "fantrax" && mountedTabs.has("live");
   const needsSeasonFixtures = Boolean(
-    active && leagueIdForFixtures && f.season,
+    active &&
+    f.season &&
+    (leagueIdForFixtures || (byClub && activeTeamIds.length)),
   );
   const fixturesRes = useResource(
-    `fantasy-fixtures:${leagueIdForFixtures}:${f.season || ""}`,
-    () =>
-      fetchApiJson(
-        "/api/fixtures/season?" +
-          new URLSearchParams({
-            league: leagueIdForFixtures,
-            season: f.season || "",
-            detail: "nav",
-          }),
-      ).catch(() => null),
+    `fantasy-fixtures:${leagueIdForFixtures || activeTeamIds.join(",")}:${f.season || ""}`,
+    ({ signal }) =>
+      fantasyFixtures(leagueIdForFixtures, activeTeamIds, f.season, signal),
     needsSeasonFixtures,
   );
   const seasonFixtures = useMemo(() => {
-    const fromSeason =
-      fixturesRes.value?.matches || fixturesRes.value?.data?.matches || [];
-    if (fromSeason.length) return fromSeason;
-    return f.data?.fixtures || [];
-  }, [fixturesRes.value, f.data?.fixtures]);
+    if (fixturesRes.value?.length) return fixturesRes.value;
+    return (f.data?.fixtures || []).filter((match) => {
+      const league = match.leagueId || match.league?.id || match.league_id;
+      return (
+        (!match.season || match.season === f.season) &&
+        (!league || !leagueIdForFixtures || league === leagueIdForFixtures)
+      );
+    });
+  }, [fixturesRes.value, f.data?.fixtures, f.season, leagueIdForFixtures]);
 
   // League cohort for Differential Radar (#3) & Transfer Upgrade Finder (#4)
   const cohortRead = useCompactRead(
@@ -566,7 +601,12 @@ export default function FantasyClubDashboard() {
   const playedIds = [
     ...new Set(activeTeamIds.map((id) => clubFixtures.get(id))),
   ]
-    .filter((fx) => fx?.status === "finished")
+    .filter(
+      (fx) =>
+        fx &&
+        (fx.status === "finished" ||
+          vegaLiveScores[fx.id]?.status === "finished"),
+    )
     .map((fx) => fx.id)
     .sort();
   const playedRead = useResource(
@@ -581,10 +621,37 @@ export default function FantasyClubDashboard() {
           },
         );
       const matches = playedIds.map(async (id) => {
-        const events = await read(id, "events");
-        // Its events are not in the base yet: the live feed keeps them until they are.
-        if (!events) return [id, await readLive(id).catch(() => null)];
-        return [id, playedMatch(events, await read(id, "players"))];
+        const [events, players] = await Promise.all([
+          read(id, "events"),
+          read(id, "players"),
+        ]);
+        const fx = seasonFixtures.find((match) => match.id === id);
+        const scored =
+          (fx?.score_home ?? fx?.home?.score) > 0 ||
+          (fx?.score_away ?? fx?.away?.score) > 0;
+        const usable = (body) =>
+          Array.isArray(body?.events) &&
+          (!scored ||
+            body.events.some(
+              (event) =>
+                !event.cancelled &&
+                event.period !== "penalties" &&
+                ["goal", "penalty_goal", "own_goal"].includes(
+                  event.type ?? event.event_type,
+                ),
+            ));
+        if (usable(events) && (!events.match_id || events.match_id === id))
+          return [id, playedMatch(events, players)];
+        // The two feeds settle independently. An unavailable fallback keeps
+        // the player's figures, withholds points and exposes a manual retry.
+        let fallback;
+        try {
+          const live = await readLive(id, { signal });
+          if (live?.match === id && usable(live)) fallback = live;
+        } catch (error) {
+          if (signal?.aborted || error.name === "AbortError") throw error;
+        }
+        return [id, playedMatch(null, players, fallback)];
       });
       return Object.fromEntries(await Promise.all(matches));
     },
@@ -616,6 +683,21 @@ export default function FantasyClubDashboard() {
     vegaLiveScores,
     playedRead.value,
   ]);
+
+  const liveFailure =
+    estimatesLive &&
+    (playedIds.length && playedRead.error
+      ? playedRead
+      : !seasonFixtures.length && fixturesRes.error
+        ? fixturesRes
+        : null);
+  const retryIncomplete = liveMatchdayData?.players?.some(
+    (p) =>
+      p.fixtureState === "unknown" ||
+      (p.fixtureState === "finished" && !p.fixtureScore),
+  )
+    ? fixturesRes.retry
+    : playedRead.retry;
 
   const squadPlayersByExt = useMemo(() => {
     const map = new Map();
@@ -1589,17 +1671,22 @@ export default function FantasyClubDashboard() {
         {/* PANE 3: Feature #5 Live Matchday Fantasy Points */}
         {mountedTabs.has("live") && (
           <div hidden={activeTab !== "live"}>
-            {playedRead.error ? (
-              <Missing read={playedRead} />
+            {liveFailure ? (
+              <Missing read={liveFailure} />
             ) : (
-              <FantasyLivePane
-                liveData={liveMatchdayData}
-                loading={liveLoading}
-                onRefresh={isPulselive ? loadPulseliveLive : null}
-                squadPlayersByExt={squadPlayersByExt}
-                href={f.href}
-                t={t}
-              />
+              <>
+                {liveMatchdayData?.incomplete && (
+                  <Missing read={{ error: true, retry: retryIncomplete }} />
+                )}
+                <FantasyLivePane
+                  liveData={liveMatchdayData}
+                  loading={liveLoading}
+                  onRefresh={isPulselive ? loadPulseliveLive : null}
+                  squadPlayersByExt={squadPlayersByExt}
+                  href={f.href}
+                  t={t}
+                />
+              </>
             )}
           </div>
         )}

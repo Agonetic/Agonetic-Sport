@@ -54,6 +54,8 @@ export const FEATURES = {
   simulator: { level: 3, reads: ["/api/forecasts/swap"] },
   // One player, the site's choice, is open to all: /api/forecasts/signing-example.
   transfer: { level: 3, reads: ["/api/forecasts/signing"] },
+  // Every pass of a player's season, with its place: the Passing view of his scouting page.
+  passMaps: { level: 3, reads: ["/api/players/*/passes"] },
   matchPlan: { level: 3, reads: [], analysis: "match-plan" },
   exports: { level: 3, reads: [], analysis: "shot-zones-file" },
 };

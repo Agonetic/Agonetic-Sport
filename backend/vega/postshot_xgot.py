@@ -355,6 +355,8 @@ def refresh_season_trajectories(
     Returns `(rows_changed, orphans_pruned)`. Other coefficients than the model's read the whole season and leave no date.
     """
     params = sql_params_for_season(season, coefficients=coefficients)
+    if coefficients:
+        params["model_version"] = f"{MODEL_VERSION}-study"
     step = f"shot trajectories {MODEL_VERSION} {int(season)}"
     with conn.transaction():
         whole = None if coefficients else conn.execute(
@@ -365,7 +367,11 @@ def refresh_season_trajectories(
             params["matches"] = [match for (match,) in conn.execute(CHANGED_MATCHES_SQL, since).fetchall()]
         upserted = conn.execute(REFRESH_MATCHES_TRAJECTORIES_SQL if whole else REFRESH_SEASON_TRAJECTORIES_SQL, params).rowcount or 0
         pruned = conn.execute(PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL, {"sid": int(season)}).rowcount or 0
-        if not whole and not coefficients:
+        if coefficients:
+            # The next published pass must replace every study prediction even
+            # when no underlying match has changed. Roll back both on failure.
+            conn.execute("DELETE FROM ops.daily_steps WHERE step = %s", (step,))
+        elif not whole:
             conn.execute(
                 """INSERT INTO ops.daily_steps(step, last_success_on, last_success_at) VALUES (%s, (now() AT TIME ZONE 'UTC')::date, now())
                    ON CONFLICT (step) DO UPDATE SET last_success_on = EXCLUDED.last_success_on,

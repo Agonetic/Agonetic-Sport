@@ -66,10 +66,10 @@ class StepsTest(unittest.TestCase):
             total += len(nearest)
         self.assertGreater(same / total, 0.99)
         # The same table gives the same vectors.
-        again, _, _ = embedding.embed(rows, dimensions=4)
-        self.assertEqual(vectors, again)
+        self.assertEqual(embedding.embed(rows, dimensions=4), (vectors, kept_share, kept))
 
     def test_too_few_players_or_statistics_give_no_vector(self):
+        self.assertIsNone(embedding.embed([]))
         _, rows = squad(count=embedding.MIN_PLAYERS - 1)
         self.assertIsNone(embedding.embed(rows, dimensions=4))
         _, rows = squad()

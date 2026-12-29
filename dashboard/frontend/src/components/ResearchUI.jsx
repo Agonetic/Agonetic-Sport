@@ -12,6 +12,7 @@ import {
 import { duelHref } from "../services/duel.js";
 import { fantasyProviderFromListId } from "../services/fantasy-squads.js";
 import { number } from "../services/format.js";
+import { useTabStart } from "../hooks/useTabStart.js";
 import { Empty, Media, Modal } from "./UI.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 import Icon from "./Icon.jsx";
@@ -125,6 +126,11 @@ export function ResearchTabs({
     for (const tab of row.children) observer.observe(tab);
     return () => observer.disconnect();
   }, [selectedIndex, items.length]);
+  const startAt = useTabStart(list, panelId, value);
+  const choose = (key) => {
+    startAt(key);
+    onChange(key);
+  };
   return (
     <div
       ref={list}
@@ -147,7 +153,7 @@ export function ResearchTabs({
           tabIndex={key === value ? 0 : -1}
           onClick={(event) => {
             positionIndicator(i, key !== value && event.detail !== 0);
-            onChange(key);
+            choose(key);
           }}
           onKeyDown={(event) => {
             let next;
@@ -159,7 +165,7 @@ export function ResearchTabs({
             if (next !== undefined) {
               event.preventDefault();
               positionIndicator(next);
-              onChange(items[next][0]);
+              choose(items[next][0]);
               refs.current[next]?.focus();
             }
           }}

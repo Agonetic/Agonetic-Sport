@@ -12,7 +12,7 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 MONTHS = {name: number for number, name in enumerate(('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'), 1)}
 SOURCES = {
     'england': {'name':'footballcsv/england', 'url':'https://github.com/footballcsv/england', 'license':'CC0-1.0', 'revision':'52b7e5f5f37b28db72dba1fdc8dbec1adae4c8d0', 'country':'Angleterre'},

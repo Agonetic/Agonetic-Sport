@@ -25,18 +25,18 @@ const manifestWith = (capabilities = {}) => ({
   capabilities: { compactReads: { players: true, player: true }, playerProfiles: true, wholeSelection: true, roleGroups: true, playerCohortFilters: true, ...capabilities },
   seasons: [{ id: SEASON, chunks: [{ leagueId: L1 }, { leagueId: CL }] }],
 });
-// 60 players: fifteen a role, from 30 minutes to 870, two competitions each but the last ten.
-const people = Array.from({ length: 60 }, (_, i) => ({
-  id: `p_${String(i).padStart(6, "0")}`, group: "GDMO"[i % 4], minutes: 30 + 60 * Math.floor(i / 4), leagues: i < 50 ? [CL, L1] : [L1],
+// 156 players: 39 per role, enough to draw measured peer dots, two competitions each but the last ten.
+const people = Array.from({ length: 156 }, (_, i) => ({
+  id: `p_${String(i).padStart(6, "0")}`, group: "GDMO"[i % 4], minutes: 30 + 60 * Math.floor(i / 4), leagues: i < 146 ? [CL, L1] : [L1],
 }));
 const id = (group, minutes) => people.find((p) => p.group === group && p.minutes === minutes).id;
 const profileOf = (p, group = p.group) => ({
   id: p.id, name: p.id, matches: 1, minutes: p.minutes, role: { label: group, group, peers: group }, teams: [], teamIds: [], leagueIds: p.leagues,
-  leagues: p.leagues.map((l) => (l === L1 ? "Ligue 1" : "Champions League")), stats: { goals: { sum: p.minutes % 7, count: 1, minutes: p.minutes } }, ratios: {}, rows: [],
+  leagues: p.leagues.map((l) => (l === L1 ? "Ligue 1" : "Champions League")), stats: { npxg: {sum: 1, count: 1, minutes: p.minutes}, xa: {sum: 2, count: 1, minutes: p.minutes}, goals: { sum: p.minutes % 7, count: 1, minutes: p.minutes } }, ratios: {}, rows: [],
 });
 
 /** The public API on `people`; `roles`: the role it gives some, whatever their own matches say. */
-function api({ roles = {} } = {}) {
+function api({ roles = {}, switchPeer = false } = {}) {
   const asked = [];
   globalThis.fetch = async (url) => {
     const { pathname, searchParams: q } = new URL(String(url), "http://site.test");
@@ -56,7 +56,7 @@ function api({ roles = {} } = {}) {
     const lines = q.get("pos")?.split(","), role = (p) => roles[p.id] || p.group, leagues = q.get("leagues").split(",");
     const kept = people.filter((p) => p.leagues.some((l) => leagues.includes(l)) && (!q.get("group") || role(p) === q.get("group"))
       && (!lines || lines.includes(role(p) === "O" ? "A" : role(p))) && p.minutes >= Number(q.get("minTotalMinutes") || 0));
-    return answer({ data: { players: kept.map((p) => ({ id: p.id, profile: profileOf(p, role(p)) })) },
+    return answer({ data: { players: kept.map((p) => ({ id: p.id, profile: profileOf(switchPeer && q.get("group") === "O" && p.minutes === 690 ? {...p, id: "p_other0"} : p, role(p)) })) },
       pagination: { page: 1, limit: 3000, pages: 1, total: kept.length, generation: "77" }, meta: { generation: "77" } });
   };
   return asked;
@@ -110,4 +110,31 @@ test("an API without role groups nor a floor of minutes: the lines that hold the
 test("the competitions of a comparison are named in one order, whoever is read", async () => {
   const { samples } = await compare([id("O", 630), id("D", 510)]);
   for (const sample of samples) assert.deepEqual(sample.competitionNames, ["Champions League", "Ligue 1"]);
+});
+
+test("a corrected role keeps the same impact plot as a full read, only for the same people", async () => {
+  const { impactPeers } = services["../services/duel-impact.js"];
+  const first = id("M", 630), second = id("O", 330);
+  const roles = { [first]: "O" };
+  const plot = ({samples}) => impactPeers(
+    samples.map(({profile}) => profile),
+    samples.map(({profiles}) => buildCohorts(profiles, 270)),
+    "threat", Boolean(samples[0].cohortScope) && samples[0].cohortScope === samples[1].cohortScope,
+  );
+  const full = await compare([first, second], {roles, alone: false});
+  const corrected = await compare([first, second], {roles});
+  assert.deepEqual(corrected.counted, full.counted);
+  assert.ok(plot(full).peers.length >= 30);
+  assert.deepEqual(plot(corrected), plot(full));
+  assert.equal(plot(await compare([first, second])).peers.length, 0);
+});
+
+test("even with the same scope and role, a changed population cannot supply common dots", async () => {
+  const { impactPeers } = services["../services/duel-impact.js"];
+  const first = id("M", 630), second = id("O", 330);
+  const {samples, counted} = await compare([first, second], {roles: {[first]: "O"}, switchPeer: true});
+  assert.equal(counted[0].length, counted[1].length);
+  assert.notDeepEqual(counted[0], counted[1]);
+  const {peers} = impactPeers(samples.map((s) => s.profile), samples.map((s) => buildCohorts(s.profiles, 270)), "threat", true);
+  assert.deepEqual(peers, []);
 });

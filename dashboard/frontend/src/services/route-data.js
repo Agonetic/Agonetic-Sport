@@ -1,6 +1,11 @@
 import { pages } from "../../../shared/pages.js";
 import { accountsOn } from "./account-switch.js";
 
+// The ranking page and its navigation warm-up must agree, even on a role-only link.
+export const rankingTabs = ["clubs", "players", "nations"];
+export const defaultRankingTab = (params) =>
+  params.get("role") ? "players" : "clubs";
+
 /** Strips internal `/loc/<lang>` proxy rewrite prefixes back to the canonical public pathname. */
 export function publicPathname(pathname) {
   let clean = (pathname || "/").replace(/\/+$/, "") || "/";
@@ -71,7 +76,7 @@ export function routeExists(pathname) {
   // The account pages exist only with accounts on (VI-38, account-switch.js); off, they are the 404 page.
   return pageRoutes.has(path) || (accountsOn() && ACCOUNT_ROUTES.has(path));
 }
-const ACCOUNT_ROUTES = new Set(["/connexion", "/compte"]);
+export const ACCOUNT_ROUTES = new Set(["/connexion", "/compte"]);
 /**
  * Static pages: the legal texts (src/views/LegalPage.jsx), the withdrawal (src/views/WithdrawalPage.jsx), the Wiki (src/views/WikiPage.jsx) and the plans
  * (src/views/PlansPage.jsx, not found while the paywall is off).

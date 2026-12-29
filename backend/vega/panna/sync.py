@@ -558,9 +558,9 @@ def run_sync(
 
         errors = 0
         players_bio_asset = next((a for a in assets if classify_asset(a["release_tag"], a["name"]) == "opta_players"), None)
+        present = {(a["release_tag"], a["name"]) for a in assets}
         if scheduled or native_identity:
             required = {"opta-latest": ("squads.parquet", "opta_players.parquet")} if replay_squads else _REQUIRED_ASSETS
-            present = {(a["release_tag"], a["name"]) for a in assets}
             missing = [(tag, name) for tag, names in required.items() for name in names
                        if (tag, name) not in present]
             if missing:
@@ -648,7 +648,8 @@ def run_sync(
                     p_path.unlink(missing_ok=True)
 
         # P1-4: Drain any pending _shots_agg_pending entries at startup BEFORE skipping unchanged assets!
-        if not dry_run and not replay_squads:
+        squads_only = replay_squads or bool(only and only <= {"squads", "squads.parquet"})
+        if not dry_run and not squads_only:
             _drain_shots_agg_pending(conn, calc_conn=calc_conn)
 
         processed = 0
@@ -884,7 +885,7 @@ def run_sync(
                     local_path.unlink(missing_ok=True)
 
         # The shoot-outs of the first source's matches, whose kicks come with its shots and not with a file (PN-190).
-        if not dry_run and not conn.closed:
+        if not dry_run and not squads_only and not conn.closed:
             try:
                 details["shoot_outs"] = settle_shoot_outs(conn, recent_days=eff_recent_days)
                 _log("shoot_outs", **details["shoot_outs"])
@@ -905,7 +906,7 @@ def run_sync(
                 _record_reep_load_state("degraded", error=f"{type(exc).__name__}: {str(exc)[:200]}")
                 _log("reep_reverse_tm_warn", detail=str(exc)[:300])
 
-        if not dry_run and not conn.closed:
+        if not dry_run and not squads_only and not conn.closed:
             try:
                 details["match_reports"] = apply_reports(conn)  # those read since the last sync (PN-177)
                 _log("match_reports", **details["match_reports"])
@@ -942,11 +943,23 @@ def run_sync(
                 sync_status = "partial"
             elif not errors and identity_status != "ok":
                 sync_status = "degraded"
+        # A file name alone does not establish calendar coverage. Include
+        # unchanged assets only when a successful import actually matched
+        # or wrote fixtures. An empty checkpoint still permits normal sync.
+        calendar_ready = False
+        if (sync_status == "ok" and not (only or dry_run or replay_squads)
+                and all((tag, name) in present for tag, names in _REQUIRED_ASSETS.items() for name in names)):
+            calendar_ready = conn.execute("""
+                SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state
+                               WHERE release_tag='opta-latest' AND asset_name='opta_fixtures.parquet'
+                                 AND status='ok' AND rows_processed > 0 AND rows_written > 0)
+            """).fetchone()[0]
         summary = {
             "status": sync_status,
             "identity_source": identity_source,
             "identity_status": identity_status,
             "reep_status": reep_status,
+            "calendar_ready": calendar_ready,
             "assets_processed": processed,
             "assets_skipped": skipped,
             "rows_written": total_written,

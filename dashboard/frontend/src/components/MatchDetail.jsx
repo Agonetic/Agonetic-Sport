@@ -36,6 +36,7 @@ import {
   peekLiveMatch,
   readLive,
 } from "../services/live-client.js";
+import { expectMatchPage } from "../services/match-page-reads.js";
 import { isFull, loadRemoteMatch } from "../services/remote-match.js";
 import useFinalRead, { FINAL_READS } from "../hooks/useFinalRead.js";
 import {
@@ -639,6 +640,8 @@ export default function MatchDetail({ match: initialMatch }) {
       : null;
   // What the base has of the match; what is drawn (`match`, below) keeps the feed's blocks until it has the details.
   const core = refreshed || initialMatch;
+  // Before its parts read: they take theirs from the page's one answer.
+  expectMatchPage(f.manifest, core);
   const detailPending = core.summaryState === "pending";
   const lastTerminalLiveRef = useRef({ id: "", data: null });
   const askedView = search.get("view");

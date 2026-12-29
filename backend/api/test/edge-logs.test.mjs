@@ -68,7 +68,7 @@ const ID = { m: "m_2FVfvL", p: "p_4NUmpH", t: "t_1LpqZD", l: "l_3FJFUl" };
 // The read API's routes whose path carries an id (backend/api/src: match-details.mjs, matches.mjs, profiles.mjs,
 // nations.mjs, worldcup.mjs) and the live function's.
 const PATTERNS = [
-  ...["", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
+  ...["", "/page", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
     "/momentum", "/territory", "/advanced", "/advanced/players", "/advanced/network", "/advanced/actions", "/heatmaps", "/h2h"].map((s) => `/api/matches/${ID.m}${s}`),
   ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/passes", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
   ...["", "/absences", "/age-profile", "/depth", "/passing", "/similar", "/squad", "/substitutions"].map((s) => `/api/teams/${ID.t}${s}`),
@@ -127,6 +127,7 @@ test("GH149-a: every route has its own family, and the read API serves each fami
 test("GH149-b: a family never holds an identifier, a query value or a segment outside the list", () => {
   const cases = {
     [`/api/matches/${ID.m}/summary`]: "matches.id.summary",
+    [`/api/matches/${ID.m}/page`]: "matches.id.page",
     [`/api/players/${ID.p}/injuries`]: "players.id.injuries",
     [`/api/matches/m_v1234567/players/display`]: "matches.id.players.display",
     [`/api/matches/m_v12345678/summary`]: "matches.id.summary",

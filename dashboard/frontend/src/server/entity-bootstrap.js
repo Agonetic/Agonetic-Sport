@@ -21,6 +21,10 @@ import {
   mayPlayAhead,
   playsAhead,
 } from "../services/club-season.js";
+import {
+  matchPagePath,
+  matchPageResources,
+} from "../services/match-page-reads.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
@@ -32,6 +36,7 @@ import {
   madeBefore,
   pageReader,
   pageReads,
+  readBeside,
 } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
 import { shownUntil } from "./shown-until.js";
@@ -81,6 +86,14 @@ const observedSum = (rows, key) => {
 const roundInt = (v) => (v == null ? null : Math.round(v));
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 const quiet = (promise) => promise.catch(() => null);
+/** The one answer of a finished match's page: 0.6 s when the API has to make it, and the page can go without. */
+const MATCH_PAGE_READ = Object.freeze({
+  waitMs: 300,
+  bareMs: 1000,
+  budgetMs: 8000,
+  keptS: 3600,
+  revalidate: 60,
+});
 
 function httpActorQuery(actorParams) {
   const { versioned, ...rest } = actorParams;
@@ -389,10 +402,15 @@ export async function prepareEntityBootstrap(
           ].find((value) =>
             manifest.seasons?.some((entry) => entry.id === value),
           );
+          // Over, all that its first view draws: the page is whole before its code.
+          const whole = matchPagePath(manifest, match);
+          const page =
+            whole && (await readBeside(fetchJson, whole, MATCH_PAGE_READ)());
           const resources = {
             // The details of the match's own season and of those after it (services/bootstrap-manifest.js).
             manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
             [matchResourceKey(manifest, "summary", id)]: match,
+            ...matchPageResources(manifest, { id }, page?.data?.parts),
           };
           return {
             resources,

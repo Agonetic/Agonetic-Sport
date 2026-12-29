@@ -1553,6 +1553,50 @@ class ModelsTest(unittest.TestCase):
             x("DELETE FROM core.teams WHERE id IN (83, 84)")
         self.assertEqual(set(self.award_rows()), {p for p, *_ in self.facts["players"]})
 
+    def test_a_friendly_leaves_the_race_as_it_was(self):
+        # 02-ballon-dor.md § 1: friendlies are out of the race, the individual part and the fair play alike. The keepers of
+        # clubs 1 and 2 meet with their nations, one of them sent off: nothing moves while the match is a friendly, and it
+        # counts once it is a qualifier. Keepers alone, for the context fitted on the others to stay the same to the last digit.
+        from vega import power
+
+        x = self.db.execute
+
+        def race():
+            power.refresh_players(self.db, 2025)
+            return self.award_rows()
+
+        before = self.award_rows()
+        for competition, name, key in ((78, "International Friendlies", "Intl_Friendlies"), (79, "UEFA World Cup Qualifiers", "UEFA_WC_Qualifiers")):
+            x("INSERT INTO core.competitions(id,name,kind) VALUES(%s,%s,'international')", (competition, name))
+            x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','opta',%s,%s)", (key, competition))
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(%s,%s,2025,'2025/2026')", (competition, competition))
+        x("INSERT INTO core.teams(id,name,is_national) VALUES(87,'Nation 87',true),(88,'Nation 88',true)")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+             VALUES(9781,78,2025,'opta','finished',87,88,0,2,'2025-11-15')""")
+        x("INSERT INTO core.match_coverage(season_id,match_id,events) VALUES(2025,9781,'ok')")
+        for team, keeper, conceded, prevented in ((87, 100, 2, -1.5), (88, 200, 0, 1.5)):
+            x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2025,9781,%s,%s,true,11)", (team, keeper))
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,touches,saves,goals_conceded,goals_prevented)
+                 VALUES(2025,9781,%s,%s,90,0,40,4,%s,%s)""", (team, keeper, conceded, prevented))
+        x("INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,minute,player_id) VALUES(2025,9781,87,1,'red_card',89,100)")
+        try:
+            self.assertEqual({p for p, r in race().items() if r != before.get(p)}, set())
+            x("UPDATE core.matches SET competition_season_id = 79 WHERE season_id = 2025 AND id = 9781")
+            qualifier = race()
+            self.assertLess(qualifier[100]["individual"], before[100]["individual"])
+            self.assertGreater(qualifier[200]["individual"], before[200]["individual"])
+            self.assertEqual([(qualifier[p]["card_points"], qualifier[p]["fair_play_minutes"]) for p in (100, 200)], [(4, 90), (0, 90)])
+        finally:
+            for table in ("match_events", "player_match_stats", "lineup_players", "match_coverage"):
+                x(f"DELETE FROM core.{table} WHERE season_id = 2025 AND match_id = 9781")
+            x("DELETE FROM core.matches WHERE season_id = 2025 AND id = 9781")
+            x("DELETE FROM core.competition_seasons WHERE id IN (78, 79)")
+            x("DELETE FROM core.provider_ids WHERE entity_type = 'competition' AND entity_id IN (78, 79)")
+            x("DELETE FROM core.competitions WHERE id IN (78, 79)")
+            after = race()
+            x("DELETE FROM core.teams WHERE id IN (87, 88)")
+        self.assertEqual(after, before)
+
     def test_60ad_the_league_rank_is_read_from_the_base_tables(self):
         # The league's official table (sportscore, whole league) beside Agonetic's: agreeing, clubs 6 and 8 swapped (a points
         # deduction); one club's matches counted otherwise; two clubs at one place with different points.

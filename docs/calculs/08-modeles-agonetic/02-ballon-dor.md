@@ -1,4 +1,4 @@
-# Ballon d'Or v3 — Course rétrospective de la saison (`vega-award-v3`)
+# Ballon d'Or v3 — Course rétrospective de la saison (`vega-award-v3.1`)
 
 > **Objet** : mesurer **qui a réalisé la meilleure saison sur une année Ballon d'Or donnée** (1er août → 31 juillet, **clubs + sélections nationales**), selon les trois critères officiels de l'Article 4 de France Football.
 >
@@ -14,9 +14,11 @@
 > | **A priori club / titulaire** | Léger (`PSI = 5,0` + `start_share ±2,5`) | **`0`** (`env_bonus = 0`, le collectif passe par `C*`) |
 > | **Trophées & Fair-play** | Aucun (`100 %` niveau individuel) | **`60 %` Individuel + `30 %` Trophées acquis + `10 %` Fair-play** |
 >
-> **Code de référence** : `backend/vega/award.py` (`AWARD_VERSION = "vega-award-v3"`), alimenté par `backend/vega/power.py` & `backend/vega/level.py`, servi par `/api/rankings/award` (`backend/api/src/routes/rankings.mjs`, tables `agg.player_award`, `agg.player_award_honours`, `agg.award_runs`).
+> **Code de référence** : `backend/vega/award.py` (`AWARD_VERSION = "vega-award-v3.1"`), alimenté par `backend/vega/power.py` & `backend/vega/level.py`, servi par `/api/rankings/award` (`backend/api/src/routes/rankings.mjs`, tables `agg.player_award`, `agg.player_award_honours`, `agg.award_runs`).
 >
-> **Ce qui n'est pas en service** : dans la part individuelle (§ 2), le ledger, les blocs log-rate, le momentum de fin de match, le facteur adversaire, la table des enjeux $a_m$, le plafond des coupes nationales, le plateau des coupes continentales et le pont clubs ↔ sélections n'ont jamais été branchés. `award.individual` additionne les cinq blocs de `level.py` de chaque match, sélections comprises, multipliés par le prestige de la compétition et le tour (`power.match_stakes` : `1,3225` en finale de Ligue des champions, `1,495` en finale de Coupe du monde) ; $\lambda_r$ vaut `KEEPER_LAMBDA` (`13 291`) pour les gardiens et la moyenne des blocs pour les autres postes. La table $a_m$ ne sert qu'à la part du joueur dans un trophée international (§ 3).
+> **v3.1 (30 décembre 2026)** : les amicaux de sélection sortent de la part individuelle et du fair-play (`award.friendlies`), qui les comptaient comme un match ordinaire ; les trophées les excluaient déjà. Le seuil de minutes (`eligible`) reste celui du Score Agonetic, minutes d'amicaux comprises.
+>
+> **Ce qui n'est pas en service** : dans la part individuelle (§ 2), le ledger, les blocs log-rate, le momentum de fin de match, le facteur adversaire, la table des enjeux $a_m$, le plafond des coupes nationales, le plateau des coupes continentales et le pont clubs ↔ sélections n'ont jamais été branchés. `award.individual` additionne les cinq blocs de `level.py` de chaque match, sélections comprises et amicaux exclus, multipliés par le prestige de la compétition et le tour (`power.match_stakes` : `1,3225` en finale de Ligue des champions, `1,495` en finale de Coupe du monde) ; $\lambda_r$ vaut `KEEPER_LAMBDA` (`13 291`) pour les gardiens et la moyenne des blocs pour les autres postes. La table $a_m$ ne sert qu'à la part du joueur dans un trophée international (§ 3).
 
 ---
 
@@ -24,7 +26,7 @@
 
 $$\text{Score Ballon d'Or}_p = 100 \times \Big(\underbrace{0.60 \cdot I_p^*}_{\text{Performances individuelles}} + \underbrace{0.30 \cdot C_p^*}_{\text{Collectif \& palmarès}} + \underbrace{0.10 \cdot F_p^*}_{\text{Classe \& fair-play}}\Big)$$
 
-- **Périmètre & clé de cycle** : tous les matchs officiels terminés dont le **coup d'envoi** tombe dans le cycle semi-ouvert `[1er août N, 1er août N+1[` (clubs + équipes nationales seniors ; matchs amicaux exclus ; un trophée appartient au cycle de son match décisif). *(En service, les amicaux ne sont exclus que des trophées : la part individuelle les compte encore, au poids d'un match ordinaire, faute de tri dans `level.read`.)*
+- **Périmètre & clé de cycle** : tous les matchs officiels terminés dont le **coup d'envoi** tombe dans le cycle semi-ouvert `[1er août N, 1er août N+1[` (clubs + équipes nationales seniors ; matchs amicaux exclus ; un trophée appartient au cycle de son match décisif).
 - **Éligibilité à la course** : joueurs masculins éligibles (`eligible`), rattachés à un championnat mesuré (`linked`), en première division (`top_division`), et gardiens dont **`goals_prevented` couvre ≥ 50 % des minutes de la seule saison $N$** (aucune fuite de la saison $N-1$). Un joueur évoluant uniquement en sélection sans club de 1re division mesurée n'est pas classé.
 - **Zéro fuite de la saison précédente** dans la performance individuelle `I` (la saison précédente n'intervient que pour le bonus individuel *back-to-back* `+15 %` sur un titre international/continental défendu).
 

@@ -3247,7 +3247,8 @@ def _resolve_and_scan_opta_parquet(
     remote_cache: dict,
     explicit_path: Path | None = None,
     alt_dir: Path | None = None,
-) -> None:
+) -> bool:
+    """Only a successful return from the entire scan authorizes use of buffered rows."""
     from .sync import _materialize_ephemeral
 
     local_cand = None
@@ -3258,11 +3259,12 @@ def _resolve_and_scan_opta_parquet(
     if local_cand is not None:
         try:
             scan_fn(local_cand)
+            return True
         except Exception as exc:
             _olog("joint_parquet_scan_warn", asset=fname, error=type(exc).__name__, detail=str(exc)[:200])
-        return
+        return False
     if not allow_remote:
-        return
+        return False
     if "by_name" not in remote_cache:
         try:
             assets = discover_github_assets(token=token, releases=("opta-latest",))
@@ -3275,15 +3277,17 @@ def _resolve_and_scan_opta_parquet(
             remote_cache["by_lower"] = {}
     asset = remote_cache["by_name"].get(fname) or remote_cache["by_lower"].get(fname.lower())
     if asset is None:
-        return
+        return False
     tmp_path = None
     should_del = False
     try:
         mat = _materialize_ephemeral(asset, scratch, token=token)
         tmp_path, should_del = mat[0], mat[1]
         scan_fn(tmp_path)
+        return True
     except Exception as exc:
         _olog("joint_parquet_fetch_warn", asset=fname, error=type(exc).__name__, detail=str(exc)[:200])
+        return False
     finally:
         if should_del and tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
@@ -11056,11 +11060,11 @@ def _replay_opta_match_facts_from_parquets(
                                     safe_str(cols["qualifier_json"][i]) if "qualifier_json" in cols else None,
                                 ))
 
-                    _resolve_and_scan_opta_parquet(
+                    complete = _resolve_and_scan_opta_parquet(
                         fname, _scan_ma, scratch=sc_dir, allow_remote=allow_remote,
                         token=token, remote_cache=remote_cache, explicit_path=explicit_ma, alt_dir=alt_dir,
                     )
-                    for omid_s in sorted(comp_present):
+                    for omid_s in sorted(comp_present) if complete else ():
                         ma_done_omids.add(omid_s)
                         raw_rows = comp_rows.pop(omid_s, None) or []
                         if not raw_rows:
@@ -11214,11 +11218,11 @@ def _replay_opta_match_facts_from_parquets(
                                 safe_str(cols["event_id"][i]) if "event_id" in cols else None,
                             ))
 
-                _resolve_and_scan_opta_parquet(
+                complete = _resolve_and_scan_opta_parquet(
                     "opta_events.parquet", _scan_ev, scratch=sc_dir, allow_remote=allow_remote,
                     token=token, remote_cache=remote_cache, explicit_path=opta_events_path, alt_dir=alt_dir,
                 )
-                for omid_s in sorted(ev_present):
+                for omid_s in sorted(ev_present) if complete else ():
                     raw_ev = sorted(ev_rows_by_omid.get(omid_s) or [], key=lambda x: (x[0], x[1], x[3] or "", x[10] or ""))
                     for sid_i, mid_i in sm_by_omid.get(omid_s, ()):
                         if events_mids_filter is not None and mid_i not in events_mids_filter:
@@ -11352,11 +11356,11 @@ def _replay_opta_match_facts_from_parquets(
                                 bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False,
                             ))
 
-                _resolve_and_scan_opta_parquet(
+                complete = _resolve_and_scan_opta_parquet(
                     "opta_shot_events.parquet", _scan_sh, scratch=sc_dir, allow_remote=allow_remote,
                     token=token, remote_cache=remote_cache, explicit_path=opta_shot_events_path, alt_dir=alt_dir,
                 )
-                for omid_s in sorted(sh_present):
+                for omid_s in sorted(sh_present) if complete else ():
                     raw_sh = sorted(sh_rows_by_omid.get(omid_s) or [], key=lambda x: (x[0], x[1], x[2] or ""))
                     for sid_i, mid_i in sm_by_omid.get(omid_s, ()):
                         if shots_mids_filter is not None and mid_i not in shots_mids_filter:

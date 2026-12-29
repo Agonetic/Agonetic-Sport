@@ -69,12 +69,12 @@ function site(first) {
         asked.push("standings");
         if (now.standingsDown) return Response.json({}, { status: 503 });
         return Response.json({
-          source: "SportScore",
+          source: now.source ?? "SportScore", season: now.tableSeason ?? SEASON,
           tables: [{ rows: [
-            { id: A, wins: 1, draws: 0, losses: 0, played: 1, points: 3 - now.deduction },
+            { id: A, wins: 1, draws: 0, losses: 0, played: 1, points: 3 - now.deduction, deducted: now.confirmed },
             { id: B, wins: 0, draws: 1, losses: 1, played: 2, points: 1 },
             { id: C, wins: 0, draws: 1, losses: 0, played: 1, points: 1 },
-          ] }],
+          ].filter((r) => r.id !== now.missingClub) }],
         });
       },
     },
@@ -259,6 +259,29 @@ test("a standings outage holds the deducted points until a healthy refresh confi
   assert.ok(asked.includes("standings"));
   assert.equal(seen.at(-1), 0);
   now.deduction = 0;
+  publish("4");
+  await draw();
+  assert.equal(seen.at(-1), 3);
+});
+
+test("the published sanction carried by a computed table survives an unrelated or incomplete refresh", async (t) => {
+  const league = { id: "l_1BFfna", name: "1. Lig", country: "TUR" };
+  const matches = BEFORE.map((m) => ({ ...m, leagueId: league.id, league: league.name }));
+  const { seen, draw, publish, now } = await open(t, { league, matches, source: "Vega", deduction: 9, confirmed: 9 });
+  assert.equal(seen.at(-1), -6);
+  now.source = "SportScore";
+  now.confirmed = null;
+  now.deduction = 0;
+  now.missingClub = A;
+  publish("2");
+  await draw();
+  assert.equal(seen.at(-1), -6);
+  now.missingClub = null;
+  now.tableSeason = "2024/2025";
+  publish("3");
+  await draw();
+  assert.equal(seen.at(-1), -6);
+  now.tableSeason = SEASON;
   publish("4");
   await draw();
   assert.equal(seen.at(-1), 3);

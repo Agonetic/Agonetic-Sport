@@ -1,269 +1,150 @@
-/* The legal pages (/confidentialite, /conditions-utilisation; src/views/LegalPage.jsx).
-   The account screens' voice (account.css): the night banner with its drawing, EB Garamond for the title and the
-   section numbers, the former logo's asterisk after the title. The text itself in Inter, on the tokens of theme.css. */
+/* The legal pages (/confidentialite, /conditions-utilisation, the terms of sale; src/views/LegalPage.jsx) and the head
+   of /retractation. One axis: the title, the key points and the text start on it, in Inter, the site's own face. The
+   margin on its left holds the date, the regional versions and the Sommaire. Ink on the page's own background, one rule
+   under the head: no banner, no frame, no colour. */
 
 .legal {
   --legal-measure: 40rem;
-  --legal-num: 52px;
-  --legal-anchor: calc(var(--header-h) + 28px);
+  --legal-gap: 64px;
+  --legal-anchor: calc(var(--header-h) + 32px);
+  /* The text in the middle of the page, the margin in the room on its left. */
+  --legal-columns: minmax(200px, 1fr) minmax(0, var(--legal-measure))
+    minmax(0, 1fr);
+  --legal-rule: color-mix(in srgb, var(--ink) 13%, transparent);
+  --legal-line: color-mix(in srgb, var(--ink) 34%, transparent);
+  padding: 64px 0 72px;
+  color: var(--ink);
+}
+.legal-head,
+.legal-body,
+.legal-siblings {
   display: grid;
-  padding-bottom: 24px;
+  grid-template-columns: var(--legal-columns);
+  column-gap: var(--legal-gap);
+  align-items: start;
+}
+.legal-head > *,
+.legal-siblings > * {
+  grid-column: 2;
 }
 
-/* Banner: night in both themes, the pitches on its right. */
-.legal-hero {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  min-height: 232px;
-  padding: 48px 44px 34px;
-  overflow: hidden;
-  background: var(--vega-night);
-  color: var(--vega-ivory);
+/* Head. */
+.legal-head > .legal-title {
+  grid-column: 2 / -1;
 }
-.legal-hero .account-art-plan {
-  top: 34%;
-  left: 72%;
-  width: 120%;
-  min-width: 900px;
-}
-.legal-hero .account-art::after {
-  background:
-    linear-gradient(
-      to right,
-      var(--vega-night) 24%,
-      rgb(7 8 11 / 0.66) 50%,
-      rgb(7 8 11 / 0) 84%
-    ),
-    linear-gradient(to top, rgb(7 8 11 / 0.72), rgb(7 8 11 / 0) 62%);
-}
-.legal-hero-copy {
-  position: relative;
-  display: grid;
-  gap: 18px;
-  min-width: 0;
-}
-.legal-title {
-  color: var(--vega-ivory);
-  font-family: var(--account-serif);
+.legal .legal-title:not(.sr-only) {
+  margin: 0 0 0 -0.045em;
+  color: var(--ink-strong);
   font-size: 60px;
-  font-weight: 560;
-  letter-spacing: -0.012em;
-  line-height: 1;
-  overflow-wrap: anywhere;
+  font-weight: 480;
+  letter-spacing: -0.04em;
+  line-height: 1.04;
+  text-wrap: balance;
 }
-/* The former logo's asterisk: 0.48 of the capitals' height, its top at theirs, close to the last letter. */
-.legal-asterisk {
-  display: inline-block;
-  width: 0.3em;
-  height: 0.34em;
-  margin-left: 0.05em;
-  vertical-align: 0.38em;
-  fill: currentColor;
-}
-.legal-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 22px;
-  color: rgb(244 241 234 / 0.66);
-  font-size: 13px;
-}
-.legal-meta time {
-  color: var(--vega-ivory);
-}
-.legal-sibling {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 0;
-  border-bottom: 1px solid rgb(244 241 234 / 0.3);
-  color: var(--vega-ivory);
-  font-weight: 550;
-  transition: border-color 0.15s;
-}
-.legal-sibling:hover {
-  border-color: var(--vega-ivory);
-  color: var(--vega-ivory);
-}
-.legal-sibling svg {
-  transition: translate 0.15s;
-}
-.legal-sibling:hover svg {
-  translate: 3px 0;
-}
-
-/* The terms of sale's « Version » switcher, in the banner: one pill per regional version, the current one filled.
-   It wraps on a phone. */
-.legal-regions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  margin-top: 14px;
-  font-size: 13px;
-}
-.legal-regions-label {
-  margin-right: 2px;
-  color: rgb(244 241 234 / 0.6);
-  font-weight: 550;
-}
-.legal-region {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid rgb(244 241 234 / 0.3);
-  border-radius: 999px;
-  color: var(--vega-ivory);
-  font-weight: 550;
-  white-space: nowrap;
-  transition:
-    border-color 0.15s,
-    background-color 0.15s;
-}
-.legal-region:hover {
-  border-color: var(--vega-ivory);
-  color: var(--vega-ivory);
-}
-.legal-region[aria-current="page"] {
-  background: var(--vega-ivory);
-  border-color: var(--vega-ivory);
-  color: var(--vega-night, #0b1220);
-}
-
-/* The page's lead sentence, in the banner. */
 .legal-intro {
-  max-width: 58ch;
-  color: rgb(244 241 234 / 0.8);
-  font-size: 16px;
-  line-height: 1.55;
+  margin: 28px 0 0;
+  color: var(--ink-strong);
+  font-size: 20px;
+  letter-spacing: -0.012em;
+  line-height: 1.5;
   text-wrap: pretty;
 }
-.legal-intro a {
-  color: var(--vega-ivory);
-  text-decoration: underline;
-  text-decoration-color: rgb(244 241 234 / 0.35);
-  text-underline-offset: 3px;
+.legal-side {
+  display: grid;
+  gap: 28px;
+  grid-row: 2 / span 3;
+  max-width: 260px;
+  margin-top: 32px;
 }
-.legal-intro a:hover {
-  text-decoration-color: var(--vega-ivory);
+.legal-head > .legal-side {
+  grid-column: 1;
+}
+.legal-meta,
+.legal-notice,
+.legal-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.5;
+}
+.legal-notice {
+  margin-top: 28px;
+}
+.legal-meta + .legal-meta {
+  margin-top: -20px;
 }
 
-/* A value the owner has not supplied yet: tinted, underlined with dashes, in both themes. */
-.legal-field {
-  padding: 1px 0.2em;
-  border-bottom: 1px dashed var(--warning-ink);
-  background: color-mix(in srgb, var(--warning-ink) 14%, transparent);
-  color: var(--ink-strong);
-  font-size: 0.94em;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-.legal-provisional {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 0 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-.legal-provisional::before {
+/* The marker of the current version and of the section being read: a dot of the logo. */
+.legal-regions a[aria-current]::after,
+.legal-toc-list a[aria-current] span:last-child::after {
   content: "";
-  flex-shrink: 0;
-  width: 14px;
-  height: 10px;
-  border-bottom: 1px dashed var(--warning-ink);
-  background: color-mix(in srgb, var(--warning-ink) 14%, transparent);
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.14em;
+}
+.legal-regions {
+  display: grid;
+  justify-items: start;
+}
+.legal-regions .legal-label {
+  margin-bottom: 4px;
+}
+.legal-regions a,
+.legal-toc-list a {
+  padding: 5px 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+  transition: color 0.15s;
+}
+.legal-regions a:hover,
+.legal-regions a[aria-current],
+.legal-toc-list a:hover,
+.legal-toc-list a[aria-current] {
+  color: var(--ink-strong);
 }
 
-/* « En bref »: the figure strip of /compte, one fact a cell, each leading to its section. */
+/* « En bref »: one line a point, each leading to its section. */
 .legal-facts {
-  margin-top: 30px;
-}
-.legal-facts-title,
-.legal-toc-title {
-  margin-bottom: 12px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  margin-top: 44px;
 }
 .legal-facts ul {
-  display: grid;
-  grid-template-columns: repeat(var(--facts, 4), minmax(0, 1fr));
-  margin: 0;
+  margin: 10px 0 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--border-strong);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--legal-rule);
 }
-.legal-facts li + li {
-  border-left: 1px solid var(--border);
+.legal-facts li {
+  border-bottom: 1px solid var(--legal-rule);
 }
 .legal-facts a {
   display: grid;
-  align-content: start;
-  gap: 10px;
-  height: 100%;
-  padding: 18px 20px 20px;
-  color: inherit;
-  transition: background 0.15s;
-}
-.legal-facts li:first-child a {
-  padding-left: 0;
-}
-.legal-facts a:hover {
-  background: var(--surface-hover);
-  color: inherit;
-}
-.legal-facts li:first-child a:hover {
-  padding-left: 0;
-  background: none;
-}
-.legal-fact-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: var(--text-sm);
-}
-.legal-fact-head svg {
-  flex-shrink: 0;
-}
-.legal-fact-ref {
-  margin-left: auto;
-  color: var(--muted-light);
-  font-family: var(--account-serif);
-  font-size: 17px;
-  line-height: 1;
-}
-.legal-fact-value {
-  max-width: 34ch;
-  color: var(--ink-strong);
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 4px 24px;
+  padding: 13px 0;
+  color: var(--ink);
   font-size: 15px;
+  line-height: 1.5;
+}
+.legal-fact-label {
+  color: var(--ink-strong);
   font-weight: 550;
-  letter-spacing: -0.006em;
-  line-height: 1.45;
-  text-wrap: pretty;
 }
 .legal-facts a:hover .legal-fact-value {
   text-decoration: underline;
-  text-decoration-color: var(--border-strong);
+  text-decoration-color: var(--legal-line);
   text-underline-offset: 4px;
 }
 
 /* Sommaire beside the text. */
 .legal-body {
-  display: grid;
-  /* The text in the middle of the page, the Sommaire in the room on its left. */
-  grid-template-columns:
-    minmax(220px, 1fr) minmax(0, var(--legal-measure))
-    minmax(0, 1fr);
-  gap: 56px;
-  align-items: start;
-  margin-top: 44px;
+  margin-top: 72px;
 }
 .legal-toc {
   max-width: 280px;
@@ -271,7 +152,6 @@
   top: var(--legal-anchor);
   max-height: calc(100vh - var(--legal-anchor) - 24px);
   overflow-y: auto;
-  padding-top: 6px;
   scrollbar-width: thin;
 }
 .legal-toc-toggle {
@@ -279,81 +159,47 @@
 }
 .legal-toc-list {
   display: grid;
-  margin: 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
-  border-left: 1px solid var(--border);
 }
 .legal-toc-list a {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  align-items: baseline;
-  margin-left: -1px;
-  padding: 6px 0 6px 14px;
-  border-left: 2px solid transparent;
-  color: var(--muted);
-  font-size: var(--text-md);
-  line-height: 1.4;
-  transition:
-    color 0.15s,
-    border-color 0.15s;
-}
-.legal-toc-list a:hover {
-  color: var(--ink-strong);
-}
-.legal-toc-list a[aria-current] {
-  border-left-color: var(--account-cta);
-  color: var(--ink-strong);
-  font-weight: 550;
+  grid-template-columns: 26px minmax(0, 1fr);
 }
 .legal-num {
-  font-family: var(--account-serif);
-  font-weight: 500;
-  font-variant-numeric: lining-nums;
-}
-.legal-toc-list .legal-num {
-  color: var(--muted-light);
-  font-size: 15px;
-}
-.legal-toc-list a[aria-current] .legal-num {
-  color: var(--ink-strong);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
-/* The text: a reading measure, numbered sections. */
+/* The text: a reading measure, its numbers in the margin. */
 .legal-text {
   min-width: 0;
-  max-width: var(--legal-measure);
 }
-.legal-section {
-  padding: 30px 0 14px;
-  border-top: 1px solid var(--border);
-}
-.legal-section:first-child {
-  padding-top: 0;
-  border-top: 0;
+.legal-section + .legal-section {
+  margin-top: 60px;
 }
 .legal-section h2 {
-  display: grid;
-  grid-template-columns: var(--legal-num) minmax(0, 1fr);
-  align-items: baseline;
-  margin-bottom: 14px;
+  position: relative;
+  margin: 0 0 16px;
   scroll-margin-top: var(--legal-anchor);
   color: var(--ink-strong);
-  font-size: 21px;
-  font-weight: 620;
-  letter-spacing: -0.016em;
+  font-size: 22px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
   line-height: 1.3;
+  text-wrap: balance;
 }
 .legal-section h2 .legal-num {
+  position: absolute;
+  right: 100%;
+  margin-right: 20px;
   color: var(--muted);
-  font-size: 30px;
-  line-height: 1;
 }
 .legal-prose {
-  padding-left: var(--legal-num);
-  color: var(--ink);
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.7;
+  text-wrap: pretty;
 }
 .legal-prose > * + * {
   margin-top: 1em;
@@ -362,7 +208,7 @@
 .legal-prose ol {
   display: grid;
   gap: 0.55em;
-  padding-left: 1.15em;
+  padding-left: 1.1em;
 }
 /* The credits are a list of names: tighter, so it reads as one block. */
 .legal-prose ul.legal-sources {
@@ -373,40 +219,40 @@
 .legal-prose li:has(> strong:first-child) + li {
   margin-top: 0.35em;
 }
+.legal-prose li::marker {
+  color: var(--muted);
+}
 .legal-prose code {
-  padding: 1px 5px;
-  background: var(--surface-subtle);
   color: var(--ink-strong);
   font-family: var(--font-mono);
-  font-size: 0.82em;
+  font-size: 0.84em;
   overflow-wrap: anywhere;
-}
-.legal-prose li::marker {
-  color: var(--muted-light);
 }
 .legal-prose strong {
   color: var(--ink-strong);
-  font-weight: 620;
+  font-weight: 600;
 }
-.legal-prose a {
-  color: var(--accent-dark);
+.legal-prose a,
+.legal-sibling {
+  color: var(--ink-strong);
   text-decoration: underline;
-  text-decoration-color: color-mix(
-    in srgb,
-    var(--accent-dark) 40%,
-    transparent
-  );
-  text-underline-offset: 3px;
+  text-decoration-color: var(--legal-line);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
 }
-.legal-prose a:hover {
+.legal-prose a:hover,
+.legal-sibling:hover {
+  color: var(--ink-strong);
   text-decoration-color: currentColor;
 }
+/* A value the owner has not supplied yet: the brackets say it. */
+.legal-field {
+  color: var(--muted);
+}
 
-/* Tables: ruled, quiet, the first cell naming the row. */
+/* Tables: rows between rules, the first cell naming the row. */
 .legal-table-wrap {
-  margin: 22px 0 8px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  margin: 24px 0 8px;
 }
 .legal-table {
   width: 100%;
@@ -414,48 +260,27 @@
   font-size: 14px;
   line-height: 1.5;
 }
-.legal-table caption {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  color: var(--ink-strong);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  text-align: left;
-}
-/* The caption is read, not shown (Legal.jsx): the section's heading already says it. */
-.legal-table caption.sr-only {
-  padding: 0;
-  border: 0;
-}
-.legal-table thead th {
-  padding: 10px 16px;
-  background: var(--surface-subtle);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-align: left;
-  text-transform: uppercase;
-}
-.legal-table tbody th,
-.legal-table td {
-  padding: 11px 16px;
-  border-top: 1px solid var(--border);
+.legal-table :is(th, td) {
+  padding: 12px 20px 12px 0;
+  border-bottom: 1px solid var(--legal-rule);
   text-align: left;
   vertical-align: top;
 }
+.legal-table :is(th, td):last-child {
+  padding-right: 0;
+}
+.legal-table thead th {
+  padding-top: 0;
+  color: var(--muted);
+  font-weight: 400;
+}
 .legal-table tbody th {
   color: var(--ink-strong);
-  font-weight: 600;
-}
-.legal-table td {
-  color: var(--ink);
+  font-weight: 550;
 }
 .legal-table code {
-  padding: 0;
-  background: none;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 400;
 }
 .legal-table .legal-nowrap {
   white-space: nowrap;
@@ -476,45 +301,69 @@
   }
 }
 
-/* Focus: the site's ring on the dark banner too. */
+/* The other texts, at the end. */
+.legal-siblings {
+  gap: 10px var(--legal-gap);
+  margin: 72px 0 0;
+}
+.legal-sibling {
+  justify-self: start;
+  font-size: 16px;
+}
+
 .legal a:focus-visible,
 .legal button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.legal-hero a:focus-visible {
-  outline-color: var(--vega-ivory);
+  outline: 2px solid var(--pill-focus);
+  outline-offset: 3px;
 }
 
 @media (max-width: 1180px) {
-  .legal-body {
-    grid-template-columns: minmax(200px, 250px) minmax(0, var(--legal-measure));
-    gap: 48px;
+  .legal {
+    --legal-gap: 56px;
+    --legal-columns: minmax(180px, 240px) minmax(0, var(--legal-measure));
   }
-  /* Four facts: two by two. Three stay on one row. */
-  .legal-facts ul[data-count="4"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .legal-facts ul[data-count="4"] li:nth-child(3) {
-    border-left: 0;
-  }
-  .legal-facts ul[data-count="4"] li:nth-child(3) a {
-    padding-left: 0;
-  }
-  .legal-facts ul[data-count="4"] li:nth-child(n + 3) {
-    border-top: 1px solid var(--border);
+  .legal .legal-title:not(.sr-only) {
+    font-size: 52px;
   }
 }
 
 /* One column: the Sommaire is a bar under the header naming the section being read; it opens the list. */
 @media (max-width: 960px) {
   .legal {
-    --legal-anchor: calc(var(--header-h) + 64px);
+    --legal-anchor: calc(var(--header-h) + 72px);
+    --legal-columns: minmax(0, 1fr);
+    padding: 32px 0 40px;
+  }
+  .legal .legal-head > *,
+  .legal-siblings > * {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .legal-side {
+    gap: 20px;
+    max-width: none;
+    margin-top: 20px;
+  }
+  .legal-meta + .legal-meta {
+    margin-top: -16px;
+  }
+  .legal-regions {
+    grid-template-columns: repeat(2, minmax(0, max-content));
+    column-gap: 40px;
+  }
+  .legal-regions .legal-label {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .legal-regions a {
+    padding: 8px 0;
+  }
+  .legal-facts {
+    margin-top: 32px;
   }
   .legal-body {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 28px;
-    margin-top: 28px;
+    row-gap: 36px;
+    margin-top: 44px;
   }
   .legal-toc {
     top: var(--header-h);
@@ -522,9 +371,8 @@
     max-width: none;
     max-height: none;
     margin: 0 calc(var(--page-gutter) * -1);
-    padding: 0;
     overflow: visible;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--legal-rule);
     background: var(--bg);
   }
   .legal-toc-title {
@@ -533,49 +381,30 @@
   .legal-toc-toggle {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     width: 100%;
-    min-height: 52px;
+    min-height: 48px;
     padding: 0 var(--page-gutter);
     border: 0;
-    border-top: 1px solid var(--border);
     background: none;
     color: var(--ink-strong);
-    font-size: var(--text-md);
+    font-size: 14px;
     text-align: left;
   }
-  .legal-toc-toggle-label {
-    flex-shrink: 0;
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-  }
   .legal-toc-toggle-current {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
     flex: 1;
     min-width: 0;
     overflow: hidden;
-    font-weight: 550;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .legal-toc-toggle-title {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
   .legal-toc-toggle-current .legal-num {
+    margin-right: 8px;
     color: var(--muted);
-    font-size: 17px;
   }
   .legal-toc-toggle svg {
     flex-shrink: 0;
     color: var(--muted);
-    transition: rotate 0.2s;
   }
   .legal-toc[data-open="true"] .legal-toc-toggle svg {
     rotate: 180deg;
@@ -587,12 +416,11 @@
     left: 0;
     display: none;
     max-height: min(70vh, 560px);
+    margin: 0;
     overflow-y: auto;
-    padding: 8px 0;
-    border: 0;
-    border-bottom: 1px solid var(--border-strong);
-    background: var(--surface);
-    box-shadow: var(--shadow-pop);
+    padding: 6px 0 10px;
+    border-bottom: 1px solid var(--legal-rule);
+    background: var(--bg);
   }
   .legal-toc[data-open="true"] .legal-toc-list {
     display: grid;
@@ -600,96 +428,49 @@
   .legal-toc-list a {
     min-height: 44px;
     align-items: center;
-    margin-left: 0;
     padding: 8px var(--page-gutter);
-    border-left-width: 3px;
+  }
+  .legal-section h2 {
+    display: flex;
+    gap: 10px;
+  }
+  .legal-section h2 .legal-num {
+    position: static;
+    margin: 0;
+  }
+  .legal-siblings {
+    margin-top: 52px;
   }
 }
 
 @media (max-width: 640px) {
-  .legal {
-    --legal-num: 34px;
+  /* Over the phone's 22px page titles (phone-density.css). */
+  :root main.workspace .legal-title:not(.sr-only) {
+    font-size: 34px;
+    letter-spacing: -0.035em;
+    line-height: 1.08;
   }
-  .legal-hero {
-    min-height: 0;
-    margin: 0 calc(var(--page-gutter) * -1);
-    padding: 40px var(--page-gutter) 26px;
+  .legal-intro {
+    margin-top: 16px;
+    font-size: 17px;
   }
-  .legal-hero .account-art-plan {
-    top: 14%;
-    left: 84%;
-    width: 300%;
-    min-width: 0;
-  }
-  .legal-hero .account-art::after {
-    background:
-      linear-gradient(
-        to right,
-        var(--vega-night) 12%,
-        rgb(7 8 11 / 0.74) 58%,
-        rgb(7 8 11 / 0.3)
-      ),
-      linear-gradient(to top, var(--vega-night) 22%, rgb(7 8 11 / 0) 80%);
-  }
-  .legal-title {
-    font-size: 42px;
-  }
-  .legal-meta {
-    gap: 10px 18px;
-    font-size: 14px;
-  }
-  .legal-facts {
-    margin-top: 24px;
-  }
-  /* One fact a row: the label and its section number, the sentence under them. */
-  .legal-facts ul,
-  .legal-facts ul[data-count="4"] {
+  .legal-facts a {
     grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
-  .legal-facts li + li,
-  .legal-facts ul[data-count="4"] li + li {
-    border-top: 1px solid var(--border);
-    border-left: 0;
-  }
-  .legal-facts a,
-  .legal-facts li:first-child a,
-  .legal-facts ul[data-count="4"] li:nth-child(3) a {
-    gap: 6px;
-    padding: 13px 0 14px;
-  }
-  .legal-fact-value {
-    max-width: none;
-  }
-  .legal-section {
-    padding-top: 26px;
+  .legal-section + .legal-section {
+    margin-top: 44px;
   }
   .legal-section h2 {
+    margin-bottom: 12px;
     font-size: 19px;
   }
-  .legal-section h2 .legal-num {
-    font-size: 26px;
-  }
-  .legal-prose {
-    padding-left: 0;
-    font-size: 16px;
-    line-height: 1.68;
-  }
-  /* A table becomes one card a row, every cell under its column's name. */
-  .legal-table-wrap {
-    border: 0;
-    background: none;
-  }
+  /* A table reads row by row, every cell beside its column's name. */
   .legal-table,
   .legal-table tbody,
   .legal-table tr,
-  .legal-table tbody th,
-  .legal-table td {
+  .legal-table tbody th {
     display: block;
-  }
-  .legal-table caption {
-    display: block;
-    padding: 0 0 10px;
-    border-bottom: 0;
   }
   .legal-table thead {
     position: absolute;
@@ -700,45 +481,32 @@
     white-space: nowrap;
   }
   .legal-table tr {
-    padding-bottom: 6px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    padding: 14px 0;
+    border-bottom: 1px solid var(--legal-rule);
   }
-  .legal-table tr + tr {
-    margin-top: 8px;
+  .legal-table tbody tr:first-child {
+    border-top: 1px solid var(--legal-rule);
+  }
+  .legal-table tbody :is(th, td) {
+    padding: 0;
+    border: 0;
+    font-size: 15px;
   }
   .legal-table tbody th {
     margin-bottom: 4px;
-    padding: 10px 14px 9px;
-    border-top: 0;
-    border-bottom: 1px solid var(--border);
-    font-size: 15px;
-    line-height: 1.4;
   }
-  .legal-table tbody th code {
-    font-size: 13.5px;
-  }
-  /* Each cell under its column's name, on one compact line when it fits. */
   .legal-table td {
     display: grid;
-    grid-template-columns: 82px minmax(0, 1fr);
-    gap: 10px;
-    padding: 3px 14px;
-    border-top: 0;
-    font-size: 15px;
-    line-height: 1.45;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 12px;
+    padding: 2px 0;
   }
   .legal-table .legal-nowrap {
     white-space: normal;
   }
   .legal-table td::before {
     content: attr(data-label);
-    padding-top: 2px;
     color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    line-height: 1.8;
-    text-transform: uppercase;
+    font-size: 14px;
   }
 }

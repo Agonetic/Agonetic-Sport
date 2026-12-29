@@ -22,6 +22,8 @@
 //  R9 (law) The terms of use state French law without excluding mandatory local rights or the consumer's courts.
 //  R10 (contact) Billing questions go to support in all regions. General enquiries keep their own mailbox.
 //  R11 (changes) An upgrade is immediate even from annual Plus to monthly Pro. Changing frequency alone can wait.
+//  R12 (layout, 29 December 2026) Every legal page and /retractation: no drawing behind the title, no serif, and the title,
+//     the first sentence and the text (or the form) start on one vertical line, at 1440 px and on the phone.
 //  X1 No page error and no console error, apart from network failures of resources a local server cannot reach.
 //
 // Run against a local front (accounts off is fine; the pages are static):
@@ -181,6 +183,24 @@ try {
   check("R9 phone", "same consumer protections on a 390 px screen", mobileLaw.overflow, mobileLaw.overflow <= 0 && flat(mobileLaw.text) === law);
   await phone.screenshot({ path: path.join(out, "terms-phone.png") });
   await phone.context().close();
+  for (const [viewport, label] of [[{ width: 1440, height: 1000 }, "desktop"], [{ width: 390, height: 844 }, "phone"]]) {
+    const page = await open(viewport, "fr", `layout ${label}`);
+    for (const target of [...VERSIONS.map((v) => v.path), "/conditions-utilisation", "/confidentialite", "/retractation"]) {
+      await page.goto(base + target, { waitUntil: "load", timeout: 120000 });
+      const seen = await page.evaluate(() => {
+        // Where the letters start: a big title is pulled left by its own side bearing.
+        const left = (selector) => { const el = document.querySelector(selector); return el && Math.round(el.getBoundingClientRect().left - parseFloat(getComputedStyle(el).marginLeft)); };
+        return {
+          left: [".legal-title", ".legal-intro", ".legal-facts", ".legal-prose, main form"].map(left).filter((x) => x !== null),
+          serif: [...document.querySelectorAll("main *")].filter((el) => /garamond/i.test(getComputedStyle(el).fontFamily)).length,
+          drawing: document.querySelectorAll("main .account-art").length,
+        };
+      });
+      check(`R12 ${label} ${target}`, "one axis, no serif, no drawing", seen,
+        seen.left.length >= 3 && new Set(seen.left).size === 1 && !seen.serif && !seen.drawing);
+    }
+    await page.context().close();
+  }
   check("X1", "no page error and no console error", consoleLog.length ? consoleLog.slice(0, 5).join(" | ") : "none", consoleLog.length === 0);
 } catch (error) {
   check("RUN", "the run completes", `error: ${error.message.split("\n")[0]}`, false);

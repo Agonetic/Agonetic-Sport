@@ -372,12 +372,17 @@ test("official and provisional starters are chosen separately on each side as th
 test("lineup forecasts replace every field and both open score intervals stay outside exact rankings", async (t) => {
   const earlier = { home: 0.908, draw: 0.065, away: 0.027, homeGoals: 3.5, awayGoals: 0.5, grid: scoreGrid(3.5, 0.5), score: [3, 0] };
   const updated = { home: 0.842, draw: 0.104, away: 0.054, homeGoals: 3.1, awayGoals: 0.7, grid: scoreGrid(3.1, 0.7), score: [3, 0] };
-  for (const selected of [earlier, updated]) await t.test("home win chance " + selected.home, async () => {
-    const lineups = selected === updated ? { forecast: updated } : undefined;
+  for (const [label, lineups, selected] of [
+    ["pre-lineup", undefined, earlier],
+    ["missing the away side", { home: { deviation: 0 }, forecast: updated }, earlier],
+    ["missing the home side", { away: { deviation: 0 }, forecast: updated }, earlier],
+    ["both lineups", { home: { deviation: 0 }, away: { deviation: 0 }, forecast: updated }, updated],
+  ]) await t.test(label, async () => {
     const instead = (url) => url.pathname === "/api/forecasts/match" && json({ forecast: earlier, lineups });
     const { value } = await run("prevision_match", { match: "m_aaaaa3" }, { instead });
     const percent = (n) => Math.round(n * 1000) / 10;
     assert.deepEqual(value.chances_pourcent, { domicile: percent(selected.home), nul: percent(selected.draw), exterieur: percent(selected.away) });
+    assert.equal(Boolean(value.compositions_confirmees), selected === updated);
     assert.deepEqual(value.buts_attendus, { domicile: selected.homeGoals, exterieur: selected.awayGoals });
     assert.deepEqual(value.scores_probables[0], { score: "3-0", pourcent: percent(selected.grid[3][0]) });
     assert.equal(value.score_le_plus_probable, "3-0");

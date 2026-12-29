@@ -4,7 +4,7 @@ Les indices joueurs sont des **moyennes pondérées de centiles saison** (voir [
 
 ## Indice personnalisé
 
-`customIndex` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L249), construit dans l'onglet « Indices » ([PlayerIndices.jsx](../../../dashboard/frontend/src/components/PlayerIndices.jsx)).
+`customIndex` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L255). L'onglet « Indices », où le visiteur composait le sien, a été retiré du site le 20 novembre 2026 ; la même formule sert aux profils de rôle ci-dessous.
 
 Pour chaque indicateur choisi `k`, de poids `w_k > 0` et de sens « max » ou « min » :
 
@@ -23,7 +23,7 @@ Exemple : passes réussies P80 (poids 2), occasions créées P60 (poids 1), réc
 
 ## Profils de rôle
 
-`ROLE_PROFILES` et `roleAssessments` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L108). Chaque rôle est un indice à **poids égaux**, évalué seulement pour les groupes concernés :
+`ROLE_PROFILES` et `roleAssessments` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L77). Chaque rôle est un indice à **poids égaux**, évalué seulement pour les groupes concernés :
 
 | Rôle | Groupes | Indicateurs (par 90) |
 | --- | --- | --- |
@@ -41,17 +41,12 @@ Les rôles sont triés du plus haut au plus bas.
 
 `vega` dans [PlayerSeasonProfile.jsx](../../../dashboard/frontend/src/components/PlayerSeasonProfile.jsx) lit le **niveau** du joueur sur la saison (`/api/rankings/level/player`) :
 1. **Niveau actuel** = son score, arrondi (0 à 100) ;
-2. **Rang** = son rang parmi les joueurs classés à son poste (`positionRank`) ;
-3. **Sur** = nombre de joueurs classés à ce poste (`positionCount`).
+2. **Rang** = son rang parmi les joueurs classés à son rôle (`roleRank`), à défaut à son poste (`positionRank`) ;
+3. **Sur** = nombre de joueurs classés à ce rôle (`roleCount`) ou à ce poste (`positionCount`).
 
 Avec un indice calculé, le joueur reçoit un rang dans son univers et un rang à son poste. Les classements masculin et féminin commencent chacun à 1. Sur la fiche, le rang est provisoire sous le seuil de minutes. Chez les hommes, une sélection seule, un club sans championnat dans la base ou un championnat de niveau provisoire peuvent également le rendre provisoire. [Lecture de la fiche et de l’univers](../../../backend/api/src/routes/rankings.mjs)
 
-Quand l’API ne fournit aucun score de puissance pour ce joueur et cette saison, la fiche utilise le calcul descriptif ci-dessous si les comparaisons et les matchs nécessaires sont disponibles :
-1. **Niveau actuel** = valeur arrondie du **meilleur rôle** du joueur (le premier rôle dont l'indice existe) ;
-2. **Rang** = `1 + nombre de joueurs de la cohorte dont l'indice sur ce même rôle est strictement supérieur` ;
-3. **Sur** = nombre de joueurs de la cohorte ayant un indice sur ce rôle, plus le joueur.
-
-Le « Potentiel » affiché à côté est une **donnée fictive** (badge « Données fictives »).
+Quand l’API ne fournit aucun Score Agonetic pour ce joueur et cette saison, la fiche n'en calcule pas à sa place (depuis le 6 décembre 2026) : elle ne montre que le signal « [Révélation](10-revelations.md) » s'il en a un.
 
 ## Version
 

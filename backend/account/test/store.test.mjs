@@ -23,7 +23,7 @@ after(async () => {
   await db?.end();
 });
 const one = async (sql, values) => Object.values((await db.query(sql, values)).rows[0])[0];
-const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, mcp_keys: 0, mcp_usage: 0, erasures: 0 };
+const NONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, withdrawals: 0, assistant_attempts: 0, assistant_usage: 0, mcp_keys: 0, mcp_usage: 0, weekly_matches: 0, erasures: 0 };
 const ok = async (command) => {
   const out = await store.handle(command);
   assert.equal(out.ok, true, JSON.stringify(out).slice(0, 300));
@@ -57,9 +57,9 @@ test("D2: a document that fails its checks is refused by the store too, nothing 
 });
 
 test("D3, D4, D15: a session creates the account once, at level 1, not onboarded, and moves last_seen_on at most once a day", { skip }, async () => {
-  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: true, level: 1, isOnboarded: false });
+  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: true, level: 1, isOnboarded: false, weekly: null });
   assert.equal(await one("SELECT last_seen_on = current_date FROM account.accounts WHERE account_id = 'd3'"), true);
-  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: false, level: 1, isOnboarded: false });
+  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: false, level: 1, isOnboarded: false, weekly: null });
   await db.query("UPDATE account.accounts SET last_seen_on = current_date - 3 WHERE account_id = 'd3'");
   const xmin = await one("SELECT xmin::text FROM account.accounts WHERE account_id = 'd3'");
   await ok({ command: "session", accountId: "d3" });
@@ -69,17 +69,17 @@ test("D3, D4, D15: a session creates the account once, at level 1, not onboarded
   await ok({ command: "session", accountId: "d3" });
   assert.equal(await one("SELECT xmin::text FROM account.accounts WHERE account_id = 'd3'"), moved); // no write the same day
   await db.query("SELECT account.record_subscription('sub_d3', 'd3', 2::smallint, 'active', now() + interval '10 days', false, now())");
-  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: false, level: 2, isOnboarded: false });
+  assert.deepEqual(await ok({ command: "session", accountId: "d3" }), { created: false, level: 2, isOnboarded: false, weekly: null });
   // Backfilled existing account (founder from 003) reports isOnboarded: true.
   const founder = await ok({ command: "session", accountId: "38d9b62e-78fb-4343-aad5-0cbe338c5dc7" });
-  assert.deepEqual(founder, { created: false, level: 4, isOnboarded: true });
+  assert.deepEqual(founder, { created: false, level: 4, isOnboarded: true, weekly: null });
 });
 
 test("D16: completeOnboarding marks is_onboarded once, works before session, is idempotent, refuses erased or extra fields", { skip }, async () => {
   await refusal({ command: "completeOnboarding", accountId: "d16", extra: true }, "INVALID_COMMAND");
   await refusal({ command: "completeOnboarding", accountId: "bad id" }, "INVALID_COMMAND");
   // Existing account created via session starts false, then completes.
-  assert.deepEqual(await ok({ command: "session", accountId: "d16" }), { created: true, level: 1, isOnboarded: false });
+  assert.deepEqual(await ok({ command: "session", accountId: "d16" }), { created: true, level: 1, isOnboarded: false, weekly: null });
   const first = await ok({ command: "completeOnboarding", accountId: "d16" });
   assert.equal(first.isOnboarded, true);
   assert.ok(!Number.isNaN(Date.parse(first.onboardedAt)));
@@ -88,12 +88,12 @@ test("D16: completeOnboarding marks is_onboarded once, works before session, is 
   const second = await ok({ command: "completeOnboarding", accountId: "d16" });
   assert.deepEqual(second, first);
   assert.equal(await one("SELECT xmin::text FROM account.accounts WHERE account_id = 'd16'"), xmin);
-  assert.deepEqual(await ok({ command: "session", accountId: "d16" }), { created: false, level: 1, isOnboarded: true });
+  assert.deepEqual(await ok({ command: "session", accountId: "d16" }), { created: false, level: 1, isOnboarded: true, weekly: null });
   // Called before any session: creates the row already onboarded.
   const direct = await ok({ command: "completeOnboarding", accountId: "d16-direct" });
   assert.equal(direct.isOnboarded, true);
   assert.ok(!Number.isNaN(Date.parse(direct.onboardedAt)));
-  assert.deepEqual(await ok({ command: "session", accountId: "d16-direct" }), { created: false, level: 1, isOnboarded: true });
+  assert.deepEqual(await ok({ command: "session", accountId: "d16-direct" }), { created: false, level: 1, isOnboarded: true, weekly: null });
 });
 
 test("D5: reading preferences never saved, or of an unknown account, is null and creates nothing", { skip }, async () => {
@@ -245,7 +245,7 @@ test("D12: a failing store is StoreUnavailable through either transport; a refus
     await assert.rejects(createStoreClient(lambdaInvoker({ functionName: "f", send })).call("session", { accountId: "d12" }), StoreUnavailable);
   const sent = [];
   const lambda = createStoreClient(lambdaInvoker({ functionName: "vega-v2-account-store", send: async (input) => { sent.push(input); return { StatusCode: 200, Payload: Buffer.from(JSON.stringify(await store.handle(JSON.parse(Buffer.from(input.Payload).toString())))) }; } }));
-  assert.deepEqual(await lambda.call("session", { accountId: "d12" }), { created: true, level: 1, isOnboarded: false });
+  assert.deepEqual(await lambda.call("session", { accountId: "d12" }), { created: true, level: 1, isOnboarded: false, weekly: null });
   assert.equal(sent[0].FunctionName, "vega-v2-account-store");
   assert.equal(sent[0].InvocationType, "RequestResponse");
   await assert.rejects(lambda.call("session", { accountId: "a b" }), (e) => e instanceof StoreRefusal && e.code === "INVALID_COMMAND");
@@ -318,4 +318,37 @@ test("Only a recorded obligation can be marked refused and retries cannot clear 
   const history = (await ok({ command: "export", accountId })).stripe.withdrawals;
   assert.equal(history[0].refused, true);
   assert.equal(history[1].refused, undefined);
+});
+
+test("W1, W2: a free account opens one match a week; the same again is the same, another is refused until the week is over", { skip }, async () => {
+  const A = "m_AbC123", B = "m_v0000042";
+  const { level, weekly } = await ok({ command: "openMatch", accountId: "w1", match: A });
+  assert.deepEqual([level, weekly.match], [1, A]);
+  const left = Date.parse(weekly.until) - Date.now();
+  assert.ok(left > 6.99 * 864e5 && left <= 7 * 864e5);
+  assert.deepEqual((await ok({ command: "openMatch", accountId: "w1", match: A })).weekly, weekly);
+  assert.equal((await refusal({ command: "openMatch", accountId: "w1", match: B }, "WEEKLY_USED")).until, weekly.until);
+  assert.deepEqual((await ok({ command: "session", accountId: "w1" })).weekly, weekly);
+  await db.query("UPDATE account.weekly_matches SET opened_at = now() - interval '7 days 1 second' WHERE account_id = 'w1'");
+  assert.equal((await ok({ command: "session", accountId: "w1" })).weekly, null);
+  assert.equal((await ok({ command: "openMatch", accountId: "w1", match: B })).weekly.match, B);
+  assert.equal((await rowsOf(db, "w1")).weekly_matches, 1);
+});
+
+test("W3: two matches asked at once: one opens, the other is refused", { skip }, async () => {
+  const outs = await Promise.all(["m_aaaaa1", "m_aaaaa2", "m_aaaaa3"].map((match) => store.handle({ command: "openMatch", accountId: "w3", match })));
+  assert.deepEqual(outs.map((o) => o.ok).sort(), [false, false, true]);
+});
+
+test("W4: a plan needs no choice and spends none; what is not a match is refused; the choice is exported, then erased with the account", { skip }, async () => {
+  await ok({ command: "session", accountId: "w4" });
+  await db.query("INSERT INTO account.grants (account_id, level, reason) VALUES ('w4', 2, 'test')");
+  assert.deepEqual(await ok({ command: "openMatch", accountId: "w4", match: "m_AbC123" }), { level: 2, weekly: null });
+  assert.equal((await rowsOf(db, "w4")).weekly_matches, 0);
+  for (const match of ["p_AbC123", "m_AbC12", "m_AbC123/x", "", null, 4]) await refusal({ command: "openMatch", accountId: "w4", match }, "INVALID_COMMAND");
+  await ok({ command: "openMatch", accountId: "w5", match: "m_AbC123" });
+  assert.equal((await ok({ command: "export", accountId: "w5" })).weeklyMatch.match, "m_AbC123");
+  await ok({ command: "erase", accountId: "w5" });
+  assert.equal((await rowsOf(db, "w5")).weekly_matches, 0);
+  await refusal({ command: "openMatch", accountId: "w5", match: "m_AbC123" }, "ACCOUNT_ERASED");
 });

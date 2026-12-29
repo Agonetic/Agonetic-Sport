@@ -902,9 +902,6 @@ export default {
   "report.endOfSeasonProjection": "Eindstandprognose",
   "report.projectionNote":
     "Na {played} wedstrijden: {points} punten, {position}. Verwachte punten: {projected}.",
-  "report.placeOddsCaption": "Kansen per positie",
-  "report.placeCol": "Plaats",
-  "report.chanceCol": "Kans",
   "report.nextMatches": "Komende wedstrijden",
   "report.theMatch": "De wedstrijd",
   "report.roundWord": "speelronde {round}",
@@ -1052,4 +1049,9 @@ export default {
   "broadcast.note.singleMatch": "Volledig duel",
   "broadcast.note.konferenz": "Schakelprogramma",
   "broadcast.otherCountries": "Beschikbaar in andere landen",
+  "research.plan.account":
+    "Een gratis account bewaart je favorieten en lijsten.",
+  "research.plan.lists": "Je abonnement bewaart {lists} lijsten.",
+  "research.plan.players": "Je abonnement bewaart {players} spelers per lijst.",
+  "account.signUp": "Account aanmaken",
 };

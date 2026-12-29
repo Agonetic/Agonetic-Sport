@@ -26,8 +26,9 @@ const PAST_THE_WAIT = reserve.HOLD_MS + 1000;
 
 test("the held reads carry the names their own hooks give them", async () => {
   const forecasts = await read("services/forecasts.js");
-  assert.ok(forecasts.includes('`match-forecast:${matchId || "none"}`'));
-  assert.ok(forecasts.includes('`match-win-probability:${matchId || "none"}`'));
+  assert.ok(forecasts.includes("forecastKey(matchId, depth)"));
+  assert.equal(reserve.forecastKey("m_4dn4R5", "full"), "match-forecast:m_4dn4R5:full");
+  assert.ok(forecasts.includes("winProbabilityKey(matchId)"), "the hook reads under the shared key");
   assert.equal(reserve.forecastKey("m_4dn4R5"), "match-forecast:m_4dn4R5");
   assert.equal(reserve.winProbabilityKey("m_4dn4R5"), "match-win-probability:m_4dn4R5");
   assert.equal(reserve.forecastKey(undefined), "match-forecast:none");
@@ -215,5 +216,5 @@ test("the match page mounts the held blocks and their places", async () => {
   assert.match(await read("services/page-code.js"), /loadMatchPreview = codeOf\(\s*\(\) =>\s*import\("\.\.\/components\/MatchPreviewHeld\.jsx"\)/);
   assert.match(page, /holdsOverviewRest\(/);
   // The live tab's code comes last: its place keeps the screen, or the footer jumps in and out (26 Dec 2026).
-  assert.match(page, /view === "live" && \(\s*<Suspense\s+fallback=\{<Skeleton data-page-loading=""/);
+  assert.match(await read("components/LiveView.jsx"), /<Apart\s+code=\{loadMatchLive\}\s+fallback=\{<Skeleton data-page-loading=""/);
 });

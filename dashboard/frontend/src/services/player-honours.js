@@ -1,7 +1,6 @@
 import { publicApiFetch } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
 import { projectionGroups } from "../../../shared/honour-display.js";
-export { projectionGroups };
 export const MESSI_ID = "p_1mZO3B";
 
 /** The honours' read: its key and loader, shared by the hook and the page's first reads (player-prefetch.js). */

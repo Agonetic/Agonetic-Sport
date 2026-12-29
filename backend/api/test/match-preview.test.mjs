@@ -318,7 +318,7 @@ test("GET /api/matches/{id}/preview serves payload with ETag and 304 support", a
       return [];
     },
   });
-  const res = await handle(new Request("https://api.test/api/matches/m_2FVfvL/preview"));
+  const res = await handle(new Request("https://api.test/api/matches/m_2FVfvL/preview?depth=full"));
   assert.equal(res.status, 200);
   const etag = res.headers.get("etag");
   assert.match(etag, /^W\/"match-preview-v1-[a-f0-9]{64}"$/);
@@ -343,11 +343,25 @@ test("GET /api/matches/{id}/preview serves payload with ETag and 304 support", a
   assert.ok(json.data.players["home:p_000001"]);
 
   const res304 = await handle(
-    new Request("https://api.test/api/matches/m_2FVfvL/preview", {
+    new Request("https://api.test/api/matches/m_2FVfvL/preview?depth=full", {
       headers: { "If-None-Match": etag },
     }),
   );
   assert.equal(res304.status, 304);
+});
+
+test("D7: without its depth the preview keeps what everyone reads, and says nothing of the styles", async () => {
+  const handle = createHandler({ read: async (sql) => (sql.includes("api.match_preview_bundle") ? [{ bundle: makeFixtureBundle() }] : []) });
+  const ask = async (query) => {
+    const res = await handle(new Request(`https://api.test/api/matches/m_2FVfvL/preview${query}`));
+    return { status: res.status, etag: res.headers.get("etag"), data: res.status === 200 ? (await res.json()).data : null };
+  };
+  const open = await ask(""), full = await ask("?depth=full");
+  assert.notEqual(open.etag, full.etag);
+  const { matchup, style, similarSides, ...rest } = full.data;
+  assert.ok(matchup && style && similarSides);
+  assert.deepEqual(open.data, rest);
+  for (const query of ["?depth=1", "?depth=", "?x=1"]) assert.equal((await ask(query)).status, 400, query);
 });
 
 test("GET /api/matches/{id}/preview returns 404 when match missing", async () => {

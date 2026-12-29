@@ -224,24 +224,18 @@ function BenchTool({ match, live }) {
     write = (v) => (worth === "league" ? fmt(v, digits) : percent(v));
   return (
     <>
-      <div className="tool-bar">
+      <div className="tool-bar tool-teams">
         <Segments
           label={tl("bench.side")}
           value={side}
           onChange={(cote) => patch({ cote, ecart: null })}
-          items={[
-            ["home", label(match.home)],
-            ["away", label(match.away)],
-          ]}
-        />
-        <Segments
-          label={tl("bench.worth")}
-          value={worth}
-          onChange={(enjeu) => patch({ enjeu })}
-          items={[
-            ["league", tl("bench.league")],
-            ["cup", tl("bench.cup")],
-          ]}
+          items={["home", "away"].map((k) => [
+            k,
+            <React.Fragment key={k}>
+              <Crest team={match[k]} />
+              <span>{label(match[k])}</span>
+            </React.Fragment>,
+          ])}
         />
       </div>
       <Verdict
@@ -318,6 +312,18 @@ function BenchTool({ match, live }) {
               step={1}
               onChange={(ecart) => patch({ ecart })}
             />
+            <div className="tool-choice">
+              <span>{tl("bench.worth")}</span>
+              <Segments
+                label={tl("bench.worth")}
+                value={worth}
+                onChange={(enjeu) => patch({ enjeu })}
+                items={[
+                  ["league", tl("bench.league")],
+                  ["cup", tl("bench.cup")],
+                ]}
+              />
+            </div>
             {!played && (
               <div className="tool-reds">
                 {[me, other].map((team, i) => (

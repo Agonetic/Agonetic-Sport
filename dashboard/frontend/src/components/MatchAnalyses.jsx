@@ -11,13 +11,14 @@ import { Info } from "lucide-react";
 import { Card, Empty, Media, Missing, Skeleton } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import SelectPill from "./SelectPill.jsx";
-import { LockMark, PlanLock } from "./PlanGate.jsx";
+import { PlanLock } from "./PlanGate.jsx";
 import { useHoverBubble } from "./HoverCard.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { playerRows } from "../services/match-tabs.js";
 import useMatchAnalysis, {
   RESERVED,
+  TOPIC_ART,
   topics,
   territory,
 } from "../hooks/useMatchAnalysis.js";
@@ -74,7 +75,7 @@ const Bench = lazy(() => import("./tools/Bench.jsx"));
 const ForecastCheck = lazy(() => import("./tools/ForecastCheck.jsx"));
 
 /** The row of /offres of a reserved topic, where its name is another. */
-const TOPIC_ROWS = { passes: "network" };
+const TOPIC_ROWS = { passes: "network", models: "matchModels" };
 
 const HOME = "var(--home)",
   AWAY = "var(--away)";
@@ -748,7 +749,6 @@ export default function MatchAnalyses({
           onClick={() => choose(key)}
         >
           {td(topics[key])}
-          {key in RESERVED && <LockMark feature="matchAnalysis" />}
         </button>
       ))}
     </div>
@@ -759,7 +759,7 @@ export default function MatchAnalyses({
       {td("match.figuresAbsent")}
     </p>
   );
-  if (current in RESERVED && (locked || !has[current]))
+  if (locked || (current in RESERVED && !has[current]))
     return (
       <div
         ref={panel}
@@ -775,9 +775,9 @@ export default function MatchAnalyses({
             title={td(topics[current])}
             says={TOPIC_ROWS[current] || current}
             parts={options
-              .filter((key) => key in RESERVED && key !== current)
+              .filter((key) => key !== current)
               .map((key) => td(topics[key]))}
-            art={RESERVED[current]}
+            art={TOPIC_ART[current]}
           />
         ) : (
           <Missing read={failed || { value: null }} title={td(topics[current])}>

@@ -39,6 +39,7 @@ import {
   advancedTest,
   EMPTY_ADVANCED,
   parseAdvanced,
+  publicFilters,
 } from "../services/advanced-filters.js";
 import { FootballDataClient } from "../services/football-client.js";
 import { matchResourceKey } from "../services/match-resources.js";
@@ -53,6 +54,8 @@ import {
   selectMatchManifest,
   selectSeasonSnapshot,
 } from "../services/season-version.js";
+import { ManifestContext } from "./manifest-context.js";
+import { useAccess, useDepth } from "./useAccess.js";
 import { usePlayerSeason } from "./usePlayerSeason.js";
 import {
   manifestReads,
@@ -103,7 +106,7 @@ const EMPTY_PREFERENCES = {
   favoriteLeagueIds: [],
   onboardingComplete: false,
   homeCountry: "",
-  // Carried for the account (user-preferences.js), not applied yet: home-priority.js keeps HOME_PRIORITY.
+  // Carried for the account (user-preferences.js) and applied by the home page; "" is home-priority.js's HOME_PRIORITY.
   homePriority: "",
 };
 const EMPTY_PAGE_SEASONS = {};
@@ -291,9 +294,12 @@ export function FootballProvider({
       advanced: parseAdvanced(scopedParams),
     };
   }, [filterSearchKey, matchFilter]);
+  const everyFigure = useAccess("playerStats") === "open";
   const filters = useMemo(() => {
     const scoped = playerScope
-      ? urlFilters
+      ? everyFigure
+        ? urlFilters
+        : { ...urlFilters, advanced: publicFilters(urlFilters.advanced) }
       : { ...urlFilters, minutes: 1, advanced: EMPTY_ADVANCED };
     if (!directoryTable && scoped.minTotalMinutes)
       return {
@@ -302,7 +308,7 @@ export function FootballProvider({
         query: homeScope ? "" : scoped.query,
       };
     return homeScope && scoped.query ? { ...scoped, query: "" } : scoped;
-  }, [urlFilters, playerScope, homeScope, directoryTable]);
+  }, [urlFilters, playerScope, homeScope, directoryTable, everyFigure]);
   function updateQuery(values) {
     const url = new URL(window.location.href);
     for (const [key, value] of Object.entries(values)) {
@@ -372,13 +378,21 @@ export function FootballProvider({
     Boolean(requestedVersion) && allowOuterManifest,
   );
   const receivedManifest = requestedVersion ? pinnedManifest : currentManifest;
-  // The pages read each league's entry with its competition (manifest-shape.js).
+  // The pages read each league's entry with its competition (manifest-shape.js), and ask for the players' figures at the
+  // depth that the visitor's plan opens (`depth`; services/public-half.js).
+  const depth = useDepth("playerStats", receivedManifest.value).depth;
   const manifest = useMemo(
     () =>
       receivedManifest.value
-        ? { ...receivedManifest, value: expandManifest(receivedManifest.value) }
+        ? {
+            ...receivedManifest,
+            value: {
+              ...expandManifest(receivedManifest.value),
+              ...(depth && { depth }),
+            },
+          }
         : receivedManifest,
-    [receivedManifest],
+    [receivedManifest, depth],
   );
   const catalogueManifest = manifest.value;
   // Background refresh never unpins an explicitly requested representation.
@@ -1372,14 +1386,16 @@ export function FootballProvider({
     </AsyncState>
   );
   return (
-    <FootballDataContext.Provider value={dataValue}>
-      <FootballFilterContext.Provider value={filterValue}>
-        <FootballUIContext.Provider value={uiValue}>
-          <Context.Provider value={value}>
-            {pageResource.error && !pageResource.loading ? frame(page) : page}
-          </Context.Provider>
-        </FootballUIContext.Provider>
-      </FootballFilterContext.Provider>
-    </FootballDataContext.Provider>
+    <ManifestContext.Provider value={manifest.value}>
+      <FootballDataContext.Provider value={dataValue}>
+        <FootballFilterContext.Provider value={filterValue}>
+          <FootballUIContext.Provider value={uiValue}>
+            <Context.Provider value={value}>
+              {pageResource.error && !pageResource.loading ? frame(page) : page}
+            </Context.Provider>
+          </FootballUIContext.Provider>
+        </FootballFilterContext.Provider>
+      </FootballDataContext.Provider>
+    </ManifestContext.Provider>
   );
 }

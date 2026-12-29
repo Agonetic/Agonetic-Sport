@@ -18,6 +18,32 @@ Suites of the three parts, a production build of the site with both on, and Clau
 ## Next
 The mock-up's review, then `backend/assistant/DEPLOYMENT.md`: the Anthropic key and its cap, the fifty questions of `eval/` on three models, PitchAPI's written agreement before the MCP server opens.
 
+# The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
+
+- Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.
+- The two teams share one bar in equal halves, with their crests. A long name takes a second line. « Championnat / Coupe » is a setting: it moves beside the minute and the score, as « Type de match ».
+- The empty end came from a rule common to the tools: on a phone the bar was widened, its choices were not. They now fill it in « Pépites », « Styles de jeu » and « Précision » too.
+
+# What each plan opens (29 December 2026, `claude/offres-xgstat`)
+
+- hugo, not signed in: « i have access to 90% of the website so it doesnt incite people on to take subscirptions ». Checked: 56 tabs of 60 were free, and a free account opened nothing more. He asked for xG Stat's way of limiting, and chose the split on a card: the season's figures and percentiles free, digging is Plus, recruiting and exports are Pro.
+- The figures were in public reads, so a lock alone would have protected nothing. Six reads now have a public half and `depth=full`, refused at the edge below Plus. The two lists the site keeps are refused by the site. What the browser works out from public facts is hidden only, and said so (docs/COMPTES_SITE.md, section 16).
+- A free account now has a reason to exist: favourites, three lists, and one match's whole analysis a week, which its pass names.
+- Each lock is on the block, in place, with its name and its plan. A line at the foot of a page counts what is free and what is not.
+- To put online: the site, then a Deploy of `all` right after (backend/account/DEPLOYMENT.md, section 6).
+
+# League results, match previews and the periods of shots (29 December 2026)
+
+## Decisions
+- The calendar needs a match sheet. A gap in a table alone proves neither the opponent nor the date. On a standings read, apply a reviewed result only when the edition, identities and both teams' complete outstanding records still match. Leave a moved or disputed fixture alone.
+- Restore the openings in Armenia and Bulgaria. Count Gandzasar–Syunik once. Keep the existing Tenerife–Andorra link and the 2–2 result confirmed by the federation. AS Marsa–Étoile is awaiting a replay. Do not count the annulled 1–0. The evidence links travel with each decision in `reviewed_league_results.json`.
+- Previews use the competition's published table, including deductions. Compare expected points on a single basis across the league while older calculations catch up.
+- A late shot file may lack the period even when the action is on file. A clock by itself cannot separate second-half stoppage time from extra time. Look for an unambiguous action in the same match.
+
+## Verification
+- Replay each affected table twice and compare every club, match and public link. Exact tie orders are valid only for the published records that support them. Retain the current relative order where sources disagree.
+- Start the worker with `--mode repair-missing-shot-periods --provider-key <Opta match> --dry-run`. Compare the proposed counts by period with the source actions. Replace `--dry-run` with `--at-most <confirmed count>` to apply. A second preview should find no remaining supported changes. Omitting the key on a dry run checks all seasons.
+
 # Two match sections that say what they mean (29 December 2026, `claude/marche-et-banc`)
 
 ## Goal

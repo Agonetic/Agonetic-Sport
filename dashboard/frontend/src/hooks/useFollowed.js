@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useFootballData } from "./FootballContext.jsx";
+import { useDepth } from "./useAccess.js";
 import {
   normalizeSuggestedClubs,
   normalizeSuggestedPlayers,
@@ -19,6 +20,7 @@ import {
   upcomingMatches,
 } from "../services/followed.js";
 import { searchIdentities } from "../services/global-search-client.js";
+import { publicProjection } from "../services/public-half.js";
 import { json, useResource } from "../services/resources.js";
 
 const FIVE_MINUTES = 300_000;
@@ -96,11 +98,19 @@ export function useClubSeason(id) {
     { league, season, detail: "nav" },
     league,
   );
-  const projection = useAnswer(
+  // The public half, then the plan's once it is known (public-half.js).
+  const { open, depth } = useDepth("finalPlaces");
+  const half = useAnswer(
     "/api/forecasts/season",
     { competition: league, season },
     league,
   );
+  const whole = useAnswer(
+    "/api/forecasts/season",
+    { competition: league, season, depth: "full" },
+    league && depth,
+  );
+  const projection = whole.value || half.value;
   const official = useAnswer(
     "/api/standings",
     { competition: league, season },
@@ -112,13 +122,13 @@ export function useClubSeason(id) {
       clubFigures(id, {
         matches,
         table: official.value?.tables?.flatMap((table) => table.rows),
-        projection: projection.value,
+        projection: open ? projection : publicProjection(projection),
       }),
-    [id, matches, official.value, projection.value],
+    [id, matches, official.value, projection, open],
   );
   return {
     figures,
-    settled: directory.settled && calendar.settled && projection.settled,
+    settled: directory.settled && calendar.settled && half.settled,
   };
 }
 

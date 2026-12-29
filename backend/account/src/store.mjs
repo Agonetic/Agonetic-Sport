@@ -12,6 +12,7 @@
 import pg from "pg";
 import { checkContract, ContractError } from "./contract.mjs";
 import { ASSISTANT_COMMANDS, assistantCommands, assistantExportOf } from "./assistant-store.mjs";
+import { MATCH_ID } from "./pass.mjs";
 
 const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,64}$/;
@@ -45,6 +46,7 @@ export function createPool(connectionString, { max = 1, timeoutMs = 5000, role =
 const COMMANDS = {
   session: { required: [], optional: [] },
   completeOnboarding: { required: [], optional: [] },
+  openMatch: { required: ["match"], optional: [] },
   getBilling: { required: [], optional: [] },
   getPreferences: { required: [], optional: [] },
   putPreferences: { required: ["preferences"], optional: ["ifMatch"] },
@@ -91,6 +93,7 @@ function checked(command) {
       || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)
       || !Number.isSafeInteger(paid) || !Number.isSafeInteger(due) || due < 0 || due > paid) return null;
   }
+  if (command.command === "openMatch" && !(typeof command.match === "string" && MATCH_ID.test(command.match))) return null;
   if (Object.hasOwn(command, "ifMatch") && !(Number.isSafeInteger(command.ifMatch) && command.ifMatch >= 1)) return null;
   if (isValid && !isValid(command)) return null;
   return command;
@@ -122,6 +125,7 @@ async function exportOf(client, id) {
   const withdrawals = (await client.query(
     "SELECT subscription_id, requested_at, paid, due, currency, refused FROM account.withdrawals WHERE account_id=$1 ORDER BY created_at, ordinal", [id],
   )).rows;
+  const weekly = (await client.query("SELECT match_id, opened_at FROM account.weekly_matches WHERE account_id = $1", [id])).rows[0];
   const subscriptions = (
     await client.query(
       "SELECT subscription_id, level, status, current_period_end, cancel_at_period_end, access_until, billed_amount, billed_interval, next_level, next_amount, next_interval, event_created, updated_at FROM account.subscriptions WHERE account_id = $1 ORDER BY subscription_id",
@@ -142,6 +146,7 @@ async function exportOf(client, id) {
         }
       : null,
     preferences: await readDocument(client, id),
+    ...(weekly && { weeklyMatch: { match: weekly.match_id, openedAt: iso(weekly.opened_at) } }),
     ...(await assistantExportOf(client, id)),
     stripe: {
       customer: customer ? { customerId: customer.customer_id, createdAt: iso(customer.created_at) } : null,
@@ -195,8 +200,16 @@ SELECT e.is_erased,
        CASE WHEN e.is_erased THEN NULL
             WHEN EXISTS (SELECT 1 FROM ins) THEN 1::smallint
             ELSE account.level_of($1)
-       END AS level
-FROM erased e`;
+       END AS level,
+       w.match_id, w.opened_at
+FROM erased e LEFT JOIN account.weekly_matches w ON w.account_id = $1 AND NOT e.is_erased`;
+
+/** The match a free account opens, and when it may choose another. A row past its week is no choice any more. */
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+const weeklyOf = (row, now = Date.now()) => {
+  const until = row?.match_id ? new Date(row.opened_at).getTime() + WEEK_MS : 0;
+  return until > now ? { match: row.match_id, until: new Date(until).toISOString() } : null;
+};
 
 const GET_PREFERENCES_SQL = `SELECT EXISTS (SELECT 1 FROM account.erasures WHERE account_id = $1) AS is_erased,
        p.document, p.revision, p.updated_at
@@ -298,10 +311,27 @@ export function createStore({ pool, hooks = {} }) {
         async (client) => {
           const row = (await client.query(SESSION_POST_LOCK_SQL, [id])).rows[0];
           if (row?.is_erased) throw new Refusal("ACCOUNT_ERASED", "this account was erased");
-          return { created: Boolean(row.created), level: Number(row.level), isOnboarded: Boolean(row.is_onboarded) };
+          return { created: Boolean(row.created), level: Number(row.level), isOnboarded: Boolean(row.is_onboarded), weekly: weeklyOf(row) };
         },
         { write: true, allowErased: true },
       ),
+    // One match a week for a free account (docs/COMPTES_SITE.md section 16). The same match again changes nothing; another
+    // before the week is over is refused. A plan needs none: nothing is written.
+    openMatch: (id, { match }) =>
+      transaction(id, async (client) => {
+        const level = Number((await client.query("SELECT account.level_of($1) AS level", [id])).rows[0].level);
+        if (level > 1) return { level, weekly: null };
+        await client.query("INSERT INTO account.accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING", [id]);
+        await client.query(
+          `INSERT INTO account.weekly_matches AS w (account_id, match_id) VALUES ($1, $2)
+           ON CONFLICT (account_id) DO UPDATE SET match_id = excluded.match_id, opened_at = excluded.opened_at
+           WHERE w.opened_at <= now() - interval '7 days'`,
+          [id, match],
+        );
+        const weekly = weeklyOf((await client.query("SELECT match_id, opened_at FROM account.weekly_matches WHERE account_id = $1", [id])).rows[0]);
+        if (weekly?.match !== match) throw new Refusal("WEEKLY_USED", "another match was opened this week", { until: weekly?.until });
+        return { level: 1, weekly };
+      }, { write: true }),
     completeOnboarding: (id) =>
       transaction(id, async (client) => {
         const inserted = await client.query(

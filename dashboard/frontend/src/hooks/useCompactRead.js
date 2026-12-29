@@ -11,7 +11,7 @@ import {
   isExplicitPublication,
 } from "../services/publication-change.js";
 
-/** Keep only the same scope's previous publication while its replacement loads. */
+/** Keep only the same scope's previous publication, or its public half, while its replacement loads. */
 export default function useCompactRead(
   kind,
   params,
@@ -25,10 +25,10 @@ export default function useCompactRead(
 ) {
   const pinned = isExplicitPublication(params.generation);
   const query = compactQuery(params),
-    scope = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined })}`,
+    scope = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, depth: undefined })}`,
     // The same list whatever its page: a page refused for its publication even after
     // readCompact read it again keeps the list's last page on screen.
-    list = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, page: undefined })}`,
+    list = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, depth: undefined, page: undefined })}`,
     resource = useResource(
       `${allPages ? "compact-cohort" : "compact"}:${kind}:${query}:${clock}`,
       ({ signal }) =>

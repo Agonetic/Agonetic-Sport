@@ -443,8 +443,9 @@ test("H1 H2 the home's strip: places on the matches in play and to come, the scr
   try { assert.doesNotMatch(renderToStaticMarkup(React.createElement(LiveFirst.LiveFirstScript, { kickoffs: [NOW] })), /script/); } finally { globalThis.window = before; }
 });
 
-/** The match page's header as the server draws it at `now`, before any live read. The page's other parts are left out. */
-async function matchHeader(match, now) {
+/** The match page's header as the server draws it at `now`, before any live read; whole with `early`, the state that its data hold.
+ * The page's other parts are left out. */
+async function matchHeader(match, now, early = null) {
   const file = "components/MatchDetail.jsx", source = await fs.readFile(path.join(root, "dashboard/frontend/src", file), "utf8");
   // A module left out: its functions give `value`; its constants (another branch's too) can be read to any depth.
   const constant = new Proxy({}, { get: () => constant }), stubs = {};
@@ -458,6 +459,9 @@ async function matchHeader(match, now) {
     "./LiveFirst.jsx": await compile("components/LiveFirst.jsx", { "../services/live-first.js": { FINAL_SPAN_MS, liveFirstScript } }),
     "../hooks/FootballContext.jsx": { useFootball: () => ({ href: () => "/", data: { appearances: [] }, allCompetitions: [], manifest: {}, client: {}, season: match.season }) },
     "../hooks/useLiveMatch.js": { useLiveMatchState: (id, open) => ({ data: null, settling: open }) },
+    "../hooks/useEarlyLive.js": { __esModule: true, default: (id, awaited) => (awaited ? early : null) },
+    "./IfOld.jsx": { __esModule: true, default: ({ resource, name }) => React.createElement("i", { "data-if-old": name, "data-of": resource }) },
+    "./LiveView.jsx": { __esModule: true, default: ({ live }) => React.createElement("b", { "data-live-view": live.revision }) },
     "../hooks/useStaticRender.js": { useStaticQuery: (query) => query, useStaticTime: () => now },
     "../services/forecasts.js": { useMatchWinProbability: () => null },
     "../services/match-preview.js": { ...stubs["../services/match-preview.js"], useCompetitionTable: () => ({}) },
@@ -470,7 +474,7 @@ async function matchHeader(match, now) {
   Date.now = () => now;
   try {
     const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
-    return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+    return early ? html : html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
   } finally {
     Date.now = clock;
   }
@@ -487,6 +491,22 @@ test("M1 the match page has its places from the kick-off, also while the base sa
   }
   const over = await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 2 }, away: { ...match.away, score: 0 } }, NOW + 120 * MIN);
   assert.doesNotMatch(over, /live-first|__vegaLiveFirst/);
+});
+
+test("M3 the match page whose data hold the feed's state opens on « Direct », and the score still comes from the script", async () => {
+  const side = (id) => ({ id, name: id, score: null });
+  const match = { id: "m_live01", season: "2026/2027", leagueId: "l_live01", date: "2026-12-26", timeUtc: new Date(NOW - 40 * MIN).toISOString(), home: side("t_home01"), away: side("t_away01"), shots: [], stats: [] };
+  const early = { match: match.id, revision: 7, status: "in_play", minute: 40, period: "first_half", score: { home: 1, away: 0 }, families: { score: "live", events: "live", stats: "live" }, stats: [],
+    events: [{ seq: 1, type: "goal", teamId: "t_home01", minute: 9, period: "first_half", player: "p_1", playerName: "N. Scorer", revision: 5 }] };
+  for (const status of ["not_started", "in_play"]) {
+    const html = await matchHeader({ ...match, status }, NOW, early);
+    // Each part that can be too old comes right after what hides it.
+    assert.match(html, /data-if-old="live" data-of="live-first:m_live01"><\/i><b data-live-view="7">/, status);
+    assert.match(html, /data-if-old="goals" data-of="live-first:m_live01"><\/i><ol[^>]*>[^]*N\. Scorer/, status);
+    assert.equal((html.match(/data-live-first="m_live01"/g) || []).length, 6, status);
+    assert.match(html, /__vegaLiveFirst/, status);
+  }
+  assert.doesNotMatch(await matchHeader({ ...match, status: "finished", home: { ...match.home, score: 2 }, away: { ...match.away, score: 0 } }, NOW + 120 * MIN, early), /data-live-view|data-if-old/);
 });
 
 test("M2 the match page drawn before the kick-off: places that take no room, the script, the hour and « upcoming »", async () => {

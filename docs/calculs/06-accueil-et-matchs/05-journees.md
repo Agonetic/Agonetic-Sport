@@ -70,11 +70,11 @@ Les candidats sont les joueurs qui ont joué **au moins 60 minutes dans un même
 | Gardien | gardien |
 | Défenseur central | défenseur central |
 | Latéral | latéral |
-| Piston | latéral |
+| Piston | latéral, milieu latéral |
 | Milieu défensif | milieu défensif |
 | Milieu central | milieu central, milieu défensif |
-| Meneur (le 10 du 4-2-3-1) | milieu central, ailier |
-| Ailier | ailier |
+| Meneur (le 10 du 4-2-3-1) | milieu offensif, milieu central, ailier |
+| Ailier | ailier, milieu latéral |
 | Avant-centre | avant-centre |
 
 **Choix des joueurs.** Pour chaque système, on cherche l'affectation exacte (méthode hongroise) qui maximise la somme des z des onze cases, chaque case n'acceptant que ses rôles. Le système retenu est celui dont la somme est la plus haute ; à égalité, l'ordre de la liste ci-dessus départage.
@@ -85,7 +85,7 @@ L'équipe n'est publiée que si au moins 80 % des matchs joués de la journée o
 
 ## Le joueur de la saison
 
-La spécification complète du classement **Joueur de la saison d'une compétition** (moteur unifié Score Agonetic v11 restreint aux seuls matchs de l'édition, priors $c_E$, padding KO et contrat d'instantanés `agg.round_season_race`) vit dans un document unique : **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)**.
+La course publiée (`season-race-v8`) range les joueurs sur la moyenne des z de leurs matchs de 20 minutes ou plus, pondérée par les minutes et resserrée par 450 minutes à la note moyenne ; il faut 3 matchs et la moitié des minutes de son club. La spécification complète du moteur visé, pas encore en service, pour le classement **Joueur de la saison d'une compétition** (moteur unifié Score Agonetic v11 restreint aux seuls matchs de l'édition, priors $c_E$, padding KO et contrat d'instantanés `agg.round_season_race`) vit dans un document unique : **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)**.
 
 - **Le joueur de la journée** reste la meilleure note de l'équipe de la journée (une couronne sur sa photo) ; à égalité, la case la plus basse du terrain.
 - Pour la distinction entre les trois indicateurs joueurs, voir **[Score Agonetic](../08-modeles-agonetic/01-score-agonetic.md)**, **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)** et **[Note du match](../08-modeles-agonetic/04-note-du-match.md)**.

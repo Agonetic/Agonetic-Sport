@@ -139,7 +139,7 @@ class AccountMigrationsTest(unittest.TestCase):
         x = self.db.execute
         self.assertEqual([r for (r,) in x("SELECT tablename FROM pg_tables WHERE schemaname = 'account' ORDER BY 1").fetchall()],
                          ["accounts", "assistant_attempts", "assistant_trial_days", "assistant_usage", "erasures", "grants", "mcp_keys", "mcp_usage", "preferences", "stripe_customers",
-                          "stripe_events", "subscriptions", "withdrawals"])
+                          "stripe_events", "subscriptions", "weekly_matches", "withdrawals"])
 
     def test_m3_a_second_run_changes_nothing_but_the_password(self):
         total = LINE.fullmatch(self.first).group(2)

@@ -1894,6 +1894,17 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
+                    # A league decision can close an abandoned fixture while the primary
+                    # calendar still lists it as upcoming. Keep its original public key.
+                    if (current[4] == "vega" and live_status == "finished"
+                            and self.conn.execute(
+                                """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
+                                   AND entity_id=%s AND is_current AND provider_key LIKE 'league-sheet:%%'""", (mid,)
+                            ).fetchone()):
+                        if incoming_status not in ("finished", "awarded") or None in (row.get("home_score"), row.get("away_score")):
+                            ids_out[orig_idx] = mid
+                            continue
+                        row.pop("source", None)
                     # PN-56j / PN-56p: Reject stale earlier-dated or undated in_play/finished rewind over a dated
                     # postponed match, while permitting an explicit earlier-dated not_started reschedule (Fable R3 P2).
                     if (

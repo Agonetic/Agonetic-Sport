@@ -1,7 +1,7 @@
 import { SCOUT_METRICS, DEFAULT_INDEX, METRIC_PRESETS } from "./scouting.js";
 import { playerLeagueIds } from "./player-leaderboard.js";
 export const RESEARCH_KEY = "statarena.research.v1";
-export const FAVORITE_LIMITS = Object.freeze({ lists: 50, entries: 5000 });
+export const FAVORITE_LIMITS = Object.freeze({ lists: 100, entries: 5000 });
 
 // The account adapter runs outside React. A merge can reject an addition
 // after its star was already shown. Alert the mounted provider on this page.

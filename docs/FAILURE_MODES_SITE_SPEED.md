@@ -27,6 +27,8 @@ The pages the server draws (the home, the lists, a match, a club, a player, a co
 - **KP-10. The same for all.** A match, a club, a list and the home are made during an outage exactly as before it.
 - **KP-11. Another format.** A deployment reads what the one before it kept. The key names the format: a change to what is kept takes another number, and the old answers are left aside.
 - **KP-12. The same key in every build.** Next puts the text of the function it keeps into the key. Once minified, that text changed from one file to another and from one build to the next: an address was kept twice, and its last answer could not be found after a deployment, just when an outage needs it. The function now gives a fixed text; only the format's number and the address tell two answers apart.
+- **KP-13. An answer never renewed.** Next renews an answer once in a page, with whoever comes first. The hosting says it is old once its time is past, also to one who takes it at any age. A look at what is kept, which has nothing to renew it with, then stood for its renewal, page after page: past an hour the answer was too old to use, and a club's page went without its rank and its profile (29 December 2026, on the site in service; Next's own store, used on a computer, does not do so). The read's answer is always renewed.
+- **KP-14. An answer written twice.** The look first had a second copy of its own, renewed as often as the first: the hosting bills each writing by its size, and half of what it billed for these answers on 29 December 2026 was that copy. An answer that a page can take before its renewal is now kept once, by the read itself, in the hosting's store: 24 hours at most, and written only when the API was asked. A store that fails, or a computer without one, leaves the page its own read.
 
 **Not covered:** an answer the hosting's cache has dropped while the page itself is still kept.
 
@@ -100,6 +102,7 @@ A tap on another day of the calendar, on another week, « Analyse », « Précis
 ## Files served as they are (ST)
 
 - **ST-1. The logos.** The week-long cache rule named `/branding/vega/`, while the pages ask for `/branding/agonetic/`: each page view asked again if the logo had changed. The rule covers `/branding/`. Risk: a new drawing under the same name is seen up to a week late; give it another name. Test: `tests/optimized-media.test.mjs`.
+- **ST-2. The texts.** Their address holds a mark of the texts (`?v=`), but the browser still asked the site at every page opened if they had changed, and the texts waited for the answer. Asked with the mark, they are kept 30 days without asking; asked without it, they are checked each time, as before. Risk: a kept copy that lacks a text added since; the mark changes with any text (`tests/text-file-version.test.mjs`). The installed site's description (`manifest.webmanifest`) is kept a day: a new name or icon is seen a day late. Test: `tests/i18n-public-parity.test.mjs`.
 
 ## The clubs' first rows (CR)
 
@@ -131,7 +134,7 @@ Test: `tests/media-assets.test.mjs`.
 
 A page drawn with a match in play carries a small inline script (`services/live-first.js`, `components/LiveFirst.jsx`): it asks for `/live/config` and `/live/scores` while the HTML loads and writes the score in the place the server left. A page without a match in play has no script and asks for nothing more; a match page drawn before its kick-off has it, and asks for nothing until the kick-off (LF-10).
 
-- **LF-1. A visitor who leaves early.** `/live/matches/{id}` tells the feed that a match is open, and its polling follows. The script never asks for it, on the match page either; a full visit asks for it once, as before.
+- **LF-1. A visitor who leaves early.** `/live/matches/{id}` tells the feed that a match is open, and its polling follows. The script never asks for it, on the match page either; a full visit asks for it once, as before. The making of the page does too, once a minute at most (LV-6, `docs/audits/2026-12-29/FAILURE_MODES_LIVE_MATCH.md`).
 - **LF-9. A base that is late.** The base says « not started » until the result comes in (seen on 26 December 2026, 21 minutes into a match). The match page goes by the kick-off for its places, not by that word; until the score comes it shows the hour, as before.
 - **LF-10. HTML drawn before the kick-off.** A page is kept until someone asks for it again, and that visitor still gets the old one: the first to open the match page during the match got it without places. It has its places and its script too, `data-ahead`: they take no room and nothing shows until a score is written; then the hour, « À venir » and the countdown leave.
 - **LF-2. Two answers that disagree.** The page starts from the script's score and refuses an older match read. It then asks for the match again as after a missed message: twice at most, 2 s apart, one view for the feed. The match page still draws its live state in one go, with the full read.

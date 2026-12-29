@@ -3,7 +3,8 @@ Description: >-
   Vega spend guard: the cut-off a budget cannot be (its figures come hours late). Once a minute a function
   reads what the live broadcast and the read API's distribution served, and closes the one that passes its
   limit: the broadcast stops (the site then reads the live state every 30 s), or the web ACL answers 429 to
-  everyone but the site's server. It opens again by itself. Deployed once by the account owner
+  everyone but the site's server; without a web ACL on the distribution (SSM /vega/v2/waf-deploy off), the
+  distribution itself is disabled, for the site's server too. It opens again by itself. Deployed once by the account owner
   (infra/aws/README.md, "Spend guard"), never by deploy.sh: no role of the workflow may change it.
 Parameters:
   EventsApiId: {Type: String, AllowedPattern: '[a-z0-9]{20,40}', Description: 'Id of the AppSync Events API vega-v2-live (live.yaml)'}
@@ -41,6 +42,10 @@ Resources:
               - Effect: Allow
                 Action: ['wafv2:GetWebACL', 'wafv2:UpdateWebACL']
                 Resource: !Sub 'arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/webacl/vega-v2-api/*'
+              # The way without a web ACL: the distribution's Enabled.
+              - Effect: Allow
+                Action: ['cloudfront:GetDistributionConfig', 'cloudfront:UpdateDistribution']
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${DistributionId}'
               - Effect: Allow
                 Action: ['appsync:GetApi', 'appsync:UpdateApi', 'appsync:GetChannelNamespace', 'appsync:UpdateChannelNamespace']
                 Resource:
@@ -128,7 +133,27 @@ Resources:
               {'Name': 'Retry-After', 'Value': '300'}, {'Name': 'Cache-Control', 'Value': 'no-store'},
               {'Name': 'Access-Control-Allow-Origin', 'Value': '*'}, {'Name': 'Access-Control-Expose-Headers', 'Value': 'Retry-After'}]}}}
 
+          MARK = ' [closed by vega-v2-guard]'
+
+          def rewrite(c, got):
+              c.update_distribution(Id=E['DISTRIBUTION'], IfMatch=got['ETag'], DistributionConfig=got['DistributionConfig'])
+
           def api(shut):
+              # The web ACL's rule where one is attached (seconds, and the site's server still reads); else the
+              # distribution's Enabled (minutes, and nobody reads). The mark tells the guard's own closing from
+              # one made by hand, which it never undoes.
+              c = boto3.client('cloudfront')
+              got = c.get_distribution_config(Id=E['DISTRIBUTION'])
+              conf = got['DistributionConfig']
+              acl, name = conf.get('WebACLId'), conf['Comment'].removesuffix(MARK)
+              down, ours = shut and not acl, conf['Comment'] != name
+              changed = conf['Enabled'] if down else ours
+              if changed:
+                  conf.update(Enabled=not down, Comment=name + MARK if down else name)
+                  rewrite(c, got)
+              return (firewall(shut) if acl else False) or changed
+
+          def firewall(shut):
               c = boto3.client('wafv2', region_name=EAST)
               acl = next(a for a in c.list_web_acls(Scope='CLOUDFRONT')['WebACLs'] if a['Name'] == 'vega-v2-api')
               ref = {'Name': acl['Name'], 'Scope': 'CLOUDFRONT', 'Id': acl['Id']}
@@ -141,6 +166,9 @@ Resources:
               return True
 
           def handler(event, context):
+              if event.get('rehearse'):  # by hand, once installed: may this role write the distribution? Nothing changes.
+                  c = boto3.client('cloudfront')
+                  return rewrite(c, c.get_distribution_config(Id=E['DISTRIBUTION']))
               now, failed = int(time.time()), []
               for name, turn in (('live', live), ('api', api)):
                   try:

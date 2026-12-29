@@ -903,9 +903,6 @@ export default {
   "report.endOfSeasonProjection": "Прогноз на конец сезона",
   "report.projectionNote":
     "Сыграно матчей: {played}. Набрано {points} очк., {position}. Прогноз очков: {projected}.",
-  "report.placeOddsCaption": "Шансы по местам",
-  "report.placeCol": "Место",
-  "report.chanceCol": "Шанс",
   "report.nextMatches": "Ближайшие матчи",
   "report.theMatch": "Матч",
   "report.roundWord": "{round}-й тур",
@@ -1056,4 +1053,8 @@ export default {
   "broadcast.note.singleMatch": "Полный матч",
   "broadcast.note.konferenz": "Конференция",
   "broadcast.otherCountries": "Доступно в других странах",
+  "research.plan.account": "Бесплатный аккаунт хранит ваше избранное и списки.",
+  "research.plan.lists": "Ваш тариф хранит списков: {lists}.",
+  "research.plan.players": "Ваш тариф хранит игроков в списке: {players}.",
+  "account.signUp": "Создать аккаунт",
 };

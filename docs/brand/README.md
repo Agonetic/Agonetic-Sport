@@ -24,4 +24,4 @@ Les vues statistiques gardent leur police Inter, leurs couleurs de données et l
 
 ## Archives
 
-Les anciens fichiers Vega conservent leurs URL pour les liens existants. La photo du stade de la page de connexion reste dans [le dossier Vega](../../dashboard/frontend/public/branding/vega/). Les références historiques STATARENA et Vega sont conservées dans ce dossier de documentation.
+Les anciens fichiers Vega conservent leurs URL pour les liens existants. Ils sont dans [le dossier Vega](../../dashboard/frontend/public/branding/vega/). Les références historiques STATARENA et Vega sont conservées dans ce dossier de documentation.

@@ -148,12 +148,12 @@ test("a full set of lists explains a rejected creation and keeps the selected li
   const { current, click, submit, type, act } = page;
   await act(() => current().update((before) => ({
     ...before, activeList: "extra-1",
-    lists: [...before.lists, ...Array.from({ length: 49 }, (_, i) => ({ id: "extra-" + i, name: "List " + i, entries: [] }))],
+    lists: [...before.lists, ...Array.from({ length: 99 }, (_, i) => ({ id: "extra-" + i, name: "List " + i, entries: [] }))],
   })));
   await click("favorites-new-trigger");
   await type("One more");
   await submit();
-  assert.equal(current().data.lists.length, 50);
+  assert.equal(current().data.lists.length, 100);
   assert.match(current().message, /listes/i);
   assert.equal(current().currentList.id, "extra-1");
   await click("favorites-delete");

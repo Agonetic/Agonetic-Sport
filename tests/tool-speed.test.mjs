@@ -16,6 +16,7 @@ import { publicPathname } from "../dashboard/frontend/src/services/route-data.js
 import * as findsList from "../dashboard/frontend/src/services/finds-list.js";
 import * as stylesList from "../dashboard/frontend/src/services/styles-list.js";
 import { EUROPE_FOCUS } from "../dashboard/shared/competition-scope.js";
+import { levelOfRead } from "../dashboard/shared/plan-access.js";
 import { PROFILES, rate } from "../dashboard/frontend/src/services/finds.js";
 import { compileSource } from "./support/compile.mjs";
 
@@ -275,23 +276,27 @@ async function keptLists(t, answer, cohort) {
     "../services/club-scout.js": { publicationOf: (f) => ({ ...f, whole: true }), readLeagueCohort: async (league, _p, _progress, { fetcher }) => { const r = await fetcher(`/api/read/league?league=${league.id}`); if (!r.ok) throw Object.assign(new Error("down"), { status: r.status }); return cohort(league); } },
     "../services/finds-list.js": findsList,
     "../services/styles-list.js": stylesList,
+    "../../../shared/plan-access.js": { levelOfRead },
+    "../services/plan-access.js": { PASS_HEADER: "x-vega-pass" },
   });
-  const at = (list) => kept.keptAnswer(list, { clock: () => now });
-  return { asked, reads: () => asked.filter(([url]) => !url.includes("manifest")).length, wait: (ms) => (now += ms), finds: (season, role) => at({ season, role }), styles: (season) => at({ season }) };
+  const at = (list, pass) => kept.keptList(list, { clock: () => now, pass });
+  return { asked, reads: () => asked.filter(([url]) => !url.includes("manifest")).length, wait: (ms) => (now += ms), finds: (season, role, pass) => at({ season, role }, pass), styles: (season, pass) => at({ season }, pass), example: (season) => kept.keptExample(season, { clock: () => now }) };
 }
 const MANIFEST = { defaultSeason: "2026/2027", seasons: [{ id: "2026/2027" }, { id: "2021/2022" }] };
 const reply = (body, status = 200) => Response.json(body, { status });
 
 test("SP-14 a season nobody publishes costs no read, and the answer can be kept", async (t) => {
   const site = await keptLists(t, (url) => (url.includes("manifest") ? reply(MANIFEST) : assert.fail(url)), () => null);
-  for (const answer of [await site.styles("2098-2099"), await site.finds("2098-2099", "O"), await site.styles("nothing"), await site.finds("2026-2027", "G")]) assert.equal(answer.status, 404);
+  for (const answer of [await site.styles("2098-2099"), await site.finds("2098-2099", "O"), await site.styles("nothing"), await site.finds("2026-2027", "G")]) assert.equal(answer, null);
+  assert.equal((await site.example("2098-2099")).status, 404);
   assert.equal(site.reads(), 0);
 });
 
 test("SP-14 a published season that holds nobody is an answer too, not a failure", async (t) => {
   const site = await keptLists(t, (url) => reply(url.includes("manifest") ? MANIFEST : { data: { players: [] } }), (league) => ({ league, clubs: [] }));
-  assert.equal((await site.finds("2021-2022", "O")).status, 404);
-  assert.equal((await site.styles("2021-2022")).status, 404);
+  assert.equal(await site.finds("2021-2022", "O"), null);
+  assert.equal(await site.styles("2021-2022"), null);
+  assert.equal((await site.example("2021-2022")).status, 404);
 });
 
 test("SP-14 after a failure the same address waits before it reads again; the others do not", async (t) => {
@@ -308,17 +313,37 @@ test("SP-14 after a failure the same address waits before it reads again; the ot
   assert.equal(site.reads(), first + 1);
   down = false;
   site.wait(61000);
-  assert.equal((await site.finds("2026-2027", "O")).status, 200);
+  assert.ok((await site.finds("2026-2027", "O")).players.length);
   assert.ok(site.asked.every(([, headers]) => !headers.has("x-vega-edge-key")));
+});
+
+test("SP-16 a list is read with the pass of who asks, where the API reserves the read; its example reads the public half", async (t) => {
+  const depth = { ...MANIFEST, capabilities: { depth: true } };
+  const site = await keptLists(t, (url) => reply(url.includes("manifest") ? depth : { data: { players: PLAYERS } }), () => null);
+  await site.finds("2026-2027", "O", "pass-of-a-pro");
+  await site.example("2026-2027");
+  const [list, example] = site.asked.filter(([url]) => !url.includes("manifest"));
+  assert.match(list[0], /depth=full/);
+  assert.equal(list[1].get("x-vega-pass"), "pass-of-a-pro");
+  assert.doesNotMatch(example[0], /depth/);
+  assert.ok(site.asked.every(([url, headers]) => url === list[0] || !headers.has("x-vega-pass")));
+});
+
+test("SP-16 the example is one player, his figures and nobody else", async (t) => {
+  const site = await keptLists(t, (url) => reply(url.includes("manifest") ? MANIFEST : { data: { players: PLAYERS } }), () => null);
+  const answer = await site.example("2026-2027");
+  assert.equal(answer.status, 200);
+  const body = await answer.json();
+  assert.deepEqual(Object.keys(body.player), ["id", "name", "imageUrl", "team"]);
+  assert.ok(body.minutes <= findsList.EXAMPLE.most && body.parts.length);
+  assert.equal(JSON.stringify(body).match(/"id"/g).length, 1);
 });
 
 test("SP-8 a build without the API answers, without a list", async (t) => {
   process.env.NEXT_PHASE = "phase-production-build";
   t.after(() => delete process.env.NEXT_PHASE);
   const site = await keptLists(t, () => reply({}, 503), () => null);
-  const answer = await site.styles("2026-2027");
+  const answer = await site.example("2026-2027");
   assert.equal(answer.status, 200);
-  assert.throws(() => stylesList.unpackStyles("x"));
-  const body = await answer.json();
-  assert.throws(() => stylesList.unpackStyles(body), /./);
+  assert.equal((await answer.json()).player, undefined);
 });

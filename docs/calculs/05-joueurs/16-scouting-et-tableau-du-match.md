@@ -4,7 +4,7 @@ Onglet « Scouting » de la fiche joueur ([PlayerScouting.jsx](../../../dashboar
 
 | Bloc | Offre | Lecture |
 | --- | --- | --- |
-| Finition, Occasions, Création, Sans ballon | tous | tirs et statistiques de la saison, déjà publics |
+| Finition, Occasions, Création, Sans ballon | Plus (depuis le 29 décembre 2026) | tirs et statistiques de la saison |
 | Passes | Pro | `/api/players/{id}/passes` |
 | Tableau du match | tous | tirs, compositions, événements et probabilités du match |
 | Ballon et buts depuis le premier ballon | Plus | `/api/matches/{id}/advanced/actions` |

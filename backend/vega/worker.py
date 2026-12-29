@@ -521,6 +521,7 @@ class Worker:
         self._lineup_seen = {}  # matches whose line-ups gave no forecast: lineup.forecast_matches
         self._probable = None  # when our probable elevens were last computed (probable.refresh, §61)
         self._home_snapshots = None  # which home is kept ready next, and when (home_snapshots.Keeper)
+        self._match_pages = None  # which finished match's page is kept ready next, and when (match_pages.Keeper)
         self._highlights = None  # when official YouTube highlights were last polled (highlights.refresh)
         self._highlights_look = None  # when the matches just played may next be looked at in between
         self._highlights_looked = {}  # when each channel last was
@@ -1120,6 +1121,21 @@ class Worker:
         except Exception as error:
             emit_metric("home_snapshots", (time.monotonic() - started) * 1000, outcome="error")
             print(f"home snapshots error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+
+    def match_pages(self):
+        """The finished matches' pages, kept ready (match_pages.py): one when it is due. In the calculator's process, as
+        the homes: what it writes of a match's grades and xG is what makes its page due."""
+        started = time.monotonic()
+        try:
+            if self._match_pages is None:
+                from . import match_pages
+
+                self._match_pages = match_pages.keeper()
+            if self._match_pages.step(self.calc_conn) == "written":
+                emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="ok")
+        except Exception as error:
+            emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="error")
+            print(f"match pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
 
     def lineup_forecasts(self, *, calc_conn=None):
         """The forecast of the matches about to start, read again with their two confirmed
@@ -2839,6 +2855,8 @@ def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.mo
                 raise psycopg.OperationalError("connection lost")
             if hasattr(worker, "home_snapshots"):
                 worker.home_snapshots()
+            if hasattr(worker, "match_pages"):
+                worker.match_pages()
             tick = clock()
             if tick - last_ideas >= 300 and hasattr(worker, "signing_ideas"):
                 worker.signing_ideas()

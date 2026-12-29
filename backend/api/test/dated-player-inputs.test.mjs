@@ -225,7 +225,7 @@ test("period reads preserve nulls, lineup coverage, position and fresh correctio
   const q = "season=2025/2026&leagues=l_3FJFUl&from=2025-09-01&whole=1&minutes=0&detail=profile";
   await refresh([1, 2, 3, 4, 5]);
   await compare(q);
-  const players = async () => (await get("/api/read/players?" + q)).body.data.players.map(p => p.profile);
+  const players = async () => (await get("/api/read/players?depth=full&" + q)).body.data.players.map(p => p.profile);
   const before = await players();
   await db.query(`
     UPDATE core.match_coverage SET player_stats='pending' WHERE season_id=2025 AND match_id=3;
@@ -276,7 +276,7 @@ test("dated fractional totals agree exactly across short, whole and corrected re
       WHERE s.season_id=2025 AND s.match_id=ANY($1::int[]) AND (s.match_id-50000)/160=f.day`, [matches]);
   await db.query(`UPDATE agg.player_match_grades SET z=(match_id-50000)/160 * 0.07 - 0.15
     WHERE season_id=2025 AND match_id=ANY($1::int[])`, [matches]);
-  const path = "/api/read/players?" + cohort.replace(leagues, "l_v0000109").replace("&whole=1", "");
+  const path = "/api/read/players?depth=full&" + cohort.replace(leagues, "l_v0000109").replace("&whole=1", "");
   const read = async url => {
     const { response, body } = await get(url);
     assert.equal(response.status, 200);
@@ -339,7 +339,7 @@ test("fractional support and ranking survive the second sum across editions", { 
   await refresh([50000,50001,50002,50003,50004]);
   const query = cohort.replace("sort=name", "sort=finishingDelta") + "&q=Crossover&stats=xg:2.1";
   for (const detail of ["", "&detail=profile"]) {
-    const { body, response } = await get("/api/read/players?" + query + detail);
+    const { body, response } = await get("/api/read/players?depth=full&" + query + detail);
     assert.equal(response.status, 200);
     assert.equal(body.pagination.total, 1);
     const [player] = body.data.players;
@@ -353,7 +353,7 @@ test("fractional support and ranking survive the second sum across editions", { 
 // unrelated selections or the version shared by pages in the same scope.
 test("only date-filtered totals retire the prior validator", { skip }, async () => {
   for (const detail of ["", "&detail=profile"]) {
-    const base = "/api/read/players?season=2025/2026&leagues=l_3FJFUl" + detail;
+    const base = "/api/read/players?depth=full&season=2025/2026&leagues=l_3FJFUl" + detail;
     const undated = await get(base);
     for (const filter of ["", "&from=2025-08-01"]) {
       const url = base + filter;

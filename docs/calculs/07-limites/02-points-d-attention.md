@@ -6,11 +6,11 @@ En parcourant les calculs pour écrire cette documentation, plusieurs comporteme
 
 **1. L'écart « points − xPts » mélangeait deux périmètres (corrigé le 17 novembre 2026, VI-22).**
 `xptsTotal` ne somme que les matchs où les deux xG sont connus, alors que `record.points` compte tous les matchs. La colonne d'identité, la carte « Résultats et attendus », le classement aux points attendus et le tableau européen comparent désormais points et xPts des mêmes matchs ; la carte compare les buts aux xG des matchs où le xG de ce côté est connu, et les totaux (finition, qualité de frappe, gardien) multiplient la moyenne par les seuls matchs qui la portent ([club-supported.js](../../../dashboard/frontend/src/services/club-supported.js), qui lit les champs appariés de la cohorte, `pairedPointsDelta` et `pairedXg*`, VI-23). Une valeur sans aucun match affiche « — », sans flèche.
-→ [ClubScoutTabs.jsx](../../../dashboard/frontend/src/components/ClubScoutTabs.jsx#L77), [ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L1442)
+→ [ClubScoutTabs.jsx](../../../dashboard/frontend/src/components/ClubScoutTabs.jsx), [ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx)
 
 **2. Les indicateurs club hors xG sont calculés sur les seuls matchs avec xG.** *(corrigé le 17 novembre 2026 : chaque indicateur se calcule sur les matchs qui connaissent ses termes)*
 Possession, passes, tirs, duels, corners, cartons… passent par le filtre `has` (les deux xG connus). Un match aux statistiques fiables mais sans xG est ignoré pour ces indicateurs, alors que points, buts et matchs sans encaisser le comptent.
-→ [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L649)
+→ [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1539)
 
 **3. « Finition (buts − xG) » inclut les buts contre son camp adverses.** *(corrigé le 17 novembre 2026, sur les matchs dont les contre son camp sont classés)*
 `gf` est le score final, qui comprend les contre son camp de l'adversaire, alors que le xG n'en contient pas. La finition d'une équipe qui bénéficie de contre son camp est surévaluée d'autant.
@@ -21,22 +21,22 @@ Possession, passes, tirs, duels, corners, cartons… passent par le filtre `has`
 **5. « xG par tir (hors penalty) » n'enlève les penalties que du numérateur.** *(corrigé le 17 novembre 2026 : penalties retirés des deux termes, comptés sur une liste de tirs complète)*
 Σ npxG est divisé par Σ `total_shots`, qui n'est pas filtré des penalties dans le code. Une équipe qui tire beaucoup de penalties voit sa qualité de tir moyenne baisser.
 
-**6. Les écarts entre deux clubs comptent un centile manquant pour 0.**
+**6. Les écarts entre deux clubs comptent un centile manquant pour 0.** *(corrigé le 5 décembre 2026 : un axe dont un club n'a pas le centile est laissé de côté, `compareGaps`)*
 Dans `Gaps`, `self.centiles[key] ?? 0` : si un club n'a pas de centile sur un axe, l'autre semble le devancer largement.
-→ [ClubScoutProfile.jsx](../../../dashboard/frontend/src/components/ClubScoutProfile.jsx#L520)
+→ [ClubScoutProfile.jsx](../../../dashboard/frontend/src/components/ClubScoutProfile.jsx#L1033)
 
 **7. Les sommes de xG par situation comptent un xG absent pour 0.** *(17 novembre 2026 : dans `shotProfile`, le xG d'une situation devient inconnu dès qu'un tir n'en a pas, et un 0 connu reste 0 ; sur la carte du club, un xG absent vaut encore 0,01 dans l'en-tête de VI-22 : transmis ; `weekTotals`, que plus aucun code n'appelait, est retiré depuis le 24 décembre 2026)*
 `shotProfile` et les totaux de la semaine (`weekTotals`) remplacent un xG manquant par 0 : ce sont des bornes basses quand la couverture est partielle, sans indication du nombre de tirs sans xG.
 
 ## Joueurs
 
-**8. Le zéro « aucun tir » n'est restauré que pour une performance, pas pour une saison.**
+**8. Le zéro « aucun tir » n'est restauré que pour une performance, pas pour une saison.** *(levé le 12 novembre 2026 : la saison reçoit ces zéros là où le fournisseur publie la mesure, voir [Valeurs absentes](../01-sources-et-conventions/02-valeurs-absentes-et-fiabilite.md))*
 Au niveau d'un match, `xg` et `shotsOnTarget` valent 0 quand le joueur n'a pas tiré. Au niveau saison, la valeur reste absente ; or un centile saison exige une mesure observée sur **tous** les matchs. Un joueur qui a eu un seul match sans tir (fréquent chez les défenseurs et milieux défensifs) perd son centile saison de xG et de tirs cadrés.
-→ [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L55) vs [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L203)
+→ [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L55) vs [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L202)
 
 **9. Les grosses occasions créées sont classées au niveau saison malgré leurs zéros omis.** *(levé le 12 novembre 2026 : un vide vaut zéro là où le fournisseur publie la mesure, voir [Valeurs absentes](../01-sources-et-conventions/02-valeurs-absentes-et-fiabilite.md) ; le xA est classé à la même condition)*
 Les centiles saison du xA et des grosses occasions créées exigent une observation sur tous les matchs et toutes les minutes du joueur, ainsi qu’une cohorte suffisante. Le lecteur restitue certains zéros omis lorsque la couverture est établie. Sur la fiche d’une performance individuelle, le xA reste sans centile.
-→ [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L47), [PlayerScoutOverview.jsx](../../../dashboard/frontend/src/components/PlayerScoutOverview.jsx#L146)
+→ [scouting.js](../../../dashboard/frontend/src/services/scouting.js), [PlayerScoutOverview.jsx](../../../dashboard/frontend/src/components/PlayerScoutOverview.jsx)
 
 **10. Deux définitions de la note saison (résolu le 15 novembre 2026).**
 La note du fournisseur avait deux moyennes de saison : une moyenne simple sur le profil et l'annuaire, une moyenne pondérée par les minutes sur l'accueil. La note Agonetic qui la remplace n'a qu'une définition, partout : la note du z moyen pondéré par les minutes, sur les matchs de 20 minutes ou plus.
@@ -47,7 +47,7 @@ Le centile d'un match compare à toutes les performances de 30 minutes ou plus d
 
 **12. La « Lecture du scout » écrit 0 pour une production absente.** *(corrigé le 17 novembre 2026 : seule une valeur connue est écrite)*
 La phrase de production s'affiche dès que les buts **ou** les passes décisives sont renseignés, et remplace l'autre mesure par 0 si elle manque (`goals.value ?? 0`, `assists.value ?? 0`). Un joueur sans passes décisives renseignées lit « 0,00 passe décisive par 90 min » au lieu d'une valeur absente. Le point de vigilance de la même carte est aussi relatif : c'est toujours le centile le plus bas du joueur, même élevé.
-→ [PlayerScoutOverview.jsx](../../../dashboard/frontend/src/components/PlayerScoutOverview.jsx#L338), [Carte « Lecture du scout »](../05-joueurs/07-lecture-du-scout.md)
+→ [PlayerScoutOverview.jsx](../../../dashboard/frontend/src/components/PlayerScoutOverview.jsx#L485), [Carte « Lecture du scout »](../05-joueurs/07-lecture-du-scout.md)
 
 ## Modèle de points attendus
 
@@ -56,13 +56,13 @@ Tirs indépendants, sauf ceux d'une même minute, qui ne font qu'une occasion ; 
 
 ## Encore ouvert après l'audit du 16 novembre 2026
 
-**17. Mi-temps : couverture réduite.** Une mi-temps incomplète est écartée au lieu de compter ses vides pour 0 ; sur la feuille réelle des tests, 4 mi-temps sur 50 (180 minutes) disparaissent. La route ne publie pas encore le nombre de mi-temps écartées (chantier VI-22).
+**17. Mi-temps : couverture réduite.** Une mi-temps incomplète est écartée au lieu de compter ses vides pour 0 ; sur la feuille réelle des tests, 4 mi-temps sur 50 (180 minutes) disparaissent. La route publie le nombre de mi-temps écartées depuis la migration 137.
 
 **18. Plongement : moins de joueurs placés.** Un joueur doit connaître 90 % des statistiques gardées ; combien de joueurs perd la production n'est pas mesuré.
 
 **19. xG d'Agonetic : moins souple.** Les contraintes l'empêchent de remonter loin du but, au prix d'un ajustement un peu moins bon quand les tirs disent le contraire (mesuré sur une entrée synthétique seulement).
 
-**20. Durées des états de match.** Non corrigées (affichage du chantier VI-22) ; un but sans score dans les événements fait échouer le recalcul de l'édition.
+**20. Durées des états de match.** Corrigées le 5 décembre 2026 ([États de match](../04-clubs/05-etats-de-match-tirs-et-effectif.md)) ; un but sans score dans les événements fait échouer le recalcul de l'édition.
 
 **21. Situations des tirs du profil club.** `shotProfile` ne reconnaissait que la graphie du fournisseur (`Penalty`, `RegularPlay`…), alors que les fiches de match intégrées portent les codes normalisés (`penalty`, `regular_play`…) : un penalty y tombait dans « jeu placé ». *(Corrigé le 17 novembre 2026 : une seule lecture des deux graphies ; une situation inconnue n'est plus du jeu placé ; un tir d'une autre équipe n'est d'aucun côté. Montrer les tirs non classés reste au chantier VI-22.)*
 

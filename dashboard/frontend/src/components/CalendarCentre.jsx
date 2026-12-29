@@ -29,6 +29,7 @@ import {
 import { gridReading } from "../services/match-preview.js";
 import { clubLabel } from "./HomeCommon.jsx";
 import Icon from "./Icon.jsx";
+import PlanGate from "./PlanGate.jsx";
 import { Media, Modal } from "./UI.jsx";
 
 export function CalendarBadge({ team, season, defer, priority }) {
@@ -71,7 +72,7 @@ export function ForecastTrack({ forecast }) {
 
 // Only request the detailed score distribution while an upcoming match is open.
 function Model({ fixture, forecast }) {
-  const { t, locale } = useI18n();
+  const { t, td, locale } = useI18n();
   const answer = useMatchForecast(fixture.id);
   const model = matchForecastReading(
     answer,
@@ -87,6 +88,16 @@ function Model({ fixture, forecast }) {
     )
   )
     return null;
+  if (!model.score)
+    return (
+      <PlanGate
+        row
+        feature="matchScores"
+        title={td("match.preview.exactScoreTab")}
+      >
+        {null}
+      </PlanGate>
+    );
   const grid = gridReading(model.grid);
   if (
     !grid ||

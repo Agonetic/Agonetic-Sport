@@ -323,6 +323,51 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertEqual(self.events(mid), [*self.SETTLED, ("yellow_card", 80, "second_half", "a1")])
         self.assertEqual({k: p for k, (_n, p) in self.shots(mid).items()}, {k: p for k, (_n, p) in self.SETTLED_SHOTS.items()})
 
+    def test_shots_arriving_after_the_raw_file_recover_only_proven_periods(self):
+        """A merge or a partial reload can leave a match's actions in place before its shots arrive."""
+        mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
+        other = self.match("other", score=(0, 0))
+        shots = [
+            ("final", 100, 47, 4, H, "h1", MISS), ("final", 101, 48, 7, H, "h2", SAVED),
+            ("final", 102, 91, 21, A, "a1", MISS), ("final", 103, 95, 33, H, "h1", SAVED),
+            ("final", 104, 100, 40, A, "a2", MISS), ("final", 105, 114, 22, H, "h1", MISS),
+            ("final", 106, 121, 21, A, "a2", SAVED, "Penalty"),
+            ("final", 107, 93, 34, A, "a2", MISS), ("final", 108, 94, 7, H, "h1", MISS),
+            ("other", 100, 47, 4, H, "h1", MISS),
+        ]
+        raw = [(m, key, kind, half, minute, second, team, player)
+               for (m, key, minute, second, team, player, kind, *_), half in zip(shots, (1, 2, 3, 2, 3, 4, 5))]
+        self.sync(raw=raw + [
+            ("final", 107, MISS, 3, 93, 34, A, "a1"),  # different shooter
+            ("final", 108, MISS, 3, 94, 7, H, "h1"), ("final", 108, MISS, 2, 94, 7, H, "h1"),
+        ])
+        self.sync(shots=shots)
+        expected = {100: "first_half", 101: "second_half", 102: "extra_time", 103: "second_half",
+                    104: "extra_time", 105: "extra_time", 106: "penalties", 107: None, 108: None}
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
+        self.assertEqual(self.shots(other)[100][1], None)
+        self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'", (mid,))
+        self.sync(shots=shots)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
+        before = self.state(mid)
+        self.sync(shots=shots)
+        self.assertEqual(self.state(mid), before)
+
+    def test_raw_period_does_not_follow_a_reused_event_number(self):
+        mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
+        shots = [("final", key, 93, 30, H, "h1", MISS) for key in range(1, 7)]
+        raw = [
+            ("final", 1, MISS, 3, 93, 30, H, "h2"),  # other player
+            ("final", 2, MISS, 3, 93, 30, A, "h1"),  # other team
+            ("final", 3, MISS, 3, 94, 30, H, "h1"),  # different clock
+            ("final", 4, MISS, 3, 93, 30, H, "h1"), ("final", 4, MISS, 2, 93, 30, H, "h1"),
+            ("final", 5, MISS, 3, 93, 30, H, "h1"),
+            ("final", 6, GOAL, 3, 93, 30, H, "h1"),  # different outcome
+        ]
+        self.sync(shots=shots, raw=raw)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
+                         {1: None, 2: None, 3: None, 4: None, 5: "extra_time", 6: None})
+
     def test_a_reload_drops_an_old_guess_when_no_raw_action_backs_it(self):
         """PN-126: before this section every row of the window held a guess."""
         mid = self.match("om")

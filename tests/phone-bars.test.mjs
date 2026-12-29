@@ -4,6 +4,8 @@
 //      shadow: nothing else is drawn under it.
 //  B2  The same edge cuts the shadow of a bar that floats near the bottom (measured on his iPhone once B1 was online: the
 //      band was lighter, still there). Under the menu and the consent bar, a shadow ends before the edge.
+//  B3  Choices packed on the left of a bar as wide as the screen, the rest of it empty (hugo, « Attaquer ou défendre »):
+//      whatever widens a bar of choices spreads its choices over it.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -45,4 +47,18 @@ test("B2: the shadow of a bar at the bottom ends before the edge", async () => {
   const [, under] = consent.match(/bottom: calc\((\d+)px/);
   const [, shadow] = consent.match(/box-shadow:([^;]*);/) || [];
   assert.ok(shadow && !/shadow-overlay/.test(shadow) && reach(shadow) <= under, `${shadow} goes past ${under}px`);
+});
+
+test("B3: a bar of choices as wide as the screen is filled by its choices", async () => {
+  const front = path.join(root, "dashboard/frontend");
+  const files = (await Promise.all(["src", "public/styles"].map(async (dir) => (await fs.readdir(path.join(front, dir))).filter((f) => f.endsWith(".css")).map((f) => path.join(front, dir, f))))).flat();
+  const rules = [];
+  for (const file of files) {
+    const css = (await fs.readFile(file, "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [, selectors, rule] of css.matchAll(/([^{};]+)\{([^{}]*)\}/g)) for (const s of selectors.split(",")) rules.push([s.trim().replace(/\s+/g, " "), rule]);
+  }
+  const wide = rules.filter(([s, rule]) => s.endsWith(".segmented-control") && /(^|\s)width: 100%/.test(rule)).map(([s]) => s);
+  assert.ok(wide.includes(":root .tool-bar .segmented-control"));
+  const filled = new Set(rules.filter(([, rule]) => /(^|\s)flex: (1|auto)/.test(rule)).map(([s]) => s));
+  assert.deepEqual(wide.filter((s) => !filled.has(`${s} button`)), []);
 });

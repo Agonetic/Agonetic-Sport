@@ -45,7 +45,7 @@ after(() => Promise.all([owner?.end(), reader?.end()]));
 async function ask(query) {
   const statements = [];
   const read = (sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options));
-  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?season=${S}&${query}`));
+  const response = await createHandler({ read, clock: () => context.now, versions: { strict: true } })(new Request(`https://api.test/api/read/players?depth=full&season=${S}&${query}`));
   const body = await response.json();
   assert.equal(response.status, 200, query + " " + JSON.stringify(body).slice(0, 300));
   return { players: body.data.players, teams: body.data.teams, total: body.pagination.total, statements };

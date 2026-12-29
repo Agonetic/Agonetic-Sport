@@ -35,7 +35,7 @@ Each line answers a failure that kept coming back in past sessions; `evals/agent
 
 **Tools in `scripts/agent/`**, use them instead of a hand-made version:
 - `check`: runs what CI runs, verdict last. Run it before every push and read its last line. Red means do not push; "did not run" means those tests are not passes.
-- `next-number`: next free migration number and `§`, counting the branches of others. Run it before you create a migration or a `§`, never take main's last number + 1.
+- `next-number`: next free migration number, counting the branches of others. Run it before you create a migration, never take main's last number + 1.
 - `after-merge <PR>`: after each merge you make. It deletes the merged branch and says whether the change is live.
 - `read-source <source>`: reads one source in production now (`open_matchday` for the cups) instead of waiting for the night. It writes in production: only on the owner's go-ahead.
 - `env-names [pattern]`: which variables are set, without printing secrets. Never print `env`, a `.env*` file, a cookie or a config dump.

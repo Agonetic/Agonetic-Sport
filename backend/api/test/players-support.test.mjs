@@ -17,7 +17,7 @@ import pg from "pg";
 import { resolveDirectoryState } from "../src/routes/players.mjs";
 import { get, skip } from "./context.mjs";
 
-const players = "/api/read/players?season=2025/2026&leagues=all&minutes=0";
+const players = "/api/read/players?depth=full&season=2025/2026&leagues=all&minutes=0";
 const ID = "p_aaab20";
 // (id, key, status, date, statistics coverage)
 const EXTRA = [

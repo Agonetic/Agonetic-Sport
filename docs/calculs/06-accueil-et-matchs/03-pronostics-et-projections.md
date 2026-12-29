@@ -4,14 +4,14 @@ Code : [forecast.py](../../../backend/vega/forecast.py) ; lectures `/api/forecas
 
 ## Le pronostic d'un match
 
-Le modèle lit la **force des deux équipes avant le match** (leur Elo, voir [Classements joueurs](../05-joueurs/05-classements-joueurs.md)), corrigée de leur forme récente, entière pour les matchs des quatorze prochains jours, à 45 % au-delà (plus bas) :
+Le modèle lit la **force des deux équipes avant le match** (leur Elo, voir [Elo des clubs et des sélections](../08-modeles-agonetic/05-elo-clubs-et-selections.md)), corrigée de leur forme récente, entière pour les matchs des quatorze prochains jours, à 45 % au-delà (plus bas) :
 
 - écart : Δ = (Elo domicile + 60 − Elo extérieur) / 400 ; pas d'avantage du terrain en terrain neutre ;
 - buts : buts domicile ~ Poisson(exp(a_d + b_d Δ)), buts extérieur ~ Poisson(exp(a_e − b_e Δ)) ; les quatre coefficients sont ajustés par maximum de vraisemblance sur les matchs de championnat terminés de la base (score à la 90ᵉ minute ; depuis le 25 décembre 2026, sans les coupes, voir « Les coefficients viennent des championnats ») ;
 - petits scores : deux lois de Poisson indépendantes donnent trop peu de nuls ; les probabilités de 0-0, 1-0, 0-1 et 1-1 sont corrigées par le facteur de Dixon et Coles (1997), dont le paramètre ρ est ajusté sur les mêmes matchs ;
 - victoire, nul, défaite : sommes sur la grille des scores de 0 à 10 buts ; le score affiché est le plus probable de la grille.
 
-Ce premier pronostic ne connaît ni les compositions, ni les absents, ni aucune cote de bookmaker. Les compositions s'y ajoutent quand les deux clubs ont confirmé leur onze (ci-dessous). Les jours de repos ont été mesurés et n'apportent rien (plus bas).
+Ce premier pronostic ne connaît ni les compositions, ni les absents, ni aucune cote de bookmaker. Le onze probable y entre ensuite en partie, dans les quatorze jours, puis les compositions quand les deux clubs ont confirmé leur onze (ci-dessous). Les jours de repos ont été mesurés et n'apportent rien (plus bas).
 
 ### Vérification sur des matchs non vus
 
@@ -174,13 +174,13 @@ Avec les compositions confirmées (4 268 matchs de 2026/2027 qui ont les deux) :
 
 Quand la base détient le onze **confirmé** des deux clubs, le pronostic du match est relu avec eux ([lineup.py](../../../backend/vega/lineup.py), mesures et vérification dans [Et si un joueur en remplaçait un autre ?](../05-joueurs/12-et-si-un-joueur-en-remplacait-un-autre.md)) :
 
-- composition d'un côté : la somme des rendements propres de ses titulaires de champ, tels que le classement les connaît avant le match (l'année du trophée en cours et la précédente) ;
-- écart : cette somme moins la moyenne des compositions précédentes du club dans l'année (`agg.lineup_usuals`, réécrite après chaque classement de l'année ; au moins cinq compositions) ;
+- composition d'un côté : la somme des rendements propres de ses titulaires de champ, tels que le classement les connaît avant le match (l'année du trophée en cours et la précédente), plus la moitié de celui d'un gardien dont les tirs subis sont mesurés (`lineup-v2`, 5 décembre 2026) ;
+- écart : cette somme moins la moyenne des compositions précédentes du club dans l'année, les plus récentes comptant davantage (× 0,85 d'une composition à la précédente ; `agg.lineup_usuals`, réécrite après chaque classement de l'année ; au moins cinq compositions) ;
 - la force de chaque équipe (son Elo et sa forme) est déplacée de E × son écart, E étant les points Elo que vaut une unité de rendement (environ 45), puis le pronostic est recalculé comme plus haut, avec ce avec quoi le pronostic du match a été publié (ses deux rapports et son ρ, migration 231) : deux onze habituels redonnent le pronostic publié.
 
 La carte « Probabilités » affiche alors ce pronostic, dit ce que vaut chaque onze face à l'habituel de son club (proche en dessous de 0,15 d'écart, « nettement » à partir de 0,6) et rappelle les probabilités sans les compositions. La courbe du match part elle aussi de ce pronostic.
 
-**Quand les compositions sont lues.** 48 heures avant le match (une composition probable), **50 puis 25 minutes avant le coup d'envoi**, une fois encore **10 minutes avant** si les deux onze ne sont pas tous deux confirmés (depuis le 14 novembre 2026), et au coup d'envoi. Les deux lectures d'avant-match datent du 13 novembre 2026. Jusque-là la base ne recevait un onze confirmé qu'au coup d'envoi : ce jour-là, sur 54 matchs à jouer dans les 24 heures, 8 avaient une composition des deux côtés, toutes non confirmées (le dernier onze aligné, selon le fournisseur).
+**Quand les compositions sont lues.** 48 heures avant le match (une composition probable), 90, 75, 65 et 62 minutes avant le coup d'envoi (depuis le 13 décembre 2026), **50 puis 25 minutes avant**, une fois encore **10 minutes avant** si les deux onze ne sont pas tous deux confirmés (depuis le 14 novembre 2026), et au coup d'envoi. Les deux lectures d'avant-match datent du 13 novembre 2026. Jusque-là la base ne recevait un onze confirmé qu'au coup d'envoi : ce jour-là, sur 54 matchs à jouer dans les 24 heures, 8 avaient une composition des deux côtés, toutes non confirmées (le dernier onze aligné, selon le fournisseur).
 
 **Premières mesures (14 novembre 2026).** Les quatre premiers matchs joués après la mise en service ont tous reçu leur pronostic relu **avant** le coup d'envoi, deux à la lecture de 50 minutes et deux à celle de 25 minutes ; aucun match n'est resté sans.
 
@@ -204,7 +204,7 @@ De ce que donne le fournisseur, seules les compositions confirmées sont lues : 
 - Une ligne n'est écrite que si le match commence après l'écriture et dans les quatorze jours (l'horizon de la forme). Un match en cours, que la base dit encore « à jouer » jusqu'à la lecture du score, est pronostiqué de nouveau mais sa ligne ne bouge plus. Un match qui n'a qu'un jour, sans heure, est écrit pour la dernière fois la veille.
 - Une passe sans modèle laisse le journal tel quel ; un match supprimé emporte sa ligne, et une ligne ne retient pas un match que sa source retire.
 - Un match reporté après l'écriture de sa ligne la garde jusqu'à ce qu'il revienne dans les quatorze jours ; l'outil écarte et compte une ligne écrite plus de quinze jours avant le match joué.
-- Lecture : `api.match_forecast_log` (la ligne, l'état du match, son score à la 90ᵉ minute, sa compétition, ses deux équipes). Aucune route ne la sert et aucune page ne change.
+- Lecture : `api.match_forecast_log` (la ligne, l'état du match, son score à la 90ᵉ minute, sa compétition, ses deux équipes). L'accueil, les listes de matchs et la courbe minute par minute y lisent le pronostic d'un match commencé que la passe n'écrit plus.
 
 Le journal part vide : il se jugera quand quelques centaines de matchs y seront joués (`evaluate_forecast.py from-log`).
 
@@ -319,13 +319,13 @@ Les 55 saisons de championnat complètes de 2024/2025 et 2025/2026 (12 clubs ou 
 
 ## La projection d'une coupe européenne
 
-Depuis 2024/2025, la Ligue des champions, la Ligue Europa et la Ligue Conférence commencent par une **phase de ligue** : 36 clubs, huit matchs chacun, un seul classement. Les huit premiers vont directement en huitièmes de finale, les 9ᵉ à 24ᵉ jouent des barrages, les 25ᵉ à 36ᵉ sont éliminés. Chacune de ces trois coupes est projetée tant que sa finale n'est pas jouée (code : `simulate_cup` dans [forecast.py](../../../backend/vega/forecast.py), table `agg.cup_stage_odds`, migration 122).
+Depuis 2024/2025, la Ligue des champions, la Ligue Europa et la Ligue Conférence commencent par une **phase de ligue** : 36 clubs, huit matchs chacun (six en Ligue Conférence), un seul classement. Les huit premiers vont directement en huitièmes de finale, les 9ᵉ à 24ᵉ jouent des barrages, les 25ᵉ à 36ᵉ sont éliminés. Chacune de ces trois coupes est projetée tant que sa finale n'est pas jouée (code : `simulate_cup` dans [forecast.py](../../../backend/vega/forecast.py), table `agg.cup_stage_odds`, migration 122).
 
 ### La phase de ligue
 
 Elle est rejouée comme un championnat (même modèle, mêmes 10 000 simulations, même décalage des forces), avec deux règles propres :
 
-- **huit matchs par club** : un match à élimination directe peut apparaître dans la base avant que son tour soit nommé ; une fois qu'un club a ses huit matchs (joués, puis à jouer par date), tout match suivant n'est pas de la phase de ligue ;
+- **huit matchs par club** (six en Ligue Conférence) : un match à élimination directe peut apparaître dans la base avant que son tour soit nommé ; une fois qu'un club a tous ses matchs (joués, puis à jouer par date), tout match suivant n'est pas de la phase de ligue ;
 - **classement** aux points, puis à la différence de buts, puis aux buts marqués, puis au hasard (les critères suivants du règlement, buts à l'extérieur, victoires, coefficient, ne sont pas lus).
 
 Une coupe dont un club n'a pas d'Elo n'est pas projetée : ses matchs seraient rejoués avec une force nulle.
@@ -536,17 +536,17 @@ Contrôle : sur la Ligue A, les parts somment à 8 quarts de finaliste, 4 demi-f
 
 ## Minute par minute
 
-La fiche d'un match joué trace « Probabilité de victoire » : les chances de victoire, de nul et de défaite minute par minute ([inplay.py](../../../backend/vega/inplay.py), `/api/forecasts/live`).
+La fiche d'un match en cours ou joué trace « Probabilité de victoire » : les chances de victoire, de nul et de défaite minute par minute ([inplay.py](../../../backend/vega/inplay.py), `/api/forecasts/live`).
 
-**Ce n'est pas un suivi en direct.** La base ne reçoit rien d'un match pendant qu'il se joue : la source n'a pas de direct, et le score est lu pour la première fois 105 minutes après le coup d'envoi. Le 14 novembre 2026, les 24 matchs en cours à 15 h 37 UTC étaient tous encore « à jouer » dans la base, sans score ni événement, et la route répondait 404 pour chacun. La courbe paraît donc quand le match est lu, en pratique à son coup de sifflet final. Le jour où un fournisseur de direct alimentera le circuit (il existe, sans fournisseur, voir `backend/README.md`, « Live »), la courbe se tracera pendant le match : la route rend pour un match que la base n'a pas encore lu son point du coup d'envoi et le modèle, et le site le prolonge avec les buts et les expulsions du direct, par le même calcul (`dashboard/shared/inplay.js`), jusqu'à ce que la base ait les événements du match. Si les buts du direct ne donnent pas son score, rien n'est tracé.
+**La base ne suit pas un match en direct.** Elle ne reçoit rien d'un match pendant qu'il se joue : le score y est lu pour la première fois 105 minutes après le coup d'envoi. Le 14 novembre 2026, les 24 matchs en cours à 15 h 37 UTC étaient tous encore « à jouer » dans la base, sans score ni événement, et la route répondait 404 pour chacun. Depuis décembre 2026, le direct de PitchAPI alimente le site (voir `backend/README.md`, « Direct PitchAPI ») et la courbe se trace pendant le match : la route rend pour un match que la base n'a pas encore lu son point du coup d'envoi et le modèle, et le site le prolonge avec les buts et les expulsions du direct, par le même calcul (`dashboard/shared/inplay.js`), jusqu'à ce que la base ait les événements du match. Si les buts du direct ne donnent pas son score, rien n'est tracé.
 
 À une minute donnée, avec le score et les expulsions du moment :
 
 - les buts encore à venir de chaque équipe suivent une loi de Poisson de moyenne `λ × R(minute) × facteur d'expulsion`, où `λ` est le nombre de buts attendus du pronostic d'avant-match (le pronostic publié, voir la fin de cette liste) ;
-- `R(minute)` est la part des buts d'un match marqués après cette minute, lue sur les buts de la base par quart d'heure, les buts d'après la 90e minute comptés à part et étalés sur 8 minutes de temps additionnel ;
+- `R(minute)` est la part des buts d'un match marqués après cette minute, lue sur les buts de la base par quart d'heure, les buts d'après la 90e minute comptés à part et étalés sur le temps additionnel (2, 4, 6 ou 8 minutes, 5 en moyenne, depuis la version 3) ;
 - une équipe réduite à dix marque `down` fois son rythme et son adversaire `up` fois, les deux mesurés sur ce que les équipes marquent après un carton rouge, rapportés à ce qu'elles marquent à onze contre onze ;
 - **à partir de la 60ᵉ minute** (version 2, 14 novembre 2026), une équipe qui mène marque `ahead` = 1 − t fois son rythme et une équipe menée `behind` = 1 + t fois ; t est le nombre, de 0 à 0,4 par pas de 0,025, qui rend les résultats des matchs de championnat de la base les plus probables, lus aux 60ᵉ, 75ᵉ et 85ᵉ minutes sur 5 000 matchs. Un score à égalité ne change aucun rythme ;
-- le score final est le score du moment plus ces buts ; les petits scores finaux gardent la correction du pronostic, si bien qu'au coup d'envoi les trois probabilités sont celles du pronostic.
+- le score final est le score du moment plus ces buts. Depuis la version 3 (`inplay-v3`, 5 décembre 2026, PR #415), l'écart de buts avance minute par minute, les facteurs du score le suivent, et la correction des petits scores n'entre plus : au coup d'envoi, les trois probabilités sont à moins d'un demi-point de celles du pronostic (0,43 au plus sur les 39 matchs mesurés plus haut).
 
 Les buts attendus de départ et le ρ sont ceux du pronostic publié (depuis le 10 décembre 2026) : celui relu avec les compositions confirmées quand il existe, sinon le pronostic du match, sinon le pronostic gardé une fois le match joué. Un match qui n'a aucun des trois part comme avant des deux Elo d'avant le match et des coefficients de l'Elo.
 
@@ -603,7 +603,7 @@ Le niveau des adversaires ne dit rien du club lui-même : deux clubs au même ca
 - Dans un championnat où deux clubs se rencontrent plus d'une fois sur le même terrain, un match reporté reste hors de la saison rejouée dès que l'autre rencontre est listée : rien ne distingue alors un match encore dû d'une copie sans connaître le format de l'édition.
 - Un match stocké deux fois comme terminé compte deux fois ([FAILURE_MODES.md, § 43.3](../09-audit-2026-11/FAILURE_MODES.md)).
 - Une projection attend encore la fin de la journée tout en lisant les forces du jour (constat 7 de l'audit du 17 novembre).
-- Les coupes nationales et les compétitions internationales autres que les trois coupes européennes ne sont pas projetées (voir « Les coupes nationales et les clubs sans Elo »).
+- Les compétitions internationales autres que les trois coupes européennes et la Ligue des nations ne sont pas projetées ; une coupe nationale ne l'est qu'une fois son tour tiré (voir « La projection des coupes nationales »).
 - Les forces de deux championnats hors de l'échelle commune ne se comparent pas ; cela ne gêne pas un championnat national, dont tous les clubs sont sur la même échelle.
 - Les compositions ne déplacent que le pronostic d'un match des quatorze jours ; la projection et les points attendus de la colonne « Adv. à venir » lisent les forces et la forme.
 - Une sanction n'est lue que dans le classement officiel de SportScore : une ligue qu'il ne couvre pas, ou une décision qu'il n'a pas encore reprise, laisse la projection partir des seuls résultats.

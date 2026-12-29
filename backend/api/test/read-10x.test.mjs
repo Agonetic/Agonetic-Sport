@@ -94,7 +94,7 @@ for (const [name, path, view, where, order, table, limit] of RANKINGS)
   });
 
 // B ------------------------------------------------------------------------------------------------------------------
-const DIRECTORY = `/api/read/players?season=${S}&leagues=l_wideAA,l_wideBB&limit=20`;
+const DIRECTORY = `/api/read/players?depth=full&season=${S}&leagues=l_wideAA,l_wideBB&limit=20`;
 const FOLD = `regexp_replace(normalize(lower(k.name),NFD),'[̀-ͯ]','','g')`;
 const listed = `FROM (SELECT r.player_id,sum(r.matches)::int matches,sum(r.goals_sum)::float8 goals,sum(r.xg_sum)::float8/nullif(sum(r.xg_count),0) xg
    FROM api.player_list_editions r WHERE r.season_id=2025 AND r.competition_season_id IN(31000,31001) GROUP BY r.player_id HAVING sum(r.matches)>0) a JOIN api.player_keys k ON k.player_id=a.player_id`;
@@ -141,8 +141,8 @@ test("B4, B5: names, a search, profiles, positions and conditions keep their ans
 test("C1, C2, C4: every competition by its absence or by its name: the same dated players", { skip }, async () => {
   const leagues = (await reference("SELECT DISTINCT league_id FROM api.editions WHERE season=$1 ORDER BY 1", [SEASON])).map((r) => r.league_id);
   for (const query of ["&from=2025-07-10&to=2025-08-20&sort=xg&basis=total", "&from=2025-07-20&sort=goals&basis=per90", "&to=2025-08-01&ranking=goals&pos=M"]) {
-    const every = await ask(`/api/read/players?season=${S}&limit=50${query}`);
-    const named = await ask(`/api/read/players?season=${S}&limit=50&leagues=${leagues.join(",")}${query}`);
+    const every = await ask(`/api/read/players?depth=full&season=${S}&limit=50${query}`);
+    const named = await ask(`/api/read/players?depth=full&season=${S}&limit=50&leagues=${leagues.join(",")}${query}`);
     assert.equal(every.status, 200);
     assert.ok(every.body.pagination.total > 100);
     assert.deepEqual([every.body.pagination, every.body.data.players, every.body.data.teams], [named.body.pagination, named.body.data.players, named.body.data.teams]);
@@ -152,7 +152,7 @@ test("C1, C2, C4: every competition by its absence or by its name: the same date
   }
 });
 test("C3: one league named keeps its live read", { skip }, async () => {
-  const { statements } = await ask(`/api/read/players?season=${S}&league=l_wideAA&from=2025-07-10&to=2025-08-20`);
+  const { statements } = await ask(`/api/read/players?depth=full&season=${S}&league=l_wideAA&from=2025-07-10&to=2025-08-20`);
   assert.doesNotMatch(one(statements, /vega:v2:players:appearances/).sql, /api\.dated_player_facts/);
 });
 

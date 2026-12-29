@@ -8,6 +8,7 @@ import { actorReadKey, actorReadParams } from "../services/actor-reads.js";
 import { slimBootstrapManifest } from "../services/bootstrap-manifest.js";
 import {
   normalizePlayerLevel,
+  playerFirstKey,
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
@@ -21,19 +22,27 @@ import {
   mayPlayAhead,
   playsAhead,
 } from "../services/club-season.js";
+import {
+  matchPagePath,
+  matchPageResources,
+} from "../services/match-page-reads.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
+import { comingMatchResources, comingUntil } from "./coming-match.js";
 import {
   KEPT_GRACE_MS,
   madeBefore,
   pageReader,
   pageReads,
+  readBeside,
+  within,
 } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
+import { liveMatchResources } from "./live-match.js";
 import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
@@ -81,6 +90,14 @@ const observedSum = (rows, key) => {
 const roundInt = (v) => (v == null ? null : Math.round(v));
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 const quiet = (promise) => promise.catch(() => null);
+/** The one answer of a finished match's page: 0.6 s when the API has to make it, and the page can go without. */
+const MATCH_PAGE_READ = Object.freeze({
+  waitMs: 300,
+  bareMs: 1000,
+  budgetMs: 8000,
+  keptS: 3600,
+  revalidate: 60,
+});
 
 function httpActorQuery(actorParams) {
   const { versioned, ...rest } = actorParams;
@@ -337,16 +354,16 @@ function summarizeMatch(match) {
  * Prepare SSR bootstrap data for `/joueurs?id=...`, `/clubs?id=...`, or `/matchs?id=...`.
  * Returns `null` (0 fetches) on directory URLs without a valid `id` or when `?v=` is explicit,
  * and falls back gracefully to `null` if the Read API is unreachable or exceeds the 2 s budget.
- * `clubFirstReader`: server/club-first.js's, for a club's first view; given by the route, it ranks leagues with the
- * page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
- * it (page-read.js, madeBefore).
+ * `clubFirstReader`, `playerFirstReader`: server/club-first.js's and player-first.js's, for a first view; given by the
+ * route, they rank clubs and players with the page's own code (services/club-scout.js), which this file does not load. `liveView`: the view of a match in play comes with
+ * its page (live-match.js). `page`: the page's name, when the hosting keeps it (page-read.js, madeBefore).
  */
 export async function prepareEntityBootstrap(
   kind,
   search,
   fetchJson = serverJson,
   now = Date.now(),
-  { timeoutMs, clubFirstReader, page } = {},
+  { timeoutMs, clubFirstReader, playerFirstReader, liveView, page } = {},
 ) {
   const id = resolveEntityId(kind, search?.get?.("id"));
   if (!id || search?.get?.("v")) return null;
@@ -362,6 +379,11 @@ export async function prepareEntityBootstrap(
   const optimisticSeason = requestedSeason || currentSeason(new Date(now));
   const { read: readJson, madeAt } = pageReads(fetchJson, now);
   const started = performance.now();
+  // The page is given up at its deadline: it is made before, without what can go without.
+  const leftMs = () =>
+    effectiveTimeout > 0
+      ? effectiveTimeout - MARGIN_MS - (performance.now() - started)
+      : Infinity;
   try {
     const made = await runWithDeadline(
       async (budget) => {
@@ -389,13 +411,45 @@ export async function prepareEntityBootstrap(
           ].find((value) =>
             manifest.seasons?.some((entry) => entry.id === value),
           );
+          // Over, all that its first view draws: the page is whole before its code.
+          const whole = matchPagePath(manifest, match);
+          const page =
+            whole &&
+            (await within(
+              readBeside(fetchJson, whole, MATCH_PAGE_READ)(),
+              leftMs(),
+            ));
+          const kickoff = comingUntil(match, now);
+          const coming = kickoff
+            ? await comingMatchResources(fetchJson, manifest, match, leftMs())
+            : {};
+          const live = liveView
+            ? await liveMatchResources(
+                fetchJson,
+                manifest,
+                match,
+                now,
+                leftMs(),
+              )
+            : null;
           const resources = {
             // The details of the match's own season and of those after it (services/bootstrap-manifest.js).
             manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
             [matchResourceKey(manifest, "summary", id)]: match,
+            ...matchPageResources(manifest, { id }, page?.data?.parts),
+            ...coming,
+            ...live?.resources,
           };
+          const until = (held, time) =>
+            Object.keys(held || {}).map((key) => [key, time]);
           return {
             resources,
+            ...((kickoff || live) && {
+              resourceUntil: Object.fromEntries([
+                ...until(coming, kickoff),
+                ...until(live?.resources, live?.until),
+              ]),
+            }),
             state: {
               page: ENTITY_PAGE.match,
               season: seo.season || season || manifest.defaultSeason,
@@ -423,8 +477,9 @@ export async function prepareEntityBootstrap(
           revalidate: 60,
           signal: budget,
         });
-        const readFirst =
-          kind === "club" && clubFirstReader?.(fetchJson, optimisticSeason);
+        const firstReader =
+          kind === "club" ? clubFirstReader : playerFirstReader;
+        const readFirst = firstReader?.(fetchJson, optimisticSeason);
         const again = readFirst && madeBefore(page);
         const actorTimes = new Map();
         const readActor = (query, key = query) =>
@@ -610,9 +665,24 @@ export async function prepareEntityBootstrap(
             },
           );
           if (!seo) return null;
+          const first =
+            complete && readFirst
+              ? await readFirst({
+                  id,
+                  season,
+                  manifest,
+                  data: summarySource,
+                  now,
+                  again: await again,
+                  leftMs: leftMs(),
+                })
+              : null;
+          const firstKey = playerFirstKey(season, id);
+          if (first) resources[firstKey] = first.value;
           return {
             resources,
             resourceTimes,
+            ...(first && { resourceUntil: { [firstKey]: first.until } }),
             // Whose season it is: the browser does not look for it again.
             state: {
               page: ENTITY_PAGE.player,
@@ -669,13 +739,7 @@ export async function prepareEntityBootstrap(
                 data: summarySource,
                 now,
                 again: await again,
-                // The page is given up at its deadline: it is made before, without this.
-                ...(effectiveTimeout > 0 && {
-                  leftMs:
-                    effectiveTimeout -
-                    MARGIN_MS -
-                    (performance.now() - started),
-                }),
+                leftMs: leftMs(),
               })
             : null;
         const firstKey = clubFirstKey(season, id);

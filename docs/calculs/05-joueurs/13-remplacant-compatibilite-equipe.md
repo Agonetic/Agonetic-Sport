@@ -7,8 +7,8 @@ Question posée : pour remplacer le joueur P **dans son équipe** T, quels joueu
 ## Le club et le rôle d'un joueur
 
 - **Club principal** : le club (hors sélection) où il a joué le plus de minutes dans la saison, toutes compétitions. Il faut au moins 450 minutes dans ce club, sinon le joueur n'a pas de ligne.
-- **Rôle** : celui du classement de puissance de la saison (`agg.player_power.role`).
-- **Cohorte d'un centile** : les joueurs de son rôle qui ont la valeur, s'ils sont au moins 30. Sinon, ceux de sa ligne (gardiens, défenseurs, milieux, attaquants). Sinon, pas de centile.
+- **Rôle** : celui du Score Agonetic de la saison (`agg.player_level.position`).
+- **Cohorte d'un centile** : les joueurs de son rôle qui ont la valeur, femmes et hommes à part, s'ils sont au moins 30. Sinon, ceux de sa ligne (gardiens, défenseurs, milieux, attaquants). Sinon, pas de centile.
 - **Centile** : la part des pairs strictement en dessous, plus la moitié des égaux, sur 100.
 
 ## Les éléments par joueur (worker)
@@ -29,12 +29,12 @@ Chaque part est part_k = Σ joueur_k / Σ_matchs (total_équipe_k × minutes / 9
 
 Un joueur d'une équipe qui a souvent le ballon défend moins souvent, et l'ajustement compense. Il faut au moins 450 minutes avec les trois valeurs et la possession connues. Le résultat est un centile dans la cohorte.
 
-**Effort.** Distance, course rapide (`running_m`) et sprints par 90 minutes, sur les matchs où la distance est connue (au moins 450 minutes). Effort = moyenne des centiles connus parmi les trois, la distance étant obligatoire.
+**Effort.** Distance, course rapide (`running_m`) et sprints par 90 minutes, chacun sur les minutes des matchs où il est connu (au moins 450 minutes avec la distance). Effort = moyenne des centiles connus parmi les trois, la distance étant obligatoire.
 
 **Discipline.**
 - Fautes : ses fautes par 90 divisées par celles de son équipe par joueur-90.
-- Cartons : un jaune vaut 1 point, un deuxième jaune ou un rouge 2 points. Ses points par 90 sont tirés vers la moyenne de son rôle par 900 minutes fictives (les cartons sont rares), puis divisés par ceux de son équipe par joueur-90.
-- Indice = moyenne des deux rapports connus. Discipline = 100 − centile de l'indice dans la cohorte (plus haut = plus discipliné). Il faut au moins 900 minutes.
+- Cartons, sur les matchs dont les événements sont reçus : dans un match, un jaune vaut 1 point, un deuxième jaune 3, un rouge direct 4, un jaune puis un rouge direct 5. Ses points par 90 sont tirés vers la moyenne de son rôle par 900 minutes fictives (les cartons sont rares), puis divisés par ceux de son équipe par joueur-90.
+- Indice = moyenne des deux rapports connus. Discipline = 100 − centile de l'indice dans la cohorte (plus haut = plus discipliné). Il faut au moins 900 minutes, et autant pour chaque rapport.
 
 ## La compatibilité (lecture)
 
@@ -53,7 +53,7 @@ Un joueur d'une équipe qui a souvent le ballon défend moins souvent, et l'ajus
 
 Travail défensif, effort et discipline ne pénalisent qu'un candidat qui fait **moins** que P.
 
-**Score.** Score = Σ poids × élément ÷ Σ poids des éléments connus. Un élément inconnu sort du calcul ; on ne l'impute jamais.
+**Score.** Score = moyenne pondérée du profil, du rôle et du style connus, moins poids × (100 − élément) ÷ 100 pour le travail défensif, l'effort et la discipline connus. Un élément inconnu sort du calcul ; on ne l'impute jamais.
 
 **Niveau.** Si la ligue de C est plus faible que celle de T de plus de 50 points de niveau, le score perd 0,15 point par point au-delà. Une ligue plus forte ne rapporte rien. L'écart n'est renvoyé (`levelGap`, étiquette « Ligue plus faible ») que lorsqu'il coûte des points.
 

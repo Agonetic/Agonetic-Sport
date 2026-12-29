@@ -5,6 +5,7 @@ import { useStaticQuery } from "../hooks/useStaticRender.js";
 import React, { lazy, Suspense, useEffect, useRef } from "react";
 import Layout from "../components/Layout.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { MatchOfPage } from "../hooks/useAccess.js";
 import { AsyncState } from "../components/UI.jsx";
 import Apart from "../components/Apart.jsx";
 import { loadMatchDetail } from "../services/page-code.js";
@@ -87,7 +88,11 @@ function RemoteDetail({ id, Detail }) {
       : resource;
   return (
     <AsyncState resource={shown} loading={<MatchSkeleton />}>
-      {(match) => <Detail key={match.id} match={match} />}
+      {(match) => (
+        <MatchOfPage.Provider value={match.id}>
+          <Detail key={match.id} match={match} />
+        </MatchOfPage.Provider>
+      )}
     </AsyncState>
   );
 }

@@ -1,6 +1,6 @@
 # Calculation audit of 16 November 2026 — traceability (VI-23, stages 2 to 7)
 
-Le contrôle du 18 novembre couvre les 38 critères initiaux, les nouvelles familles de calcul et les grilles de production par compétition, saison et type de participant. Les nombres et les limites ci-dessous gardent la date du relevé historique. [État actuel et preuves](../../audits/2026-11-17/SITUATION.md) · [Registre critère par critère](../../audits/2026-11-17/registres/requirements.csv)
+Le contrôle du 18 novembre couvre les 38 critères initiaux, les nouvelles familles de calcul et les grilles de production par compétition, saison et type de participant. Les nombres et les limites ci-dessous gardent la date du relevé historique. [État actuel et preuves](../../audits/2026-11-17/SITUATION.md) · [Lire le registre des critères](../../audits/2026-11-17/registres/requirements-README.md) (le tableau lui-même n’est pas dans le dépôt)
 
 **Checkpoint status:** independent implementation accepted by Astra on v3; fresh Opus correction verification unavailable after two quota failures. No joint final signoff; VI-23 remains In Progress. See [REVIEW_STATUS](REVIEW_STATUS.md).
 

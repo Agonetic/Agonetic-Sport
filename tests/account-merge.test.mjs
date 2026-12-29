@@ -92,9 +92,9 @@ test("M3 lists united by id, entries by kind + id, the account's first; the unto
   assert.deepEqual(ids(mergeFirstSignIn(contract({ lists: [{ id: "x", name: "X", entries: [] }] }), contract({ lists: [main([], "Renommée")] })).contract.lists), ["x", "main"]);
 });
 
-test("M3 the bounds hold: 50 lists, 5000 entries", () => {
+test("M3 the bounds hold: 100 lists, 5000 entries", () => {
   const many = (prefix, n) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, name: `${prefix}${i}`, entries: [club(`t_${prefix}${i}`)] }));
-  const { contract: merged } = mergeFirstSignIn(contract({ lists: many("a", 40) }), contract({ lists: many("b", 40) }));
+  const { contract: merged } = mergeFirstSignIn(contract({ lists: many("a", 80) }), contract({ lists: many("b", 80) }));
   assert.equal(merged.lists.length, LIMITS.lists);
   assert.equal(merged.lists[0].id, "a0");
   const entries = (prefix, n) => Array.from({ length: n }, (_, i) => club(`t_${prefix}${i}`));

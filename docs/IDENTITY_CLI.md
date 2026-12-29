@@ -3,7 +3,7 @@
 Point d'entrée unique : `python -m vega.panna --mode <mode> ...` ([`backend/vega/panna/__main__.py`](../backend/vega/panna/__main__.py), implémentation dans [`backend/vega/panna/identity_cli.py`](../backend/vega/panna/identity_cli.py)).
 
 Toutes les commandes de mutation :
-- supportent **`--dry-run`** (zéro écriture en base — **toujours lancer un `--dry-run` avant d'appliquer**) ;
+- supportent **`--dry-run`** (zéro écriture en base — **toujours lancer un `--dry-run` avant d'appliquer**), sauf `--mode sync --native-identity` ;
 - fonctionnent avec le rôle de collecte **`vega_collect`** (et `V2_CALC_DATABASE_URL` / `--calc-database-url` sous `vega_calc` pour les purges `agg.*` de `--mode unhijack-team`) ;
 - enregistrent les noms/alias manuels dans `core.entity_names` avec `source = 'other'` (jamais écrasés par les syncs quotidiens `curated.py`, qui ne touchent qu'à `source = 'vega'`) ;
 - ne nécessitent **aucun SQL ad-hoc** et **aucun ajout d'alias en dur dans Python** (les graines historiques vivent dans [`backend/vega/sources/data/team_aliases_seed.json`](../backend/vega/sources/data/team_aliases_seed.json) ; toute nouvelle correspondance se fait en base via ce CLI).

@@ -13,6 +13,7 @@ import { sessionTokenCoalescer } from "./session-jwt-cache.js";
 export const ACCOUNT_ROUTES = Object.freeze({
   session: ["POST"],
   onboarding: ["POST"],
+  match: ["POST"],
   billing: ["GET", "POST"],
   checkout: ["POST"],
   portal: ["POST"],
@@ -25,7 +26,13 @@ export const ACCOUNT_ROUTES = Object.freeze({
   "": ["DELETE"],
 });
 /** The POSTs that carry something to read: the others send an empty body. */
-const WITH_BODY = new Set(["checkout", "portal", "keys", "keys/revoke"]);
+const WITH_BODY = new Set([
+  "checkout",
+  "portal",
+  "match",
+  "keys",
+  "keys/revoke",
+]);
 /** What asks Stripe several times over before it answers: giving up early would say « failed » of a deletion that goes on. */
 const isSlow = ({ method, path }) =>
   method === "DELETE" ||

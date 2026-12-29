@@ -29,7 +29,7 @@ def allowed(url):
 MAX_BYTES = 4 * 1024 * 1024
 PREFIX = "sources/v2/images/"
 OBJECT_PREFIX = "data/"
-USER_AGENT = "VegaSport/2.0 (https://github.com/Agonetic/Vega-Sport)"
+USER_AGENT = "AgoneticSport/2.0 (https://github.com/Agonetic/Agonetic-Sport)"
 TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 
 

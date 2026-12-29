@@ -1,6 +1,6 @@
 # Agrégation d'une saison joueur
 
-Code : `addAppearance`, `finish`, `seasonMetric` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L171). La base fait le même calcul par saison et compétition dans `refresh_player_season_rollups` (025_player_season_rollups.sql (ancien backend, supprimé le 10 novembre 2026)).
+Code : `addAppearance`, `finish`, `seasonMetric` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L128). La base fait le même calcul par saison et compétition dans `agg.player_season_stats` ([calculator.py](../../../backend/vega/calculator.py)).
 
 ## Quels matchs comptent
 
@@ -41,7 +41,7 @@ Exemple : 3 matchs, 2 buts dans le premier (xG 0,8), 1 but dans le deuxième (xG
 
 ## Par mi-temps
 
-La vue `api.player_half_totals` (migration 129) ne garde que les **mi-temps complètes** : match terminé, minutes > 0, et chaque statistique que lit la route connue (ballons touchés, buts, tirs, xG, passes réussies, ballons dans la surface, dribbles, duels gagnés, tacles, récupérations). Un xG absent ne vaut 0 que si la mi-temps n'a aucun tir ; un xG publié et fini reste tel quel. Un xG NaN, +∞ ou −∞ rend la mi-temps incomplète, qu'elle ait un tir ou non : une seule de ces valeurs rendait NaN le xG de toutes les mi-temps du joueur (étape 5). Toutes les sommes, les matchs et les minutes portent sur ces mi-temps : les valeurs par 90 d'une mi-temps ont un seul dénominateur. Sans mi-temps complète, la route répond « Donnée indisponible », jamais 0. La vue compte aussi les mi-temps écartées (`excluded_matches`, `excluded_minutes`) ; la route, qui appartient au chantier des profils (VI-22), ne les publie pas encore.
+La vue `api.player_half_totals` (migration 129) ne garde que les **mi-temps complètes** : match terminé, minutes > 0, et chaque statistique que lit la route connue (ballons touchés, buts, tirs, xG, passes réussies, ballons dans la surface, dribbles, duels gagnés, tacles, récupérations). Un xG absent ne vaut 0 que si la mi-temps n'a aucun tir ; un xG publié et fini reste tel quel. Un xG NaN, +∞ ou −∞ rend la mi-temps incomplète, qu'elle ait un tir ou non : une seule de ces valeurs rendait NaN le xG de toutes les mi-temps du joueur (étape 5). Toutes les sommes, les matchs et les minutes portent sur ces mi-temps : les valeurs par 90 d'une mi-temps ont un seul dénominateur. Sans mi-temps complète, ces totaux sont absents de la route, jamais 0 ; elle ne répond « Donnée indisponible » que si le joueur n'a joué aucune mi-temps d'un match terminé. Elle publie aussi les mi-temps écartées (`excluded_matches`, `excluded_minutes`) et, pour chaque mesure, la somme sur les mi-temps qui la connaissent (`api.player_half_coverage`, migration 137).
 
 **Perte de couverture.** Sur la feuille réelle des tests (`match_m_08LEIz`), 46 mi-temps sur 50 restent (1 800 minutes) et 4 sont écartées (180 minutes, ballons touchés absents) : une mesure sur une feuille, pas sur la production (audit 15c).
 
@@ -75,8 +75,8 @@ La note Agonetic de la saison : la note du z moyen des matchs de 20 minutes ou p
 
 ## Annuaire des joueurs
 
-`playerAverage` ([player-directory.js](../../../dashboard/frontend/src/services/player-directory.js#L51)) expose chaque mesure dans la base choisie, et la colonne **minutes** en minutes **par match** (`minutes / matchs`). Les filtres « minutes min. », « note min. » et les conditions (« xG ≥ 0,3 ») s'appliquent à ces valeurs affichées. Le tri place les valeurs absentes en dernier.
+`playerAverage` ([player-directory.js](../../../dashboard/frontend/src/services/player-directory.js#L33)) expose chaque mesure dans la base choisie, et la colonne **minutes** en minutes **par match** (`minutes / matchs`). Les filtres « minutes min. », « note min. » et les conditions (« xG ≥ 0,3 ») s'appliquent à ces valeurs affichées. Le tri place les valeurs absentes en dernier.
 
 ## Côté base : agrégats par partition
 
-`player_season_rollups` stocke, par saison × compétition × joueur, les mêmes `sum`, `count`, `minutes` (et numérateur / dénominateur pour les taux). Les totaux de plusieurs compétitions s'additionnent tant qu'un joueur et un match n'appartiennent qu'à une compétition ; si la même performance apparaît dans deux compétitions (`player_rollup_ambiguous`), le serveur revient au calcul exact sur les observations plutôt que de doubler les totaux.
+`agg.player_season_stats` stocke, par saison × compétition × joueur × équipe, les mêmes `sum`, `count`, `minutes` (colonnes `*_sum`, `*_n`, `*_min`, et `*_num` / `*_den` pour les taux). Un match n'appartient qu'à une compétition et un joueur n'y a qu'une ligne : les totaux de plusieurs compétitions s'additionnent sans doubler une performance.

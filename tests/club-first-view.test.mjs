@@ -290,7 +290,7 @@ test("CP-3: a late or refused read gives today's page, in time", async () => {
     for (const answer of [null, () => new Promise(() => {})]) {
       const start = performance.now();
       const bootstrap = await made({ [path]: answer });
-      assert.ok(performance.now() - start < 900, path);
+      assert.ok(performance.now() - start < 1600, path);
       assert.equal(bootstrap.resources[FIRST], undefined, path);
       const html = draw(site(later(bootstrap, HOUR)));
       assert.match(html, /team-skeleton-tabs/);
@@ -385,8 +385,9 @@ test("CP-10: the page is not sent the country of every club, and does not ask fo
 
 const BESIDE = /read\/(league|clubs)|europe\/summary|standings|fixtures/;
 /** The API with nothing kept, or all: the reads beside the page's own end when `free` is called. */
-function slowApi(kept) {
-  const answer = answers();
+/** An API that hangs until `free`; `kept`: how long ago what the server kept was read, false when it kept nothing. */
+function slowApi(kept, over) {
+  const answer = answers(over);
   let free;
   const freed = new Promise((resolve) => (free = resolve));
   const ended = [];
@@ -397,7 +398,8 @@ function slowApi(kept) {
     }
     return answer(url);
   };
-  read.kept = async (url) => (kept ? answer(url) : undefined);
+  read.kept = async (url, maxAge) =>
+    kept !== false && kept <= maxAge * 1000 ? { body: await answer(url), at: NOW - kept } : undefined;
   return { read, free, ended };
 }
 /** What `work` gives within `ms` of a clock that the test moves; undefined when it still waits. */
@@ -418,9 +420,15 @@ const visit = (read) =>
     clubFirstReader,
   });
 
-test("CP-16: a visitor does not wait for what nobody has read, and it is read behind the page", async (t) => {
+test("CP-16: a visitor waits for what nobody has read, 1.2 s at most, and a later read ends behind the page", async (t) => {
+  const soon = slowApi(false);
+  const first = within(t, 1000, () => visit(soon.read));
+  setImmediate(soon.free);
+  assert.equal((await first)?.resources[FIRST]?.self.record.matches, 5);
+
   const { read, free, ended } = slowApi(false);
-  const bootstrap = await within(t, 50, () => visit(read));
+  assert.equal(await within(t, 1100, () => visit(read)), undefined);
+  const bootstrap = await within(t, 1300, () => visit(read));
   assert.equal(bootstrap?.entityReady.id, CLUB);
   assert.equal(bootstrap.resources[FIRST], undefined);
   assert.deepEqual(ended, []);
@@ -430,11 +438,40 @@ test("CP-16: a visitor does not wait for what nobody has read, and it is read be
 });
 
 test("CP-17: what is kept is used at once, however late the API", async (t) => {
-  const bootstrap = await within(t, 50, () => visit(slowApi(true).read));
+  const bootstrap = await within(t, 50, () => visit(slowApi(0).read));
   assert.equal(bootstrap?.resources[FIRST]?.self.record.matches, 5);
 });
 
-test("CP-18: only a page made again by the same publication of the site waits for the API", async (t) => {
+test("CP-20: what is kept is good until a match of the league can have changed it, six hours at most", async (t) => {
+  const played = (time_utc) => ({
+    "/api/fixtures/season": {
+      data: { matches: [...PLAYED.map((m) => fixture(m)), { ...fixture(match("71", B, C, 1, 0, "2027-10-06")), time_utc }] },
+    },
+  });
+  const first = async (kept, over) => {
+    const { read, free } = slowApi(kept, over);
+    const bootstrap = await within(t, 50, () => visit(read));
+    // Two makings that ask for the same address at the same time share the answer.
+    free();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return bootstrap ?? {};
+  };
+  const quiet = await first(5 * HOUR);
+  assert.equal(quiet.resources?.[FIRST]?.self.record.matches, 5);
+  // Shown until the league's next match ends, twelve hours after it was read at most.
+  assert.equal(quiet.resourceUntil[FIRST] - NOW, 7 * HOUR);
+  assert.equal((await first(7 * HOUR)).resources?.[FIRST], undefined);
+  // Kicked off six hours ago: over and counted for two hours. An answer read before that lacks it.
+  const lunch = played("2027-10-06T06:00:00Z");
+  assert.ok((await first(1.5 * HOUR, lunch)).resources?.[FIRST]);
+  assert.equal((await first(3 * HOUR, lunch)).resources?.[FIRST], undefined);
+  // It may have just ended: an hour, as before.
+  const justOver = played("2027-10-06T10:00:00Z");
+  assert.ok((await first(0.9 * HOUR, justOver)).resources?.[FIRST]);
+  assert.equal((await first(1.1 * HOUR, justOver)).resources?.[FIRST], undefined);
+});
+
+test("CP-18: only a page made again by the same publication of the site prefers the API to what is kept", async (t) => {
   const { madeBefore } = site(null)("server/page-read.js");
   const held = new Set();
   const keep = (read, key) => async () => {

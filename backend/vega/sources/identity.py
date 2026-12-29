@@ -198,10 +198,6 @@ def club_parts(name):
     return "".join(words), frozenset("fc" if form == "fk" else form for form in forms)
 
 
-def club_core(name):
-    return club_parts(name)[0]
-
-
 # Archive spellings that only lack the form word of PitchAPI's name, reviewed one by one on
 # the 10 November 2026 list. Unreviewed, the word decides: "Beveren" (1995-2006), "AD Ceuta"
 # (2000-2010) and "Erzurumspor" (1999-2000) are older clubs than "SK Beveren", "AD Ceuta FC"

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { archiveSeason, inSeason, matchDay, weekPeriodLabel, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
+import { archiveSeason, matchDay, weekPeriodLabel, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
 
 const L1 = "l_3FJFUl";
 const match = (id, leagueId, date, home, away, hs, as, extra = {}) => ({
@@ -60,48 +60,6 @@ test("expected goals accumulate per team and an own goal counts for the other si
     ],
   );
   assert.equal(line.end, 90);
-});
-
-test("an international tournament of another label belongs to the previous season", () => {
-  const club = {
-    id: "c",
-    playerId: "p",
-    name: "Mbappé",
-    leagueId: "l_0ErfuF",
-    country: "ESP",
-    season: "2026/2027",
-    date: "2026-09-01",
-    minutes: 90,
-    goals: 1,
-  };
-  const worldCup = {
-    ...club,
-    id: "w",
-    leagueId: "l_1XLtP0",
-    country: "INT",
-    season: "2026",
-    date: "2026-07-01",
-    goals: 5,
-  };
-  const ucl = {
-    ...club,
-    id: "u",
-    leagueId: "l_0bfbkO",
-    country: "INT",
-    season: "2026/2027",
-    goals: 2,
-  };
-  const sweden = {
-    ...club,
-    id: "s",
-    leagueId: "l_1XsMdH",
-    country: "SWE",
-    season: "2026",
-    goals: 3,
-  };
-  assert.equal(inSeason(worldCup, "2026/2027"), false);
-  assert.equal(inSeason(ucl, "2026/2027"), true);
-  assert.equal(inSeason(sweden, "2026/2027"), true);
 });
 
 // T1–T2 (19 Nov 2026, written before the code): the week strip with the national teams' results. During the

@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { byClock, minuteOf, placeOf } from "../../../../dashboard/frontend/src/services/match-clock.js";
+import { cardsOf, lineupSides } from "../../../../dashboard/frontend/src/services/match-tabs.js";
 import { optional } from "./players.mjs";
-import { competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
+import { actorSeason, byKickoff, fixtures } from "./population.mjs";
+import { clubSeasonOf, competitionOf, ToolRefusal } from "./scope.mjs";
 import { clean, fixtureOf, pages, percent, recordOf, round, statusOf } from "./shape.mjs";
 import { clubId, competition, day, limit, matchId, season } from "./inputs.mjs";
 
@@ -30,11 +33,50 @@ function statsOf(body) {
   );
 }
 
-const lineupOf = (side) => side && clean({ systeme: side.formation, entraineur: side.coach?.name, titulaires: side.starters?.map((p) => p.name), remplacants: side.subs?.map((p) => p.name) });
+const lineupOf = (side, statut) => side && clean({
+  statut, systeme: side.formation, entraineur: side.coach?.name,
+  titulaires: (side.starters ?? side.players)?.map((p) => p.name), remplacants: side.subs?.map((p) => p.name),
+});
+
+async function startingLineups(read, id) {
+  const path = `/api/matches/${id}/lineups`;
+  const published = (await optional(read(path)))?.data;
+  const starters = (side) => side?.starters?.length ? side : null;
+  const home = starters(published?.home), away = starters(published?.away);
+  const probable = home && away ? null : (await optional(read(path + "/probable")))?.data;
+  const chosen = lineupSides({ home, away }, probable);
+  const lineup = (side) => lineupOf(side, side?.state === "official" ? "officielle" : "probable");
+  const compositions = clean({ domicile: lineup(chosen.home), exterieur: lineup(chosen.away) });
+  return {
+    compositions,
+    // Preserve the probable-XI field only for estimates still used in the answer.
+    onze_probable: !home && !away && probable ? { remarque: "Estimation d'Agonetic", ...compositions } : null,
+  };
+}
+
+function incidents(match, events) {
+  // Retain the original event for the combined card/goal chronology. The site's card logic consumes each
+  // companion red card only once, including rows without a player identifier.
+  const sides = { home: match.home_team, away: match.away_team };
+  const marked = events.map((e) => ({ ...e, player: { ...e.player, event: e } }));
+  const cards = cardsOf(marked, sides).map((card) => card.player.event);
+  const goals = events.filter((e) => e.event_type === "goal");
+  const line = (e) => clean({
+    minute: minuteOf(e), type: EVENTS[e.event_type],
+    equipe: Object.values(sides).find((side) => side.id === e.team_id)?.name,
+    joueur: e.player?.name, id: e.event_type === "goal" ? e.player?.id : null,
+    penalty: e.is_penalty || null, contre_son_camp: e.is_own_goal || null,
+  });
+  const sequence = [...goals, ...cards].sort(byClock);
+  return {
+    evenements: sequence.filter((e) => placeOf(e) !== "penalties").map(line),
+    seance_tirs_au_but: sequence.filter((e) => placeOf(e) === "penalties").map(line),
+  };
+}
 
 /** What two clubs did against each other, from their own fixtures. */
-function meetingsOf(body, home) {
-  const played = (body?.data?.matches ?? []).filter((m) => m.status === "finished").sort((a, b) => String(b.date).localeCompare(String(a.date)));
+function meetingsOf(rows, home) {
+  const played = (rows ?? []).filter((m) => m.status === "finished").sort(byKickoff("desc"));
   if (!played.length) return null;
   const record = recordOf(played, (m) => (m.home_team.id === home.id ? [m.score_home, m.score_away] : [m.score_away, m.score_home]));
   return { bilan_pour: home.name, ...record, derniers: played.slice(0, 5).map(fixtureOf) };
@@ -43,7 +85,7 @@ function meetingsOf(body, home) {
 export const match = {
   title: "Un match",
   description:
-    "Tout sur un match. Terminé : score, buteurs et cartons, statistiques principales, compositions et meilleures notes Agonetic. À venir : date, stade, confrontations passées et onze probable quand il existe. Pour les chances de victoire, appeler prevision_match.",
+    "Tout sur un match. Terminé : score, buteurs et cartons, statistiques principales, compositions et meilleures notes Agonetic. À venir : date, stade, confrontations passées et onze officiel ou probable par équipe. Pour les chances de victoire, appeler prevision_match.",
   input: z.strictObject({ match: matchId }),
   async run({ match: id }, { read }) {
     const { data: m } = await read(`/api/matches/${id}`);
@@ -62,16 +104,11 @@ export const match = {
       page: pages.match(id),
     };
     if (m.status === "not_started") {
-      const [meetings, probable] = await Promise.all([
-        optional(read("/api/fixtures", { teams: `${m.home_team.id},${m.away_team.id}`, status: "played", order: "desc", limit: 20 })),
-        optional(read(`/api/matches/${id}/lineups/probable`)),
+      const [meetings, lineups] = await Promise.all([
+        optional(fixtures(read, { teams: `${m.home_team.id},${m.away_team.id}`, status: "played", order: "desc" })),
+        startingLineups(read, id),
       ]);
-      const eleven = (side) => side && clean({ systeme: side.formation, titulaires: (side.starters ?? side.players)?.map((p) => p.name) });
-      return clean({
-        ...head,
-        confrontations: meetingsOf(meetings, m.home_team),
-        onze_probable: probable?.data && clean({ remarque: "Estimation d'Agonetic, pas la composition officielle", domicile: eleven(probable.data.home), exterieur: eleven(probable.data.away) }),
-      });
+      return clean({ ...head, confrontations: meetingsOf(meetings, m.home_team), ...lineups });
     }
     const [events, stats, lineups, grades] = await Promise.all([
       optional(read(`/api/matches/${id}/events`)),
@@ -79,24 +116,17 @@ export const match = {
       optional(read(`/api/matches/${id}/lineups`)),
       optional(read("/api/rankings/match", { match: id })),
     ]);
-    const sideOf = (teamId) => (teamId === m.home_team.id ? m.home_team.name : m.away_team.name);
     return clean({
       ...head,
       score: Number.isFinite(m.score_home) ? `${m.score_home}-${m.score_away}` : null,
       tirs_au_but: Number.isFinite(m.score_penalty_home) ? `${m.score_penalty_home}-${m.score_penalty_away}` : null,
-      evenements: (events?.data?.events ?? [])
-        .filter((e) => EVENTS[e.event_type])
-        .slice(0, 30)
-        .map((e) => clean({ minute: e.minute_added ? `${e.minute}+${e.minute_added}` : e.minute, type: EVENTS[e.event_type], equipe: sideOf(e.team_id), joueur: e.player?.name, id: e.event_type === "goal" ? e.player?.id : null, penalty: e.is_penalty || null, contre_son_camp: e.is_own_goal || null })),
+      ...incidents(m, events?.data?.events ?? []),
       statistiques: statsOf(stats),
       compositions: lineups?.data && clean({ domicile: lineupOf(lineups.data.home), exterieur: lineupOf(lineups.data.away) }),
       meilleures_notes_agonetic: (grades?.grades ?? []).slice(0, 6).map((g) => clean({ joueur: g.name, id: g.playerId, equipe: g.team, note: g.grade, minutes: g.minutes, buts: g.goals || null, passes_decisives: g.assists || null })),
     });
   },
 };
-
-/** By day, then by kick-off: the reads put a day's matches in no order a reader would know. */
-const kickOff = (m) => `${m.date} ${m.time_utc ?? "9"}`;
 
 export const calendrier = {
   title: "Calendrier et résultats",
@@ -105,7 +135,7 @@ export const calendrier = {
   input: z.strictObject({
     competition: competition.optional(),
     club: clubId.optional(),
-    adversaire: clubId.optional().describe("Identifiant d'un deuxième club, pour leurs confrontations toutes saisons"),
+    adversaire: clubId.optional().describe("Identifiant d'un deuxième club, pour leurs confrontations, toutes saisons si la saison est omise"),
     du: day.optional().describe("Premier jour, AAAA-MM-JJ"),
     au: day.optional().describe("Dernier jour, AAAA-MM-JJ"),
     statut: z.enum(["tous", "joues", "a_venir"]).optional(),
@@ -117,35 +147,32 @@ export const calendrier = {
     if (du && au && du > au) throw new ToolRefusal("La période est à l'envers : du est après au.");
     const known = await catalogue(read);
     const chosen = text ? competitionOf(known, text) : null;
-    const { label, year } = seasonOf(known, saison, chosen);
+    const { label, year } = clubSeasonOf(known, club, saison, chosen);
+    const allSeasons = adversaire && !saison;
     const wanted = statut ?? (du || au || adversaire ? "tous" : "a_venir");
     const status = { tous: "all", joues: "played", a_venir: "upcoming" }[wanted];
     // Played matches from the latest, the others from the nearest.
     const order = wanted === "joues" || (adversaire && wanted === "tous") ? "desc" : "asc";
     const from = du ?? (wanted === "a_venir" ? today : null);
-    let rows,
-      more = false;
+    let rows;
     if (club && !adversaire) {
-      const { data } = await read("/api/read/club", { team: club, season: label, leagues: chosen ? chosen.id : "all", detail: "summary", page: 1, limit: 100 });
+      const data = await actorSeason(read, "club", { team: club, season: label, leagues: chosen?.id ?? "all" });
       rows = data.fixtures.filter((f) => (status === "all" || f.status === (status === "played" ? "finished" : "not_started")) && (!from || f.date >= from) && (!au || f.date <= au));
     } else {
-      const body = await read("/api/fixtures", {
-        ...(adversaire ? { teams: `${club},${adversaire}` } : { seasons: `${label},${year}` }),
+      rows = await fixtures(read, {
+        teams: adversaire ? `${club},${adversaire}` : undefined,
+        seasons: allSeasons ? undefined : `${label},${year}`,
         league: chosen?.id,
         status,
         from,
         to: au,
         order,
-        // More than asked: the first of a day is known once the day is whole.
-        limit: 100,
-      });
-      rows = body.data.matches;
-      more = Boolean(body.pagination?.nextCursor);
+      }, limite);
     }
-    more ||= rows.length > limite;
-    rows = rows.toSorted((a, b) => kickOff(a).localeCompare(kickOff(b)) * (order === "desc" ? -1 : 1)).slice(0, limite);
+    const more = rows.length > limite;
+    rows = rows.toSorted(byKickoff(order)).slice(0, limite);
     return clean({
-      saison: adversaire ? null : label,
+      saison: allSeasons ? null : label,
       competition: chosen?.name,
       matchs: rows.map(fixtureOf),
       remarque: rows.length ? null : "Aucun match pour ces critères.",
@@ -160,11 +187,17 @@ export const prevision_match = {
   input: z.strictObject({ match: matchId }),
   async run({ match: id }, { read }) {
     const [{ data: m }, body] = await Promise.all([read(`/api/matches/${id}`), optional(read("/api/forecasts/match", { match: id }))]);
-    const forecast = body?.forecast;
-    const scores = (forecast?.grid ?? [])
-      .flatMap((row, home) => row.map((share, away) => ({ score: `${home}-${away}`, pourcent: percent(share) })))
-      .sort((a, b) => b.pourcent - a.pourcent)
-      .slice(0, 5);
+    const forecast = body?.lineups?.forecast ?? body?.forecast;
+    const grid = forecast?.grid ?? [];
+    const exact = [], groups = [];
+    for (const [home, row] of grid.entries()) {
+      for (const [away, share] of row.entries()) {
+        const lastHome = home === grid.length - 1, lastAway = away === row.length - 1;
+        const score = home + (lastHome ? "+" : "") + "-" + away + (lastAway ? "+" : "");
+        (lastHome || lastAway ? groups : exact).push({ score, share });
+      }
+    }
+    const ordered = (cells) => cells.sort((a, b) => b.share - a.share).map(({ score, share }) => ({ score, pourcent: percent(share) }));
     return clean({
       match: id,
       rencontre: `${m.home_team.name} - ${m.away_team.name}`,
@@ -172,8 +205,10 @@ export const prevision_match = {
       statut: statusOf(m.status),
       chances_pourcent: forecast && { domicile: percent(forecast.home), nul: percent(forecast.draw), exterieur: percent(forecast.away) },
       buts_attendus: forecast && { domicile: round(forecast.homeGoals, 2), exterieur: round(forecast.awayGoals, 2) },
-      score_le_plus_probable: scores.length ? null : forecast?.score?.join("-"),
-      scores_probables: scores,
+      score_le_plus_probable: forecast?.score?.join("-"),
+      scores_probables: ordered(exact).slice(0, 5),
+      scores_groupes: ordered(groups),
+      compositions_confirmees: body?.lineups?.forecast ? true : null,
       remarque: forecast ? (m.status === "finished" ? "Prévision faite avant le match." : null) : "Pas de prévision d'Agonetic pour ce match.",
       modele: body?.model?.version,
       page: pages.match(id),

@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { Info } from "lucide-react";
 import { Card, Empty, Media, Missing, Skeleton } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import SelectPill from "./SelectPill.jsx";
@@ -738,7 +739,10 @@ export default function MatchAnalyses({
     </div>
   );
   const absent = review && lacking && (
-    <p className={s.absent}>{td("match.figuresAbsent")}</p>
+    <p className={s.absent}>
+      <Info size={18} strokeWidth={2.2} aria-hidden="true" />
+      {td("match.figuresAbsent")}
+    </p>
   );
   if (current in RESERVED && (locked || !has[current]))
     return (

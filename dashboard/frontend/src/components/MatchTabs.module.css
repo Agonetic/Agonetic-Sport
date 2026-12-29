@@ -12,6 +12,11 @@
   color: var(--ink-strong);
   font-size: 13px;
   font-weight: 700;
+  display: flex;
+  gap: 8px;
+}
+.absent svg {
+  flex: none;
 }
 /* A card of these tabs: the site's card, with its inner margin. */
 .panel {

@@ -288,10 +288,19 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
   try {
     const api = current?.api ?? createAccountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
-    if (order && typeof page.hasTrial !== "boolean")
-      return { ok: false, code: "PAYMENTS_FAILED" };
-    if (hasTrial && page.hasTrial === false)
-      return { ok: false, code: "TRIAL_USED" };
+    // Both the price and the first payment date belong to the approved order.
+    // A changed answer, even a new trial after a refusal, needs a fresh review.
+    if (
+      order &&
+      (typeof page.hasTrial !== "boolean" || page.hasTrial !== hasTrial)
+    )
+      return {
+        ok: false,
+        code:
+          hasTrial && page.hasTrial === false
+            ? "TRIAL_USED"
+            : "PAYMENTS_FAILED",
+      };
     const { url } = page;
     if (new URL(url).protocol !== "https:") throw new Error("not https");
     if (!order)

@@ -206,6 +206,27 @@
   gap: 14px;
   padding-top: 4px;
 }
+/* Which team the advice is for: its crest, then its name. */
+:root .tool-teams .segmented-control button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+:root .tool-teams .crest {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* A setting with two answers: its name, then the answers at the end of the line. */
+:root .tool-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--muted);
+}
 :root .tool-reds {
   display: flex;
   gap: 8px;
@@ -378,6 +399,21 @@
   }
   :root .tool-bar .segmented-control {
     width: 100%;
+  }
+  /* The choices share the whole track: no empty end. */
+  :root .tool-bar .segmented-control button {
+    flex: 1 1 auto;
+  }
+  /* Two equal halves; a name too long for its half takes a second line, never a cut. */
+  :root .tool-bar.tool-teams .segmented-control button {
+    flex: 1 1 0;
+    gap: 6px;
+    min-height: 42px;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.15;
+    white-space: normal;
+    text-align: left;
   }
   :root .tool-bar .tool-range {
     width: 100%;

@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from datetime import date
 from difflib import SequenceMatcher
+from functools import wraps
 import gc
 import json
 import math
@@ -35,6 +36,7 @@ from .catalog import (
     safe_str,
 )
 from .halves import KeptHalves, Row, seat_events
+from .identity_guard import guarded_repair
 from .own_goals import other_side
 from .reconcile import (
     _can_delete_agg,
@@ -3246,7 +3248,8 @@ def _resolve_and_scan_opta_parquet(
     remote_cache: dict,
     explicit_path: Path | None = None,
     alt_dir: Path | None = None,
-) -> None:
+) -> bool:
+    """Only a successful return from the entire scan authorizes use of buffered rows."""
     from .sync import _materialize_ephemeral
 
     local_cand = None
@@ -3257,11 +3260,12 @@ def _resolve_and_scan_opta_parquet(
     if local_cand is not None:
         try:
             scan_fn(local_cand)
+            return True
         except Exception as exc:
             _olog("joint_parquet_scan_warn", asset=fname, error=type(exc).__name__, detail=str(exc)[:200])
-        return
+        return False
     if not allow_remote:
-        return
+        return False
     if "by_name" not in remote_cache:
         try:
             assets = discover_github_assets(token=token, releases=("opta-latest",))
@@ -3274,15 +3278,17 @@ def _resolve_and_scan_opta_parquet(
             remote_cache["by_lower"] = {}
     asset = remote_cache["by_name"].get(fname) or remote_cache["by_lower"].get(fname.lower())
     if asset is None:
-        return
+        return False
     tmp_path = None
     should_del = False
     try:
         mat = _materialize_ephemeral(asset, scratch, token=token)
         tmp_path, should_del = mat[0], mat[1]
         scan_fn(tmp_path)
+        return True
     except Exception as exc:
         _olog("joint_parquet_fetch_warn", asset=fname, error=type(exc).__name__, detail=str(exc)[:200])
+        return False
     finally:
         if should_del and tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
@@ -4690,6 +4696,7 @@ def _sweep_residual_unindexed_refs(
     return out
 
 
+@guarded_repair
 def repair_player_ownership(
     conn,
     *,
@@ -8907,7 +8914,10 @@ def _repair_player_ownership_impl(
                                 record_review(cur, "player", "opta", rev_key, rev_name, rev_cands, rev_reason, context=rev_ctx)
 
                 p6_chunk_sz = max(1, int(_PASS6_CHUNK_SIZE))
-                special_agg_tbls = {"round_teams", "round_season_race", "player_match_grades", "player_grade_exclusions"}
+                # 249 invalidates dated facts on the source write. The
+                # calculator replaces a whole match and publishes readiness
+                # together. A delayed cleanup must never punch holes in it.
+                special_agg_tbls = {"dated_player_facts", "round_teams", "round_season_race", "player_match_grades", "player_grade_exclusions"}
                 # PN-69 P1 + R14-P2-2: Collect ALL cross-identity split first_z guards from BOTH this run's
                 # `fact_migrated_pm` AND durable pending `grade_first_z_split_conflict:*` reviews BEFORE
                 # pre-purge discovery so BOTH pre-purge discovery AND Step 2b skip protected retained first_z rows!
@@ -10323,6 +10333,25 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
     return summary
 
 
+def _while_import_idle(repair):
+    """Importers cache their player map across statements. A row recheck
+    cannot prevent them writing with an old map after the repair commits.
+    """
+    @wraps(repair)
+    def run(conn, *, reep_index, dry_run=False, **kwargs):
+        if dry_run or reep_index is None:
+            return repair(conn, reep_index=reep_index, dry_run=dry_run, **kwargs)
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+            return {"status": "locked", "dry_run": False, "candidates": 0, "merged": 0, "skipped": 0, "agg_rows_deleted": 0}
+        try:
+            return repair(conn, reep_index=reep_index, dry_run=dry_run, **kwargs)
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+    return run
+
+
+@_while_import_idle
+@guarded_repair
 def merge_reep_zero_fact_stubs(
     conn,
     *,
@@ -10780,7 +10809,7 @@ def merge_reep_zero_fact_stubs(
             # PN-95: Dynamically discover ALL agg.* base tables referencing core.players (FKs + naming fallback)
             # and cascade-delete parent agg.match_probable_lineups (no 10-man probable side, incl. replaces_player_id)
             # BEFORE clearing _ownership_agg_pending!
-            frozen_or_handled_agg = {"player_match_grades", "round_teams", "round_season_race"}
+            frozen_or_handled_agg = {"dated_player_facts", "player_match_grades", "round_teams", "round_season_race"}
             fk_agg_cols = {(str(t), str(c)) for s, t, c in _load_player_fks(agg_target) if str(s) == "agg"}
             name_agg_cols = {
                 (str(r[0]), str(r[1]))
@@ -11053,11 +11082,11 @@ def _replay_opta_match_facts_from_parquets(
                                     safe_str(cols["qualifier_json"][i]) if "qualifier_json" in cols else None,
                                 ))
 
-                    _resolve_and_scan_opta_parquet(
+                    complete = _resolve_and_scan_opta_parquet(
                         fname, _scan_ma, scratch=sc_dir, allow_remote=allow_remote,
                         token=token, remote_cache=remote_cache, explicit_path=explicit_ma, alt_dir=alt_dir,
                     )
-                    for omid_s in sorted(comp_present):
+                    for omid_s in sorted(comp_present) if complete else ():
                         ma_done_omids.add(omid_s)
                         raw_rows = comp_rows.pop(omid_s, None) or []
                         if not raw_rows:
@@ -11211,11 +11240,11 @@ def _replay_opta_match_facts_from_parquets(
                                 safe_str(cols["event_id"][i]) if "event_id" in cols else None,
                             ))
 
-                _resolve_and_scan_opta_parquet(
+                complete = _resolve_and_scan_opta_parquet(
                     "opta_events.parquet", _scan_ev, scratch=sc_dir, allow_remote=allow_remote,
                     token=token, remote_cache=remote_cache, explicit_path=opta_events_path, alt_dir=alt_dir,
                 )
-                for omid_s in sorted(ev_present):
+                for omid_s in sorted(ev_present) if complete else ():
                     raw_ev = sorted(ev_rows_by_omid.get(omid_s) or [], key=lambda x: (x[0], x[1], x[3] or "", x[10] or ""))
                     for sid_i, mid_i in sm_by_omid.get(omid_s, ()):
                         if events_mids_filter is not None and mid_i not in events_mids_filter:
@@ -11349,11 +11378,11 @@ def _replay_opta_match_facts_from_parquets(
                                 bool(cols["is_own_goal"][i]) if "is_own_goal" in cols and cols["is_own_goal"][i] is not None else False,
                             ))
 
-                _resolve_and_scan_opta_parquet(
+                complete = _resolve_and_scan_opta_parquet(
                     "opta_shot_events.parquet", _scan_sh, scratch=sc_dir, allow_remote=allow_remote,
                     token=token, remote_cache=remote_cache, explicit_path=opta_shot_events_path, alt_dir=alt_dir,
                 )
-                for omid_s in sorted(sh_present):
+                for omid_s in sorted(sh_present) if complete else ():
                     raw_sh = sorted(sh_rows_by_omid.get(omid_s) or [], key=lambda x: (x[0], x[1], x[2] or ""))
                     for sid_i, mid_i in sm_by_omid.get(omid_s, ()):
                         if shots_mids_filter is not None and mid_i not in shots_mids_filter:
@@ -12081,6 +12110,7 @@ def purge_phantom_pms(
                 pass
 
 
+@guarded_repair
 def repair_false_dob_merges(
     conn,
     *,
@@ -12806,6 +12836,7 @@ def _pitchapi_dup_names_compatible(
     return False
 
 
+@guarded_repair
 def repair_pitchapi_lineup_duplicates(
     conn,
     *,
@@ -13127,7 +13158,7 @@ def repair_pitchapi_lineup_duplicates(
                                 (lock_p,),
                             ).fetchall()
                         )
-                        if pst.get(dup_pid) is not None or pst.get(canon_pid) is not None:
+                        if any(p not in pst or pst[p] is not None for p in (dup_pid, canon_pid)):
                             break
                         live_d = _collect_player_sid_mids(cur, dup_pid)
                         live_c = _collect_player_sid_mids(cur, canon_pid)
@@ -13269,6 +13300,10 @@ def repair_pitchapi_lineup_duplicates(
                     "canon_pid": canon_pid, "canon_name": p_info[canon_pid]["name"],
                     "same_sh": same_sh,
                 })
+            else:
+                # A changed owner, provider, shirt or second change of the
+                # lock set is a single refusal of the original candidate.
+                summary["pairs_skipped_guard"] += 1
 
         # Sweep residual unindexed match-fact tables in 1 pass (P1 #1)
         if merged_map:
@@ -13460,7 +13495,7 @@ def repair_pitchapi_lineup_duplicates(
                             summary["agg_rows_deleted"] += int(dc or 0)
 
                 # 4. ALL remaining dynamically discovered agg.* player FK tables (PK-ordered chunks!)
-                special_done = {"round_teams", "round_season_race", "player_match_grades", "match_probable_lineup_players"}
+                special_done = {"dated_player_facts", "round_teams", "round_season_race", "player_match_grades", "match_probable_lineup_players"}
                 for tbl, col in sorted(set(agg_player_fks)):
                     if tbl in special_done:
                         continue

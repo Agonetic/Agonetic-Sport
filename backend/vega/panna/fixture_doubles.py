@@ -12,7 +12,10 @@ import os
 import psycopg
 
 from .identity_cli import _MATCH_REC_SELECT, _close_identity_reviews, _copy_loser_forecasts_prelock, _rollback_unmerged_copied_forecasts
-from .reconcile import _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _drain_fixture_agg_pending, _execute_match_merges
+from .reconcile import (
+    _SAME_DAY_KNOCKOUT_ROUND_RE, _can_delete_agg, _different_forecasts, _drain_fixture_agg_pending,
+    _execute_match_merges, _league_coverage_conflict, _league_shot_annotations,
+)
 
 NEAR = 2  # days between the two sources' dates of one match
 MOVED = 45  # days a match moves at most, while nothing but Opta says it is the same
@@ -34,25 +37,65 @@ class _Row:
         stage, name = rounds.get(self.round, ("regular", ""))
         self.knockout = stage != "regular" or bool(_SAME_DAY_KNOCKOUT_ROUND_RE.search(name))
         # A date and nothing else: what a match moved leaves behind.
-        self.empty = self.ours and not self.opta and self.status in UNPLAYED and rec[10] is None and all(rec[i] is None for pair in _SCORES for i in pair)
+        self.unplayed = self.status in UNPLAYED and rec[10] is None and all(rec[i] is None for pair in _SCORES for i in pair)
+        self.empty = self.ours and not self.opta and self.unplayed
 
-    def agrees(self, other):
-        return all(self.rec[i] is None or other.rec[i] is None or self.rec[i] == other.rec[i] for pair in _SCORES for i in pair)
+    def valid_result(self, other=None):
+        """Check the row alone for a moved date, or both feeds' combined result."""
+        if other is None:
+            other = self
+        # Scores are cumulative through extra time. Never attach the score
+        # of a replay to a suspended or cancelled fixture.
+        if {self.status, other.status} - UNPLAYED - {"finished", "awarded"}:
+            return False
+        if self.status != other.status and not (UNPLAYED & {self.status, other.status}):
+            return False
+        # A stale pre-match date can agree with a result. A row marked
+        # unplayed with evidence of play cannot safely supply a score phase.
+        if any(row.status in UNPLAYED and not row.unplayed for row in (self, other)):
+            return False
+        if self.rec[13] != other.rec[13]:
+            return False
+        if self.round is not None and other.round is not None and self.round != other.round:
+            return False
+        if self.day != other.day and (self.knockout or other.knockout):
+            return False
+        scores = []
+        for start, end in _SCORES:
+            a, b = self.rec[start:end + 1], other.rec[start:end + 1]
+            if any(None in pair and pair != (None, None) for pair in (a, b)):
+                return False
+            if a[0] is not None and b[0] is not None and a != b:
+                return False
+            scores.append(a if a[0] is not None else b if b[0] is not None else None)
+        final, half, normal, extra, penalties = scores
+        if self.status in UNPLAYED and other.status in UNPLAYED:
+            return not any(scores)
+        if final is None or any(min(pair) < 0 for pair in scores if pair):
+            return False
+        phases = [pair for pair in (half, normal, extra, final) if pair]
+        if any(a > b for early, late in zip(phases, phases[1:]) for a, b in zip(early, late)):
+            return False
+        if extra and extra != final or normal and not extra and normal != final:
+            return False
+        return not penalties or (final[0] == final[1] and penalties[0] != penalties[1])
 
     def away_from(self, other):
         return abs((self.day - other.day).days)
 
 
-def _meetings(conn):
+def _meetings(conn, edition=None):
     """{(edition, host, guest): its rows} of the meetings held more than once. Neither cups of public files nor archives."""
+    scope = "AND m.competition_season_id = %s" if edition is not None else ""
     recs = conn.execute(
         f"""WITH held AS ({_MATCH_REC_SELECT}), several AS (
               SELECT m.competition_season_id, m.home_team_id, m.away_team_id FROM core.matches m
               JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-              WHERE m.season_id >= 2021 AND m.match_date IS NOT NULL AND m.source::text NOT IN ('open_matchday', 'archive')
+              WHERE m.season_id >= 2021 AND m.match_date IS NOT NULL AND m.source::text NOT IN ('open_matchday', 'archive') {scope}
               GROUP BY 1, 2, 3 HAVING count(*) > 1)
             SELECT held.* FROM held JOIN several USING (competition_season_id, home_team_id, away_team_id)
-            WHERE held.match_date IS NOT NULL AND held.source NOT IN ('open_matchday', 'archive') ORDER BY held.id""").fetchall()
+            WHERE held.match_date IS NOT NULL AND held.source NOT IN ('open_matchday', 'archive') ORDER BY held.id""",
+        (edition,) if edition is not None else ()).fetchall()
     providers, ids = defaultdict(set), [r[0] for r in recs]
     for match, provider in conn.execute(
             "SELECT entity_id, provider::text FROM core.provider_ids WHERE entity_type = 'match' AND is_current AND entity_id = ANY(%s)", (ids,)).fetchall():
@@ -70,80 +113,130 @@ def _two_sources(rows):
     theirs, ours = [r for r in rows if r.opta and not r.ours], [r for r in rows if r.ours]
     for gone in theirs:
         near = [r for r in ours if r.away_from(gone) <= NEAR]
-        if len(near) == 1 and not near[0].opta and gone.agrees(near[0]) and sum(r.away_from(near[0]) <= NEAR for r in theirs) == 1:
+        if len(near) == 1 and not near[0].opta and gone.valid_result(near[0]) and sum(r.away_from(near[0]) <= NEAR for r in theirs) == 1:
             yield gone, near[0]
 
 
 def _same_round(rows):
     """LD-4: a postponed row and the other match of its round, whichever date comes first."""
     for gone in rows:
-        if gone.empty and gone.status == "postponed" and gone.round and not gone.knockout:
+        if gone.empty and gone.status == "postponed" and gone.round and not gone.knockout and not gone.rec[13]:
             same = [r for r in rows if r.ours and r.round == gone.round and r.status not in ("postponed", "canceled", "suspended")]
-            if len(same) == 1:
+            if len(same) == 1 and not same[0].rec[13] and same[0].valid_result():
                 yield gone, same[0]
 
 
-def _known_once(conn, meetings, plan):
+def _known_once(conn, meetings):
     """LD-6: a date and nothing else, beside the one row of the meeting Opta has, when Opta also has the other matches of the
     two clubs around those dates: it would have this one twice if it were played twice. Dates alone say nothing: 370 pairs of
     results since 2021 have the same host and guest within five weeks."""
-    told = {stays.id for _, _, stays in plan.values()}  # Opta's row joins it (LD-1)
-    known = lambda r: r.opta or r.id in told  # noqa: E731
+    # Pending repairs are not independent calendar evidence. A row selected
+    # by the regular-round rule may have only a PitchAPI key.
     pairs = []
     for rows in meetings.values():
-        rows = [r for r in rows if r.id not in plan]
-        stays, dates = [r for r in rows if known(r)], [r for r in rows if r.empty and r.id not in told]
-        if len(stays) == 1 and dates and len(rows) == 1 + len(dates) and stays[0].ours:
-            pairs += [(gone, stays[0]) for gone in dates if _may_have_moved(gone, stays[0])]
+        if len(rows) != 2:
+            continue
+        for gone, stays in (rows, rows[::-1]):
+            if gone.empty and stays.ours and stays.opta and _may_have_moved(gone, stays):
+                pairs.append((gone, stays))
     if not pairs:
         return
-    moving, calendar = {gone.id for gone, _ in pairs} | set(plan), defaultdict(list)
+    calendar, dates = defaultdict(list), defaultdict(list)
     for edition, match, home, away, day, has in conn.execute(
             """SELECT m.competition_season_id, m.id, m.home_team_id, m.away_team_id, m.match_date,
                       EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type = 'match' AND p.entity_id = m.id AND p.provider = 'opta' AND p.is_current)
                FROM core.matches m WHERE m.competition_season_id = ANY(%s) AND m.match_date IS NOT NULL AND m.status <> 'canceled'""",
             (sorted({gone.edition for gone, _ in pairs}),)).fetchall():
-        if match not in moving:
-            for club in (home, away):
-                calendar[edition, club].append((day, has or match in told))
+        dates[edition, home, away].append(day)
+        for club in (home, away):
+            calendar[edition, club].append((day, match, has))
     # Every import writes Opta's day on the row both sources share. The number of a row says nothing: one calendar brings both.
     read = conn.execute("""SELECT max(asset_updated_at) FROM ops.panna_sync_state
                            WHERE release_tag = 'opta-latest' AND asset_name = 'opta_fixtures.parquet' AND status = 'ok'""").fetchone()[0]
     arrived = dict(conn.execute("SELECT entity_id, updated_at FROM core.provider_ids WHERE entity_type = 'match' AND provider = 'pitchapi' AND is_current AND entity_id = ANY(%s)",
                                 ([gone.id for gone, _ in pairs],)).fetchall())
+    # When a whole round moves, the other old dates are not missing matches.
+    # Exclude only dates that have their own independently verified replacement.
+    # If one fails, include it again before accepting any neighbouring match.
+    moving = {}
     for gone, stays in pairs:
-        first, last = min(gone.day, stays.day) - timedelta(days=AROUND), max(gone.day, stays.day)
-        if not all(has for club in stays.rec[4:6] for day, has in calendar[stays.edition, club] if first <= day <= last):
-            yield gone, stays, "OPTA_HAS_NOT_THEIR_OTHER_MATCHES"
-        elif gone.status != "postponed" and not (read and read - arrived[gone.id] >= FOLLOWED):
+        start, end = sorted((gone.day, stays.day))
+        home, away = stays.rec[4:6]
+        if (gone.knockout or stays.knockout or gone.rec[13] or stays.rec[13]
+                or (gone.round and stays.round and gone.round != stays.round)
+                or any(start < day < end for day in dates[stays.edition, away, home])):
+            yield gone, stays, "POSSIBLE_REPEAT_MEETING"
+        elif gone.status != "postponed" and not (read and arrived.get(gone.id) and read - arrived[gone.id] >= FOLLOWED):
             yield gone, stays, "OPTA_MAY_NOT_HAVE_FOLLOWED"
         else:
-            yield gone, stays, None
+            moving[gone.id] = (gone, stays)
+    while moving:
+        before = len(moving)
+        for gone, stays in list(moving.values()):
+            first, last = min(gone.day, stays.day) - timedelta(days=AROUND), max(gone.day, stays.day)
+            # A published asset with no other matches of one club proves
+            # nothing. Near the opening round its next match can be the
+            # first witness. Still require every match up to the later date.
+            calendars = [calendar[stays.edition, club] for club in stays.rec[4:6]]
+            if (not all(any(has and mid != stays.id and first <= day <= last + timedelta(days=AROUND)
+                            for day, mid, has in games) for games in calendars)
+                    or any(not has and mid not in moving for games in calendars
+                           for day, mid, has in games if first <= day <= last)):
+                del moving[gone.id]
+                yield gone, stays, "OPTA_HAS_NOT_THEIR_OTHER_MATCHES"
+        if len(moving) == before:
+            break
+    for gone, stays in moving.values():
+        yield gone, stays, None
 
 
 def _may_have_moved(gone, stays):
     """A match keeps one date of the two: the later one, or the one it was brought forward to."""
+    if stays.status == "postponed" or not stays.valid_result():
+        return False
     after = (gone.day - stays.day).days
     if stays.status in UNPLAYED:
         return abs(after) <= MOVED and stays.status != "postponed"
     return gone.status == "postponed" and -MOVED <= after <= AROUND
 
 
-def _plan(conn):
-    """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
-    leaves once."""
-    meetings, plan = _meetings(conn), {}
+def _candidates(conn, edition=None):
+    """Use the same calendar rules during discovery and under the edition lock."""
+    meetings = _meetings(conn, edition)
     for rows in meetings.values():
         for rule, found in ((TWO_SOURCES, _two_sources(rows)), (SAME_ROUND, _same_round(rows))):
             for gone, stays in found:
-                if gone.id not in plan and stays.id not in plan:
-                    plan[gone.id] = rule, gone, stays
-    unsure = []
-    for gone, stays, doubt in list(_known_once(conn, meetings, plan)):
+                yield (rule, gone, stays), None
+    for gone, stays, doubt in _known_once(conn, meetings):
+        yield (KNOWN_ONCE, gone, stays), doubt
+
+
+def _plan(conn, calc):
+    """([(rule, row to leave, row that stays)], [(the same, why not)] of the pairs that look alike without proof). Each row
+    leaves once."""
+    plan, unsure = {}, []
+    for pair, doubt in _candidates(conn):
+        rule, gone, stays = pair
+        if gone.id in plan or stays.id in plan:
+            continue
+        if rule == TWO_SOURCES:
+            gone.details = {}
+            conflict = _league_coverage_conflict(conn, gone.rec, stays.rec, plan=gone.details)
+            if not conflict:
+                # A collector-only preview cannot clear measurements
+                # or histories it cannot inspect.
+                if not calc.execute("SELECT has_schema_privilege('agg', 'USAGE')").fetchone()[0]:
+                    conflict = "unverified_aggregates"
+                elif _league_shot_annotations(calc, gone.rec[1], gone.id):
+                    conflict = "shot_annotations"
+                elif _different_forecasts(calc, gone.rec[1], gone.id, stays.id):
+                    conflict = "forecast"
+            if conflict:
+                doubt = f"DIFFERENT_{conflict.upper()}_COVERAGE"
         if doubt:
-            unsure.append(((KNOWN_ONCE, gone, stays), doubt))
+            unsure.append((pair, doubt))
         else:
-            plan[gone.id] = KNOWN_ONCE, gone, stays
+            plan[gone.id] = pair
     return list(plan.values()), unsure
 
 
@@ -155,9 +248,16 @@ def _merge(conn, calc, pairs):
     _, logs, elevens = _copy_loser_forecasts_prelock(calc, [p[:3] for p in played], core_conn=conn)
     halves = {i for (i,) in conn.execute("SELECT match_id FROM core.match_score_selections WHERE score_phase = 'half_time' AND match_id = ANY(%s)",
                                          ([i for p in planned for i in p[:2]],)).fetchall()}
-    touched = set()
+    original = {gone.id: getattr(gone, "details", None) for _, gone, _ in pairs}
+
+    def recheck():
+        return {(rule, gone.id, stays.id): original.get(gone.id)
+                for (rule, gone, stays), doubt in _candidates(conn, pairs[0][1].edition) if not doubt}
+
+    touched, summary = set(), {"agg_rows_deleted": 0}
     try:
-        _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), {"agg_rows_deleted": 0}, allow_loser_forecasts=True)
+        _execute_match_merges(conn, calc, planned, halves, touched, set(), set(), summary,
+                              allow_loser_forecasts=True, recheck_league=recheck)
     finally:
         _rollback_unmerged_copied_forecasts(calc, logs, elevens, touched, core_conn=conn)
     left = {i for (i,) in conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s)", ([p[0] for p in planned],)).fetchall()}
@@ -165,7 +265,7 @@ def _merge(conn, calc, pairs):
         if gone in left:
             continue
         leave_unnamed_players(conn, calc, gone, stays, season)
-    return left
+    return left, summary.get("status") == "incomplete"
 
 
 def leave_unnamed_players(conn, calc, gone, stays, season):
@@ -188,9 +288,14 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
         if not conn.execute(f"SELECT pg_try_advisory_lock({_LOCK})").fetchone()[0]:
             return {"status": "locked", "dry_run": False, "found": 0, "merged": 0, "held": [], "pairs": [], "unsure": [], "leagues": {}}
     try:
+        incomplete = False
         if not dry_run:
-            _drain_fixture_agg_pending(conn, calc, {"agg_rows_deleted": 0})
-        plan, unsure = _plan(conn)
+            summary = {"agg_rows_deleted": 0}
+            _drain_fixture_agg_pending(conn, calc, summary)
+            if summary.get("status") == "incomplete":
+                return {"status": "incomplete", "dry_run": False, "found": 0, "merged": 0,
+                        "held": [], "pairs": [], "unsure": [], "leagues": {}}
+        plan, unsure = _plan(conn, calc)
         by_league = defaultdict(list)
         for pair in plan:
             by_league[pair[1].edition].append(pair)
@@ -200,12 +305,13 @@ def settle_fixture_doubles(conn, calc_conn=None, *, dry_run=False, at_most=None)
         for edition in () if dry_run or too_many else sorted(by_league):
             pairs, why = by_league[edition], None
             try:
-                left = _merge(conn, calc, pairs)
+                left, pending = _merge(conn, calc, pairs)
+                incomplete |= pending
             except psycopg.Error as error:
                 left, why = {gone.id for _, gone, _ in pairs}, type(error).__name__
             held += [_said(names, pair) | {"why": why or _why(conn, pair[1].id, pair[2].id)} for pair in pairs if pair[1].id in left]
         return {
-            "status": "too_many" if too_many else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,
+            "status": "too_many" if too_many else "incomplete" if incomplete else "ok", "dry_run": dry_run, "found": len(plan), "merged": 0 if dry_run or too_many else len(plan) - len(held), "held": held,
             "leagues": dict(sorted(Counter(names.get(gone.edition) for _, gone, _ in plan).items())),
             "pairs": [_said(names, pair) for pair in plan], "unsure": [_said(names, pair) | {"why": doubt} for pair, doubt in unsure],
         }
@@ -244,7 +350,7 @@ def after_import(conn, calc_conn, result):
         done = settle_fixture_doubles(conn, calc_conn)
         print(json.dumps({"event": "fixture_doubles", **{k: done[k] for k in ("status", "found", "merged", "leagues", "held", "unsure")}}, default=str), flush=True)
         result["fixture_doubles"] = {k: done[k] for k in ("status", "found", "merged")} | {k: len(done[k]) for k in ("held", "unsure")}
-        if done["status"] == "too_many":
+        if done["status"] in ("too_many", "incomplete"):
             result["errors"], result["status"] = result.get("errors", 0) + 1, "partial"
     except Exception as error:
         print(json.dumps({"event": "fixture_doubles_error", "error_code": type(error).__name__.upper()[:60], "detail": str(error)[:300]}), flush=True)

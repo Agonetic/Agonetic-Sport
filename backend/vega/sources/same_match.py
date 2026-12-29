@@ -98,7 +98,7 @@ class Clubs:
 
     def of_file(self, row):
         """The match a row of the files names, as `find` reads it: each club is (its names, the club of the base)."""
-        return {"day": date.fromisoformat(row["date"]), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
+        return {"day": date.fromisoformat(row["date"]), "round": row.get("round"), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
                 "score": (row["home_score"], row["away_score"]) if row["status"] == "finished" else None}
 
     def of_base(self, m):
@@ -118,6 +118,10 @@ def _same(one, other):
 
 def _rank(one, other, strangers):
     """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+    # Within one version, different days and rounds can mean a replay. The
+    # same fixture on the same day can be listed with two round numbers.
+    if one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]:
+        return None
     pairs = list(zip(one["clubs"], other["clubs"]))
     same = [_same(*pair) for pair in pairs]
     if all(same):
@@ -188,6 +192,8 @@ def find(matches, others, taken=(), strangers=None):
         day = one["day"].toordinal()
         ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in candidates(one, day + shift)
                         if other != key and (rank := _rank(one, others[other], strangers)) is not None)
+        if len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]:
+            continue  # Two equally good candidates. Their identifiers say nothing about the fixture.
         if ranked and ranked[0][0] < 4:
             found[key] = ranked[0][2]
         elif len(ranked) == 1 and ranked[0][2] not in taken:

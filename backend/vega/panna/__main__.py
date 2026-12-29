@@ -681,7 +681,7 @@ def main(argv=None) -> int:
         if args.mode == "resolve-reviews":
             summary = resolve_pending_team_reviews(conn)
             print(json.dumps(summary, indent=2, default=str))
-            return 0
+            return 0 if summary.get("status", "ok") == "ok" else 1
 
         if args.mode == "repair-duplicate-players":
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")

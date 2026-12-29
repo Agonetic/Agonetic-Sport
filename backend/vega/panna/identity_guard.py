@@ -1,5 +1,39 @@
 """One private identity baseline, exact key comparisons and additive native batches."""
+from functools import wraps
 from uuid import uuid4
+
+import psycopg
+
+
+def guarded_repair(repair):
+    """Check touched keys at each commit, including in split-role repairs.
+    Do not give a bulk correction the authority of an operator decision.
+    """
+    @wraps(repair)
+    def run(conn, *args, **kwargs):
+        if kwargs.get("dry_run"):
+            return repair(conn, *args, **kwargs)
+        previous, ready = conn.execute("""
+            SELECT current_setting('vega.guard_legacy_repairs',true), EXISTS (
+                SELECT 1 FROM pg_catalog.pg_trigger
+                WHERE tgrelid='core.provider_ids'::regclass
+                  AND tgname='legacy_identity_preservation' AND tgenabled IN ('O','A')
+                  AND tgfoid=to_regprocedure('ops.keep_legacy_identity()'))
+        """).fetchone()
+        if not ready:
+            return {"status": "identity_guard_unavailable", "action": "Check the identity migration before writing repairs."}
+        conn.execute("SET vega.guard_legacy_repairs = 'on'")
+        try:
+            return repair(conn, *args, **kwargs)
+        except psycopg.errors.CheckViolation as exc:
+            if exc.diag.constraint_name != "legacy_identity_preservation":
+                raise
+            return {"status": "identity_approval_required", "action": "Review the key with a supported identity command."}
+        finally:
+            if not conn.closed:
+                conn.execute("SELECT set_config('vega.guard_legacy_repairs',%s,false)", (previous or "",))
+    return run
+
 
 # Never export names, external keys, or IDs. One row per provider key is guaranteed
 # by the provider PK and the current-key partial unique index. Verify both are live

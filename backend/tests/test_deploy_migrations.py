@@ -281,6 +281,7 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 288 makes the ones 286 only wrote down due once (-- vega:online).
          "288_missing_match_data_asked_late.sql",
          "289_merge_recovery.sql",
+         "290_legacy_identity_guard.sql",
          # A rolling list of actual sends and a distinct retry time for incomplete honours checks.
          "291_report_attempts.sql", "292_honours_retry.sql",
          # Keep disputed values out of the four reads and exclude own goals from shooting.

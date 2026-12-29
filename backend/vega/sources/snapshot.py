@@ -152,7 +152,7 @@ LAPSING = ("agg.match_forecasts.match_id", "core.international_goals.match_id", 
 PARENT_FIELDS = ("kickoff_at", "venue_id", "referee_id", "attendance")
 
 
-def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=False):
+def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=False, *, redirects=None):
     """{match id: what holds it} of the withdrawn matches (locked by _claim) that must stay: another authority's
     statistics, a parent field no snapshot writes, or anything else naming the match but an ordinary forecast."""
     held = {}
@@ -195,6 +195,8 @@ def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=
                UNION ALL SELECT e.match_id,'core.match_events' FROM core.match_events e
                  WHERE e.season_id=ANY(%s) AND e.match_id=ANY(%s)
                ORDER BY 1, 2""", (batch, owned, batch_seasons, batch)).fetchall():
+            if dependency == "core.match_redirects.match_id" and redirects and match in redirects:
+                continue  # follows the proven successor only if no other fact holds this row
             held.setdefault(match, dependency)
     return held
 
@@ -247,7 +249,7 @@ def write(conn, provider, key, values, found, changed=False):
     return found["id"], outcome
 
 
-def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(), own_fields=False):
+def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(), own_fields=False, *, redirects=None):
     """Delete matches whose current keys the snapshot withdrew, including their former aliases. A match something
     else holds refuses the snapshot (SourceError MATCH_HAS_DEPENDENTS or SHARED_MATCH); with `held` (a dict), it stays
     as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35). `follows`: what names
@@ -261,7 +263,7 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
                 del gone[match]
     if gone:
         _claim(conn, provider, gone)
-        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields)
+        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields, redirects=redirects)
         if holding and held is None:
             match = min(holding)
             raise SourceError("MATCH_HAS_DEPENDENTS", f"{provider}: match {match} is held by {holding[match]}")
@@ -269,6 +271,12 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
             held[gone[match][1]] = ("MATCH_HAS_DEPENDENTS", f"{provider}: {gone[match][1]} (match {match}) is held by {what}")
             del gone[match]
     if gone:
+        # A redirect can itself be an old public link. Wait for the locked dependency
+        # check so an address never moves away from a match we end up retaining.
+        if redirects:
+            for match in sorted(gone):
+                if match in redirects:
+                    conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (redirects[match], match))
         conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider=%s AND entity_id = ANY(%s)",
                      (provider, list(gone)))
         conn.execute("DELETE FROM core.matches WHERE id=ANY(%s)", (list(gone),))

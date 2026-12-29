@@ -400,6 +400,214 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             self.assertEqual(second["matches_repaired"], 0, second)
             self.assertEqual(self.db.execute("SELECT revision FROM core.matches WHERE id=%s", (mid,)).fetchone()[0], rev_after)
 
+    def _overfull_side(self, *, duplicates):
+        self._reset()
+        x = self.db.execute
+        _, _, team, _, mid = self._seed_comp_teams_match(omid="om_overfull")
+        x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'lineups','opta')", (mid,))
+        ids = []
+        for i in range(13):
+            label = ("David Marin", "Jules Morel")[(i % 11) % 2]
+            key = f"op_over_{i}"
+            if i >= 11 and duplicates:
+                pid = self._mk_player(label, pitch_key=f"p_over{i}")
+            else:
+                pid = self._mk_player(label, okey=key)
+                x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, minutes_played,
+                     formation_place, opta_player_key) VALUES (2025,%s,%s,%s,%s,%s,%s)""",
+                  (mid, team, pid, 90 if i < 11 else 20, i + 1 if duplicates or i < 10 else None, key))
+            x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number)
+                 VALUES (2025,%s,%s,%s,true,%s)""", (mid, team, pid, i % 11 + 1 if duplicates else i + 1))
+            ids.append(pid)
+        return mid, ids
+
+    def test_duplicates_refused_on_relock_count_once_next_to_a_committed_pair(self):
+        from vega.panna import ownership
+
+        mid, ids = self._overfull_side(duplicates=True)
+        repair = ownership.repair_pitchapi_lineup_duplicates
+        self.assertEqual(repair(self.db, dry_run=True)["pairs_merged"], 2)
+        original = ownership._collect_player_sid_mids
+        changed = []
+        def change_before_lock(conn, pid):
+            matched = original(conn, pid)
+            if pid == ids[11] and not changed:
+                with psycopg.connect(DSN, autocommit=True) as other:
+                    changed.append(other.execute("""UPDATE core.lineup_players SET shirt_number=23 WHERE season_id=2025
+                                AND match_id=%s AND player_id=%s""", (mid, pid)).rowcount)
+            return matched
+        with patch.object(ownership, "_collect_player_sid_mids", change_before_lock):
+            result = repair(self.db, calc_conn=self.calc_db)
+        self.assertEqual(changed, [1])
+        self.assertEqual(self.db.execute("SELECT id,merged_into FROM core.players WHERE id=ANY(%s) ORDER BY id",
+                                         (ids[11:],)).fetchall(), [(ids[11], None), (ids[12], ids[1])])
+        self.assertEqual([item["dup_pid"] for item in result["merged_pairs"]], [ids[12]])
+        self.assertEqual((result["candidate_pairs"], result["pairs_merged"], result["pairs_skipped_guard"]), (2, 1, 1))
+        self.assertEqual(repair(self.db, calc_conn=self.calc_db)["candidate_pairs"], 0)
+
+    def test_starter_repair_accounts_for_each_unapplied_row_on_lost_provenance(self):
+        from vega.panna import reconcile
+
+        for reason in ("match", "lineups", "club", "changed XI", "unchanged"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as td:
+                mid, ids = self._overfull_side(duplicates=False)
+                lu = _write_parquet(Path(td) / "opta_lineups.parquet", {
+                    "match_id": ["om_overfull"] * 13, "team_id": ["ot_h"] * 13,
+                    "player_id": [f"op_over_{i}" for i in range(13)],
+                    "is_starter": [True] * 11 + [False] * 2,
+                    "position": ["Defender"] * 11 + ["Substitute"] * 2,
+                    "formation_place": list(range(1, 12)) + [None, None],
+                    "minutes_played": [90.] * 11 + [20.] * 2,
+                    "sub_on_minute": [None] * 11 + [70., 70.],
+                })
+                stats = _write_parquet(Path(td) / "opta_player_stats.parquet", {
+                    "match_id": ["om_overfull"] * 13, "team_id": ["ot_h"] * 13,
+                    "player_id": [f"op_over_{i}" for i in range(13)],
+                    "gameStarted": [1] * 11 + [0] * 2, "minsPlayed": [90.] * 11 + [20.] * 2,
+                })
+                repair = reconcile.repair_opta_over11_starters
+                planned = repair(self.db, opta_lineups_path=lu, opta_player_stats_path=stats, calc_conn=self.calc_db, dry_run=True)
+                self.assertEqual(planned["rows_flipped"], 2, planned)
+                execute = psycopg.Cursor.execute
+                changed = []
+                def before_write(cursor, query, *args, **kwargs):
+                    if (reason != "unchanged" and not changed and cursor.connection is self.db
+                            and "FROM core.matches WHERE id = %s FOR NO KEY UPDATE" in str(query)):
+                        with psycopg.connect(DSN, autocommit=True) as other:
+                            sql = ("""UPDATE core.provider_ids SET is_current=false
+                                      WHERE entity_type='match' AND provider='opta' AND entity_id=%s""" if reason == "match" else
+                                   """UPDATE ops.family_provenance SET provider='pitchapi'
+                                      WHERE family='lineups' AND match_id=%s""")
+                            if reason == "club":
+                                sql = """WITH replacement AS (INSERT INTO core.teams(name) VALUES ('Replacement') RETURNING id)
+                                         UPDATE core.matches SET home_team_id=(SELECT id FROM replacement) WHERE id=%s"""
+                            if reason == "changed XI":
+                                sql = """UPDATE core.lineup_players SET is_starter=false
+                                         WHERE season_id=2025 AND match_id=%s AND shirt_number=2"""
+                            changed.append(other.execute(sql, (mid,)).rowcount)
+                    return execute(cursor, query, *args, **kwargs)
+                with patch.object(psycopg.Cursor, "execute", before_write):
+                    outcome = repair(self.db, opta_lineups_path=lu, opta_player_stats_path=stats, calc_conn=self.calc_db)
+                self.assertEqual(outcome["status"], "ok", outcome)
+                kept = self.db.execute("""SELECT count(*) FROM core.lineup_players WHERE season_id=2025
+                                         AND match_id=%s AND player_id=ANY(%s) AND is_starter""", (mid, ids[11:])).fetchone()[0]
+                self.assertEqual(changed, [] if reason == "unchanged" else [1])
+                self.assertEqual(kept, 0 if reason == "unchanged" else 2)
+                self.assertEqual((outcome["matches_updated"], outcome["rows_flipped"], outcome["skipped_unattested"]),
+                                 (1, 2, 0) if reason == "unchanged" else (0, 0, 2))
+
+    def _stub_repair(self):
+        from vega.panna import ownership
+
+        self._reset()
+        _, _, team, _, mid = self._seed_comp_teams_match(omid="om_race")
+        source = self._mk_player("Kylian Stub", okey="op_stub_race")
+        target = self._mk_player("Kylian Stub", pitch_key="p_race01", tm_key="tm_race01")
+
+        class Index:
+            def resolve_1to1_detailed(self, kind, provider, key, destination):
+                if (kind, provider, key, destination) == ("player", "opta", "op_stub_race", "transfermarkt"):
+                    return "reep_race", "tm_race01", None
+                return None, None, "miss"
+
+        def run(**kwargs):
+            return ownership.merge_reep_zero_fact_stubs(self.db, reep_index=Index(), calc_conn=self.calc_db, **kwargs)
+        return run, source, target, mid, team
+
+    def test_cached_action_owner_is_safe_when_a_stub_repair_interleaves(self):
+        from vega.panna import ingest
+
+        repair, source, target, mid, _ = self._stub_repair()
+        original = ingest._opta_player_map
+        results = []
+        def after_read(conn):
+            ids = original(conn)
+            self.assertEqual(ids["op_stub_race"], source)
+            results.append(repair())
+            return ids
+
+        with tempfile.TemporaryDirectory() as td, psycopg.connect(DSN, autocommit=True) as importer:
+            importer.execute("SET ROLE vega_collect")
+            self.assertTrue(importer.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+            self.assertEqual(repair(dry_run=True)["merged"], 1)
+            raw = _write_parquet(Path(td) / "actions.parquet", {
+                "match_id": ["om_race"], "team_id": ["ot_h"], "player_id": ["op_stub_race"], "event_id": [20],
+                "type_id": [1], "period_id": [1], "minute": [14], "second": [2], "outcome": [1],
+            })
+            with patch.object(ingest, "_opta_player_map", after_read):
+                self.assertEqual(ingest.load_match_actions(importer, raw), (1, 1))
+            self.assertTrue(importer.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+        def actor():
+            return self.db.execute("""SELECT a.player_id, p.merged_into FROM core.match_actions a
+                               JOIN core.players p ON p.id=a.player_id WHERE a.season_id=2025 AND a.match_id=%s""", (mid,)).fetchall()
+        with self.subTest("the imported action must never point to a retired owner"):
+            self.assertEqual(actor(), [(source, None)])
+        self.assertEqual(results[0]["status"], "locked")
+        self.assertEqual(repair()["merged"], 1)
+        self.assertEqual(actor(), [(target, None)])
+        self.assertEqual(repair()["merged"], 0)
+
+    def test_a_stub_with_facts_arriving_between_checks_stays_independent(self):
+        from vega.panna import ownership
+
+        repair, source, target, mid, team = self._stub_repair()
+        original = ownership._collect_player_sid_mids
+        calls = []
+        def arriving(conn, pid):
+            if not calls:
+                with psycopg.connect(DSN, autocommit=True) as writer:
+                    writer.execute("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                                      VALUES (2025,%s,%s,%s,90)""", (mid, team, target))
+            calls.append(pid)
+            return original(conn, pid)
+        with patch.object(ownership, "_collect_player_sid_mids", arriving):
+            self.assertEqual(repair()["merged"], 0)
+        self.assertTrue(calls)
+        self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (source,)).fetchone()[0])
+        self.assertEqual(self.db.execute("SELECT minutes_played FROM core.player_match_stats WHERE season_id=2025 AND match_id=%s", (mid,)).fetchall(), [(90,)])
+
+    def test_dated_appearance_remains_complete_when_rebuilt_either_side_of_cleanup(self):
+        from vega import dated_players
+        from vega.panna import ownership
+
+        for rebuilt_first in (True, False):
+            with self.subTest(rebuilt_first=rebuilt_first), tempfile.TemporaryDirectory() as td:
+                self._reset()
+                x = self.db.execute
+                _, edition, team, opponent, mid = self._seed_comp_teams_match()
+                player = self._mk_player("Forward", pitch_key="p_test96")
+                history = x("""INSERT INTO core.matches(competition_season_id, season_id, home_team_id, away_team_id,
+                              match_date, status, source) VALUES (%s,2025,%s,%s,'2025-08-03','finished','pitchapi') RETURNING id""",
+                            (edition, team, opponent)).fetchone()[0]
+                x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals)
+                  VALUES (2025,%s,%s,%s,81,1),(2025,%s,%s,%s,59,0)""", (mid, team, player, history, team, player))
+                self.assertEqual(dated_players._refresh(self.calc_db, 2025, [mid, history]), 2)
+                past = lambda: x("""SELECT xmin::text,* FROM agg.dated_player_facts
+                                  WHERE season_id=2025 AND match_id=%s""", (history,)).fetchall()
+                before = past()
+                self.assertEqual(len(before), 1)
+                ready = lambda: x("SELECT match_id FROM api.dated_player_ready WHERE season_id=2025 ORDER BY match_id").fetchall()
+                with self.db.transaction():
+                    x("UPDATE core.player_match_stats SET minutes_played=71,goals=2 WHERE season_id=2025 AND match_id=%s", (mid,))
+                    ownership._record_agg_pending_tx(self.db, "p2:interrupted", pids={player}, mids={mid}, eds={edition},
+                                                       seasons={2025}, changed_pm={(2025, mid, player)}, pid_mids={(player, mid)})
+                self.assertEqual(ready(), [(history,)])
+                if rebuilt_first:
+                    self.assertEqual(dated_players._refresh(self.calc_db, 2025, [mid]), 1)
+                bios = _write_parquet(Path(td)/"opta_players.parquet", {"player_id": ["unrelated"], "player_name": ["Other"]})
+                lineups = _write_parquet(Path(td)/"opta_lineups.parquet", {col: [] for col in (
+                    "match_id", "team_id", "player_id", "player_name", "shirt_number", "is_starter", "minutes_played", "formation_place")})
+                for _ in range(2):
+                    result = ownership.repair_player_ownership(self.db, opta_players_path=bios, opta_lineups_path=lineups, calc_conn=self.calc_db)
+                    self.assertEqual(result["status"], "ok", result)
+                    if (mid,) not in ready():
+                        self.assertEqual(dated_players._refresh(self.calc_db, 2025, [mid]), 1)
+                    self.assertEqual(ready(), [(mid,), (history,)])
+                    self.assertEqual(x("""SELECT player_id,minutes,goals FROM api.dated_player_facts
+                                      WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(player, 71, 2)])
+                    self.assertEqual(past(), before)
+                    self.assertFalse(x("SELECT 1 FROM ops.panna_sync_state WHERE asset_name='p2:interrupted'").fetchone())
+
     def test_pn95_merge_reep_zero_fact_stubs_cleans_all_agg_player_tables(self):
         """PN-95: merge_reep_zero_fact_stubs must delete loser rows from ALL agg.player_* tables (incl. player_power, player_style, player_form) before clearing journal."""
         from vega.panna import ownership

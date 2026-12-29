@@ -191,3 +191,69 @@ test("T3 a reader that leaves leaves the answer for the next", async () => {
     assert.deepEqual(sent, []);
   });
 });
+
+// Feed the actual inline script to the mounted hook. Only the HTTP service is replaced.
+test("T5 a recovered preview is shown after a failed early GET, with no duplicate or throttle bypass", async (t) => {
+  const { React } = await import("./support/render-component.mjs");
+  const { mount, tree } = await import("./support/render-tree.mjs");
+  const { apiUrl } = await import("../dashboard/frontend/src/data-url.js");
+  const screen = await mount(t);
+  const { useMatchPreviewInsights } = tree()("services/match-preview-insights.js");
+  const healthy = () => Response.json({ data: { matchup: "ready" } });
+  let calls = [], view;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return healthy();
+  });
+  const cases = [
+    ["none", {}, 1], ["offline", {}, 1], [200, {}, 0],
+    [408, {}, 1], [500, {}, 1], [502, {}, 1], [503, {}, 1], [504, {}, 1],
+    [404, {}, 0, null], [429, {"Retry-After": "120"}, 0, null],
+    [503, {"Retry-After": "120"}, 0, null], [502, {"Retry-After": "120"}, 0, null],
+  ];
+  const actual = [];
+  for (const [index, [status, headers]] of cases.entries()) {
+    const id = "m_" + String(index).padStart(6, "0");
+    const path = apiUrl("/api/matches/" + id + "/preview");
+    if (status !== "none") {
+      vm.runInNewContext(readsAheadScript({ kickoff: Date.now() + MIN, reads: [path] }), {
+        window, AbortController, Response, matchMedia: () => ({ matches: false }),
+        performance: { getEntriesByType: () => [] }, setTimeout() {},
+        fetch: async () => {
+          if (status === "offline") throw new TypeError("disconnected");
+          return status === 200 ? healthy() : new Response("{}", { status, headers });
+        },
+      });
+      await window.__vegaReadsAhead.reads[path];
+    }
+    function Panel() { view = useMatchPreviewInsights(id); return null; }
+    await screen.render(React.createElement(Panel));
+    for (let i = 0; i < 10 && view.loading; i++) await screen.act(() => new Promise(setImmediate));
+    actual.push([status, calls.splice(0), view.loading, view.value?.matchup ?? null]);
+  }
+  assert.deepEqual(actual, cases.map(([status, , reads, matchup = "ready"], index) => [
+    status, reads ? [apiUrl("/api/matches/m_" + String(index).padStart(6, "0") + "/preview")] : [], false, matchup,
+  ]));
+});
+
+test("T6 only the speculative GET can be replaced, and rate limits keep the transport's delay", async (t) => {
+  const { createPublicApiTransport } = await import("../dashboard/frontend/src/services/public-api-fetch.js");
+  const { fetchAhead } = await import("../dashboard/frontend/src/services/reads-ahead.js");
+  const waits = [], sent = [];
+  const transport = createPublicApiTransport({ random: () => 0, sleep: async (ms) => waits.push(ms) });
+  t.mock.method(globalThis, "fetch", async (path) => {
+    sent.push(path);
+    return new Response("still down", {status: 503});
+  });
+  const early = (status, headers) => Promise.resolve(new Response("early", {status, headers}));
+  globalThis.window = { __vegaReadsAhead: { at: Date.now(), reads: {
+    "/failed": early(502), "/throttle": early(429), "/delay": early(503, {"Retry-After": "1"}),
+    "/aws": early(503, {"x-amzn-errortype": "ThrottlingException"}),
+  } } };
+  t.after(() => { delete globalThis.window; });
+  for (const path of ["/failed", "/throttle", "/delay", "/aws"]) {
+    assert.equal(await (await transport.read(path, {}, fetchAhead)).text(), "still down");
+  }
+  assert.deepEqual(sent, ["/failed", "/throttle", "/delay", "/aws"]);
+  assert.deepEqual(waits, [400, 1000, 400]);
+});

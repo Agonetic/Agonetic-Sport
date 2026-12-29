@@ -81,7 +81,8 @@ export function ResearchProvider({ children, initialState }) {
   const update = useCallback(
     (action) => {
       let rejected,
-        madeRoom = false;
+        madeListRoom = false,
+        madeEntryRoom = false;
       const saved = setData((before) => {
         const next = typeof action === "function" ? action(before) : action;
         // Check the fresh browser state, including edits made in another tab,
@@ -94,22 +95,24 @@ export function ResearchProvider({ children, initialState }) {
         )
           rejected = "entries";
         if (rejected) return before;
-        madeRoom =
-          next.activeList !== before.activeList ||
-          next.lists.length < before.lists.length ||
-          next.lists.some(
-            (list, i) =>
-              list.id === before.lists[i]?.id &&
-              list.entries.length < before.lists[i].entries.length,
-          );
+        // A merge can change the active list just as it reports a star or
+        // list that did not fit. Clear a notice only when its limit eased.
+        madeListRoom =
+          before.lists.length === FAVORITE_LIMITS.lists &&
+          next.lists.length < FAVORITE_LIMITS.lists;
+        const active = (state) =>
+          state.lists.find((list) => list.id === state.activeList);
+        madeEntryRoom =
+          active(before)?.entries.length === FAVORITE_LIMITS.entries &&
+          active(next)?.entries.length < FAVORITE_LIMITS.entries;
         return next;
       });
       if (rejected) explainLimit(rejected);
       else if (!saved) setMessage(tRef.current("research.storageUnavailable"));
-      else if (madeRoom)
+      else if (madeListRoom || madeEntryRoom)
         setMessage((previous) =>
-          previous === tRef.current("research.listFull") ||
-          previous === tRef.current("research.listsFull")
+          (madeEntryRoom && previous === tRef.current("research.listFull")) ||
+          (madeListRoom && previous === tRef.current("research.listsFull"))
             ? ""
             : previous,
         );

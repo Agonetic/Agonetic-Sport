@@ -6,7 +6,7 @@ const Market = lazy(() => import("./tools/Market.jsx"));
 
 /** A coming match's odds beside our forecast. Without odds: nothing, not an empty block. */
 export default function MatchOdds({ match }) {
-  const odds = useMatchOdds(match?.id, isUpcomingForOdds(match));
+  const odds = useMatchOdds(match, isUpcomingForOdds(match));
   if (!odds?.bookmakers?.length) return null;
   return (
     <Suspense fallback={null}>

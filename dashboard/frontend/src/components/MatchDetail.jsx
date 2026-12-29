@@ -49,10 +49,7 @@ import {
   heldFeed,
   isSettled,
 } from "../services/match-final.js";
-import {
-  loadMatchHighlights,
-  loadMatchPreview,
-} from "../services/page-code.js";
+import { loadMatchPreview } from "../services/page-code.js";
 import {
   Card,
   Media,
@@ -82,7 +79,8 @@ const HeldPreviewStrip = lazy(() =>
     default: m.HeldPreviewStrip,
   })),
 );
-const MatchHighlights = lazy(loadMatchHighlights);
+// With the page's own code: apart, the block that the page's HTML shows went away until its file had come (LD-3).
+import MatchHighlights from "./MatchHighlights.jsx";
 import MatchFlow, { hasXgLine } from "./MatchFlow.jsx";
 import { MatchAbsences } from "./Absences.jsx";
 import { useMatchWinProbability } from "../services/forecasts.js";
@@ -1628,17 +1626,15 @@ export default function MatchDetail({ match: initialMatch }) {
                     : null
                 }
               />
-              <Suspense fallback={null}>
-                <MatchHighlights match={match}>
-                  {tabs.some(([key]) => key === "analyses") && (
-                    <MatchPaths
-                      match={match}
-                      review={review}
-                      search={search.toString()}
-                    />
-                  )}
-                </MatchHighlights>
-              </Suspense>
+              <MatchHighlights match={match}>
+                {tabs.some(([key]) => key === "analyses") && (
+                  <MatchPaths
+                    match={match}
+                    review={review}
+                    search={search.toString()}
+                  />
+                )}
+              </MatchHighlights>
             </>
           ) : (
             <div className="match-overview-grid">

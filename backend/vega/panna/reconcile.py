@@ -12583,6 +12583,8 @@ def purge_merged_team_agg(
     dry_run: bool = False,
     rebuild_historical: bool = True,
     chunk_size: int = 200,
+    source_batches=(),
+    source_editions=(),
 ) -> dict:
     """Self-healing, PK-ordered, chunked, deadlock-resilient purge of merged-team `agg.*` rows (PN-77 / Residual #5 / P0-8 / P1-10).
 
@@ -12649,7 +12651,8 @@ def purge_merged_team_agg(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'agg' AND table_type = 'BASE TABLE'"
         ).fetchall()
     }
-    affected_eds: set[int] = set()
+    # Include affected core editions which do not yet have a standings row.
+    affected_eds: set[int] = set(source_editions)
     if "standings" in existing_agg:
         for (ed_id,) in agg_target.execute(
             "SELECT DISTINCT competition_season_id FROM agg.standings WHERE team_id = ANY(%s) AND competition_season_id IS NOT NULL",
@@ -12714,14 +12717,20 @@ def purge_merged_team_agg(
     # STANDINGS_STALE_SQL on archive/partial editions!)
     if safe_rebuild_eds and conn.execute("SELECT to_regclass('ops.dirty_scopes') IS NOT NULL").fetchone()[0]:
         with conn.transaction():
-            conn.execute(
-                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                   FROM unnest(%s::integer[]) AS e
-                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                (sorted(safe_rebuild_eds),),
-            )
+            # Mark a batch in the queue commit before the calculator can write.
+            # Retrying the purge must not bump the same revisions again.
+            if not source_batches or conn.execute(
+                """UPDATE ops.source_team_merges SET queued = true
+                   WHERE id = ANY(%s) AND NOT queued RETURNING id""", (source_batches,),
+            ).fetchall():
+                conn.execute(
+                    """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
+                       SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
+                       FROM unnest(%s::integer[]) AS e
+                       ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
+                       SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+                    (sorted(safe_rebuild_eds),),
+                )
 
     agg_pks = _load_agg_table_pks(agg_target)
     all_ok = True

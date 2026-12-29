@@ -466,21 +466,38 @@ def merge_teams(conn, found, columns):
     if _rebind_reep is not None:
         for gone_tid, kept_tid in zip(drops, keeps):
             _rebind_reep(conn, "team", int(gone_tid), int(kept_tid), reason="team_merged")
-    # PN-77 + R2-P0-2: Queue ONLY modern rebuild-safe competition_season_ids in ops.dirty_scopes so
-    # calculator.process_dirty NEVER runs STANDINGS_STALE_SQL on <2021 / archive / partially-covered editions!
-    if dirty_eds and conn.execute("SELECT to_regclass('ops.dirty_scopes') IS NOT NULL").fetchone()[0]:
-        from ..panna.reconcile import filter_safe_rebuild_editions
+    record_team_merges(conn, drops, dirty_eds)
 
-        safe_dirty_eds = filter_safe_rebuild_editions(conn, dirty_eds)
-        if safe_dirty_eds:
-            conn.execute(
-                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                   FROM unnest(%s::integer[]) AS e
-                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                (sorted(safe_dirty_eds),),
-            )
+
+def record_team_merges(conn, drops, editions):
+    """Keep the cleanup request in the same commit as the identity change."""
+    if drops:
+        conn.execute(
+            "INSERT INTO ops.source_team_merges(team_ids, edition_ids) VALUES (%s, %s)",
+            (sorted(set(drops)), sorted(set(editions))),
+        )
+
+
+def finish_team_merges(conn, calc_conn):
+    """Resume committed source merges, including those from an interrupted day."""
+    from ..panna.reconcile import purge_merged_team_agg
+
+    pending = conn.execute("SELECT id, team_ids, edition_ids, queued FROM ops.source_team_merges ORDER BY id").fetchall()
+    # Finish the work already queued before combining the new source batches.
+    # Otherwise one unrelated new batch bumps all the old revisions again.
+    for queued in (True, False):
+        batch = [row for row in pending if row[3] == queued]
+        if not batch:
+            continue
+        ids = [row[0] for row in batch]
+        result = purge_merged_team_agg(
+            conn, calc_conn, team_ids=sorted({team for _, teams, _, _ in batch for team in teams}),
+            source_batches=ids, source_editions={ed for _, _, editions, _ in batch for ed in editions},
+            rebuild_historical=False,
+        )
+        if result["status"] != "ok":
+            raise RuntimeError("SOURCE_TEAM_MERGE_INCOMPLETE")
+        conn.execute("DELETE FROM ops.source_team_merges WHERE id = ANY(%s)", (ids,))
 
 
 def _merge(conn, found, columns):

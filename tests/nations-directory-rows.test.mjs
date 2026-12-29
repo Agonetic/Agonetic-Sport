@@ -10,6 +10,8 @@ import {
   src,
 } from "./support/render-component.mjs";
 
+import { mount } from "./support/render-tree.mjs";
+
 const Nothing = () => null;
 const component = { __esModule: true, default: Nothing };
 const link = {
@@ -17,7 +19,6 @@ const link = {
   default: ({ prefetch, children, ...props }) =>
     React.createElement("a", props, children),
 };
-import { mount } from "./support/render-tree.mjs";
 const entry = await compile("hooks/useEntryState.js", {
   "./useStaticRender.js": { useHydrated: () => true },
 });
@@ -55,6 +56,13 @@ const board = await compile("components/RatingBoard.jsx", {
   "./Icon.jsx": component,
 });
 const { NationIndex } = await compile("components/NationPages.jsx", {
+  react: {
+    ...React,
+    createElement(type, props, ...children) {
+      if (capture && type === "button" && props?.key === "all" && props["aria-pressed"] !== undefined) capture.all = props;
+      return React.createElement(type, props, ...children);
+    },
+  },
   "next/link": link,
   "../hooks/FootballContext.jsx": context,
   "../hooks/ResearchContext.jsx": { useResearch: () => null },
@@ -77,6 +85,11 @@ const { NationIndex } = await compile("components/NationPages.jsx", {
   "../hooks/useEntryState.js": entry,
   "./RatingBoard.jsx": {
     ...board,
+    Nearby: (props) => {
+      if (!capture) return React.createElement(board.Nearby, props);
+      capture.near = props;
+      return null;
+    },
     Panel: (props) => {
       if (!capture) return React.createElement(board.Panel, props);
       const table = props.children?.[0];
@@ -200,3 +213,49 @@ for (const [label, column] of [["reversed Elo", -1], ["Elo change", -2], ["defau
     }
   });
 }
+
+for (const reveal of [false, true]) test("Back restores the nations directory after " + (reveal ? "revealing a related nation" : "changing the scope and search"), async (t) => {
+  const page = await mount(t), previous = globalThis.History;
+  class History {
+    state = {};
+    replaceState(next) { this.state = structuredClone(next); }
+  }
+  window.history = new History();
+  globalThis.History = History;
+  capture = {};
+  const {default: NationsPage} = await compile("views/NationsPage.jsx", {
+    "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "../hooks/FootballContext.jsx": context, "../hooks/useEntryState.js": entry,
+    "../hooks/useItemTop.js": { useItemTop: Nothing }, "../hooks/useStaticRender.js": { useStaticQuery: (params) => params },
+    "../components/Layout.jsx": { __esModule: true, default: ({children}) => children },
+    "../components/Icon.jsx": component, "../components/SeasonSelect.jsx": component,
+    "../components/NationSkeleton.jsx": component, "../components/RankingSkeleton.jsx": component,
+    "../components/NationPages.jsx": { NationIndex(props) { capture.input = props; return React.createElement(NationIndex, props); } },
+  });
+  const render = () => page.render(React.createElement(NationsPage));
+  const read = () => ({ query: capture.input.query, all: capture.all["aria-pressed"], page: capture.board.page });
+  try {
+    await render();
+    await page.act(() => capture.all.onClick());
+    await page.act(() => capture.input.onQueryChange("Team"));
+    await page.act(() => capture.board.turn(2));
+    assert.deepEqual(read(), { query: "Team", all: true, page: 2 });
+    if (!reveal) {
+      await page.render(null);
+      await render();
+      assert.deepEqual(read(), { query: "Team", all: true, page: 2 });
+      return;
+    }
+    await page.act(() => capture.input.onQueryChange("Team 1"));
+    assert.equal(read().page, 0);
+    await page.act(() => capture.near.select(nations[31]));
+    assert.deepEqual(read(), { query: "", all: false, page: 2 });
+    await page.render(null);
+    await render();
+    assert.deepEqual(read(), { query: "", all: false, page: 2 });
+  } finally {
+    capture = null;
+    if (previous === undefined) delete globalThis.History;
+    else globalThis.History = previous;
+  }
+});

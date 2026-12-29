@@ -55,11 +55,10 @@ scores differ), the PitchAPI match id in the detail.
 """
 
 import re
-import unicodedata
 
 import psycopg
 
-from . import alias_seed, normalize
+from . import alias_seed, fold, normalize
 
 CUP_PROVIDERS = ("openfootball", "openligadb", "international_results", "open_matchday")
 # The country of an archive key whose edition is a European cup.
@@ -188,7 +187,7 @@ def club_parts(name):
     The ordinal of "1. FC Köln" says nothing of the club's form, and "FK" is how some
     sources write "FC": neither can contradict.
     """
-    folded = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    folded = fold(name)
     words = [w for w in re.split(r"[^a-z0-9]+", folded) if w]
     forms = set()
     while words and words[0] in CLUB_FORMS:

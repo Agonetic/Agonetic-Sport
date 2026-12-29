@@ -6,7 +6,7 @@ Linear VI-177. Rules and failure modes: [FAILURE_MODES.md](FAILURE_MODES.md), wh
 The loader that filled these tables (`python3 -m panna`: probe, run, retry, verify, pilot) left the repository on 27
 December 2026: nothing launched it since the daily synchronisation (`backend/vega/panna`) writes PannaData straight into
 `core`. Its code, its commands and its measurements are in the history:
-[backend/panna at f48eeebd](https://github.com/Agonetic/Vega-Sport/tree/f48eeebd/backend/panna).
+[backend/panna at f48eeebd](https://github.com/Agonetic/Agonetic-Sport/tree/f48eeebd/backend/panna).
 
 ## What stays in service
 

@@ -1,0 +1,276 @@
+// The finished matches' pages kept ready (agg.match_pages, migration 302; docs/audits/2026-12-29/FAILURE_MODES_MATCH_PAGE.md,
+// sections C and D): a kept page is the live answer byte for byte, in one statement, served while its match has not changed, and
+// the read goes on live whatever happens to it. When the worker asks, and what a failure costs: backend/tests/test_match_pages.py.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { createHandler } from "../src/handler.mjs";
+import { MATCH_PAGE_FORM } from "../src/routes/match-page.mjs";
+import { context, skip } from "./context.mjs";
+
+const KEY = "clé de test";
+const BACKEND = fileURLToPath(new URL("../..", import.meta.url));
+const DAY = 86_400_000;
+
+async function asOwner(run) {
+  const client = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await client.connect();
+  try {
+    return await run(client);
+  } finally {
+    await client.end();
+  }
+}
+const sql = (text, values) => asOwner(async (client) => (await client.query(text, values)).rows);
+/** Lines of Python run as the calculator's role, `given` read from the test; `out` is what they give back. */
+function worker(lines, given = null) {
+  const script = `
+import json, sys
+sys.path[:0] = [sys.argv[1]]
+from vega import match_pages as pages
+from vega.store import connect_local
+db = connect_local(sys.argv[2])
+db.autocommit = True
+db.execute("SET ROLE vega_calc")
+given = json.load(sys.stdin)
+${lines}
+print(json.dumps(out))
+`;
+  const done = spawnSync("python3", ["-c", script, BACKEND, process.env.VEGA_V2_API_NODE_TEST_DSN], { encoding: "utf8", input: JSON.stringify(given) });
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout);
+}
+/** What the worker does of the API's answer: the match's marks first, then the row. */
+const keep = (ident, answer) => worker("out = pages.write(db, given[0], pages.stamps(db, [given[0]])[given[0]], given[1])", [ident, answer]);
+const clear = () => sql("TRUNCATE agg.match_pages");
+
+function counted({ now = () => context.now, refuse = () => null } = {}) {
+  const statements = [],
+    lines = [];
+  const handle = createHandler({
+    read: async (text, ...rest) => {
+      statements.push(text);
+      const error = refuse(text);
+      if (error) throw error;
+      return context.reader.read(text, ...rest);
+    },
+    clock: now, opsKey: KEY, mediaBase: "https://media.test/", log: (line) => lines.push(JSON.parse(line)),
+  });
+  return async (path, headers = {}, method = "GET") => {
+    statements.length = lines.length = 0;
+    const response = await handle(new Request("https://api.test" + path, { headers, method }));
+    return {
+      status: response.status, etag: response.headers.get("etag"), cache: response.headers.get("cache-control"),
+      text: await response.text(), statements: [...statements], line: lines.at(-1),
+    };
+  };
+}
+const matches = () => sql("SELECT match_id AS ident, id FROM api.match_detail_fixtures WHERE status='finished' ORDER BY match_id");
+const pageOf = ({ id }) => `/api/matches/${id}/page`;
+const opsOf = ({ id }) => `/api/ops/match-pages/${id}`;
+/** The page read for the worker, days after the match. */
+async function toKeep(match, at = context.now + 30 * DAY) {
+  const answer = await counted({ now: () => at })(opsOf(match), { "x-vega-ops-key": KEY });
+  assert.equal(answer.status, 200, answer.text);
+  return JSON.parse(answer.text);
+}
+
+test("MK-C1 behind the status page's key alone, never cached, and nothing is read without it", { skip }, async () => {
+  const [match] = await matches(),
+    ask = counted();
+  for (const headers of [{}, { "x-vega-ops-key": "autre" }]) {
+    const refused = await ask(opsOf(match), headers);
+    assert.deepEqual([refused.status, refused.statements.length], [401, 0]);
+  }
+  assert.equal((await context.handle(new Request("https://api.test" + opsOf(match), { headers: { "x-vega-ops-key": KEY } }))).status, 404, "no key configured, no route");
+  for (const path of ["/api/ops/match-pages", "/api/ops/match-pages/12", `${opsOf(match)}/1`, "/api/ops/match-pages/m_zzzzzz"])
+    assert.equal((await ask(path, { "x-vega-ops-key": KEY })).status, 404, path);
+  assert.match((await ask(opsOf(match), { "x-vega-ops-key": KEY })).cache, /no-store/);
+});
+
+test("MK-C2 a kept page is the live one byte for byte, in one statement, without its body on a 304", { skip }, async () => {
+  await clear();
+  const now = context.now + 30 * DAY,
+    ask = counted({ now: () => now });
+  for (const match of await matches()) {
+    const live = await ask(pageOf(match));
+    assert.ok(live.status === 200 && live.statements.length > 5 && live.line.kept === undefined);
+    assert.equal(keep(match.ident, await toKeep(match)), true);
+    const kept = await ask(pageOf(match));
+    assert.deepEqual([kept.status, kept.text, kept.etag, kept.cache], [200, live.text, live.etag, live.cache]);
+    assert.deepEqual([kept.statements.length, kept.line.kept], [1, "kept"]);
+    const again = await ask(pageOf(match), { "if-none-match": `"autre", ${live.etag}` });
+    assert.deepEqual([again.status, again.text, again.etag, again.statements.length], [304, "", live.etag, 1]);
+  }
+});
+
+test("MK-C3 a page is served while its match has not changed, and its shape is the API's; else the read is live", { skip }, async () => {
+  const now = context.now + 30 * DAY,
+    [match] = await matches();
+  const kept = async (at = now) => (await counted({ now: () => at })(pageOf(match))).line.kept === "kept";
+  const renewed = async () => {
+    await clear();
+    keep(match.ident, await toKeep(match));
+    assert.equal(await kept(), true);
+  };
+  await renewed();
+  assert.deepEqual([await kept(now + 44 * DAY), await kept(now + 46 * DAY)], [true, false], "a page nobody renews any more");
+  for (const change of [
+    "UPDATE core.matches SET revision=revision+1 WHERE id=$1",
+    "INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('match', $1) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1",
+    "UPDATE agg.match_pages SET form='0' WHERE match_id=$1",
+  ]) {
+    await renewed();
+    await sql(change, [match.ident]);
+    assert.equal(await kept(), false, change);
+  }
+  // A score corrected afterwards: the visitor reads the new one at once.
+  await renewed();
+  const [{ home_score: before }] = await sql("SELECT home_score FROM core.matches WHERE id=$1", [match.ident]);
+  await sql("UPDATE core.matches SET home_score=home_score+1, revision=revision+1 WHERE id=$1", [match.ident]);
+  const read = JSON.parse((await counted({ now: () => now })(pageOf(match))).text).data.parts[`/api/matches/${match.id}/summary`].body.data.match;
+  assert.equal(JSON.stringify(read).includes(`${before + 1}`), true);
+  await sql("UPDATE core.matches SET home_score=home_score-1, revision=revision+1 WHERE id=$1", [match.ident]);
+});
+
+test("MK-C4 a base without the table, a row that cannot be opened: the read is live", { skip }, async () => {
+  const [match] = await matches(),
+    { error } = console;
+  console.error = () => {};
+  try {
+    for (const code of ["42P01", "42501", "57014"]) {
+      const ask = counted({ refuse: (text) => (text.includes("api.match_pages") ? Object.assign(new Error("refused"), { code }) : null) });
+      const answer = await ask(pageOf(match));
+      assert.deepEqual([answer.status, answer.line.kept], [200, undefined], code);
+    }
+    await clear();
+    keep(match.ident, await toKeep(match));
+    await sql("UPDATE agg.match_pages SET body='\\x1f8b00'");
+    const answer = await counted({ now: () => context.now + 30 * DAY })(pageOf(match));
+    assert.deepEqual([answer.status, answer.line.kept], [200, undefined]);
+  } finally {
+    console.error = error;
+  }
+});
+
+test("MK-C5 a match whose data are still arriving, or whose page misses a part, is not kept", { skip }, async () => {
+  const [match] = await matches(),
+    [{ kickoff }] = await sql("SELECT kickoff_at AS kickoff FROM core.matches WHERE id=$1", [match.ident]),
+    { error } = console;
+  const answered = async (options) => JSON.parse((await counted(options)(opsOf(match), { "x-vega-ops-key": KEY })).text);
+  assert.ok((await answered({ now: () => context.now + 30 * DAY })).body);
+  const [state] = await sql("SELECT events::text, team_stats::text FROM core.match_coverage WHERE match_id=$1", [match.ident]);
+  await sql("UPDATE core.match_coverage SET events='pending' WHERE match_id=$1", [match.ident]);
+  const early = await answered({ now: () => kickoff.getTime() + 2 * 3_600_000 });
+  assert.deepEqual(Object.keys(early).sort(), ["at", "form", "id"]);
+  await sql("UPDATE core.match_coverage SET events=$2::core.coverage_status WHERE match_id=$1", [match.ident, state.events]);
+  console.error = () => {};
+  try {
+    const refuse = (text) => (text.includes("api.match_absences") ? Object.assign(new Error("slow"), { code: "57014" }) : null);
+    assert.equal((await answered({ now: () => context.now + 30 * DAY, refuse })).body, undefined);
+  } finally {
+    console.error = error;
+  }
+});
+
+/** The names a value holds, whatever its values: what the site reads of it. */
+function shape(value, at = "", into = new Set()) {
+  if (Array.isArray(value)) for (const one of value) shape(one, `${at}[]`, into);
+  else if (value && typeof value === "object") for (const [name, one] of Object.entries(value)) shape(one, `${at}.${/^\d+$/.test(name) ? "0" : name}`, into);
+  else into.add(at);
+  return into;
+}
+
+test("MK-C6 a page of another shape has another form", { skip }, async () => {
+  const names = new Set();
+  for (const match of await matches()) {
+    const { parts } = JSON.parse((await counted({ now: () => context.now + 30 * DAY })(pageOf(match))).text).data;
+    for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(match.id, "m") + name);
+  }
+  const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
+  assert.deepEqual([MATCH_PAGE_FORM, digest], ["1", "446eeddc7d460baf"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+});
+
+test("MK-D1 a match is due without a page, then when its revision, its version or its shape moves, or with age", { skip }, async () => {
+  await clear();
+  const all = await matches(),
+    [match] = all;
+  // The seeds' matches, a month old whatever the day the suite runs.
+  await sql("UPDATE core.matches SET kickoff_at = now() - interval '30 days' - id * interval '1 minute' WHERE status='finished'");
+  const due = (aside = []) => worker(`out = pages.due(db, "${MATCH_PAGE_FORM}", given)`, aside);
+  const first = due();
+  assert.ok(first.length >= 3 && first.includes(match.ident));
+  assert.deepEqual(first, [...first].sort((a, b) => a - b), "the latest kick-off first");
+  assert.equal(due([match.ident]).includes(match.ident), false, "left aside");
+  const answer = await toKeep(match, Date.now());
+  const isDue = () => due().includes(match.ident);
+  for (const change of [
+    "UPDATE core.matches SET revision=revision+1 WHERE id=$1",
+    "UPDATE ops.resource_versions SET version=version+1 WHERE resource_kind='match' AND resource_id=$1",
+    "UPDATE agg.match_pages SET form='0' WHERE match_id=$1",
+    "UPDATE agg.match_pages SET read_at=now()-interval '8 days' WHERE match_id=$1",
+  ]) {
+    await clear();
+    keep(match.ident, answer);
+    assert.equal(isDue(), false);
+    await sql("UPDATE agg.match_pages SET read_at=now()-interval '7 days' WHERE match_id=$1", [match.ident]);
+    assert.equal(isDue(), false, "a quarter of its match's age: seven days and a half");
+    assert.equal((await sql(`WITH u AS (${change} RETURNING 1) SELECT count(*)::int AS n FROM u`, [match.ident]))[0].n, 1, change);
+    assert.equal(isDue(), true, change);
+  }
+  // Too old, or not over after all: no page is made for it, and the one held goes.
+  await clear();
+  keep(match.ident, answer);
+  assert.equal(worker("out = pages.prune(db)"), 0);
+  await sql("UPDATE core.matches SET kickoff_at=now()-interval '3 years' WHERE id=$1", [match.ident]);
+  assert.equal(isDue(), false);
+  assert.equal(worker("out = pages.prune(db)"), 1);
+  await sql("UPDATE core.matches SET kickoff_at=now()-interval '30 days' WHERE id=$1", [match.ident]);
+});
+
+test("MK-D2 what no revision counts makes a page due once it is seen on it, and only then", { skip }, async () => {
+  await clear();
+  const [match] = await sql(`SELECT f.match_id AS ident, f.id, f.season_id AS season, f.home_internal_id AS home FROM api.match_detail_fixtures f
+    WHERE f.status='finished' AND EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.season_id=f.season_id AND g.match_id=f.match_id)
+      AND EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.season_id=f.season_id AND l.match_id=f.match_id) ORDER BY f.match_id LIMIT 1`);
+  assert.ok(match, "a graded match among the seeds");
+  const answer = await toKeep(match, Date.now());
+  const moved = () => worker("out = pages.moved(db)");
+  const here = "season_id=$1 AND match_id=$2";
+  const lowest = `ctid=(SELECT ctid FROM agg.player_match_grades WHERE ${here} ORDER BY player_id LIMIT 1)`;
+  await sql(`UPDATE agg.player_match_grades SET z=0.1 WHERE ${lowest}`, [match.season, match.ident]);
+  for (const [change, values, seen] of [
+    // 51.44 becomes 51.42 on 100: the same grade on the page, then 52.9.
+    [`UPDATE agg.player_match_grades SET z=0.0988 WHERE ${lowest}`, [match.season, match.ident], false],
+    [`UPDATE agg.player_match_grades SET z=0.2 WHERE ${lowest}`, [match.season, match.ident], true],
+    ["UPDATE core.teams SET name=name||' FC' WHERE id=$1", [match.home], true],
+    [`UPDATE core.players SET name=name||' Jr' WHERE id=(SELECT player_id FROM core.lineup_players WHERE ${here} ORDER BY player_id LIMIT 1)`, [match.season, match.ident], true],
+  ]) {
+    await clear();
+    keep(match.ident, answer);
+    assert.deepEqual(moved(), [[], 0]);
+    await sql(change, values);
+    assert.deepEqual(moved(), [seen ? [match.ident] : [], 0], change);
+  }
+  // The turn goes on where it stopped, and starts again at its end.
+  assert.deepEqual(worker("out = pages.moved(db, 0, 1)")[1], match.ident);
+  assert.deepEqual(worker("out = pages.moved(db, given, 1)", match.ident)[1], 0);
+});
+
+test("MK-D3 a row never goes back in time, and an unchanged page keeps its body", { skip }, async () => {
+  await clear();
+  const [match] = await matches(),
+    late = await toKeep(match, Date.now()),
+    early = { ...late, at: new Date(Date.now() - 60_000).toISOString(), digest: "0".repeat(64) };
+  assert.equal(keep(match.ident, late), true);
+  assert.equal(keep(match.ident, early), false);
+  assert.equal((await sql("SELECT digest FROM agg.match_pages"))[0].digest, late.digest);
+  // The same answer read later: its date moves, its body is not written again.
+  const later = { ...late, at: new Date(Date.now() + 60_000).toISOString() };
+  await sql("UPDATE agg.match_pages SET body='\\x00'");
+  assert.equal(keep(match.ident, later), true);
+  assert.equal((await sql("SELECT octet_length(body) AS bytes FROM agg.match_pages"))[0].bytes, 1);
+});

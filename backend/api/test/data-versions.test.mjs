@@ -54,10 +54,10 @@ before(async () => {
 after(() => owner?.end());
 
 /** A handler of its own (nothing kept from another request), its statements counted; `served` the declared reads. */
-function fresh(read = context.reader.read) {
+function fresh(read = context.reader.read, now = NOW) {
   const statements = [], served = [];
   const handle = createHandler({
-    read: async (sql, ...rest) => (statements.push(sql), read(sql, ...rest)), mediaBase: "https://media.test/", clock: () => NOW,
+    read: async (sql, ...rest) => (statements.push(sql), read(sql, ...rest)), mediaBase: "https://media.test/", clock: () => now,
     versions: { strict: true, observe: (event) => served.push(event) },
   });
   const ask = async (path, headers = {}, method = "GET") => {
@@ -94,7 +94,7 @@ const ANSWERS = [
   "/api/nations?season=2025%2F2026", "/api/nations/lines?season=2025/2026&nations=t_aaaaa1", "/api/player-form?season=2025/2026", "/api/matches/m_aaaaa1/players/display", MATCH_PLAYERS,
 ];
 const ERRORS = [
-  ["/api/rankings/power?kind=clubs&season=bad", 400], ["/api/rankings/power?kind=clubs&season=2030/2031", 404], ["/api/players/p_zzzzzz", 404],
+  ["/api/rankings/power?kind=clubs&season=bad", 400], ["/api/rankings/power?kind=clubs&season=2030/2031", 404], ["/api/players/p_zzzzzz", 404], ["/api/players/p_aaaab1/passes?season=2025/2026", 404],
   ["/api/standings?competition=l_zzzzzz", 404], ["/api/matchdays?competition=l_3FJFUl", 400], ["/api/worldcup/matches?edition=1974", 404],
   ["/api/nations/t_zzzzzz?season=2025/2026", 404], ["/api/rankings/associations?year=2026&x=1", 400],
   ["/api/league-history?competition=l_3FJFUl&season=2015/2016", 404], ["/api/matches/m_aaaaa6/players/display", 404], ["/api/matches/m_aaaaa6/players", 404],
@@ -112,6 +112,18 @@ test("GH137A-a, b: every answer of the manifest, then its tag: 304 in one statem
     assert.equal(again.cache, first.cache, `${path}: the 304 says the answer's freshness`);
     assert.ok(versionOnly(again), `${path}: ${again.statements.length} statements on a 304: ${again.statements.map((s) => s.slice(0, 60)).join(" | ")}`);
   }
+});
+
+test("odds expire at kickoff, including a held answer while the match still says not started", { skip }, async () => {
+  const path = "/api/forecasts/odds?match=m_aaaaa6";
+  const { rows: [{ kickoff_at }] } = await owner.query("SELECT kickoff_at FROM core.matches WHERE id=api.internal_id('match','m_aaaaa6')");
+  const at = Number(kickoff_at);
+  assert.ok(at > NOW);
+  const old = await fresh(undefined, at - 1).ask(path);
+  assert.equal(old.status, 200);
+  assert.equal((await fresh(undefined, at).ask(path)).status, 404);
+  assert.equal((await fresh(undefined, at).ask(path, { "if-none-match": old.etag })).status, 404);
+  assert.match(old.cache, /no-store/);
 });
 
 test("GH137A-c: HEAD builds; HEAD with the tag is a 304 in one statement", { skip }, async () => {

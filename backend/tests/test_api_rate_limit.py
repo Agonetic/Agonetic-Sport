@@ -3,15 +3,15 @@
 On 20 November 2026 the distribution had no web ACL: one address asking reads the cache
 does not hold could take the function's 32 copies, and every other visitor got 429s.
 infra/aws/waf.yaml is a web ACL with rate-based rules, counted first for a week (the plan
-approved by the owner), then blocking; the site's server is exempt by a secret header.
+approved by the owner), then removed; blocking since 28 December 2026 (hugo, before the public
+launch). The site's server is exempt by a secret header.
 
 Failure modes, and what is expected:
 - the web ACL declared outside us-east-1, or with the REGIONAL scope -> CloudFront refuses
   it: Scope is CLOUDFRONT, the template asserts us-east-1, deploy.sh deploys vega-v2-waf
   there and nowhere else;
-- the default mode blocks instead of counting -> Mode defaults to Count, and the only
-  Block action is the one chosen by Mode=Block; deploy.sh never sets Block by itself
-  (WAF_MODE does, and a deploy without it keeps the stack's mode);
+- the web ACL is created again and only counts -> Mode defaults to Block; Mode=Count still turns
+  every limit per address into a count (WAF_MODE, and a deploy without it keeps the stack's mode);
 - a block that the site cannot read -> 429 with Retry-After (longer than the 2 s the
   site's clients wait, so they do not retry into the block), CORS open (a browser hides
   a response without it), no-store, and a JSON body in the API's error shape;
@@ -21,15 +21,23 @@ Failure modes, and what is expected:
   takes requests out of a rule's count, no rule allows anything;
 - the association becomes mandatory -> WebAclArn in api.yaml is empty by default and
   the distribution then has no WebACLId, as before;
-- a limit under what a normal page asks -> the API limit holds at least 20 cold pages
-  of the heaviest page counted in the site (PAGE_API_REQUESTS); its window is 5 minutes,
-  which evens out a page's burst; two counting probes bracket it to choose the final one;
+- many people behind one address (a school, a mobile network) are refused as if they were one -> the
+  limits by address hold CROWD first visits in 5 minutes, images counted (VISIT_READS, VISIT_IMAGES), and
+  100 of the heaviest cold page of the site (PAGE_API_REQUESTS); two counting probes bracket the first;
+- that room serves a script too -> what no page of the site sends (a server host's address, a read without
+  the site's Origin, an image without Sec-Fetch-Site) has a rule of its own, near the limit of before;
+- the site's own server, a server host without Origin, falls in that rule -> its key exempts it there too;
+- real visitors fall in it -> the networks of Apple's Private Relay, of WARP and of VPN services are not in its list;
+- a new limit never reaches the stack: a deploy keeps a parameter's previous value -> the limits are in the rules;
 - nothing to choose the limit with -> every rule and the web ACL publish CloudWatch
   metrics and keep sampled requests;
 - one account reads everything its plan opens, from many addresses -> its own rule counts the
   requests by their pass, the same text for ten minutes (backend/account/src/pass.mjs), and blocks
   in both modes; a request without a pass is not in its count; the limit holds far more than a
   person reads (a page sends a pass with its reserved reads only, 25 at most);
+- one address reads the players' whole selections in a loop (1.4 MB each: a terabyte a day under the
+  limit of the other reads) -> a rule of their own, however the parameter is spelled; its limit holds
+  twenty pages of the site that asks for the most of them;
 - a deploy that stops halfway on a missing permission (infra/aws/README.md) -> the
   CloudFormation role may change the vega-v2-* web ACLs of us-east-1, and the deploy
   role may deploy the vega-v2-waf stack there; nothing wider.
@@ -38,15 +46,9 @@ import re
 import unittest
 from pathlib import Path
 
-try:
-    import yaml
-except ImportError:  # CI python-* shards install only backend/requirements.txt (no PyYAML).
-    yaml = None
-
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
 API = (AWS / "api.yaml").read_text()
-DEPLOY = (AWS / "deploy.sh").read_text()
 ROLES = (AWS / "deploy-roles.yaml").read_text()
 CI = (ROOT / ".github/workflows/ci.yml").read_text()
 
@@ -56,6 +58,14 @@ CI = (ROOT / ".github/workflows/ci.yml").read_text()
 # Requests to /data/ (the image copies, served from the cache, never the function) are
 # not counted by the API rule.
 PAGE_API_REQUESTS = 75
+# The page that reads the most whole selections (whole=1): fantasy, its squad's players and its league's.
+PAGE_WHOLE_READS = 2
+# A first visit (home, a match, the players), measured in production on 28 December 2026 and in crowd-test/rush.py.
+VISIT_READS, VISIT_IMAGES = 35, 150
+CROWD = 300  # new visitors behind one address in 5 minutes
+# Networks of real visitors, whatever they look like: Cloudflare (WARP, Private Relay), Akamai and Fastly (Private
+# Relay), M247 and Datacamp (VPN services).
+PEOPLE_ASNS = {13335, 36183, 20940, 54113, 9009, 60068, 212238}
 
 
 def waf():
@@ -83,6 +93,16 @@ def rules(text):
     return re.split(r"\n {8,10}- Name: ", "\n" + body)[1:]
 
 
+def rule_named(text, name):
+    found = [r for r in rules(text) if r.startswith(name + "\n")]
+    assert len(found) == 1, f"{name}: expected once, found {len(found)}"
+    return found[0]
+
+
+def limit_of(text, name):
+    return int(one(r"\n\s+Limit: (\d+)\n", rule_named(text, name), f"limit of {name}"))
+
+
 class WebAclPlacementTest(unittest.TestCase):
     def test_cloudfront_scope_in_us_east_1(self):
         t = waf()
@@ -90,21 +110,15 @@ class WebAclPlacementTest(unittest.TestCase):
         self.assertIn("AWS::WAFv2::WebACL", t)
         self.assertRegex(t, r"Assert: !Equals \[!Ref 'AWS::Region', us-east-1\]")
 
-    def test_deploy_puts_the_stack_in_us_east_1(self):
-        line = one(r"\n(.*stack vega-v2-waf waf\.yaml.*)\n", DEPLOY, "waf stack deploy")
-        self.assertIn("--region us-east-1", line)
-
 
 class ModeTest(unittest.TestCase):
-    def test_counting_is_the_default(self):
-        t = waf()
-        self.assertEqual(default(t, "Mode"), "Count")
-        self.assertIn("AllowedValues: [Count, Block]", parameter(t, "Mode"))
-
     def test_only_mode_block_blocks(self):
         t = waf()
+        self.assertEqual(default(t, "Mode"), "Block")
+        self.assertIn("AllowedValues: [Count, Block]", parameter(t, "Mode"))
         self.assertEqual(one(r"\n  Blocking: ([^\n]*)\n", t, "Blocking condition"), "!Equals [!Ref Mode, Block]")
         for rule in rules(t):
+            self.assertNotRegex(rule, r"\bAllow: \{")
             if rule.startswith("vega-v2-api-per-pass\n"):
                 continue  # PassLimitTest
             action = one(r"\n {10,12}Action:(.*?)\n {10,12}(?:Statement|VisibilityConfig):", rule, "rule action")
@@ -112,10 +126,6 @@ class ModeTest(unittest.TestCase):
                 self.assertRegex(action, r"^ !If\n\s+- Blocking\n\s+- Block:", rule.split("\n")[0])
                 self.assertTrue(action.rstrip().endswith("- Count: {}"), rule.split("\n")[0])
         self.assertIn("DefaultAction: {Allow: {}}", t)
-
-    def test_the_deploy_never_chooses_block_itself(self):
-        self.assertNotRegex(DEPLOY, r"Mode=Block")
-        self.assertRegex(DEPLOY, r'Mode="\$WAF_MODE"')
 
 
 class BlockResponseTest(unittest.TestCase):
@@ -158,15 +168,13 @@ class ExemptionTest(unittest.TestCase):
     def test_exact_match_on_the_header_only(self):
         t = waf()
         matches = re.findall(r"ByteMatchStatement: \{FieldToMatch: \{SingleHeader: \{Name: (\S+)\}\}, PositionalConstraint: (\w+), SearchString: !Ref (\w+)", t)
+        self.assertEqual({m for m in matches if m[2] == "SiteOrigin"}, {("origin", "EXACTLY", "SiteOrigin")})  # OutsideTest
+        matches = [m for m in matches if m[2] != "SiteOrigin"]
         self.assertEqual({m[2] for m in matches}, {"PreviousSiteKey", "SiteKey"})
         self.assertEqual(len(re.findall(r"SearchString: !Ref \w*SiteKey", t)), len(matches))
         for header, constraint, _ in matches:
             self.assertEqual(header, "x-vega-edge-key")
             self.assertEqual(constraint, "EXACTLY")
-
-    def test_no_rule_allows(self):
-        for rule in rules(waf()):
-            self.assertNotRegex(rule, r"\bAllow: \{")
 
 
 class AssociationTest(unittest.TestCase):
@@ -176,43 +184,92 @@ class AssociationTest(unittest.TestCase):
         self.assertIn("arn:aws:wafv2:us-east-1:", p)
         self.assertIn("HasWebAcl: !Not [!Equals [!Ref WebAclArn, '']]", API)
         self.assertIn("WebACLId: !If [HasWebAcl, !Ref WebAclArn, !Ref 'AWS::NoValue']", API)
-
-    def test_the_deploy_passes_the_web_acl(self):
-        self.assertRegex(DEPLOY, r'WebAclArn="\$web_acl"')
         self.assertIn("WebAclArn", waf().split("\nOutputs:")[1])
 
 
 class LimitTest(unittest.TestCase):
-    def test_the_api_limit_holds_many_pages(self):
-        t = waf()
-        limit = int(default(t, "ApiLimit"))
-        self.assertGreaterEqual(limit, 20 * PAGE_API_REQUESTS)
-        self.assertGreaterEqual(int(one(r"MinValue: (\d+)", parameter(t, "ApiLimit"), "ApiLimit min")), 4 * PAGE_API_REQUESTS)
-        self.assertGreater(int(default(t, "AllLimit")), limit)
-
     def test_rate_rules_by_address_over_five_minutes(self):
         t = waf()
-        statements = re.findall(r"RateBasedStatement:\n(.*?)\n {10,12}VisibilityConfig:", t, re.S)
-        self.assertGreaterEqual(len(statements), 5)
-        for s in statements:
-            if "CUSTOM_KEYS" in s:
+        rate_rules = [r for r in rules(t) if "RateBasedStatement:" in r]
+        self.assertGreaterEqual(len(rate_rules), 6)
+        for rule in rate_rules:
+            if "CUSTOM_KEYS" in rule:
                 continue  # PassLimitTest
-            self.assertIn("AggregateKeyType: IP", s)  # the viewer's address, not a header it writes
-            self.assertIn("EvaluationWindowSec: 300", s)
+            name = rule.splitlines()[0]
+            self.assertIn("AggregateKeyType: IP", rule, name)
+            self.assertIn("EvaluationWindowSec: 300", rule, name)
+            if name.startswith("vega-v2-api-"):
+                # Neither branch of HasSiteKey charges cached images to the API.
+                excluded = "NotStatement: {Statement: {ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/,"
+                self.assertEqual(rule.count(excluded), 2, name)
+
+    def test_a_crowd_behind_one_address_gets_through(self):
+        t = waf()
+        self.assertGreaterEqual(limit_of(t, "vega-v2-api-per-ip"), CROWD * VISIT_READS)
+        self.assertGreaterEqual(limit_of(t, "vega-v2-api-per-ip"), 100 * PAGE_API_REQUESTS)
+        self.assertGreaterEqual(limit_of(t, "vega-v2-all-per-ip"), CROWD * (VISIT_READS + VISIT_IMAGES))
+        self.assertGreaterEqual(limit_of(t, "vega-v2-heavy-per-ip"), CROWD * PAGE_WHOLE_READS)
+
+    def test_the_limits_are_not_parameters(self):
+        t = waf()
+        self.assertNotRegex(t, r"Limit: !")
+        self.assertNotRegex(t.split("\nRules:\n")[0], r"\n  \w+Limit:")
 
     def test_probes_bracket_the_limit_and_only_count(self):
         t = waf()
-        limit = int(default(t, "ApiLimit"))
+        limit = limit_of(t, "vega-v2-api-per-ip")
         probes = [r for r in rules(t) if r.startswith("vega-v2-api-probe-")]
         values = sorted(int(one(r"Limit: (\d+)", r, "probe limit")) for r in probes)
+        self.assertEqual([f"vega-v2-api-probe-{v}" for v in values], sorted((r.splitlines()[0] for r in probes), key=len))
         self.assertEqual(len(values), 2)
         self.assertLess(values[0], limit)
         self.assertGreater(values[1], limit)
         for r in probes:
             self.assertIn("Action: {Count: {}}", r)
 
-    def test_images_do_not_spend_the_api_limit(self):
-        self.assertRegex(waf(), r"SearchString: /data/")
+
+class OutsideTest(unittest.TestCase):
+    """What no page of the site sends: with the site's key set and without, the same three cases."""
+
+    def test_scripts_and_servers_keep_a_low_limit(self):
+        t = waf()
+        self.assertLessEqual(limit_of(t, "vega-v2-outside-per-ip"), 3000)
+        rule = rule_named(t, "vega-v2-outside-per-ip")
+        flat = " ".join(rule.split())
+        data = "{ByteMatchStatement: {FieldToMatch: {UriPath: {}}, PositionalConstraint: STARTS_WITH, SearchString: /data/, TextTransformations: [{Priority: 0, Type: NONE}]}}"
+        origin = "{ByteMatchStatement: {FieldToMatch: {SingleHeader: {Name: origin}}, PositionalConstraint: EXACTLY, SearchString: !Ref SiteOrigin, TextTransformations: [{Priority: 0, Type: NONE}]}}"
+        fetch = "{SizeConstraintStatement: {FieldToMatch: {SingleHeader: {Name: sec-fetch-site}}, ComparisonOperator: GT, Size: 0, TextTransformations: [{Priority: 0, Type: NONE}]}}"
+        read = f"- AndStatement: Statements: - NotStatement: {{Statement: {data}}} - NotStatement: {{Statement: {origin}}}"
+        image = f"- AndStatement: Statements: - {data} - NotStatement: {{Statement: {fetch}}}"
+        lists = re.findall(r"OrStatement: Statements: - AsnMatchStatement: \{AsnList: \[([\d, ]+)\]\} " + re.escape(f"{read} {image}"), flat)
+        self.assertEqual(len(lists), 2, "with the site's key and without")
+        self.assertEqual(lists[0], lists[1])
+        asns = [int(n) for n in lists[0].split(",")]
+        self.assertEqual(len(asns), len(set(asns)))
+        self.assertLessEqual(len(asns), 100)  # AWS WAF's most in one statement
+        self.assertFalse(PEOPLE_ASNS & set(asns))
+        self.assertTrue({16509, 14618, 396982, 8075, 16276, 24940, 14061} <= set(asns))
+
+    def test_the_sites_server_is_not_outside(self):
+        rule = " ".join(rule_named(waf(), "vega-v2-outside-per-ip").split())
+        self.assertIn("ScopeDownStatement: !If - HasSiteKey # SiteKeyExempt - AndStatement: Statements: - NotStatement: Statement: !If - HasPreviousSiteKey", rule)
+
+    def test_the_sites_address_comes_from_the_deploy(self):
+        self.assertEqual(default(waf(), "SiteOrigin"), "https://app.agonetic.com")
+        deploy = (AWS / "deploy.sh").read_text()
+        self.assertIn('site_origin=$(ssm_value /vega/v2/site-origins); site_origin=${site_origin%%,*}', deploy)
+        self.assertIn('${site_origin:+SiteOrigin="$site_origin"}', deploy)
+
+
+class HeavyReadTest(unittest.TestCase):
+    def test_whole_selections_have_a_limit_of_their_own(self):
+        t = waf()
+        rule = next((r for r in rules(t) if r.startswith("vega-v2-heavy-per-ip\n")), None)
+        self.assertTrue(rule, "no rule for the whole selections")
+        # Decoded first: %77hole=1 is the same read.
+        match = "ByteMatchStatement: {FieldToMatch: {QueryString: {}}, PositionalConstraint: CONTAINS, SearchString: whole=, TextTransformations: [{Priority: 0, Type: URL_DECODE}]}"
+        self.assertEqual(rule.count(match), 2, "with the site's key and without")
+        self.assertLess(limit_of(t, "vega-v2-heavy-per-ip"), limit_of(t, "vega-v2-api-per-ip") / 10)
 
 
 class PassLimitTest(unittest.TestCase):
@@ -225,7 +282,7 @@ class PassLimitTest(unittest.TestCase):
         # The window of the rule is the window of a pass.
         window = one(r"PASS_WINDOW = (\d+);", (ROOT / "backend/account/src/pass.mjs").read_text(), "PASS_WINDOW")
         self.assertIn(f"EvaluationWindowSec: {window}\n", rule)
-        self.assertGreaterEqual(int(default(t, "PassLimit")), 20 * 25)
+        self.assertGreaterEqual(limit_of(t, "vega-v2-api-per-pass"), 20 * 25)
 
 
 class VisibilityTest(unittest.TestCase):
@@ -249,29 +306,8 @@ class PermissionsTest(unittest.TestCase):
         self.assertIn(":wafv2:us-east-1:${AWS::AccountId}:global/webacl/vega-v2-*/*", block)
         self.assertNotIn("wafv2:*", block)
 
-    def test_deploy_role_deploys_the_waf_stack_in_us_east_1(self):
-        block = one(r"\n              # BEGIN VI-35 waf stack.*?\n(.*?)\n              # END VI-35 waf stack", ROLES, "deploy role WAF block")
-        self.assertIn(":cloudformation:us-east-1:${AWS::AccountId}:stack/vega-v2-waf/*", block)
-
     def test_ci_lints_it_in_its_region(self):
         self.assertIn("cfn-lint --regions us-east-1 -- infra/aws/waf.yaml", CI)
-
-
-if yaml is not None:
-    class _CfnYaml11Loader(yaml.SafeLoader):
-        """PyYAML SafeLoader (YAML 1.1, matching AWS CloudFormation) with CFN short intrinsic tags."""
-
-
-    for _tag in ("!Ref", "!Condition", "!GetAtt", "!Sub", "!Not", "!Equals", "!And", "!Or", "!If"):
-        def _make_ctor(tag_name):
-            def _ctor(loader, node):
-                if isinstance(node, yaml.ScalarNode):
-                    return {tag_name: loader.construct_scalar(node)}
-                if isinstance(node, yaml.SequenceNode):
-                    return {tag_name: loader.construct_sequence(node)}
-                return {tag_name: loader.construct_mapping(node)}
-            return _ctor
-        _CfnYaml11Loader.add_constructor(_tag, _make_ctor(_tag))
 
 
 class ProbeRulesTest(unittest.TestCase):
@@ -284,58 +320,29 @@ class ProbeRulesTest(unittest.TestCase):
         self.assertIn("AllowedValues: ['auto', 'on', 'off']", p)
         conds = t.split("\nConditions:\n", 1)[1].split("\nResources:\n", 1)[0]
         include = one(r"\n  IncludeProbes:(.*?)(?=\n  \w+:|\Z)", "\n" + conds, "IncludeProbes condition")
-        self.assertIn("!Equals [!Ref ProbeRules, 'on']", include)
+        self.assertTrue(include.strip().startswith("!Or\n    - !Equals [!Ref ProbeRules, 'on']"))
         self.assertIn("!Equals [!Ref ProbeRules, auto]", include)
         self.assertIn("!Not [!Condition Blocking]", include)
         # Both probe rules must be wrapped in !If [IncludeProbes, ..., !Ref 'AWS::NoValue'];
-        # the two enforcement rules (vega-v2-api-per-ip, vega-v2-all-per-ip) stay unconditional.
+        # the enforcement rules by address stay unconditional.
         rules_body = one(r"\n      Rules:\n(.*?)\n      VisibilityConfig:", t, "web ACL rules")
-        for probe in ("vega-v2-api-probe-500", "vega-v2-api-probe-3000"):
+        for probe in ("vega-v2-api-probe-500", "vega-v2-api-probe-20000"):
             self.assertRegex(
                 rules_body,
                 rf"(?s)- !If\n\s+- IncludeProbes\n\s+- Name: {re.escape(probe)}\n.*?\n\s+- !Ref 'AWS::NoValue'",
                 f"{probe} must be conditional on IncludeProbes",
             )
-        for enforce in ("vega-v2-api-per-ip", "vega-v2-all-per-ip"):
+        for enforce in ("vega-v2-api-per-ip", "vega-v2-all-per-ip", "vega-v2-outside-per-ip"):
             self.assertIn(f"\n        - Name: {enforce}\n", rules_body, f"{enforce} must stay unconditional")
         outputs = t.split("\nOutputs:\n", 1)[1]
         self.assertIn("ProbeRules: {Value: !If [IncludeProbes, 'on', 'off']}", outputs)
-
-    def test_C7_yaml11_parses_probe_rules_values_as_strings_not_booleans(self):
-        """CloudFormation uses YAML 1.1: unquoted on/off become booleans True/False and fail validation."""
-        t = waf()
-        # Dependency-free guard (runs in every CI shard without PyYAML):
-        # no unquoted YAML 1.1 boolean word (on/off/yes/no) inside AllowedValues, !Equals, or !If.
+        # No unquoted YAML 1.1 boolean word (on/off/yes/no) inside AllowedValues, !Equals, or !If.
         for pattern, label in (
             (r"AllowedValues:\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "AllowedValues"),
             (r"!Equals\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "!Equals"),
             (r"!If\s*\[[^\]]*(?<![\'\"])\b(?:on|off|yes|no)\b(?![\'\"])", "!If"),
         ):
             self.assertNotRegex(t, pattern, f"Unquoted YAML 1.1 boolean word in {label} of infra/aws/waf.yaml")
-
-        if yaml is not None:
-            parsed = yaml.load(t, Loader=_CfnYaml11Loader)
-            allowed = parsed["Parameters"]["ProbeRules"]["AllowedValues"]
-            self.assertEqual(allowed, ["auto", "on", "off"])
-            self.assertTrue(all(type(v) is str for v in allowed), f"YAML 1.1 coerced AllowedValues: {allowed!r}")
-
-            include_branches = parsed["Conditions"]["IncludeProbes"]["!Or"]
-            on_branch = include_branches[0]["!Equals"]
-            self.assertEqual(on_branch[1], "on")
-            self.assertIs(type(on_branch[1]), str, f"YAML 1.1 coerced IncludeProbes literal: {on_branch!r}")
-
-            output_if = parsed["Outputs"]["ProbeRules"]["Value"]["!If"]
-            self.assertEqual(output_if[1:], ["on", "off"])
-            self.assertTrue(
-                all(type(v) is str for v in output_if[1:]),
-                f"YAML 1.1 coerced Outputs.ProbeRules values: {output_if!r}",
-            )
-
-    def test_C7_deploy_passes_waf_probes_when_set_and_guards_non_api(self):
-        self.assertIn('WAF_PROBES', DEPLOY)
-        self.assertIn('ProbeRules="$WAF_PROBES"', DEPLOY)
-        self.assertRegex(DEPLOY, r'\[ "\$COMPONENTS" != api \] && \[ -n "\$\{WAF_PROBES:-\}" \]')
-        self.assertNotRegex(DEPLOY, r"Mode=Block")
 
 
 if __name__ == "__main__":

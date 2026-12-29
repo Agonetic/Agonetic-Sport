@@ -7,7 +7,7 @@ export const SPLIT_LEAGUES = Object.freeze({
   // Cyprus: a double round-robin, then the first six and the others apart.
   l_v0000286: { meetings: 2, stages: ["regular", "playoffs"], groups: ["Championship Round", "Relegation Round"] },
   // Malta: an opening and a closing round, each a single round-robin and then two groups of six. Before 2024/25, a double round-robin.
-  l_v0000310: { meetings: 1, halves: ["apertura", "clausura"], groups: ["Championship Round", "Relegation Round"] },
+  l_v0000310: { meetings: 1, halvesFrom: 2024, halves: ["apertura", "clausura"], groups: ["Championship Round", "Relegation Round"] },
   // New Zealand: regional leagues, then the national championship, a single round-robin and its final.
   l_v0000314: { meetings: 1, championship: true },
 });
@@ -17,6 +17,14 @@ export const clubsOf = (matches) => new Map(matches.flatMap((m) => [[m.home.id, 
 export const settled = (m) => (m.status === "finished" || m.status === "awarded") && Number.isInteger(m.home.score) && Number.isInteger(m.away.score);
 
 const byDifference = (a, b) => b.difference - a.difference || b.goalsFor - a.goalsFor;
+
+/** Points, goal difference and goals in the mini-league of all the clubs level on points. */
+export function byMeetings(a, b, rows, matches) {
+  const level = new Map([...rows].filter(([, row]) => row.points === a.points));
+  const mini = ranked(matches.filter((m) => level.has(m.home.id) && level.has(m.away.id)), level);
+  const [x, y] = [a, b].map((row) => mini.find((r) => r.id === row.id));
+  return y.points - x.points || byDifference(x, y);
+}
 
 /** The rows of the clubs of `among` over `matches`, ranked by points, goal difference and goals, from `first`. `more`: points to add to a row. */
 export function ranked(matches, among, first = 1, more = () => 0, tie = byDifference) {
@@ -40,14 +48,19 @@ export function ranked(matches, among, first = 1, more = () => 0, tie = byDiffer
     .map((row, n) => ({ ...row, position: first + n }));
 }
 
-/** The first `meetings` matches of every pair, null when the calendar does not hold them all. `size`: how many clubs there are. */
+/** A phase is a prefix of the calendar. Do not fetch a missing leg from the following phase. */
 export function roundRobin(matches, meetings, size = clubsOf(matches).size) {
-  const met = new Map(), phase = matches.filter((m) => {
-    const key = pairOf(m), n = met.get(key) ?? 0;
-    met.set(key, n + 1);
-    return n < meetings;
-  });
-  return phase.length === (meetings * size * (size - 1)) / 2 ? phase : null;
+  const count = (meetings * size * (size - 1)) / 2;
+  if (size < 2 || matches.length < count) return null;
+  const phase = matches.slice(0, count), visits = new Map(), pairs = new Map();
+  for (const m of phase) {
+    if (m.home.id === m.away.id) return null;
+    const key = pairOf(m), at = m.home.id + "|" + m.away.id;
+    pairs.set(key, (pairs.get(key) ?? 0) + 1);
+    visits.set(at, (visits.get(at) ?? 0) + 1);
+    if (pairs.get(key) > meetings || visits.get(at) > Math.ceil(meetings / 2)) return null;
+  }
+  return clubsOf(phase).size === size ? phase : null;
 }
 
 /** The matches that follow a round-robin while each club stays in its group: until a pair meets again or two groups meet. */
@@ -83,16 +96,16 @@ function championship(matches, meetings, halves = false) {
   return { clubs, first, second: whole ? phase : [], groups: whole ? groups : [], rest: whole ? rest.slice(phase.length) : rest };
 }
 
-function tablesOf({ clubs, first, second, groups }, names, stage, regular) {
+function tablesOf({ clubs, first, second, groups }, names, stage, regular, tie) {
   const table = (name, rows, of) => ({ name, rows, ...(of && { stage: of }) });
-  const whole = ranked(first, clubs);
+  const whole = ranked(first, clubs, 1, undefined, tie);
   if (!groups.length || !second.some(settled)) return [table("", whole, regular ?? stage)];
   // The group of the leader first; the places go on from one group to the next.
   const place = new Map(whole.map((row) => [row.id, row.position]));
   const ordered = [...groups].sort((a, b) => Math.min(...a.map((id) => place.get(id))) - Math.min(...b.map((id) => place.get(id))));
   let from = 1;
   const split = ordered.map((ids, n) => {
-    const rows = ranked([...first, ...second], new Map(ids.map((id) => [id, clubs.get(id)])), from);
+    const rows = ranked([...first, ...second], new Map(ids.map((id) => [id, clubs.get(id)])), from, undefined, tie);
     from += rows.length;
     return table(names[n], rows, stage);
   });
@@ -104,7 +117,7 @@ function tablesOf({ clubs, first, second, groups }, names, stage, regular) {
  * follow the known format, or when a result is missing for more than a week (nothing is then shown). `matches`: [{day, status,
  * home: {id, name, imageUrl, score}, away}], `today`: "2026-12-24".
  */
-export function splitTables(league, matches, today) {
+export function splitTables(league, matches, today, season) {
   const format = SPLIT_LEAGUES[league];
   if (!format) return null;
   const played = matches.filter((m) => m.status !== "canceled").sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id)));
@@ -126,11 +139,27 @@ export function splitTables(league, matches, today) {
     const found = championship(played, format.meetings);
     return found && tablesOf(found, format.groups, format.stages[1], format.stages[0]);
   }
+  const year = Number(String(season || played[0].day).slice(0, 4));
+  if (year < format.halvesFrom) {
+    // The old Maltese league had a home and return leg. Twelve clubs also
+    // played one full round in two groups. A European decider contributes no points.
+    if (!played.every(settled)) return null;
+    const league = championship(played, 2);
+    if (!league) return null;
+    if (league.clubs.size === 12) {
+      if (league.groups.length !== 2 || league.groups.some((g) => g.length !== 6) ||
+          league.groups.some((g) => !roundRobin(league.second.filter((m) => g.includes(m.home.id)), 1, g.length))) return null;
+    } else {
+      // With no round labels an isolated extra tie after the final matchday can replace
+      // a missing home leg, including its venue. Hold that ambiguous history.
+      const last = league.first.at(-1), previous = league.first.at(-2);
+      if (!last.round && previous && Date.parse(last.day) - Date.parse(previous.day) > 7 * 86400000) return null;
+      if (league.groups.length || league.rest.length > 1) return null;
+    }
+    return tablesOf(league, format.groups, "playoffs", "regular", byMeetings);
+  }
   const opening = championship(played, format.meetings, true);
   if (!opening) return null;
-  // Every pair met again before any group was drawn: that season had no halves.
-  const double = !opening.groups.length && championship(played, 2 * format.meetings);
-  if (double) return tablesOf(double, format.groups, "playoffs", "regular");
   const closing = opening.groups.length && opening.rest.some(settled) ? championship(opening.rest, format.meetings, true) : null;
   if (opening.rest.some(settled) && opening.groups.length && !closing) return null;
   return [...(closing ? tablesOf(closing, format.groups, format.halves[1]) : []), ...tablesOf(opening, format.groups, format.halves[0])];

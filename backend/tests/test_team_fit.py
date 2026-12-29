@@ -47,8 +47,7 @@ class ShareTest(unittest.TestCase):
     def test_his_total_over_the_team_total_spread_over_his_minutes(self):
         # Two matches: 10 of the team's 50 passes in 90 minutes, 6 of 40 in 45 minutes.
         self.assertAlmostEqual(team_fit.share(16, 50 * 1 + 40 * 0.5), 16 / 70)
-
-    def test_a_team_total_of_zero_leaves_it_unknown(self):
+        # A nonpositive or unknown team denominator makes that same share unknown.
         self.assertIsNone(team_fit.share(0, 0))
         self.assertIsNone(team_fit.share(None, 10))
 

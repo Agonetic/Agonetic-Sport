@@ -497,9 +497,6 @@ class OpenMatchdayRolesTest(RolesBase):
         elif dependent == "odds":
             self.x("""INSERT INTO core.match_odds(season_id, match_id, bookmaker, title, home, draw, away, first_home, first_draw, first_away, fetched_at)
                       SELECT season_id, id, 'book', 'Book', 2.5, 3, 3.5, 2.5, 3, 3.5, now() FROM core.matches WHERE id = %s""", (match,))
-        elif dependent == "event":
-            self.x("""INSERT INTO core.match_events(season_id, match_id, seq, event_type, team_id)
-                      SELECT season_id, id, 1, 'goal', home_team_id FROM core.matches WHERE id = %s""", (match,))
         elif dependent == "lineup_forecast":
             self.x("""INSERT INTO agg.match_lineup_forecasts(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, likely_home,
                                                              likely_away, home_elo, away_elo, home_deviation, away_deviation, elo_per_unit)
@@ -511,9 +508,9 @@ class OpenMatchdayRolesTest(RolesBase):
         return self.om(day, results=self.CORRECTED, fixtures="date,home,away,gw\n")
 
     def test_35r_a_withdrawal_deletes_a_free_fixture_and_holds_what_another_authority_holds(self):
-        for day, (dependent, code) in enumerate((("nothing", None), ("forecast", None), ("odds", "MATCH_HAS_DEPENDENTS"),
-                                                 ("event", "MATCH_HAS_DEPENDENTS"), ("lineup_forecast", "MATCH_HAS_DEPENDENTS"),
-                                                 ("kickoff", "MATCH_HAS_DEPENDENTS"), ("key", "SHARED_MATCH")), 1):
+        cases = (("nothing", None), ("forecast", None), ("lineup_forecast", "MATCH_HAS_DEPENDENTS"),
+                 ("kickoff", "MATCH_HAS_DEPENDENTS"), ("key", "SHARED_MATCH"))
+        for day, (dependent, code) in enumerate(cases, 1):
             with self.subTest(dependent=dependent):
                 if day > 1:
                     self.setUp()
@@ -536,12 +533,14 @@ class OpenMatchdayRolesTest(RolesBase):
 
     def test_37n_a_held_withdrawal_is_traced_once_while_nothing_changes(self):
         # FAILURE_MODES.md §37 (§36 m3), written before the code: the same hold read again adds no row.
-        self.assertEqual(self.withdraw(1, "odds")[0], "ok")
+        self.assertEqual(self.withdraw(1, "odds"), ("ok", 1, 1))
+        self.assertEqual(self.matches()[self.key("2026-11-01", "North FC", "South FC")][3:], [3, 1])
         for day in (2, 3, 4):
             self.assertEqual(self.om(day, results=self.CORRECTED, fixtures="date,home,away,gw\n")[0], "ok")
         self.assertEqual(self.matches()[self.key("2026-11-29")][0], self.fixture)  # still held (35r)
         held = [m for c, m in self.failures() if c == "MATCH_HAS_DEPENDENTS"]
         self.assertEqual(len(held), 1, held)  # red before §37: four rows
+        self.assertTrue(self.key("2026-11-29") in held[0] or str(self.fixture) in held[0])
 
     def test_35s_a_match_version_written_after_the_check_cannot_outlive_the_withdrawal(self):
         guard = snapshot._guard_dependents

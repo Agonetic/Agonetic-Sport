@@ -58,6 +58,7 @@ export const CAPABILITIES = {
   playedClub: true, // /api/read/club: played=1 (GH #394)
   clubPreview: true, // /api/read/club: detail=preview (GH #394)
   navSeasonFixtures: true, // /api/fixtures/season: detail=nav (GH #394)
+  matchPage: true, // /api/matches/{id}/page: what the page of a finished match reads, in one answer
   europePoolSummary: true, // /api/clubs/europe/summary (GH #394)
   playerCohortFilters: true, // /api/read/players: minTotalMinutes, teams (GH #394)
   playerScoreMin: true, // /api/read/players: smin (GH #441)

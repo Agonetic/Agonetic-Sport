@@ -2,6 +2,7 @@
 // forecast is made of, and what one result changes. They read published data only and run in
 // the browser. Failure modes: tests/analysis-models.test.mjs.
 import { ELO_HOME, rates, scoreGrid } from "../../../shared/inplay.js";
+import clubProjections from "../../../shared/club-projections.json" with { type: "json" };
 
 const finite = Number.isFinite;
 const share = (p) => finite(p) && p >= 0 && p <= 1;
@@ -172,10 +173,8 @@ class Draws {
   }
 }
 
-/** A club's level still unknown at the start of a season, in Elo points. With it the replays
- * stay within 2.5 points of the published title odds (five leagues, 22 December 2026); the
- * pages move them onto the published ones (anchored). */
-const LEVEL_SPREAD = 90;
+/** The published club projection's season uncertainty, before scaling by matches left. */
+const LEVEL_SPREAD = clubProjections.eloSpread;
 /** Goals per 400 Elo points, in the logarithm: the slope over all leagues. One league's own
  * slope (fitRates) moves too much with its clubs to spread a season. */
 const LEVEL_SLOPE = 0.655;

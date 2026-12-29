@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
+import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 import { preparePlayerMatches } from "../dashboard/frontend/src/server/player-matches-bootstrap.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
@@ -103,6 +104,7 @@ const prepared = (data = read(), season = SEASON) => async (kind, search) => {
   assert.equal(kind, "player");
   assert.equal(search.get("season"), SEASON);
   return {
+    resourceTimes: { "compact-actor:player:x": NOW },
     now: NOW, createdAt: NOW - 1000, state: { season },
     resources: { manifest, ...(data && { "compact-actor:player:x": data }), "player-record:x": { id: ID } },
   };
@@ -208,4 +210,60 @@ test("PM10 only the page that brings its list holds back the layout's catalogue:
   for (const address of ["/joueurs/matchs", "/loc/fr/joueurs/matchs"])
     assert.equal(await layoutWaits(address, ["joueurs", "matchs"]), false, address);
   assert.equal(await layoutWaits("/clubs", ["clubs"]), true);
+});
+
+const HOUR = 3600_000;
+const matchQuery = { id: ID, season: SEASON };
+const matchKey = playerMatchesKey(ID, SEASON);
+const failed = { loading: false, error: "HTTP 503", retry() {} };
+async function built({ actor = 0, catalogue = 0, second, headers } = {}) {
+  const fetchJson = async (path, options) => {
+    if (path.startsWith("/api/dashboard/manifest")) {
+      if (catalogue) options.onKept(NOW - catalogue * HOUR);
+      return { ...manifest, competitions: [], capabilities: { compactReads: { player: true }, actorSummary: true } };
+    }
+    if (path === "/api/players/" + ID) return { data: { id: ID, name: "Le Gardien" } };
+    if (!path.startsWith("/api/read/player")) return null;
+    const tail = new URL(path, "https://api.test").searchParams.has("page");
+    const hours = tail ? second : actor;
+    if (hours) options.onKept(NOW - hours * HOUR);
+    if (headers) options.onHeaders?.(new Headers(headers));
+    const data = read(second == null ? matches : tail ? matches.slice(1) : matches.slice(0, 1));
+    return { data, meta: data.meta, pagination: { pages: second == null ? 1 : 2 } };
+  };
+  return preparePlayerMatches(ask(matchQuery), (kind, query) => prepareEntityBootstrap(kind, query, fetchJson, NOW));
+}
+
+test("PM8 rebuilding the page after an outage cannot give an old match list a new day", async () => {
+  for (const [actor, elapsed, count] of [[49, 0, 0], [25, 0, 0], [0, 25, 0], [0, 0, 3], [23, .5, 3], [23, 1.5, 0]]) {
+    const made = await built({ actor });
+    const data = made.resources[matchKey], until = made.resourceUntil[matchKey];
+    const html = draw(matchQuery, { data, until, now: NOW + elapsed * HOUR, code: true, answer: failed });
+    assert.equal(rows(html), count, JSON.stringify({ actor, elapsed }));
+    assert.equal(html.includes('role="alert"'), count === 0);
+    assert.equal(until, NOW + (24 - actor) * HOUR);
+  }
+});
+
+test("PM8 the oldest season page counts independently of older catalogue or profile answers", async () => {
+  for (const [args, hours] of [[{ actor: 2, second: 49 }, 49], [{ actor: 25, second: 4 }, 25],
+    [{ catalogue: 49 }, 0], [{ actor: 4, catalogue: 49 }, 4], [{ headers: { age: String(27 * 3600) } }, 27],
+    [{ headers: { date: new Date(NOW - 32 * HOUR).toUTCString(), age: "10" } }, 32]]) {
+    const made = await built(args);
+    assert.equal(made.resources[matchKey].appearances.length, 3);
+    assert.equal(made.resourceUntil[matchKey], NOW + (24 - hours) * HOUR);
+    assert.equal(made.resourceTimes?.[matchKey], NOW - hours * HOUR);
+  }
+});
+
+test("PM8 use the old page time if no season timestamp survived and prefer a successful new read", async () => {
+  const made = await preparePlayerMatches(ask(matchQuery), async (...args) => ({
+    ...await prepared()(...args), createdAt: NOW - 49 * HOUR, resourceTimes: {},
+  }));
+  const until = made.resourceUntil[matchKey];
+  const answer = { loading: false, value: [{ data: read(matches.slice(0, 1)), season: SEASON }] };
+  const html = draw(matchQuery, { code: true, until, answer });
+  assert.equal(rows(html), 1);
+  assert.doesNotMatch(html, /role="alert"/);
+  assert.equal(until, NOW - 25 * HOUR);
 });

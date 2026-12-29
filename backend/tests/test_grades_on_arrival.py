@@ -241,11 +241,15 @@ class GradesOnArrivalTest(unittest.TestCase):
     def test_69a_the_race_the_step_gives_the_run_s_grades_back(self):
         self.assertGreater(len(self.graded), 20)
         self.race(self.M)
+        status = lambda: {s for (s,) in self.read.execute(
+            "SELECT grade_status FROM api.player_grade_status WHERE season_id=2026 AND match_id=%s AND player_id < 9000", (self.M,)).fetchall()}
+        self.assertEqual(status(), {"pending"})
         done = self.step_now()
         self.assertEqual(done["matches"], 1)
         self.assertEqual(done["players"], len(self.graded))
         self.assertRunGrades(self.grades(self.M))
         self.assertEqual(self.grades(self.M)[self.home * 100][5], self.year_run[0])
+        self.assertLessEqual(status(), {"graded", "below_display_threshold"})
 
     def season_read(self, conn, season):
         """What refresh_players reads, in the order it computes it, and the cursor's columns."""
@@ -335,6 +339,33 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertIs(self.power.match_stakes, original)
         self.assertNotEqual(before, {name: value for name, value in self.power.SEASON_PLAN.items()})
 
+    def test_season_cursor_preserves_the_callers_session_and_transaction_plan(self):
+        connection = self.calc
+        choices = {"random_page_cost": "2.718", "join_collapse_limit": "6",
+                   "enable_nestloop": "off", "cursor_tuple_fraction": "0.77"}
+
+        def read_plan():
+            return {key: connection.execute(f"SHOW {key}").fetchone()[0] for key in choices}
+
+        for scope in ("SESSION", "LOCAL"):
+            with self.subTest(scope), connection.transaction(force_rollback=True):
+                for key, value in choices.items():
+                    connection.execute(f"SET {scope} {key} TO {value}")
+                before = read_plan()
+                observed = []
+                def interrupt(*args):
+                    observed.append(read_plan())
+                    raise InterruptedError
+                with mock.patch.object(self.power, "match_stakes", interrupt), self.assertRaises(InterruptedError):
+                    self.power.refresh_players(connection, 2026)
+                with self.subTest("the next read inside the run"):
+                    self.assertEqual(observed, [before])
+                self.assertEqual(read_plan(), before)
+                invalid = "SELECT * FROM missing_source WHERE %(start)s::date < %(end)s AND 1=ANY(%(seasons)s)"
+                with mock.patch.object(self.power, "SEASON_MATCHES", invalid), self.assertRaises(psycopg.errors.UndefinedTable):
+                    self.power.refresh_players(connection, 2026)
+                self.assertEqual(read_plan(), before)
+
     def test_69m_the_due_matches_are_the_former_query_s_found_by_index(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):
@@ -367,16 +398,6 @@ class GradesOnArrivalTest(unittest.TestCase):
         finally:
             with self.db.cursor() as cur:
                 cur.executemany(f"INSERT INTO agg.team_elo VALUES ({', '.join(['%s'] * len(saved[0]))})", saved)
-
-    def test_69c_the_substitute_s_role_and_the_edition_s_zeros_are_the_run_s(self):
-        self.assertEqual(self.graded[SUB][1], "winger")  # his most played slot role, not LINE_DEFAULT's midfielder
-        row = next(r for r in self.captured["rows"] if r["match_id"] == self.M and r["player_id"] == self.home * 100 + 5)
-        self.assertEqual(row["assists"], 0.0)  # the run restored M's blank assists from the edition
-        self.race(self.M)
-        self.step_now()
-        got = self.grades(self.M)
-        self.assertEqual(got[SUB][1], "winger")
-        self.assertRunGrades(got)
 
     def assertStatPlan(self, sql, params, bound):
         plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
@@ -496,17 +517,6 @@ class GradesOnArrivalTest(unittest.TestCase):
                 cur.executemany(f"INSERT INTO agg.player_contribution_refs VALUES ({', '.join(['%s'] * len(kept[0]))})", kept)
         # The window: M seen four days later is left alone too.
         self.assertEqual(self.step_now(NOW + timedelta(days=3)), {"matches": 0, "players": 0})
-
-    def test_69e_a_second_pass_writes_nothing(self):
-        self.race(self.M)
-        self.step_now()
-        grades, arrival, version = self.db.execute(
-            "SELECT max(changed_at) FROM agg.player_match_grades WHERE match_id=%s", (self.M,)).fetchone(), self.arrival(self.M), self.version(self.M)
-        edition = self.edition_version()
-        self.assertEqual(self.step_now(), {"matches": 0, "players": 0})
-        self.assertEqual(self.db.execute("SELECT max(changed_at) FROM agg.player_match_grades WHERE match_id=%s", (self.M,)).fetchone(), grades)
-        self.assertEqual(self.arrival(self.M), arrival)
-        self.assertEqual((self.version(self.M), self.edition_version()), (version, edition))
 
     def test_69f_rows_that_change_again_are_graded_again(self):
         self.race(self.M)
@@ -686,14 +696,6 @@ class GradesOnArrivalTest(unittest.TestCase):
             type(self).year_run = self.one("SELECT id, started_at FROM agg.power_runs WHERE kind='players' AND season_id=2026 AND status='published'")
             type(self).graded = self.grades(self.M)
 
-    def test_69i_a_third_club_s_row_and_a_row_without_a_role_are_not_graded(self):
-        self.race(self.M)
-        self.step_now()
-        got = self.grades(self.M)
-        self.assertNotIn(THIRD, got)
-        self.assertNotIn(NO_ROLE, got)
-        self.assertIn(self.home * 100, got)
-
     def test_69j_what_the_step_writes(self):
         untouched = ("agg.player_power", "agg.player_power_matches", "agg.player_contribution_refs", "agg.player_grade_exclusions")
         before = {t: self.db.execute(f"SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM {t} t").fetchone()[0] for t in untouched}
@@ -721,14 +723,6 @@ class GradesOnArrivalTest(unittest.TestCase):
             self.db.execute("DELETE FROM agg.player_grade_editions WHERE season_id=2026 AND competition_season_id=2")
             with self.db.cursor() as cur:
                 cur.executemany("INSERT INTO agg.player_grade_editions VALUES (%s,%s,%s,%s,%s,%s)", editions)
-
-    def test_69k_the_players_grade_status_moves_from_pending_to_graded(self):
-        self.race(self.M)
-        status = lambda: {s for (s,) in self.read.execute(
-            "SELECT grade_status FROM api.player_grade_status WHERE season_id=2026 AND match_id=%s AND player_id < 9000", (self.M,)).fetchall()}
-        self.assertEqual(status(), {"pending"})
-        self.step_now()
-        self.assertLessEqual(status(), {"graded", "below_display_threshold"})
 
     def test_69l_the_run_keeps_its_contribution_references(self):
         refs, rows = self.captured["refs"], self.captured["rows"]

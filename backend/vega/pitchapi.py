@@ -714,10 +714,7 @@ class PitchClient:
             },
         )
         if self._transport == self._request:
-            try:
-                tr_res = self._request(req_obj, timeout, wall_clock=wall)
-            except TypeError:
-                tr_res = self._request(req_obj, timeout)
+            tr_res = self._request(req_obj, timeout, wall_clock=wall)
         else:
             tr_res = self._transport(req_obj, timeout)
         # The body can finish after a forecasting cutoff even when the

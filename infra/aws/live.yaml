@@ -112,6 +112,21 @@ Resources:
       Name: live
       PublishAuthModes: [{AuthType: AWS_IAM}]
       SubscribeAuthModes: [{AuthType: API_KEY}]
+      # The key is public, and every message delivered is billed: a subscription names one match, never
+      # /live/* (28 December 2026: one connection could receive every match). The spend guard
+      # (guard.yaml) rewrites the BROADCAST line to stop the broadcast, then to resume it.
+      CodeHandlers: |
+        import { util } from '@aws-appsync/utils';
+        const BROADCAST = true;
+        export function onPublish(ctx) {
+          return BROADCAST ? ctx.events : [];
+        }
+        export function onSubscribe(ctx) {
+          const path = ctx.info.channel.path;
+          if (!path.startsWith('/live/match/m-') || path.includes('*') || path.split('/').length !== 4) {
+            util.unauthorized();
+          }
+        }
   BrowserKey:
     Type: AWS::AppSync::ApiKey
     Properties:

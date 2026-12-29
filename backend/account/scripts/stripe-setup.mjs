@@ -8,10 +8,10 @@
  * The key is read from the environment and never written; the webhook's secret, which Stripe gives once, goes to a file
  * only its owner can read, made before Stripe is asked. Tests: test/stripe.test.mjs, P1 and P2.
  */
-import { closeSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, rmSync, writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { PRICES } from "../../../dashboard/shared/plan-access.js";
-import { BILLING_EVENTS, encodeForm, STRIPE_VERSION } from "../src/stripe.mjs";
+import { BILLING_EVENTS, encodeForm, STRIPE_VERSION, stripeList } from "../src/stripe.mjs";
 import { WEBHOOK } from "../src/front.mjs";
 
 const NAMES = { plus: "Agonetic Sport Plus", pro: "Agonetic Sport Pro" };
@@ -37,7 +37,7 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
     if (!response.ok) throw new Error(`Stripe refused ${method} ${path}: ${body.error?.message ?? response.status}`);
     return body;
   }
-  const list = async (path, params) => (await call("GET", path, { limit: 100, ...params })).data;
+  const list = (path, params) => stripeList(call, path, params);
 
   const products = await list("products", { active: true });
   const sold = [], prices = {};
@@ -105,6 +105,8 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
     return { prices, webhookSecret: null };
   }
   const { secret } = await call("POST", "webhook_endpoints", { url, enabled_events: EVENTS, api_version: STRIPE_VERSION, description: DESCRIPTION });
+  if (typeof secret !== "string" || !/^whsec_[A-Za-z0-9_]+$/.test(secret))
+    throw new Error("Webhook created without a usable signing secret. Recover it in Stripe before using this destination.");
   say(`webhook created: ${url}`);
   return { prices, webhookSecret: secret };
 }
@@ -125,7 +127,21 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     let webhookSecret = null;
     try {
       ({ webhookSecret } = await setUpStripe({ secretKey: process.env.STRIPE_SECRET_KEY, accountApi }));
-      if (webhookSecret) writeSync(kept, webhookSecret);
+      if (webhookSecret) {
+        // A short write is permitted even on an already-open file. The webhook now
+        // exists. Keep the reservation on failure and never report a partial file as saved.
+        try {
+          // The validated signing secret is ASCII, so one byte is one character.
+          for (let offset = 0; offset < webhookSecret.length;) {
+            const n = writeSync(kept, webhookSecret.slice(offset));
+            if (!n) throw new Error("no progress");
+            offset += n;
+          }
+          fsyncSync(kept);
+        } catch {
+          throw new Error("Webhook created but the file could not be saved in full. Recover the signing secret in Stripe before using this destination.");
+        }
+      }
     } finally {
       closeSync(kept);
       if (!webhookSecret) rmSync(file);

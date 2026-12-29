@@ -9,6 +9,7 @@ const details = [];
 const stubs = {
   "./ClubScoutUI.jsx": { clubStyles: {} },
   react: React,
+  "../services/player-cohort.js": await src("services/player-cohort.js"),
   "../services/scouting.js": {
     ...scouting,
     roleAssessments(profile, cohorts) {

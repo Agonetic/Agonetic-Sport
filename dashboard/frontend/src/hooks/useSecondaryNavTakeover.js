@@ -5,6 +5,7 @@ import {
   createSecondaryNavState,
   stepSecondaryNavState,
 } from "../services/secondary-nav.js";
+import { TAB_START } from "../services/tab-start.js";
 
 const DESKTOP = "(min-width: 641px)";
 
@@ -128,6 +129,7 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
     };
 
     let remeasureAnchor = true;
+    let jumped = false;
 
     const evaluate = () => {
       frame = 0;
@@ -178,7 +180,9 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
         naturalTop,
         headerHeight,
         topbarBusy: isTopbarBusy(),
+        jumped,
       });
+      jumped = false;
       state = next;
       applyDom(next, activeEl);
     };
@@ -188,6 +192,12 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
     };
 
     const onResize = () => {
+      remeasureAnchor = true;
+      schedule();
+    };
+
+    const onTabStart = () => {
+      jumped = true;
       remeasureAnchor = true;
       schedule();
     };
@@ -239,6 +249,7 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
 
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", onResize);
+    window.addEventListener(TAB_START, onTabStart);
     desktopQuery.addEventListener("change", onDesktopChange);
     top?.addEventListener("focusin", onHeaderFocusIn);
     top?.addEventListener("focusout", onHeaderFocusOut);
@@ -250,6 +261,7 @@ export function useSecondaryNavTakeover(headerRef, routeKey) {
       siblingResizeObserver?.disconnect();
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener(TAB_START, onTabStart);
       desktopQuery.removeEventListener("change", onDesktopChange);
       top?.removeEventListener("focusin", onHeaderFocusIn);
       top?.removeEventListener("focusout", onHeaderFocusOut);

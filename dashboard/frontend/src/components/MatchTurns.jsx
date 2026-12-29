@@ -478,22 +478,34 @@ function ShotPanel({ e, first, last, turned, names, side, match, images, on }) {
     ? []
     : [
         [td("analysis.turns.chance"), `xG ${fmt(e.xg, 2)}`, e.chance],
-        [
-          td("analysis.turns.strike"),
-          e.xgot === 0
-            ? td("club.shots.outcome.off")
-            : `xGOT ${fmt(e.xgot, 2)}`,
-          e.strike,
-        ],
-        [
-          td("analysis.line.goal"),
-          e.xgot === 0
-            ? "–"
-            : td(
-                e.goal ? "analysis.turns.conceded" : "club.shots.outcome.saved",
-              ),
-          e.keeper,
-        ],
+        ...(e.finish != null
+          ? [
+              [
+                td("analysis.turns.strike") + " / " + td("analysis.line.goal"),
+                "–",
+                e.finish,
+              ],
+            ]
+          : [
+              [
+                td("analysis.turns.strike"),
+                e.xgot === 0
+                  ? td("club.shots.outcome.off")
+                  : `xGOT ${fmt(e.xgot, 2)}`,
+                e.strike,
+              ],
+              [
+                td("analysis.line.goal"),
+                e.xgot === 0
+                  ? "–"
+                  : td(
+                      e.goal
+                        ? "analysis.turns.conceded"
+                        : "club.shots.outcome.saved",
+                    ),
+                e.keeper,
+              ],
+            ]),
       ];
   const value = e.goal ? e.stake : 0;
   return (
@@ -812,6 +824,14 @@ export default function MatchTurns({ match, game, players, images }) {
       [td("analysis.turns.chances"), c.chances],
       [td("analysis.turns.strikes"), c.strikes],
       [td("club.roster.group.G"), c.keepers],
+      ...(c.finish
+        ? [
+            [
+              td("analysis.turns.strikes") + " / " + td("club.roster.group.G"),
+              c.finish,
+            ],
+          ]
+        : []),
       [td("match.stat.redCards"), c.reds, true],
       [td("match.live.ownGoalShort"), c.own, true],
     ]
@@ -860,7 +880,7 @@ export default function MatchTurns({ match, game, players, images }) {
     () =>
       who &&
       (who.startsWith?.("keeper-")
-        ? (e) => e.k !== Number(who.at(-1)) && e.xgot !== 0
+        ? (e) => e.k !== Number(who.at(-1)) && e.xgot !== 0 && e.keeper != null
         : (e) => (e.row.playerId ?? e.row.player) === who),
     [who],
   );

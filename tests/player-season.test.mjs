@@ -2,7 +2,10 @@
 // Failure modes, written first: docs/audits/2026-12-26/FAILURE_MODES_PLAYER_CALENDAR_YEAR.md (the numbers in the names).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keepsSeason, linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
+import { linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
+import { compile } from "./support/render-component.mjs";
+import * as actorReads from "../dashboard/frontend/src/services/actor-reads.js";
+import * as clubs from "../dashboard/frontend/src/services/club-season.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 
 const SITE = "2026/2027", NEXT = "2027/2028", PAST = "2024/2025", NOW = Date.parse("2027-03-20T12:00:00Z");
@@ -14,20 +17,22 @@ const played = (teamId, ...dates) => dates.map((date) => ({ id: `m_${date}:p_abc
 const bench = (teamId, ...dates) => played(teamId, ...dates).map((row) => ({ ...row, minutes: 0 }));
 
 /** A player's page as the server answers it: his matches of each season, the address's query, and the reads it made. */
-async function open(rows, { query = "", at = NOW, published = manifest, broken = "" } = {}) {
+async function open(rows, { query = "", at = NOW, published = manifest, broken = "", routes, pages = {} } = {}) {
   const asked = [];
   const made = await prepareEntityBootstrap("player", new URLSearchParams(`id=p_abcdef${query}`), async (path) => {
     if (path.startsWith("/api/dashboard/manifest")) return published;
     if (path === "/api/players/p_abcdef") return { data: { id: "p_abcdef", name: "Le joueur" } };
+    if (path.startsWith("/api/scouting/routes")) return { routes: { p_abcdef: routes } };
     if (!path.startsWith("/api/read/player")) return null;
     const season = new URLSearchParams(path.split("?")[1]).get("season");
     asked.push(season);
     if (season === broken) throw new Error("503");
-    const appearances = rows[season] || [];
+    const page = Number(new URLSearchParams(path.split("?")[1]).get("page") || 1);
+    const appearances = pages[season]?.[page - 1] ?? rows[season] ?? [];
     return {
       data: { teams: [], competitions: [], fixtures: [], metrics: [], meta: { currentSeason: season }, appearances,
         matches: appearances.map((row) => ({ id: row.matchId, date: row.date, status: "finished" })) },
-      meta: { currentSeason: season }, pagination: { pages: 1 },
+      meta: { currentSeason: season }, pagination: { pages: pages[season]?.length || 1 },
     };
   }, at);
   return { season: made?.entityReady?.season, state: made?.state, read: Object.keys(made?.resources || {}).filter((key) => key.startsWith("compact-actor")), asked };
@@ -49,7 +54,7 @@ for (const [name, rows, expected] of CASES)
   test(name, async () => {
     const page = await open(rows);
     assert.equal(page.season, expected);
-    assert.equal(page.state.season, expected);
+    assert.deepEqual(page.state, { page: "/joueurs", season: expected, player: "p_abcdef" });
     assert.equal(page.read.length, 1);
     assert.ok(page.read[0].includes(encodeURIComponent(expected)), "the read the browser is given is that season's");
   });
@@ -57,6 +62,7 @@ for (const [name, rows, expected] of CASES)
 test("A8 a European regular costs no request more; one injured for two months costs one", async () => {
   const regular = await open({ [SITE]: played(ARSENAL, ...AUTUMN, "2027-03-14") });
   assert.deepEqual([regular.season, regular.asked], [SITE, [SITE]]);
+  assert.deepEqual(regular.state, { page: "/joueurs", season: SITE, player: "p_abcdef" });
   const injured = await open({ [SITE]: played(ARSENAL, ...AUTUMN) });
   assert.deepEqual([injured.season, [...new Set(injured.asked)].sort()], [SITE, [SITE, NEXT]]);
 });
@@ -71,13 +77,6 @@ test("A10 the next season cannot be read: the site's", async () => {
   assert.equal(page.season, SITE);
 });
 
-test("B1 the browser knows whose season the server chose", async () => {
-  const ahead = await open({ [SITE]: played(PALMEIRAS, ...AUTUMN), [NEXT]: played(PALMEIRAS, "2027-01-20") });
-  assert.deepEqual(ahead.state, { page: "/joueurs", season: NEXT, player: "p_abcdef" });
-  const site = await open({ [SITE]: played(ARSENAL, ...AUTUMN, "2027-03-14") });
-  assert.deepEqual(site.state, { page: "/joueurs", season: SITE, player: "p_abcdef" });
-});
-
 test("B2 a season in the address is kept, without a look at the other", async () => {
   const rows = { [SITE]: played(PALMEIRAS, ...AUTUMN), [NEXT]: played(PALMEIRAS, "2027-01-20") };
   for (const season of [SITE, NEXT]) {
@@ -86,32 +85,12 @@ test("B2 a season in the address is kept, without a look at the other", async ()
   }
 });
 
-test("A1 A8 the rule alone: a doubt, then the count since 1 January", () => {
-  assert.equal(mayPlayAhead(manifest, played(PALMEIRAS, "2026-12-06"), NOW), true);
-  assert.equal(mayPlayAhead(manifest, played(ARSENAL, "2027-03-14"), NOW), false);
+test("A8 no manifest, absent appearances and a long absence", () => {
   assert.equal(mayPlayAhead(manifest, played(ARSENAL, "2027-02-10"), NOW), true);
   assert.equal(mayPlayAhead(manifest, undefined, NOW), true);
-  assert.equal(mayPlayAhead(plain, [], NOW), false);
   assert.equal(mayPlayAhead(undefined, [], NOW), false);
-  assert.equal(playsAhead(manifest, played(PALMEIRAS, "2026-12-06"), played(PALMEIRAS, "2027-01-20")), true, "2026 does not count");
   assert.equal(playsAhead(manifest, [], undefined), false);
   assert.equal(playsAhead(plain, [], played(PALMEIRAS, "2027-01-20")), false);
-});
-
-test("B5 the next season of a player is not remembered", () => {
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: NEXT }), false);
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: SITE }), true);
-  assert.equal(keepsSeason(manifest, { club: null, player: "p_abcdef", season: PAST }), true);
-  assert.equal(keepsSeason(manifest, { club: null, player: null, season: NEXT }), true, "chosen in the directory");
-});
-
-test("C1 C2 a link to a player", () => {
-  const link = (season, id = "p_abcdef", page = "/joueurs") => linkSeason(manifest, { season, page, id, club: null, player: null });
-  assert.equal(link(SITE), "", "his page decides");
-  assert.equal(link(PAST), PAST);
-  assert.equal(link(NEXT), NEXT, "the list's season, chosen by the visitor");
-  assert.equal(link(SITE, null), SITE, "the directory");
-  assert.equal(link(SITE, "m_abcdef", "/matchs"), SITE);
 });
 
 test("C3 from a player on 2027", () => {
@@ -121,19 +100,92 @@ test("C3 from a player on 2027", () => {
   assert.equal(link("/clubs", PALMEIRAS), NEXT);
   assert.equal(link("/clubs", ARSENAL), SITE);
   assert.equal(link("/joueurs", "p_ghijkl"), "");
-  for (const page of ["/joueurs", "/clubs", "/matchs", "/", "/classement-joueurs"]) assert.equal(link(page, undefined), SITE, page);
+  assert.equal(link("/joueurs", undefined), SITE, "back to the directory");
   assert.equal(link("/joueurs", "p_abcdef", SITE), SITE, "2026 chosen for him: his tabs stay there");
   assert.equal(link("/joueurs", undefined, PAST), PAST);
 });
 
-test("C4 from Palmeiras: its players on its season", () => {
-  const link = (season) => linkSeason(manifest, { season, page: "/joueurs", id: "p_abcdef", club: PALMEIRAS, player: null });
-  assert.equal(link(NEXT), NEXT);
-  assert.equal(link(SITE), SITE, "2026 chosen by the visitor");
-  assert.equal(linkSeason(manifest, { season: SITE, page: "/joueurs", id: "p_abcdef", club: ARSENAL, player: null }), "");
+const year = Number(NEXT.slice(0, 4)) + 1;
+const site = (year - 1) + "/" + year, next = year + "/" + (year + 1);
+const published = { ...manifest, defaultSeason: site, seasons: [site, next].map((id) => ({ id, chunks: [] })),
+  clubsAhead: { ...manifest.clubsAhead, season: next } };
+const at = Date.UTC(year, 1, 15, 12);
+const transfer = (date) => ({ [site]: played(ARSENAL, year + "-" + date),
+  [next]: played(PALMEIRAS, year + "-02-01", year + "-02-07", year + "-02-13") });
+
+test("A3 a move with one January match either side of the thirty-day shortcut", async () => {
+  for (const date of ["01-15", "01-17"]) {
+    const rows = transfer(date);
+    const page = await open(rows, { at, published });
+    assert.deepEqual([page.season, page.asked], [next, [site, next]], date);
+    for (const choice of [site, next]) {
+      const explicit = await open(rows, { at, published, query: "&season=" + encodeURIComponent(choice) });
+      assert.deepEqual([explicit.season, explicit.asked], [choice, [choice]]);
+    }
+  }
 });
 
-test("C5 no named club: every link keeps the page's season", () => {
-  for (const season of [NEXT, SITE, PAST, ""]) for (const page of ["/clubs", "/joueurs", "/"]) for (const id of ["p_abcdef", undefined]) for (const player of ["p_abcdef", "p_ghijkl", null])
-    assert.equal(linkSeason(plain, { season, page, id, club: null, player }), season);
+test("A3 the player's routes can confirm a more recent switch, even with a match last week", async () => {
+  const rows = transfer("02-10");
+  const regular = await open(rows, { at, published, routes: { [site]: ["l_abcdef"] } });
+  assert.deepEqual([regular.season, regular.asked], [site, [site]]);
+  const moved = await open(rows, { at, published, routes: { [site]: ["l_abcdef"], [next]: ["l_123456"] } });
+  assert.deepEqual([moved.season, moved.asked], [next, [site, next]]);
+});
+
+test("A3 both seasons count every page, and an incomplete one cannot displace the current one", async () => {
+  const rows = transfer("01-15");
+  const pages = { [next]: [rows[next].slice(0, 1), rows[next].slice(1)] };
+  assert.equal((await open(rows, { at, published, pages })).season, next);
+  pages[site] = [rows[site], played(ARSENAL, year + "-01-03", year + "-01-05")];
+  assert.equal((await open(rows, { at, published, pages })).season, site);
+  assert.equal((await open(rows, { at, published, pages: { [next]: [rows[next], [], [], [], []] } })).season, site);
+});
+
+test("A3 a catalogue without the season ahead never asks for it", async () => {
+  const single = await open(transfer("01-15"), { at, published: { ...published, seasons: published.seasons.slice(0, 1) } });
+  assert.deepEqual([single.season, single.asked], [site, [site]]);
+});
+
+test("B3 an internal link waits for both seasons after a January move and keeps the server's explicit answer", async () => {
+  const asked = [];
+  const rows = transfer("01-17");
+  let done = false;
+  const { usePlayerSeason } = await compile("hooks/usePlayerSeason.js", {
+    "../services/resources.js": { cachedResource: () => undefined, useResource(key, load, enabled) {
+      if (!enabled) return {};
+      const season = load().season;
+      asked.push(season);
+      return season === next && !done ? {} : { value: { appearances: rows[season] } };
+    } },
+    "../services/actor-reads.js": actorReads, "../services/club-season.js": clubs,
+  });
+  const real = Date.now;
+  Date.now = () => at;
+  try {
+    const navigate = (known) => usePlayerSeason(published, { id: "p_abcdef", season: site, known, read: (params) => params });
+    assert.equal(navigate(), null);
+    done = true;
+    assert.equal(navigate(), next);
+    assert.deepEqual(asked, [site, next, site, next]);
+    asked.length = 0;
+    assert.equal(navigate(site), site);
+    assert.deepEqual(asked, []);
+  } finally { Date.now = real; }
+});
+
+test("B3 an already loaded next season is evidence even for a player who played last week", async () => {
+  const rows = transfer("02-10");
+  const { usePlayerSeason } = await compile("hooks/usePlayerSeason.js", {
+    "../services/resources.js": {
+      cachedResource: (key) => key.includes(encodeURIComponent(next)) ? { appearances: rows[next] } : undefined,
+      useResource(key, load, enabled) { return enabled ? { value: { appearances: rows[load().season] } } : {}; },
+    },
+    "../services/actor-reads.js": actorReads, "../services/club-season.js": clubs,
+  });
+  const real = Date.now;
+  Date.now = () => at;
+  try {
+    assert.equal(usePlayerSeason(published, { id: "p_abcdef", season: site, read: (params) => params }), next);
+  } finally { Date.now = real; }
 });

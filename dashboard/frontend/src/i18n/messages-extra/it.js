@@ -121,10 +121,8 @@ export default {
     "Questo link non è valido o è scaduto. Richiedine uno nuovo.",
   "account.save": "Salva",
   "account.exportFailed": "Esportazione non riuscita. Riprova.",
-  "account.deleteConfirmPrompt":
-    "Digita {word} per eliminare l’account e le sue preferenze",
+  "account.deleteConfirmPrompt": "Digita {word} per confermare",
   "account.deletePermanent": "Elimina definitivamente",
-  "account.erased": "Il tuo account è stato eliminato.",
   "account.showMore_one": "Mostra un altro",
   "account.showMore_other": "Mostra gli altri {count}",
   "account.sync.failed": "Sincronizzazione non riuscita",

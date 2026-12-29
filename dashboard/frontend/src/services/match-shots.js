@@ -13,6 +13,28 @@ export const SHOT_PERIODS = [
 ];
 export const SHOOTOUT = "Penalties";
 
+/** Some summaries only carry the score and xG. A non-goal alone says nothing about the target. */
+export function shotOnTarget(s) {
+  if (
+    s.isOwnGoal ||
+    s.isBlocked ||
+    s.type === "BlockedShot" ||
+    s.type === "Blocked"
+  )
+    return false;
+  if (s.isGoal) return true;
+  if (typeof s.isOnTarget === "boolean") return s.isOnTarget;
+  if (s.type === "AttemptSaved") return true;
+  if (
+    ["Miss", "miss", "MissedShots", "MissedShot", "Post", "post"].includes(
+      s.type,
+    )
+  )
+    return false;
+  if (Number.isFinite(s.xgot) && s.xgot > 0 && s.xgot <= 1) return true;
+  return null;
+}
+
 const BASE = {
   first_half: "FirstHalf",
   second_half: "SecondHalf",

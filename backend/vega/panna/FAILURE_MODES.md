@@ -423,3 +423,10 @@ The nightly import proves a new club or player with other sources' recent matche
 
 - **PN-199**. A window of days reads every season it can touch (`native_identity.seasons_played`), never the two around today. From 1 January the 540 days of a club's meetings would have lost the autumn of the season before last; from January to June the 60 days of line-ups missed the calendar-year leagues, and in July the end of the season just over. Nothing false was linked: new clubs and players waited longer.
 - **PN-200**. A line-up of a calendar-year league wakes the players who wait for it, in spring too: the fingerprint of the evidence covers the year's own season beside the one the other leagues still play. It does not change on 1 January by itself, so no file is read again for nothing.
+
+## 27. A club held back and its matches
+
+Counts and rules: `docs/audits/2026-12-28/FAILURE_MODES_MATCHES_WITHOUT_A_RESULT.md`. Tests: `backend/tests/test_panna_native_sync_e2e.py`.
+
+- **PN-201**. From 21 to 28 December 2026 the import skipped every fixture of 61 clubs, because an open question about another key named them. A club held back is no evidence for a link, but its own undisputed key still reads its matches, line-ups and statistics; and a match that has its key receives its result whatever is asked about its clubs. A club in quarantine or claimed twice stays out.
+- **PN-202**. A tie of a country's cup, to come or cancelled, whose club played another opponent that day was replaced by a new draw: it goes three days later and the import does not create it again (`replaced_ties.py`).

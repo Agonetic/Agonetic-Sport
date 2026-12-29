@@ -2,7 +2,7 @@
 // clock is run by hand, and React's real start can be made on it. Suites: early-tap.test.mjs, early-input.test.mjs.
 import path from "node:path";
 import { createRequire } from "node:module";
-import { root } from "./render-component.mjs";
+import { React, root } from "./render-component.mjs";
 
 const local = createRequire(path.join(root, "dashboard/package.json"));
 const { earlyTapScript } = await import("../../dashboard/frontend/src/services/early-tap.js").catch(() => ({}));
@@ -64,11 +64,27 @@ export function page(buttons, { app } = {}) {
     pass(ms) { const until = clock + ms; for (;;) { timers.sort((a, b) => a.at - b.at); if (!timers.length || timers[0].at > until) break; const next = timers.shift(); clock = next.at; next.act(); } clock = until; },
     waiting: () => timers.length,
     async start(tree) {
-      const before = { window: globalThis.window, document: globalThis.document };
-      Object.assign(globalThis, { window, document });
-      const errors = [], drawing = local("react-dom/client").hydrateRoot(main, tree, { onRecoverableError: (error) => errors.push(error.message) });
-      await new Promise((done) => setTimeout(done, 40));
-      return { errors, async end() { drawing.unmount(); await new Promise((done) => setTimeout(done, 20)); for (const key of ["window", "document"]) before[key] === undefined ? delete globalThis[key] : (globalThis[key] = before[key]); } };
+      const before = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+      Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+      const restore = () => {
+        for (const key of Object.keys(before)) before[key] === undefined ? delete globalThis[key] : (globalThis[key] = before[key]);
+      };
+      const errors = [];
+      let drawing;
+      try {
+        // Flush the work React can perform now. A lazy boundary can still be waiting
+        // for its module. Only pass() advances the page's actual replay deadline.
+        await React.act(async () => {
+          drawing = local("react-dom/client").hydrateRoot(main, tree, { onRecoverableError: (error) => errors.push(error.message) });
+        });
+      } catch (error) {
+        restore();
+        throw error;
+      }
+      return { errors, async end() {
+        try { await React.act(async () => drawing.unmount()); }
+        finally { restore(); }
+      } };
     },
   };
   const later = (act, ms = 0) => { timers.push({ act, at: clock + ms, id: ++ids }); return ids; };

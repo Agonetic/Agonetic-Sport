@@ -6,6 +6,18 @@
   gap: 16px;
   min-width: 0;
 }
+/* Under the topics: the match lacks its advanced data. */
+.absent {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  gap: 8px;
+}
+.absent svg {
+  flex: none;
+}
 /* A card of these tabs: the site's card, with its inner margin. */
 .panel {
   padding: 16px;
@@ -437,6 +449,9 @@
   .lineupSide[data-side="away"] {
     grid-column: 2;
   }
+  .lineupHead h3 {
+    white-space: normal;
+  }
   .lineupHead .legend {
     grid-column: 1 / -1;
     grid-row: 2;
@@ -445,6 +460,7 @@
 }
 .pitch {
   position: relative;
+  isolation: isolate;
   aspect-ratio: 105 / 68;
   overflow: hidden;
   border-radius: var(--radius-lg);
@@ -466,7 +482,7 @@
 }
 .marker {
   position: absolute;
-  z-index: 1;
+  z-index: var(--layer, 1);
   display: grid;
   justify-items: center;
   gap: 2px;
@@ -477,7 +493,7 @@
 }
 .marker:hover,
 .marker:focus-visible {
-  z-index: 2;
+  z-index: 102;
   outline: none;
 }
 .marker:hover .markerName,
@@ -537,10 +553,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Read over the photo of the player below, unseen on the pitch. */
 .markerTags {
   display: flex;
   align-items: center;
   gap: 4px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--pitch-ground);
   color: var(--ink);
   font-size: 10.5px;
 }

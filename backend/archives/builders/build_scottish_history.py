@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from build_engsoccerdata_history import scored
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 SOURCE=ROOT/'data/sources/worldclub'
 OUTPUT=ROOT/'data/raw/openfootball'
 

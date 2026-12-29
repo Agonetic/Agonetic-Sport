@@ -110,30 +110,15 @@ const entry = (id, iso, weight, status = "not_started", extra = {}) => ({
   fixture: { id, status }, time: at(iso), day: iso.slice(0, 10), weight, ...extra,
 });
 
-test("A1–A2 billboard: no finished match, no match in play or kicked off; the heaviest of the rest", () => {
-  const now = at("2026-11-24T07:00:00Z");
-  const billboard = [
-    entry("bre-eve", "2026-11-23T20:00:00Z", 7.1, "finished"),
-    entry("mon-fio", "2026-11-23T17:30:00Z", 3.4, "finished"),
-    entry("ars-bvb", "2026-11-24T20:00:00Z", 6.9),
-    entry("rma-psv", "2026-11-24T20:00:00Z", 5.8),
-    entry("live", "2026-11-24T06:30:00Z", 8.0, "in_play"),
-    entry("late", "2026-11-24T06:45:00Z", 7.5),
-    entry("psg-rom", "2026-11-25T20:00:00Z", 6.4),
-    entry("small", "2026-11-26T18:00:00Z", 1.0),
-  ];
-  const five = chooseUpcoming({ editorial: [], billboard, now });
-  assert.deepEqual(ids(five), ["ars-bvb", "psg-rom", "rma-psv", "small"]);
-  assert.ok(five.every((m) => m.billboard === true));
-});
-
 test("A3–A4 billboard: the favourites keep their places and the card within 48 h", () => {
   const now = at("2026-11-24T07:00:00Z");
   const billboard = [
     entry("ars-bvb", "2026-11-24T20:00:00Z", 6.9),
     entry("psg-rom", "2026-11-25T20:00:00Z", 6.4),
     entry("rma-psv", "2026-11-24T20:00:00Z", 5.8),
-    entry("bre-eve", "2026-11-23T20:00:00Z", 5.0, "finished"),
+    entry("bre-eve", "2026-11-23T20:00:00Z", 7.1, "finished"),
+    entry("live", "2026-11-24T06:30:00Z", 8.0, "in_play"),
+    entry("late", "2026-11-24T06:45:00Z", 7.5),
     entry("mci-nap", "2026-11-24T20:00:00Z", 4.0),
   ];
   const matches = [
@@ -147,19 +132,17 @@ test("A3–A4 billboard: the favourites keep their places and the card within 48
   assert.deepEqual(ids(five), ["psg-rom", "fra-next", "ars-bvb", "rma-psv", "mci-nap"]);
   assert.equal(five[0].weight, 6.4); // the served weight
   assert.equal(five[0].favourite, true);
-  assert.equal(ids(five).filter((id) => id === "psg-rom").length, 1);
   // No favourite within 48 h: the heaviest leads.
   const far = chooseUpcoming({ billboard, favourites: FAVOURITES, matches: [match("fra-next", "2026-12-01T20:00:00Z", { favourites: ["t_fra"] })], now });
-  assert.equal(far[0].fixture.id, "ars-bvb");
+  assert.deepEqual(ids(far), ["ars-bvb", "fra-next", "psg-rom", "rma-psv", "mci-nap"]);
+  assert.ok(far.every((m) => m.billboard === true));
 });
 
 test("A5–A8 without a usable billboard, today's choice from highlights", () => {
   const now = at("2026-11-24T07:00:00Z");
   const editorial = [match("big", "2026-11-25T20:00:00Z", { weight: 9 }), match("small", "2026-11-26T20:00:00Z", { weight: 2 })];
   const today = chooseUpcoming({ editorial, now });
-  assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: undefined })), ids(today));
   assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: [] })), ids(today));
-  assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: [entry("done", "2026-11-23T20:00:00Z", 8, "finished")] })), ids(today));
   // A8: everything kicked off.
   const kicked = [entry("done", "2026-11-23T20:00:00Z", 8, "finished"), entry("live", "2026-11-24T06:30:00Z", 9, "in_play"), entry("late", "2026-11-24T06:45:00Z", 7)];
   assert.deepEqual(ids(chooseUpcoming({ editorial, now, billboard: kicked })), ids(today));

@@ -1,5 +1,5 @@
 """A migration that locks an existing table for an instant applies while the worker runs
-(docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md, BL1 to BL7, BL10, BL12; the guardrail in test_db_guardrails.py, the Deploy in
+(docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md, BL2 to BL7, BL10, BL12; the guardrail in test_db_guardrails.py, the Deploy in
 test_deploy_flow.py).
 
 The real `python -m vega.migrate` of a copy of this backend with files of its own after this tree's, on a disposable
@@ -8,6 +8,7 @@ base, other sessions holding the table meanwhile.
 
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -75,28 +76,23 @@ class BriefLockTest(unittest.TestCase):
         other.execute(statement)
         return other
 
-    def test_BL1_a_free_table(self):
+    def test_BL2_a_table_held_for_a_while(self):
         self.file("901_brief.sql", ADD)
-        code, said = self.migrate("--online")
+        # BL3 covers a reader that stays. Release this writer only after the
+        # first refusal, however long Python and the database took to start.
+        other = self.holding("INSERT INTO ops.brief_probe VALUES (1000)")
+        run = self.migrate("--online", wait=False)
+        ready, _, _ = select.select([run.stderr], [], [], 30)
+        self.assertTrue(ready, "no lock refusal from the migrator")
+        refusal = run.stderr.readline()
+        self.assertIn("901_brief.sql", refusal)
+        self.assertIn("attempt 1 of 5", refusal)
+        self.assertIsNone(run.poll(), "it asks again")
+        self.assertFalse(self.applied("901_brief.sql"))
+        other.commit()
+        code, said = self.ended(run)
         self.assertEqual(code, 0, said)
         self.assertTrue(self.applied("901_brief.sql") and self.has_column())
-
-    def test_BL2_a_table_held_for_a_while(self):
-        for statement in ("SELECT count(*) FROM ops.brief_probe", "INSERT INTO ops.brief_probe VALUES (1000)"):
-            with self.subTest(statement):
-                if self.has_column():
-                    self.setUp()
-                self.file("901_brief.sql", ADD)
-                other = self.holding(statement)
-                run = self.migrate("--online", wait=False)
-                time.sleep(4.5)  # past the first attempt's 3 s
-                self.assertIsNone(run.poll(), "it asks again")
-                self.assertFalse(self.applied("901_brief.sql"))
-                other.commit()
-                code, said = self.ended(run)
-                self.assertEqual(code, 0, said)
-                self.assertIn("901_brief.sql", said)
-                self.assertTrue(self.has_column())
 
     def test_BL3_BL6_a_table_that_stays_held(self):
         self.file("900_online.sql", "-- vega:online\nCREATE TABLE ops.brief_before (id integer);\n")

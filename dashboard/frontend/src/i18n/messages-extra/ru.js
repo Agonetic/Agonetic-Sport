@@ -121,10 +121,8 @@ export default {
     "Ссылка недействительна или устарела. Запросите новую.",
   "account.save": "Сохранить",
   "account.exportFailed": "Не удалось экспортировать данные. Попробуйте снова.",
-  "account.deleteConfirmPrompt":
-    "Введите {word}, чтобы удалить аккаунт и его настройки",
+  "account.deleteConfirmPrompt": "Введите {word} для подтверждения",
   "account.deletePermanent": "Удалить навсегда",
-  "account.erased": "Ваш аккаунт удалён.",
   "account.showMore_one": "Показать ещё {count}",
   "account.showMore_few": "Показать ещё {count}",
   "account.showMore_many": "Показать ещё {count}",

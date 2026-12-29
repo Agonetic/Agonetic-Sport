@@ -297,7 +297,6 @@
   width: var(--plan);
   padding: 16px 0;
   background: var(--bg);
-  box-shadow: 0 1px var(--border-strong);
 }
 .table thead th:first-child {
   width: var(--first);
@@ -409,7 +408,15 @@
   }
   .switch button,
   .button {
+    position: relative;
     height: 36px;
+  }
+  /* A finger's 44px, drawn at 36. */
+  .switch button::after,
+  .button::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
   }
   .plan {
     display: grid;

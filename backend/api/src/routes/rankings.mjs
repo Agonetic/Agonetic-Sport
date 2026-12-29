@@ -424,7 +424,7 @@ export function consensusOdds(rows) {
   return { home: round(h / total, 4), draw: round(d / total, 4), away: round(a / total, 4) };
 }
 
-async function matchOdds(read, params) {
+async function matchOdds(read, params, now) {
   validateParams(params, ["match"]);
   const id = params.get("match");
   if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
@@ -432,15 +432,19 @@ async function matchOdds(read, params) {
     `WITH k AS MATERIALIZED (SELECT api.internal_id('match',$1) AS match_key)
      SELECT
        coalesce((SELECT json_agg(row_to_json(o) ORDER BY o.title)
-         FROM api.match_odds o WHERE o.match_key=(SELECT match_key FROM k)), '[]'::json) AS rows,
+         FROM api.match_odds o WHERE o.match_key=(SELECT match_key FROM k) AND o.fetched_at <= $2 AND o.kickoff_at > $2), '[]'::json) AS rows,
        (SELECT row_to_json(f) FROM api.match_forecasts f WHERE f.match_key=(SELECT match_key FROM k) LIMIT 1) AS forecast`,
-    [id],
+    [id, now],
   );
   if (!rows.length) reject(404, "Donnée indisponible.");
   const best = (key) => round(Math.max(...rows.map((r) => r[key])), 2);
   const fair = (chance) => (chance > 0 ? round(1 / chance, 2) : null);
   return {
     match: id,
+    homeId: rows[0].home_id,
+    awayId: rows[0].away_id,
+    kickoffAt: isoTs(rows[0].fixture_kickoff_at),
+    expiresAt: isoTs(Math.min(...rows.map((r) => Date.parse(r.kickoff_at)))),
     bookmakers: rows.map((r) => ({
       key: r.bookmaker, name: r.title, home: round(r.home, 2), draw: round(r.draw, 2), away: round(r.away, 2),
       opening: { home: round(r.first_home, 2), draw: round(r.first_draw, 2), away: round(r.first_away, 2) },
@@ -1589,7 +1593,7 @@ async function clubRanking(read, params) {
   };
 }
 
-export function createRankingRoute(read, { versioned = createDataVersions(read) } = {}) {
+export function createRankingRoute(read, { versioned = createDataVersions(read), clock = Date.now } = {}) {
   return async (req, path, params) => {
     const serve = (build) => versioned(req, params, RANKING_SPECS[path], (guarded) => build(guarded, params));
     // The simulator's ordinary reads do not depend on prices or birthdays.
@@ -1610,7 +1614,15 @@ export function createRankingRoute(read, { versioned = createDataVersions(read) 
     if (path === "/api/rankings/round") return serve(leagueRound);
     if (path === "/api/rankings/fates") return serve(teamFates);
     if (path === "/api/forecasts/match") return serve(matchForecast);
-    if (path === "/api/forecasts/odds") return serve(matchOdds);
+    if (path === "/api/forecasts/odds") {
+      const now = new Date(clock());
+      const versionGuard = req.headers.has("if-none-match") && {
+        sql: `(SELECT max(fetched_at) <= $4 AND min(kickoff_at) > $4
+                 FROM api.match_odds WHERE match_key=(SELECT api.internal_id('match', $3)))`,
+        values: [params.get("match"), now],
+      };
+      return versioned(req, params, { ...RANKING_SPECS[path], ttl: 0, versionGuard }, (guarded) => matchOdds(guarded, params, now));
+    }
     if (path === "/api/forecasts/season") return serve(seasonProjection);
     if (path === "/api/forecasts/live") return serve(liveForecasts);
     if (path === "/api/forecasts/swap") return serve(swap);

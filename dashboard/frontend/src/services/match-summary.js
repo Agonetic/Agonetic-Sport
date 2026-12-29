@@ -5,7 +5,12 @@ import {
   xgTimeline,
 } from "./home-insights.js";
 import { byClock, clockOf } from "./match-clock.js";
-import { shotPeriod, shotPeriods, SHOOTOUT } from "./match-shots.js";
+import {
+  shotOnTarget,
+  shotPeriod,
+  shotPeriods,
+  SHOOTOUT,
+} from "./match-shots.js";
 import { teamXg } from "./match-xg.js";
 export { matchXg, teamXg, xgName } from "./match-xg.js";
 
@@ -54,12 +59,7 @@ export function reviewShots(match, t, td) {
       period: shot.period,
       situationKey: row.situation ? shot.situation : "Other",
       ownGoal: !!shot.isOwnGoal,
-      onTarget:
-        shot.isOwnGoal || shot.isBlocked
-          ? false
-          : shot.isGoal
-            ? true
-            : (shot.isOnTarget ?? (shot.type === "AttemptSaved" ? true : null)),
+      onTarget: shotOnTarget(shot),
       // The figure every sum of the page is made of, the same measure for the whole match (xgModel).
       shotXg: xgModel && !shot.isOwnGoal ? shot[field] : null,
       xgModel,

@@ -7,7 +7,7 @@ import { context, get, skip } from "./context.mjs";
 const players = "/api/read/players?season=2025/2026&leagues=all";
 const ids = (body) => body.data.players.map((p) => p.id);
 const close = (actual, expected, digits = 9) => assert.ok(Math.abs(actual - expected) < 10 ** -digits, `${actual} != ${expected}`);
-// The keys of a player record in relational-players.js (main).
+
 const METRICS = [
   "goals", "assists", "xg", "npxg", "xgot", "xa", "shots", "shotsOnTarget", "touchesBox", "chancesCreated",
   "bigChancesCreated", "passesFinalThird", "dribbles", "touches", "passesAccurate", "passesAttempted", "duelsWon",
@@ -40,7 +40,6 @@ test("player directory: envelope, grade order, records", { skip }, async () => {
   // The player's Score Agonetic of the season (api.player_levels preferred, fallback to api.power_players).
   assert.deepEqual(p1.power, { score: 79.7 });
   assert.deepEqual(body.data.players.find((p) => p.id === "p_aaaab3").power, { score: 40.5 });
-  assert.equal(body.data.players.find((p) => p.id === "p_aaaab2").power, null);
   close(p1.minutes, 260 / 3);
   // The season grade: the grade of his minutes-weighted mean z (2.5, −3 and 0 over 90, 90 and 80 minutes).
   close(p1.grade, 100 / (1 + 10 ** (((90 * 3 - 90 * 2.5) / 260) / 4)), 6);
@@ -71,11 +70,9 @@ test("player directory: envelope, grade order, records", { skip }, async () => {
     { id: "t_aaaaa2", name: "Racing Club", imageUrl: null },
     { id: "t_aaaaa4", name: "Union Sud", imageUrl: null },
   ]);
-});
 
-test("unknown minutes, bench entries and starts", { skip }, async () => {
-  const { body } = await get(players);
   const p2 = body.data.players[3];
+  assert.equal(p2.power, null);
   // m1 played, m3 on the bench (statistics collected: 0 minutes), m5 minutes unknown.
   assert.deepEqual(
     [p2.matches, p2.minutes, p2.profile.minutes, p2.profile.unknownMinutes, p2.profile.starts, p2.profile.knownStarts],
@@ -143,15 +140,20 @@ test("a whole selection comes in one page, as its pages give it", { skip }, asyn
 test("a player's profile carries his birth date and height when the base holds them", { skip }, async () => {
   const known = (await get("/api/players/p_aaaab2")).body.data;
   assert.deepEqual([known.name, known.birth_date, known.height_cm], ["Marc Petit", "1999-05-06", 181]);
-  const unknown = (await get("/api/players/p_aaaab1")).body.data;
-  assert.equal("birth_date" in unknown || "height_cm" in unknown, false);
-});
-
-test("player profiles publish known feet and only unambiguous active contract dates", { skip }, async () => {
-  const { data: known } = (await get("/api/players/p_aaaab2")).body;
   assert.equal(known.preferred_foot, "both");
   assert.match(known.contract_until, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(known.contract_team, "Olympique Été");
+  assert.deepEqual(
+    [known.observed_contract_until, known.observed_contract_team, known.observed_contract_on],
+    ["2027-06-30", "Former Club", "2026-07-06"],
+  );
+  const [coverage] = await context.reader.read("SELECT * FROM api.player_fact_coverage");
+  assert.deepEqual(
+    [coverage.snapshot_matches, coverage.observed_expiries, coverage.confirmed_expiries, coverage.market_value_players, coverage.market_value_points],
+    [1, 1, 2, 1, 2],
+  );
+  const unknown = (await get("/api/players/p_aaaab1")).body.data;
+  assert.equal("birth_date" in unknown || "height_cm" in unknown, false);
   const { data: ambiguous } = (await get("/api/players/p_aaaab3")).body;
   assert.equal("preferred_foot" in ambiguous || "contract_until" in ambiguous, false);
 });
@@ -165,21 +167,6 @@ test("a club's age profile counts known and unknown ages from played minutes onl
     minutesByAge: [{ age: 26, minutes: 90 }, { age: null, minutes: 260 }],
   });
   assert.equal((await get("/api/teams/t_aaaaa1/age-profile")).response.status, 400);
-});
-
-test("snapshot expiry remains dated and separate from the confirmed contract", { skip }, async () => {
-  const { data } = (await get("/api/players/p_aaaab2")).body;
-  assert.deepEqual(
-    [data.observed_contract_until, data.observed_contract_team, data.observed_contract_on],
-    ["2027-06-30", "Former Club", "2026-07-06"],
-  );
-  assert.equal(data.contract_team, "Olympique Été");
-  const [coverage] = await context.reader.read("SELECT * FROM api.player_fact_coverage");
-  assert.equal(coverage.snapshot_matches, 1);
-  assert.equal(coverage.observed_expiries, 1);
-  assert.equal(coverage.confirmed_expiries, 2);
-  assert.equal(coverage.market_value_players, 1);
-  assert.equal(coverage.market_value_points, 2);
 });
 
 test("a season contract and dated market values are published without inventing a calendar expiry", { skip }, async () => {
@@ -208,6 +195,51 @@ test("a player's passing partners of a season, the most exchanged first", { skip
   assert.equal((await get("/api/players/p_aaaab1/partners?season=2024/2025")).response.status, 404);
   assert.equal((await get("/api/players/p_aaaab1/partners")).response.status, 400);
   assert.equal((await get("/api/players/p_aaaab1/partners?season=2025")).response.status, 400);
+});
+
+// Where each of his passes started and ended, match by match (283). The source's own marks never leave the API, only what
+// they say; a pass without a place, one of a match not finished and another player's are not his passes.
+test("a player's passes of a season, by match, in order", { skip }, async () => {
+  const path = "/api/players/p_aaaab1/passes?season=2025/2026";
+  assert.equal((await get(path)).response.status, 404);
+  const { default: pg } = await import("pg");
+  const admin = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await admin.connect();
+  try {
+    const { rows: [k] } = await admin.query(`SELECT api.internal_id('player','p_aaaab1') AS player, api.internal_id('player','p_aaaab2') AS other,
+      (SELECT id FROM core.matches WHERE season_id=2025 AND status='finished' AND archive_key IS NULL ORDER BY match_date, id LIMIT 1) AS played,
+      (SELECT id FROM core.matches WHERE season_id=2025 AND status<>'finished' ORDER BY id LIMIT 1) AS next`);
+    const row = (match, ordinal, player, type, spot, outcome, flags) => [2025, match, 9000 + ordinal, player, type, ...spot, outcome, flags, ordinal === 2 ? 47 : ordinal];
+    const written = [
+      row(k.played, 3, k.player, 1, [80, 20.04, 95.55, 50], 1, '{"2":"","210":"16"}'),
+      row(k.played, 1, k.player, 1, [10, 50, 60, 90], 1, '{"1":"","196":""}'),
+      row(k.played, 2, k.player, 1, [99.5, 0, 90, 45], 0, '{"6":"","210":"13"}'),
+      row(k.played, 4, k.player, 1, [50, 50, null, null], 1, "{}"),
+      row(k.played, 9, k.player, 1, [60, 0, 70, 10], 1, '{"107":""}'),
+      row(k.played, 5, k.player, 1, [40, 40, 50, 50], 1, "not json"),
+      row(k.played, 6, k.player, 3, [70, 70, 71, 71], 1, "{}"),
+      row(k.played, 7, k.other, 1, [30, 30, 40, 40], 1, "{}"),
+      row(k.next, 8, k.player, 1, [30, 30, 40, 40], 1, "{}"),
+    ];
+    for (const values of written)
+      await admin.query(`INSERT INTO core.match_actions(season_id,match_id,ordinal,player_id,type_code,x,y,end_x,end_y,outcome_code,qualifiers,minute,period_code)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1)`, values);
+    const answer = await get(path);
+    assert.equal(answer.response.status, 200);
+    const { id: match } = (await admin.query("SELECT api.public_id('match',$1) AS id", [k.played])).rows[0];
+    // 1 completed, 2 before a shot, 4 before a goal, 8 cross, 16 through ball, 32 long, 64 switch, 128 set piece, 256 throw-in; 45+3 is the 45th minute.
+    assert.deepEqual(answer.body.data, { id: "p_aaaab1", season: "2025/2026", matches: [{ id: match, passes: [
+      [2, 10, 50, 60, 90, 1 + 32 + 64], [45, 99.5, 0, 90, 45, 2 + 128], [4, 80, 20, 95.6, 50, 1 + 2 + 4 + 8],
+      [6, 40, 40, 50, 50, 1], [10, 60, 0, 70, 10, 1 + 256],
+    ] }] });
+    assert.equal((await get(path, { "if-none-match": answer.response.headers.get("etag") })).response.status, 304);
+    assert.equal((await get("/api/players/p_aaaab1/passes?season=2024/2025")).response.status, 404);
+    assert.equal((await get("/api/players/p_aaaab1/passes")).response.status, 400);
+    assert.equal((await get("/api/players/p_aaaab1/passes?season=2025/2026&x=1")).response.status, 400);
+  } finally {
+    await admin.query("DELETE FROM core.match_actions WHERE season_id=2025 AND ordinal BETWEEN 9001 AND 9009");
+    await admin.end();
+  }
 });
 
 test("the players whose season's profile is the closest to a player's", { skip }, async () => {

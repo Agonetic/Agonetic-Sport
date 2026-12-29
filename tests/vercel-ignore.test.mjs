@@ -1,4 +1,5 @@
 // The site is built again only when something it is made of changed (dashboard/frontend/vercel.json, ignoreCommand).
+// Which branches Vercel builds at all: C9, at the end (deploymentEnabled).
 // Failure modes: docs/audits/2026-12-25/FAILURE_MODES_CI_AND_DEPLOY_STATE.md, C.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -19,9 +20,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND = path.join(ROOT, "dashboard/frontend");
-const { ignoreCommand } = JSON.parse(
-  readFileSync(path.join(FRONTEND, "vercel.json"), "utf8"),
-);
+const {
+  ignoreCommand,
+  git: { deploymentEnabled },
+} = JSON.parse(readFileSync(path.join(FRONTEND, "vercel.json"), "utf8"));
 const work = mkdtempSync(path.join(tmpdir(), "vercel-ignore-"));
 after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -319,4 +321,26 @@ test("C8: Vercel keeps the clone's history for the command", () => {
     [],
   );
   assert.ok(lines.includes("docs/") && lines.includes("tests/"));
+});
+
+test("C9: Vercel builds main, and another branch only when its name asks for a preview", () => {
+  // As Vercel reads the patterns: a branch that none matches is built, and so is one that several match when one of them says true.
+  const built = (branch) => {
+    const rules = Object.entries(deploymentEnabled).filter(([pattern]) =>
+      path.matchesGlob(branch, pattern),
+    );
+    return rules.length === 0 || rules.some(([, enabled]) => enabled);
+  };
+  for (const branch of ["main", "preview/offers", "preview/claude/offers"])
+    assert.equal(built(branch), true, branch);
+  for (const branch of [
+    "claude/offers",
+    "codex/offers",
+    "claude/preview/offers",
+    "dependabot/npm_and_yarn/dashboard/next-16",
+    "feat/main",
+    "offers",
+    "preview",
+  ])
+    assert.equal(built(branch), false, branch);
 });

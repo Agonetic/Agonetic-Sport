@@ -50,7 +50,7 @@ own permissions. It is deployed by the owner; the Deploy only reads its output.
 | `vega-v2-account-store` | Node 24 arm64, **in the VPC** (security group `vega-v2-account-sg`), no URL. The only code with a connection to schema `account` (login `vega_v2_account`, group `vega_account`, one connection per copy). Reserved concurrency 8. 256 MB, 10 s. |
 | Roles | The front's role may invoke the store (`lambda:InvokeFunction` on its ARN) and write its log; the store's role writes its log and manages its ENIs. No other role of the stack can invoke the store. Account administrators still can (IAM in one account cannot exclude them). |
 | Log groups | `/aws/lambda/vega-v2-account-front`, `/aws/lambda/vega-v2-account-store`, 14 days. One line per request or command; never a token, an account id, an IP or a body. |
-| Alarms | `vega-v2-account-5xx`, and once Stripe is connected `vega-v2-account-payments`, `vega-v2-account-left-undone` and `vega-v2-account-daily-missing`: e-mails to the topic `vega-v2-alerts` (`infra/aws/README.md`, Alerts, says what to do for each). |
+| Alarms | `vega-v2-account-5xx`, `vega-v2-account-codes-lost`, `vega-v2-account-mail-limit`, and once Stripe is connected `vega-v2-account-payments`, `vega-v2-account-left-undone` and `vega-v2-account-daily-missing`: e-mails to the topic `vega-v2-alerts` (`infra/aws/README.md`, Alerts, says what to do for each). |
 
 Parameters: `FrontReleaseKey`, `StoreReleaseKey` (`releases/v2-account/<sha256>.zip`),
 `AccountDatabaseUrl` (NoEcho), `NeonAuthUrl`, `SiteOrigins`, `PassKeys` (NoEcho), `PassKeyCurrent`,
@@ -136,7 +136,7 @@ roles updated from `main` after the merge, not before it from the branch.
 
 ## 3. What the owner does by hand, in this order
 
-From the Mac, in the repository's folder, AWS profile `statarena`, region `us-east-2`. Each
+From the Mac, in the repository's folder, AWS profile `agonetic`, region `us-east-2`. Each
 step can wait for the next; nothing happens to a Deploy until step 5.
 
 **1. After this work is merged into `main`**, update the roles from `main` (not from the branch:
@@ -145,12 +145,12 @@ would remove). This is how the roles stack is updated today (`infra/aws/README.m
 setup »):
 
 ```sh
-aws login --profile statarena
+aws login --profile agonetic
 git checkout main && git pull --ff-only
 grep -c "AccountGrants: {Value: '2'}" infra/aws/deploy-roles.yaml   # 1: this main holds the account's grants
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-deploy-roles \
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-deploy-roles \
   --template-file infra/aws/deploy-roles.yaml --capabilities CAPABILITY_NAMED_IAM
-aws cloudformation describe-stacks --profile statarena --region us-east-2 --stack-name vega-v2-deploy-roles \
+aws cloudformation describe-stacks --profile agonetic --region us-east-2 --stack-name vega-v2-deploy-roles \
   --query "Stacks[0].Outputs[?OutputKey=='AccountGrants'].OutputValue" --output text   # 2
 ```
 
@@ -164,17 +164,17 @@ launch.
 value as written):
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-auth-url \
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-auth-url \
   --value 'https://ep-steep-boat-bekuqo4w.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth'
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-project-id --value sweet-queen-11955006
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-branch-id --value br-mute-bonus-be23014e
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/site-origins --value https://app.agonetic.com
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-project-id --value sweet-queen-11955006
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-branch-id --value br-mute-bonus-be23014e
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/site-origins --value https://app.agonetic.com
 ```
 
 Check (an empty `InvalidParameters` means all four exist):
 
 ```sh
-aws ssm get-parameters --profile statarena --region us-east-2 \
+aws ssm get-parameters --profile agonetic --region us-east-2 \
   --names /vega/v2/neon-auth-url /vega/v2/neon-project-id /vega/v2/neon-branch-id /vega/v2/site-origins \
   --query '{found: Parameters[].[Name, Type, Value], InvalidParameters: InvalidParameters}'
 ```
@@ -185,7 +185,7 @@ the switch on creates them (step 2 of `deploy.sh`).
 **4. The switch, last:**
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/account-deploy --value on
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/account-deploy --value on
 ```
 
 **5. The Deploy** (GitHub, Actions, « Deploy », on `main`, as usual). Its log shows
@@ -200,7 +200,7 @@ is never on a command line; the next Deploy passes it to the stack:
 
 ```sh
 umask 077; pbpaste > /tmp/neon-api-key   # the key copied from the Neon console
-aws ssm put-parameter --profile statarena --region us-east-2 --type SecureString --name /vega/v2/neon-api-key \
+aws ssm put-parameter --profile agonetic --region us-east-2 --type SecureString --name /vega/v2/neon-api-key \
   --value file:///tmp/neon-api-key
 rm /tmp/neon-api-key
 ```
@@ -208,16 +208,16 @@ rm /tmp/neon-api-key
 **To pause the account** (every other Deploy goes on; nothing is deleted):
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/account-deploy --overwrite --value off
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/account-deploy --overwrite --value off
 ```
 
 **If the first creation of the stack failed** (the preflight then reports `ROLLBACK_COMPLETE`):
 read why, delete it, and run the Deploy again:
 
 ```sh
-aws cloudformation describe-stack-events --profile statarena --region us-east-2 --stack-name vega-v2-account \
+aws cloudformation describe-stack-events --profile agonetic --region us-east-2 --stack-name vega-v2-account \
   --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" --output text
-aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account
+aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account
 ```
 
 Concurrency: reserved today 32 (read API) + 10 (live); with 10 + 8 here, 60 of the account's 1000,
@@ -284,7 +284,7 @@ the gate gets the new key while the account API still signs with the old one: ev
 stacks can hold two keys (FAILURE_MODES.md, P10), but `deploy.sh` passes `k1` only.
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --name /vega/v2/paywall --type String --value on
+aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/paywall --type String --value on
 ```
 
 Check after the Deploy: `curl -i https://<ApiOrigin>/api/players/<id>/physical` answers `401 PASS_REQUIRED`;
@@ -315,7 +315,7 @@ unset STRIPE_SECRET_KEY
 `https://app.agonetic.com/conditions-generales-de-vente`. Without it Stripe refuses the payment page, which has the
 box to tick.
 
-**3. The four parameters.** A Deploy stops on an incomplete set. Set these in Systems Manager Parameter Store
+**3. The four parameters.** A Deploy stops on an incomplete set (Resend's two may stand alone: section 8). Set these in Systems Manager Parameter Store
 in us-east-2. Keep the three secrets on the server. Never include any of them in a browser build, a log or a ticket.
 
 - `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
@@ -329,7 +329,9 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 - `/vega/v2/stripe-webhook-secret` (SecureString) holds the signing secret for that destination and mode.
   Remove the local secret file after storing it. Verify the destination still points at `<FrontUrl>/account/stripe`.
 - `/vega/v2/resend-api-key` (SecureString) holds the sending key for the domain verified at Resend.
-- `/vega/v2/mail-from` (String) is `Agonetic Sport <support@agonetic.com>`. Check that replies reach the support inbox.
+- `/vega/v2/mail-from` (String) is `Agonetic Sport <support@agonetic.com>`: the name and the contact. The e-mails leave from
+  `noreply@` on the same domain, ask not to reply and give the contact. Check that the contact is read: a subscriber's
+  answer goes there.
 
 **4. The Deploy** (`all`). Its log shows `account: payments open in Stripe's test mode`.
 
@@ -368,5 +370,28 @@ A plan bought with a test card lasts a day at most, whatever Stripe says.
 legal fields (`dashboard/frontend/src/content/legal-identity.js`), and the switches of section 6. An account that paid
 in test mode gets a new customer by itself.
 
-To stop selling: delete `/vega/v2/stripe-secret-key` and the three others, then Deploy. Those who pay keep paying and
-renewals are no longer recorded: cancel the subscriptions in Stripe first.
+To stop selling: delete `/vega/v2/stripe-secret-key` and `/vega/v2/stripe-webhook-secret`, then Deploy. Keep Resend's two:
+the sign-in e-mails use them (section 8). Those who pay keep paying and renewals are no longer recorded: cancel the
+subscriptions in Stripe first.
+
+## 8. The sign-in e-mails
+
+The codes (address confirmation, forgotten password) and the reset link are made by Neon Auth and sent by us
+(`src/auth-mails.mjs`; FAILURE_MODES.md, section 15), through the Resend account and the sender of section 7. Neon's own
+sender is meant for tests ([production checklist](https://neon.com/docs/auth/production-checklist)).
+
+**To turn it on**, in this order: once the webhook is on, Neon sends nothing itself.
+
+1. `/vega/v2/resend-api-key` and `/vega/v2/mail-from` exist (section 7, step 3), and a Deploy (`all`) has run. Its log says
+   `account: sign-in e-mails ready`. Without a signature the route refuses:
+   `curl -s -X POST <FrontUrl>/account/auth-mail` answers `400 SIGNATURE_INVALID`, not `404`.
+2. Neon Console, Settings, Better Auth, Webhooks: URL `<FrontUrl>/account/auth-mail`, events `send.otp` and
+   `send.magic_link` and no other, 5 seconds.
+3. On the site, « Mot de passe oublié ? » with an address of ours: the code comes from `noreply@agonetic.com`, in the
+   site's language, under the logo (a picture read from the site: `public/branding/agonetic/email-mark.png`).
+
+**To give the e-mails back to Neon's sender**: turn the webhook off on the same page. It works at once, without a Deploy.
+
+**The limits.** Resend's free plan sends 100 e-mails a day, up to 00:00 UTC, all kinds together. An alarm rings at 80, and
+another when a code is refused (`infra/aws/README.md`, Alerts). The site adds its language to the browser's name it
+forwards to Neon (`dashboard/frontend/src/server/auth-language.js`), the only field of the webhook it can write in.

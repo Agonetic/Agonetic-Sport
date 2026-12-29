@@ -18,7 +18,7 @@ import re
 from .api_schema import CLUB_INDICATORS
 from . import club_indicators
 
-MODEL_VERSION = "statarena-descriptive-v1"
+MODEL_VERSION = "vega-descriptive-v1"
 FORMULA_VERSION = "docs-calculs-2026-11-09"
 # The formula_version of the daily pass's own run (record_daily_pass), kept from the club levels it used to write.
 LEVELS_VERSION = "levels-elo-v1"

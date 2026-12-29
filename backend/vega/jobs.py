@@ -19,6 +19,11 @@ DETAIL_FAMILIES = (
     "h2h",
 )
 MATCH_FAMILIES = frozenset(("summary", *DETAIL_FAMILIES))
+# What every finished match should have (docs/FAILURE_MODES_MISSING_DATA.md): all but the head-to-head, since two clubs may
+# never have met. What one lacks is in ops.missing_match_data, asked again after each of these waits, then no more.
+EXPECTED_FAMILIES = frozenset(DETAIL_FAMILIES) - {"h2h"}
+ASK_AGAIN = (timedelta(hours=2), timedelta(hours=10))
+ASK_AGAIN_FOR = timedelta(days=2)  # after the kick-off: what a match lacks later is only written down
 LANES = frozenset(("score", "details", "backfill", "reference"))
 TARGET_COLUMNS = ("entity_type", "entity_id", "target_date", "competition_season_id", "global_key")
 

@@ -87,14 +87,6 @@ test("V3: a side without its FK is omitted, and `sides` when both are", { skip }
   assert.equal(none.home, "Deutschlandsberger");
 });
 
-test("V9: a fixture carries its sides beside its forecast", { skip }, async () => {
-  const fixtures = (await table("ENG_1_premier-league", "fixtures")).body;
-  const f = row(fixtures, "Man City", "Fulham");
-  assert.deepEqual(f.forecast, { home: 0.6, draw: 0.25, away: 0.15 });
-  assert.ok(f.sides.home.id && f.sides.away.id);
-  assert.equal("ft_home" in f, false);
-});
-
 test("the edition body (table-v1) carries the same sides as /api/cup-table", { skip }, async () => {
   const { cups } = (await get("/api/cups/index")).body;
   const id = cups.find((c) => c.key === "ENG_1_premier-league" && c.format === "table-v1").id;
@@ -105,6 +97,10 @@ test("the edition body (table-v1) carries the same sides as /api/cup-table", { s
   assert.deepEqual(body.results.map((r) => r.sides), results.map((r) => r.sides));
   const fixtures = (await table("ENG_1_premier-league", "fixtures")).body;
   assert.deepEqual(body.fixtures.map((r) => r.sides), fixtures.map((r) => r.sides));
+  const forecastFixture = row(fixtures, "Man City", "Fulham");
+  assert.deepEqual(forecastFixture.forecast, { home: 0.6, draw: 0.25, away: 0.15 });
+  assert.ok(forecastFixture.sides.home.id && forecastFixture.sides.away.id);
+  assert.equal("ft_home" in forecastFixture, false);
 });
 
 test("V12: the supplemental index names each edition's canonical competition, as the cups index does", { skip }, async () => {

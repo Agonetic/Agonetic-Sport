@@ -12,7 +12,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
-from test_panna_halves_e2e import A, CARD, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
+from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase, raw_file  # noqa: F401
 from vega import match_reports as mr
 from vega import transfermarkt as tm
 
@@ -132,10 +132,10 @@ class MatchReportsTest(OptaFilesCase):
         limit.start()
         self.addCleanup(limit.stop)
 
-    def read(self, provider, turns=20):
+    def read(self, provider, turns=20, *, clock=None):
         """The reader's own loop: plan, then a unit at a time. Its other pages (players, clubs) are not found here."""
         self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = NULL")
-        reader = tm.Reader(self.db, provider, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
+        reader = tm.Reader(self.db, provider, clock=clock, interval=0, jitter=0, sleep=lambda s: None, log=lambda *a, **k: None)
         said = []
         for _ in range(turns):
             said.append(reader.step())
@@ -204,14 +204,16 @@ class MatchReportsTest(OptaFilesCase):
 
     def test_only_the_matches_in_need_are_asked_for(self):
         """PN-175."""
-        self.match("om", score=(1, 0))
-        self.match("known", score=(1, 0), days=17)
-        self.match("fresh", score=(1, 0), days=1)
+        # Discovery and the reader can be on opposite sides of midnight UTC.
+        now = datetime.now(timezone.utc)
+        dates = [now.date() - timedelta(days=age) for age in (10, 17, 1)]
+        for key, day in zip(("om", "known", "fresh"), dates):
+            self.match(key, score=(1, 0), match_date=day)
         self.sync(events=[*self.EVENTS, ("known", "goal", 10, 0, H, "h1", None), ("known", "yellow_card", 80, 0, H, "h1", None),
                           ("fresh", "goal", 10, 0, H, "h1", None), ("fresh", "yellow_card", 48, 0, H, "h1", None)])
-        games = {"FR1:2026": [listed("1", self.DAY), listed("2", TODAY - timedelta(days=17)), listed("3", TODAY - timedelta(days=1))]}
+        games = {"FR1:2026": [listed(str(i), day) for i, day in enumerate(dates, 1)]}
         provider = Provider(games, {k: report(k, self.ACTIONS) for k in "123"})
-        self.read(provider)
+        self.read(provider, clock=lambda: now)
         self.assertEqual([k for k in provider.asked if k in "123"], ["1"])
         self.assertEqual(self.db.execute("SELECT count(*), count(match_id) FROM ops.provider_games").fetchone(), (3, 3))
 
@@ -385,6 +387,91 @@ class MatchReportsTest(OptaFilesCase):
         self.sync(shots=rows)
         self.assertEqual((found(mid)["3"], found(mid)["7"]), ("first_half", "second_half"))
 
+    def test_the_hour_reserves_every_dispatch_including_refusal_and_restart(self):
+        self.db.execute("UPDATE ops.transfermarkt_state SET planned_at = now()")
+        self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                           SELECT 'report',i::text,2,now() FROM generate_series(1,111) i""")
+        calls = []
+
+        def provider(path, params=()):
+            calls.append(path)
+            return (503 if len(calls) <= 5 else 404), {}, b""
+
+        with mock.patch.object(tm, "REPORTS_PER_HOUR", 100):
+            for batch in (3, 117):
+                reader = tm.Reader(self.db, provider, interval=0, jitter=0, sleep=lambda _: None)
+                for _ in range(batch):
+                    if reader.step() == "idle":
+                        break
+            self.assertEqual(len(calls), 100)
+            self.assertEqual(self.db.execute("""SELECT count(read_at),count(*) FILTER(WHERE last_http_status=503)
+                                               FROM ops.transfermarkt_reads WHERE kind='report'""").fetchone(), (95, 5))
+            self.db.execute("UPDATE ops.transfermarkt_reads SET next_due_at=now() WHERE last_http_status=503")
+            self.assertEqual(reader.step(), "idle")
+            self.assertEqual(len(calls), 100)
+
+    def test_competing_dispatches_of_fixtures_and_reports_share_the_last_place(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        import psycopg
+
+        self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                           VALUES ('fixtures','FR1:2026',2,now()),('report','12',2,now())""")
+        start = Barrier(2, timeout=10)
+        calls = []
+
+        def dispatch(unit):
+            def provider(path, params=()):
+                calls.append(path)
+                return 503, {}, b""
+
+            with psycopg.connect(DSN, autocommit=True) as db:
+                reader = tm.Reader(db, provider, interval=0, jitter=0, sleep=lambda _: None)
+                kind, key = unit
+                start.wait()
+                return reader.read(kind, [(key, 2)])
+
+        with mock.patch.object(tm, "REPORTS_PER_HOUR", 1), ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(dispatch, [("report", "12"), ("fixtures", "FR1:2026")]))
+        self.assertEqual(len(calls), 1)
+        self.assertCountEqual(outcomes, ["failed", "idle"])
+
+    def test_a_redirect_also_needs_an_available_attempt(self):
+        from io import BytesIO
+
+        self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                           VALUES ('report','12',2,now())""")
+        opened = []
+
+        def opener(handler):
+            def redirect(request, timeout):
+                opened.append(request.full_url)
+                retry = handler.redirect_request(request, BytesIO(), 302, "", {}, tm.BASE + "/updated")
+                if retry:
+                    opened.append(retry.full_url)
+                result = mock.MagicMock()
+                result.__enter__.return_value = mock.Mock(status=404, headers={}, read=lambda _: b"")
+                return result
+            return mock.Mock(open=redirect)
+
+        with mock.patch.object(tm, "REPORTS_PER_HOUR", 1), mock.patch.object(tm, "build_opener", opener):
+            reader = tm.Reader(self.db, interval=0, jitter=0)
+            reader.read("report", [("12", 2)])
+        self.assertEqual(opened, [tm.BASE + "/game/12"])
+        self.assertEqual(self.db.execute("SELECT attempts, read_at FROM ops.transfermarkt_reads WHERE kind='report'").fetchone(),
+                         (0, None))
+
+    def test_retrying_the_same_report_consumes_another_place(self):
+        self.db.execute("""INSERT INTO ops.transfermarkt_reads(kind,provider_key,priority,next_due_at)
+                           VALUES ('report','12',2,now())""")
+        provider = mock.Mock(return_value=(503, {}, b""))
+        reader = tm.Reader(self.db, provider, interval=0, jitter=0, sleep=lambda _: None)
+        with mock.patch.object(tm, "REPORTS_PER_HOUR", 2):
+            for _ in range(3):
+                reader.read("report", [("12", 2)])
+        self.assertEqual(provider.call_count, 2)
+        self.assertEqual(reader.counts["requests"], 2)
+
     def test_the_reports_are_off_until_asked_for_and_limited_by_the_hour(self):
         """PN-184: nothing by default; at the limit the other pages go on, and an hour later the reports do."""
         self.match("om", score=(1, 0))
@@ -403,6 +490,9 @@ class MatchReportsTest(OptaFilesCase):
             self.assertEqual(ours(), ["FR1:2026"])
             self.assertIsNotNone(self.db.execute("SELECT read_at FROM ops.transfermarkt_reads WHERE kind = 'squad' AND provider_key = '371:2026'").fetchone()[0])
             self.db.execute("UPDATE ops.transfermarkt_reads SET read_at = read_at - interval '61 minutes' WHERE kind = 'fixtures'")
+            # Advance the dispatch ledger too, including attempts with no accepted read.
+            self.db.execute("""UPDATE ops.transfermarkt_state SET report_attempts = ARRAY(
+                               SELECT stamp - interval '61 minutes' FROM unnest(report_attempts) AS a(stamp))""")
             self.read(provider)
             self.assertEqual(ours(), ["FR1:2026", "4646290"])
         # Turned off again: what is queued waits.

@@ -104,6 +104,86 @@ class NativeOptions(unittest.TestCase):
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
 class NativeRollback(unittest.TestCase):
+    def test_synthetic_name_key_cannot_choose_between_two_referees(self):
+        from vega.panna import reconcile
+
+        if not is_disposable_local_dsn(DSN):
+            raise RuntimeError("local disposable database required")
+        db = fresh(DSN)
+        self.addCleanup(db.close)
+        x = db.execute
+        x("SET ROLE vega_collect")
+        x("INSERT INTO core.referees(id, name) VALUES (701,'Morgan Lee'), (702,'MORGAN LEE')")
+        name_key = "name:" + reconcile.normalize("Morgan Lee")
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+          ('referee','opta',%s,701), ('referee','opta','actual',702)""", (name_key,))
+        rc = {name_key: 701, "actual": 702}
+        with self.subTest("name only"):
+            self.assertIsNone(reconcile._resolve_referee(db, None, "Morgan Lee", rc))
+        with self.subTest("unknown key"):
+            self.assertIsNone(reconcile._resolve_referee(db, "other", "Morgan Lee", rc))
+        with self.subTest("independent key"):
+            self.assertEqual(reconcile._resolve_referee(db, "actual", None, rc), 702)
+        self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider_key='other'").fetchone()[0], 0)
+
+    def test_namesakes_need_an_existing_key_or_unique_location(self):
+        from vega.panna import reconcile
+
+        if not is_disposable_local_dsn(DSN):
+            raise RuntimeError("local disposable database required")
+        db = fresh(DSN)
+        self.addCleanup(db.close)
+        x = db.execute
+        x("SET ROLE vega_collect")
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), db.transaction(force_rollback=True):
+                x("""INSERT INTO core.venues(id,name,latitude,longitude)
+                     SELECT * FROM (VALUES (501,'New Ground',45.0,4.0),(502,'NEW GROUND',41.0,7.0)) v
+                     ORDER BY CASE WHEN %s THEN -column1 ELSE column1 END""", (reverse,))
+                x("""INSERT INTO core.referees(id,name)
+                     SELECT * FROM (VALUES (511,'Alex Smith'),(512,'ALEX SMITH')) r
+                     ORDER BY CASE WHEN %s THEN -column1 ELSE column1 END""", (reverse,))
+                vc, rc = {}, {}
+                venue = lambda key, lat=None, lon=None: reconcile._resolve_venue(db, key, "New Ground", lat, lon, vc)
+                referee = lambda key: reconcile._resolve_referee(db, key, "Alex Smith", rc)
+                original = x("SELECT xmin::text,* FROM core.venues ORDER BY id").fetchall()
+                self.assertIsNone(venue("ground"))
+                self.assertIsNone(venue(None))
+                self.assertIsNone(venue("other", 35, 4))
+                self.assertIsNone(referee("official"))
+                self.assertIsNone(referee(None))
+                self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider='opta' AND entity_type IN ('venue','referee')").fetchone()[0], 0)
+                self.assertEqual(venue("ground", 41.0, 7.0), 502)
+                self.assertEqual(venue(None, 45.0, 4.0), 501)
+                self.assertIsNone(venue(None))
+                x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('referee','opta','official',512)")
+                self.assertEqual(referee("official"), 512)
+                self.assertEqual(reconcile._resolve_referee(db, "official", None, {}), 512)
+                self.assertEqual(reconcile._resolve_venue(db, "ground", None, None, None, {}), 502)
+                self.assertEqual(venue("ground"), 502)
+                self.assertEqual(original, x("SELECT xmin::text,* FROM core.venues ORDER BY id").fetchall())
+
+    def test_venue_and_referee_fallbacks_do_not_overrule_independent_identity(self):
+        from vega.panna import reconcile
+
+        if not is_disposable_local_dsn(DSN):
+            raise RuntimeError("local disposable database required")
+        db = fresh(DSN)
+        self.addCleanup(db.close)
+        x = db.execute
+        x("SET ROLE vega_collect")
+        x("INSERT INTO core.venues(id,name) VALUES (501,'New Ground')")
+        x("INSERT INTO core.referees(id,name) VALUES (511,'Alex Smith')")
+        vc, rc = {}, {}
+        self.assertEqual(reconcile._resolve_venue(db, "v1", "NEW GROUND", 41.0, 7.0, vc), 501)
+        self.assertEqual(reconcile._resolve_referee(db, "r1", "Alex Smith", rc), 511)
+        self.assertEqual(x("SELECT latitude,longitude FROM core.venues WHERE id=501").fetchone(), (41.0, 7.0))
+        self.assertIsNone(reconcile._resolve_venue(db, "v2", "New Ground", 44.0, 7.0, vc))
+        self.assertIsNone(reconcile._resolve_referee(db, "r2", "Alex Smith", rc))
+        self.assertIsNone(reconcile._resolve_venue(db, None, "New Ground", 44.0, 7.0, vc))
+        self.assertIsNotNone(reconcile._resolve_referee(db, "r3", "Another Ref", rc))
+        self.assertIsNotNone(reconcile._resolve_venue(db, "v3", "Another Venue", None, None, vc))
+
     def test_retired_batch_is_unusable_even_in_legacy_writers(self):
         from vega.panna import ingest, reconcile, reep
         from vega.panna.identity_guard import baseline_report, require_preserved
@@ -223,6 +303,61 @@ class NativeSync(unittest.TestCase):
 
     def checkpoints(self):
         return dict(self.db.execute("SELECT asset_name,xmin::text FROM ops.panna_sync_state"))
+
+    def test_scheduled_cleanup_needs_a_populated_calendar_even_on_a_cache_hit(self):
+        # The catalog has all files and native identity is healthy, but no
+        # fixture was processed on the previous import. Ordinary sync still runs.
+        with patch.object(cli.fixture_doubles, "after_import") as cleanup, patch.object(sync, "_native_evidence", return_value=HEALTHY):
+            self.assertEqual(self.invoke(), 0)
+            self.assertEqual(self.summary["identity_status"], "ok")
+            self.assertFalse(self.summary["calendar_ready"])
+            cleanup.assert_not_called()
+            self.db.execute("""UPDATE ops.panna_sync_state SET rows_processed=5,rows_written=4
+                                WHERE asset_name='opta_fixtures.parquet'""")
+            self.assertEqual(self.invoke(), 0)
+            self.assertTrue(self.summary["calendar_ready"], self.summary)
+            cleanup.assert_called_once()
+
+    def test_squad_only_replay_leaves_unsettled_shootout_and_unapplied_report_for_sync(self):
+        self.load_facts()
+        x = self.db.execute
+        mid, sid, home, away = x("""INSERT INTO core.matches(competition_season_id,season_id,source,status,
+                                      home_team_id,away_team_id,home_score,away_score,match_date)
+                                    SELECT competition_season_id,season_id,'pitchapi','finished',
+                                           home_team_id,away_team_id,1,1,current_date FROM core.matches LIMIT 1
+                                    RETURNING id,season_id,home_team_id,away_team_id""").fetchone()
+        for i in range(6):
+            x("""INSERT INTO core.shots(season_id,match_id,team_id,shot_no,period,minute,outcome,situation)
+                 VALUES (%s,%s,%s,%s,'penalties',%s,%s,'penalty')""",
+              (sid, mid, home if i % 2 == 0 else away, i+1, 92+i, "goal" if i % 2 == 0 else "miss"))
+        x("""INSERT INTO ops.match_reports(match_id,season_id,game_key,home_score,away_score,minutes,shoot_out)
+             VALUES (%s,%s,'waiting',1,1,90,true)""", (mid, sid))
+
+        def state():
+            return (x("SELECT xmin::text,* FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                    x("SELECT xmin::text,* FROM ops.match_reports WHERE match_id=%s", (mid,)).fetchone(),
+                    x("SELECT xmin::text,* FROM core.shots WHERE season_id=%s AND match_id=%s ORDER BY shot_no",
+                      (sid, mid)).fetchall())
+        before = state()
+        with patch("vega.panna.native_identity.refresh_native_identity", return_value=HEALTHY):
+            for attempt in range(2):
+                self.assertEqual(self.invoke([*NATIVE, "--replay-squads"], collect=True), 0, self.summary)
+                self.assertEqual(self.loaded, ["squads.parquet"])
+                for label, saved, actual in zip(("shootout", "report", "kicks"), before, state()):
+                    with self.subTest(attempt=attempt, label=label):
+                        self.assertEqual(actual, saved)
+        for selection in ({"squads"}, {"squads.parquet"}):
+            with redirect_stdout(io.StringIO()):
+                result = sync.run_sync(self.db, assets=list(self.assets.values()), only=selection, force=True)
+            self.assertEqual(result["errors"], 0, result)
+            with self.subTest(only=selection):
+                self.assertEqual(state(), before)
+        with redirect_stdout(io.StringIO()):
+            result = sync.run_sync(self.db, assets=[])
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(x("SELECT home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
+                           (mid,)).fetchone(), (3, 0))
+        self.assertTrue(x("SELECT applied_at IS NOT NULL FROM ops.match_reports WHERE match_id=%s", (mid,)).fetchone()[0])
 
     def test_operator_masks_known_links_without_writes_or_heartbeat(self):
         # A second identity check cannot update checkpoints or clear the scheduled alarm.
@@ -719,7 +854,10 @@ class NativeSync(unittest.TestCase):
                            VALUES (%s, 'w1', %s, '1', now(), now(), 3, 0, 0, now(), 'open')""", (edition, season))
         self.db.execute("INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id) SELECT %s, 'w1', unnest(%s::int[])", (edition, gone))
         publish([*first, *drawn, *played])
+        # The synthetic clubs have no roster. Model an otherwise healthy full import for the retirement path.
+        self.enterContext(patch.object(sync, "_native_evidence", return_value=HEALTHY))
         self.assertEqual(self.invoke(collect=True), 0, [r for r in self.records if "replaced" in r.get("event", "")])
+        self.assertTrue(self.summary.get("calendar_ready") and cli._can_settle_fixtures(self.summary, native=True, reep=False), self.summary)
         self.assertEqual({key for key in kept if self._match(key)}, kept - {"drawn", "cancelled"}, [r for r in self.records if "replaced" in r.get("event", "")])
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE id=ANY(%s)", (gone,)).fetchone()[0], 0)
         self.assertEqual([self._match(key)[1:] for key in ("sava", "rence")], [("finished", 9, 1), ("finished", 0, 2)])

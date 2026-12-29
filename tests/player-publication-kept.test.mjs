@@ -13,13 +13,14 @@ async function block(t, first) {
   const load = tree();
   const resources = load("services/resources.js");
   const { holdExplicitPublication } = load("services/publication-change.js");
+  const { playerHistoryKey } = load("services/scouting-history.js");
   const now = { player: "p_aaaaaa", publication: "1001", figure: 3, fails: false, wait: null, enabled: true, ...first };
   const seen = [],
     asked = [];
   function Block() {
     const { player, publication, enabled, options } = now;
     const read = resources.useResource(
-      `history:${player}:${publication}:all`,
+      playerHistoryKey({publicationVersion: publication}, player, now.season, now.competition),
       async () => {
         asked.push(publication);
         const { figure, fails, wait } = now;
@@ -28,7 +29,7 @@ async function block(t, first) {
         return { figure };
       },
       enabled,
-      { publication, ...options },
+      { publication, subject: ["player-history", player, now.season, now.competition], ...options },
     );
     seen.push(read.loading ? "grey" : read.error ? "error" : (read.value?.figure ?? "none"));
     Block.read = read;
@@ -139,4 +140,60 @@ test("P1, P3: the club's calendar on a player's page (useActorRead) stays throug
   assert.deepEqual(await draw({ team: "t_aaaaaa", generation: "1001" }), ["grey", "t_aaaaaa"]);
   assert.deepEqual(await draw({ team: "t_aaaaaa", generation: "1002" }), ["t_aaaaaa"]);
   assert.deepEqual(await draw({ team: "t_bbbbbb", generation: "1003" }), ["grey", "t_bbbbbb"]);
+  assert.deepEqual(await draw({ team: "t_103701", generation: "103701" }), ["grey", "t_103701"]);
+  assert.deepEqual(await draw({ team: "t_103799", generation: "103799" }), ["grey", "t_103799"]);
+});
+
+test("a publication embedded in the player identifier never erases its identity", async (t) => {
+  const { draw, read } = await block(t, { player: "p_103701", publication: "103701" });
+  assert.deepEqual(await draw({ player: "p_103799", publication: "103799", fails: true }), ["grey", "error"]);
+  assert.equal(read().value, undefined);
+});
+
+test("a season or competition containing the publication cannot confuse two reads", async (t) => {
+  const { draw } = await block(t, { competition: "l_103701", publication: "103701" });
+  assert.deepEqual(await draw({ competition: "l_103799", publication: "103799", fails: true }), ["grey", "error"]);
+});
+
+test("an explicit publication is never retained by an ordinary read after leaving the link", async (t) => {
+  const { draw, hold } = await block(t);
+  const release = hold("900");
+  assert.deepEqual(await draw({ publication: "900", figure: 9 }), ["grey", 9]);
+  release();
+  const after = await draw({ publication: "1010", fails: true });
+  assert.ok(!after.includes(9), JSON.stringify(after));
+});
+
+test("the compact directory isolates explicit publications in both directions", async (t) => {
+  const load = tree({
+    "services/compact-reads.js": {
+      compactQuery: (params) => JSON.stringify(params),
+      readCompact: async (_, { generation }) => {
+        await setImmediate();
+        if (generation === "after") throw new Error("offline");
+        return { generation };
+      },
+    },
+  });
+  const directory = load("hooks/useCompactRead.js").default;
+  const { holdExplicitPublication } = load("services/publication-change.js");
+  const page = await mount(t), seen = [];
+  function List({ generation }) {
+    const read = directory("players", { season: "2027/2028", generation });
+    seen.push(read.value?.generation ?? (read.error ? "error" : "grey"));
+    return null;
+  }
+  async function draw(generation) {
+    seen.length = 0;
+    await page.render(h(List, { generation }));
+    for (let i = 0; i < 8; i++) await page.act(() => setImmediate());
+    return [...new Set(seen)];
+  }
+  assert.deepEqual(await draw("ordinary"), ["grey", "ordinary"]);
+  assert.deepEqual(await draw("updated"), ["ordinary", "updated"]);
+  const release = holdExplicitPublication("pinned");
+  const pinned = await draw("pinned");
+  release();
+  const after = await draw("after");
+  assert.deepEqual({pinned, after}, {pinned: ["grey", "pinned"], after: ["grey", "error"]});
 });

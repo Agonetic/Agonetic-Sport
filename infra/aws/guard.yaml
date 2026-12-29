@@ -86,18 +86,23 @@ Resources:
           }
 
           def passed(source, limits, now):
-              (space, region, dims), over = source, []
+              (space, region, dims), over, missing = source, [], []
               for metric, (burst, day) in limits.items():
-                  points = boto3.client('cloudwatch', region_name=region).get_metric_statistics(
-                      Namespace=space, MetricName=metric, Dimensions=[{'Name': k, 'Value': v} for k, v in dims.items()],
-                      StartTime=now - 86400, EndTime=now, Period=300, Statistics=['Sum'])['Datapoints']
-                  total = sum(p['Sum'] for p in points)
-                  peak = max([p['Sum'] for p in points if p['Timestamp'].timestamp() > now - 3600], default=0)
+                  try:
+                      points = boto3.client('cloudwatch', region_name=region).get_metric_statistics(
+                          Namespace=space, MetricName=metric, Dimensions=[{'Name': k, 'Value': v} for k, v in dims.items()],
+                          StartTime=now - 86400, EndTime=now, Period=300, Statistics=['Sum'])['Datapoints']
+                      total = sum(p['Sum'] for p in points)
+                      peak = max([p['Sum'] for p in points if p['Timestamp'].timestamp() > now - 3600], default=0)
+                  except Exception as error:
+                      print(json.dumps({'metric': metric, 'error': type(error).__name__}))
+                      missing.append(metric)
+                      continue
                   print(json.dumps({'metric': metric, 'peak_5min_last_hour': peak, 'last_24h': total}))
                   scale = float(E['SCALE'])
                   if peak >= burst * scale or total >= day * scale:
                       over.append(f'{metric}: {peak:,.0f} in 5 minutes, {total:,.0f} in 24 hours')
-              return over
+              return over, missing
 
           def live(shut):
               c, api = boto3.client('appsync'), E['EVENTS_API']
@@ -139,12 +144,15 @@ Resources:
               now, failed = int(time.time()), []
               for name, turn in (('live', live), ('api', api)):
                   try:
-                      over = passed(*LIMITS[name], now)
-                      if E['MODE'] == 'cut' and turn(bool(over)):
+                      over, missing = passed(*LIMITS[name], now)
+                      # One known excess is sufficient. Reopening requires a complete read.
+                      if E['MODE'] == 'cut' and (over or not missing) and turn(bool(over)):
                           what = 'closed' if over else 'open again'
                           print(json.dumps({'guard': name, 'state': what, 'over': over}))
                           boto3.client('sns').publish(TopicArn=E['TOPIC'], Subject=f'Agonetic spend guard: {name} {what}',
                                                       Message='\n'.join(over) or 'The traffic is back under the limits.')
+                      if missing:
+                          failed.append(name)
                   except Exception as error:
                       print(json.dumps({'guard': name, 'error': repr(error)}))
                       failed.append(name)

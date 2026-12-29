@@ -370,6 +370,11 @@ FOLLOWS = ("ops.provider_games.match_id", "ops.match_reports.match_id", "ops.mat
 def follow(conn) -> None:
     """Two rows were one match, and one left: its game, its report and the report's rows go to the match its address leads to,
     when that one has none; else they go (docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md, 20)."""
+    with conn.connection.transaction():
+        _follow(conn)
+
+
+def _follow(conn) -> None:
     conn.execute(
         """WITH gone AS (
              SELECT g.game_key, r.match_id, row_number() OVER (PARTITION BY r.match_id ORDER BY g.game_key) AS n
@@ -387,6 +392,19 @@ def follow(conn) -> None:
         else:
             conn.execute("UPDATE ops.match_report_actions SET match_id = %s WHERE season_id = %s AND match_id = %s", (stays, sid, gone))
             conn.execute("UPDATE ops.match_reports SET match_id = %s, applied_at = NULL WHERE match_id = %s", (stays, gone))
+
+    # A bare link can have won over a complete report, including on an earlier run.
+    # Only relink an unclaimed game, for a unique report on a live redirect target.
+    # Release the old link first (provider_games allows one game per match).
+    for match, key in conn.execute(
+            """SELECT p.match_id, p.game_key
+               FROM ops.match_reports p JOIN ops.provider_games g USING (game_key)
+               JOIN core.matches m ON m.id = p.match_id AND m.season_id = p.season_id
+               WHERE g.match_id IS NULL AND EXISTS (SELECT 1 FROM core.match_redirects r WHERE r.match_id = p.match_id)
+                 AND NOT EXISTS (SELECT 1 FROM ops.match_reports x WHERE x.game_key = p.game_key AND x.match_id <> p.match_id)
+               ORDER BY p.match_id FOR UPDATE OF p, g""").fetchall():
+        conn.execute("UPDATE ops.provider_games SET match_id = NULL WHERE match_id = %s", (match,))
+        conn.execute("UPDATE ops.provider_games SET match_id = %s WHERE game_key = %s", (match, key))
 
 
 def write_games(conn, code: str, year: int, games: list[Game], now, current: int) -> int:

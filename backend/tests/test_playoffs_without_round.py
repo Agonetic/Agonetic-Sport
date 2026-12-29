@@ -338,5 +338,52 @@ class PastTable(Base):
         self.assertEqual((self.played(), self.settle()["tables"], self.asked(), self.state()), ([7] * 8, [], [], before))
 
 
+class Rescheduled(Base):
+    """All ordered pairings occur once, no club playing twice a day."""
+
+    END = {(0, 3): 105, (1, 2): 105, (0, 1): 112}
+    BREAK = {(0, 1): 45, (1, 0): 49}
+
+    def season(self, moved, missing=()):
+        calendar = sorted((moved.get((h, a), 7 * (8 * half + n)), h, a)
+                          for half in (0, 1) for n, pairs in enumerate(days(range(8), home=half))
+                          for h, a in pairs if (h, a) not in missing)
+        self.assertEqual(len({(d, c) for d, h, a in calendar for c in (h, a)}), 2 * len(calendar))
+        for day, h, a in calendar:
+            self.play(START + timedelta(days=day), h, a)
+        return START + timedelta(days=calendar[-1][0])
+
+    def test_calendar_dates_alone_never_exclude_league_results(self):
+        for moves in (self.END, self.BREAK):
+            for missing in ((), ((5, 6),)):
+                with self.subTest(moves=moves, missing=missing):
+                    self.x("DELETE FROM core.matches WHERE competition_season_id = %s", self.edition)
+                    self.season(moves, missing)
+                    self.assertEqual(self.made(), [14 - int(any(i in pair for pair in missing)) for i in range(8)])
+
+    def test_rescheduled_matches_still_count_before_real_extra_playoffs(self):
+        self.playoffs(self.season(self.BREAK))
+        self.assertEqual(self.made(), [14] * 8)
+
+    def test_undercounted_completed_calendar_rebuilds_once(self):
+        self.season(self.END)
+        self.made()
+        for club in self.eight[:4]:
+            self.x("UPDATE agg.standings SET played = %s WHERE competition_season_id = %s AND team_id = %s",
+                   12 if club in self.eight[:2] else 13, self.edition, club)
+        self.assertEqual(len(self.settle(dry_run=True)["tables"]), 1)
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(len(self.settle()["tables"]), 1)
+        self.assertEqual(self.asked(), [self.edition])
+        self.assertEqual(self.played(), [14] * 8)
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
+
+    def test_missing_coverage_keeps_past_table_untouched(self):
+        self.season(self.END, ((5, 6),))
+        self.made()
+        self.x("UPDATE agg.standings SET played = played - 1 WHERE competition_season_id = %s", self.edition)
+        self.assertEqual((self.settle()["tables"], self.asked()), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

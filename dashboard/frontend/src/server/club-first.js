@@ -5,7 +5,6 @@
  */
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 import {
-  clubEarly,
   clubFirst,
   clubLeagues,
   deductionsOf,
@@ -13,6 +12,7 @@ import {
   officialCohort,
   publicationOf,
   readLeagueCohort,
+  teamRows,
 } from "../services/club-scout.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import { finishAfterPage, readBeside } from "./page-read.js";
@@ -44,10 +44,26 @@ const readEurope = (fetchJson, season, onBare) =>
     { ...READ, onBare },
   );
 
-/** The matches the club has played in its league, by the page's own read and by the league's: an older one lacks one. */
-const sameMatches = (own, { record }) =>
-  !own ||
-  ["matches", "gf", "ga"].every((key) => own.record[key] === record[key]);
+/** Compare the fixtures themselves before applying sanctions. Scores can change without altering either goal total. */
+function sameMatches(data, league, id, cohort) {
+  const own = teamRows(data.matches, id, league.id);
+  const rows = cohort.clubs.find((club) => club.id === id)?.rows;
+  if (!rows || rows.length !== own.length) return false;
+  const matches = new Map(own.map(({ match }) => [match.id, match]));
+  if (matches.size !== own.length) return false;
+  return rows.every(({ match }) => {
+    const other = matches.get(match.id);
+    return (
+      other &&
+      matches.delete(match.id) &&
+      ["home", "away"].every(
+        (side) =>
+          other[side].id === match[side].id &&
+          other[side].score === match[side].score,
+      )
+    );
+  });
+}
 
 async function made({
   id,
@@ -93,6 +109,7 @@ async function made({
       return buildEuropePoolFromSummary(body.data);
     }),
   ]);
+  if (!sameMatches(data, league, id, cohort)) return null;
   const value = clubFirst({
     id,
     season,
@@ -101,8 +118,7 @@ async function made({
     pool,
     now,
   });
-  if (!value || !sameMatches(clubEarly(data, id, season)?.self, value.self))
-    return null;
+  if (!value) return null;
   return {
     value,
     // Any match of the league can move the club's place.

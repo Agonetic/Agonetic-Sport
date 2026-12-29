@@ -234,3 +234,44 @@ test("the answer and its ETag do not depend on the session's extra_float_digits 
     }
   }
 });
+
+test("Opta own goals remain opponent goals, outside a player's shots and xG in either half", { skip }, async () => {
+  const x = (sql, args) => owner.query(sql, args);
+  await x(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date,home_score,away_score)
+           VALUES (9342,1,2025,'opta','finished',1,4,'2025-11-18',2,2);
+           INSERT INTO core.players(id,name) VALUES (9342,'Opta defender');
+           INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+             ('player','pitchapi','p_ownabc',9342),('match','pitchapi','m_ownabc',9342);
+           INSERT INTO core.match_coverage(season_id,match_id,player_stats,events,shots) VALUES (2025,9342,'ok','ok','ok');
+           INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,own_goals,total_shots)
+             VALUES (2025,9342,1,9342,90,2,2,3);
+           INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,minute,qualifiers) VALUES
+             (2025,9342,1,1,9342,16,1,19,'{"128":null,"20":"28"}'),
+             (2025,9342,2,1,9342,16,1,45,'{"20":null, "28":null}'),
+             (2025,9342,3,1,9342,16,2,47,NULL),
+             (2025,9342,4,1,9342,16,2,72,'20:1; 28:; 128:3'),
+             (2025,9342,5,1,9342,13,2,75,'20:28'),
+             (2025,9342,6,1,9342,16,5,120,'{}');
+           INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,period,minute,outcome,xg,is_own_goal) VALUES
+             (2025,9342,1,1,9342,'first_half',19,'goal',0.2,false),
+             (2025,9342,2,1,9342,'first_half',45,'goal',0.8,true),
+             (2025,9342,3,1,9342,'second_half',47,'goal',0.3,false),
+             (2025,9342,4,1,9342,'second_half',72,'goal',0.9,true),
+             (2025,9342,5,1,9342,'second_half',75,NULL,0.1,false);
+           INSERT INTO core.match_events(season_id,match_id,seq,team_id,player_id,period,minute,event_type,is_own_goal)
+             SELECT season_id,match_id,shot_no,CASE WHEN is_own_goal THEN 4 ELSE team_id END,player_id,period,minute,'goal',is_own_goal
+             FROM core.shots WHERE season_id=2025 AND match_id=9342 AND outcome='goal'`);
+  const data = await halves("p_ownabc");
+  const { first, second } = data.coverage;
+  assert.deepEqual([data.first, data.second], [null, null], "missing duel stats still exclude the two halves from complete totals");
+  const values = (half) => ["goals", "shots", "xg", "touches"].map((k) => half.stats[k].sum);
+  assert.deepEqual(values(first), [1, 1, 0.2, 2]);
+  assert.deepEqual(values(second), [1, 2, 0.4, 3]);
+  const events = await context.reader.read("SELECT team_id, is_own_goal FROM api.match_event_rows WHERE season_id=2025 AND match_id=9342");
+  const own = events.filter((e) => e.is_own_goal);
+  assert.equal(own.length, 2);
+  assert.ok(own.every((e) => e.team_id !== events.find((e) => !e.is_own_goal).team_id));
+  const full = (await x("SELECT goals, own_goals, total_shots FROM core.player_match_stats WHERE season_id=2025 AND match_id=9342")).rows[0];
+  assert.deepEqual(full, { goals: first.stats.goals.sum + second.stats.goals.sum, own_goals: own.length, total_shots: first.stats.shots.sum + second.stats.shots.sum });
+  assert.deepEqual(await halves("p_ownabc"), data);
+});

@@ -385,3 +385,23 @@ test("KP-12: the key names the address and the format, never the code, whose let
     [`page-read-page-1,${ORIGIN}/api/x-[]`],
   );
 });
+
+test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
+  const next = site(), then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
+  const read = reader({
+    keep: (ask, key, options) => unstable_cache(async () => ({ ...await ask(), at: then }), key, options),
+  });
+  const marked = async (response) => withApi(response, () => next.make(async () => {
+    const seen = [];
+    const page = pageReads(read, Date.now());
+    for (const suffix of ["age", "date", "neither"])
+      await page.read("/api/" + suffix, { onReadAt: (at) => seen.push(at) });
+    return seen;
+  }));
+  const first = await marked((url) => Response.json({ n: 1 }, { headers: url.endsWith("/age")
+    ? { age: "3600" } : url.endsWith("/date") ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" } : {} }));
+  assert.deepEqual(first, [then - 3600_000, then - 86_400_000, then]);
+  assert.deepEqual(await marked(DOWN), first);
+  next.later(61_000);
+  assert.deepEqual(await marked(DOWN), first);
+});

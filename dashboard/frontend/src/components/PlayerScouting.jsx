@@ -12,7 +12,6 @@ import {
   finishingRun,
   passes,
   scoutingGames,
-  sumOf,
   teamShooters,
   totalsOf,
 } from "../services/player-scouting.js";
@@ -294,7 +293,7 @@ function Classes({ shots, classes, of }) {
     const row = rows[of(shot)];
     if (!row) continue;
     row.shots++;
-    row.xg += shot.xg;
+    row.xg = row.xg == null || shot.xg == null ? null : row.xg + shot.xg;
     if (shot.goal) row.goals++;
   }
   const top = Math.max(1, ...rows.map((r) => Math.max(r.goals, r.xg)));
@@ -308,7 +307,7 @@ function Classes({ shots, classes, of }) {
           <b>{row.shots ? row.goals : ""}</b>
           <span className={s.well}>
             <span style={{ height: `${(100 * row.goals) / top}%` }} />
-            {row.shots > 0 && (
+            {row.shots > 0 && row.xg != null && (
               <i style={{ bottom: `${(100 * row.xg) / top}%` }} />
             )}
           </span>
@@ -328,12 +327,13 @@ function FinishingRun({ seasons, filter, current }) {
   const shots = [];
   for (const { id, games } of seasons) {
     const from = shots.length;
-    for (const game of games)
+    for (const game of games.filter((game) => game.measured))
       for (const shot of game.shots)
         if (shot.mine && passes(filter)(shot)) shots.push({ ...shot, game });
     cuts.push({ id, from, to: shots.length });
   }
   const points = finishingRun(shots);
+  if (!points) return <p className={s.none}>{w("none")}</p>;
   const height = 216,
     left = 30,
     right = 46,
@@ -559,7 +559,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
   );
   const shots = mine.filter(passes(filter));
   const totals = totalsOf(shots);
-  const gap = totals.goals - totals.xg;
+  const gap = totals.xg == null ? null : totals.goals - totals.xg;
   const average = averageFinisher(shots);
   const reading = shots.find((shot) => shot.id === read);
   const gameOf = (shot) => games.find((game) => game.id === shot.matchId);
@@ -571,7 +571,9 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
     <>
       <Tile className={s.verdict}>
         <div className={s.headline}>
-          <strong data-down={gap < 0 || undefined}>{signed(gap)}</strong>
+          <strong data-down={gap < 0 || undefined}>
+            {gap == null ? "–" : signed(gap)}
+          </strong>
           <span>
             {gap < 0 ? w("gapUnder") : w("gap")}
             <small>
@@ -587,7 +589,9 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
             [w("each"), number(totals.each, 2)],
             [
               w("framed"),
-              totals.shots ? share(totals.framed / totals.shots) : "–",
+              totals.shots && totals.framed != null
+                ? share(totals.framed / totals.shots)
+                : "–",
             ],
           ].map(([label, value]) => (
             <div key={label}>
@@ -624,7 +628,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
       </Tile>
       <Tile
         title={w("goalMouth")}
-        aside={`${totals.goals}/${totals.framed} ${w("onTarget")}`}
+        aside={`${totals.goals}/${totals.framed ?? "–"} ${w("onTarget")}`}
         className={s.mouthTile}
       >
         <GoalMouth shots={shots} read={read} onRead={setRead} />
@@ -640,6 +644,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
             i ? number(QUALITY[i - 1], 1) : `< ${number(edge, 1)}`,
           ).concat(`${number(QUALITY.at(-1), 1)}+`)}
           of={(shot) => {
+            if (shot.xg == null) return -1;
             const at = QUALITY.findIndex((edge) => shot.xg < edge);
             return at < 0 ? QUALITY.length : at;
           }}
@@ -773,7 +778,9 @@ function Supply({ scope, profile, cohorts, ready }) {
             [w("teamXg"), number(all.xg, 1)],
             [
               w("perMatch"),
-              scope.length ? number(own.xg / scope.length, 2) : "–",
+              scope.length && own.xg != null
+                ? number(own.xg / scope.length, 2)
+                : "–",
             ],
           ].map(([label, value]) => (
             <div key={label}>
@@ -919,7 +926,20 @@ export default function PlayerScouting({
     f.season,
     passing && access === "open" ? id : "",
   );
-  const byMatch = useMemo(() => passesByMatch(read.value), [read.value]);
+  const byMatch = useMemo(() => {
+    const data = read.value;
+    if (
+      (data?.id && data.id !== id) ||
+      (data?.season && data.season !== f.season)
+    )
+      return new Map();
+    const available = passesByMatch(data);
+    return new Map(
+      games
+        .filter((game) => available.has(game.id))
+        .map((game) => [game.id, available.get(game.id)]),
+    );
+  }, [read.value, games, id, f.season]);
   const exist = usePassesExist(games, passing && access === "locked");
   if (texts.failed)
     return <Missing read={{ error: true, retry: texts.retry }} />;
@@ -929,23 +949,30 @@ export default function PlayerScouting({
   const kept = games.find((game) => game.id === chosen);
   const scope = kept ? [kept] : games;
   const told = games.find((game) => game.id === readGame) || kept;
+  const measured = scope.filter((game) => {
+    if (passing) return byMatch.has(game.id);
+    if (part === "finishing") return game.measured;
+    if (part === "supply") return game.measured && game.shots.length > 0;
+    return true;
+  });
   const key = metric[part];
   const strips = {
     finishing: (game) => {
       const own = game.shots.filter((x) => x.mine && passes("all")(x));
       return {
-        part: sumOf(own, (x) => x.xg),
+        part: game.measured ? totalsOf(own).xg : null,
         goals: own.filter((x) => x.goal).length,
       };
     },
     supply: (game) => {
       const team = game.shots.filter((x) => x.team && passes("all")(x));
       return {
-        whole: sumOf(team, (x) => x.xg),
-        part: sumOf(team, (x) => (x.mine ? x.xg : 0)),
+        whole: game.measured && game.shots.length ? totalsOf(team).xg : null,
+        part: game.measured ? totalsOf(team.filter((x) => x.mine)).xg : null,
       };
     },
     passing: (game) => {
+      if (!byMatch.has(game.id)) return { part: null };
       const own = passTotals(
         (byMatch.get(game.id) || []).filter(PASS_FILTERS.all),
       );
@@ -1017,7 +1044,10 @@ export default function PlayerScouting({
             )}
             none={exist === false}
           >
-            <Missing read={read} title={w("passTitle")} />
+            <Missing
+              read={read.value ? { ...read, value: null } : read}
+              title={w("passTitle")}
+            />
           </PlanGate>
         </div>
       ) : (
@@ -1036,7 +1066,7 @@ export default function PlayerScouting({
                 </b>
               </>
             ) : (
-              w("matches", { count: games.length })
+              w("matches", { count: measured.length })
             )
           }
           className={s.stripTile}
@@ -1050,13 +1080,20 @@ export default function PlayerScouting({
           />
         </Tile>
       )}
-      {passing && byMatch.size > 0 && (
-        <PlayerPassing {...{ games, scope, byMatch }} />
+      {passing && byMatch.size > 0 && measured.length > 0 && (
+        <PlayerPassing {...{ games, scope: measured, byMatch }} />
       )}
-      {part === "finishing" && (
-        <Finishing {...{ games, scope, profile, cohorts, ready, id }} />
+      {part === "finishing" && measured.length > 0 && (
+        <Finishing
+          {...{ games, scope: measured, profile, cohorts, ready, id }}
+        />
       )}
-      {part === "supply" && <Supply {...{ scope, profile, cohorts, ready }} />}
+      {part === "supply" && measured.length > 0 && (
+        <Supply {...{ scope: measured, profile, cohorts, ready }} />
+      )}
+      {!measured.length && (!passing || byMatch.size > 0) && (
+        <p className={s.none}>{w("none")}</p>
+      )}
       {METRICS[part] && metric[part] && (
         <Figures
           keys={METRICS[part]}

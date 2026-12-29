@@ -5,6 +5,18 @@
  */
 const KEEP_MS = 60_000;
 
+/** The transport owns all rate limits, including a busy upstream without a Retry-After header. */
+export function apiThrottled(response, hasDelay) {
+  return (
+    response.status === 429 ||
+    (response.status === 503 &&
+      (hasDelay ||
+        /^(?:TooManyRequestsException|ThrottlingException)(?::|$)/i.test(
+          response.headers?.get?.("x-amzn-errortype") || "",
+        )))
+  );
+}
+
 /** The answer to `input` asked by the page's HTML, once, or null. */
 async function answerAhead(input, { method = "GET", signal } = {}) {
   const ahead = globalThis.window?.__vegaReadsAhead;
@@ -21,6 +33,18 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   signal?.throwIfAborted();
   if (ahead.reads[input] !== read) return null;
   delete ahead.reads[input];
+  // A transient failure while loading the page says nothing about availability
+  // when the visitor actually needs the data. Replace this one early GET only.
+  if (
+    response &&
+    [408, 500, 502, 503, 504].includes(response.status) &&
+    !response.headers.has("retry-after") &&
+    !apiThrottled(response, false)
+  ) {
+    await response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    return null;
+  }
   return response;
 }
 

@@ -41,7 +41,12 @@ if (command === "clubs") {
   if (!Array.isArray(qids)) process.exit(2);
   out = [];
   for (const qid of qids) {
-    out.push((await fetchWikidataStadium(qid)) ?? null);
+    try {
+      out.push((await fetchWikidataStadium(qid)) ?? null);
+    } catch {
+      // Preserve the request's slot. Null means a confirmed missing entity.
+      out.push({ id: qid, error: true });
+    }
   }
 } else if (command === "portraits") out = Object.fromEntries(await findCoachPortraitBatch(JSON.parse(args[0])));
 else if (command === "plans") {

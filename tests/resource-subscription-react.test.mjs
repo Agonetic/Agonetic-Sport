@@ -693,6 +693,53 @@ test("LC-12 a reconnect cannot restart an abandoned read", async () => {
   });
 });
 
+for (const delay of [500, 1999, 2000, 3000]) {
+  test(`reconnect after ${delay} ms bypasses only a failed read and shares the retry`, async () => {
+    await withHook(async (f) => {
+      let calls = 0, answer;
+      const loader = async () => {
+        if (++calls === 1) throw lostConnection();
+        return new Promise((resolve) => (answer = resolve));
+      };
+      await f.render({ resourceKey: "offline", loader });
+      assert.equal(f.value.error, "lost");
+      f.advance(delay);
+      await f.act(() => {
+        f.view.emit("online");
+        f.view.emit("focus");
+        f.view.emit("online");
+      });
+      assert.equal(calls, 2);
+      await f.act(() => answer("fresh"));
+      assert.deepEqual([f.value.value, f.value.error], ["fresh", undefined]);
+      await f.act(() => f.view.emit("online"));
+      assert.equal(calls, 2);
+    });
+  });
+}
+
+test("a short reconnect while hidden retries only on return, and an ordinary remount keeps the failure", async () => {
+  await withHook(async (f) => {
+    let calls = 0;
+    const loader = () => {
+      if (++calls === 1) throw lostConnection();
+      return "recovered";
+    };
+    await f.render({ resourceKey: "offline", loader });
+    f.advance(500);
+    await f.render({ resourceKey: "offline", loader, enabled: false });
+    await f.render({ resourceKey: "offline", loader });
+    await f.act(() => f.view.emit("focus"));
+    assert.equal(calls, 1);
+    f.doc.visibilityState = "hidden";
+    await f.act(() => f.view.emit("online"));
+    assert.equal(calls, 1);
+    f.doc.visibilityState = "visible";
+    await f.act(() => f.doc.emit("visibilitychange"));
+    assert.deepEqual([calls, f.value.value], [2, "recovered"]);
+  });
+});
+
 test("FW15 what a block asked too early is read again on demand: its value stays meanwhile, another key's is not asked", async () => {
   await withHook(async (f) => {
     let asked = 0, answer;

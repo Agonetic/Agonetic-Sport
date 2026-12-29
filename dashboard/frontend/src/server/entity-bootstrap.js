@@ -426,12 +426,16 @@ export async function prepareEntityBootstrap(
         const readFirst =
           kind === "club" && clubFirstReader?.(fetchJson, optimisticSeason);
         const again = readFirst && madeBefore(page);
-        const optimisticReadPromise = quiet(
-          readJson(`/api/read/${kind}?${optimisticQuery}`, {
+        const actorTimes = new Map();
+        const readActor = (query, key = query) =>
+          readJson(`/api/read/${kind}?${query}`, {
             revalidate: 60,
             signal: budget,
-          }),
-        );
+            onReadAt(at) {
+              actorTimes.set(key, Math.min(actorTimes.get(key) ?? now, at));
+            },
+          });
+        const optimisticReadPromise = quiet(readActor(optimisticQuery));
         // A cached HTTP response can predate the static page that uses it.
         const resourceTimes = {};
         const readPlayer = (key, path) =>
@@ -505,74 +509,78 @@ export async function prepareEntityBootstrap(
           const read =
             query === optimisticQuery && optimisticRead?.data
               ? optimisticRead
-              : await readJson(`/api/read/${kind}?${query}`, {
-                  revalidate: 60,
-                  signal: budget,
-                });
-          return [params, query, read];
+              : await readActor(query);
+          if (!read?.data) return null;
+          const meta =
+            params.versioned === 1 && generation && read.meta
+              ? { ...read.meta, generation: String(generation) }
+              : read.meta || {};
+          const count = Math.max(1, Number(read.pagination?.pages ?? 1));
+          const pages = [read.data];
+          let complete = count === 1 && !read.meta?.hasMore;
+          if (Number.isInteger(count) && count > 1 && count <= 4) {
+            const rest = await Promise.all(
+              Array.from({ length: count - 1 }, (_, index) => {
+                const next = new URLSearchParams(query);
+                next.set("page", String(index + 2));
+                if (read.meta?.version)
+                  next.set("v", String(read.meta.version));
+                return quiet(readActor(next.toString(), query));
+              }),
+            );
+            if (rest.every((item) => item?.data)) {
+              for (const item of rest) {
+                pages.push(item.data);
+              }
+              complete = true;
+            }
+          }
+          return {
+            key: actorReadKey(kind, params),
+            at: actorTimes.get(query) ?? now,
+            complete,
+            data: complete
+              ? mergeActorPages({ pages, meta }, manifest, season)
+              : read.data,
+          };
         };
-        let [actorParams, exactQuery, read] = await readSeason(season);
-        if (!read?.data) return null;
-        // A player whose club is on the season after the site's opens there, once he has played in it (services/club-season.js).
+        let chosen = await readSeason(season);
+        if (!chosen) return null;
+        // Count complete seasons, including appearances beyond the first page.
+        const ahead = manifest.clubsAhead?.season;
         const findsSeason =
           kind === "player" &&
-          manifest.clubsAhead &&
+          chosen.complete &&
+          ahead &&
           season === manifest.defaultSeason &&
           season !== requestedSeason;
-        if (findsSeason && mayPlayAhead(manifest, read.data.appearances, now)) {
-          const next = await quiet(readSeason(manifest.clubsAhead.season));
+        if (
+          findsSeason &&
+          mayPlayAhead(
+            manifest,
+            chosen.data.appearances,
+            now,
+            Boolean(extras[2]?.routes?.[id]?.[ahead]?.length),
+          )
+        ) {
+          const next = await quiet(readSeason(ahead));
           if (
-            playsAhead(
-              manifest,
-              read.data.appearances,
-              next?.[2]?.data?.appearances,
-            )
+            next?.complete &&
+            playsAhead(manifest, chosen.data.appearances, next.data.appearances)
           ) {
-            season = manifest.clubsAhead.season;
-            [actorParams, exactQuery, read] = next;
+            season = ahead;
+            chosen = next;
           }
         }
-
-        const versioned = actorParams.versioned === 1;
-        const meta =
-          versioned && generation && read.meta
-            ? { ...read.meta, generation: String(generation) }
-            : read.meta || {};
-        const totalPages = Math.max(1, Number(read.pagination?.pages ?? 1));
-        let pages = [read.data];
-        let complete = totalPages === 1 && !read.meta?.hasMore;
-
-        if (totalPages > 1 && totalPages <= 4) {
-          const rest = await Promise.all(
-            Array.from({ length: totalPages - 1 }, (_, index) => {
-              const nextParams = new URLSearchParams(exactQuery);
-              nextParams.set("page", String(index + 2));
-              if (read.meta?.version)
-                nextParams.set("v", String(read.meta.version));
-              return quiet(
-                readJson(`/api/read/${kind}?${nextParams.toString()}`, {
-                  revalidate: 60,
-                  signal: budget,
-                }),
-              );
-            }),
-          );
-          if (rest.every((item) => item?.data)) {
-            pages = [read.data, ...rest.map((item) => item.data)];
-            complete = true;
-          }
-        }
-
+        const { complete, data: summarySource } = chosen;
         const resources = {
           // Without the clubs' countries: the clubs' directory alone reads them.
           manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
         };
-        let summarySource = read.data;
         if (complete) {
-          const merged = mergeActorPages({ pages, meta }, manifest, season);
-          merged.meta.actorScope = "all";
-          resources[actorReadKey(kind, actorParams)] = merged;
-          summarySource = merged;
+          summarySource.meta.actorScope = "all";
+          resources[chosen.key] = summarySource;
+          resourceTimes[chosen.key] = chosen.at;
         }
 
         if (kind === "player") {

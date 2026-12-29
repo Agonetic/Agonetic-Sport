@@ -27,21 +27,97 @@ def gh(*argv):
         done = subprocess.run(["gh", *argv], capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         return "", "gh gave no answer in 30 s"
+    if argv[0] == "api" and done.returncode:
+        return "", done.stderr or "gh api failed"
     return done.stdout, done.stderr
 
 
-def rest(number):
-    """The same answer as `gh pr checks`, without GraphQL."""
+def _head(number):
     sha, err = gh("api", f"repos/{{owner}}/{{repo}}/pulls/{number}", "--jq", ".head.sha")
-    if not sha.strip():
-        return None, err.strip()
-    out, err = gh("api", f"repos/{{owner}}/{{repo}}/commits/{sha.strip()}/check-runs?per_page=100")
+    if not re.fullmatch(r"[a-f0-9]{40}", sha.strip()):
+        raise ValueError(err.strip() or "missing head revision")
+    return sha.strip()
+
+
+def _pages(sha, kind):
+    """Follow both feeds independently. Never count a short, partial or repeated page as a verdict."""
+    result, total, seen = [], None, set()
+    for page in range(1, 101):
+        query = f"per_page=100&page={page}" + ("&filter=all" if kind == "check-runs" else "")
+        out, err = gh("api", f"repos/{{owner}}/{{repo}}/commits/{sha}/{kind}?{query}")
+        if not out:
+            raise ValueError(err.strip() or f"missing {kind}")
+        rows = json.loads(out)
+        if kind == "check-runs":
+            count, rows = rows["total_count"], rows["check_runs"]
+            if type(count) is not int or count < 0 or total is not None and count != total:
+                raise ValueError("check count changed")
+            total = count
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("invalid page")
+        for row in rows:
+            if not isinstance(row, dict) or row.get("head_sha", sha) != sha or row.get("sha", sha) != sha:
+                raise ValueError("wrong revision")
+            identity = row.get("id")
+            if identity is not None:
+                if type(identity) is not int or identity in seen:
+                    raise ValueError("invalid or repeated attempt")
+                seen.add(identity)
+        result.extend(rows)
+        if total is not None and len(result) == total:
+            return result
+        if len(rows) < 100:
+            if total is not None:
+                raise ValueError("missing checks")
+            return result
+    raise ValueError("incomplete pagination")
+
+
+def _latest(rows, key):
+    latest = {}
+    for row in rows:
+        identity = key(row)
+        if identity in latest:
+            previous = latest[identity]
+            if "id" not in row or "id" not in previous:
+                raise ValueError("ambiguous check order")
+            if row["id"] < previous["id"]:
+                continue
+        latest[identity] = row
+    return latest.values()
+
+
+def rest(number, args=None):
+    """Read both checks and commit statuses for one stable head without GraphQL."""
     try:
-        checks = json.loads(out)["check_runs"]
-    except (ValueError, KeyError):
-        return None, err.strip()
-    return [(c["name"], CONCLUSIONS.get(c["conclusion"], "fail") if c["status"] == "completed" else "pending",
-             (re.search(r"/job/(\d+)", c.get("details_url") or "") or [None, None])[1]) for c in checks], ""
+        sha = _head(number)
+        if args is not None:
+            args.head = sha
+        checks = _pages(sha, "check-runs")
+        statuses = _pages(sha, "statuses")
+        jobs = []
+        for check in _latest(checks, lambda row: ((row.get("app") or {}).get("id"), row["name"])):
+            if check["status"] == "completed":
+                conclusion = check["conclusion"]
+                if not conclusion:
+                    raise ValueError("missing conclusion")
+                bucket = CONCLUSIONS.get(conclusion, "fail")
+            elif check["status"] in ("queued", "in_progress", "requested", "waiting", "pending"):
+                bucket = "pending"
+            else:
+                raise ValueError("invalid check status")
+            link = check.get("details_url") or ""
+            jobs.append((check["name"], bucket, (re.search(r"/job/(\d+)", link) or [None, None])[1]))
+        states = {"success": "pass", "failure": "fail", "error": "fail", "pending": "pending"}
+        for row in _latest(statuses, lambda row: row["context"].casefold()):
+            jobs.append((row["context"], states[row["state"]], None))
+        if not all(isinstance(name, str) and name.strip() for name, _, _ in jobs):
+            raise ValueError("missing check name")
+        if _head(number) != sha:
+            raise ValueError("head changed during read")
+        return jobs, ""
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        return None, f"incomplete checks or statuses: {error}"
 
 
 def read(args):
@@ -49,12 +125,12 @@ def read(args):
     if args.run:
         out, err = gh("run", "view", args.run, "--json", "status,conclusion,jobs")
     elif args.rest:
-        return rest(args.pull_request)
+        return rest(args.pull_request, args)
     else:
         out, err = gh("pr", "checks", args.pull_request, "--json", "name,bucket,link")
     if not args.run and re.search(r"HTTP 403.*GraphQL", err):   # a cloud session: only REST is open there (W10)
         args.rest = True
-        return rest(args.pull_request)
+        return rest(args.pull_request, args)
     try:
         answer = json.loads(out)
     except ValueError:
@@ -93,7 +169,10 @@ def main(argv=None):
         parser.error("a pull request's number, or --run and a run's id")
     end, green, words = time.monotonic() + args.limit, 0, ""
     while time.monotonic() < end:
+        previous = getattr(args, "head", None)
         jobs, words = read(args)
+        if getattr(args, "head", None) != previous:
+            green = 0  # both green observations must belong to this revision
         if jobs is None and HOPELESS.search(words):
             break
         buckets = {bucket for _, bucket, _ in jobs or ()}

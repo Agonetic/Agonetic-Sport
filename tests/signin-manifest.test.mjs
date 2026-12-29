@@ -96,9 +96,24 @@ test("sign-up keeps the address and both stores through a failed catalogue and i
   assert.deepEqual(page.calls, [manifest, manifest, ["GET", "/api/rankings/power", season]]);
 });
 
-test("only sign-in opens early, including when a link changes the address before the selected page", async (t) => {
+test("the account keeps settings and both stores through a football outage and recovery", async (t) => {
   const page = await visit(t);
-  await page.go("/compte", "compte");
+  await page.go("/loc/en/compte/#parametres", "compte");
+  const first = page.shown();
+  assert.ok(first?.f.preferencesReady && first.research.ready, "open settings without a season");
+  await page.act(() => first.type("draft"));
+  await page.answer(new Response(null, { status: 503 }));
+  assert.equal(page.shown()?.address, "draft");
+  await page.act(() => { void first.f.refreshManifest(); });
+  await page.answer(Response.json(catalogue));
+  assert.equal(page.shown()?.address, "draft");
+  assert.equal(page.shown()?.research, first.research);
+  assert.equal(page.shown()?.f.manifest.defaultSeason, season);
+});
+
+test("only the selected account or sign-in page opens early, including during navigation", async (t) => {
+  const page = await visit(t);
+  await page.go("/compte", "rapport");
   assert.ok(!page.shown());
   await page.go("/connexion", "compte");
   assert.ok(!page.shown());

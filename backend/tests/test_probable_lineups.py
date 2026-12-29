@@ -711,6 +711,32 @@ class RefreshBase(unittest.TestCase):
 
 
 class RefreshTest(RefreshBase):
+    def test_uncoded_opta_starters_keep_the_catalogue_position_for_the_formation(self):
+        from vega.panna.catalog import opta_position_id
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("UPDATE core.matches SET source='opta' WHERE season_id=2026 AND id=1012")
+            x("""UPDATE core.lineup_players SET position_id=NULL, pitch_x=NULL, pitch_y=NULL
+                 WHERE season_id=2026 AND team_id=%s AND match_id=1012 AND player_id IN (102,105,106,108,109,111)""", (PSG,))
+            jobs = {102: ("Defender", "Right"), 105: ("Defender", "Left"),
+                    106: ("Midfielder", "Right"), 108: ("Midfielder", "Left"),
+                    109: ("Forward", "Right"), 111: ("Forward", "Left")}
+            for player, (role, side) in jobs.items():
+                x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position, position_side)
+                     VALUES(2026,1012,%s,%s,%s,%s)""", (PSG, player, role, side))
+            for formation in ("4-3-3", "4-4-2", "3-5-2"):
+                x("UPDATE core.lineups SET formation=%s WHERE season_id=2026 AND team_id=%s AND match_id=1012", (formation, PSG))
+                row = probable()._windows(self.db, {PSG}, NOW)[PSG][-1]
+                self.assertEqual(row.match_id, 1012)
+                for player, (role, side) in jobs.items():
+                    with self.subTest(role=role, side=side, formation=formation):
+                        code, _, across = row.spots[player]
+                        self.assertEqual(code, opta_position_id(role, side, formation=formation))
+                        self.assertEqual(across > .5, side == "Right")
+                self.assertEqual(row.spots[110][0], SLOTS[110][0])
+
+
     def test_61b_61c_61d_scope_window_and_basis(self):
         # 61aa: under probable-v1, as before probable-v2 (61ab: the same scope and basis under probable-v2).
         self.scenario()

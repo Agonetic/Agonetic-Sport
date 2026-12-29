@@ -221,6 +221,18 @@ test("S11: a new kind of code leaves; a text message or another event does not, 
   assert.equal(s.sent.length, 1);
 });
 
+test("S11, S15: a call that asks for no e-mail is ignored even when the sender is off", async () => {
+  const s = open({ env: { VEGA_RESEND_API_KEY: "", VEGA_MAIL_FROM: "" } });
+  for (const made of [otp("phone-number", { delivery_preference: "sms" }), { ...otp(), event_type: "user.created" }]) {
+    assert.deepEqual(await s.post(call(s.key, made)), [200, null]);
+    assert.equal(JSON.parse(s.logs.at(-1)).reason, "ignored");
+    assert.deepEqual(s.lost(), []);
+  }
+  assert.deepEqual(await s.post(call(s.key, otp())), [503, "MAIL_UNAVAILABLE"]);
+  assert.equal(s.lost().length, 1);
+  assert.equal(s.sent.length, 0);
+});
+
 test("S12: a signed event that cannot make an e-mail is a loss", async () => {
   const s = open();
   const broken = [

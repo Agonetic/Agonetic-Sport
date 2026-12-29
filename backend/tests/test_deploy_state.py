@@ -155,6 +155,21 @@ class MaintenanceEntriesTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.splitlines()[0].partition("=")[2], done.stdout
 
+        # A reviewed non-runtime file by itself must be a no-op, even when it
+        # lives under backend/. Unknown neighbours still need full validation.
+        (repo / "backend/tools").mkdir()
+        for path, expected in (("backend/README.md", "none"), ("backend/tools/evaluate_unified_models.py", "none"),
+                               ("backend/tools/unknown.py", "all"), ("backend/unknown.md", "all")):
+            with self.subTest(path=path):
+                before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                after = commit(path, "# offline\n")
+                self.assertEqual(decided(before, after)[0], expected)
+        # An image dependency outranks any exact exemption.
+        before = commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n!backend/tools/**\n")
+        after = commit("backend/tools/evaluate_unified_models.py", "# copied\n")
+        self.assertEqual(decided(before, after)[0], "worker")
+        base = commit("backend/Dockerfile.dockerignore", "*\n!backend/vega/**\n")
+
         self.assertEqual(decided(base, base)[0], "none")
         component, said = decided(base, base, "--api-unchecked")  # B1
         self.assertEqual(component, "api")

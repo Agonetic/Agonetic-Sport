@@ -55,6 +55,7 @@ from math import exp, hypot
 
 from .forecast import LEAGUE_PHASE_CUPS
 from .lineup import year_of
+from .panna.catalog import opta_position_id
 from .power import award_year, role_of
 
 METHOD = "probable-v3"  # the method the worker's step writes
@@ -767,28 +768,13 @@ WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.is_current
                   AND k.provider_key = i.provider_key AND k.quarantined_at IS NOT NULL)"""
 
 
-def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub):
+def _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation=None):
     """Synthesize (position_id, pitch_x, pitch_y) for Opta-only starters whose PitchAPI coordinates are NULL.
     Canonical position IDs align with panna/catalog.py (32=LB, 35=CB, 38=RB, 51=LWB, 59=RWB).
     Explicit `opta_side` always takes precedence over coarse Opta position_id defaults."""
-    p_low = (opta_pos or "").strip().lower()
     s_low = (opta_side or "").strip().lower()
-    sub_low = (opta_sub or "").strip().lower()
     if pos is None:
-        if p_low == "goalkeeper":
-            pos = 11
-        elif p_low == "wing back":
-            pos = 59 if "right" in s_low else 51 if "left" in s_low else 51
-        elif p_low == "defender":
-            pos = 38 if "right" in s_low else 32 if "left" in s_low else 35
-        elif p_low == "defensive midfielder":
-            pos = 65
-        elif p_low == "attacking midfielder" or sub_low == "attacking midfielder":
-            pos = 85 if "centre" in s_low or "center" in s_low or not s_low else (83 if "right" in s_low else 87)
-        elif p_low == "midfielder":
-            pos = 73 if "right" in s_low else 77 if "left" in s_low else 75
-        elif p_low == "striker" or p_low == "forward":
-            pos = 103 if "right" in s_low else 107 if "left" in s_low else 105
+        pos = opta_position_id(opta_pos, opta_side, opta_sub, formation)
     if (x is None or y is None) and pos is not None:
         if pos == 11:
             sx, sy = 0.10, 0.50
@@ -854,7 +840,7 @@ def _windows(conn, teams, now, n=WINDOW, *, rows=None):
         resolved = {}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:
             if starter:
-                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub)
+                resolved[p] = _opta_fallback_spot(pos, x, y, opta_pos, opta_side, opta_sub, formation)
         top = max((sp[0] or 0 for sp in resolved.values()), default=0)
         roles = {p: role_of(formation, sp[0], top) for p, sp in resolved.items()}
         for p, starter, pos, x, y, shirt, played, opta_pos, opta_side, opta_sub in sheet:

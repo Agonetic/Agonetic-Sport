@@ -176,3 +176,57 @@ test("L11 « Confirm » tapped before the page's code is there: the browser send
   assert.match(form, / method="dialog"/);
   assert.doesNotMatch(form, / action=/);
 });
+
+test("An unresolved refund prompts the team to check the payment before confirming it", async () => {
+  const { body, mails } = await send(STATEMENT, { api: { body: { outcome: "none", unresolved: true } } });
+  assert.equal(body.next, withdrawalCopy("fr").byHand);
+  assert.match(mails[0].text, /regarder d'abord dans Stripe/);
+});
+
+test("The address chosen for the receipt survives startup and later changes of the account address", async (t) => {
+  const { Click, page } = await import("./support/early-page.mjs");
+  const h = React.createElement;
+  globalThis.React = React;
+  t.after(() => delete globalThis.React);
+  const { default: Form } = await compile("components/WithdrawalForm.jsx", {
+    react: { ...React, useRef: (current) => ({ current }), useState: (value) => [value, () => {}], useEffect: () => {} },
+    "next/link": { __esModule: true, default: "a" },
+    "../services/account-state.js": {},
+  });
+  const chosen = "other@example.test", from = "first@example.test";
+  const type = (input, value) => {
+    input.shows = value;
+    input.dispatchEvent(Object.assign(new Click("input"), { isTrusted: true }));
+  };
+  for (const order of ["account", "receipt then account", "account then receipt", "later"]) {
+    const element = Form({ copy: withdrawalCopy("fr") });
+    const p = page([]);
+    p.window.location.pathname = "/retractation";
+    const form = p.main.appendChild(p.tag("form", { method: element.props.method }));
+    const props = (name) => ({ type: "email", "aria-label": name, name });
+    const account = form.appendChild(p.field(props("account")));
+    const receipt = form.appendChild(p.field(props("receipt")));
+    receipt.dataset = {};
+    element.props.ref.current = form;
+    form.elements = { account, receipt };
+    if (order.startsWith("receipt")) type(receipt, chosen);
+    if (order !== "later") type(account, from);
+    if (order.endsWith("receipt")) type(receipt, chosen);
+    const react = await p.start(h("form", { method: element.props.method, onInput: element.props.onInput },
+      h("input", props("account")), h("input", props("receipt"))));
+    try {
+      assert.deepEqual(react.errors, []);
+      if (order === "later") { type(account, from); type(receipt, chosen); }
+      p.pass(1000);
+      assert.equal(account.value, from);
+      assert.equal(receipt.value, order === "account" ? from : chosen, order);
+      type(account, "next@example.test");
+      assert.equal(receipt.value, order === "account" ? "next@example.test" : chosen, order);
+      type(receipt, "");
+      type(account, from);
+      assert.equal(receipt.value, from);
+    } finally {
+      await react.end();
+    }
+  }
+});

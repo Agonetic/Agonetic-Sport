@@ -262,6 +262,7 @@ def _team_sql():
     assert [i.rsplit(" AS ", 1)[1] for i in paired] == [c for c, _ in paired_columns()]
     cols = [i.rsplit(" AS ", 1)[1] for i in items]
     fixed = ["matches", "won", "drawn", "lost", "goals_for", "goals_against", "points", "clean_sheets", "xpts", "xpts_matches",
+             "xw_total", "xd_total", "xl_total",
              "has_goals_for", "has_goals_against", "has_xg_for", "has_xg_against",
              "keeper_xgot_against", "keeper_goals_against", "keeper_matches", "placement_sum", "placement_matches"]
     statement = f"""
@@ -368,6 +369,11 @@ SELECT side.team_id, %(cs)s, %(sid)s,
   -- Expected points (209, agg.match_xpts_v3: shot-by-shot Poisson-Binomial with rebound collapse + agg.xpts_v3 fallback).
   (sum(xl.xpts::double precision))::real,
   count(xl.xpts)::integer,
+  -- The probabilities a visitor can add up (match-record.mjs, outcomeColumn).
+  -- Keep the model's unrounded xPts above for all analytical consumers.
+  sum(round(xl.p_win::numeric, 4))::real,
+  sum(round(xl.p_draw::numeric, 4))::real,
+  sum(round(xl.p_loss::numeric, 4))::real,
   (sum(side.gf) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer, (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer,
   (sum(o.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
   (sum(p.xgot::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,
@@ -451,12 +457,39 @@ ORDER BY m.competition_season_id, coalesce(m.kickoff_at, m.match_date::timestamp
 """
 
 
-def playoffs_in(conn, cs=None):
+def playoffs_in(conn, cs=None, *, complete=None):
     """The matches that are the play-offs of this edition, or of every one since 2021: no league match, whatever the base says of them."""
     found = []
-    for _, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
-        found += playoffs.playoffs(playoffs.Match(*row[1:]) for row in rows)
+    for edition, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
+        matches = [playoffs.Match(*row[1:]) for row in rows]
+        out = playoffs.playoffs(matches)
+        found += out
+        if complete is not None:
+            calendar = playoffs.complete_round_robin([m for m in matches if m.id not in out])
+            if calendar:
+                complete[edition] = calendar
     return sorted(found)
+
+
+def undercounted_tables(conn, complete):
+    """Rebuild only a closed round-robin where every stored club is covered and none would lose a match."""
+    if not complete:
+        return []
+    rows = conn.execute("""
+        SELECT s.competition_season_id, c.name || ' ' || cs.native_label, s.team_id, s.played
+        FROM agg.standings s JOIN core.competition_seasons cs ON cs.id = s.competition_season_id
+        JOIN core.competitions c ON c.id = cs.competition_id
+        WHERE s.competition_season_id = ANY(%s) ORDER BY 1
+    """, (sorted(complete),)).fetchall()
+    behind = []
+    for edition, stored in groupby(rows, key=lambda row: row[0]):
+        table, expected = list(stored), complete[edition]
+        if len(table) != len(expected) or {r[2] for r in table} != expected.keys():
+            continue
+        missing = [expected[club] - played for _, _, club, played in table]
+        if min(missing) >= 0 and sum(missing) > 0:
+            behind.append({"edition": edition, "league": table[0][1], "too_few": sum(missing)})
+    return behind
 
 
 _TABLE = f"""

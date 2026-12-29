@@ -122,7 +122,7 @@ export function MatchLink({
   const showXg =
     leagueLayout &&
     m.status === "finished" &&
-    measuredXg(match.xg_home, match.xg_away).every(
+    measuredXg(match.xg_home, match.xg_away, match.outcome).every(
       (xg) => xg !== null && xg >= 0,
     );
   const rowForecast = isUpcomingRow

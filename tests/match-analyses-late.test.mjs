@@ -52,3 +52,49 @@ test("LA-4 once nobody asks for them any more, the match says that they are not 
   }
   assert.deepEqual((await analysis(ended(40), { access: "pending" }))[2], false, "the plan is not known yet");
 });
+
+import { openPage } from "./support/drive-component.mjs";
+
+test("LA-5 the late notice ends on an open page and stays off before kickoff", async (t) => {
+  const page = openPage(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
+  const { default: useAnalysis } = await compile("hooks/useMatchAnalysis.js", {
+    "./useAccess.js": { useAccess: () => "open" },
+    "./useMatchSection.js": { __esModule: true, default: () => ({ loading: false, data: null, read: { value: null } }) },
+    "./useMatchTeams.js": { __esModule: true, default: () => ({ loading: false, data: null, read: { value: null } }) },
+    "../services/match-summary.js": { replayShots: () => null, sharedActivity: () => null },
+    "../services/plan-access.js": { paywallMode: () => "on" },
+    "../services/match-tabs.js": tabs,
+  });
+  const shown = await page.mount(({ match }) => {
+    const { awaited, lacking } = useAnalysis(match, { rows: [] });
+    return React.createElement("span", null, awaited ? "waiting" : lacking ? "absent" : "unknown");
+  }, { match: ended(15) });
+  assert.match(shown.html(), /waiting/);
+  await React.act(async () => t.mock.timers.tick(3600e3));
+  assert.match(shown.html(), /absent/);
+  await shown.render({ match: ended(-2) });
+  assert.doesNotMatch(shown.html(), /waiting/);
+});
+
+test("LA-6 an old empty match explains missing figures even if it has no other analyses", async () => {
+  const { tree } = await import("./support/render-tree.mjs");
+  const { defaultI18nStub } = await import("./support/render-component.mjs");
+  const read = { loading: false, data: null, read: { value: null } };
+  const blank = () => read;
+  const { default: Analyses } = tree({
+    react: { ...React, useState: (first) => React.useState(first ?? "") },
+    "hooks/FootballContext.jsx": { useFootballData: () => ({}) },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "hooks/useAccess.js": { useAccess: () => "locked" },
+    "hooks/useMatchSection.js": { __esModule: true, default: blank },
+    "hooks/useMatchPlayerStats.js": { __esModule: true, default: blank },
+    "services/resources.js": { useResource: blank },
+    "services/plan-access.js": { ...await import("../dashboard/frontend/src/services/plan-access.js"), paywallMode: () => "on" },
+    "components/MatchPhases.jsx": { useEventWindows: blank },
+    "next/navigation": { useSearchParams: () => new URLSearchParams() },
+  })("components/MatchAnalyses.jsx");
+  const match = ended(40, { timeUtc: "2020-03-05T13:00:00Z" });
+  const html = renderToStaticMarkup(React.createElement(Analyses, { match, review: { rows: [], match, goals: [] } }));
+  assert.match(html, /avancées|figuresAbsent/);
+});

@@ -339,6 +339,33 @@ class GradesOnArrivalTest(unittest.TestCase):
         self.assertIs(self.power.match_stakes, original)
         self.assertNotEqual(before, {name: value for name, value in self.power.SEASON_PLAN.items()})
 
+    def test_season_cursor_preserves_the_callers_session_and_transaction_plan(self):
+        connection = self.calc
+        choices = {"random_page_cost": "2.718", "join_collapse_limit": "6",
+                   "enable_nestloop": "off", "cursor_tuple_fraction": "0.77"}
+
+        def read_plan():
+            return {key: connection.execute(f"SHOW {key}").fetchone()[0] for key in choices}
+
+        for scope in ("SESSION", "LOCAL"):
+            with self.subTest(scope), connection.transaction(force_rollback=True):
+                for key, value in choices.items():
+                    connection.execute(f"SET {scope} {key} TO {value}")
+                before = read_plan()
+                observed = []
+                def interrupt(*args):
+                    observed.append(read_plan())
+                    raise InterruptedError
+                with mock.patch.object(self.power, "match_stakes", interrupt), self.assertRaises(InterruptedError):
+                    self.power.refresh_players(connection, 2026)
+                with self.subTest("the next read inside the run"):
+                    self.assertEqual(observed, [before])
+                self.assertEqual(read_plan(), before)
+                invalid = "SELECT * FROM missing_source WHERE %(start)s::date < %(end)s AND 1=ANY(%(seasons)s)"
+                with mock.patch.object(self.power, "SEASON_MATCHES", invalid), self.assertRaises(psycopg.errors.UndefinedTable):
+                    self.power.refresh_players(connection, 2026)
+                self.assertEqual(read_plan(), before)
+
     def test_69m_the_due_matches_are_the_former_query_s_found_by_index(self):
         x = self.db.execute
         with self.db.transaction(force_rollback=True):

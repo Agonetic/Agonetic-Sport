@@ -41,13 +41,24 @@ function passOf([minute, x, y, ex, ey, marks], matchId, id) {
 }
 
 /** The passes of the read, match by match: a Map from the match's id to its passes, in the order played. */
-export const passesByMatch = (value) =>
-  new Map(
-    (value?.matches || []).map(({ id, passes }) => [
-      id,
-      passes.map((row, i) => passOf(row, id, `${id}:${i}`)),
-    ]),
-  );
+export function passesByMatch(value) {
+  const games = new Map();
+  for (const { id, passes } of value?.matches || []) {
+    if (!id || !Array.isArray(passes)) continue;
+    const located = passes.filter(
+      (row) =>
+        Array.isArray(row) &&
+        row.length >= 6 &&
+        row.slice(1, 5).every((n) => Number.isFinite(n) && n >= 0 && n <= 100),
+    );
+    if (located.length)
+      games.set(
+        id,
+        located.map((row, i) => passOf(row, id, `${id}:${i}`)),
+      );
+  }
+  return games;
+}
 
 // As everywhere on the site, a cross and a throw-in are not counted among the passes: a cross has its own line.
 const counted = (p) => !p.cross && !p.thrown;

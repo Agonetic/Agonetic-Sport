@@ -1,10 +1,10 @@
 // What a played match's forecast said, beside what happened. Failure modes: docs/FAILURE_MODES_TOOLS.md section 13.
 import { scoreGrid } from "../../../shared/inplay.js";
+import { matchForecast } from "./cup-matches.js";
 import { probabilityLines } from "./forecasts.js";
 
 const SIDES = ["home", "draw", "away"];
 const TOP = 10; // The last row of the grid holds « 10 or more ».
-const share = (p) => Number.isFinite(p) && p >= 0 && p <= 1;
 
 /** How a result stood in its forecast: below one in five a surprise; a favourite starts at 45 %. */
 function rankOf(chances, actual) {
@@ -45,12 +45,17 @@ function goalFigures(rates, rho, [home, away]) {
 export function forecastCheck(past, match) {
   const chart = probabilityLines(past),
     chances = past?.points?.[0];
-  if (!chart || !SIDES.every((side) => share(chances[side]))) return null;
+  if (!chart || chances?.minute !== 0 || !matchForecast(chances)) return null;
   const at = new Map(past.points.map((p) => [p.minute, p])),
     final = chart.extra
       ? at.get(90)?.score
       : [match.home?.score, match.away?.score];
-  if (!final?.every(Number.isInteger)) return null;
+  if (
+    !Array.isArray(final) ||
+    final.length !== 2 ||
+    !final.every((score) => Number.isInteger(score) && score >= 0)
+  )
+    return null;
   const actual =
     final[0] === final[1] ? "draw" : final[0] > final[1] ? "home" : "away";
   const goals = chart.goals
@@ -80,5 +85,5 @@ export function forecastCheck(past, match) {
 /** A chance as [times, out of]: 64 % is 6 in 10, 15 % is 1 in 7. Never certain, never impossible. */
 export function odds10(p) {
   if (p < 0.195) return [1, Math.round(1 / Math.max(p, 0.001))];
-  return p > 0.95 ? [19, 20] : [Math.round(10 * p), 10];
+  return p >= 0.95 ? [19, 20] : [Math.round(10 * p), 10];
 }

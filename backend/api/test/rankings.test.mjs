@@ -202,6 +202,8 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
   assert.equal((await get("/api/rankings/rounds?competition=l_3FJFUl&season=2024/2025")).response.status, 404);
   // A coming match's odds: each bookmaker (its opening line, its margin), the market's consensus, the best prices, Agonetic's forecast and fair odds.
   const odds = (await get("/api/forecasts/odds?match=m_aaaaa6")).body;
+  assert.deepEqual([odds.homeId, odds.awayId, odds.kickoffAt, odds.expiresAt],
+    ["t_aaaaa2", "t_aaaaa3", "2025-09-06T19:00:00.000Z", "2025-09-06T19:00:00.000Z"]);
   assert.deepEqual(odds.bookmakers.map((b) => [b.name, b.home, b.draw, b.away, b.opening.home]), [["Betclic", 2, 3.4, 3.5, 2.1], ["Winamax", 1.95, 3.35, 3.6, 1.95]]);
   const expectedConsensus = consensusOdds([{ home: 2, draw: 3.4, away: 3.5 }, { home: 1.95, draw: 3.35, away: 3.6 }]);
   assert.deepEqual(odds.market, expectedConsensus);

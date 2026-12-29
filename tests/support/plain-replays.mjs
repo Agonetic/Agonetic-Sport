@@ -5,7 +5,8 @@ import {
   outcomeOf,
 } from "../../dashboard/frontend/src/services/analysis-models.js";
 
-const LEVEL_SPREAD = 90,
+// Independent reference for the calibrated club model (§98).
+const LEVEL_SPREAD = 45,
   LEVEL_SLOPE = 0.655;
 const normal = (random) =>
   Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());

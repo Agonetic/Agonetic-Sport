@@ -139,6 +139,48 @@ class InferenceIntake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inference_request("matchnet", request, ready)
 
+    def test_old_deferred_model_cannot_block_a_different_model_on_repeated_passes(self):
+        import contextlib
+        import io
+        import os
+        from vega.ml_modal import drain, receive
+
+        for count in (31, 32, 90):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as d:
+                pending, done = Path(d) / "pending", Path(d) / "done"
+                pending.mkdir()
+                def enqueue(model, request, order):
+                    path = receive(pending, model, request, PINS) + ".json"
+                    os.utime(pending / path, (100000 + order, 100000 + order))
+                    return done / path
+                stalled = [enqueue("lem", {"mode": "events", "packet": {
+                    "as_of": "2024-01-01T00:00:00Z", "records": [i]}}, i) for i in range(count)]
+                calls = []
+                def mock_modal(model, request):
+                    calls.append(model)
+                    if model == "lem":
+                        raise ConnectionError
+                    return {"ok": True}
+                for n in range(2):
+                    dest = enqueue("tacticrl", dict(mode="signing", as_of_date="2024-01-01", club_id=1,
+                                                    player_id=n + 1), count+n)
+                    calls.clear()
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        result = drain(pending, done, PINS, mock_modal)
+                    with self.subTest(n=n, model="healthy"):
+                        self.assertTrue(dest.exists(), result)
+                        self.assertEqual((result["processed"], calls.count("tacticrl")), (1, 1))
+                    with self.subTest(n=n, model="unavailable"):
+                        self.assertEqual(result["deferred"], calls.count("lem"))
+                        self.assertGreater(result["deferred"], 0)
+                        self.assertLessEqual(result["deferred"], 32 // len(PINS))
+                        self.assertFalse(any(path.exists() for path in stalled))
+                # Recovery keeps FIFO per model and retains the ordinary eight-result cap.
+                succeeded = []
+                result = drain(pending, done, PINS, lambda model, request: succeeded.extend(request["packet"]["records"]))
+                self.assertEqual(result, {"processed": 8, "rejected": 0, "deferred": 0})
+                self.assertEqual(succeeded, list(range(8)))
+
     def test_intake(self):
         from vega.ml_modal import drain, receive
 

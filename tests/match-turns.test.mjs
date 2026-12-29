@@ -197,6 +197,28 @@ test("MT-5: seconds order one minute, and a dismissal comes first", () => {
   );
 });
 
+test("MT-6: missing shot detail cannot decide whether a chance was missed or saved", () => {
+  const game = read([
+    shot("home", 10, 0.3, { isOnTarget: null, type: null }),
+    shot("home", 15, 0.1, { isOnTarget: null, type: null, xgot: 0.2 }),
+  ]);
+  const played = play(game, 0);
+  const [unresolved, saved] = played.rows;
+  assert.equal(unresolved.xgot, null);
+  assert.equal(unresolved.keeper, undefined);
+  assert.equal(unresolved.strike, undefined);
+  near(unresolved.chance + unresolved.finish, 0);
+  near(played.causes.finish[0], unresolved.finish);
+  near(saved.xgot, 0.2);
+  near(total(played), played.end);
+  const { faced } = weights(played, 0);
+  assert.equal(faced[1].shots, 1);
+  near(faced[1].xgot, 0.2);
+  const scored = play(game, 1, { flips: new Set([unresolved.id]) });
+  near(total(scored), scored.end);
+  assert.equal(weights(scored, 1).faced[1].goals, 1);
+});
+
 test("MT-6: a framed shot without xGOT is judged on its xG", () => {
   const game = read([
     goal("home", 20, 0.3, { agoneticXgot: null }),

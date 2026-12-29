@@ -14,6 +14,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestCodexPR406(unittest.TestCase):
+    def test_uncoded_opta_midfield_and_front_match_the_standard_decoder(self):
+        from vega.panna.catalog import opta_position_id
+
+        for role in ("Defender", "Wing Back", "Defensive Midfielder", "Midfielder", "Attacking Midfielder", "Forward", "Striker"):
+            for side in ("Right", "Left", "Centre"):
+                with self.subTest(role=role, side=side):
+                    code, x, y = probable._opta_fallback_spot(None, None, None, role, side, None)
+                    self.assertEqual(code, opta_position_id(role, side))
+                    if side in ("Left", "Right"):
+                        self.assertEqual(y > .5, side == "Right")
+        self.assertEqual(probable._opta_fallback_spot(73, .6, .84, "Midfielder", "Left", None), (73, .6, .84))
+
+
     def test_cb_406_2_and_4_opta_fallback_spot_canonical_sides_and_coarse_defender(self):
         # Opta ingest assigns coarse pos=32 to EVERY Defender regardless of side.
         # Right defender with coarse pos=32 MUST land on right (y=0.88), left on left (y=0.12), centre in middle (y=0.50).

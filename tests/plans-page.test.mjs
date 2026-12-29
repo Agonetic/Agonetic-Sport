@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { FEATURES, LEVELS, PRICES } from "../dashboard/shared/plan-access.js";
+import { FEATURES, LEVELS, LISTS, PRICES } from "../dashboard/shared/plan-access.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { loadServerDetails } from "../dashboard/frontend/src/i18n/details-server.js";
 import { loadServerCoreMessages } from "../dashboard/frontend/src/i18n/server-messages.js";
@@ -42,6 +42,20 @@ const TITLES = {
   clubsAlike: "club.tab.similar",
   atlas: "club.style.mapTitle",
   season: "league.finalPlace",
+  exact: "match.preview.exactScoreTab",
+  matchModels: "match.vx.models",
+  percentiles: "player.radar.percentiles",
+  advanced: "player.tab.advanced",
+  scouting: "player.tab.scouting",
+  level: "analysis.player.age",
+  contexts: "player.x.paneContext",
+  roles: "player.overview.statProfile",
+  compareAll: "player.cmp.everyFigure",
+  clubStats: "club.stats.every",
+  clubAdvanced: "club.tab.advanced",
+  style: "club.tab.style",
+  trends: "analysis.evo.tab",
+  deserved: "analysis.evo.deserved",
 };
 
 const toolsFor = (lang) => JSON.parse(fs.readFileSync(new URL(`../public/i18n/tools/${lang}.json`, SRC), "utf8"));
@@ -68,6 +82,9 @@ test("O1 O5 plan rows use the site’s titles and locations in each language, or
     assert.equal(copy.rows.ball[0], toolsFor(lang)["board.ballTitle"], lang);
     assert.equal(copy.rows.passMaps[0], toolsFor(lang)["scout.passTitle"], lang);
     const names = { ...(await loadServerCoreMessages(lang)), ...titles };
+    assert.equal(copy.rows.finds[0], names["nav.finds"], lang);
+    const { free, paid } = LISTS;
+    assert.deepEqual(copy.rows.lists[1].match(/\d+/g).map(Number), [free.lists, free.players, paid.lists, paid.players], lang);
     for (const [id, keys] of Object.entries(PLAN_PLACES))
       for (const key of keys) assert.ok(names[key], `${lang} ${id} ${key}`);
   }

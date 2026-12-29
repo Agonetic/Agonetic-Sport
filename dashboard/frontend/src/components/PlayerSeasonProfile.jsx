@@ -918,7 +918,7 @@ export default function PlayerSeasonProfile({
               {view === "analysis" && (
                 <PlanGate
                   feature="playerStats"
-                  title={td("analysis.tab")}
+                  title={td("analysis.player.age")}
                   says="level"
                   parts={[tl("truth.tab")]}
                 >

@@ -956,6 +956,10 @@ export default {
   "account.cancel": "Cancelar",
   "account.signOutAnyway": "Sair mesmo assim",
   "research.defaultList": "Minha seleção",
+  "research.listFull":
+    "Favorito não adicionado. Esta lista está cheia. Escolha outra lista ou remova um favorito.",
+  "research.listsFull":
+    "Você atingiu o limite de listas. Use uma lista existente ou exclua uma.",
   "research.storageUnavailable":
     "O armazenamento local está indisponível. Suas buscas continuam funcionando nesta aba.",
   "research.compareMax4":

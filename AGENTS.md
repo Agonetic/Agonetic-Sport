@@ -26,6 +26,9 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Anything else longer than a minute (a suite, a build): a background command whose own end wakes you.
 - Never a fixed `sleep` (command or tool) before looking, nor a loop that greps a log. A sleep is for a time of day: a scheduled import, a kick-off.
 
+## Merging
+- Never merge a pull request whose CI is red, or has not finished on its last commit. Read the failed job's log first. Your change is the cause: fix it on the branch. CI itself failed (a stalled download, a test that is red without your change too): say so with the line of the log, re-run the failed job and wait for green. If it stays red, merge only when the owner has accepted that red check in their own words.
+
 ## Pull request reviews (Codex and Claude)
 - Before merging a pull request (and after pushing follow-up commits), check all automated review comments on the PR.
 - Independently verify every finding against the codebase and tests; fix every relevant bug or concrete edge case on the PR branch before merging.

@@ -82,3 +82,121 @@ test("every statistic, base and position the schema offers is one the API ranks"
     assert.deepEqual(refused.filter((line) => !line.startsWith("404")), [], position);
   }
 });
+
+// Both interfaces must agree with the site and with the raw, deliberately asymmetric fixture.
+async function compareTools(name, input) {
+  const values = [];
+  for (const redistributes of [true, false]) {
+    const { context: toolContext } = setup();
+    const response = await runTool(name, input, { ...toolContext, redistributes });
+    assert.ok(response.ok, JSON.stringify({ name, input, response }));
+    values.push(response.value);
+  }
+  assert.deepEqual(values[0], values[1]);
+  return values[0];
+}
+
+test("unmeasured saves and ineligible grades have neither a rank nor a page, but a measured zero counts", { skip }, async () => {
+  const ranking = (statistique, page = 1, limite = 1) => compareTools("meilleurs_joueurs", { statistique, page, limite });
+  const saves = await ranking("arrets");
+  assert.deepEqual([saves.joueurs_retenus, saves.joueurs[0].nom, saves.joueurs[0].arrets], [1, "Hugo Sud", 8]);
+  const next = await ranking("arrets", 2);
+  assert.deepEqual([next.joueurs_retenus, next.joueurs ?? []], [1, []]);
+  assert.equal((await ranking("note_agonetic")).joueurs_retenus, 0);
+  const goals = await ranking("buts", 2, 2);
+  assert.equal(goals.joueurs_retenus, 4);
+  assert.deepEqual(goals.joueurs.map((p) => [p.rang, p.buts]), [[3, 0], [4, 0]]);
+});
+
+test("a head-to-head can have results overall and none in the requested season", { skip }, async () => {
+  const input = { club: "t_aaaaa1", adversaire: "t_aaaaa2", statut: "joues" };
+  assert.ok((await compareTools("calendrier", input)).matchs.length);
+  const saison = "2024/2025";
+  const old = await compareTools("calendrier", { ...input, saison });
+  assert.equal(old.saison, saison);
+  assert.deepEqual(old.matchs ?? [], []);
+  assert.match(old.remarque, /Aucun/);
+});
+
+test("a player's finished season, international appearances, transfer and long calendar", { skip }, async (t) => {
+  const { createRequire } = await import("node:module");
+  const { Client } = createRequire(new URL("../../api/package.json", import.meta.url))("pg");
+  // The API suite has validated this disposable database and seeded three domestic appearances.
+  const owner = new Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  t.after(() => owner.end());
+  const joueur = "p_aaaab1", club = "t_aaaaa1";
+  async function checkTotals(matches, minutes, goals) {
+    const profile = await compareTools("fiche_joueur", { joueur });
+    const total = profile.saison_total;
+    assert.deepEqual([total.matchs, total.minutes, total.buts], [matches, minutes, goals]);
+    return profile;
+  }
+  const rank = async (team, competitions) => {
+    const answer = await compareTools("meilleurs_joueurs", { statistique: "buts", club: team, competitions });
+    const row = answer.joueurs.find((p) => p.id === joueur);
+    assert.ok(row, JSON.stringify(answer));
+    return row;
+  };
+  const domestic = await checkTotals(3, 260, 2);
+  await t.test("one goal in progress remains live until the final whistle", async () => {
+    await owner.query(`INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score, match_date, kickoff_at)
+      VALUES (99001, 1, 2025, 'pitchapi', 'in_play', 1, 2, 1, 0, '2025-09-06', '2025-09-06T11:30Z');
+      INSERT INTO core.match_coverage(season_id, match_id, player_stats) VALUES (2025, 99001, 'ok');
+      INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, xg)
+      VALUES (2025, 99001, 1, 101, 30, 1, 0.7)`);
+    try {
+      const current = await checkTotals(3, 260, 2);
+      assert.equal(current.derniers_matchs.length, 3);
+      assert.deepEqual(current.en_cours.map((m) => [m.statut, m.buts]), [["en cours", 1]]);
+      await owner.query("UPDATE core.matches SET status='finished' WHERE id=99001");
+      const final = await checkTotals(4, 290, 3);
+      assert.equal(final.en_cours, undefined);
+      assert.equal(final.derniers_matchs.length, 4);
+    } finally { await owner.query("UPDATE core.matches SET status='postponed' WHERE id=99001"); }
+  });
+  await owner.query(`INSERT INTO core.teams(id, name, is_national) VALUES (99101, 'France', true), (99102, 'Belgium', true);
+    INSERT INTO core.competitions(id, name, kind) VALUES (99101, 'Nations League Test', 'international');
+    INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label, is_current) VALUES (99101, 99101, 2025, '2025/2026', true);
+    INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (99101, 99101), (99102, 99101);
+    INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, home_score, away_score, match_date, kickoff_at)
+      VALUES (99101, 99101, 2025, 'pitchapi', 'finished', 99101, 99102, 2, 0, '2025-09-10', '2025-09-10T18:30Z');
+    INSERT INTO core.match_coverage(season_id, match_id, player_stats) VALUES (2025, 99101, 'ok');
+    INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, xg)
+      VALUES (2025, 99101, 99101, 101, 75, 2, 1.3);
+    SELECT agg.refresh_player_list(99101)`);
+  await t.test("search and profile keep the club after a national team match", async () => {
+    const result = await compareTools("rechercher", { texte: "Durand" });
+    assert.equal(result.joueurs[0].club, domestic.club);
+    const profile = await checkTotals(4, 335, 4);
+    assert.deepEqual([profile.club, profile.selection], ["Olympique Été", "France"]);
+    assert.deepEqual(profile.par_equipe.map((r) => [r.equipe, r.buts]).sort(), [["France", 2], ["Olympique Été", 2]]);
+  });
+  await t.test("a club ranking counts only appearances for that club", async () => {
+    for (const competitions of [undefined, ["Ligue 1"]]) {
+      const row = await rank(club, competitions);
+      assert.deepEqual([row.club, row.matchs, row.minutes, row.buts], [domestic.club, 3, 260, 2]);
+    }
+  });
+  await owner.query(`INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+      SELECT 99200+i, 1, 2025, 'pitchapi', 'finished', 1, 2, 1, 0, '2025-09-10'::date+i, '2025-09-10T18:30Z'::timestamptz+i*interval '1 day' FROM generate_series(1,100) i;
+    INSERT INTO core.match_coverage(season_id, match_id, player_stats) SELECT 2025, 99200+i, 'ok' FROM generate_series(1,100) i;
+    INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, xg)
+      SELECT 2025, 99200+i, 1, 101, 20, 1, 0.3 FROM generate_series(1,100) i`);
+  await t.test("season totals include the second page", () => checkTotals(104, 2335, 104));
+  await t.test("the earliest club games still contribute to its record and calendar", async () => {
+    const profile = await compareTools("fiche_club", { club });
+    assert.equal(profile.competitions[0].bilan.joues, 103);
+    const calendar = await compareTools("calendrier", { club, du: "2025-09-01", au: "2025-09-05" });
+    assert.equal(calendar.matchs.length, 3);
+  });
+  await t.test("a transfer splits the player's goals and identifies the latest club", async () => {
+    await owner.query(`UPDATE core.player_match_stats SET team_id=2 WHERE season_id=2025 AND match_id=99300 AND player_id=101;
+      SELECT agg.refresh_player_list(1)`);
+    const first = await rank(club, ["Ligue 1"]), last = await rank("t_aaaaa2", ["Ligue 1"]);
+    assert.deepEqual([first.buts, first.minutes, last.buts, last.minutes], [101, 2240, 1, 20]);
+    const search = await compareTools("rechercher", { texte: "Durand" });
+    assert.equal(search.joueurs[0].club, last.club);
+    assert.equal((await compareTools("fiche_joueur", { joueur })).club, last.club);
+  });
+});

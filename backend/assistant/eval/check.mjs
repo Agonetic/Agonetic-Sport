@@ -12,8 +12,8 @@ export const numbersOf = (text) =>
 
 /** The small numbers as people write them, by value: French, English, Spanish. */
 const SPELLED = [
-  "aucun aucune zero no pas nul ningun ninguna",
-  "un une one a uno una",
+  "aucun aucune zero no ningun ninguna",
+  "un une one uno una",
   "deux two dos",
   "trois three tres",
   "quatre four cuatro",
@@ -25,9 +25,58 @@ const SPELLED = [
   "dix ten diez",
 ].map((words) => new RegExp(`\\b(${words.replaceAll(" ", "|")})\\b`));
 
+// Exclude link targets and decorative Markdown. A season or player ID in a link is never a statistic.
+const visible = (text) => fold(text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")).replace(/[*_`]/g, "");
+const escaped = (value) => fold(value).replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&");
+const patterns = {
+  buts: "buts?|goals?|gol(?:es)?",
+  passes_decisives: "passes? decisives?|assists?|asistencias?",
+  arrets: "arrets?|saves?|paradas?",
+  minutes: "min(?:utes?|utos?)?",
+  xg: "xg|expected goals?|buts? attendus?",
+  note_agonetic: "note(?: agonetic)?|grade|rating",
+};
+
+function hasStatistic(text, { player, metric, value }) {
+  const values = [value, Math.round(value * 10) / 10].map((n) => String(n).replace(".", "[.,]"));
+  if (Number.isInteger(value) && value >= 1000)
+    values.push(String(value).replace(/\B(?=(\d{3})+(?!\d))/g, "[ .,]"));
+  if (SPELLED[value]) values.push(SPELLED[value].source);
+  const number = "(?<![\\d.,-])(?:" + values.join("|") + ")(?!\\d|[.,]\\d)";
+  const label = "\\b(?:" + patterns[metric] + ")\\b";
+  const pair = new RegExp(number + "\\s*" + label + "|" + label + "\\s*[:=]?\\s*" + number);
+  const name = new RegExp("(?<![\\p{L}\\p{N}])" + escaped(player) + "(?![\\p{L}\\p{N}])", "u");
+  // Check the first occurrence of this statistic after the name. A later scorer's goals in the same
+  // sentence cannot rescue an earlier wrong number, and an assist cannot stand in for a goal.
+  return text.split(/(?:[.!?;](?!\d)|\n)/).some((line) => {
+    const subject = name.exec(line);
+    if (!subject) return false;
+    const claim = line.slice(subject.index + subject[0].length);
+    const first = new RegExp(label).exec(claim);
+    const found = pair.exec(claim);
+    return first && found && found.index <= first.index;
+  });
+}
+
+function hasResult(text, { home, away, score }) {
+  const side = (names) => "(?<![\\p{L}\\p{N}])(?:" + names.map(escaped).join("|") + ")(?![\\p{L}\\p{N}])";
+  const separator = "[\\s|:–—-]*";
+  const [a, b] = score.split(" ")[0].split("-");
+  const result = (first, second, x, y) => {
+    const goals = "(?<!\\d)" + x + "\\s*(?:[-:–—]|a)\\s*" + y + "(?!\\d)";
+    const left = side(first), right = side(second);
+    // Either team-score-team, or team-team followed by their score on that row.
+    return new RegExp(left + separator + "(?:" + goals + separator + right + "|" + right + separator + goals + ")", "u").test(text);
+  };
+  return result(home, away, a, b) || result(away, home, b, a);
+}
+
+
 /** Whether an answer holds a fact: a number anywhere, a name whole and whatever its accents; one of a list is enough. */
 export function holds(answer, fact) {
   if (Array.isArray(fact)) return fact.some((one) => holds(answer, one));
+  if (fact?.metric) return hasStatistic(visible(answer), fact);
+  if (fact?.score) return hasResult(visible(answer), fact);
   if (typeof fact === "number") {
     const found = numbersOf(answer);
     return found.includes(fact) || found.includes(Math.round(fact * 10) / 10) || Boolean(SPELLED[fact]?.test(fold(answer)));
@@ -58,7 +107,8 @@ export function faultsOf(question, run, facts) {
   if (run.stop !== "end") return [run.stop];
   if (question.tools && !question.tools.length && tools.length) faults.push("read for nothing");
   for (const tool of question.tools ?? []) if (!tools.includes(tool)) faults.push(`tool: ${tool}`);
-  for (const fact of facts ?? []) if (!holds(answer, fact)) faults.push(`fact: ${Array.isArray(fact) ? fact[0] : fact}`);
+  for (const fact of facts ?? []) if (!holds(visible(answer), fact))
+    faults.push(`fact: ${Array.isArray(fact) ? fact[0] : typeof fact === "object" ? JSON.stringify(fact) : fact}`);
   if (question.says && !question.says.test(answer)) faults.push("not said");
   for (const never of [...(question.never ?? []), OPERATORS]) if (never.test(answer)) faults.push(`never: ${never.source.slice(0, 30)}`);
   // The loop takes out a link to a page no tool gave: the reader does not see it, the model did make it up.

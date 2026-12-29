@@ -62,7 +62,13 @@ or two names, a bet. Any `X-Vega-Session` is one account of `LOCAL_LEVEL` (2). W
 `eval/run.mjs` puts fifty questions, eleven of them traps, to the latest Opus, Sonnet and Haiku: what passes, the cost, the wait. It
 says its price first and asks for `--yes`. The facts are read from Agonetic at that moment, by the same tools.
 
-On 25 December 2026, effort `low`, three questions at once, the answers read by eye as well:
+The pass rate covers judged answers. A missing reference contributes to the separate unjudged count.
+Player totals must agree with the named player's statistic. Result lists require each team's score.
+These checks are conservative about unusual phrasing and tables, so read the saved answers as well.
+
+The figures below are historical. The evaluation on 25 December 2026 included a human review, used effort
+`low` and ran three questions at once. The previous automated grader credited some missing references and
+unrelated numbers. These answers have not been rescored with the current checks.
 
 | | Opus 5.6 | Sonnet 5.6 | Haiku 5.5 |
 |---|---|---|---|
@@ -73,7 +79,7 @@ On 25 December 2026, effort `low`, three questions at once, the answers read by 
 
 What Opus and Sonnet missed is no wrong answer: a question asked back without a search, two links taken off. Two of Sonnet's
 answers in the first series, and none in the second, ran into the 90 seconds. Our own reads are 0.7 s of the wait.
-Sonnet 5.6 was chosen: as right as Opus 5.6 on these questions, for half the price.
+The draft selected Sonnet 5.6 from that comparison. These figures alone cannot establish equal accuracy.
 
 ## The MCP server's request
 

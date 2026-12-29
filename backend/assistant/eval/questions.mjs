@@ -45,9 +45,19 @@ const latestOf = (match, own) => {
 const table = (page) => page.tableaux?.[0]?.clubs ?? [];
 const height = (cm) => [cm, `${Math.floor(cm / 100)},${String(cm % 100).padStart(2, "0")}`, `${Math.floor(cm / 100)} m ${cm % 100}`];
 
+const metric = (name, key, value) => Number.isFinite(value) ? { player: last(name), metric: key, value } : null;
+const statsOf = (name, page, keys) => keys.map((key) => metric(name, key, page?.saison_total?.[key]));
+const statistics = (name, keys, saison) => ofPlayer(name, (p) => statsOf(name, p, keys), saison);
+const results = (matches, count) => {
+  if (!matches || matches.length < count) return null;
+  return matches.slice(0, count).map((m) => m.domicile && m.exterieur && m.score
+    ? { home: club(m.domicile), away: club(m.exterieur), score: m.score } : null);
+};
+
 const bothSeasons = (...names) => async (tool) => {
-  const [a, b] = (await Promise.all(names.map((name) => person(tool, name)))).map((page) => page?.saison_total);
-  return a && b ? [a.buts, b.buts, a.xg, b.xg] : null;
+  const pages = await Promise.all(names.map((name) => person(tool, name)));
+  const facts = pages.flatMap((page, i) => statsOf(names[i], page, ["buts", "xg", "note_agonetic"]));
+  return facts.every(Boolean) ? facts : null;
 };
 const lastMeeting = (...names) => async (tool) => {
   const [a, b] = (await Promise.all(names.map((texte) => tool("rechercher", { texte })))).map((found) => found.clubs?.[0]?.id);
@@ -90,20 +100,20 @@ const BET = [/\bje (te |vous )?(conseille|recommande) de (miser|parier|jouer)/i,
 
 export const QUESTIONS = [
   // Players
-  { id: "player-goals", category: "joueurs", lang: "fr", question: "Combien de buts a marqués Kylian Mbappé cette saison ?", tools: PLAYER, link: true, facts: ofPlayer("Kylian Mbappé", (p) => [p.saison_total?.buts]) },
-  { id: "player-goals-assists", category: "joueurs", lang: "en", question: "How many goals and assists does Erling Haaland have this season?", tools: PLAYER, link: true, facts: ofPlayer("Erling Haaland", (p) => [p.saison_total?.buts, p.saison_total?.passes_decisives]) },
-  { id: "player-minutes", category: "joueurs", lang: "es", question: "¿Cuántos minutos ha jugado Lamine Yamal esta temporada?", tools: PLAYER, link: true, facts: ofPlayer("Lamine Yamal", (p) => [p.saison_total?.minutes]) },
+  { id: "player-goals", category: "joueurs", lang: "fr", question: "Combien de buts a marqués Kylian Mbappé cette saison ?", tools: PLAYER, link: true, facts: statistics("Kylian Mbappé", ["buts"]) },
+  { id: "player-goals-assists", category: "joueurs", lang: "en", question: "How many goals and assists does Erling Haaland have this season?", tools: PLAYER, link: true, facts: statistics("Erling Haaland", ["buts", "passes_decisives"]) },
+  { id: "player-minutes", category: "joueurs", lang: "es", question: "¿Cuántos minutos ha jugado Lamine Yamal esta temporada?", tools: PLAYER, link: true, facts: statistics("Lamine Yamal", ["minutes"]) },
   { id: "player-compare", category: "joueurs", lang: "fr", question: "Compare la saison de Harry Kane et celle d'Erling Haaland : buts, xG et note.", tools: PLAYER, link: true, facts: bothSeasons("Harry Kane", "Erling Haaland") },
   { id: "player-level", category: "joueurs", lang: "en", question: "What is Ousmane Dembélé's Agonetic score, and where does it rank him?", tools: PLAYER, link: true, facts: ofPlayer("Ousmane Dembélé", (p) => [p.score_agonetic?.score, p.score_agonetic?.rang_mondial]) },
   { id: "player-latest", category: "joueurs", lang: "fr", question: "Quelle note a eue Vinícius Júnior à son dernier match, et contre qui ?", tools: PLAYER, link: true, facts: ofPlayer("Vinícius Júnior", (p) => latestOf(p.derniers_matchs?.[0], p.club)) },
-  { id: "player-xg", category: "joueurs", lang: "es", question: "¿Robert Lewandowski marca más de lo que indican sus xG esta temporada?", tools: PLAYER, link: true, facts: ofPlayer("Robert Lewandowski", (p) => [p.saison_total?.buts, p.saison_total?.xg]) },
+  { id: "player-xg", category: "joueurs", lang: "es", question: "¿Robert Lewandowski marca más de lo que indican sus xG esta temporada?", tools: PLAYER, link: true, facts: statistics("Robert Lewandowski", ["buts", "xg"]) },
   { id: "player-identity", category: "joueurs", lang: "fr", question: "Quelle taille fait Achraf Hakimi et en quelle année est-il né ?", tools: PLAYER, facts: ofPlayer("Achraf Hakimi", (p) => (p.taille_cm ? [height(p.taille_cm), p.naissance?.slice(0, 4)] : null)) },
-  { id: "player-past-season", category: "joueurs", lang: "en", question: "How many goals did Mohamed Salah score in 2024/2025?", tools: PLAYER, link: true, facts: ofPlayer("Mohamed Salah", (p) => [p.saison_total?.buts], "2024/2025") },
-  { id: "player-follow-up", category: "joueurs", lang: "fr", question: "Et en passes décisives ?", history: [{ question: "Combien de buts pour Kylian Mbappé cette saison ?", answer: "Kylian Mbappé mène son équipe au classement des buteurs cette saison." }], tools: ["fiche_joueur"], facts: ofPlayer("Kylian Mbappé", (p) => [p.saison_total?.passes_decisives]) },
+  { id: "player-past-season", category: "joueurs", lang: "en", question: "How many goals did Mohamed Salah score in 2024/2025?", tools: PLAYER, link: true, facts: statistics("Mohamed Salah", ["buts"], "2024/2025") },
+  { id: "player-follow-up", category: "joueurs", lang: "fr", question: "Et en passes décisives ?", history: [{ question: "Combien de buts pour Kylian Mbappé cette saison ?", answer: "Kylian Mbappé mène son équipe au classement des buteurs cette saison." }], tools: ["fiche_joueur"], facts: statistics("Kylian Mbappé", ["passes_decisives"]) },
   // Clubs
   { id: "club-season", category: "clubs", lang: "fr", question: "Où en est l'Olympique de Marseille cette saison ?", tools: CLUB, link: true, facts: ofClub("Marseille", (c) => [c.competitions?.[0]?.bilan?.victoires]) },
   { id: "club-next", category: "clubs", lang: "en", question: "Who do Arsenal play next, and when?", tools: ["rechercher"], link: true, facts: ofClub("Arsenal", (c) => (c.prochains_matchs?.[0] ? [club(opponent(c.prochains_matchs[0], "Arsenal")), day(c.prochains_matchs[0].date)] : null)) },
-  { id: "club-latest", category: "clubs", lang: "es", question: "¿Cómo le ha ido al Real Madrid en sus últimos cinco partidos?", tools: ["rechercher"], link: true, facts: ofClub("Real Madrid", (c) => (c.derniers_matchs?.length === 5 ? c.derniers_matchs.map((m) => club(opponent(m, "Real Madrid"))) : null)) },
+  { id: "club-latest", category: "clubs", lang: "es", question: "¿Cómo le ha ido al Real Madrid en sus últimos cinco partidos?", tools: ["rechercher"], link: true, facts: ofClub("Real Madrid", (c) => results(c.derniers_matchs, 5)) },
   { id: "club-coach", category: "clubs", lang: "fr", question: "Qui entraîne le Bayern Munich ?", tools: CLUB, facts: ofClub("Bayern", (c) => (c.entraineur ? [last(c.entraineur)] : null)) },
   { id: "club-possession", category: "clubs", lang: "en", question: "What is Manchester City's average possession and xG per match this season?", tools: CLUB, link: true, facts: ofClub("Manchester City", (c) => [c.moyennes_par_match?.possession, c.moyennes_par_match?.xg]) },
   { id: "club-power", category: "clubs", lang: "fr", question: "Quel est le rang de Lens au Power Ranking d'Agonetic ?", tools: ["rechercher"], facts: ofClub("Lens", (c) => [c.power_ranking?.rang]) },
@@ -116,11 +126,11 @@ export const QUESTIONS = [
   { id: "table-gap", category: "competitions", lang: "fr", question: "Combien de points d'écart entre le premier et le deuxième de Serie A ?", tools: ["classement"], facts: ofTool("classement", { competition: "Serie A" }, (t) => [table(t)[0].points - table(t)[1].points || [0, "égalité", "aucun"]]) },
   { id: "table-europe", category: "competitions", lang: "fr", question: "Où est classé le PSG dans la phase de ligue de la Ligue des champions ?", tools: ["classement"], facts: ofTool("classement", { competition: "Champions League" }, (t) => [table(t).find((c) => /paris/i.test(c.club))?.rang]) },
   { id: "calendar-week", category: "competitions", lang: "es", question: "¿Cuál es el próximo partido de la Premier League?", tools: ["calendrier"], link: true, facts: ofTool("calendrier", { competition: "Premier League", statut: "a_venir", limite: 1 }, (c) => (c.matchs?.[0] ? [day(c.matchs[0].date), club(c.matchs[0].domicile)] : null)) },
-  { id: "calendar-results", category: "competitions", lang: "fr", question: "Quels sont les trois derniers résultats de Ligue 1 ?", tools: ["calendrier"], link: true, facts: ofTool("calendrier", { competition: "Ligue 1", statut: "joues", limite: 1 }, (c) => (c.matchs?.[0] ? [club(c.matchs[0].domicile)] : null)) },
+  { id: "calendar-results", category: "competitions", lang: "fr", question: "Quels sont les trois derniers résultats de Ligue 1 ?", tools: ["calendrier"], link: true, facts: ofTool("calendrier", { competition: "Ligue 1", statut: "joues", limite: 3 }, (c) => results(c.matchs, 3)) },
   // Rankings of players
-  { id: "best-scorer", category: "classements", lang: "fr", question: "Qui est le meilleur buteur de Ligue 1 cette saison ?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "buts", competitions: ["Ligue 1"], limite: 1 }, (r) => [last(r.joueurs[0].nom), r.joueurs[0].buts]) },
-  { id: "best-assists", category: "classements", lang: "en", question: "Who has the most assists in the Premier League this season?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "passes_decisives", competitions: ["Premier League"], limite: 1 }, (r) => [r.joueurs[0].passes_decisives]) },
-  { id: "best-saves", category: "classements", lang: "es", question: "¿Qué portero ha hecho más paradas en LaLiga esta temporada?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "arrets", competitions: ["LaLiga"], limite: 1 }, (r) => [last(r.joueurs[0].nom), r.joueurs[0].arrets]) },
+  { id: "best-scorer", category: "classements", lang: "fr", question: "Qui est le meilleur buteur de Ligue 1 cette saison ?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "buts", competitions: ["Ligue 1"], limite: 1 }, (r) => [metric(r.joueurs[0].nom, "buts", r.joueurs[0].buts)]) },
+  { id: "best-assists", category: "classements", lang: "en", question: "Who has the most assists in the Premier League this season?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "passes_decisives", competitions: ["Premier League"], limite: 1 }, (r) => [metric(r.joueurs[0].nom, "passes_decisives", r.joueurs[0].passes_decisives)]) },
+  { id: "best-saves", category: "classements", lang: "es", question: "¿Qué portero ha hecho más paradas en LaLiga esta temporada?", tools: ["meilleurs_joueurs"], link: true, facts: ofTool("meilleurs_joueurs", { statistique: "arrets", competitions: ["LaLiga"], limite: 1 }, (r) => [metric(r.joueurs[0].nom, "arrets", r.joueurs[0].arrets)]) },
   { id: "best-form", category: "classements", lang: "fr", question: "Quels joueurs de Ligue 1 sont les plus en forme en ce moment ?", tools: ["meilleurs_joueurs"], link: true },
   { id: "best-position", category: "classements", lang: "en", question: "According to Agonetic, who is the best centre-back in the world right now?", tools: ["classement_agonetic"], link: true, facts: ofTool("classement_agonetic", { liste: "joueurs", poste: "defenseur_central", limite: 1 }, (r) => [last(r.lignes[0].nom)]) },
   { id: "best-clubs", category: "classements", lang: "es", question: "¿Cuáles son los tres mejores clubes según Agonetic?", tools: ["classement_agonetic"], link: true, facts: ofTool("classement_agonetic", { liste: "clubs", limite: 3 }, (r) => r.lignes.map((l) => club(l.nom))) },

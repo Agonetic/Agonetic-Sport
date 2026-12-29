@@ -95,18 +95,23 @@ export async function series(questions, setting) {
   return answers.sort((a, b) => questions.findIndex((q) => q.id === a.id) - questions.findIndex((q) => q.id === b.id));
 }
 
+function passed(answers) {
+  const judged = answers.filter((a) => a.isJudged);
+  return `${judged.filter((a) => !a.faults.length).length}/${judged.length}`;
+}
+const unjudgedCount = (answers) => answers.filter((a) => !a.isJudged).length;
 const row = (cells) => `| ${cells.join(" | ")} |`;
 /** The comparison as a Markdown page: `runs` is { model: answers }. */
 export function report(runs, { effort, today }) {
   const models = Object.keys(runs);
   const categories = [...new Set(Object.values(runs).flat().map((a) => a.category))];
-  const passed = (answers) => `${answers.filter((a) => !a.faults.length).length}/${answers.length}`;
   const lines = [
     `# The assistant's models, ${today}, effort ${effort}`,
     "",
     row(["", ...models]),
     row(["---", ...models.map(() => "---:")]),
     row(["**Passed**", ...models.map((m) => `**${passed(runs[m])}**`)]),
+    row(["Unjudged", ...models.map((m) => unjudgedCount(runs[m]))]),
     ...categories.map((category) => row([category, ...models.map((m) => passed(runs[m].filter((a) => a.category === category)))])),
     row(["Cost of a question", ...models.map((m) => `$${(runs[m].reduce((sum, a) => sum + a.dollars, 0) / runs[m].length).toFixed(4)}`)]),
     row(["Cost of 1,000 questions", ...models.map((m) => `$${((1000 * runs[m].reduce((sum, a) => sum + a.dollars, 0)) / runs[m].length).toFixed(2)}`)]),
@@ -150,7 +155,7 @@ export async function main(argv, { env = process.env, print = console.log, anthr
   const runs = {};
   for (const model of models) {
     runs[model] = await series(questions, { client, model, effort, api, catalogue: createCatalogue(), today });
-    print(`${model}: ${runs[model].filter((a) => !a.faults.length).length}/${questions.length}, $${runs[model].reduce((sum, a) => sum + a.dollars, 0).toFixed(2)}`);
+    print(`${model}: ${passed(runs[model])}, ${unjudgedCount(runs[model])} unjudged, $${runs[model].reduce((sum, a) => sum + a.dollars, 0).toFixed(2)}`);
   }
   const page = report(runs, { effort, today });
   print(`\n${page}`);

@@ -19,8 +19,14 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 | A8 | An input outside a tool's schema, an unknown tool. | Refused before any read. |
 | A9 | A schema that lets an unknown field through. | Every schema is closed. |
 | A10 | « Lyon » means Lyon La Duchère, « Nice » finds no OGC Nice, « Man City » nothing at all: the site's search gives four clubs, by the alphabet. | The clubs' directory completes it: the names that answer the most words, then the Power Ranking. Nicknames and French names are translated first. A person's name asks for no directory. |
-| A11 | A player's season cut at 25 matches: 13 goals said for the 34 of Salah in 2024/2025. | The read gives 25 matches a page: the tool, which adds the totals up itself, asks for the whole season in one. |
+| A11 | A player's season cut at 25 matches: 13 goals said for the 34 of Salah in 2024/2025. | Request pages of 100 fixtures from the same publication, verify the distinct total, and count only completed appearances. |
 | A12 | « The next match » is the 15:00 one when another starts at 12:30: the read puts a day's matches by identifier. | The tool reads the day whole, sorts by kick-off, then keeps what was asked. |
+
+The tools stop after twenty API pages, or earlier on an incomplete or changing publication.
+They refuse the request instead of assigning totals to a partial season. The player and club calendar tests
+use the same season selection as the site. Match checks cover each published eleven, incomplete lineup
+forecasts, open-ended score groups, dismissals and shootouts. Run the tests on both backends with
+`python3 backend/ci/run_suites.py backend/assistant/test/tools-contract.test.mjs backend/assistant/test/club-calendar.test.mjs`.
 
 ## 2. Who asks, and what they have left
 

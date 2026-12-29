@@ -236,15 +236,18 @@ test("the time runs out: what is shown stays, nothing shown is a failure (L15)",
     return () => clock.abort(new DOMException("Question timed out", "TimeoutError"));
   }
 
-  const afterText = nextDeadline();
   const answer = "Une réponse longue à venir, mot après mot, sans fin.";
-  const cut = await play([say(answer)], {
-    onEmit: (event) => event === "text" && afterText(),
-  });
-  assert.equal(cut.outcome.stop, "length");
-  assert.ok(cut.shown.length > 0 && cut.shown.length < answer.length);
-  assert.ok(answer.startsWith(cut.shown));
-  assert.equal(cut.events.filter(([event]) => event === "text").length, 1, "no queued text after expiry");
+  // The same deadline applies with a stalled connection and with the full reply already buffered.
+  for (const turn of [say(answer, { holdAfter: 5 }), say(answer)]) {
+    const afterText = nextDeadline();
+    const cut = await play([turn], {
+      onEmit: (event) => event === "text" && afterText(),
+    });
+    assert.equal(cut.outcome.stop, "length");
+    assert.ok(cut.shown.length > 0 && cut.shown.length < answer.length);
+    assert.ok(answer.startsWith(cut.shown));
+    assert.equal(cut.events.filter(([event]) => event === "text").length, 1, "no queued text after expiry");
+  }
 
   const beforeText = nextDeadline();
   const nothing = await play(() => {

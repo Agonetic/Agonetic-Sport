@@ -1,11 +1,13 @@
 /**
  * A stand-in for the Messages API, for the tests and for local runs without a key: a real HTTP server that streams
  * the API's own events, so the SDK in front of it is the real one. `reply(request, index)` gives a turn:
- *   { content, stop_reason, usage?, model?, stop_details? }   a stream; `breakAfter`: the connection cut after n events
+ *   { content, stop_reason, usage?, model?, stop_details? }   a stream; `breakAfter`: the connection cut after n events;
+ *                                                             `holdAfter`: nothing more after n events, until the client leaves
  *   { status, type }                                          an error instead of a stream
  *   { error: type, content }                                  an error in the middle of the stream
  * A `tool_use` block may carry `json`, its input as raw text, to send one that is broken.
  */
+import { once } from "node:events";
 import { createServer } from "node:http";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,6 +60,7 @@ export async function startModel(reply, { delayMs = 0, port = 0, models = [] } =
         await wait(30); // What was sent leaves first.
         return response.destroy();
       }
+      if (turn.holdAfter !== undefined && sent >= turn.holdAfter && !response.destroyed) await once(response, "close");
       if (response.destroyed) return undefined;
       response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
       sent += 1;

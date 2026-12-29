@@ -110,7 +110,7 @@ const TEAM_ID = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
 export function parsePlayerRead(params) {
   validateParams(params, [
-    "season", "league", "leagues", "generation", "q", "minutes", "minTotalMinutes", "teams", "pos", "role", "venue", "result",
+    "season", "league", "leagues", "generation", "q", "minutes", "minTotalMinutes", "teams", "playedFor", "measured", "pos", "role", "venue", "result",
     "gmin", "smin", "from", "to", "stats", "match", "basis", "sort", "direction", "ranking", "page", "limit", "whole", "group",
     "detail", "v",
   ]);
@@ -139,6 +139,14 @@ export function parsePlayerRead(params) {
   const parsedTeams = rawTeams ? rawTeams.split(",") : [];
   if (parsedTeams.length > 60 || parsedTeams.some((id) => !TEAM_ID.test(id))) reject(400, "Équipes invalides.");
   const teamIds = [...new Set(parsedTeams)].sort();
+  // teams is a directory membership filter. playedFor counts only this side's appearances.
+  const playedFor = params.get("playedFor");
+  if (playedFor !== null && (!TEAM_ID.test(playedFor) || params.has("teams"))) reject(400, "Équipe invalide.");
+  // A measured list orders a specific statistic. Named rankings already have eligibility and order.
+  const measured = params.has("measured");
+  if (measured && (params.get("measured") !== "1" || params.has("ranking")
+    || !["grade", "finishingDelta", ...metricKeys].includes(params.get("sort") ?? "grade")))
+    reject(400, "Statistique invalide.");
   const from = params.get("from") || "",
     to = params.get("to") || "";
   if ((from && !calendarDay(from)) || (to && !calendarDay(to)) || (from && to && from > to)) reject(400, "Période invalide.");
@@ -163,6 +171,8 @@ export function parsePlayerRead(params) {
     positions,
     groups,
     teamIds,
+    playedFor,
+    measured,
     from,
     to,
     match,
@@ -307,6 +317,7 @@ const recordSql = (details, averages) => `json_build_object('p',to_json(p),'x',$
 export function appearanceWhere(filters, params, values, editions, alias = "a") {
   const b = (value) => bindValue(values, value);
   const where = [idScopeWhere(alias, filters.scope, editions, values)];
+  if (filters.playedFor) where.push(`${alias}.team_id=(SELECT api.internal_id('team',${b(filters.playedFor)}))`);
   if (params.has("generation")) where.push(`EXISTS(SELECT 1 FROM publication WHERE generation=${b(params.get("generation"))})`);
   // A season is its finished matches (VI-23 B1), as the calculator's rows (128) read them; one
   // match asked by its id is read as it is, whatever its status.
@@ -439,6 +450,11 @@ function playerSelection(filters, values, nameSort) {
     },
   }[filters.ranking];
   if (ranking) thresholds.push(ranking.eligible);
+  if (filters.measured) {
+    // Before total and OFFSET, including when a measured zero sorts before a blank.
+    thresholds.push(`d."${filters.sort}" IS NOT NULL`);
+    if (filters.sort === "grade") thresholds.push(`d.grade_count>=${MIN_GRADED_MATCHES}`);
+  }
   const names = `${nameSort} ASC,d.name COLLATE "C" ASC,d.player_id ASC`;
   // The order's numbers, before the names that only separate equal players. An order by name has none.
   const numberOrder = ranking
@@ -633,7 +649,7 @@ const LAST = "9223372036854775807";
 // A venue, a result or a role reads as many appearances as a period, and no league named is every competition.
 // A text is compared with every player of the selection, one league's too. So is one league's season: without a date,
 // its appearances were read row by row, 250,000 pages asked for where the prepared ones take 3,000.
-const broadPeriod = filters => filters.whole || Boolean(filters.q) || filters.scope.leagueIds === null || filters.scope.leagueIds.length > 1
+const broadPeriod = filters => Boolean(filters.playedFor) || filters.whole || Boolean(filters.q) || filters.scope.leagueIds === null || filters.scope.leagueIds.length > 1
   || (!filters.from && !filters.to);
 
 // The orders a player's matches, minutes, grade and score suffice for: no other statistic is read for everyone.
@@ -641,7 +657,7 @@ const PLAIN_ORDERS = new Set(["", "name", "matches", "minutes", "score", "grade"
 
 // Most of the season's matches: every competition, over two months or more. A bound not given is the season's own.
 const WIDE_DAYS = 60;
-const widePeriod = (filters, seasonId) => filters.scope.leagueIds === null
+const widePeriod = (filters, seasonId) => !filters.playedFor && filters.scope.leagueIds === null
   && Date.parse(filters.to || `${seasonId + 1}-06-30`) - Date.parse(filters.from || `${seasonId}-07-01`) > WIDE_DAYS * 86_400_000;
 
 // The readiness marker covers an entire match, including a match with no
@@ -765,7 +781,12 @@ function appearanceRows(filters, params, values, editions, earlyCounts, earlyRat
   // The planner takes a date and a season for unrelated facts: from September, it expects 16 matches of 9,000. Over most
   // of a season, a CASE keeps half of them for it.
   const dated = (condition) => (wide ? `CASE WHEN ${condition} THEN TRUE ELSE FALSE END` : condition);
+  // Prune by the club's fixtures as well as by season. An appearance test alone would read both sides
+  // of every match played that year before retaining one club.
+  const team = filters.playedFor && `(SELECT api.internal_id('team',${bindValue(values, filters.playedFor)}))`;
   const matches = `m.season_id=${season} AND m.status='finished'${
+    team ? ` AND (m.home_team_id=${team} OR m.away_team_id=${team})` : ""
+  }${
     filters.scope.leagueIds !== null ? ` AND m.competition_season_id=ANY(${bindValue(values, editions.ids)}::int[])` : ""
   }${filters.from ? ` AND ${dated(`m.match_date>=${bindValue(values, filters.from)}::date`)}` : ""}${
     filters.to ? ` AND ${dated(`m.match_date<=${bindValue(values, filters.to)}::date`)}` : ""
@@ -836,7 +857,7 @@ ${teams("page_facts")}` : ""}`;
 
 /** A request the season's rows answer: no filter on which appearances count. */
 export const supportsPlayerRollup = (filters) =>
-  filters.match === "all" && !filters.from && !filters.to && filters.role === "all" && filters.venue === "all" && filters.result === "all";
+  filters.match === "all" && !filters.playedFor && !filters.from && !filters.to && filters.role === "all" && filters.venue === "all" && filters.result === "all";
 
 /**
  * What a field can look like for the text to be found in a player's: his fields are joined by a space, his clubs and his

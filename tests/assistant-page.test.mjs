@@ -112,14 +112,13 @@ test("C3 what is told again of the conversation", () => {
 });
 
 test("C4 the limit reached and when it opens again", () => {
-  assert.equal(spentOf({ trial: 0 }), "trial");
   assert.equal(spentOf({ day: 0, month: 12 }), "day");
   assert.equal(spentOf({ day: 0, month: 0 }), "month");
   assert.equal(spentOf({ day: 1, month: 1 }), null);
   assert.equal(spentOf(undefined), null);
   assert.equal(resetOf("day", new Date("2026-12-31T23:59:00Z")).toISOString(), "2027-01-01T00:00:00.000Z");
   assert.equal(resetOf("month", new Date("2026-12-25T10:00:00Z")).toISOString(), "2027-01-01T00:00:00.000Z");
-  assert.equal(resetOf("trials", new Date("2026-02-28T10:00:00Z")).toISOString(), "2026-03-01T00:00:00.000Z");
+  assert.equal(resetOf("day", new Date("2026-02-28T10:00:00Z")).toISOString(), "2026-03-01T00:00:00.000Z");
 });
 
 test("M1 the proxy leaves the MCP server's addresses alone, and only while it is on", async (t) => {

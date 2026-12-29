@@ -315,7 +315,7 @@
   padding: 14px 0 0;
   list-style: none;
 }
-.examples :is(button, a) {
+.examples :is(button, span) {
   display: block;
   min-height: 32px;
   padding: 6px 14px;
@@ -330,7 +330,7 @@
   cursor: pointer;
   transition: background 0.15s;
 }
-.examples :is(button:enabled, a):hover {
+.examples button:enabled:hover {
   background: var(--pill-quiet-hover);
   color: var(--pill-quiet-ink);
 }
@@ -392,7 +392,7 @@
   .pill {
     height: 36px;
   }
-  .examples :is(button, a) {
+  .examples :is(button, span) {
     padding: 9px 14px;
   }
 }

@@ -4,8 +4,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
+  ASSISTANT_LEVEL,
   QUESTION_MAX,
-  ASSISTANT_PLANS,
 } from "../../../shared/assistant-plans.js";
 import { LEVELS } from "../../../shared/plan-access.js";
 import { useAccount } from "../hooks/useAccount.js";
@@ -78,6 +78,7 @@ export default function AssistantChat({ copy }) {
   const [turns, setTurns] = useState([]);
   const [text, setText] = useState("");
   // What the account may still ask: { level, left }, null until read. `closed`: a refusal's own words on it.
+  // The assistant belongs to the paid plans: `isOffered`, somebody without one reads which plans have it.
   const [quota, setQuota] = useState(null);
   const [closed, setClosed] = useState(null);
   const field = useRef(null);
@@ -180,11 +181,15 @@ export default function AssistantChat({ copy }) {
       if (controller.signal.aborted) {
         close({ answer: written, stop: "stopped" });
         fetchAssistant().then((answer) => answer && setQuota(answer));
-      } else if (error.code === "QUOTA_REACHED" || error.status === 401) {
+      } else if (
+        ["QUOTA_REACHED", "LEVEL_REQUIRED"].includes(error.code) ||
+        error.status === 401
+      ) {
         // Not asked: the question goes back to its field.
         setTurns(before);
         setText(question);
         if (error.status === 401) refreshSession({ force: true });
+        else if (error.code === "LEVEL_REQUIRED") setQuota({ level: 1 });
         else setClosed(error.details);
       } else close({ error: { retry: error.retry }, answer: "" });
     } finally {
@@ -195,6 +200,8 @@ export default function AssistantChat({ copy }) {
   const say = (key, values) => translate(copy, key, values, lang);
   const spent = closed?.scope ?? spentOf(quota?.left);
   const level = closed?.level ?? quota?.level;
+  const isOffered =
+    status === "signed-out" || Boolean(quota && !(level >= ASSISTANT_LEVEL));
   const reset = () =>
     new Intl.DateTimeFormat(locale, {
       day: "numeric",
@@ -254,19 +261,23 @@ export default function AssistantChat({ copy }) {
         {!isEmpty && !isRunning && !turns.at(-1).error && copy.ready}
       </p>
       <div className={s.foot}>
-        {status === "signed-out" ? (
+        {isOffered ? (
           <div className={s.closed}>
-            <p>{say("offer", { count: ASSISTANT_PLANS[1].trial })}</p>
-            <Link
-              prefetch={false}
-              className={`${s.pill} ${s.main}`}
-              href={signInHref(HERE, { create: true })}
-            >
-              {copy.signUp}
-            </Link>
-            <Link prefetch={false} className={s.pill} href={signInHref(HERE)}>
-              {t("account.signIn")}
-            </Link>
+            <p>{copy.offer}</p>
+            {paywallMode() && (
+              <Link
+                prefetch={false}
+                className={`${s.pill} ${s.main}`}
+                href={PLANS_PATH}
+              >
+                {t("account.plan.see")}
+              </Link>
+            )}
+            {status === "signed-out" && (
+              <Link prefetch={false} className={s.pill} href={signInHref(HERE)}>
+                {t("account.signIn")}
+              </Link>
+            )}
           </div>
         ) : spent && !isRunning ? (
           <div className={s.closed} role="status">
@@ -323,16 +334,8 @@ export default function AssistantChat({ copy }) {
           <ul className={s.examples}>
             {copy.examples.map((example) => (
               <li key={example}>
-                {status === "signed-out" ? (
-                  <Link
-                    prefetch={false}
-                    href={signInHref(
-                      `${HERE}?q=${encodeURIComponent(example)}`,
-                      { create: true },
-                    )}
-                  >
-                    {example}
-                  </Link>
+                {isOffered ? (
+                  <span>{example}</span>
                 ) : (
                   <button
                     type="button"

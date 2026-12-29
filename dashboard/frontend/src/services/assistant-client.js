@@ -87,7 +87,7 @@ export function resetOf(scope, now = new Date()) {
 }
 /** The limit with nothing left, or null. A month that is over says more than a day that is. */
 export const spentOf = (left) =>
-  ["trial", "month", "day"].find((scope) => left?.[scope] === 0) ?? null;
+  ["month", "day"].find((scope) => left?.[scope] === 0) ?? null;
 
 export function keptTurns() {
   try {

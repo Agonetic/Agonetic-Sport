@@ -52,9 +52,7 @@ function AssistantRows({ lang, no }) {
   const count = (value) =>
     new Intl.NumberFormat(LANGUAGE_META[lang]?.locale || lang).format(value);
   const amount = (plan) =>
-    plan.trial
-      ? translate(copy, "trial", { count: count(plan.trial) }, lang)
-      : translate(copy, "month", { count: count(plan.month) }, lang);
+    translate(copy, "month", { count: count(plan.month) }, lang);
   return (
     <tbody>
       <tr>

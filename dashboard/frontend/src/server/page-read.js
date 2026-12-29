@@ -1,11 +1,13 @@
 /**
  * The API reads of the pages the server draws (entity-, home- and directory-bootstrap.js), kept between two makings
  * of a page: a failure of the API gives back its last answer, where the page used to be made again without its data and
- * served empty to everyone, even after the API was back (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-13).
+ * served empty to everyone, even after the API was back (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-14).
  *
  * `unstable_cache` rather than `fetch`'s own cache: both renew an old answer while a static page is made, but only the
  * first falls back on the one it had when the renewal throws.
  */
+import { createHash } from "node:crypto";
+import { getCache } from "@vercel/functions";
 import { unstable_cache } from "next/cache.js";
 import { after } from "next/server.js";
 
@@ -74,13 +76,16 @@ export function readBeside(
   path,
   { waitMs, bareMs = waitMs, budgetMs, keptS: usual, revalidate },
 ) {
-  let got, readAt;
+  let got, readAt, written;
   const read = fetchJson(path, {
     signal: AbortSignal.timeout(budgetMs),
     last: true,
     ...(revalidate && { revalidate }),
     onKept: (at) => {
       readAt = at;
+    },
+    onWrite: (write) => {
+      written = write;
     },
   }).then(
     (body) => {
@@ -96,11 +101,10 @@ export function readBeside(
     const given = ({ body, at }) => (at && onAt?.(at), body);
     if (!now) await Promise.race([read, late]);
     if (good()) return given(got);
-    // Only when it is needed: the last answer is not renewed in a page that looked at it (KP-13).
     const last = await fetchJson.kept?.(path, keptS);
     if (last === undefined) await Promise.race([read, tooLate]);
     if (good()) return given(got);
-    finishAfterPage(read);
+    finishAfterPage(read.then(() => written));
     return last && given(last);
   };
 }
@@ -108,6 +112,19 @@ export function readBeside(
 /** Outside Next (the tests), nothing is kept. */
 const nextKeep = (read, key, options) =>
   process.env.NEXT_RUNTIME ? unstable_cache(read, key, options) : read;
+
+// The store's own hash has 32 bits: two addresses would share an answer now and then.
+const keyHashFunction = (key) => createHash("sha256").update(key).digest("hex");
+/** The hosting's store itself, where `unstable_cache` keeps its answers too; on a computer, the server's memory. */
+const hostStore = {
+  get: async (key) =>
+    process.env.NEXT_RUNTIME ? getCache({ keyHashFunction }).get(key) : null,
+  set: async (key, answer, options) =>
+    process.env.NEXT_RUNTIME &&
+    getCache({ keyHashFunction }).set(key, answer, options),
+};
+// No page takes an older answer (SEASON_READ in directory-bootstrap.js).
+const LAST_S = 24 * 3600;
 
 /**
  * Whether the site in service has made `page` (its name, one per language) before: it is then made again behind the one
@@ -135,6 +152,8 @@ export async function madeBefore(
  * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
  * read at `at`; the page must not pass it off as new.
  *
+ * `onWrite(write)`: with `last`, the writing of a new answer: one that comes after the page is sent is waited for there.
+ *
  * `kept(path, maxAge)`: the `{ body, at }` of the last answer of a read with `last`, `maxAge` seconds old at most,
  * without asking the API; undefined without one.
  */
@@ -144,37 +163,48 @@ export function pageReader({
   budgetMs,
   revalidate: usual,
   keep = nextKeep,
+  store = hostStore,
 }) {
   // The key holds the format of what `ask` gives (another list of fields, another number) and the address, never the
   // server's own key to the API.
   const keyOf = (url) => ["page-1", url];
-  // Next renews an answer once in a page, with whoever comes first. The hosting says it is old once its time is past, also
-  // to one who takes it at any age: a look at what is kept, which has nothing to renew it with, then stood for its
-  // renewal, page after page. The look has its own copy, and the read's answer is always renewed (KP-13).
-  const lastOf = (url) => ["page-last-1", url];
+  // `unstable_cache` never gives an old answer without waiting for its renewal, and a second copy made for that was
+  // written, and billed, as often as the first. These answers are kept once, in the store itself (KP-13, KP-14).
+  const lastOf = (url) => `page-last-2 ${url}`;
+  const lastAnswer = (url) => store.get(lastOf(url)).catch(() => null);
+  async function askOrLast(url, init, revalidate, onWrite) {
+    const last = await lastAnswer(url);
+    if (last && Date.now() - last.at <= revalidate * 1000) return last;
+    try {
+      const answer = await ask(url, init);
+      const write = store
+        .set(lastOf(url), answer, { ttl: LAST_S })
+        .catch(() => null);
+      finishAfterPage(write);
+      onWrite?.(write);
+      return answer;
+    } catch (error) {
+      if (last) return last;
+      throw error;
+    }
+  }
   async function read(
     path,
-    { revalidate = usual, signal, onHeaders, onKept, last } = {},
+    { revalidate = usual, signal, onHeaders, onKept, last, onWrite } = {},
   ) {
     const init = {
       headers: { Accept: "application/json", ...headers() },
       signal: signal || AbortSignal.timeout(budgetMs),
     };
     const url = origin + path;
-    const answer = await keep(
-      named(() => ask(url, init)),
-      keyOf(url),
-      { revalidate },
-    )();
-    if (Date.now() - answer.at > revalidate * 1000) onKept?.(answer.at);
-    else if (last)
-      finishAfterPage(
-        keep(
-          named(async () => answer),
-          lastOf(url),
+    const answer = last
+      ? await askOrLast(url, init, revalidate, onWrite)
+      : await keep(
+          named(() => ask(url, init)),
+          keyOf(url),
           { revalidate },
-        )().catch(() => null),
-      );
+        )();
+    if (Date.now() - answer.at > revalidate * 1000) onKept?.(answer.at);
     if (answer.status === 404) return null;
     if (answer.status >= 300)
       throw new Error(`Initial data refused (${answer.status})`);
@@ -189,12 +219,7 @@ export function pageReader({
     return answer.body;
   }
   read.kept = async (path, maxAge) => {
-    // Without one, the refusal is not kept: the next read asks.
-    const answer = await keep(
-      named(() => Promise.reject(new Error("Nothing kept"))),
-      lastOf(origin + path),
-      { revalidate: false },
-    )().catch(() => null);
+    const answer = await lastAnswer(origin + path);
     return answer && Date.now() - answer.at <= maxAge * 1000
       ? { body: answer.body, at: answer.at }
       : undefined;

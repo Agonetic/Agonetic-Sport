@@ -272,6 +272,10 @@ test("OP-4, OP-5, NF-2: a slow nation uses the last answer for a day, within the
     budgetMs: 500,
     revalidate: 300,
     keep: unstable_cache,
+    store: {
+      get: async (key) => store.get(key)?.value ?? null,
+      set: async (key, value) => void store.set(key, { value, at: clock }),
+    },
   });
   const make = () =>
     workAsyncStorage.run(

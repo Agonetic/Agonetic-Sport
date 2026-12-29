@@ -463,5 +463,12 @@ Written on 25 Dec 2026. The quotas are `dashboard/shared/assistant-plans.js`. Th
 | P7 | The account is deleted. | Counts and keys go with it. |
 | P8 | A malformed command. | Refused before any statement. |
 
-Known limits: the counts say how many questions were asked, never which. A question whose function dies before its end
-is neither given back nor its tokens counted.
+A reservation and its daily counters commit together. Each anonymous daily budget row survives erasure.
+The account's own receipt holds the day, whether it was a trial, and the outcome. It has no question or
+answer text. A lost settlement reply can be retried with that receipt without repeating a credit or
+token charge. An unanswered trial releases its global slot only when no tokens were used.
+An upgrade or a paid refund leaves that day's trial budget unchanged.
+
+On a test database previously running 006 alone, old refunds have no category. Migration 008 counts
+them conservatively for that UTC day. The exact split starts on the next day. A function killed
+before sending any settlement leaves the question reserved and its tokens unknown.

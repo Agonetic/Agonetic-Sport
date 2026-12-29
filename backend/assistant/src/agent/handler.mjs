@@ -97,7 +97,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     const counted = { input: usage.input + usage.written, cached: usage.cached, output: usage.output };
     for (let i = 0; i < 2; i += 1) {
       try {
-        return await store.call("closeQuestion", { accountId, day: asked.day, isTrial: asked.isTrial, isRefunded, usage: counted });
+        return await store.call("closeQuestion", { accountId, attemptId: asked.attemptId, isRefunded, usage: counted });
       } catch (error) {
         if (!(error instanceof StoreUnavailable)) break;
       }

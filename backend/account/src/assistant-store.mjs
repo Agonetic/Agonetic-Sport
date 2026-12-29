@@ -1,5 +1,5 @@
 /**
- * The store's commands for the assistant and the MCP server (sql/006): the questions an account may still ask, its
+ * The store's commands for the assistant and the MCP server (sql/006 and 008): the questions an account may still ask, its
  * personal keys, its calls. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
  * Counting and allowing are one transaction under the account's lock, so two questions sent together never both take
  * the last one. Failure modes: FAILURE_MODES.md, section 17.
@@ -9,7 +9,7 @@ import { ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, REFU
 
 const KEY_ID = /^[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const ATTEMPT = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const count = (value, most = 1e9) => Number.isSafeInteger(value) && value >= 0 && value <= most;
 /** A name as a person types one: no control character, 40 characters at most. */
 export const isKeyName = (value) => typeof value === "string" && value === value.trim() && value.length >= 1 && [...value].length <= KEY_NAME_MAX && !/\p{C}/u.test(value);
@@ -19,9 +19,9 @@ export const ASSISTANT_COMMANDS = {
   getAssistant: { required: [], optional: [] },
   askQuestion: { required: [], optional: [] },
   closeQuestion: {
-    required: ["day", "isTrial", "isRefunded", "usage"],
+    required: ["attemptId", "isRefunded", "usage"],
     optional: [],
-    isValid: (c) => DAY.test(c.day) && typeof c.isTrial === "boolean" && typeof c.isRefunded === "boolean" && ["input", "cached", "output"].every((key) => count(c.usage?.[key])),
+    isValid: (c) => typeof c.attemptId === "string" && ATTEMPT.test(c.attemptId) && typeof c.isRefunded === "boolean" && ["input", "cached", "output"].every((key) => count(c.usage?.[key])),
   },
   listMcpKeys: { required: [], optional: [] },
   createMcpKey: { required: ["keyId", "secretHash", "name"], optional: [], isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && isKeyName(c.name) },
@@ -30,11 +30,11 @@ export const ASSISTANT_COMMANDS = {
   useMcpKey: { required: ["keyId", "secretHash", "calls"], optional: [], keyed: true, isValid: (c) => KEY_ID.test(c.keyId) && HASH.test(c.secretHash) && count(c.calls, 100) },
 };
 
-const TODAY = "(now() AT TIME ZONE 'UTC')::date";
-const USED_SQL = `SELECT account.level_of($1) AS level, ${TODAY}::text AS today,
-  (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month')::date::text AS next_month, (${TODAY} + 1)::text AS tomorrow,
+const TODAY = "(statement_timestamp() AT TIME ZONE 'UTC')::date";
+const USED_SQL = `SELECT account.level_of($1, statement_timestamp()) AS level, ${TODAY}::text AS today,
+  (date_trunc('month', statement_timestamp() AT TIME ZONE 'UTC') + interval '1 month')::date::text AS next_month, (${TODAY} + 1)::text AS tomorrow,
   coalesce(sum(questions) FILTER (WHERE day = ${TODAY}), 0)::int AS day,
-  coalesce(sum(questions) FILTER (WHERE day >= date_trunc('month', now() AT TIME ZONE 'UTC')::date), 0)::int AS month,
+  coalesce(sum(questions) FILTER (WHERE day >= date_trunc('month', statement_timestamp() AT TIME ZONE 'UTC')::date), 0)::int AS month,
   coalesce(sum(trials), 0)::int AS trial
   FROM account.assistant_usage WHERE account_id = $1`;
 const CALLS_SQL = `SELECT account.level_of($1) AS level,
@@ -95,29 +95,55 @@ export function assistantCommands({ transaction, withRetry, refuse, Refusal }) {
         const scope = Object.keys(plan).find((limit) => left[limit] < 1);
         if (scope) throw new Refusal("QUOTA_REACHED", "no question left", { scope, limit: plan[scope], level, ...(scope !== "trial" && { resetsOn: scope === "day" ? used.tomorrow : used.next_month }) });
         if (isTrial) {
-          const all = (await client.query(`SELECT coalesce(sum(trials + refunds), 0)::int AS n FROM account.assistant_usage WHERE day = ${TODAY} AND trials = questions`)).rows[0].n;
-          if (all >= TRIALS_PER_DAY) throw new Refusal("QUOTA_REACHED", "the day's trials are all taken", { scope: "trials", level, resetsOn: used.tomorrow });
+          // PostgreSQL rechecks the predicate after waiting for any concurrent reservation,
+          // including a different account (the surrounding transaction locks only this account).
+          const slot = await client.query(
+            `INSERT INTO account.assistant_trial_days AS d (day, reserved) VALUES ($1, 1)
+             ON CONFLICT (day) DO UPDATE SET reserved = d.reserved + 1
+             WHERE d.reserved < $2`,
+            [used.today, TRIALS_PER_DAY],
+          );
+          if (!slot.rowCount) throw new Refusal("QUOTA_REACHED", "the day's trials are all taken", { scope: "trials", level, resetsOn: used.tomorrow });
         }
         await client.query(
           "INSERT INTO account.assistant_usage AS u (account_id, day, questions, trials) VALUES ($1, $2, 1, $3) ON CONFLICT (account_id, day) DO UPDATE SET questions = u.questions + 1, trials = u.trials + EXCLUDED.trials",
           [id, used.today, Number(isTrial)],
         );
-        return { level, day: used.today, isTrial, left: Object.fromEntries(Object.entries(left).map(([limit, n]) => [limit, n - 1])) };
+        const { rows } = await client.query(
+          "INSERT INTO account.assistant_attempts (account_id, day, is_trial) VALUES ($1, $2, $3) RETURNING attempt_id",
+          [id, used.today, isTrial],
+        );
+        return { level, attemptId: rows[0].attempt_id, day: used.today, isTrial, left: Object.fromEntries(Object.entries(left).map(([limit, n]) => [limit, n - 1])) };
       }, { write: true }),
     /** The end of a question: its tokens counted, and it given back when asked, within REFUNDS_PER_DAY if it cost anything. */
-    closeQuestion: (id, { day, isTrial, isRefunded, usage }) =>
+    closeQuestion: (id, { attemptId, isRefunded, usage }) =>
       transaction(id, async (client) => {
-        const row = (await client.query("SELECT questions, refunds FROM account.assistant_usage WHERE account_id = $1 AND day = $2", [id, day])).rows[0];
+        // A retry after COMMIT finds the receipt. The account's write lock serializes two
+        // simultaneous closes too. Only the reservation decides its billing day and category.
+        const { rows: [row] } = await client.query(
+          `SELECT a.day::text AS day, a.is_trial, a.refunded, u.questions, u.refunds
+           FROM account.assistant_attempts a JOIN account.assistant_usage u USING (account_id, day)
+           WHERE a.account_id = $1 AND a.attempt_id = $2`,
+          [id, attemptId],
+        );
         if (!row) return { closed: false, refunded: false };
+        if (row.refunded !== null) return { closed: true, refunded: row.refunded };
+        const { day, is_trial: isTrial } = row;
         const isPaidFor = usage.input + usage.cached + usage.output > 0;
         const refunded = isRefunded && row.questions > 0 && !(isPaidFor && row.refunds >= REFUNDS_PER_DAY);
         const back = Number(refunded);
         await client.query(
-          `UPDATE account.assistant_usage SET questions = questions - $3, trials = least(greatest(trials - $4, 0), questions - $3), refunds = refunds + $5,
+          `UPDATE account.assistant_usage SET questions = questions - $3, trials = trials - $4, refunds = refunds + $5,
              input_tokens = input_tokens + $6, cached_tokens = cached_tokens + $7, output_tokens = output_tokens + $8
            WHERE account_id = $1 AND day = $2`,
           [id, day, back, isTrial ? back : 0, isPaidFor ? back : 0, usage.input, usage.cached, usage.output],
         );
+        // A billed trial still costs money even if the personal credit is restored.
+        if (isTrial && refunded && !isPaidFor) {
+          const release = await client.query("UPDATE account.assistant_trial_days SET reserved = reserved - 1 WHERE day = $1 AND reserved > 0", [day]);
+          if (!release.rowCount) throw new Error("trial reservation missing");
+        }
+        await client.query("UPDATE account.assistant_attempts SET refunded = $3 WHERE account_id = $1 AND attempt_id = $2", [id, attemptId, refunded]);
         return { closed: true, refunded };
       }, { write: true }),
     listMcpKeys: (id) =>

@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -727,6 +728,88 @@ class UefaTest(unittest.TestCase):
         payload["competition_slug"] = "other"
         with self.assertRaises(SourceError):
             sportscore.run(self.db, get, "standings:l_3FJFUl", NOW)
+
+    def test_wikidata_stadium_bridge_keeps_good_siblings_and_retries_only_the_failure(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True), tempfile.TemporaryDirectory() as folder:
+            x("INSERT INTO core.venues(id, name) SELECT i, 'Ground ' || i FROM generate_series(5101,5105) i")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'venue','wikidata','Q' || i,i FROM generate_series(5101,5105) i""")
+            # Exercise the actual JS bridge, parser, scheduler selection and writer. No network.
+            stub = Path(folder) / "stadiums.mjs"
+            def prepare(broken):
+                stub.write_text("""
+                    globalThis.fetch = async (url) => {
+                      const id = new URL(url).searchParams.get("ids");
+                      if (BROKEN.includes(id)) return new Response("", {status:503});
+                      const seats = {mainsnak:{datavalue:{value:{unit:"1",amount:"+"+id.slice(1)}}}};
+                      return Response.json({entities:{[id]:{id,claims:{P1083:[seats]}}}});
+                    };
+                    await import(BRIDGE);
+                """.replace("BROKEN", json.dumps(broken)).replace("BRIDGE", json.dumps(wikidata.BRIDGE.as_uri())))
+                with patch.object(wikidata, "BRIDGE", stub):
+                    return wikidata.prepare(self.db, None, "stadiums", NOW)
+            batch = prepare(["Q5103"])
+            self.assertEqual(wikidata.run(self.db, None, "stadiums", NOW, prepared=batch), (4, 0))
+            rows = x("SELECT id, capacity, wikidata_fetched_at IS NOT NULL FROM core.venues WHERE id BETWEEN 5101 AND 5105 ORDER BY id").fetchall()
+            self.assertEqual(rows, [(i, i if i != 5103 else None, i != 5103) for i in range(5101, 5106)])
+            with self.assertRaises(SourceError):
+                prepare(["Q5103"])
+            retry = prepare([])
+            self.assertEqual([venue for venue, _ in retry], [5103])
+            self.assertEqual(wikidata.run(self.db, None, "stadiums", NOW, prepared=retry), (1, 0))
+            self.assertEqual(prepare([]), [])
+
+    def test_wikidata_stadium_short_or_mismatched_results_never_cross_entities(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.venues(id, name) SELECT i, 'Ground ' || i FROM generate_series(6101,6103) i")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 SELECT 'venue','wikidata','Q' || i,i FROM generate_series(6101,6103) i""")
+            with patch.object(wikidata, "bridge", return_value=[{"id": "Q6102", "capacity": 900}, None]):
+                self.assertEqual(wikidata.run(self.db, None, "stadiums", NOW), (0, 1))
+            self.assertEqual(x("""SELECT id FROM core.venues WHERE id BETWEEN 6101 AND 6103
+                                  AND wikidata_fetched_at IS NOT NULL ORDER BY id""").fetchall(), [(6102,)])
+
+    def test_wikidata_restores_only_verified_club_associations_and_retains_history(self):
+        from vega.store import Store
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            Store(self.db).season("2025/2026")
+            x("INSERT INTO core.competitions(id, name) VALUES (5600, 'Association Test')")
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,is_current) VALUES(5600,5600,2025,true)")
+            x("INSERT INTO core.teams(id, name, country_code) VALUES (5601,'First','FRA'), (5602,'Second','FRA')")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                 ('team','pitchapi','t_a12345',5601), ('team','uefa','9555',5601), ('team','wikidata','Q5609',5602)""")
+            x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES(5601,5600)")
+            def lookup(qid, day):
+                at = NOW + timedelta(days=day)
+                def bridge(command, raw):
+                    self.assertEqual(command, "clubs")
+                    target = next(item for item in json.loads(raw) if item["team"] == 5601)
+                    self.assertEqual(target["uefa"], "9555")
+                    return [{"team": 5601, "club": {"sourceUrl": "https://www.wikidata.org/entity/" + qid,
+                            "fetchedAt": at.isoformat(), "founded": "1900" if qid == "Q5603" else "1910"}}]
+                with patch.object(wikidata, "bridge", bridge):
+                    return wikidata.prepare(self.db, None, "clubs", at)
+            def write(data, day):
+                return wikidata.run(self.db, None, "clubs", NOW + timedelta(days=day), prepared=data)
+            def links():
+                return x("""SELECT provider_key, is_current FROM core.provider_ids WHERE provider='wikidata'
+                            AND entity_type='team' AND entity_id=5601 ORDER BY provider_key""").fetchall()
+            for day, qid in [(0, "Q5603"), (8, "Q5604"), (16, "Q5603"), (24, "Q5603")]:
+                self.assertEqual(write(lookup(qid, day), day), (1, 0))
+                self.assertEqual([key for key, current in links() if current], [qid])
+            self.assertEqual(links(), [("Q5603", True), ("Q5604", False)])
+            self.assertEqual(write(lookup("Q5609", 32), 32), (0, 1))
+            self.assertEqual(links(), [("Q5603", True), ("Q5604", False)])
+            # A correction between fetch and apply must not be reversed by an old response.
+            old = lookup("Q5603", 40)
+            self.assertEqual(write(lookup("Q5604", 40), 40), (1, 0))
+            self.assertEqual(write(old, 40), (0, 1))
+            self.assertEqual(links(), [("Q5603", False), ("Q5604", True)])
+            self.assertEqual(x("SELECT founded_year FROM core.teams WHERE id=5601").fetchone()[0], 1910)
 
     def test_wikidata_clubs_stadiums_portraits_and_plans(self):
         from vega.store import Store

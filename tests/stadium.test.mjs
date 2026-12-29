@@ -107,3 +107,11 @@ test("stadium API accepts only an exact Wikidata identity", async () => {
   assert.ok(called);
   await assert.rejects(fetchWikidataStadium("Q1|Q2", { fetcher }));
 });
+
+test("a failed or truncated Wikidata answer is not a confirmed missing stadium", async () => {
+  const withBody = (body) => fetchWikidataStadium("Q1", { fetcher: async () => Response.json(body) });
+  assert.equal(await withBody({ entities: { Q1: { missing: "" } } }), null);
+  for (const body of [{ error: { code: "busy" } }, { entities: {} },
+    { entities: { Q1: { id: "Q2", claims: {} } } }, { entities: { Q1: {} } }])
+    await assert.rejects(withBody(body));
+});

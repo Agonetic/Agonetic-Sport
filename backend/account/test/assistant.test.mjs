@@ -84,42 +84,45 @@ test("Q3: two questions sent together never both take the last one", { skip }, a
 
 test("Q4: a question that got no answer is given back, once at most, and its tokens stay counted", { skip }, async () => {
   const id = await at("q4", 1);
-  const { day, isTrial } = await store.call("askQuestion", { accountId: id });
-  await store.call("closeQuestion", { accountId: id, day, isTrial, isRefunded: true, usage: { input: 1200, cached: 900, output: 40 } });
+  const { attemptId } = await store.call("askQuestion", { accountId: id });
+  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: { input: 1200, cached: 900, output: 40 } });
   assert.deepEqual((await store.call("getAssistant", { accountId: id })).left, { trial: ASSISTANT_PLANS[1].trial });
-  await store.call("closeQuestion", { accountId: id, day, isTrial, isRefunded: true, usage: USAGE });
+  await store.call("closeQuestion", { accountId: id, attemptId, isRefunded: true, usage: USAGE });
   assert.deepEqual((await db.query("SELECT questions, trials, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage WHERE account_id = $1", [id])).rows, [{ questions: 0, trials: 0, i: 1200, c: 900, o: 40 }]);
 });
 
-test("Q7: past the day's five, a question that cost something counts although nothing was answered; one that cost nothing never does", { skip }, async () => {
+async function fillBudget(t, used) {
+  const today = "(statement_timestamp() AT TIME ZONE 'UTC')::date";
+  const { rows } = await db.query(`SELECT reserved FROM account.assistant_trial_days WHERE day = ${today}`);
+  const set = (n) => db.query(`INSERT INTO account.assistant_trial_days VALUES (${today}, $1) ON CONFLICT (day) DO UPDATE SET reserved = EXCLUDED.reserved`, [n]);
+  await set(used);
+  t.after(() => set(rows[0]?.reserved ?? 0));
+}
+
+test("Q7: past the day's five, a question that cost something counts although nothing was answered; one that cost nothing never does", { skip }, async (t) => {
   const id = await at("q7", 2),
     free = await at("q7-free", 1);
   const nothing = USAGE,
     spent = { input: 900, cached: 0, output: 12 };
   const fail = async (accountId, usage) => {
-    const { day, isTrial } = await store.call("askQuestion", { accountId });
-    return store.call("closeQuestion", { accountId, day, isTrial, isRefunded: true, usage });
+    const { attemptId } = await store.call("askQuestion", { accountId });
+    return store.call("closeQuestion", { accountId, attemptId, isRefunded: true, usage });
   };
   for (let i = 0; i < REFUNDS_PER_DAY; i += 1) assert.deepEqual(await fail(id, spent), { closed: true, refunded: true });
   assert.deepEqual(await fail(id, spent), { closed: true, refunded: false });
   assert.deepEqual(await fail(id, nothing), { closed: true, refunded: true });
   assert.equal((await store.call("getAssistant", { accountId: id })).left.day, ASSISTANT_PLANS[2].day - 1);
   // A trial given back still weighs on the day's ceiling of all free accounts.
+  await fillBudget(t, TRIALS_PER_DAY - 1);
   await fail(free, spent);
-  const crowd = await at("q7-crowd", 1);
-  await db.query("INSERT INTO account.assistant_usage (account_id, day, questions, trials) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2, $2)", [crowd, TRIALS_PER_DAY - 1]);
   await refusal(store.call("askQuestion", { accountId: free }), "QUOTA_REACHED", { scope: "trials" });
-  await db.query("DELETE FROM account.assistant_usage WHERE account_id = $1", [crowd]);
 });
 
-test("Q5: free accounts together stop at the day's trials; a paid plan is not concerned", { skip }, async () => {
-  const other = await at("q5-crowd", 1),
-    free = await at("q5-free", 1),
-    paid = await at("q5-paid", 2);
-  await db.query("INSERT INTO account.assistant_usage (account_id, day, questions, trials) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2, $2)", [other, TRIALS_PER_DAY]);
+test("Q5: free accounts together stop at the day's trials; a paid plan is not concerned", { skip }, async (t) => {
+  const free = await at("q5-free", 1), paid = await at("q5-paid", 2);
+  await fillBudget(t, TRIALS_PER_DAY);
   await refusal(store.call("askQuestion", { accountId: free }), "QUOTA_REACHED", { scope: "trials" });
   assert.ok(await store.call("askQuestion", { accountId: paid }));
-  await db.query("DELETE FROM account.assistant_usage WHERE account_id = $1", [other]);
 });
 
 test("Q6: the front tells what is left, for the session's own account", { skip }, async () => {
@@ -212,8 +215,9 @@ test("P8: a command with a missing, extra or foreign field reaches no statement"
   const id = await at("p8", 3);
   const bad = [
     ["askQuestion", { accountId: id, level: 4 }],
+    ["closeQuestion", { accountId: id, attemptId: "bad", isRefunded: true, usage: USAGE }],
     ["closeQuestion", { accountId: id, day: "today", isTrial: false, isRefunded: true, usage: USAGE }],
-    ["closeQuestion", { accountId: id, day: "2026-12-25", isTrial: false, isRefunded: true, usage: { input: -1, cached: 0, output: 0 } }],
+    ["closeQuestion", { accountId: id, attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: true, usage: { input: -1, cached: 0, output: 0 } }],
     ["createMcpKey", { accountId: id, keyId: "x", secretHash: "y", name: "z" }],
     ["useMcp", { accountId: id, calls: 1.5 }],
     ["useMcpKey", { accountId: id, ...createKey(), text: undefined, calls: 1 }],

@@ -15,7 +15,7 @@ const DSN = process.env.VEGA_V2_ACCOUNT_TEST_DSN;
 const skip = !DSN && "requires VEGA_V2_ACCOUNT_TEST_DSN (local vega_v2_account_test)";
 // Every file of sql/, in order: what a deployment applies (001 the tables, 002 the account API's additions).
 const MIGRATION = migrations().map((m) => m.sql).join("\n");
-const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "assistant_usage", "mcp_keys", "mcp_usage"];
+const TABLES = ["accounts", "preferences", "stripe_customers", "subscriptions", "stripe_events", "erasures", "grants", "assistant_attempts", "assistant_trial_days", "assistant_usage", "mcp_keys", "mcp_usage"];
 const OTHERS = ["vega_read", "vega_collect", "vega_calc"];
 let db;
 
@@ -103,11 +103,11 @@ test("S3: deleting an account erases every row that names it", { skip }, async (
   for (const table of ["preferences", "stripe_customers", "subscriptions"])
     assert.equal(await one(`SELECT count(*)::int FROM account.${table} WHERE account_id = $1`, [id]), 0, table);
   assert.equal(await one("SELECT count(*)::int FROM account.preferences WHERE account_id = $1", [other]), 1); // the other account's stays
-  // Every table but the list of handled events and the erasures (S16) hangs from an account.
+  // Every table except anonymous daily totals, handled events and erasures (S16) hangs from an account.
   const hanging = await rows(
     "SELECT c.relname FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid WHERE k.contype = 'f' AND k.confdeltype = 'c' AND c.relnamespace = 'account'::regnamespace",
   );
-  assert.deepEqual([...new Set(hanging.map((r) => r.relname))].sort(), TABLES.filter((t) => !["accounts", "stripe_events", "erasures"].includes(t)).sort());
+  assert.deepEqual([...new Set(hanging.map((r) => r.relname))].sort(), TABLES.filter((t) => !["accounts", "stripe_events", "erasures", "assistant_trial_days"].includes(t)).sort());
 });
 
 test("S4: a subscription's level is 2 or 3, its status one Stripe knows", { skip }, async () => {

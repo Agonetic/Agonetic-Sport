@@ -35,7 +35,7 @@ async function stage({ turns = [say("Deux buts.")], store: answers = {}, env = {
     reads = [],
     logs = [];
   const store = {
-    askQuestion: () => ({ ok: true, value: { level: 2, day: "2026-11-17", isTrial: false, left: { day: 9, month: 49 } } }),
+    askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", isTrial: false, left: { day: 9, month: 49 } } }),
     closeQuestion: ({ isRefunded }) => ({ ok: true, value: { closed: true, refunded: isRefunded } }),
     ...answers,
   };
@@ -96,7 +96,7 @@ test("a question: taken, read with the reader's own pass, answered, closed (U1, 
   assert.equal(out.text, "Deux buts.");
   assert.deepEqual(out.last, ["done", { left: { day: 9, month: 49 }, stop: "end" }]);
   assert.deepEqual(s.commands.map(([command]) => command), ["askQuestion", "closeQuestion"]);
-  assert.deepEqual(closed(s), [{ accountId: "acc-1", day: "2026-11-17", isTrial: false, isRefunded: false, usage: { input: 680, cached: 6000, output: 240 } }]);
+  assert.deepEqual(closed(s), [{ accountId: "acc-1", attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", isRefunded: false, usage: { input: 680, cached: 6000, output: 240 } }]);
   const keyring = createKeyring({ current: "p1", keys: { p1: PASS_KEY } });
   for (const { url, pass } of s.reads) {
     assert.equal(url.origin, ENV.VEGA_READ_ORIGIN);
@@ -377,3 +377,35 @@ test("with the real base: a question counted, a failed one given back, the last 
   const { rows } = await db.query("SELECT questions, trials, cached_tokens::int AS cached FROM account.assistant_usage WHERE account_id = 'acc-1'");
   assert.deepEqual(rows, [{ questions: 3, trials: 3, cached: 9000 }]);
 });
+
+for (const timing of ["before", "after"]) {
+  test("lost settlement acknowledgement " + timing + " commit preserves both credits and tokens", { skip: skipDb }, async (t) => {
+    const db = await freshBase();
+    const pool = createPool(DSN, { role: "vega_account", max: 2 });
+    const send = localInvoker(createStore({ pool }).handle);
+    const receipts = [];
+    const s = await stage({
+      turns: (_, index) => index === 1 ? { status: 529, type: "overloaded_error" } : say("Deux buts."),
+      async invoke(payload) {
+        const { command, attemptId } = JSON.parse(payload);
+        if (command !== "closeQuestion") return send(payload);
+        receipts.push(attemptId);
+        if (receipts.length % 2 === 0) return send(payload);
+        if (timing === "after") await send(payload);
+        throw new Error("lost acknowledgement");
+      },
+    });
+    t.after(async () => { await s.close(); await pool.end(); await db.end(); });
+    const answers = [await run(s), await run(s), await run(s)];
+    assert.deepEqual(answers.map((answer) => answer.last[1].left.trial), [2, 2, 1]);
+    assert.ok(answers[1].last[1].refunded);
+    const { rows } = await db.query("SELECT questions, trials, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage");
+    assert.deepEqual(rows, [{ questions: 2, trials: 2, i: 680, c: 6000, o: 240 }]);
+    assert.equal(receipts.length, 6);
+    assert.equal(new Set(receipts).size, answers.length);
+    for (let i = 0; i < receipts.length; i += 2) {
+      assert.equal(receipts[i], receipts[i + 1]);
+      assert.ok(receipts[i] && !JSON.stringify([s.logs, ...answers.map((a) => a.raw)]).includes(receipts[i]));
+    }
+  });
+}

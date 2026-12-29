@@ -17,6 +17,7 @@ from psycopg import sql
 from .. import match_reports
 from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize
+from .identity_guard import guarded_repair
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
 from ..store import dirty_scope_order
@@ -449,6 +450,7 @@ def _parse_review_context(context: str | None) -> tuple[set[str], str | None]:
     return comps, country
 
 
+@guarded_repair
 def resolve_pending_team_reviews(conn, *, provider: str = "opta", resolved_by: str = "hugo-rule-20261129") -> dict:
     """Apply deterministic arbitration rules (PN-34) to pending team reviews and materialize linked/created rows."""
     rows = conn.execute(
@@ -4957,6 +4959,7 @@ def _find_shirt_conflict_pairs(conn, cand_pairs: set[tuple[int, int]]) -> set[tu
     return conflicts
 
 
+@guarded_repair
 def repair_duplicate_players(conn, *, calc_conn=None, dry_run: bool = False, only: dict[int, int] | None = None) -> dict:
     """Detect and repair hijacked (Step 2.4) and duplicate Opta-only core.players rows into canonical PitchAPI players (PN-37/PN-40/PN-47).
 
@@ -6583,6 +6586,7 @@ def _repair_duplicate_players_impl(conn, *, calc_conn=None, dry_run: bool = Fals
 
 
 
+@guarded_repair
 def unmerge_incompatible_merges(
     conn,
     *,
@@ -10531,6 +10535,7 @@ def _execute_match_merges(
     return merged_count
 
 
+@guarded_repair
 def repair_duplicate_entities(
     conn,
     *,

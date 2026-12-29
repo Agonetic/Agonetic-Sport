@@ -35,6 +35,7 @@ from .catalog import (
     safe_str,
 )
 from .halves import KeptHalves, Row, seat_events
+from .identity_guard import guarded_repair
 from .own_goals import other_side
 from .reconcile import (
     _can_delete_agg,
@@ -4690,6 +4691,7 @@ def _sweep_residual_unindexed_refs(
     return out
 
 
+@guarded_repair
 def repair_player_ownership(
     conn,
     *,
@@ -10323,6 +10325,7 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
     return summary
 
 
+@guarded_repair
 def merge_reep_zero_fact_stubs(
     conn,
     *,
@@ -12081,6 +12084,7 @@ def purge_phantom_pms(
                 pass
 
 
+@guarded_repair
 def repair_false_dob_merges(
     conn,
     *,
@@ -12806,6 +12810,7 @@ def _pitchapi_dup_names_compatible(
     return False
 
 
+@guarded_repair
 def repair_pitchapi_lineup_duplicates(
     conn,
     *,

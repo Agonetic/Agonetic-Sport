@@ -41,6 +41,7 @@ $$R_A \leftarrow R_A + K\,I_m\,(r_A - E_A), \qquad R_B \leftarrow R_B - K\,I_m\,
      $$G_\lambda(\Delta g) = \big[\log_2\!\big(1 + \min(|\Delta g|,\; 5)\big)\big]^\lambda$$
      *(pour $\lambda = 0.5$ : `1,00 · 1,26 · 1,41 · 1,52 · 1,61`, plafonné à 5 buts d'écart — remplace aussi la formule non plafonnée `(11 + Δg)/8` des sélections qui donnait `3,125` sur un `14–0` !)*
      $$W_m = \begin{cases} 1.0 & \text{si nul, prolongations (120 min) ou tirs au but} \\ \dfrac{G_\lambda(\Delta g)}{\bar g_\lambda(x_m)} & \text{si match décisif en 90 min} \end{cases}$$
+     *(En service, `elo_updates` applique la marge à toute victoire, prolongation comprise : seule une égalité au score final reste à `1.0`.)*
      où $x_m = R_{\text{vainqueur}} - R_{\text{perdant}} + s_m h_m$ est l'avantage Elo pré-match du **vainqueur** ($s_m = +1$ si le club domicile gagne, $s_m = -1$ si le club extérieur gagne), et la normale conditionnelle est paramétrée strictement au-dessus de `1` (puisque $G_\lambda(\Delta g) \ge 1$ sur tout match décisif) :
      $$\bar g_\lambda(x) = \mathbb{E}_{\text{train}}[G_\lambda \mid \text{décisif}, x] = 1 + \exp\!\big(a + b\,\mathrm{clip}(x, -800, +800)/400\big)$$
      *(Contrairement à $g_0 e^{\eta x / 400}$ qui passe sous `1,0` sur les gros upsets $x < 0$ et réintroduit un biais pro-upset, $1 + e^{a + bx/400} > 1$ tend proprement vers `1,0` quand $x \to -\infty$. Ajusté chronologiquement, par construction $\mathbb{E}[W(r - E) \mid d] = \mathbb{E}[r - E \mid d]$ : zéro biais et $K_{\text{eff}} \equiv K$.)*

@@ -228,17 +228,17 @@ export function leagueCohort(league, publication) {
   const { generation, season } = publication;
   const key = `${generation}|${season}|league:${league.id}`;
   return cachedLoad(key, async (progress) => {
+    const sanctioned = isExplicitPublication(generation)
+      ? []
+      : (lastRead(key)?.value.clubs.filter((club) => club.record.deducted) ??
+        []);
     const [read, deductions] = await Promise.all([
       readLeague(league, publication, progress),
-      readDeductions(league.id, season),
+      readDeductions(league.id, season, sanctioned),
     ]);
     // Let the dossier's existing same-season retention and retry handle an outage.
     // A computed fallback cannot confirm that a sanction was lifted either.
-    if (
-      deductions === null &&
-      !isExplicitPublication(generation) &&
-      lastRead(key)?.value.clubs.some((club) => club.record.deducted)
-    )
+    if (deductions === null && sanctioned.length)
       throw new Error("Standings unavailable");
     const taken = deductions ?? new Map();
     return fromAnswers(
@@ -250,7 +250,7 @@ export function leagueCohort(league, publication) {
 }
 
 /** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
-async function readDeductions(league, season) {
+async function readDeductions(league, season, sanctioned) {
   if (!SPORTSCORE_LEAGUES[league]) return new Map();
   try {
     const response = await publicApiFetch(
@@ -264,8 +264,11 @@ async function readDeductions(league, season) {
     const rows = body?.tables?.length === 1 && body.tables[0]?.rows;
     if (
       !body?.source ||
-      body.source === "Vega" ||
+      (body.season &&
+        String(body.season).slice(0, 4) !== String(season).slice(0, 4)) ||
       !rows?.length ||
+      body.tables[0].incomplete ||
+      sanctioned.some((club) => !rows.some((row) => row.id === club.id)) ||
       !rows.every(
         (row) =>
           [row.wins, row.draws, row.losses, row.points].every(
@@ -274,7 +277,13 @@ async function readDeductions(league, season) {
       )
     )
       return null;
-    return deductionsOf(body);
+    const taken = deductionsOf(body);
+    if (
+      body.source === "Vega" &&
+      (!taken.size || sanctioned.some((club) => !taken.has(club.id)))
+    )
+      return null;
+    return taken;
   } catch {
     return null;
   }
@@ -283,9 +292,21 @@ async function readDeductions(league, season) {
 /** The points taken from each club, by the answer of the league's official table (null: none known). */
 export function deductionsOf(body) {
   const { source, tables } = body || {};
-  return source !== "Vega" && tables?.length === 1
-    ? pointsDeducted(tables[0].rows)
-    : new Map();
+  if (tables?.length !== 1 || tables[0].incomplete) return new Map();
+  const rows = tables[0].rows || [];
+  if (source !== "Vega") return pointsDeducted(rows);
+  // Only sanctions the API explicitly confirmed against a published table.
+  return new Map(
+    rows
+      .filter(
+        (r) =>
+          Number.isInteger(r.deducted) &&
+          r.deducted > 0 &&
+          r.wins + r.draws + r.losses === r.played &&
+          3 * r.wins + r.draws - r.points === r.deducted,
+      )
+      .map((r) => [r.id, r.deducted]),
+  );
 }
 
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */

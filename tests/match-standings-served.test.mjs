@@ -363,3 +363,41 @@ test("a finished USL aggregate retains the server's head-to-head order", async (
   const { order } = await drawn(league, "2025", SHIELD);
   assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
 });
+
+test("club fallback and competition share the past MLS order, preserving the current and official order", async () => {
+  const { compile, src } = await import("./support/render-component.mjs");
+  const wrap = ({ children }) => children;
+  let value;
+  const Profile = (await compile("components/StandingsClubProfile.jsx", {
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...football(), data: { competitions: [MLS] } }) },
+    "./BackLink.jsx": { __esModule: true, default: () => null },
+    "./UI.jsx": { Card: wrap, Media: () => null, Empty: wrap, AsyncState: ({ resource, children }) => children(resource.value) },
+    "./Hint.jsx": { Term: wrap },
+    "../services/resources.js": { useResource: () => ({ value }) },
+    "../services/cup-worker-client.js": { cupWorkerSnapshot: () => null },
+    "../services/competition-standings.js": await src("services/competition-standings.js"),
+  })).default;
+  for (const [season, source, incomplete, expected] of [
+    ["2022", "Vega", false, 1], ["2026", "Vega", false, 2], ["2022", "SportScore", false, 2], ["2022", "Vega", true, null],
+  ]) {
+    value = { season, source, tables: [{ rows: SHIELD, incomplete }] };
+    const html = renderToStaticMarkup(e(Profile, { leagueId: MLS.id, leagueName: MLS.name, season, name: "Losangeles" }));
+    const rank = html.match(/<tbody>\s*<tr>\s*<td>(\d+)<\/td>/)?.[1];
+    assert.equal(rank ? Number(rank) : null, expected, season + " " + source);
+  }
+});
+
+test("a missing or incomplete historical response cannot fall through to a partial result-based table", async () => {
+  const league = { id: "l_1W6idJ", name: "League Two", seasons: ["2028/2029", "2027/2028"] };
+  const games = SHIELD.flatMap((h) => SHIELD.filter((a) => a !== h).map((a) => ({
+    id: h.id + a.id, date: "2027-12-01", status: "finished", home_team: h, away_team: a, score_home: 1, score_away: 0,
+  })));
+  const Component = await standings(null, [], "Vega");
+  const render = (matches, renderLeague) => renderToStaticMarkup(e(Component,
+    { competition: league, season: "2027/2028", matches, served: true, renderLeague }));
+  for (const matches of [games.slice(1), [...games.slice(1), { ...games[0], status: "not_started", score_home: null, score_away: null }]]) {
+    assert.doesNotMatch(render(matches), /standings-table/);
+    assert.doesNotMatch(render(matches, () => "fake winner"), /fake winner/);
+  }
+  assert.match(render(games), /standings-table/);
+});

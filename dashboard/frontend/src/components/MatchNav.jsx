@@ -30,6 +30,7 @@ import {
   PUBLICATION_UNAVAILABLE,
   isExplicitPublication,
 } from "../services/publication-change.js";
+import { roundLabel } from "../services/competition-matchdays.js";
 import {
   loadMatchNav,
   navPosition,
@@ -890,18 +891,23 @@ export default function MatchHead({
   }, [match.id]);
   const name = match.league || competition?.name || t("ui.competition");
   const compact = Boolean(renderBanner);
+  // The match says its round itself: written before the season's list is there, which only adds the picker.
+  const own = String(match.roundName ?? "").trim();
+  const round = position
+    ? position.group.label
+    : own && roundLabel(own, match.hasPlayoff === true);
   const label = (
     <>
       {!compact && logo}
       <span className={s.centerName}>{name}</span>
       {season && !compact && <span className={s.centerSeason}>{season}</span>}
-      {position && (
+      {round && (
         <>
           <span className={s.centerDot} aria-hidden="true">
             ·
           </span>
-          <span>{localizeRoundLabel(position.group.label, td, locale)}</span>
-          <Icon name="chevron" />
+          <span>{localizeRoundLabel(round, td, locale)}</span>
+          {position && <Icon name="chevron" />}
         </>
       )}
     </>

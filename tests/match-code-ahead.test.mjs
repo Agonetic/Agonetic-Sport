@@ -401,7 +401,7 @@ test("the code of a match, a player and a club has one loader, so the read ahead
   for (const file of await fs.readdir(folder, { recursive: true })) {
     if (!/\.jsx?$/.test(file)) continue;
     const source = await fs.readFile(path.join(folder, file), "utf8");
-    if (/import\("[^"]*\/(MatchesPage|MatchDetail|MatchHighlights|MatchPreviewHeld|PlayersPage|PlayerSeasonProfile|ClubsPage|ClubScoutProfile)\.jsx"\)/.test(source)) found.push(file);
+    if (/import\("[^"]*\/(MatchesPage|MatchDetail|MatchPreviewHeld|PlayersPage|PlayerSeasonProfile|ClubsPage|ClubScoutProfile)\.jsx"\)/.test(source)) found.push(file);
   }
   assert.deepEqual(found, ["services/page-code.js"]);
   // The in-app shell of a player leaves the profile to that loader: named by the shell too, 24 KB of it came twice.

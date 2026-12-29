@@ -1,3 +1,9 @@
+# The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
+
+- Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.
+- The two teams share one bar in equal halves, with their crests. A long name takes a second line. « Championnat / Coupe » is a setting: it moves beside the minute and the score, as « Type de match ».
+- The empty end came from a rule common to the tools: on a phone the bar was widened, its choices were not. They now fill it in « Pépites », « Styles de jeu » and « Précision » too.
+
 # What each plan opens (29 December 2026, `claude/offres-xgstat`)
 
 - hugo, not signed in: « i have access to 90% of the website so it doesnt incite people on to take subscirptions ». Checked: 56 tabs of 60 were free, and a free account opened nothing more. He asked for xG Stat's way of limiting, and chose the split on a card: the season's figures and percentiles free, digging is Plus, recruiting and exports are Pro.

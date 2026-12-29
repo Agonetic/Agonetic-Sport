@@ -11,7 +11,7 @@ import { API_ORIGIN } from "../../../dashboard/frontend/src/api-origin.js";
 import { createHandler } from "../src/handler.mjs";
 import { createHomeReadRoute, homeScopeKey } from "../src/routes/home.mjs";
 import { createHomeSnapshotRoute, homeSnapshotScopes, pastSeasons } from "../src/routes/home-snapshots.mjs";
-import { summaryKey } from "../src/routes/europe.mjs";
+import { summaryKey, summaryVersion } from "../src/routes/europe.mjs";
 import { parseReadScope } from "../src/publication.mjs";
 import { context, get, skip } from "./context.mjs";
 
@@ -599,4 +599,116 @@ test("EU-B2 a past season that fails to be read, or is too large, is said once a
     assert.equal(said.length, 1);
     assert.match(said[0], new RegExp(`^read failed ${code} /api/ops/home-snapshots/${rank} \\d{4}/\\d{4}$`));
   }
+});
+
+test("club key changes expire every affected past comparison without recooking other seasons", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now });
+  const { seasons, rank } = await pastNow(ask);
+  const current = (await summaryNow()).path;
+  const seasonKeys = seasons.map((s) => Number(s.slice(0, 4)));
+  const clubKey = (row) => JSON.parse(row.text).data.clubs.find((c) => c.name === "Test Highbridge")?.id;
+  await asOwner(async (db) => {
+    await db.query("INSERT INTO core.teams(id, name, country_code) VALUES (74001,'Test Highbridge','FRA'), (74002,'Another club','FRA')");
+    await db.query("UPDATE core.matches SET home_team_id=74001 WHERE season_id=ANY($1) AND id=9000+season_id", [seasonKeys]);
+    try {
+      const delayed = [];
+      for (let i = 0; i <= seasons.length; i++) {
+        const answer = await ops(ask, rank);
+        assert.deepEqual(keep(answer), [true]);
+        delayed.push(answer);
+        now += 5 * MINUTE;
+      }
+      const paths = seasons.map((s) => SUMMARY + s);
+      const old = await Promise.all(paths.map((path) => ask(path)));
+      for (const row of old) assert.deepEqual([row.source, clubKey(row)], ["kept", "t_v0074001"]);
+      const previous = await ask(current);
+      assert.equal(previous.source, "kept");
+
+      let held = old;
+      for (const [command, key] of [
+        ["INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('team','pitchapi','t_TEST01',74001)", "t_TEST01"],
+        ["UPDATE core.provider_ids SET entity_id=74002 WHERE provider_key='t_TEST01'", "t_v0074001"],
+        ["UPDATE core.provider_ids SET entity_id=74001 WHERE provider_key='t_TEST01'", "t_TEST01"],
+        ["UPDATE core.provider_ids SET is_current=false WHERE provider_key='t_TEST01'", "t_v0074001"],
+        ["UPDATE core.provider_ids SET is_current=true WHERE provider_key='t_TEST01'", "t_TEST01"],
+        ["DELETE FROM core.provider_ids WHERE provider_key='t_TEST01'", "t_v0074001"],
+      ]) {
+        await db.query(command);
+        const fresh = [];
+        for (const [i, path] of paths.entries()) {
+          const next = await ask(path, { "if-none-match": held[i].etag });
+          assert.equal(next.status, 200, command);
+          assert.equal(clubKey(next), key, command);
+          assert.equal(clubKey(await ask(path)), key);
+          assert.equal((await ask(path, { "if-none-match": next.etag })).status, 304);
+          fresh.push(next);
+        }
+        assert.equal((await ask(current, { "if-none-match": previous.etag })).status, 304);
+        assert.equal((await ask(current)).source, "kept");
+        held = fresh;
+        // A delayed answer cannot make a former identity current again.
+        if (key === "t_TEST01") {
+          keep(...delayed);
+          for (const path of paths) assert.equal(clubKey(await ask(path)), key);
+        }
+      }
+      const match = 9000 + seasonKeys[0];
+      const firstClub = (row) => JSON.parse(row.text).data.clubs.find((c) => c.name === "Test Highbridge");
+      const matchIds = (row) => firstClub(row).european.matchIds;
+      assert.deepEqual(matchIds(held[0]), ["m_v" + String(match).padStart(7, "0")]);
+      await db.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','pitchapi','m_TEST01',$1)", [match]);
+      const changed = await ask(paths[0], { "if-none-match": held[0].etag });
+      assert.equal(changed.status, 200);
+      assert.deepEqual(matchIds(changed), ["m_TEST01"]);
+      assert.equal((await ask(paths[1], { "if-none-match": held[1].etag })).status, 304);
+      await db.query("UPDATE core.provider_ids SET is_current=false WHERE provider_key='m_TEST01'");
+      const reverted = await ask(paths[0], { "if-none-match": changed.etag });
+      assert.equal(reverted.status, 200);
+      assert.deepEqual(matchIds(reverted), matchIds(held[0]));
+      await db.query("BEGIN");
+      try {
+        // A whole edition, beside several thousand out-of-scope games.
+        await db.query(`INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id,
+                        home_score, away_score, match_date)
+          SELECT 910000+n,9000+sid,sid,'pitchapi','finished',74001,2,1,0,make_date(sid,9,1)
+          FROM generate_series(1,30000) n
+          CROSS JOIN LATERAL (SELECT CASE WHEN n<=3000 THEN $1::integer ELSE $2::integer END sid) s`, seasonKeys.slice(0, 2));
+        await db.query("ANALYZE core.matches");
+        await db.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+          SELECT 'match','pitchapi','m_'||n::text,n
+          FROM generate_series(910001,940000) n`);
+        await db.query("ANALYZE core.provider_ids");
+        await db.query("SET LOCAL ROLE vega_read");
+        await db.query("SET LOCAL work_mem='4MB'");
+        const plans = [];
+        await summaryVersion(async (sql, args) => {
+          const { rows } = await db.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args);
+          plans.push(rows[0]["QUERY PLAN"][0]);
+          return (await db.query(sql, args)).rows;
+        }, seasons[0], now);
+        assert.equal(plans.length, 1);
+        const [{ Plan: plan, "Execution Time": ms }] = plans;
+        assert.equal(plan["Temp Written Blocks"], 0);
+        const walk = (n) => [n, ...(n.Plans || []).flatMap(walk)];
+        const nodes = walk(plan);
+        const chosen = nodes.find((n) => n["Subplan Name"] === "CTE fixtures");
+        assert.equal(chosen?.["Actual Rows"], 3001);
+        assert.equal(chosen["Actual Loops"], 1);
+        for (const n of nodes.filter((n) => ["matches", "provider_ids"].includes(n["Relation Name"]))) {
+          assert.ok(n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] || 0)) < 10000,
+            n["Node Type"] + " on " + n["Relation Name"] + " across other seasons");
+        }
+        assert.ok(!nodes.some((n) => /^(shots|match_actions|player_match_stats)/.test(n["Relation Name"])));
+        console.info("European comparison validator", { ms, blocks: plan["Shared Hit Blocks"], temp: plan["Temp Written Blocks"] });
+      } finally {
+        await db.query("ROLLBACK");
+      }
+    } finally {
+      await db.query("DELETE FROM core.provider_ids WHERE provider_key IN ('t_TEST01','m_TEST01')");
+      await db.query("UPDATE core.matches SET home_team_id=1 WHERE home_team_id=74001");
+      await db.query("DELETE FROM core.teams WHERE id IN (74001,74002)");
+    }
+  });
 });

@@ -19,7 +19,7 @@ from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
-from ..store import dirty_scope_order
+from ..store import FAMILY_TABLES, dirty_scope_order
 from .catalog import COMPETITIONS, competition_meta, parse_date, resolve_season_id, safe_smallint, safe_str
 from .halves import seat_events, uncredit_own_goals
 from .identity_guard import guarded_repair
@@ -7877,6 +7877,36 @@ def _find_fk_table_conflict(
     return None
 
 
+def _merge_missing_requests(cur, sid, loser, keeper):
+    """Both matches are locked and all facts have moved. A family marked OK can
+    still have returned an empty answer. Check only the families in the retry list."""
+    missing = cur.execute(
+        """SELECT match_id, family::text FROM ops.missing_match_data
+           WHERE match_id=ANY(%s) ORDER BY match_id, family FOR UPDATE""", ([loser, keeper],)
+    ).fetchall()
+    if not missing:
+        return
+    filled = [
+        family for family in sorted({family for _, family in missing})
+        if any(cur.execute(
+            sql.SQL("SELECT 1 FROM core.{} WHERE season_id=%s AND match_id=%s LIMIT 1").format(sql.Identifier(table)),
+            (sid, keeper),
+        ).fetchone() for table in FAMILY_TABLES.get(family, ()))
+    ]
+    if filled:
+        cur.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=ANY(%s::ops.fetch_family[])",
+                    ([keeper, loser], filled))
+    if any(mid == loser and family not in filled for mid, family in missing):
+        # A surviving request keeps its own attempt count and due date.
+        cur.execute(
+            """INSERT INTO ops.missing_match_data
+                 (match_id, family, reason, requests, first_missing_at, last_request_at, next_request_at)
+               SELECT %s, family, reason, requests, first_missing_at, last_request_at, next_request_at
+               FROM ops.missing_match_data WHERE match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
+            (keeper, loser),
+        )
+
+
 def _execute_match_merges(
     conn,
     agg_target,
@@ -10445,6 +10475,7 @@ def _execute_match_merges(
                            ON CONFLICT (match_id, family) DO NOTHING""",
                         (c_mid, d_mid, sorted(moved_families)),
                     )
+                _merge_missing_requests(cur, sid, d_mid, c_mid)
                 seat_events(cur, sid, [c_mid], appended=False)  # with the shots, the score and the owner of both
                 cur.execute("DELETE FROM ops.family_provenance WHERE match_id = %s", (d_mid,))
                 cur.execute("DELETE FROM ops.match_watch WHERE match_id = %s", (d_mid,))

@@ -381,6 +381,24 @@ class TwoSources(Base):
             self.assertEqual(done["replayed_shots_mids"], {match})
             self.assertReloaded(match)
 
+    def test_a_merge_closes_fulfilled_requests_and_retains_unanswered_ones(self):
+        ours, theirs = self.final()
+        self.x("""INSERT INTO ops.missing_match_data(match_id, family, reason, requests, next_request_at)
+                  VALUES (%s,'events','empty',3,NULL), (%s,'network','unavailable',1,now()),
+                         (%s,'advanced','empty',2,now()), (%s,'network','unavailable',3,NULL),
+                         (%s,'shots','empty',2,now())""",
+               ours, ours, theirs, theirs, theirs)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, minute, outcome)
+                  VALUES (%s,%s,%s,1,18,'saved')""", SEASON, ours, self.home)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute)
+                  VALUES (%s,%s,%s,1,'yellow_card',24)""", SEASON, theirs, self.home)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertNothing(self.edition)
+        self.assertEqual(self.x("""SELECT match_id, family::text, requests, next_request_at IS NOT NULL
+                                  FROM ops.missing_match_data ORDER BY 2""").fetchall(),
+                         [(ours, "advanced", 2, True), (ours, "network", 1, True)])
+
     def test_interrupted_cleanup_is_visible_before_and_after_the_merge(self):
         ours, theirs = self.final()
         def incomplete(conn, calc, summary):

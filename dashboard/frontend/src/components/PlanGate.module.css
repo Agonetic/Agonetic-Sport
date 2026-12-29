@@ -72,6 +72,8 @@
   line-height: 1.45;
 }
 .copy ul {
+  /* Beside the drawing, never over it. */
+  max-width: 62ch;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 0;

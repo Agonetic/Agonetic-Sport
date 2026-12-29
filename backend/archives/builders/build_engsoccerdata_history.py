@@ -10,7 +10,7 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[2]
+ROOT=Path(__file__).resolve().parents[3]
 SOURCE='jalapic/engsoccerdata'
 CONFIG={
  'facup':('FA Cup','Angleterre','cup',2018),

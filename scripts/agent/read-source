@@ -1,35 +1,99 @@
 #!/usr/bin/env python3
-"""Reads one source in production now instead of waiting for the night, and stays until its end.
+"""Read one source in production now and wait for its result.
 Usage: scripts/agent/read-source open_matchday   (or one scope: vega:editorial_lists). It writes in production: the owner's go-ahead first."""
-import json, os, re, subprocess, sys, time
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
 
-if len(sys.argv) != 2 or not re.fullmatch(r"[a-z_]+(:[\w:/.-]+)?", sys.argv[1]): sys.exit(__doc__)
 AWS = ["aws", "--profile", os.environ.get("VEGA_AWS_PROFILE", "agonetic"), "--region", "us-east-2", "--output", "json"]
 LOG = "/ecs/vega-v2-worker"
-def aws(*args, tries=3):
-    for n in range(tries):
-        done = subprocess.run(AWS + list(args), capture_output=True, text=True)
-        if not done.returncode: return json.loads(done.stdout or "null")
-        time.sleep(4)
-    sys.exit("not run, AWS refused: " + re.sub(r"\d{12}", "<account>", done.stderr.strip())[:300])
+CLUSTER = "vega-v2"
 
-deploys = subprocess.run(["gh", "run", "list", "--repo", "Agonetic/Vega-Sport", "--workflow", "deploy.yml", "--limit", "5", "--json", "status", "--jq", "[.[]|select(.status!=\"completed\")]|length"], capture_output=True, text=True)
-if deploys.stdout.strip() != "0": sys.exit("not run: a Deploy is running, or the Deploys could not be read")
-for arn in aws("ecs", "list-tasks", "--cluster", "vega-v2", "--family", "vega-v2-daily")["taskArns"]: sys.exit("not run: the nightly task is running " + arn.split("/")[-1])
-# Where the worker starts the nightly task: its own settings say it.
-env = {e["name"]: e["value"] for c in aws("ecs", "describe-task-definition", "--task-definition", "vega-v2-worker")["taskDefinition"]["containerDefinitions"] for e in c.get("environment", [])}
-net = {"awsvpcConfiguration": {"subnets": env["VEGA_DAILY_SUBNETS"].split(","), "securityGroups": env["VEGA_DAILY_SECURITY_GROUPS"].split(","), "assignPublicIp": "ENABLED"}}
-# Once: a task is never started twice.
-begun = aws("ecs", "run-task", "--cluster", "vega-v2", "--task-definition", "vega-v2-daily", "--launch-type", "FARGATE", "--count", "1", "--started-by", "read-source",
-            "--network-configuration", json.dumps(net), "--overrides", json.dumps({"containerOverrides": [{"name": "daily", "command": ["--read-source", sys.argv[1]]}]}), tries=1)
-if begun["failures"] or not begun["tasks"]: sys.exit("not run: " + json.dumps(begun["failures"])[:300])
-task = begun["tasks"][0]["taskArn"]; name = task.split("/")[-1]; end = time.time() + 1800
-print("started", name, flush=True)
-while (state := aws("ecs", "describe-tasks", "--cluster", "vega-v2", "--tasks", task)["tasks"][0])["lastStatus"] != "STOPPED":
-    if time.time() > end: sys.exit(f"still running after 30 minutes: {name}")
-    time.sleep(10)
-time.sleep(5)
-for event in aws("logs", "get-log-events", "--log-group-name", LOG, "--log-stream-name", f"daily/daily/{name}", "--start-from-head")["events"]: print(event["message"][:400])
-code = state["containers"][0].get("exitCode")
-print("exit", code, state.get("stoppedReason", ""))
-sys.exit(0 if code == 0 else 1)
+
+def aws(*args, tries=3):
+    for attempt in range(tries):
+        done = subprocess.run(AWS + list(args), capture_output=True, text=True)
+        if not done.returncode:
+            return json.loads(done.stdout or "null")
+        if attempt + 1 < tries:
+            time.sleep(4)
+    # A connection lost after run-task does not establish that the call failed.
+    sys.exit("AWS could not confirm " + " ".join(args[:2]) + ". Check the daily tasks before retrying.")
+
+
+def deployed_worker():
+    # Yesterday's Deploy can still be active after any number of newer runs.
+    for status in ("in_progress", "queued", "waiting", "pending", "requested"):
+        check = subprocess.run(["gh", "run", "list", "--repo", "Agonetic/Vega-Sport", "--workflow", "deploy.yml",
+                                "--status", status, "--limit", "1", "--json", "status", "--jq", "length"],
+                               capture_output=True, text=True)
+        if check.returncode or check.stdout.strip() != "0":
+            sys.exit("not run: a Deploy is unfinished, or the Deploys could not be read")
+    services = aws("ecs", "describe-services", "--cluster", CLUSTER, "--services", "vega-v2-worker")
+    if services.get("failures") or len(services.get("services", [])) != 1:
+        sys.exit("not run: could not identify the deployed worker")
+    service = services["services"][0]
+    if any(d.get("rolloutState") == "IN_PROGRESS" for d in service.get("deployments", [])):
+        sys.exit("not run: the worker is being updated")
+    task = aws("ecs", "describe-task-definition", "--task-definition", service["taskDefinition"])["taskDefinition"]
+    env = {e["name"]: e["value"] for c in task["containerDefinitions"] if c["name"] == "worker" for e in c.get("environment", [])}
+    if not all(env.get(key) for key in ("VEGA_DAILY_SUBNETS", "VEGA_DAILY_SECURITY_GROUPS", "VEGA_DAILY_TASK_DEFINITION")):
+        sys.exit("not run: the deployed worker has no complete daily task configuration")
+    return env
+
+
+def start(source):
+    env = deployed_worker()
+    net = {"awsvpcConfiguration": {"subnets": env["VEGA_DAILY_SUBNETS"].split(","),
+                                   "securityGroups": env["VEGA_DAILY_SECURITY_GROUPS"].split(","), "assignPublicIp": "ENABLED"}}
+    running = aws("ecs", "list-tasks", "--cluster", CLUSTER, "--family", "vega-v2-daily")["taskArns"]
+    if running:
+        sys.exit("not run: the nightly task is running " + running[0].split("/")[-1])
+    overrides = {"containerOverrides": [{"name": "daily", "command": ["--read-source", source]}]}
+    begun = aws("ecs", "run-task", "--cluster", CLUSTER, "--task-definition", env["VEGA_DAILY_TASK_DEFINITION"],
+                "--launch-type", "FARGATE", "--count", "1", "--started-by", "read-source", "--client-token", str(uuid.uuid4()),
+                "--network-configuration", json.dumps(net), "--overrides", json.dumps(overrides), tries=1)
+    if begun.get("failures") or len(begun.get("tasks", [])) != 1:
+        sys.exit("AWS did not confirm one task. Check the daily tasks before retrying.")
+    return begun["tasks"][0]["taskArn"]
+
+
+def wait(task):
+    name = task.split("/")[-1]
+    print("started", name, flush=True)
+    missing = 0
+    while True:
+        states = aws("ecs", "describe-tasks", "--cluster", CLUSTER, "--tasks", task)["tasks"]
+        if not states:
+            # ECS may acknowledge a task before it is visible to describe-tasks.
+            missing += 1
+            if missing > 12:
+                sys.exit("started but could not read progress: " + name)
+        else:
+            missing = 0
+            if states[0]["lastStatus"] == "STOPPED":
+                break
+        time.sleep(10)
+    daily = next((c for c in states[0]["containers"] if c.get("name") == "daily"), {})
+    code = daily.get("exitCode")
+    print("exit", code, flush=True)
+    events = aws("logs", "get-log-events", "--log-group-name", LOG, "--log-stream-name", f"daily/daily/{name}",
+                 "--start-from-head")["events"]
+    for event in events:
+        try:
+            item = json.loads(event["message"])
+        except (ValueError, KeyError):
+            continue
+        if isinstance(item, dict) and item.get("event") == "source_read":
+            print(json.dumps({k: item[k] for k in ("event", "source", "status", "code", "outcomes") if k in item}))
+    return 0 if code == 0 else 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not re.fullmatch(r"[a-z_]+(:[\w:/.-]+)?", sys.argv[1]):
+        sys.exit(__doc__)
+    sys.exit(wait(start(sys.argv[1])))

@@ -165,3 +165,81 @@ urllib.request.urlopen = fake
                 self.assertEqual((self.folder / "launched").read_text().splitlines(), ["backfill", "archives"])
                 self.assertEqual(result.stdout.count(": ok,"), 13)
                 self.assertTrue(result.stdout.endswith("done\n"))
+
+
+class ManualSourceRead(unittest.TestCase):
+    """Drive the command with no AWS or GitHub executable on PATH."""
+
+    def command(self, case=""):
+        import json
+        with tempfile.TemporaryDirectory() as path:
+            d = Path(path)
+            body = r'''
+import json, os, sys
+from pathlib import Path
+case, args = os.environ["CASE"], sys.argv[1:]
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+def reply(data):
+    print(json.dumps(data))
+    sys.exit(0)
+if Path(sys.argv[0]).name == "gh":
+    # The sixth deploy can still be active while recent ones have ended.
+    status = flag("--status")
+    if case == "deploy":
+        active = status == "in_progress" if status else int(flag("--limit") or 20) > 5
+    else:
+        active = False
+    print(int(active))
+    sys.exit(1 if case == "unreadable" else 0)
+if "list-tasks" in args:
+    reply({"taskArns": ["task/running"] if case == "daily" else []})
+if "describe-services" in args:
+    service = {"taskDefinition": "worker:7", "deployments": [{"rolloutState": "IN_PROGRESS" if case == "rollout" else "COMPLETED"}]}
+    reply({"services": [service], "failures": []})
+if "describe-task-definition" in args:
+    daily = "vega-v2-daily:12" if flag("--task-definition") == "worker:7" else "vega-v2-daily:13"
+    env = {"VEGA_DAILY_SUBNETS": "a,b", "VEGA_DAILY_SECURITY_GROUPS": "g", "VEGA_DAILY_TASK_DEFINITION": daily}
+    reply({"taskDefinition": {"containerDefinitions": [{"name": "worker", "environment": [{"name": k, "value": v} for k,v in env.items()]}]}})
+if "run-task" in args:
+    with open("launches","a") as out:
+        print(json.dumps([flag("--task-definition"),json.loads(flag("--overrides"))["containerOverrides"][0]["command"]]), file=out)
+    reply({"tasks": [{"taskArn": "task/one"}],"failures":[]})
+if "describe-tasks" in args:
+    if case == "delayed" and not Path("visible").exists():
+        Path("visible").touch()
+        reply({"tasks":[],"failures":[{"reason":"MISSING"}]})
+    reported = 1 if case == "error" else 0
+    reply({"tasks":[{"lastStatus":"STOPPED","containers":[{"name":"helper","exitCode":0},{"name":"daily","exitCode":reported}]}]})
+if "get-log-events" in args:
+    reply({"events":[{"message":json.dumps({"event":"source_read","source":"vega","status":"error" if case=="error" else "ok"})}]})
+sys.exit("unexpected command")
+'''
+            for program in ("gh", "aws"):
+                exe = d / program
+                exe.write_text("#!" + sys.executable + "\n" + body)
+                exe.chmod(0o700)
+            target = Path(__file__).resolve().parents[2] / "scripts/agent/read-source"
+            result = subprocess.run([sys.executable, "-c",
+                                     "import runpy,sys,time; time.sleep=lambda t:None; sys.argv.pop(0); runpy.run_path(sys.argv[0],run_name='__main__')",
+                                     str(target), "vega:editorial_lists"], cwd=d, capture_output=True, timeout=15, text=True,
+                                    env={"PATH": path, "CASE": case})
+            started = d / "launches"
+            return result, [json.loads(line) for line in started.read_text().splitlines()] if started.exists() else []
+
+    def test_running_deploy_and_failed_lookup_do_not_start_an_import(self):
+        for case in ("deploy", "unreadable", "daily", "rollout"):
+            with self.subTest(case=case):
+                done, launches = self.command(case)
+                self.assertEqual(launches, [])
+                self.assertNotEqual(done.returncode, 0)
+                self.assertNotIn("Traceback", done.stderr)
+
+    def test_one_launch_uses_the_deployed_workers_definition_and_daily_result(self):
+        for case in ("", "delayed", "error"):
+            with self.subTest(case=case):
+                done, launches = self.command(case)
+                self.assertEqual(launches, [["vega-v2-daily:12", ["--read-source", "vega:editorial_lists"]]], done.stderr)
+                self.assertEqual(done.returncode, int(case == "error"), done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertIn("source_read", done.stdout)

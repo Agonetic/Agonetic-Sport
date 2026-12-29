@@ -203,8 +203,9 @@ a valid Neon session except the preflight:
 
 | Route | Answer |
 |---|---|
-| `POST /account/session` | `{ accountId, level, created, isOnboarded, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
+| `POST /account/session` | `{ accountId, level, created, isOnboarded, weekly, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
 | `POST /account/onboarding` | `{ isOnboarded, onboardedAt }`: marks the account onboarded (`completeOnboarding`); idempotent, `no-store`, refuses erased accounts (`410 ACCOUNT_ERASED`). |
+| `POST /account/match` | Body `{ match }`: the match a free account opens this week (section 17). `{ accountId, level, weekly, pass, passExpiresAt }`, or `409 WEEKLY_USED` with `until`. |
 | `GET /account/preferences` | `{ contract, revision }`: the stored document as it was sent and its revision, both `null` when the account never saved. |
 | `PUT /account/preferences` | Stores the body's document (section 5); answers `{ revision }`. Optional `If-Match: <revision>` (D14): `409 STALE` with `revision` (the current one) when it differs. |
 | `GET /account/export` | Everything the AWS side holds about the account (section 9). |
@@ -439,3 +440,18 @@ Written on 29 December 2026. One page for the codes, the subscription and the re
 | E5 | The page is over 102 KB and Gmail cuts it. | About 28 KB with the terms of sale in full. |
 | E6 | The code is copied with spaces in it. | One word: the space between its figures is drawn. |
 | E7 | A box or a rounded corner comes back. | A test refuses it: the owner turned the first design down for that. |
+
+## 17. The match of the week (`src/store.mjs`, `src/front.mjs`, `src/pass.mjs`, `src/gate.mjs`, `sql/009_weekly_match.sql`)
+
+Written on 29 December 2026. A free account opens the whole analysis of one match a week, of its choice. Tests: `store`, `front`, `pass`, `gate` and `edge-gate`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| W1 | The same match is asked twice (two tabs, a double click). | The same answer, and the week still starts at the first choice. |
+| W2 | A second match before seven days are over. | `409 WEEKLY_USED` with the end of the week; the first one stays open. |
+| W3 | Two choices at the same time. | One row an account: the first wins, the other gets the 409. |
+| W4 | A subscriber spends a choice, or the choice stays after the account. | Nothing is written for a plan, which opens them all. The choice is in the person's export and goes with the account. |
+| W5 | The pass names something that is not a match. | It is not signed, and not read. |
+| W6 | The pass opens another match, or Pro. | At the edge as in `gate.mjs`: what is under `/api/matches/{id}/`, at level 2, for that id alone. |
+| W7 | The pass outlives the week. | It ends with the week when that comes first. |
+| W8 | The pass of a subscriber names a match and is read as a free account's. | It names none. |

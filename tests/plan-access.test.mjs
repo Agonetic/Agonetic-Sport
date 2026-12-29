@@ -1,4 +1,4 @@
-// The site's half of the paywall (docs/COMPTES_SITE.md section 14, P1 to P9): the level, the reserved reads, the
+// The site's half of the paywall (docs/COMPTES_SITE.md section 14, P1 to P9; section 16, P16 to P18): the level, the reserved reads, the
 // preview. The gate's half is backend/account/test/edge-gate.test.mjs.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -132,7 +132,7 @@ test("P9 the site and the gate read the same grid", () => {
   assert.equal(levelOfRead("/api/matches/m_a/territory"), 0);
 });
 
-test("P10 the match of the week opens its analyses to a free account, and nothing else", () => {
+test("P16 the match of the week opens its analyses to a free account, and nothing else", () => {
   const mine = { match: "m_a", weekly: "m_a" };
   for (const [name, { level, weekly }] of Object.entries(FEATURES)) {
     assert.equal(accessTo(name, 1, mine), weekly ? "open" : "locked", name);
@@ -143,7 +143,7 @@ test("P10 the match of the week opens its analyses to a free account, and nothin
   }
 });
 
-test("P11 a pass that names a match opens the reads under that match, below Pro", withMode("on", async () => {
+test("P17 a pass that names a match opens the reads under that match, below Pro", withMode("on", async () => {
   providePass({ pass: async () => ({ pass: "p", level: 1, match: "m_3qap9x" }) });
   const { sent, send } = sender();
   await readWithPlan(RESERVED, {}, send);
@@ -154,7 +154,7 @@ test("P11 a pass that names a match opens the reads under that match, below Pro"
   assert.equal(sent.length, 2);
 }));
 
-test("P12 the depth of a read is reserved, the read without it is everyone's", () => {
+test("P18 the depth of a read is reserved, the read without it is everyone's", () => {
   for (const path of ["/api/read/players?season=x", "/api/read/player?id=p_a", "/api/read/club?team=t_a", "/api/forecasts/match?id=m_a", "/api/forecasts/season?league=l_a", "/api/matches/m_a/preview?x=1"]) {
     assert.equal(levelOfRead(path), 0, path);
     assert.equal(levelOfRead(`${path}&depth=full`), 2, path);

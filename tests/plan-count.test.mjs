@@ -1,4 +1,4 @@
-// The line that says how many blocks of a page are free and how many each plan opens (docs/COMPTES_SITE.md section 16, P13).
+// The line that says how many blocks of a page are free and how many each plan opens (docs/COMPTES_SITE.md section 16, P19).
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as plans from "../dashboard/frontend/src/services/plan-access.js";
@@ -27,7 +27,7 @@ async function count(features, { level, match = null, weekly = null }) {
   return renderToStaticMarkup(React.createElement(PlanCount, { features })).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 }
 
-test("P13 a page says what it gives free and what each plan adds, and stops once all is open", async () => {
+test("P19 a page says what it gives free and what each plan adds, and stops once all is open", async () => {
   const page = [null, undefined, "playerStats", "playerDepth", "fit"];
   assert.match(await count(page, { level: 0 }), /^\|2 lock\.free · 2 [^·]*[Pp]lus · 1 [^·]*[Pp]ro\|/);
   // A subscriber of Plus still has Pro to open; Pro has nothing left to be told.

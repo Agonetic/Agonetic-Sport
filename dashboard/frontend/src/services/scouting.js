@@ -1,3 +1,4 @@
+import { isCoreStat } from "../../../shared/core-stats.js";
 import { isNumber } from "./format.js";
 import { percentile } from "./player-profile.js";
 import {
@@ -59,6 +60,10 @@ export const SCOUT_METRICS = Object.fromEntries(
     },
   ]),
 );
+
+/** A column of the directory anyone may read: a main figure, or none of a profile's figures (a score, a grade). */
+export const isOpenColumn = (key, open) =>
+  open || !SCOUT_METRICS[key] || isCoreStat(key);
 export const METRIC_PRESETS = {
   overview: {
     label: "Vue d’ensemble",

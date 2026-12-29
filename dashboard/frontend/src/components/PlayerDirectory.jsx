@@ -22,7 +22,11 @@ import {
   playerSelection,
   comparisonKey,
 } from "../services/research-storage.js";
-import { SCOUT_METRICS, profileValue } from "../services/scouting.js";
+import {
+  isOpenColumn,
+  SCOUT_METRICS,
+  profileValue,
+} from "../services/scouting.js";
 import {
   compareStats,
   PAGE_SIZE,
@@ -60,7 +64,6 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import { useResource } from "../services/resources.js";
 import { useAccess } from "../hooks/useAccess.js";
-import { isOpenColumn } from "../services/public-half.js";
 
 const PlayerFormTrends = lazy(() => import("./PlayerFormTrends.jsx"));
 const reportKeys = [

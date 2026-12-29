@@ -61,7 +61,8 @@ import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
-import { isOpenColumn, publicProfile } from "../services/public-half.js";
+import { publicProfile } from "../services/public-half.js";
+import { isOpenColumn } from "../services/scouting.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 

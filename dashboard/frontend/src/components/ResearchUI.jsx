@@ -4,7 +4,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
-import { SCOUT_METRICS } from "../services/scouting.js";
+import { isOpenColumn, SCOUT_METRICS } from "../services/scouting.js";
 import {
   comparisonKey,
   playerSelection,
@@ -18,7 +18,6 @@ import PageFeedback from "./PageFeedback.jsx";
 import Icon from "./Icon.jsx";
 import { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
-import { isOpenColumn } from "../services/public-half.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   localizeMetricDescription,

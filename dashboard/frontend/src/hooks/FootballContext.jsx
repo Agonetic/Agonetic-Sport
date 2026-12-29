@@ -39,6 +39,7 @@ import {
   advancedTest,
   EMPTY_ADVANCED,
   parseAdvanced,
+  publicFilters,
 } from "../services/advanced-filters.js";
 import { FootballDataClient } from "../services/football-client.js";
 import { matchResourceKey } from "../services/match-resources.js";
@@ -55,7 +56,6 @@ import {
 } from "../services/season-version.js";
 import { ManifestContext } from "./manifest-context.js";
 import { useAccess, useDepth } from "./useAccess.js";
-import { publicFilters } from "../services/public-half.js";
 import { usePlayerSeason } from "./usePlayerSeason.js";
 import {
   manifestReads,

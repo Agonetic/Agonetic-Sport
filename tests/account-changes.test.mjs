@@ -176,13 +176,14 @@ test("C5 the lists go whole to a site that cannot read changes, and to one that 
     assert.equal(one.wire.sent.length, 3, "not asked again");
     assert.deepEqual(validateContract(api.document), start);
   });
-  await t.test("something on the way refuses the type, with a page of its own", async () => {
+  await t.test("a 403 page is not evidence that the route wants a larger body", async () => {
     const api = accountApi(start);
     const now = relay(api);
     const one = await signedIn(api, start, async (request) => (request.headers.get("content-type") === CHANGES_TYPE ? new Response("<html>", { status: 403 }) : now(request)));
     one.choose(next);
-    await one.save();
-    assert.deepEqual(validateContract(api.document), next);
+    await assert.rejects(one.save(), { status: 403 });
+    assert.deepEqual(validateContract(api.document), start);
+    assert.deepEqual(one.wire.sent.map((put) => put.type), [CHANGES_TYPE]);
   });
   await t.test("the same revision, another list", async () => {
     const api = accountApi(start);
@@ -347,3 +348,87 @@ for (const count of [4998, 4999]) {
     else assert.match(page.message(), /liste.*(pleine|complète)/i);
   });
 }
+
+for (const stage of ["GET", "PUT"]) {
+  test("C11 a 429 during " + stage + " keeps the compact favorite pending until Retry-After", async (t) => {
+    const clock = Date.UTC(2027, 3, 10, 12);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: clock });
+    const start = withPlayers(...players(0, 500)), account = accountApi(start);
+    const original = account.fetch;
+    let throttle = false;
+    account.fetch = async (url, init) => {
+      if (!throttle || init.method !== stage) return original(url, init);
+      throttle = false;
+      const until = stage === "GET" ? "10" : new Date(clock + 11000).toUTCString();
+      return Response.json({ error: { code: "RATE_LIMITED", retry: true } }, {
+        status: 429, headers: { "Retry-After": until },
+      });
+    };
+    const storage = stores(start), wire = browser(account);
+    let value = start;
+    const read = () => value;
+    const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: read, storage });
+    const sync = createPreferencesSync({ read, write: (next) => { value = next; } });
+    t.after(() => sync.setAdapter(null));
+    sync.setAdapter(adapter);
+    await drain();
+    const pass = async (ms) => { t.mock.timers.tick(ms); await drain(); };
+    const update = (...added) => {
+      value = withPlayers(...players(0, 500), ...added.map((n) => player(n)));
+      sync.changed();
+    };
+    throttle = true;
+    update(9000);
+    await pass(1000);
+    assert.deepEqual(wire.sent.map((s) => s.type), [CHANGES_TYPE]);
+    assert.ok(storage.getItem(UNSENT_KEY));
+    assert.equal(account.revision, 1);
+    await pass(2000);
+    update(9000, 9001);
+    sync.leaving();
+    await pass(7999);
+    assert.equal(wire.sent.length, 1, "neither a new edit nor leaving can bypass a server delay");
+    await pass(1);
+    assert.deepEqual(validateContract(account.document), value);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+    update(9000, 9001, 9002);
+    await pass(1000);
+    assert.deepEqual(validateContract(account.document), value);
+    assert.equal(wire.sent.length, 3);
+    assert.ok(wire.sent.every((s) => s.keepalive && s.type === CHANGES_TYPE && s.length < 3000));
+  });
+}
+
+test("C12 a refusal unrelated to the change format never triggers a full upload", async () => {
+  for (const status of [400, 403, 413, 422, 429]) {
+    const start = withPlayers(...players(0, 500)), account = accountApi(start);
+    const one = await signedIn(account, start);
+    account.fail = () => [status, { error: { code: "REFUSED" } }];
+    one.choose(withPlayers(...players(0, 500), player(9000)));
+    await assert.rejects(one.save(), {status});
+    assert.deepEqual(one.wire.sent.map((s) => s.type), [CHANGES_TYPE], String(status));
+  }
+});
+
+test("C13 an upstream throttle without JSON protects even a sign-out flush", async (t) => {
+  const start = withPlayers(...players(0, 500)), account = accountApi(start);
+  const original = account.fetch;
+  let once = false;
+  account.fetch = (url, init) => {
+    if (!once) return original(url, init);
+    once = false;
+    return new Response("rate limit", { status: 429, headers: { "Retry-After": "30" } });
+  };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 3, 10) });
+  const one = await signedIn(account, start);
+  const next = withPlayers(...players(0, 500), player(9000));
+  one.choose(next);
+  once = true;
+  await assert.rejects(one.save(), {status: 429});
+  assert.equal((await one.adapter.flush(next)).ok, false);
+  assert.equal(one.wire.sent.length, 1);
+  t.mock.timers.tick(30_000);
+  assert.equal((await one.adapter.flush(next)).ok, true);
+  assert.deepEqual(one.wire.sent.map((s) => s.type), [CHANGES_TYPE, CHANGES_TYPE]);
+  assert.deepEqual(validateContract(account.document), next);
+});

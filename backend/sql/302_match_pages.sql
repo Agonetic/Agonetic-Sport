@@ -27,6 +27,11 @@ CREATE TABLE agg.match_pages (
 ALTER TABLE agg.match_pages ALTER COLUMN body SET STORAGE EXTERNAL;
 GRANT SELECT, INSERT, UPDATE, DELETE ON agg.match_pages TO vega_calc;
 
+-- match_id without a foreign key, which would lock core.matches: a match removed by a reviewed plan is refused
+-- (141_archive_removal_guards.sql).
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON agg.match_pages FOR EACH ROW
+  WHEN (NEW.match_id IS NOT NULL) EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+
 CREATE VIEW api.match_pages AS
 SELECT p.id, p.form, p.digest, p.read_at, p.body, m.kickoff_at, m.match_date AS day
 FROM agg.match_pages p

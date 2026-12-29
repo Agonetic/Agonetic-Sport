@@ -113,14 +113,26 @@ test("I18N-PARITY-1: public/i18n JSON packs mirror JS sources with exact parity"
   );
 });
 
-// S091-73: the packs are asked at addresses without a version. A copy the browser keeps without asking lacks the texts
-// that the pages of a new deployment name, and the page shows their keys.
-test("a pack kept by the browser is checked with the site before it is used", async () => {
-  const kept = (await config.headers())
-    .filter(({ source }) => "/i18n/tools/fr.json".startsWith(source.replace(":path*", "")))
+/** What the site's rules tell the browser about a file, as the hosting reads them: the last rule that applies wins. */
+const keptAs = async (address) => {
+  const { pathname, searchParams } = new URL(address, "https://site.test");
+  return (await config.headers())
+    .filter(({ source, has = [] }) =>
+      pathname.startsWith(source.replace(":path*", "")) &&
+      has.every(({ type, key }) => type === "query" && searchParams.has(key)))
     .flatMap(({ headers }) => headers)
     .findLast(({ key }) => key === "Cache-Control").value;
+};
+
+// S091-73: a copy the browser keeps without asking lacks the texts that the pages of a new deployment name, and the
+// page shows their keys. Only an address that changes with the texts (text-file-version.test.mjs) may be kept.
+test("a pack asked without its version is checked with the site before it is used", async () => {
+  const kept = await keptAs("/i18n/tools/fr.json");
   assert.match(kept, /\bmax-age=0\b/);
   assert.match(kept, /\bmust-revalidate\b/);
   assert.doesNotMatch(kept, /stale-while-revalidate|immutable/);
+});
+
+test("a pack asked with its version is kept: a page opened again does not wait for its texts", async () => {
+  assert.match(await keptAs("/i18n/tools/fr.json?v=0123456789"), /max-age=2592000, immutable/);
 });

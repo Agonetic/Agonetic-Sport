@@ -101,6 +101,7 @@ A tap on another day of the calendar, on another week, « Analyse », « Précis
 ## Files served as they are (ST)
 
 - **ST-1. The logos.** The week-long cache rule named `/branding/vega/`, while the pages ask for `/branding/agonetic/`: each page view asked again if the logo had changed. The rule covers `/branding/`. Risk: a new drawing under the same name is seen up to a week late; give it another name. Test: `tests/optimized-media.test.mjs`.
+- **ST-2. The texts.** Their address holds a mark of the texts (`?v=`), but the browser still asked the site at every page opened if they had changed, and the texts waited for the answer. Asked with the mark, they are kept 30 days without asking; asked without it, they are checked each time, as before. Risk: a kept copy that lacks a text added since; the mark changes with any text (`tests/text-file-version.test.mjs`). The installed site's description (`manifest.webmanifest`) is kept a day: a new name or icon is seen a day late. Test: `tests/i18n-public-parity.test.mjs`.
 
 ## The clubs' first rows (CR)
 

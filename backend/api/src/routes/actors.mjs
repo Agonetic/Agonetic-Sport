@@ -219,7 +219,8 @@ export function actorQuery(kind, scope, actor, includes, pagination, generation,
 // club-6, club-played-4, league-3: each match's expected result (match-record.mjs, outcomeColumn).
 // A field taken away that nothing reads (teams[].leagueIds and sampleMatches, December 2026) keeps the version: an older
 // copy with it is still right, and a new version would refuse (409) the next pages of a list being read during a Deploy.
-const SHAPE = { league: "league-3", club: "club-6", player: "player-2" };
+// player-3: identify international appearances separately from club matches.
+const SHAPE = { league: "league-3", club: "club-6", player: "player-3" };
 
 /**
  * The version of an actor's read that names no publication. A league's is its edition's.
@@ -327,7 +328,11 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
     const request = actorQuery(kind, scope, actor, includes, pagination, params.get("generation"), resolved, { played: playedOnly, detail });
     const [snapshot] = await read(request.sql, request.values);
     checkReadGeneration(params, snapshot?.generation);
-    const appearances = (snapshot.appearances || []).map((a) => appearanceRecord(a, { omitNulls: true }));
+    const appearances = (snapshot.appearances || []).map((a) => {
+      const row = appearanceRecord(a, { omitNulls: true });
+      if (kind === "player" && a.team_is_national === true) row.teamIsNational = true;
+      return row;
+    });
     const ids = new Map();
     for (const a of appearances) ids.set(a.matchId, [...(ids.get(a.matchId) || []), a.id]);
     const matches = (snapshot.records || [])

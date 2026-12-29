@@ -38,7 +38,7 @@ export const WORD_SEPARATORS =
   "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff-'’.";
 // v2: players ranked by relevance (an answer kept under v1 had the prefix order). v3: those stored as "J. Last" answer their full name. v4: « bodo » finds Bodø.
 const searchTag = (version, season, needle) =>
-  `W/"search-v4-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
+  `W/"search-v5-${createHash("sha256").update(JSON.stringify([version, season, needle])).digest("hex")}"`;
 
 // $1 needle, $2 season, $3 %needle%, $4 needle%, $5 %term% patterns, $6 terms, $7 the
 // season's id (bound, so only that season's partitions are planned and read), $8 the
@@ -184,9 +184,10 @@ WITH alias_hits AS MATERIALIZED (
 ), players AS (
  SELECT c.id,c.rank,c.tier,c.missed,c.coverage,c.prefixes,c.name,c.image_url,a.team,a.league_id,a.league,a.country
  FROM player_candidates c
- CROSS JOIN LATERAL (SELECT a.team,a.league_id,a.league,a.country FROM api.player_appearances a
-   WHERE a.player_id=c.player_id AND a.season_id=$7::smallint
-   ORDER BY a.date DESC NULLS LAST,a.kickoff_at DESC NULLS LAST,a.match_id DESC LIMIT 1) a
+ -- Candidates already belong to this season. Keep internationals with no club, with an empty club label.
+ LEFT JOIN LATERAL (SELECT a.team,a.league_id,a.league,a.country FROM api.player_appearances a
+   WHERE a.player_id=c.player_id AND a.season_id=$7::smallint AND a.team_is_national IS NOT TRUE
+   ORDER BY (a.minutes>0) DESC NULLS LAST,a.date DESC NULLS LAST,a.kickoff_at DESC NULLS LAST,a.match_id DESC LIMIT 1) a ON true
 ), club_names AS MATERIALIZED (
  SELECT t.team_id,t.public_id AS id,t.name,t.image_url,t.country,
  CASE WHEN t.search_key=$1 OR t.initials_key=$1 THEN 0 WHEN t.search_key LIKE $4 THEN 1 ELSE 2 END AS rank

@@ -17,6 +17,9 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import test_account_deploy as account
@@ -229,6 +232,45 @@ class AssistantFunctionsTest(unittest.TestCase):
     def test_the_assistant_streams_and_the_mcp_server_does_not(self):
         self.assertIn("TargetFunctionArn: !GetAtt Assistant.Arn, InvokeMode: RESPONSE_STREAM}", TEMPLATE)
         self.assertIn("TargetFunctionArn: !GetAtt Mcp.Arn, InvokeMode: BUFFERED}", TEMPLATE)
+
+
+class AssistantSelectionTest(unittest.TestCase):
+    def test_auto_delivery_of_each_tool_dependency(self):
+        # Every candidate is a one-file commit in a local repository. No stack is contacted.
+        from deploy_repo import git
+        sys.path.insert(0, str(ROOT / "backend/ci"))
+        try:
+            import changed_suites
+        finally:
+            sys.path.pop(0)
+        files = changed_suites._scan_js_imports_into_dashboard(
+            ROOT, [ROOT / "backend/assistant/src", ROOT / "backend/assistant/lambda"])
+        self.assertIn("dashboard/frontend/src/services/country-codes.js", files)
+        self.assertIn("dashboard/frontend/src/services/national-flags.js", files)
+        zones = changed_suites.shared_dashboard_zones(ROOT)
+        script = [sys.executable, str(ROOT / "infra/aws/deploy_components.py")]
+        live_sha = subprocess.check_output([*script, "live-digest"], cwd=ROOT, text=True).strip()
+        control = "dashboard/frontend/src/views/PlansPage.jsx"
+        self.assertNotIn(control, files)
+        with tempfile.TemporaryDirectory() as work:
+            repo = Path(work)
+            git(repo, "init", "-q")
+            git(repo, "commit", "-qm", "base", "--allow-empty")
+            for name in sorted(files | {control, "backend/assistant/src/tools/search.mjs"}):
+                with self.subTest(path=name):
+                    if name in files:
+                        self.assertTrue({"package", "deploy", "api"} <= zones[name])
+                    target = repo / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("changed")
+                    git(repo, "add", "--", name)
+                    git(repo, "commit", "-qm", name)
+                    answer = subprocess.check_output(
+                        [*script, "decide", "--git-dir", str(repo / ".git"), "--deployed-all", "HEAD^",
+                         "--target", "HEAD", "--deployed-live-sha", live_sha, "--deploy-grants", "3"],
+                        cwd=ROOT, text=True)
+                    expected = "none" if name == control else "all"
+                    self.assertIn("AUTO_COMPONENT=" + expected, answer.splitlines(), answer)
 
 
 if __name__ == "__main__":

@@ -2228,26 +2228,6 @@ html:not([data-route-skeleton]) .route-skeleton {
   color: var(--muted);
 }
 
-/* A coming match's odds (MatchOdds): the best price of each outcome in bold, Agonetic's fair odds apart. */
-.match-odds-table {
-  /* Four short columns: at the 800 px of a data table, a phone showed the bookmakers' names and no price. */
-  min-width: 0;
-}
-.match-odds-table td {
-  font-variant-numeric: tabular-nums;
-}
-.match-odds-table td[data-best] {
-  font-weight: 700;
-}
-.match-odds-table .match-odds-vega th,
-.match-odds-table .match-odds-vega td {
-  color: var(--muted);
-}
-.match-odds-warning {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--muted);
-}
 /* A card's one-line note under its title. */
 .card-note {
   margin: 0 0 12px;

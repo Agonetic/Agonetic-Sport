@@ -174,8 +174,8 @@ const COPY = {
         "Les chances de chaque équipe selon nos modèles et les cotes",
       ],
       bench: [
-        "Banc de touche",
-        "À quelle minute prendre des risques, selon le score",
+        "Attaquer ou défendre",
+        "Le meilleur choix à chaque minute, selon le score",
       ],
       record: ["Précision", "Nos pronostics comparés aux vrais résultats"],
       network: ["Réseaux de passes", "Qui trouve qui, et où"],
@@ -369,8 +369,8 @@ const COPY = {
         "Each team’s chances, from our models and the bookmakers’ odds",
       ],
       bench: [
-        "The bench",
-        "The minute to start taking risks, depending on the score",
+        "Attack or defend",
+        "The better choice at every minute, depending on the score",
       ],
       record: ["Accuracy", "Our forecasts against the real results"],
       network: ["Pass networks", "Who finds whom, and where"],
@@ -557,7 +557,10 @@ const COPY = {
         "Pronósticos",
         "Las opciones de cada equipo según nuestros modelos y las cuotas",
       ],
-      bench: ["Banquillo", "En qué minuto arriesgar, según el marcador"],
+      bench: [
+        "Atacar o defender",
+        "La mejor opción en cada minuto, según el marcador",
+      ],
       record: [
         "Precisión",
         "Nuestros pronósticos frente a los resultados reales",
@@ -756,8 +759,8 @@ const COPY = {
         "Die Chancen jedes Teams nach unseren Modellen und den Quoten",
       ],
       bench: [
-        "Trainerbank",
-        "Ab welcher Minute man riskieren sollte, je nach Spielstand",
+        "Angriff oder Abwehr",
+        "Die bessere Wahl in jeder Minute, je nach Spielstand",
       ],
       record: [
         "Treffsicherheit",
@@ -950,7 +953,10 @@ const COPY = {
         "Pronostici",
         "Le possibilità di ogni squadra secondo i nostri modelli e le quote",
       ],
-      bench: ["Panchina", "In quale minuto rischiare, a seconda del punteggio"],
+      bench: [
+        "Attaccare o difendere",
+        "La scelta migliore a ogni minuto, a seconda del punteggio",
+      ],
       record: [
         "Precisione",
         "I nostri pronostici a confronto con i risultati reali",
@@ -1152,8 +1158,8 @@ const COPY = {
         "De kansen van elk team volgens onze modellen en de quoteringen",
       ],
       bench: [
-        "De bank",
-        "Vanaf welke minuut je risico neemt, afhankelijk van de stand",
+        "Aanvallen of verdedigen",
+        "De beste keuze op elke minuut, afhankelijk van de stand",
       ],
       record: [
         "Nauwkeurigheid",
@@ -1352,7 +1358,10 @@ const COPY = {
         "Prognósticos",
         "As chances de cada equipe segundo nossos modelos e as odds",
       ],
-      bench: ["Banco", "Em que minuto arriscar, conforme o placar"],
+      bench: [
+        "Atacar ou defender",
+        "A melhor escolha a cada minuto, conforme o placar",
+      ],
       record: ["Precisão", "Nossos prognósticos diante dos resultados reais"],
       network: ["Redes de passes", "Quem encontra quem, e onde"],
       threat: ["Ameaça", "Por onde vem o perigo, quem o cria, quem o recebe"],
@@ -1547,7 +1556,10 @@ const COPY = {
         "Прогнозы",
         "Шансы каждой команды по нашим моделям и коэффициентам",
       ],
-      bench: ["Скамейка", "С какой минуты рисковать при таком счёте"],
+      bench: [
+        "Атака или защита",
+        "Лучший выбор на каждой минуте при любом счёте",
+      ],
       record: [
         "Точность",
         "Наши прогнозы в сравнении с реальными результатами",

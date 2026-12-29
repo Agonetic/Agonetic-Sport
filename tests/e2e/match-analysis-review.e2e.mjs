@@ -194,7 +194,12 @@ try {
     await $(".vx-clock input[type=range]").last().press("ArrowLeft");
     await $(".vx-clock select").first().selectOption("all");
     await topic("models");
-    await $(".vx-models").waitFor();
+    await $("[data-tool=check] .tool-verdict").waitFor();
+    assert.equal(await $("[data-tool=check] .tool-goals .an-row").count(), 6);
+    assert.match(
+      await $("[data-tool=check] .tool-compared").innerText(),
+      /2–4/,
+    );
     await capture("models");
     await click("[data-rewind]");
     await $(".vx-replay").waitFor();
@@ -223,14 +228,9 @@ try {
         origin,
       ).href,
     );
-    await click("[data-prices]");
-    for (const [i, n] of ["2.20", "3.00", "3.50"].entries())
-      await $(".vx-inputs input").nth(i).fill(n);
-    assert.match(
-      await $(".vx-models .vx-table").first().innerText(),
-      /42[.,]3/,
-    );
-    await $(".vx-models").scrollIntoViewIfNeeded();
+    // Before the match the forecast is said once: no second table of the same chances.
+    await $("[data-tab], nav").first().waitFor();
+    assert.equal(await $("[data-tool=check]").count(), 0);
     await snap("market");
     log.widths.push(width);
     await p.close();

@@ -46,8 +46,6 @@ import {
   NoShot,
 } from "./MatchLens.jsx";
 import ShotZones from "./ShotZones.jsx";
-import { ModelPanel } from "./MatchModels.jsx";
-export { ModelPanel };
 export { default as MatchRewind } from "./MatchRewind.jsx";
 import { lensStyles } from "./match-lens-styles.js";
 import { eventLens, windowOf, passing } from "../services/match-lens.js";
@@ -73,6 +71,7 @@ const lazyView = (name) =>
 const MatchThreat = lazyView("MatchThreat");
 const MatchTurns = lazyView("MatchTurns");
 const Bench = lazy(() => import("./tools/Bench.jsx"));
+const ForecastCheck = lazy(() => import("./tools/ForecastCheck.jsx"));
 
 /** The row of /offres of a reserved topic, where its name is another. */
 const TOPIC_ROWS = { passes: "network" };
@@ -718,6 +717,13 @@ export default function MatchAnalyses({
     return <Skeleton label={td("match.loadingAnalyses")} lines={5} />;
   if (!options.length) return <Empty>{td("match.noAnalysesAvailable")}</Empty>;
   const openPlayer = (id) => id && f.setPlayer(`${match.id}:${id}`);
+  function rewind() {
+    const url = new URL(window.location.href);
+    url.searchParams.set("rewind", "1");
+    url.hash = "";
+    window.history.pushState(null, "", url);
+    window.scrollTo(0, 0);
+  }
   const strip = review && options.length > 1 && (
     <div
       className="ma-topics"
@@ -844,7 +850,19 @@ export default function MatchAnalyses({
         ))}
       {current === "models" && (
         <>
-          <ModelPanel {...{ match, past }} canReplay={!!lens} />
+          <Suspense
+            fallback={
+              <Skeleton label={td("match.loadingAnalyses")} lines={8} />
+            }
+          >
+            <ForecastCheck
+              key={match.id}
+              {...{ match, past }}
+              scorers={review.goals}
+              waiting={askedOdds && probabilities.loading}
+              onReplay={lens ? rewind : undefined}
+            />
+          </Suspense>
           {data?.conflict && (
             <div className="mx-warning">{td("match.mx.clockConflict")}</div>
           )}

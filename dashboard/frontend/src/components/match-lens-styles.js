@@ -1,10 +1,8 @@
 export const lensStyles = /*css*/ `
-.vx-models,.vx-replay,.vx-links,.vx-tools,.vx-native,.vx-attacks,.vx-pairs,.vx-chart,.vx-log,.vx-shot-list,.vx-rewind {
+.vx-replay,.vx-links,.vx-tools,.vx-native,.vx-attacks,.vx-pairs,.vx-chart,.vx-log,.vx-shot-list,.vx-rewind {
   min-width:0;font:inherit;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ink-strong)
 }
-.vx-models,.vx-replay {--ms-fill:color-mix(in srgb,var(--ink-strong) 6%,var(--bg));--ms-line:color-mix(in srgb,var(--ink-strong) 12%,var(--bg));--ms-blue:light-dark(#2264a9,#91c3fa)}
-.vx-models {padding:16px 0;border-block:1px solid var(--ms-line);grid-column:1/-1}
-.ma-analyses .vx-models {padding:0;border:0}
+.vx-replay {--ms-fill:color-mix(in srgb,var(--ink-strong) 6%,var(--bg));--ms-line:color-mix(in srgb,var(--ink-strong) 12%,var(--bg));--ms-blue:light-dark(#2264a9,#91c3fa)}
 .vx-tools,.vx-modes,.vx-clock,.vx-native,.vx-pairs header,.vx-attacks,.vx-loss,.vx-shot-list,.vx-shot-list button,.vx-icons,.vx-transport,.vx-readout,.vx-key,.vx-moment {
   display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap
 }
@@ -12,7 +10,7 @@ export const lensStyles = /*css*/ `
 .vx-tools h2,.vx-replay h2,.vx-links h3 {font-size:16px;font-weight:600;letter-spacing:-.02em;margin:0}
 .vx-head {margin-top:-5px}
 .vx-clock {gap:8px;max-width:100%}
-.vx-clock select,.vx-clock button,.vx-transport button,.vx-rewind,.vx-inputs input {
+.vx-clock select,.vx-clock button,.vx-transport button,.vx-rewind {
   font:inherit;font-size:13px;border:1px solid var(--ms-line);border-radius:8px;padding:7px 10px;
   max-width:100%;background:var(--ms-fill);color:var(--ink-strong);min-height:34px
 }
@@ -24,8 +22,7 @@ export const lensStyles = /*css*/ `
 .vx-modes button b {font-weight:550;opacity:.8}
 .vx-modes button:hover,.vx-table button:hover,.vx-icons button:hover,.vx-attacks button:hover,.vx-shot-list button:hover {color:var(--ink-strong)}
 .vx-modes button[aria-pressed=true],.vx-attacks button[aria-pressed=true] {border-color:var(--ink-strong);color:var(--ink-strong)}
-.vx-columns,.vx-links>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px clamp(22px,3vw,44px);margin-top:12px}
-.vx-columns>section {min-width:0}.vx-columns>section:only-child {grid-column:1/-1}
+.vx-links>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px clamp(22px,3vw,44px);margin-top:12px}
 .vx-table,.vx-zone-table table {border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;width:100%;color:var(--ink-strong);text-align:right}
 .vx-table :is(td,th) {font-weight:500;font-size:13px;background:none;color:inherit;padding:11px 6px;border-bottom:1px solid var(--ms-line);text-align:right;line-height:1.35}
 .vx-table th,.vx-table small {font-size:12px;color:var(--muted)}
@@ -92,9 +89,6 @@ export const lensStyles = /*css*/ `
 .vx-events button {position:absolute;color:var(--mx-team);padding:3px;transform:translateX(-50%);font-size:14px;line-height:1}
 .vx-events button:hover {z-index:2;background:var(--ms-fill)}
 .vx-moment {padding:2px 0;gap:4px}
-.vx-inputs {display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin-top:12px}
-.vx-inputs label {display:grid;gap:5px;color:var(--muted);font-size:12px}
-.vx-inputs input {width:100%;min-width:0}
 .vx-replay {padding:24px 0}
 .vx-board {display:grid;grid-template-columns:1fr auto 1fr;gap:24px;align-items:center;margin:20px auto;font-size:clamp(16px,2vw,24px);font-weight:550}
 .vx-board span:first-child {text-align:right}
@@ -112,7 +106,7 @@ export const lensStyles = /*css*/ `
   .vx-zone-table {grid-column:1/-1;max-height:370px}
   .vx-zgrid[data-solo=true] {grid-template-columns:minmax(0,1fr)}
   .vx-half .vx-xg {font-size:1.88px}
-  .vx-columns,.vx-links>div {grid-template-columns:minmax(0,1fr)}
+  .vx-links>div {grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:700px){
   .vx-modes {gap:3px 11px}.vx-modes button,.vx-clock select {font-size:12px}
@@ -122,7 +116,6 @@ export const lensStyles = /*css*/ `
   .vx-table :is(td,th) {font-size:11px;padding:10px 3px}
   .vx-transport input {flex-basis:70%;margin-left:0}
   .vx-grid button {font-size:10px;overflow:hidden}
-  .vx-inputs {grid-template-columns:repeat(2,minmax(0,1fr))}
   .vx-board {gap:12px}
   .vx-zones .vx-icons {margin-left:auto}
 }

@@ -1,3 +1,4 @@
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * Pure Fantasy Football Analytics Engine of the pro capabilities (the 6th, the private league
  * importer, is in fantasy-squads.js):
@@ -731,17 +732,19 @@ const CARDS = {
 export function playedMatch(events, players, fallback) {
   return {
     events:
-      events?.events?.map((e) => ({
-        type:
-          e.event_type === "goal"
-            ? e.is_own_goal
-              ? "own_goal"
-              : "goal"
-            : CARDS[e.event_type],
-        player: e.player?.id,
-        cancelled: e.cancelled,
-        period: placeOf(e),
-      })) ??
+      (events?.events ? withoutCompanionReds(events.events) : null)?.map(
+        (e) => ({
+          type:
+            e.event_type === "goal"
+              ? e.is_own_goal
+                ? "own_goal"
+                : "goal"
+              : CARDS[e.event_type],
+          player: e.player?.id,
+          cancelled: e.cancelled,
+          period: placeOf(e),
+        }),
+      ) ??
       fallback?.events ??
       null,
     players: new Map(

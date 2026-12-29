@@ -1,3 +1,4 @@
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /* What a provider leaves out of a match, and what can be read from the rest of its data without inventing any:
  * the starters' places (from the formation and the position codes), an xG that was never measured (0–0 without a
  * shot), and the story of a match without shots (from its events). Failure modes: tests/match-gaps.test.mjs. */
@@ -213,7 +214,7 @@ export function matchTimeline(events, match, players = []) {
         ? "away"
         : null;
   const figures = new Map((players || []).map((row) => [row.id, row]));
-  const told = (Array.isArray(events) ? events : [])
+  const told = withoutCompanionReds(Array.isArray(events) ? events : [])
     .filter((e) => KIND[e?.event_type] && sideOf(e) && !inShootout(e))
     .sort(byClock);
   if (!told.length) return { rows: [], extraTime: false, halfTime: null };

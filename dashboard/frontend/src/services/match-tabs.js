@@ -1,3 +1,4 @@
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the match page's header, line-ups, players and analyses read from the match's
  * families (/api/matches/{id}/{family}): the team statistics by period, the cards, the
@@ -38,46 +39,8 @@ const CARD = { yellowcard: "yellow", secondyellow: "second", redcard: "red" };
 /** The match's cards in order: minute, side, player and kind (yellow, second yellow, red).
  * Companion `redcard` rows emitted alongside a `secondyellow` for the same dismissal are deduplicated. */
 export function cardsOf(events, match) {
-  const raw = (events || []).filter((e) => CARD[e.event_type]);
-  const slotOf = (e) =>
-    `${e.team_id || ""}:${e.period || ""}:${e.minute}:${e.minute_added ?? 0}`;
-  // Track each secondyellow dismissal individually so it consumes at most one companion redcard.
-  const unmatchedByPlayer = new Map();
-  const unmatchedBySlot = new Map();
-  for (const e of raw) {
-    if (CARD[e.event_type] !== "second") continue;
-    const slot = slotOf(e);
-    unmatchedBySlot.set(slot, (unmatchedBySlot.get(slot) || 0) + 1);
-    if (e.player?.id) {
-      const list = unmatchedByPlayer.get(e.player.id) || [];
-      list.push(slot);
-      unmatchedByPlayer.set(e.player.id, list);
-    }
-  }
-  // Pass 1: match identified companion redcards 1-to-1 by player.id and consume their slot budget.
-  const dropIndex = new Set();
-  raw.forEach((e, idx) => {
-    if (CARD[e.event_type] !== "red" || !e.player?.id) return;
-    const slots = unmatchedByPlayer.get(e.player.id);
-    if (!slots?.length) return;
-    const matchedSlot = slots.shift();
-    dropIndex.add(idx);
-    const rem = unmatchedBySlot.get(matchedSlot) || 0;
-    if (rem > 0) unmatchedBySlot.set(matchedSlot, rem - 1);
-  });
-  // Pass 2: match unidentified companion redcards 1-to-1 against remaining unmatched secondyellows at the same slot.
-  raw.forEach((e, idx) => {
-    if (dropIndex.has(idx) || CARD[e.event_type] !== "red" || e.player?.id)
-      return;
-    const slot = slotOf(e);
-    const rem = unmatchedBySlot.get(slot) || 0;
-    if (rem > 0) {
-      dropIndex.add(idx);
-      unmatchedBySlot.set(slot, rem - 1);
-    }
-  });
-  return raw
-    .filter((_, idx) => !dropIndex.has(idx))
+  return withoutCompanionReds(events || [])
+    .filter((e) => CARD[e.event_type])
     .sort(byClock)
     .map((e) => ({
       minute: minuteOf(e),
@@ -249,7 +212,7 @@ export function lineupView(payload, events, rows, grades, images) {
     cameOn = new Map();
   const add = (map, id, value) =>
     id && map.set(id, [...(map.get(id) || []), value]);
-  for (const e of events || []) {
+  for (const e of withoutCompanionReds(events || [])) {
     const id = e.player?.id;
     if (e.event_type === "goal") {
       if (placeOf(e) !== "penalties")

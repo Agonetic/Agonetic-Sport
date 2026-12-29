@@ -1,3 +1,4 @@
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the Board of a finished match shows at a minute: who is on the pitch and where, the score, the shots taken so
  * far, the win probability and the xG. Everything is read at one clock (`boardClock`), the added time after its half.
@@ -62,7 +63,7 @@ export function boardMoments(match, review, events) {
             : null,
     });
   }
-  (events || []).forEach((event, i) => {
+  withoutCompanionReds(events || []).forEach((event, i) => {
     const kind = CARDS[event.event_type]
       ? "card"
       : event.event_type === "substitution"
@@ -71,15 +72,6 @@ export function boardMoments(match, review, events) {
     const at = boardClock(event);
     // A card without a player went to the bench's staff: no figure of the match counts it.
     if (!kind || at === null || !event.player?.id) return;
-    // A second yellow card comes with a red one for the same dismissal.
-    if (
-      event.event_type === "redcard" &&
-      events.some(
-        (e) =>
-          e.event_type === "secondyellow" && e.player?.id === event.player?.id,
-      )
-    )
-      return;
     moments.push({
       id: `event-${i}`,
       kind,

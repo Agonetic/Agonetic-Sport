@@ -34,7 +34,6 @@ import {
   Chart,
   Crest,
   Findings,
-  fmt,
   percent,
   scale,
   signed,

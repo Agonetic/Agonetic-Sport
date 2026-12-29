@@ -17,7 +17,6 @@ import KnockoutBracket from "./KnockoutBracket.jsx";
 import { cupEditionTable, cupTable } from "../services/catalog-client.js";
 import { useResource } from "../services/resources.js";
 import { editionArtworkUrl } from "../services/competition-artwork.js";
-import { competitionCountryLabel } from "../services/competition-selector.js";
 import {
   normalizeOpenCup,
   normalizeRoundSides,

@@ -7,7 +7,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Segments, Skeleton } from "./UI.jsx";
 import { BookmarkButton } from "./ResearchUI.jsx";
-import Icon from "./Icon.jsx";
 import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
@@ -63,7 +62,6 @@ import {
   FormStrip,
   GameState,
   GoalPeriods,
-  Info,
   Kpis,
   LeaguePlot,
   LeagueTable,

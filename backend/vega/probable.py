@@ -59,7 +59,6 @@ from .panna.catalog import opta_position_id
 from .power import award_year, role_of
 
 METHOD = "probable-v3"  # the method the worker's step writes
-METHODS = ("probable-v1", "probable-v2", "probable-v3")
 WINDOW = 10  # the club's last complete confirmed elevens, every competition
 LONG = 30  # probable-v3: the club's last LONG of them are read, the history the permitted lines come from
 MIN_RECENT = 5  # below this many in the window: no probable eleven for that side

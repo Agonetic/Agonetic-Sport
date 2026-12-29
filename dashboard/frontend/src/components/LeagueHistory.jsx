@@ -7,11 +7,7 @@ import SelectPill from "./SelectPill.jsx";
 import { ZoneLegend } from "./CompetitionStandings.jsx";
 import { ZONES } from "../services/standings-zones.js";
 import { number } from "../services/format.js";
-import {
-  matchdayLabel,
-  shortClub,
-  useLeagueHistory,
-} from "../services/league-history.js";
+import { matchdayLabel, shortClub } from "../services/league-history.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatShortDate, localizeRoundLabel } from "../i18n/details-client.js";
@@ -402,5 +398,3 @@ export function LeagueHistoryView({ resource, view }) {
     </AsyncState>
   );
 }
-
-export { useLeagueHistory };

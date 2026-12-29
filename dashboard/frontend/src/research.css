@@ -287,8 +287,7 @@
 .club-record-table td {
   font-variant-numeric: tabular-nums;
 }
-.club-workspace
-  .data-table:is(.club-record-table, .club-metric-table, .club-compare-table) {
+.club-workspace .data-table.club-record-table {
   min-width: 0;
 }
 .club-workspace .data-table tbody tr:last-child th {

@@ -516,6 +516,10 @@ class UefaTest(unittest.TestCase):
         self.assertEqual(x("SELECT country_code FROM core.teams WHERE id=60").fetchone(), ("FRA",))
         self.assertEqual(x("SELECT entity_id FROM core.provider_ids WHERE provider='uefa' AND provider_key='uefa-brest'").fetchone(), (60,))
         self.assertEqual(x("SELECT merged_into FROM core.teams WHERE id=62").fetchone(), (60,))
+        from vega.sources import identity
+        self.assertTrue(x("SELECT 1 FROM ops.source_team_merges WHERE 62=ANY(team_ids)").fetchone())
+        identity.finish_team_merges(self.db, self.db)
+        self.assertFalse(x("SELECT 1 FROM ops.source_team_merges WHERE 62=ANY(team_ids)").fetchone())
         # A UEFA-only club known by its display name ("Paris") merges through its official spelling.
         x("INSERT INTO core.teams(id, name) VALUES (63, 'Paris Saint-Germain')")
         x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','pitchapi','t_psg001',63)")

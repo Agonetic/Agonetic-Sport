@@ -4,15 +4,20 @@
  */
 import { shotPosition, shotSituation } from "./season-shots.js";
 
+import { shotPeriod } from "./match-shots.js";
+
 const ORDER = {
-  first_half: 1,
-  second_half: 2,
+  FirstHalf: 1,
+  SecondHalf: 2,
+  ExtraTime: 3,
+  ExtraFirstHalf: 3,
+  ExtraSecondHalf: 4,
   first_half_extra: 3,
   second_half_extra: 4,
 };
 const FEET = { left_foot: "left", right_foot: "right", header: "head" };
 const time = (shot) => [
-  ORDER[shot.period],
+  ORDER[shotPeriod(shot)],
   shot.minute ?? 0,
   shot.minuteAdded ?? 0,
 ];
@@ -30,10 +35,15 @@ const zoneOf = ({ x, y }) => {
 /** His matches of a season in order, each with his shots, his team's and the opponent. Shoot-outs are left out. */
 export function scoutingGames(matches, rows, playerId) {
   const played = new Map(
-    (rows || []).filter((r) => r.minutes > 0).map((r) => [r.matchId, r]),
+    (rows || [])
+      .filter((r) => r.minutes > 0 && (!r.playerId || r.playerId === playerId))
+      .map((r) => [r.matchId, r]),
   );
   return (matches || [])
-    .filter((m) => played.has(m.id))
+    .filter((m) => {
+      const team = played.get(m.id)?.teamId;
+      return team && (m.home?.id === team || m.away?.id === team);
+    })
     .sort((a, b) =>
       String(a.timeUtc || a.date).localeCompare(String(b.timeUtc || b.date)),
     )
@@ -44,7 +54,7 @@ export function scoutingGames(matches, rows, playerId) {
       const score = { [own.id]: 0, [opponent.id]: 0 };
       const shots = [];
       for (const shot of (match.shots || [])
-        .filter((s) => ORDER[s.period])
+        .filter((s) => ORDER[shotPeriod(s)])
         .sort(inOrder)) {
         if (!shot.isOwnGoal) {
           const at = shotPosition(shot);
@@ -52,7 +62,7 @@ export function scoutingGames(matches, rows, playerId) {
           shots.push({
             id: shot.id,
             matchId: match.id,
-            mine: shot.playerId === playerId,
+            mine: shot.playerId === playerId && shot.teamId === own.id,
             team: shot.teamId === own.id,
             playerId: shot.playerId,
             playerName: shot.playerName,
@@ -60,7 +70,10 @@ export function scoutingGames(matches, rows, playerId) {
             added: shot.minuteAdded || 0,
             spot,
             zone: spot && zoneOf(spot),
-            xg: Number.isFinite(shot.xg) ? shot.xg : 0,
+            xg:
+              Number.isFinite(shot.xg) && shot.xg >= 0 && shot.xg <= 1
+                ? shot.xg
+                : null,
             goal: shot.isGoal === true,
             framed:
               shot.isGoal === true ||
@@ -84,7 +97,13 @@ export function scoutingGames(matches, rows, playerId) {
       const told =
         score[own.id] === own.score && score[opponent.id] === opponent.score;
       if (!told) for (const shot of shots) shot.lead = null;
-      return { id: match.id, match, row, own, opponent, shots };
+      // A player with zero attempts and a player without a shot feed are different cases.
+      const attempts = shots.filter((shot) => shot.mine).length;
+      const measured =
+        match.coverage?.shots !== false &&
+        (shots.length > 0 || row.shots === 0) &&
+        (!Number.isInteger(row.shots) || attempts === row.shots);
+      return { id: match.id, match, row, own, opponent, shots, measured };
     });
 }
 
@@ -114,12 +133,14 @@ export const sumOf = (list, value) =>
   list.reduce((total, item) => total + (value(item) || 0), 0);
 export const totalsOf = (shots) => {
   const goals = shots.filter((s) => s.goal).length,
-    xg = sumOf(shots, (s) => s.xg);
+    xg = shots.every((s) => Number.isFinite(s.xg))
+      ? sumOf(shots, (s) => s.xg)
+      : null;
   return {
     shots: shots.length,
     goals,
     xg,
-    each: shots.length ? xg / shots.length : null,
+    each: shots.length && xg != null ? xg / shots.length : null,
     framed: shots.filter((s) => s.framed).length,
   };
 };
@@ -138,6 +159,7 @@ export const withShot = (chances, xg) => {
 export function averageFinisher(shots) {
   if (shots.length < 10) return null;
   const { goals, xg } = totalsOf(shots);
+  if (xg == null) return null;
   const chances = shots.reduce((p, s) => withShot(p, s.xg), [1]);
   const above = goals >= xg;
   const share = (
@@ -148,6 +170,7 @@ export function averageFinisher(shots) {
 
 /** Goals minus xG shot after shot, with the band that holds eight average finishers in ten. */
 export function finishingRun(shots) {
+  if (shots.some((shot) => !Number.isFinite(shot.xg))) return null;
   let chances = [1],
     value = 0,
     expected = 0;

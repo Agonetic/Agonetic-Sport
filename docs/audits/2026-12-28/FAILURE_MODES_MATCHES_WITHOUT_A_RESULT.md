@@ -36,5 +36,9 @@ Opta's list keeps the tie of the first draw beside the one played in its place: 
 13. More than 20 in one night is a broken list: nothing goes and the import reports an error.
 14. The list of the matches of a round names every match with a day (`agg.league_round_matches`): it holds nothing (`snapshot.LAPSING`), whatever the
     source that withdraws a match. On 28 December 2026 it kept both ties. The calculator takes the line of a match gone out of its list.
+15. The keys of the ties that go are recorded as removed on purpose (`ops.identity_corrections`). Without it the import's own check finds a sealed
+    Opta key missing and stops every import: on 28 December 2026 both ties went at 15:23 UTC, and the import of 22:00 UTC loaded nothing
+    (`opta_keys_lost: 2`). Migration 287 records these two. Any other Opta key that goes with no command still stops the import.
+16. A tie removed, then given another day by the source, does not come back: its key stays recorded as removed.
 
 Tests: `backend/tests/test_panna_native_sync_e2e.py`, the whole import driven from its command.

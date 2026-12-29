@@ -68,6 +68,9 @@ def settle_replaced_ties(conn, *, dry_run=False):
                     "matches": [match for match, *_ in found], "held": []}
             if dry_run or not found or len(found) > AT_MOST:
                 return done
+            # Their keys go with them on purpose. Recorded as an approved correction (251), or every later import stops on a sealed
+            # key that is gone (identity_guard.require_preserved).
+            conn.execute("SELECT set_config('vega.identity_correction', 'replaced-ties', true)")
             rows, held = snapshot.of_matches(conn, "opta", done["matches"]), {}
             done["removed"] = snapshot.remove(conn, "opta", rows, (), held=held, follows=OURS, own_fields=True)
             done["held"] = [{"match": rows[key]["id"], "why": why[0], "by": why[1].rsplit(" is held by ", 1)[-1]} for key, why in sorted(held.items())]

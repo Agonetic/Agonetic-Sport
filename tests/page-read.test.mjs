@@ -1,4 +1,4 @@
-// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-13).
+// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-14).
 // Written before the code: on main, a page made again during an outage came without its data, and was kept so.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,8 @@ const ORIGIN = "https://api.test";
 /**
  * Next's own `unstable_cache`, as a static page being made runs it, over a store kept from one making to the next.
  * `answersIn(n)`: how long the store takes for the nth question of a making. `hosted`: it says itself that an answer is
- * old, once its own time is past, as the hosting's does.
+ * old, once its own time is past, as the hosting's does. `host`: the store itself, for the reads with `last`; `written`
+ * lists what was put there.
  */
 function site({ answersIn, hosted } = {}) {
   const store = new Map();
@@ -51,8 +52,24 @@ function site({ answersIn, hosted } = {}) {
     },
     set: async (key, value) => void store.set(key, { value, at: clock }),
   };
+  const written = [];
   return {
     store,
+    written,
+    host: {
+      get: async (key) => {
+        if (answersIn)
+          await new Promise((done) => setTimeout(done, answersIn(questions++)));
+        const entry = store.get(key);
+        return entry && clock - entry.at <= entry.ttl * 1000
+          ? JSON.parse(entry.value)
+          : null;
+      },
+      set: async (key, value, { ttl }) => {
+        written.push(key);
+        store.set(key, { value: JSON.stringify(value), at: clock, ttl });
+      },
+    },
     /** Later, by the cache's clock. */
     later: (ms) => (clock += ms),
     make: async (work) => {
@@ -418,7 +435,9 @@ test("KP-13: a look at what is kept never stands for its renewal, whichever of t
       });
       const page = (answer, options) =>
         withApi(answer, () =>
-          next.make(() => readBeside(reader(), "/api/x", READ)(options)),
+          next.make(() =>
+            readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+          ),
         );
       const later = (ms) => {
         next.later(ms);
@@ -442,6 +461,55 @@ test("KP-13: a look at what is kept never stands for its renewal, whichever of t
       const down = await page(DOWN, { now });
       assert.ok(down?.n >= 3, `${says}: ${JSON.stringify(down)}`);
     }
+});
+
+test("KP-14: an answer a page can take before its renewal is written once, and not again while it is recent", async (t) => {
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300 };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
+  const next = site();
+  let n = 0;
+  const make = (options) =>
+    withApi(
+      () => Response.json({ n: ++n }),
+      () =>
+        next.make(() =>
+          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+        ),
+    );
+  const later = (ms) => {
+    next.later(ms);
+    t.mock.timers.tick(ms);
+  };
+  assert.deepEqual(await make(), { n: 1 });
+  assert.equal(next.store.size, 1, "one copy");
+  later(299_000);
+  assert.deepEqual(await make(), { n: 1 });
+  assert.equal(next.written.length, 1);
+  later(2_000);
+  assert.deepEqual(await make(), { n: 2 });
+  assert.equal(next.written.length, 2);
+  // Made for the first time since a publication: what is kept, at once, and its renewal for the next making.
+  later(400_000);
+  assert.deepEqual(await make({ now: true }), { n: 2 });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(await make(), { n: 3 });
+  assert.deepEqual([next.store.size, next.written.length], [1, 3]);
+});
+
+test("KP-14: a store that fails or says nothing leaves the page its own read", async () => {
+  const broken = {
+    get: () => Promise.reject(new Error("store")),
+    set: () => Promise.reject(new Error("store")),
+  };
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600 };
+  await withApi(
+    () => Response.json({ n: 1 }),
+    async () =>
+      assert.deepEqual(
+        await readBeside(reader({ store: broken }), "/api/x", READ)(),
+        { n: 1 },
+      ),
+  );
 });
 
 test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {

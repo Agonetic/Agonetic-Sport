@@ -31,12 +31,14 @@ import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
+import { comingMatchResources, comingUntil } from "./coming-match.js";
 import {
   KEPT_GRACE_MS,
   madeBefore,
   pageReader,
   pageReads,
   readBeside,
+  within,
 } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
 import { shownUntil } from "./shown-until.js";
@@ -375,6 +377,11 @@ export async function prepareEntityBootstrap(
   const optimisticSeason = requestedSeason || currentSeason(new Date(now));
   const { read: readJson, madeAt } = pageReads(fetchJson, now);
   const started = performance.now();
+  // The page is given up at its deadline: it is made before, without what can go without.
+  const leftMs = () =>
+    effectiveTimeout > 0
+      ? effectiveTimeout - MARGIN_MS - (performance.now() - started)
+      : Infinity;
   try {
     const made = await runWithDeadline(
       async (budget) => {
@@ -405,15 +412,29 @@ export async function prepareEntityBootstrap(
           // Over, all that its first view draws: the page is whole before its code.
           const whole = matchPagePath(manifest, match);
           const page =
-            whole && (await readBeside(fetchJson, whole, MATCH_PAGE_READ)());
+            whole &&
+            (await within(
+              readBeside(fetchJson, whole, MATCH_PAGE_READ)(),
+              leftMs(),
+            ));
+          const kickoff = comingUntil(match, now);
+          const coming = kickoff
+            ? await comingMatchResources(fetchJson, manifest, match, leftMs())
+            : {};
           const resources = {
             // The details of the match's own season and of those after it (services/bootstrap-manifest.js).
             manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
             [matchResourceKey(manifest, "summary", id)]: match,
             ...matchPageResources(manifest, { id }, page?.data?.parts),
+            ...coming,
           };
           return {
             resources,
+            ...(kickoff && {
+              resourceUntil: Object.fromEntries(
+                Object.keys(coming).map((key) => [key, kickoff]),
+              ),
+            }),
             state: {
               page: ENTITY_PAGE.match,
               season: seo.season || season || manifest.defaultSeason,
@@ -687,13 +708,7 @@ export async function prepareEntityBootstrap(
                 data: summarySource,
                 now,
                 again: await again,
-                // The page is given up at its deadline: it is made before, without this.
-                ...(effectiveTimeout > 0 && {
-                  leftMs:
-                    effectiveTimeout -
-                    MARGIN_MS -
-                    (performance.now() - started),
-                }),
+                leftMs: leftMs(),
               })
             : null;
         const firstKey = clubFirstKey(season, id);

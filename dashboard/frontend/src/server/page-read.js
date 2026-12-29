@@ -46,6 +46,20 @@ export function finishAfterPage(read) {
   }
 }
 
+/** What `work` gives, or null when it fails or takes more than `ms`: it then ends behind the page, for its next making. */
+export async function within(work, ms) {
+  const quiet = work.catch(() => null);
+  let timer;
+  const late = new Promise((resolve) => {
+    // A timer takes no longer delay, and fires at once instead.
+    timer = setTimeout(resolve, Math.min(Math.max(0, ms), 60_000), null);
+  });
+  const value = await Promise.race([quiet, late]);
+  clearTimeout(timer);
+  if (value === null) finishAfterPage(quiet);
+  return value;
+}
+
 /**
  * Reads `path` with `fetchJson` (pageReader) beside the page's own reads, `budgetMs` long at most. The page waits for it
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),

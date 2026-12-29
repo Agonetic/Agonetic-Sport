@@ -15,7 +15,7 @@ import {
   teamRows,
 } from "../services/club-scout.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
-import { finishAfterPage, readBeside } from "./page-read.js";
+import { readBeside, within } from "./page-read.js";
 import { shownUntil } from "./shown-until.js";
 
 // The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`, an hour old at most: a match
@@ -138,14 +138,9 @@ export function clubFirstReader(fetchJson, season) {
   return async ({ leftMs = Infinity, again, ...asked }) => {
     const europe =
       asked.season === season ? early : readEurope(fetchJson, asked.season);
-    const work = made({ ...asked, again, europe, fetchJson }).catch(() => null);
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, Math.min(WAIT_MS, leftMs)), null);
-    });
-    const first = await Promise.race([work, late]);
-    clearTimeout(timer);
-    if (!first) finishAfterPage(work);
-    return first;
+    return within(
+      made({ ...asked, again, europe, fetchJson }),
+      Math.min(WAIT_MS, leftMs),
+    );
   };
 }

@@ -296,3 +296,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - `/offres`: « remove this line », the one under the table's titles. The titles that stay in view while scrolling have no line either.
 - `/compte`, « Supprimer mon compte » opened: « c'est degeulasse comme design », the prompt stuck to its field in a red frame. No frame, no label: the field says what to type, the two answers are beside it (under it on a phone), and the red comes once the word is typed.
 - « wtf is this page remove it and automatialy redirect to home page »: the page « Votre compte est supprimé. » is gone, a deleted account lands on the home page.
+
+# The old name leaves AWS (29 December 2026, `claude/statarena-aws`)
+
+- Hugo: « il faut changer dans aws tout les statarena, c'est plus possible ». Nothing in service carried it: two labels, the AWS profile of the Mac, and five files of the backend.
+- The profile is now `agonetic`, in every command of the docs and in `scripts/agent/read-source`. The calculation runs written before keep the old mark in `agg.calc_runs`.
+- Left as they are: the history in `infra/aws/README.md` (names of deleted resources), the audits, and the site's own keys in the browser (`statarena.theme`…), where a plain rename would lose what visitors chose.

@@ -9,7 +9,7 @@ Three CloudFormation stacks, one per block of the backend, plus the live stack (
 | `vega-v2-api` | `api.yaml` | the read API Lambda (Node 24 ARM, `backend/api`), its signed Function URL and its own CloudFront distribution; the distribution also serves the image copies at `data/*` from the media bucket (origin access control, bucket policy limited to this distribution) and `api/ops/*`, the status page's read, uncached |
 | `vega-v2-waf` (us-east-1) | `waf.yaml` | the distribution's web ACL: per-address request limits, counting or blocking (VI-35, below) |
 
-Account 361769570630, region us-east-2, AWS CLI profile `statarena`, default VPC `vpc-08e400afa07fc1812` and its three subnets. The subnets route to an internet gateway: the worker gets a public IP for outbound HTTPS (sources, ECR, logs) and no inbound port; no NAT gateway is needed. The database is not publicly accessible: only the worker and API security groups reach it on 5432.
+Account 361769570630, region us-east-2, AWS CLI profile `agonetic`, default VPC `vpc-08e400afa07fc1812` and its three subnets. The subnets route to an internet gateway: the worker gets a public IP for outbound HTTPS (sources, ECR, logs) and no inbound port; no NAT gateway is needed. The database is not publicly accessible: only the worker and API security groups reach it on 5432.
 
 ## Database roles
 
@@ -41,11 +41,11 @@ Account 361769570630, region us-east-2, AWS CLI profile `statarena`, default VPC
 ### One-time setup (commands to run, each changes AWS or GitHub)
 
 ```sh
-aws login --profile statarena
+aws login --profile agonetic
 ```
 
 ```sh
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-deploy-roles --template-file infra/aws/deploy-roles.yaml --capabilities CAPABILITY_NAMED_IAM
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-deploy-roles --template-file infra/aws/deploy-roles.yaml --capabilities CAPABILITY_NAMED_IAM
 ```
 
 First, before any Deploy: the roles, and the bucket of the Deploy's state (`vega-v2-deploy-state-<account>-us-east-2`, Takeover and first install below). Nothing else of the setup needs a Deploy first: the commands below run on a fresh account as on a deployed one.
@@ -53,7 +53,7 @@ First, before any Deploy: the roles, and the bucket of the Deploy's state (`vega
 The database size of the doc (« Volume » : 4 GB once measured; on 2026-11-09 the 1 GB instance ran out of memory twice with the archives and the backfill), set once by the account owner, then kept by every deploy:
 
 ```bash
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-database --template-file infra/aws/database.yaml --parameter-overrides InstanceClass=db.t4g.medium --no-fail-on-empty-changeset
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-database --template-file infra/aws/database.yaml --parameter-overrides InstanceClass=db.t4g.medium --no-fail-on-empty-changeset
 ```
 
 ```sh
@@ -65,7 +65,7 @@ gh api -X PUT repos/Agonetic/Vega-Sport/environments/v2-production
 It also creates `vega-v2-pilot`, assumable only by the **Isolated pilot** workflow run from `main` (`refs/heads/main`), which reads `/vega/v2/pitchapi-pilot-key` and nothing else (FAILURE_MODES_OPTIMISATIONS.md, GH194). That parameter is the pilot's own PitchAPI key, with its own quota if the provider's plan gives one, never a copy of the worker's `/vega/v2/pitchapi-key`; without it the pilot stops before any provider call. The owner creates it once and deploys this stack (the Deploy workflow cannot), from the Mac:
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --name /vega/v2/pitchapi-pilot-key --type SecureString --value file://<file holding the pilot key>
+aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/pitchapi-pilot-key --type SecureString --value file://<file holding the pilot key>
 ```
 
 Delete that file once the parameter is written. Until this stack is deployed, the role in AWS keeps its trust of every `claude/v2-*` branch and its read of the worker's key, though no workflow of this repository asks for it any more.
@@ -90,21 +90,21 @@ Phase 1, the boundary on every role (once, the owner, in this order):
 4. check (read-only). No role of the four stacks lacks the boundary: this prints nothing.
 
    ```sh
-   for r in $(aws iam list-roles --profile statarena --query "Roles[?starts_with(RoleName,'vega-v2-api-')||starts_with(RoleName,'vega-v2-worker-')||starts_with(RoleName,'vega-v2-live-')||starts_with(RoleName,'vega-v2-account-')].RoleName" --output text); do
-     [ "$(aws iam get-role --profile statarena --role-name "$r" --query Role.PermissionsBoundary.PermissionsBoundaryArn --output text)" = arn:aws:iam::361769570630:policy/vega-v2-workload-boundary ] || echo "$r"
+   for r in $(aws iam list-roles --profile agonetic --query "Roles[?starts_with(RoleName,'vega-v2-api-')||starts_with(RoleName,'vega-v2-worker-')||starts_with(RoleName,'vega-v2-live-')||starts_with(RoleName,'vega-v2-account-')].RoleName" --output text); do
+     [ "$(aws iam get-role --profile agonetic --role-name "$r" --query Role.PermissionsBoundary.PermissionsBoundaryArn --output text)" = arn:aws:iam::361769570630:policy/vega-v2-workload-boundary ] || echo "$r"
    done
    ```
 
-   A role it prints belongs to a stack this Deploy did not update (the account API's while its switch is `off`), or to none of ours (`aws iam list-role-tags --role-name <role>`, the stacks' resources): the first takes the boundary by hand, and its stack keeps it at its next update (`aws iam put-role-permissions-boundary --profile statarena --role-name <role> --permissions-boundary arn:aws:iam::361769570630:policy/vega-v2-workload-boundary`); the second is deleted, not kept. Then no workload is refused anything since the Deploy: the live ingestor (when `LIVE_PROVIDER` is set) and webhook, the worker's dispatch of the daily pass, PannaData's schedule (when enabled), the account front's calls to the store. Run it the next day, once the daily pass has run (its night window) and PannaData's sync (22:00 UTC): it prints the group names alone, and two zeros (or none) for the schedules' failed starts.
+   A role it prints belongs to a stack this Deploy did not update (the account API's while its switch is `off`), or to none of ours (`aws iam list-role-tags --role-name <role>`, the stacks' resources): the first takes the boundary by hand, and its stack keeps it at its next update (`aws iam put-role-permissions-boundary --profile agonetic --role-name <role> --permissions-boundary arn:aws:iam::361769570630:policy/vega-v2-workload-boundary`); the second is deleted, not kept. Then no workload is refused anything since the Deploy: the live ingestor (when `LIVE_PROVIDER` is set) and webhook, the worker's dispatch of the daily pass, PannaData's schedule (when enabled), the account front's calls to the store. Run it the next day, once the daily pass has run (its night window) and PannaData's sync (22:00 UTC): it prints the group names alone, and two zeros (or none) for the schedules' failed starts.
 
    ```sh
    since=$(( ($(date +%s) - 26 * 3600) * 1000 ))
    for g in /ecs/vega-v2-live /aws/lambda/vega-v2-live-webhook /aws/lambda/vega-v2-live-read /ecs/vega-v2-worker /aws/lambda/vega-v2-account-front /aws/lambda/vega-v2-account-store /aws/lambda/vega-v2-api; do
      echo "== $g"
-     aws logs filter-log-events --profile statarena --region us-east-2 --log-group-name "$g" --start-time "$since" --filter-pattern '?AccessDenied ?AccessDeniedException ?"not authorized to perform"' --query 'events[].message' --output text
+     aws logs filter-log-events --profile agonetic --region us-east-2 --log-group-name "$g" --start-time "$since" --filter-pattern '?AccessDenied ?AccessDeniedException ?"not authorized to perform"' --query 'events[].message' --output text
    done
-   aws cloudwatch get-metric-statistics --profile statarena --region us-east-2 --namespace AWS/Scheduler --metric-name TargetErrorCount --dimensions Name=ScheduleGroup,Value=default --start-time $(( $(date +%s) - 26 * 3600 )) --end-time "$(date +%s)" --period 93600 --statistics Sum --query 'Datapoints[].Sum' --output text
-   aws cloudwatch get-metric-statistics --profile statarena --region us-east-2 --namespace AWS/Events --metric-name FailedInvocations --dimensions Name=RuleName,Value=vega-v2-panna-daily --start-time $(( $(date +%s) - 26 * 3600 )) --end-time "$(date +%s)" --period 93600 --statistics Sum --query 'Datapoints[].Sum' --output text
+   aws cloudwatch get-metric-statistics --profile agonetic --region us-east-2 --namespace AWS/Scheduler --metric-name TargetErrorCount --dimensions Name=ScheduleGroup,Value=default --start-time $(( $(date +%s) - 26 * 3600 )) --end-time "$(date +%s)" --period 93600 --statistics Sum --query 'Datapoints[].Sum' --output text
+   aws cloudwatch get-metric-statistics --profile agonetic --region us-east-2 --namespace AWS/Events --metric-name FailedInvocations --dimensions Name=RuleName,Value=vega-v2-panna-daily --start-time $(( $(date +%s) - 26 * 3600 )) --end-time "$(date +%s)" --period 93600 --statistics Sum --query 'Datapoints[].Sum' --output text
    ```
 
    Something refused: the workload needs a right the boundary lacks; add it to `WorkloadBoundary` and deploy this stack, and the workload's next run has it. Phase 2 follows only once this check prints nothing.
@@ -114,11 +114,11 @@ Phase 1, the boundary on every role (once, the owner, in this order):
 The owner deploys it once with his own credentials (the workflow's roles have no billing permission, and `deploy.sh` never touches it): a monthly cost budget of $150 (the steady-state estimate below is $90–105, backfill off) that mails at 50, 80 and 100 % of the actual spend and when the forecast passes 100 %, and Cost Anomaly Detection that mails once a day an anomaly of $10 or more. Changing `MonthlyBudget` alone updates in place (only recipient changes require raising `Revision`). Budgets without actions and anomaly detection are free. The address is a parameter, never in the repository. The account allows one services anomaly monitor, and Cost Explorer may have created one already: list it first, and pass its ARN if there is one.
 
 ```sh
-aws ce get-anomaly-monitors --profile statarena --query "AnomalyMonitors[?MonitorDimension=='SERVICE'].MonitorArn" --output text
+aws ce get-anomaly-monitors --profile agonetic --query "AnomalyMonitors[?MonitorDimension=='SERVICE'].MonitorArn" --output text
 ```
 
 ```sh
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-budget --template-file infra/aws/budget.yaml --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides AlertEmail=<address> AlertEmail2=<second address, empty if none> Revision=<number, see below> ExistingServiceMonitorArn=<ARN printed above, empty if none>
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-budget --template-file infra/aws/budget.yaml --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides AlertEmail=<address> AlertEmail2=<second address, empty if none> Revision=<number, see below> ExistingServiceMonitorArn=<ARN printed above, empty if none>
 ```
 
 Changing who receives the mails: a budget's notifications cannot be edited in place, and CloudFormation cannot replace a budget that keeps its name, so the name ends with a number (`vega-v2-monthly-<Revision>`). Run the command again with the new addresses and raise `Revision` by one (the template's default is 2; the budget created on 23 November 2026 is `vega-v2-monthly`, without a number): the budget is created again under the new name and the old one is deleted. Nothing is lost: the spend is read from the account. Without a new `Revision` the update fails and rolls back, and the recipients stay as they were.
@@ -139,7 +139,7 @@ In December 2026 the busiest day served 6.5 GB and 584 k requests. Each change i
 The owner deploys it once with his own credentials, after the live stack and the web ACL (the workflow's roles cannot change it, and `deploy.sh` never touches it). Do it first with `Mode=watch`, which only logs the figures (`aws logs tail /aws/lambda/vega-v2-guard --since 10m`), then again with `Mode=cut`:
 
 ```sh
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-guard --template-file infra/aws/guard.yaml --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides Mode=cut EventsApiId=<aws appsync list-apis, vega-v2-live> DistributionId=E2NNDNWK491L8W
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-guard --template-file infra/aws/guard.yaml --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides Mode=cut EventsApiId=<aws appsync list-apis, vega-v2-live> DistributionId=E2NNDNWK491L8W
 ```
 
 `Scale=3` multiplies every limit, for a day when many people are expected. To open a closed door at once, raise `Scale` the same way: the next run opens it.
@@ -149,7 +149,7 @@ aws cloudformation deploy --profile statarena --region us-east-2 --stack-name ve
 From a workstation:
 
 ```sh
-AWS_PROFILE=statarena PITCHAPI_API_KEY_FILE=<file holding the key> bash infra/aws/deploy.sh
+AWS_PROFILE=agonetic PITCHAPI_API_KEY_FILE=<file holding the key> bash infra/aws/deploy.sh
 ```
 
 Then, from GitHub: `gh workflow run "Deploy"` (`-f worker_desired_count=1` or `=0` sets the worker; the default, `keep`, keeps its count). The migration task's log line `migrations applied=N total=M logins=…` shows 63 migrations (65 with `V2_VECTOR=1`). The backfill is a second service, `vega-v2-backfill`, of one task or none: `BACKFILL_DESIRED_COUNT=1 bash infra/aws/deploy.sh` turns it on, `=0` turns it off, and a deploy without the variable keeps what it has. ECS starts its task again whenever it stops, on the image of the last deploy. It waits when its lane is empty and does not stop by itself: set it to 0 once `ops.collection_progress` shows history collected.
@@ -193,7 +193,7 @@ The Deploy workflow's `components` choice (environment `DEPLOY_COMPONENTS`, defa
 
 - `all`: the full backend Deploy above; records the deployed commits and SQL migration digest in `state.json`.
 - `api`: deploys only the read API (`vega-v2-waf`, `vega-v2-api`, `vega-v2-edge-logs`) and runs the read API checks (`verify-deploy.mjs --release`, `smoke-public-reads.mjs`, `smoke-favourites.mjs`), without setting up Docker Buildx, building the worker image, touching ECS, or running migrations. Refuses first install, unfinished full-Deploy state, non-API inputs (`IMPORT_ARCHIVES`, `WORKER_DESIRED_COUNT`, `BACKFILL_DESIRED_COUNT`), or a commit whose SQL migration files differ from the last full Deploy. Accepts `WAF_MODE`, `WAF_PROBES`, and `DeployGrants` 2 or 3.
-- `worker`: updates the worker and the backfill in their shared CloudFormation stack (`vega-v2-worker`). From a workstation, use `DEPLOY_COMPONENTS=worker AWS_PROFILE=statarena bash infra/aws/deploy.sh`. Worker mode uses the deployed worker and backfill counts. Full Deploy applies count changes together with the worker alarms.
+- `worker`: updates the worker and the backfill in their shared CloudFormation stack (`vega-v2-worker`). From a workstation, use `DEPLOY_COMPONENTS=worker AWS_PROFILE=agonetic bash infra/aws/deploy.sh`. Worker mode uses the deployed worker and backfill counts. Full Deploy applies count changes together with the worker alarms.
 - `alerts`: deploys only `vega-v2-alerts` and `vega-v2-alerts-edge` (skipping Docker Buildx and Bun setup), preserving the deployed worker, backfill, live, account, and Panna switches from the existing stacks. Refuses first install, unfinished full-Deploy state, and non-alert inputs (`WAF_MODE`, `WAF_PROBES`, `IMPORT_ARCHIVES`, `WORKER_DESIRED_COUNT`, `BACKFILL_DESIRED_COUNT`). Accepts `DeployGrants` 2 or 3.
 - `auto`: reads the per-component deployed commits from `state.json` and classifies the git diff (`infra/aws/deploy_components.py`). If only `api`, `worker`, or `alerts` changed, it runs that component alone; if no backend component changed, it exits cleanly without touching AWS (it deploys `api` when the checks of the read API in service have not passed); if migrations, shared infrastructure, multiple components, missing history, or an unfinished full Deploy are detected, it falls back safely to `all`.
 
@@ -215,7 +215,7 @@ One run deploys at a time: the one holding `s3://vega-v2-deploy-state-<account>-
 python3 infra/aws/deploy_state.py abandon --bucket vega-v2-deploy-state-361769570630-us-east-2 --holder '<the name the Deploy printed>' --reason '<what was checked>'
 ```
 
-(with the owner's credentials, `AWS_PROFILE=statarena`). It is refused for a GitHub run and for a run whose lock is in the lock directory of the machine it runs on (held: the run lives; free: the Deploy takes it over itself), and a Deploy never takes an attested run over while its lock is held where that Deploy runs. Before its first change, a run awaits each stack's operation in progress (`REVIEW_IN_PROGRESS`, a creating change set never executed, is none), deletes no change set, and settles the migrate task its state names.
+(with the owner's credentials, `AWS_PROFILE=agonetic`). It is refused for a GitHub run and for a run whose lock is in the lock directory of the machine it runs on (held: the run lives; free: the Deploy takes it over itself), and a Deploy never takes an attested run over while its lock is held where that Deploy runs. Before its first change, a run awaits each stack's operation in progress (`REVIEW_IN_PROGRESS`, a creating change set never executed, is none), deletes no change set, and settles the migrate task its state names.
 
 A migrate task is in the state before it is asked for (its token as `startedBy` and `clientToken`, the worker stack's exact `MigrationTaskDefinition`, the command, the security group) and until ECS says it stopped (up to six rounds of ten minutes, `MIGRATE_WAIT_ROUNDS`). A refusal of its very first request (`failures`, a rejected request) clears it. An answer never received leaves it, and so does a refusal after one (or of a later run's replay, an IAM refusal included): it proves nothing of the first request, which may have started a task. The next Deploy replays the same request (ECS returns the task it created, or creates it once) within an hour of its asking (`MIGRATE_REPLAY_WINDOW`). `DescribeTasks` answering `MISSING` within an hour of the task's ARN is a task not visible yet, awaited like a running one; later it is one ECS has forgotten (it keeps a stopped task an hour at least): with no migrate task running, its outcome is unknown and the run's own migrations reconcile the base's journal before any service starts. Past the window with no task listed under its token, nothing is guessed: the Deploy stops and names the owner's entry, once ECS is checked. ListTasks takes `startedBy` only as its sole filter (and lists running tasks then): the family's stopped tasks, then those of them under that token, else the task's log (`/ecs/vega-v2-worker`, stream `migrate/migrate/<task id>`, 30 days) once ECS has forgotten it:
 
@@ -280,7 +280,7 @@ Past its freshness an answer may still be served from the expired copy (AWS's do
 What a point of presence may hold after a correction or a release: the copy made before it, fresh until its `s-maxage` ends (60 s for most reads; 300 s for the profiles and similarities, the nations, the player form and Europe; 3600 s for `/api/status`, the World Cup archive, the archives' details and `/api/league-history`; a day for an `/api/assets` redirection), then expired within the windows above. An invalidation of the route's paths removes the distribution's copies sooner (the owner, from the Mac; here an archived season):
 
 ```sh
-aws cloudfront create-invalidation --profile statarena --paths '/api/league-history*' --distribution-id "$(aws cloudformation describe-stacks --profile statarena --region us-east-2 --stack-name vega-v2-api --query "Stacks[0].Outputs[?OutputKey=='DistributionId'].OutputValue" --output text)"
+aws cloudfront create-invalidation --profile agonetic --paths '/api/league-history*' --distribution-id "$(aws cloudformation describe-stacks --profile agonetic --region us-east-2 --stack-name vega-v2-api --query "Stacks[0].Outputs[?OutputKey=='DistributionId'].OutputValue" --output text)"
 ```
 
 An invalidation never reaches a browser's own copy. Most answers say `max-age=0` (the browser asks again, through the distribution), but `/api/status` says `max-age=3600` and an `/api/assets` redirection `max-age=86400`: browsers keep those whatever the distribution holds (as before GH145, which changes the distribution only). A change they must show sooner needs another address (a path, or a query parameter the site sends). When a kept copy is revalidated, a 304 depends on the route's validator: one that hashes the built body (`catalog-v1`, `support-v1`, `profile-v1`, `nations-v1`, `player-form-v1`, `worldcup-v1`, `archive-details-v1`, `match-display-`, `match-lineups-`) confirms only the same bytes; `/api/league-history`'s names the release; one made of a data version alone (`core-v3`, `compact-v2`, `versioned-`, `archive-v3`, `search-v4`, `match-v1`, `players-profile-`) can confirm a body of a former shape after a release, unless the release changes the version string it hashes (as `manifestShape` does) or the paths are invalidated.
@@ -413,7 +413,7 @@ Cost: $5 a month for the web ACL, $1 per active rule (6 in `Mode=Block`, 8 with 
 After the first deploy, `import-test.sh` loads one complete league season through the backfill task and one archive season through the archive task, then reads them back through the read API (match families, season loader, clubs, standings, power rankings, archive):
 
 ```bash
-AWS_PROFILE=statarena bash infra/aws/import-test.sh
+AWS_PROFILE=agonetic bash infra/aws/import-test.sh
 ```
 
 Defaults: Ligue 1 (`LEAGUE=l_3FJFUl`), 2025/2026 (`SEASON=2025`), archive `ARCHIVE_SEASON=2019/2020`. With PitchAPI's free plan at one call every 0.5 s, a 306-match season (13 families each) takes about 40 minutes. The worker service computes the aggregates and, within a day, the levels, similarities and power rankings of the backfilled season (it now runs once for a season never computed). It writes only to `vega-football-db-postgres`.
@@ -423,12 +423,12 @@ Defaults: Ligue 1 (`LEAGUE=l_3FJFUl`), 2025/2026 (`SEASON=2025`), archive `ARCHI
 Migration 179 creates `pg_stat_statements` in `vega_v2` (the module is preloaded since the base was created) and the view `ops.statement_stats`: per normalized statement, the login that ran it, its command, calls, rows, times and blocks, never its text; the owner reads it, no login of the code does. The group (`database.yaml`) records the statements inside the functions, never a role's DDL, and keeps bound values and rows' values (`DETAIL`) out of the log; all of it applies without a restart (`shared_preload_libraries` is unchanged, no `auto_explain`). The migrate task sets the logins' passwords as verifiers computed by libpq, never in clear text. Performance Insights keeps 7 days (free, Database Insights standard); the PostgreSQL log goes to `/aws/rds/instance/vega-football-db-postgres/postgresql`, 14 days (FAILURE_MODES_OPTIMISATIONS.md, GH171). After the Deploy that carries them, from the Mac:
 
 ```sh
-aws rds describe-db-instances --profile statarena --region us-east-2 --db-instance-identifier vega-football-db-postgres \
+aws rds describe-db-instances --profile agonetic --region us-east-2 --db-instance-identifier vega-football-db-postgres \
   --query 'DBInstances[0].{insights:PerformanceInsightsEnabled,retention:PerformanceInsightsRetentionPeriod,mode:DatabaseInsightsMode,logs:EnabledCloudwatchLogsExports,group:DBParameterGroups[0].ParameterApplyStatus}'
-aws rds describe-db-parameters --profile statarena --region us-east-2 --source user \
-  --db-parameter-group-name "$(aws rds describe-db-instances --profile statarena --region us-east-2 --db-instance-identifier vega-football-db-postgres --query 'DBInstances[0].DBParameterGroups[0].DBParameterGroupName' --output text)" \
+aws rds describe-db-parameters --profile agonetic --region us-east-2 --source user \
+  --db-parameter-group-name "$(aws rds describe-db-instances --profile agonetic --region us-east-2 --db-instance-identifier vega-football-db-postgres --query 'DBInstances[0].DBParameterGroups[0].DBParameterGroupName' --output text)" \
   --query "Parameters[].[ParameterName,ParameterValue,ApplyType]" --output table
-aws logs describe-log-groups --profile statarena --region us-east-2 --log-group-name-prefix /aws/rds/instance/vega-football-db-postgres --query 'logGroups[].[logGroupName,retentionInDays]'
+aws logs describe-log-groups --profile agonetic --region us-east-2 --log-group-name-prefix /aws/rds/instance/vega-football-db-postgres --query 'logGroups[].[logGroupName,retentionInDays]'
 ```
 
 Expected: insights `true`, retention 7, mode `standard`, logs `["postgresql"]`, group `in-sync` (a `pending-reboot` would mean a static parameter changed: none does); the group's values as `database.yaml` writes them; the log group at 14 days. The heaviest statements, as the owner, in `vega_v2`: `SELECT login, command, calls, total_ms, mean_ms, shared_blks_read FROM ops.statement_stats ORDER BY total_ms DESC LIMIT 20;` (a statement's text, when needed, by its `queryid` in `pg_stat_statements`).
@@ -438,10 +438,10 @@ Expected: insights `true`, retention 7, mode `standard`, logs `["postgresql"]`, 
 Stack `vega-v2-edge-logs` (`edge-logs.yaml`, us-east-1, step 8b): CloudFront's standard logging v2 into the log group `vega-v2-api-access` (14 days). The function `vega-v2-api-family` (`api.yaml`, viewer request, on every behaviour but `data/*`) writes each request's family in `viewer-request-log-data`: its route with each identifier written `id` (`read.player`, `matches.id.summary`), `other` for any other path; it changes nothing of the request. A record holds the family, the behaviour, the method, the status, the three result types, the times and the bytes: never an address, a path, a query, a cookie, an agent, a referer, a request id or a country. The cache by family over a window (hits, refresh hits, misses, errors, shares of the GET and HEAD answers below 400, bytes, p50 and p95; the probe `health`, `ops.status`, `media`, `other` and `unlogged` apart):
 
 ```sh
-AWS_PROFILE=statarena node infra/aws/edge-cache-report.mjs --live --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z
+AWS_PROFILE=agonetic node infra/aws/edge-cache-report.mjs --live --from 2026-11-27T00:00:00Z --to 2026-12-04T00:00:00Z
 ```
 
-It runs the saved queries `vega-v2/api-cache-by-family`, `vega-v2/api-latency-by-family`, `vega-v2/api-latency-other` and `vega-v2/api-latency-media` (CloudWatch Logs Insights, us-east-1); `--records <file>` folds records exported as JSON lines the same way, with the same families (`data/*` is `media`; a record the function did not label, `-`, is `unlogged`; a value outside the function's form is `other`; all three apart). The window is `[--from, --to)` in milliseconds both ways: `--live` asks Logs Insights for the whole seconds that cover it and filters each query on `toMillis(@timestamp)`; a record without the family field is read `-` (`coalesce`). The next route of #137 / #145 (a lighter validator, a longer edge time) is chosen from real counts: the origin's 24-hour count of revalidations already named `/api/matchdays` (FAILURE_MODES_OPTIMISATIONS.md GH137M); these counts by family can name the next ones over whatever window suffices (a week is one possibility, not a condition). A longer edge time also needs the route's freshness to be established. Check after the Deploy: `aws logs describe-deliveries --region us-east-1 --profile statarena` (the delivery of source `vega-v2-api-access`, its fields) and the group's first records (`aws logs tail vega-v2-api-access --region us-east-1 --profile statarena --since 10m`).
+It runs the saved queries `vega-v2/api-cache-by-family`, `vega-v2/api-latency-by-family`, `vega-v2/api-latency-other` and `vega-v2/api-latency-media` (CloudWatch Logs Insights, us-east-1); `--records <file>` folds records exported as JSON lines the same way, with the same families (`data/*` is `media`; a record the function did not label, `-`, is `unlogged`; a value outside the function's form is `other`; all three apart). The window is `[--from, --to)` in milliseconds both ways: `--live` asks Logs Insights for the whole seconds that cover it and filters each query on `toMillis(@timestamp)`; a record without the family field is read `-` (`coalesce`). The next route of #137 / #145 (a lighter validator, a longer edge time) is chosen from real counts: the origin's 24-hour count of revalidations already named `/api/matchdays` (FAILURE_MODES_OPTIMISATIONS.md GH137M); these counts by family can name the next ones over whatever window suffices (a week is one possibility, not a condition). A longer edge time also needs the route's freshness to be established. Check after the Deploy: `aws logs describe-deliveries --region us-east-1 --profile agonetic` (the delivery of source `vega-v2-api-access`, its fields) and the group's first records (`aws logs tail vega-v2-api-access --region us-east-1 --profile agonetic --since 10m`).
 
 ## Alerts
 
@@ -543,11 +543,11 @@ For a manual rehearsal, override the task with `--mode sync --native-identity --
 After rollout, check the deployed EventBridge target, then verify both alarm states against the real scheduled result. Run `--mode identity-verify` against the original baseline. Keep the seal and investigate any regression before retrying. Data recovery can coincide with a continuing identity incident.
 
 ```sh
-aws logs filter-log-events --profile statarena --region us-east-2 \
+aws logs filter-log-events --profile agonetic --region us-east-2 \
   --log-group-name /ecs/vega-v2-worker --log-stream-name-prefix panna-sync/ \
   --start-time "$(python3 -c 'import time; print(int((time.time() - 48*3600)*1000))')" \
   --filter-pattern '{ $.event = "scheduled_sync_complete" }' --query 'events[].message'
-aws cloudwatch describe-alarms --profile statarena --region us-east-2 \
+aws cloudwatch describe-alarms --profile agonetic --region us-east-2 \
   --alarm-name-prefix vega-v2-panna-sync- --query 'MetricAlarms[].[AlarmName,StateValue,StateReason]'
 ```
 
@@ -556,7 +556,7 @@ aws cloudwatch describe-alarms --profile statarena --region us-east-2 \
 Never in the repository: the SSM parameter `/vega/v2/alert-email` (us-east-2), set once by the account owner: one address, or two separated by a comma (two people run the service; a third is not subscribed and the deploy says so). Without it the deploy logs `alerts: no SSM parameter /vega/v2/alert-email` and goes on; the alarms still change state in CloudWatch.
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --name /vega/v2/alert-email --type String --overwrite --value '<address>[,<second address>]'
+aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/alert-email --type String --overwrite --value '<address>[,<second address>]'
 ```
 
 The next deploy subscribes each address to both topics: AWS sends each address two e-mails « AWS Notification - Subscription Confirmation », one per region; nothing is delivered to an address until it has followed each of its links. Check: `aws sns list-subscriptions-by-topic --region us-east-2 --topic-arn arn:aws:sns:us-east-2:361769570630:vega-v2-alerts` (and `us-east-1`): `PendingConfirmation` until then. Changing an address replaces its subscriptions (two new confirmations for that address); adding the second one leaves the first one's alone.
@@ -564,14 +564,14 @@ The next deploy subscribes each address to both topics: AWS sends each address t
 ### Testing an alarm
 
 ```sh
-aws cloudwatch set-alarm-state --profile statarena --region us-east-2 --alarm-name vega-v2-api-5xx --state-value ALARM --state-reason "test"
+aws cloudwatch set-alarm-state --profile agonetic --region us-east-2 --alarm-name vega-v2-api-5xx --state-value ALARM --state-reason "test"
 ```
 
 The e-mail arrives within a minute; the alarm goes back to OK at its next evaluation (a second e-mail). `--region us-east-1` for `vega-v2-api-unreachable` and `vega-v2-api-edge-5xx`. A filter pattern is tried against a real line without changing anything:
 
 ```sh
-aws logs test-metric-filter --profile statarena --region us-east-2 \
-  --filter-pattern "$(aws logs describe-metric-filters --profile statarena --region us-east-2 --log-group-name /aws/lambda/vega-v2-api --query "metricFilters[?metricTransformations[0].metricName=='DatabaseRefused'].filterPattern" --output text)" \
+aws logs test-metric-filter --profile agonetic --region us-east-2 \
+  --filter-pattern "$(aws logs describe-metric-filters --profile agonetic --region us-east-2 --log-group-name /aws/lambda/vega-v2-api --query "metricFilters[?metricTransformations[0].metricName=='DatabaseRefused'].filterPattern" --output text)" \
   --log-event-messages "$(printf '2026-11-20T21:04:05.123Z\tid\tERROR\tread failed 53300 /api/health')"
 ```
 
@@ -612,12 +612,11 @@ The base (`vega-football-db-postgres`) was filled from the sources themselves; t
 - The site reads this API since 15:31 UTC. A first switch at 15:10 was put back six minutes later: the manifest said `storage: "aws-relational-v2"`, and the site turns its compact reads on for `"aws-relational"` only, so it loaded whole seasons page by page. The manifest now declares what the routes serve (`backend/api/src/routes/system.mjs`).
 - The scheduled workflows of the old path were disabled that day, then deleted from the repository with the old backend's code (Collect football, Build serving tables, Validate production, Inspect database schema, Vega v2 collection on the existing RDS, Verify ingestion).
 - The stack `statarena-backend` is deleted (the API function and its distribution `d317dq37z1tacb.cloudfront.net`).
-- `statarena-postgres` is deleted; its final snapshot is `statarena-final-20261110` (64 GB).
+- `statarena-postgres` is deleted; its final snapshot, `statarena-final-20261110` (64 GB), was deleted in its turn on 29 November 2026.
 - The old bucket `statarena-football-333rosky-70db6e5f` had `_migration/`, `data/_migration/`, `data/staging/`, `data/computed/` and `data/raw/` emptied that day; `data/sources/` (the old pipeline's provider responses and source files) stayed, for the archive import, until the bucket's deletion on 11 November (below).
 - The stack `statarena-backend-actions` is deleted; the GitHub OIDC provider it had created is kept (the deploy and pilot roles sign in through it).
 - The API and live functions take their packages from their own release bucket (`vega-v2-releases-…`); until the repository's clean-up of 10 November they took them from the old one (`statarena-backend-releases-…`).
 - The pinned archive sources the import reads (52 files) were copied into the release bucket on 11 November 2026, identical file for file; nothing of the stack read the old bucket after that (checked that day on the deployed stacks, task definitions, functions, parameters and roles), and the owner deleted it the same day with what was left in it: the old pipeline's raw provider responses and its ranking and matchday source files. No bucket of the old name is left.
-- Kept on purpose until the backfill has finished: the final snapshot `statarena-final-20261110`.
 - Not served yet: `/api/player-market-values` (the player page's value card answers "Données indisponibles").
 
 ## Cost (on-demand, us-east-2, before free tier; check in the AWS pricing calculator)
@@ -651,4 +650,4 @@ The base never goes back. If a migration was applied since that commit, the Depl
 
 The site is apart: Vercel's Instant Rollback puts one of its earlier deployments back in service. Later merges then stay out of service until one of their deployments is promoted.
 
-Each stack is independent. Setting `DesiredCount=0` stops the worker without data loss. Deleting `vega-v2-database` is refused while deletion protection is on, and leaves a final snapshot when it is off. There is no old path to go back to since 10 November 2026: its base exists only as the snapshot `statarena-final-20261110`.
+Each stack is independent. Setting `DesiredCount=0` stops the worker without data loss. Deleting `vega-v2-database` is refused while deletion protection is on, and leaves a final snapshot when it is off. There is no old path to go back to since 10 November 2026, and no copy of its base since 29 November 2026.

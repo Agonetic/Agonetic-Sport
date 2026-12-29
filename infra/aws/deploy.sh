@@ -2,8 +2,8 @@
 # Deploy the backend, from the repository root. The same steps run in
 # .github/workflows/deploy.yml (vega-v2-deploy role) and on a workstation:
 #
-#   aws login --profile statarena
-#   AWS_PROFILE=statarena PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
+#   aws login --profile agonetic
+#   AWS_PROFILE=agonetic PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
 #
 # Steps (FAILURE_MODES_OPTIMISATIONS.md GH157/GH158): the preflight (the account's, the roles' grants) and the Deploy's
 # own state (s3://<release bucket>/deploy/state.json, infra/aws/deploy_state.py: which run deploys, what it stopped);
@@ -427,8 +427,8 @@ PREREQUISITES
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
     case "$status" in
       ""|CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE|IMPORT_ROLLBACK_COMPLETE) ;;
-      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
-      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile statarena --region us-east-2 --stack-name vega-v2-account)") ;;
+      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
+      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile agonetic --region us-east-2 --stack-name vega-v2-account)") ;;
       *) problems+=("stack vega-v2-account is $status: CloudFormation cannot update it now (backend/account/DEPLOYMENT.md, section 3)") ;;
     esac
   fi

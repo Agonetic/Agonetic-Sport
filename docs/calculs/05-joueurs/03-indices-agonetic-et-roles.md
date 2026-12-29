@@ -55,4 +55,4 @@ Le « Potentiel » affiché à côté est une **donnée fictive** (badge « Donn
 
 ## Version
 
-Les indices et la similarité portent la version `statarena-descriptive-v1` (`SCOUTING_VERSION`) : ce sont des **descriptions** de la saison observée, pas des prédictions.
+Les indices et la similarité portent la version `vega-descriptive-v1` (`SCOUTING_VERSION`) : ce sont des **descriptions** de la saison observée, pas des prédictions.

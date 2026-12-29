@@ -180,14 +180,14 @@ En production, la base RDS est dans un VPC privé. Toutes les commandes ci-dessu
 ### Prérequis
 
 ```bash
-aws login --profile statarena
+aws login --profile agonetic
 ```
 
 ### Lancer n'importe quelle commande en surchargant uniquement `command`
 
 ```bash
 # Exemple : lister les 20 premiers clubs pending en prod
-TASK_ARN=$(AWS_PROFILE=statarena aws ecs run-task \
+TASK_ARN=$(AWS_PROFILE=agonetic aws ecs run-task \
   --region us-east-2 --cluster vega-v2 --launch-type FARGATE \
   --task-definition vega-v2-panna-sync \
   --network-configuration 'awsvpcConfiguration={subnets=[subnet-0233a9567335f56ce,subnet-0e72516f361932c15,subnet-04c9af303f55d9718],securityGroups=[sg-08098dc85ca063e42],assignPublicIp=ENABLED}' \
@@ -195,11 +195,11 @@ TASK_ARN=$(AWS_PROFILE=statarena aws ecs run-task \
   --query 'tasks[0].taskArn' --output text)
 
 # Attendre la fin de la tâche
-AWS_PROFILE=statarena aws ecs wait tasks-stopped --region us-east-2 --cluster vega-v2 --tasks "$TASK_ARN"
+AWS_PROFILE=agonetic aws ecs wait tasks-stopped --region us-east-2 --cluster vega-v2 --tasks "$TASK_ARN"
 
 # Lire la sortie JSON dans CloudWatch Logs
 TASK_ID="${TASK_ARN##*/}"
-AWS_PROFILE=statarena aws logs get-log-events \
+AWS_PROFILE=agonetic aws logs get-log-events \
   --region us-east-2 --log-group-name /ecs/vega-v2-worker \
   --log-stream-name "panna-sync/panna-sync/${TASK_ID}" \
   --query 'events[].message' --output text

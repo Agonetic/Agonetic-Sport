@@ -3,7 +3,7 @@
 # the backfill task, one archive season through the archive task, then the read API's
 # answers for both. Run after deploy.sh, from the repository root:
 #
-#   AWS_PROFILE=statarena bash infra/aws/import-test.sh
+#   AWS_PROFILE=agonetic bash infra/aws/import-test.sh
 #
 # Environment: LEAGUE (l_3FJFUl, Ligue 1), SEASON (2025, i.e. 2025/2026), ARCHIVE_SEASON
 # (2019/2020), ARCHIVE_SOURCES_BUCKET (read only; the stack's release bucket when unset).

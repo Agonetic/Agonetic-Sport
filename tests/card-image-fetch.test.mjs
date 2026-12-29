@@ -16,7 +16,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fetchCardImageDataUrl } from "../dashboard/frontend/src/server/safe-card-image.js";
 
-const sharp = createRequire(new URL("../dashboard/package.json", import.meta.url))("sharp");
+const fromFrontend = createRequire(new URL("../dashboard/frontend/package.json", import.meta.url));
+const sharp = fromFrontend("sharp");
+
+test("the card renderer owns its production image dependency", () => {
+  const { dependencies } = fromFrontend("./package.json");
+  assert.ok(dependencies.sharp, "the frontend imports Sharp directly");
+});
 const URL_OK = "https://dngp6kh9jx2bl.cloudfront.net/data/sources/a-0123456789abcdef01234567.webp";
 const CAP = 2_000_000;
 const CHUNK = 65_536;

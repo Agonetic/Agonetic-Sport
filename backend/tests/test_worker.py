@@ -130,7 +130,7 @@ class ConnectTest(unittest.TestCase):
     def test_remote_needs_tls_and_a_v2_database(self):
         for dsn in (
             "postgresql://u:p@db.example.com/vega_v2",
-            "postgresql://u:p@db.example.com/statarena?sslmode=require",
+            "postgresql://u:p@db.example.com/another_base?sslmode=require",
         ):
             with self.assertRaises(StoreError):
                 connect(dsn)

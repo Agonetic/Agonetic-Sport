@@ -317,3 +317,9 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - 500 free credits do not pay for the trial (448) and a daily reading for the site (420). The trial's answer already has Betclic, Winamax, Unibet and PMU: one reading now serves both, every other night, and three competitions are read beside it for the site alone. 31 credits a night, 496 a month at most, so the key must serve nothing else.
 - MLS and Brazil are no longer read: no room for them. League One, League Two, LaLiga2, Serie B and the 2. Bundesliga come with the trial.
 - The site's reading matched clubs by one name inside the other and lost 21 matches of 108, Lens – PSG among them. It now uses the trial's `designated`: 254 of 254 on the provider's list and the site's public names, 29 December.
+
+# The old name leaves AWS (29 December 2026, `claude/statarena-aws`)
+
+- Hugo: « il faut changer dans aws tout les statarena, c'est plus possible ». Nothing in service carried it: two labels, the AWS profile of the Mac, and five files of the backend.
+- The profile is now `agonetic`, in every command of the docs and in `scripts/agent/read-source`. The calculation runs written before keep the old mark in `agg.calc_runs`.
+- Left as they are: the history in `infra/aws/README.md` (names of deleted resources), the audits, and the site's own keys in the browser (`statarena.theme`…), where a plain rename would lose what visitors chose.

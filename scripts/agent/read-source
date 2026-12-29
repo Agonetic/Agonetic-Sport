@@ -4,7 +4,7 @@ Usage: scripts/agent/read-source open_matchday   (or one scope: vega:editorial_l
 import json, os, re, subprocess, sys, time
 
 if len(sys.argv) != 2 or not re.fullmatch(r"[a-z_]+(:[\w:/.-]+)?", sys.argv[1]): sys.exit(__doc__)
-AWS = ["aws", "--profile", os.environ.get("VEGA_AWS_PROFILE", "statarena"), "--region", "us-east-2", "--output", "json"]
+AWS = ["aws", "--profile", os.environ.get("VEGA_AWS_PROFILE", "agonetic"), "--region", "us-east-2", "--output", "json"]
 LOG = "/ecs/vega-v2-worker"
 def aws(*args, tries=3):
     for n in range(tries):

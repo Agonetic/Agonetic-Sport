@@ -136,7 +136,7 @@ roles updated from `main` after the merge, not before it from the branch.
 
 ## 3. What the owner does by hand, in this order
 
-From the Mac, in the repository's folder, AWS profile `statarena`, region `us-east-2`. Each
+From the Mac, in the repository's folder, AWS profile `agonetic`, region `us-east-2`. Each
 step can wait for the next; nothing happens to a Deploy until step 5.
 
 **1. After this work is merged into `main`**, update the roles from `main` (not from the branch:
@@ -145,12 +145,12 @@ would remove). This is how the roles stack is updated today (`infra/aws/README.m
 setup »):
 
 ```sh
-aws login --profile statarena
+aws login --profile agonetic
 git checkout main && git pull --ff-only
 grep -c "AccountGrants: {Value: '2'}" infra/aws/deploy-roles.yaml   # 1: this main holds the account's grants
-aws cloudformation deploy --profile statarena --region us-east-2 --stack-name vega-v2-deploy-roles \
+aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name vega-v2-deploy-roles \
   --template-file infra/aws/deploy-roles.yaml --capabilities CAPABILITY_NAMED_IAM
-aws cloudformation describe-stacks --profile statarena --region us-east-2 --stack-name vega-v2-deploy-roles \
+aws cloudformation describe-stacks --profile agonetic --region us-east-2 --stack-name vega-v2-deploy-roles \
   --query "Stacks[0].Outputs[?OutputKey=='AccountGrants'].OutputValue" --output text   # 2
 ```
 
@@ -164,17 +164,17 @@ launch.
 value as written):
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-auth-url \
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-auth-url \
   --value 'https://ep-steep-boat-bekuqo4w.neonauth.c-9.us-east-2.aws.neon.tech/neondb/auth'
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-project-id --value sweet-queen-11955006
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/neon-branch-id --value br-mute-bonus-be23014e
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/site-origins --value https://app.agonetic.com
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-project-id --value sweet-queen-11955006
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/neon-branch-id --value br-mute-bonus-be23014e
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/site-origins --value https://app.agonetic.com
 ```
 
 Check (an empty `InvalidParameters` means all four exist):
 
 ```sh
-aws ssm get-parameters --profile statarena --region us-east-2 \
+aws ssm get-parameters --profile agonetic --region us-east-2 \
   --names /vega/v2/neon-auth-url /vega/v2/neon-project-id /vega/v2/neon-branch-id /vega/v2/site-origins \
   --query '{found: Parameters[].[Name, Type, Value], InvalidParameters: InvalidParameters}'
 ```
@@ -185,7 +185,7 @@ the switch on creates them (step 2 of `deploy.sh`).
 **4. The switch, last:**
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/account-deploy --value on
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/account-deploy --value on
 ```
 
 **5. The Deploy** (GitHub, Actions, « Deploy », on `main`, as usual). Its log shows
@@ -200,7 +200,7 @@ is never on a command line; the next Deploy passes it to the stack:
 
 ```sh
 umask 077; pbpaste > /tmp/neon-api-key   # the key copied from the Neon console
-aws ssm put-parameter --profile statarena --region us-east-2 --type SecureString --name /vega/v2/neon-api-key \
+aws ssm put-parameter --profile agonetic --region us-east-2 --type SecureString --name /vega/v2/neon-api-key \
   --value file:///tmp/neon-api-key
 rm /tmp/neon-api-key
 ```
@@ -208,16 +208,16 @@ rm /tmp/neon-api-key
 **To pause the account** (every other Deploy goes on; nothing is deleted):
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --type String --name /vega/v2/account-deploy --overwrite --value off
+aws ssm put-parameter --profile agonetic --region us-east-2 --type String --name /vega/v2/account-deploy --overwrite --value off
 ```
 
 **If the first creation of the stack failed** (the preflight then reports `ROLLBACK_COMPLETE`):
 read why, delete it, and run the Deploy again:
 
 ```sh
-aws cloudformation describe-stack-events --profile statarena --region us-east-2 --stack-name vega-v2-account \
+aws cloudformation describe-stack-events --profile agonetic --region us-east-2 --stack-name vega-v2-account \
   --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceStatusReason]" --output text
-aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account
+aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account
 ```
 
 Concurrency: reserved today 32 (read API) + 10 (live); with 10 + 8 here, 60 of the account's 1000,
@@ -284,7 +284,7 @@ the gate gets the new key while the account API still signs with the old one: ev
 stacks can hold two keys (FAILURE_MODES.md, P10), but `deploy.sh` passes `k1` only.
 
 ```sh
-aws ssm put-parameter --profile statarena --region us-east-2 --name /vega/v2/paywall --type String --value on
+aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/paywall --type String --value on
 ```
 
 Check after the Deploy: `curl -i https://<ApiOrigin>/api/players/<id>/physical` answers `401 PASS_REQUIRED`;

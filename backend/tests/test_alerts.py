@@ -190,15 +190,15 @@ console.error = capture("ERROR");
 const failing = (code) => async () => { const e = new Error("refused"); e.code = code; throw e; };
 for (const code of ["53300", "57P03", "ECONNREFUSED", "57014"]) {
   const handle = createHandler({ read: failing(code), log: capture("RAW") });
-  await handle(new Request("https://statarena.invalid/api/health"));
+  await handle(new Request("https://agonetic.invalid/api/health"));
 }
 const slow = createHandler({ read: failing("57014"), log: capture("RAW") });
-await slow(new Request("https://statarena.invalid/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_aaaab1"));
+await slow(new Request("https://agonetic.invalid/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_aaaab1"));
 const ok = createHandler({ read: async () => [{ revision: "1", ready: true }], log: capture("RAW") });
-await ok(new Request("https://statarena.invalid/api/health"));
-await ok(new Request("https://statarena.invalid/api/nothing-here"));
+await ok(new Request("https://agonetic.invalid/api/health"));
+await ok(new Request("https://agonetic.invalid/api/nothing-here"));
 const empty = createHandler({ read: async () => [], log: capture("RAW") });
-await empty(new Request("https://statarena.invalid/api/matches/m_aaaaa1/summary"));
+await empty(new Request("https://agonetic.invalid/api/matches/m_aaaaa1/summary"));
 process.stdout.write(JSON.stringify(out));
 """
 

@@ -221,7 +221,7 @@ Le déploiement lit les variables GitHub `V2_LIVE_PROVIDER`, `V2_LIVE_EXPOSURE`,
 Pour l'arrêter en une minute, sans Deploy (et le reprendre avec `delete-item --key '{"match":{"S":"quota#utc#spare-off"}}'`) :
 
 ```bash
-AWS_PROFILE=statarena aws dynamodb put-item --region us-east-2 --table-name vega-v2-live-state --item '{"match":{"S":"quota#utc#spare-off"}}'
+AWS_PROFILE=agonetic aws dynamodb put-item --region us-east-2 --table-name vega-v2-live-state --item '{"match":{"S":"quota#utc#spare-off"}}'
 ```
 
 Rien n'est à vérifier avant de l'activer : sans quota de reste, sans réponse du fournisseur sur ce quota, après un refus ou avec un budget quotidien, le collecteur garde sa cadence ordinaire et le dit dans `outcome=score_pace`. À 25, un samedi chargé prend quelque 13 000 appels de plus.

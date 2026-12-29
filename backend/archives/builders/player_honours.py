@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
-USER_AGENT = "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)"
+USER_AGENT = "Agonetic/1.0 (https://github.com/Agonetic/Vega-Sport)"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
 SEASON = re.compile(r"\b(?:18|19|20)\d{2}(?:\s*[–—−/-]\s*(?:\d{4}|\d{2}))?\b")

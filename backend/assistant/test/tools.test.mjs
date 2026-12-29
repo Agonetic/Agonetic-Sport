@@ -241,7 +241,7 @@ test("the standings use the catalogue's exact key, projections the site's year p
         const input = { competition: "Ligue 1", saison: value };
         const table = await runTool("classement", input, context);
         assert.equal(asked.find((r) => r.path === "/api/standings")?.query.get("season"), native, JSON.stringify(table));
-        assert.deepEqual(table.value.tableaux.map((r) => [r.phase, r.nom, r.clubs[0].club]), [["apertura", "Groupe A", "Sud"], ["clausura", "Groupe A", "Nord"]]);
+        assert.deepEqual(table.value.tableaux.map((r) => [r.stage, r.nom, r.clubs[0].club]), [["apertura", "Groupe A", "Sud"], ["clausura", "Groupe A", "Nord"]]);
         const projection = await runTool("prevision_saison", input, context);
         assert.equal(asked.find((r) => r.path === "/api/forecasts/season")?.query.get("season"), canonical, JSON.stringify(projection));
         assert.ok(projection.ok);
@@ -446,4 +446,11 @@ test("the pre-match record includes head-to-heads on later pages", async () => {
   const { value } = await run("match", { match: "m_aaaaa3" }, { instead });
   assert.equal(value.confrontations.joues, 101);
   assert.equal(value.confrontations.derniers.length, 5);
+});
+
+test("a known club remains identified when its selected season is empty", async () => {
+  const { ok, value } = await run("fiche_club", { club: "t_aaaaa2", saison: "2025/26" });
+  assert.equal(ok, true);
+  assert.equal(value.nom, "Lyon");
+  assert.match(value.remarque, /Aucun match.*2025\/2026/);
 });

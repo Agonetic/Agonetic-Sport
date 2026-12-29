@@ -41,18 +41,18 @@ for (const delayed of [false, true]) {
     try {
       if (!delayed) await ready;
       assert.deepEqual([one.value, told], ["mb", []], "React cannot erase typing on its first draw");
-      p.pass(60);
+      await React.act(async () => p.pass(60));
       if (delayed) {
         assert.deepEqual([one.value, told, p.waiting()], ["mb", [], 1]);
         suspended = false;
-        release();
+        await React.act(async () => release());
         await ready;
       }
       // React is attached now. Only the fixture clock can fire another pending replay.
-      for (let turn = 0; turn < 3 && p.waiting(); turn++) p.pass(60);
+      for (let turn = 0; turn < 3 && p.waiting(); turn++) await React.act(async () => p.pass(60));
       assert.deepEqual([one.value, told, p.waiting()], ["mb", ["mb"], 0]);
-      type(p, one, "mba");
-      p.pass(60_000);
+      await React.act(async () => type(p, one, "mba"));
+      await React.act(async () => p.pass(60_000));
       assert.deepEqual([one.value, told], ["mba", ["mb", "mba"]], "a live field keeps handling new letters");
       assert.deepEqual(react.errors, []);
       one.value = "";

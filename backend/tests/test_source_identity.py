@@ -496,6 +496,17 @@ class SourceIdentityTest(unittest.TestCase):
         with self.db.transaction():
             self.assertEqual(identity.run(self.db, None, "teams", NOW), (0, 7))
 
+    def test_archive_club_forms_and_transliterated_letters(self):
+        with self.db.transaction(force_rollback=True):
+            for i, (name, archive) in enumerate((("Bodø", "Bodo FC"), ("Preußen", "Preussen FC"), ("Nordsjælland", "Nordsjaelland FC"))):
+                self.db.execute("INSERT INTO core.teams(id, name) VALUES (%s, %s), (%s, %s)", (301 + i, name, 311 + i, archive))
+                self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                                 VALUES ('team', 'pitchapi', %s, %s), ('team', 'vega', %s, %s)""",
+                                (f"t_xyz00{i}", 301 + i, f"archive:europe:{archive.lower()}", 311 + i))
+            identity.run(self.db, None, "teams", NOW)
+            self.assertEqual(self.db.execute("SELECT id, merged_into FROM core.teams WHERE id BETWEEN 311 AND 313 ORDER BY id").fetchall(),
+                             [(311, 301), (312, 302), (313, 303)])
+
     def test_national_teams_come_from_the_world_cup(self):
         x = self.db.execute
         x("INSERT INTO core.teams(id, name) VALUES (60, 'Atlantis'), (61, 'Lemuria')")

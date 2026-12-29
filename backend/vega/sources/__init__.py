@@ -33,10 +33,14 @@ _TRANSLITERATE = str.maketrans({
 })
 
 
+def fold(name):
+    """The same transliteration for comparisons of whole names, individual words and initials."""
+    return unicodedata.normalize("NFKD", (name or "").translate(_TRANSLITERATE)).encode("ascii", "ignore").decode().lower()
+
+
 def normalize(name):
     """Comparison form of a name: ASCII, lower case, letters and digits only."""
-    folded = unicodedata.normalize("NFKD", (name or "").translate(_TRANSLITERATE)).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]", "", folded)
+    return re.sub(r"[^a-z0-9]", "", fold(name))
 
 
 def adapters():

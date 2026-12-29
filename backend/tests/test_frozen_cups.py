@@ -280,6 +280,16 @@ class Rows(Base):
         self.assertEqual(self.read(renamed([*PLAYED, *third])), [])
         self.assertEqual(self.shown(), expected)
 
+    def test_same_fixture_after_source_transliterates_a_club(self):
+        old = ("2027-01-21", "Nordsjælland", "Bodø", None, "3")
+        new = (old[0], "Nordsjaelland", "Bodo", None, "3")
+        self.read([*FIRST, *SECOND, old])
+        key = self.stored(*old)
+        self.read([*FIRST, *SECOND, new])
+        self.assertIn(old, self.shown())
+        self.assertEqual(self.stored(*old), key)
+        self.again([*FIRST, *SECOND, new])
+
     def test_02_two_clubs_of_one_word_keep_their_matches(self):
         others = [("2026-11-06", "Bristol City", "Cambridge City", (1, 0), "1"), ("2026-11-07", "Sheffield Utd", "Oldham Boro", (2, 1), "1")]
         games = [*FIRST, *SECOND, *others]
@@ -484,6 +494,30 @@ class Opta(Base):
         self.assertEqual(self.read([*FIRST, *SECOND]), [])
         self.assertEqual(self.reported(), [[("4700001", None), ("4700002", opta)], [(opta, "4700002", False)], [(opta, 2)]])
 
+    def test_report_and_its_game_beat_a_link_without_a_report(self):
+        own = self.stored(*FIRST[1])
+        opta = self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
+        self.report(own)
+        self.db.execute("""INSERT INTO ops.provider_games(game_key, competition_code, season_year, played_on, home_club,
+                          away_club, home_score, away_score, minutes, shoot_out, match_id)
+                          VALUES ('4700002', 'SFA', 2026, '2026-11-07', '11', '12', 0, 2, 90, false, %s)""", (opta,))
+        self.assertEqual(self.read([*FIRST, *SECOND]), [])
+        expected = [[("4700001", opta), ("4700002", None)], [(opta, "4700001", True)], [(opta, 2)]]
+        self.assertEqual(self.reported(), expected)
+        self.again([*FIRST, *SECOND])
+        self.assertEqual(self.reported(), expected)
+
+    def test_repair_a_report_orphaned_by_an_earlier_redirect(self):
+        from vega import match_reports
+        own = self.stored(*FIRST[1])
+        opta = self.beside(FIRST[1], "Accrington Stanley FC", "Wycombe Wanderers Football", (0, 2))
+        self.report(own)
+        self.assertEqual(self.read([*FIRST, *SECOND]), [])
+        self.db.execute("UPDATE ops.provider_games SET match_id = NULL WHERE game_key = '4700001'")
+        for _ in range(2):
+            match_reports.follow(self.db)
+            self.assertEqual(self.reported(), [[("4700001", opta)], [(opta, "4700001", True)], [(opta, 2)]])
+
     def test_21_a_report_holds_a_match_withdrawn_alone(self):
         coming = self.stored(*SECOND[0])
         self.report(coming)
@@ -533,6 +567,17 @@ class Opta(Base):
         self.assertEqual(self.shown(), sorted(games))
         self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", own), opta)
         self.again(games)
+
+    def test_initials_alone_do_not_join_matches_on_adjacent_days(self):
+        game = ("2026-11-09", "NEC", "TEC", (0, 4), "1")
+        games = [*FIRST, *SECOND, game]
+        self.read(games)
+        old = self.stored(*game)
+        new = self.beside(("2026-11-10",), "Northern East Club", "Town East College", game[3])
+        for _ in range(2):
+            self.read(games)
+            self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE id = ANY(%s)", [old, new]), 2)
+            self.assertIsNone(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id = %s", old))
 
     def test_25_a_note_about_the_row_that_leaves(self):
         """PitchAPI has the same two clubs within a day: the row is noted (identity.duplicates), and the note is about that row alone."""

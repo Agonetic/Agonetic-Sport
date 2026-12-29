@@ -243,6 +243,23 @@ def _dated_backfill(args):
     return 0 if result["remaining"] >= 0 and result["status"] == expected else 1
 
 
+def _can_settle_fixtures(result, *, native, reep):
+    """Only a successful full calendar can retire rows. A degraded import
+    may still publish its health marker, but never perform this repair."""
+    if (not isinstance(result, dict) or result.get("status") != "ok" or result.get("errors") != 0
+            or result.get("assets_processed", 0) + result.get("assets_skipped", 0) <= 0
+            or result.get("calendar_ready") is not True):
+        return False
+    if native:
+        return (result.get("identity_source") == "native" and result.get("identity_status") == "ok"
+                and result.get("reep_status") == "disabled"
+                and native_health_status(result.get("identity_evidence") or {}) == "ok")
+    if reep:
+        return (result.get("identity_source") == "reep" and result.get("identity_status") == "ok"
+                and result.get("reep_status") == "ok" and get_last_reep_load_state().get("status") == "ok")
+    return result.get("identity_source") == "disabled" and result.get("identity_status", "disabled") == "disabled"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Native PannaData (blocs A+B+C+D) sync into Agonetic RDS.")
     parser.add_argument(
@@ -1142,7 +1159,8 @@ def main(argv=None) -> int:
                 native_identity=args.native_identity,
                 replay_squads=args.replay_squads,
             )
-            if args.mode == "sync" and not (args.dry_run or only) and isinstance(result, dict) and result.get("status") != "locked":
+            if (args.mode == "sync" and not (args.dry_run or only or args.replay_squads)
+                    and _can_settle_fixtures(result, native=args.native_identity, reep=eff_with_reep)):
                 # The clubs first: their matches held twice go with them. The players last: two rows of one match hide their numbers.
                 club_doubles.after_import(conn, sync_calc_conn, result)
                 fixture_doubles.after_import(conn, sync_calc_conn, result)

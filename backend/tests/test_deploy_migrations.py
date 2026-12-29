@@ -279,7 +279,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 287 records why the Opta keys of two removed cup ties are gone (-- vega:online).
          "287_replaced_ties_recorded.sql",
          # 288 makes the ones 286 only wrote down due once (-- vega:online).
-         "288_missing_match_data_asked_late.sql"]
+         "288_missing_match_data_asked_late.sql",
+         "289_merge_recovery.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

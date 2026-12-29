@@ -331,6 +331,38 @@ class PastTable(Archive):
         self.assertEqual(self.table(self.edition)[self.clubs[0]], self.late[self.clubs[0]])
 
 
+class SourceMerges(Base):
+    def test_source_merges_resume_under_split_roles_without_purging_history(self):
+        from vega.panna import ownership
+        from vega.sources import identity
+
+        old = self.league("Incomplete", 2021)
+        live = self.league("Spring", 2025)
+        first = self.club("One", openfootball="One")
+        second = self.club("Two", pitchapi="t_twotea")
+        replacement = self.club("One FC", pitchapi="t_onefcx")
+        self.match(old, first, second, date(2021, 3, 5), (1, 0), "opta")
+        self.match(live, first, second, date(2025, 3, 5), (1, 0), "opta")
+        self.x("""INSERT INTO agg.standings(competition_season_id,team_id,played,points)
+                  VALUES (%s,%s,30,40),(%s,%s,30,44),(%s,%s,1,3),(%s,%s,1,0)""",
+               old, first, old, second, live, first, live, second)
+        def pending():
+            return self.x("SELECT competition_season_id,revision FROM ops.dirty_scopes WHERE scope_kind='competition_season'").fetchall()
+
+        with self.roles() as calc:
+            with self.db.transaction():
+                identity.merge_teams(self.db, [(first, replacement, "openfootball", "One")], identity.team_columns(self.db, [first]))
+            self.assertEqual(pending(), [])
+            with patch.object(ownership, "_load_agg_table_pks", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                identity.finish_team_merges(self.db, calc)
+            self.assertEqual(pending(), [(live, 1)])
+            identity.finish_team_merges(self.db, calc)
+            identity.finish_team_merges(self.db, calc)
+            self.assertEqual(pending(), [(live, 1)])
+        self.assertEqual(self.table(old), {replacement: (30, 40), second: (30, 44)})
+        self.assertEqual(self.table(live), {replacement: (1, 3), second: (1, 0)})
+
+
 class Nightly(Rovers):
     """CD-10 to CD-12: the night's own command."""
 
@@ -341,7 +373,7 @@ class Nightly(Rovers):
     def run_cli(self, *argv):
         from vega.panna import __main__ as cli
         out = io.StringIO()
-        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1}):
+        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True}):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
         lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]

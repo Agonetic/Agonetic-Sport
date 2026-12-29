@@ -46,18 +46,32 @@ export function finishAfterPage(read) {
   }
 }
 
+/** What `work` gives, or null when it fails or takes more than `ms`: it then ends behind the page, for its next making. */
+export async function within(work, ms) {
+  const quiet = work.catch(() => null);
+  let timer;
+  const late = new Promise((resolve) => {
+    // A timer takes no longer delay, and fires at once instead.
+    timer = setTimeout(resolve, Math.min(Math.max(0, ms), 60_000), null);
+  });
+  const value = await Promise.race([quiet, late]);
+  clearTimeout(timer);
+  if (value === null) finishAfterPage(quiet);
+  return value;
+}
+
 /**
  * Reads `path` with `fetchJson` (pageReader) beside the page's own reads, `budgetMs` long at most. The page waits for it
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),
  * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
  * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
- * answer is kept for the next making of the page. `revalidate`: as pageReader. `onBare`: called when nothing is kept, before
- * the page waits for the API. `now`, given to the function returned: what is kept is used without waiting for the API.
+ * answer is kept for the next making of the page. `revalidate`: as pageReader. `now`, given to the function returned:
+ * what is kept is used without waiting for the API.
  */
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate, onBare },
+  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate },
 ) {
   let answer, readAt;
   const read = fetchJson(path, {
@@ -80,10 +94,7 @@ export function readBeside(
     if (!now) await Promise.race([read, late]);
     if (answer !== undefined) return answer;
     const last = await kept;
-    if (last === undefined) {
-      onBare?.();
-      await Promise.race([read, tooLate]);
-    }
+    if (last === undefined) await Promise.race([read, tooLate]);
     if (answer !== undefined) return answer;
     finishAfterPage(read);
     return last;

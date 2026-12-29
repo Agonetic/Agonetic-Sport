@@ -69,7 +69,7 @@ import { ACTION_MIN_MINUTES } from "../services/player-actions.js";
 import { MIN_HALF_MINUTES } from "../services/player-halves.js";
 import { chartTokens } from "./PlayerScoutCharts.jsx";
 import scout from "./PlayerScout.module.css";
-import { nationalFlagCode } from "../services/national-flags.js";
+import { profilesOfLevel, profileTeam } from "../services/player-cohort.js";
 import MessiGoats from "./MessiGoats.jsx";
 import {
   isWomensClub,
@@ -156,27 +156,6 @@ const STAT_MODE_KEYS = [
   ["per90", "player.mode.per90"],
   ["perMatch", "player.mode.perMatch"],
 ];
-
-function profileTeam(rows, teams, season, includeSelection = false) {
-  const minutes = new Map();
-  for (const row of rows)
-    if (row.teamId)
-      minutes.set(
-        row.teamId,
-        (minutes.get(row.teamId) || 0) + (row.minutes || 0),
-      );
-  const known = new Map((teams || []).map((item) => [item.id, item]));
-  let selection = null;
-  for (const [teamId] of [...minutes].sort((a, b) => b[1] - a[1])) {
-    const info = known.get(teamId);
-    const name = info?.name || rows.find((row) => row.teamId === teamId)?.team;
-    if (!name) continue;
-    const team = { id: teamId, name, imageUrl: info?.imageUrl };
-    if (!nationalFlagCode(name, season)) return team;
-    if (includeSelection) selection ||= team;
-  }
-  return selection;
-}
 
 /** The player's page (§ 87, piste B): « ← Joueurs » and the bar of choices on the title's line, the head card across
  *  the page (no identity column any more), then the tabbed analysis; the tiles and the honours go to the overview. */
@@ -284,6 +263,7 @@ export default function PlayerSeasonProfile({
   scopeRows,
   profiles: allProfiles,
   comparisonsReady: cohortReady = true,
+  first,
   onNeedComparisons,
   onCohortHints,
   radarComparison,
@@ -466,6 +446,9 @@ export default function PlayerSeasonProfile({
         : null,
     [level, europe, team],
   );
+  const levelOut = europe.status === "ready" && !levelPeers;
+  // Until the levels are read, the page's HTML says whether his club has one (server/player-first.js).
+  const brought = Boolean(first) && europe.status === "loading";
   const apart = isWomensClub(europe.value, team?.id);
   // GH #394 SP-7: narrow server cohort query to the active minTotalMinutes & levelPeers clubs
   // on COHORT_VIEWS only (Projection needs every Top 7 club, not just levelPeers).
@@ -501,14 +484,7 @@ export default function PlayerSeasonProfile({
     waitingLevel,
   ]);
   const scopedProfiles = useMemo(
-    () =>
-      levelPeers
-        ? profiles.filter(
-            (peer) =>
-              peer.id === profile.id ||
-              (peer.teamIds || []).some((teamId) => levelPeers.ids.has(teamId)),
-          )
-        : profiles,
+    () => profilesOfLevel(profiles, levelPeers, profile.id),
     [profiles, levelPeers, profile.id],
   );
   const cohorts = useMemo(
@@ -649,6 +625,7 @@ export default function PlayerSeasonProfile({
       profile={profile}
       cohorts={cohorts}
       ready={comparisonsReady}
+      first={level ? first : null}
       season={f.season}
       matches={f.data?.matches}
       fixtures={f.data?.fixtures}
@@ -797,8 +774,8 @@ export default function PlayerSeasonProfile({
               <PlayerLevelGroup
                 level={level}
                 onLevel={setLevel}
-                outside={europe.status === "ready" && !levelPeers}
-                state={level ? europe : { status: "ready" }}
+                outside={brought ? first.outside : levelOut}
+                state={level && !brought ? europe : { status: "ready" }}
               />
             )}
             {cohortView && view !== "overview" && (

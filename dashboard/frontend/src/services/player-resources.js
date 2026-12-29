@@ -2,6 +2,9 @@
 export const playerRecordKey = (id) => `player-record:${id}`;
 export const playerLevelKey = (season, id) =>
   `power-ranking:player:${season || "none"}:${id || "none"}`;
+/** His ranks among the players of his position, as the page's first view shows them (server/player-first.js). */
+export const playerFirstKey = (season, id) =>
+  `player-first:${season || "none"}:${id || "none"}`;
 
 export const normalizePlayerLevel = (p) =>
   p

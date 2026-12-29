@@ -290,7 +290,7 @@ test("CP-3: a late or refused read gives today's page, in time", async () => {
     for (const answer of [null, () => new Promise(() => {})]) {
       const start = performance.now();
       const bootstrap = await made({ [path]: answer });
-      assert.ok(performance.now() - start < 900, path);
+      assert.ok(performance.now() - start < 1600, path);
       assert.equal(bootstrap.resources[FIRST], undefined, path);
       const html = draw(site(later(bootstrap, HOUR)));
       assert.match(html, /team-skeleton-tabs/);
@@ -418,9 +418,15 @@ const visit = (read) =>
     clubFirstReader,
   });
 
-test("CP-16: a visitor does not wait for what nobody has read, and it is read behind the page", async (t) => {
+test("CP-16: a visitor waits for what nobody has read, 1.2 s at most, and a later read ends behind the page", async (t) => {
+  const soon = slowApi(false);
+  const first = within(t, 1000, () => visit(soon.read));
+  setImmediate(soon.free);
+  assert.equal((await first)?.resources[FIRST]?.self.record.matches, 5);
+
   const { read, free, ended } = slowApi(false);
-  const bootstrap = await within(t, 50, () => visit(read));
+  assert.equal(await within(t, 1100, () => visit(read)), undefined);
+  const bootstrap = await within(t, 1300, () => visit(read));
   assert.equal(bootstrap?.entityReady.id, CLUB);
   assert.equal(bootstrap.resources[FIRST], undefined);
   assert.deepEqual(ended, []);
@@ -434,7 +440,7 @@ test("CP-17: what is kept is used at once, however late the API", async (t) => {
   assert.equal(bootstrap?.resources[FIRST]?.self.record.matches, 5);
 });
 
-test("CP-18: only a page made again by the same publication of the site waits for the API", async (t) => {
+test("CP-18: only a page made again by the same publication of the site prefers the API to what is kept", async (t) => {
   const { madeBefore } = site(null)("server/page-read.js");
   const held = new Set();
   const keep = (read, key) => async () => {

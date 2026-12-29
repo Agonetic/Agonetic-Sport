@@ -108,6 +108,72 @@ test("a late goal and its winning chance arrive together, without showing the fu
   assert.match(shown(), /<b>100<\/b>/);
 });
 
+test("a shot in the summary has no result label until a miss or save is known", () => {
+  const { rows } = shotReview({ ...fixture, shots: [
+    attempt(10, "first_half", { isGoal: false, type: undefined, isOnTarget: null }),
+    attempt(15, "first_half", { isGoal: false, type: "Miss", isOnTarget: null }),
+    attempt(25, "first_half", { isGoal: false, type: undefined, isOnTarget: null, xgot: 0.42 }),
+  ] });
+  assert.deepEqual(rows.map((r) => [r.outcome, r.onTarget]), [["—", null], ["home.shotOff", false], ["home.shotSaved", true]]);
+});
+
+test("a summary before the shots and events arrive keeps missing replay figures separate from measured zeroes", async (t) => {
+  const { board } = pages(t, { events: null });
+  const page = await board({ ...fixture, shots: [
+    attempt(10, "first_half"),
+    attempt(20, "first_half", { isGoal: false, type: undefined, x: undefined, y: undefined, isOnTarget: undefined }),
+    attempt(30, "first_half", { isGoal: false, type: "Miss", x: 74, isOnTarget: false }),
+    attempt(50, "second_half", { teamId: "Away", playerId: "other", isGoal: false, type: "Miss", x: 76, isOnTarget: false }),
+  ] });
+  const totals = () => props(page, "SoFar").totals;
+  assert.deepEqual([totals().home.shots, totals().home.box, totals().home.framed, totals().home.cards], [3, null, null, null]);
+  assert.deepEqual([totals().away.shots, totals().away.box, totals().away.framed, totals().away.cards], [1, 0, 0, null]);
+  assert.doesNotMatch(render(page.find(byName("SoFar"))), /NaN|undefined|null/);
+  await React.act(async () => props(page, "Controls").head.go(15));
+  assert.deepEqual([totals().home.box, totals().home.framed], [1, 1]);
+});
+
+test("the replay keeps an explicit inside-box decision when the shot map has no coordinates", async (t) => {
+  const { board } = pages(t);
+  const { normalizeShots } = tree({})("components/MatchSections.jsx");
+  const shots = normalizeShots({ periods: [{ period: "FirstHalf", shots: [
+    { id: "1", minute: 9, team_id: "Home", player: { id }, is_inside_box: true, is_goal: true, event_type: "Goal" },
+    { id: "2", minute: 12, team_id: "Home", player: { id }, is_inside_box: false, is_blocked: true, event_type: "AttemptSaved" },
+  ] }] });
+  const page = await board({ ...fixture, shots });
+  const { box, framed, cards } = props(page, "SoFar").totals.home;
+  assert.deepEqual([box, framed, cards], [1, 1, 0]);
+});
+
+test("an unknown shot target does not become an off-target attempt in the scouting percentage", async (t) => {
+  const { scout } = pages(t);
+  const page = await scout({ ...fixture, shots: [
+    attempt(11, "first_half"),
+    attempt(23, "first_half", { isGoal: false, type: undefined, isOnTarget: null }),
+  ] });
+  const finishing = render(page.find(byName("Finishing")));
+  assert.doesNotMatch(finishing, /1\/1 |50\s*%|undefined|NaN|null/);
+  assert.match(finishing, /1\/– /);
+});
+
+test("a card or change with no known team does not go on the home side", async (t) => {
+  const { board } = pages(t, { events: [
+    { ...goal, event_type: "yellowcard", team_id: "Unknown" },
+    { ...goal, event_type: "substitution", team_id: null },
+    { ...goal, event_type: "redcard", team_id: "Away" },
+  ] });
+  const page = await board(fixture);
+  const { home, away } = props(page, "SoFar").totals;
+  assert.deepEqual([home.cards, away.cards], [0, 1]);
+  assert.deepEqual(props(page, "Controls").moments.map((m) => m.side), ["away"]);
+});
+
+test("an empty event list without event coverage does not report a card count", async (t) => {
+  const { board } = pages(t);
+  const page = await board({ ...fixture, coverage: { events: false } });
+  assert.equal(props(page, "SoFar").totals.home.cards, null);
+});
+
 test("the board does not turn unmeasured shots into zero xG", async (t) => {
   const { board } = pages(t);
   const page = await board({ ...fixture, shots: [attempt(22, "first_half", { xg: null })] });

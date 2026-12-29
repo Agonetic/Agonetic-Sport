@@ -425,6 +425,12 @@ const profileOf = (shots, away = false) => scout.shotProfile([row({ shots, away 
 const shotsBy = (side) => Object.fromEntries(Object.entries(side).map(([key, bucket]) => [key, bucket.shots]));
 const BUCKETS = { open: 2, fastBreak: 1, corner: 1, setPiece: 2, freeKick: 1, penalty: 1 };
 
+test("incomplete shot maps distinguish an unknown outcome from a confirmed miss or save", () => {
+  const points = profileOf([null, "AttemptSaved", "Miss"].map((type) =>
+    attempt(CLUB, "RegularPlay", 0.4, { isOnTarget: null, type }))).mapFor;
+  assert.deepEqual(points.map((p) => p.outcome), [null, "saved", "off"]);
+});
+
 test("the shot profile reads both spellings of every situation alike (FM-S1)", () => {
   const normalized = profileOf(everyCode(NORMALIZED)), provider = profileOf(everyCode(PROVIDER));
   assert.deepEqual(normalized, provider);

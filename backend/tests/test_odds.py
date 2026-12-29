@@ -3,6 +3,7 @@ responses: reading them, naming the match, keeping the latest and the opening pr
 model's private reading (262), which the site must never show."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sys
@@ -173,7 +174,8 @@ class OddsTest(OddsFixture, unittest.TestCase):
                              ("/v4/sports/soccer_france_ligue_one/odds/", ["eu"], ["h2h,totals"], ["2026-11-15T08:00:00Z"]))
             self.assertEqual(headers, {"x-api-key": "secret-key"})
             self.assertNotIn("secret-key", url.geturl())  # an address may be logged
-            [(match, season, _, *prices, fetched)] = table("core.market_odds")
+            [(match, season, _, *prices, fetched, edition, home_team, away_team, kickoff, updated)] = table("core.market_odds")
+            self.assertEqual((edition, home_team, away_team, kickoff, updated), (30, 3, 4, datetime(2026, 11, 21, 16, tzinfo=timezone.utc), None))
             self.assertEqual((match, season, fetched), (501, 2026, NOW))
             self.assertEqual([round(p, 2) for p in prices], [2.0, 3.5, 3.6, 1, 2.5, 1.8, 2.0, 1])
             # Nothing the night after; two nights later the row is replaced, its goals included when nobody quotes them any more.
@@ -181,7 +183,7 @@ class OddsTest(OddsFixture, unittest.TestCase):
             sent[0]["bookmakers"][0]["markets"].pop()
             sent[0]["bookmakers"][0]["markets"][0]["outcomes"][0]["price"] = 1.9
             read(NOW + timedelta(hours=44))
-            [(*_, home, _, _, _, line, over, under, books, _)] = table("core.market_odds")
+            [(home, line, over, under, books)] = self.db.execute("SELECT home, goals_line, goals_over, goals_under, goals_bookmakers FROM core.market_odds")
             self.assertEqual((round(home, 2), line, over, under, books), (1.9, None, None, None, 0))
             # An answer that is not one costs its league the night, never the other leagues nor the sources after them.
             kept = table("core.market_odds")
@@ -215,7 +217,8 @@ class OddsTest(OddsFixture, unittest.TestCase):
             "soccer_france_ligue_one": [books("ESTAC Troyes", "Le Havre AC", ("betclic_fr", "Betclic (FR)", 2.0, 3.4, 3.5), ("winamax_fr", "Winamax (FR)", 1.95, 3.35, 3.6),
                                               ("pinnacle", "Pinnacle", 2.1, 3.5, 3.7)),
                                         event("e9", "Monaco", "Lille", "2026-11-22T20:00:00Z", [("betclic_fr", "Betclic (FR)", 2.1, 3.3, 3.2)])],  # no such match
-            "soccer_belgium_first_div": [event("e2", "Club Brugge", "Genk", "2026-11-21T19:45:00Z", [("netbet_fr", "NetBet", 1.7, 3.8, 4.5)])],
+            "soccer_belgium_first_div": [{**event("e2", "Club Brugge", "Genk", "2026-11-21T19:45:00Z", [("netbet_fr", "NetBet", 1.7, 3.8, 4.5)]),
+                                          "sport_key": "soccer_belgium_first_div"}],
         }
         asked = []
 
@@ -370,6 +373,159 @@ class BillingTest(OddsFixture, unittest.TestCase):
         with self.db.transaction(force_rollback=True):
             self.nightly()
         self.assertEqual(self.attempts, [])
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
+class SnapshotTest(OddsFixture, unittest.TestCase):
+    scope = "market:soccer_france_ligue_one"
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"V2_ODDS_API_KEY": "example", "V2_ODDS_SHOWN": "true"}))
+        self.db.execute("DELETE FROM ops.source_runs WHERE source='oddsapi'")
+        self.db.execute("DELETE FROM core.match_odds")
+        self.db.execute("DELETE FROM core.market_odds")
+        self.db.execute("""UPDATE core.matches SET home_team_id=1, away_team_id=2, status='not_started',
+                           kickoff_at='2026-11-20T19:45Z' WHERE id=500""")
+
+    def quote(self, *, home="Troyes", away="Le Havre", price=2.0, kickoff="2026-11-20T19:45Z", key="betclic_fr"):
+        return event("a", home, away, kickoff, [(key, "Betclic (FR)", price, 3.25, 4.0)])
+
+    def read(self, answer, now=NOW):
+        get = answer if callable(answer) else lambda url, headers: answer
+        result = sources.run_due(self.db, get, now, names={"oddsapi"}, scopes={self.scope: timedelta(0)})
+        return result[("oddsapi", self.scope)]
+
+    def visible(self):
+        return self.db.execute("""SELECT bookmaker, home, first_home FROM api.match_odds WHERE match_key=500 ORDER BY 1""").fetchall()
+
+    def model(self):
+        return self.db.execute("SELECT home, bookmakers FROM core.market_odds WHERE match_id=500").fetchall()
+
+    def test_require_the_right_league_both_clubs_and_a_unique_event(self):
+        for bad in ([self.quote(away="Lille")], [self.quote(home="Lens")], [self.quote(home="Troyes U19")],
+                    [self.quote(home="Troyes Women")], [self.quote(home="Troyes B")], [self.quote(home="Troyesville")],
+                    [{**self.quote(), "sport_key": "soccer_epl"}], [self.quote(), {**self.quote(price=2.5), "id": "b"}]):
+            with self.subTest(home=bad[0]["home_team"], away=bad[0]["away_team"], count=len(bad), league=bad[0]["sport_key"]):
+                self.db.execute("DELETE FROM core.match_odds")
+                self.db.execute("DELETE FROM core.market_odds")
+                self.read(bad)
+                self.assertEqual((self.visible(), self.model()), ([], []))
+        self.assertEqual(self.read([self.quote()]), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2, 2)])
+        self.assertEqual(self.model(), [(2, 1)])
+
+    def test_owner_and_update_are_the_result_markets_not_the_label_or_another_market(self):
+        body = self.quote(key="winamax_fr")
+        body["bookmakers"][0]["markets"][0]["last_update"] = "2026-11-15T07:15Z"
+        self.assertEqual(self.read([body]), "ok")
+        self.assertEqual(self.db.execute("SELECT title, updated_at FROM api.match_odds WHERE match_key=500").fetchone(),
+                         ("Winamax", NOW - timedelta(minutes=45)))
+
+    def test_the_same_provider_event_cannot_quote_two_fixtures(self):
+        body = [self.quote(), self.quote(home="Lens", away="Nice", kickoff="2026-11-21T16:00Z")]
+        self.read(body)
+        self.assertFalse(self.db.execute("SELECT match_key FROM api.match_odds").fetchall())
+        self.assertFalse(self.db.execute("SELECT match_id FROM core.market_odds").fetchall())
+
+    def test_a_city_alone_cannot_reassign_odds_to_a_different_club(self):
+        x = self.db.execute
+        x("UPDATE core.teams SET name='Manchester City' WHERE id=1")
+        try:
+            self.read([self.quote(home="Manchester United")])
+            self.assertEqual((self.visible(), self.model()), ([], []))
+        finally:
+            x("UPDATE core.teams SET name='Troyes' WHERE id=1")
+
+    def test_a_league_club_with_no_upcoming_games_still_owns_its_name(self):
+        x = self.db.execute
+        x("INSERT INTO core.teams(id, name, country_code) VALUES (19, 'Troyes Athletic', 'FRA')")
+        x("INSERT INTO core.team_seasons(team_id, competition_season_id) VALUES (19, 30)")
+        try:
+            self.read([self.quote(home="Troyes Athletic")])
+            self.assertEqual((self.visible(), self.model()), ([], []))
+        finally:
+            x("DELETE FROM core.team_seasons WHERE team_id=19")
+            x("DELETE FROM core.teams WHERE id=19")
+
+    def test_only_unambiguous_pre_match_prices_contribute_to_either_reading(self):
+        good = self.quote()
+        correct = good["bookmakers"][0]
+        books = good["bookmakers"]
+        books.append({**correct, "key": "netbet_fr", "last_update": "2026-11-16T00:00Z"})
+        books.append({**correct, "key": "winamax_fr", "last_update": "2026-11-15T07:10"})
+        books += [self.quote(key="pmu_fr", price=p)["bookmakers"][0] for p in (1.25, 3.25)]
+        market = correct["markets"][0]
+        books.append({**correct, "key": "unibet_fr", "markets": [{**market, "outcomes": [*market["outcomes"], {"name": "Draw", "price": 7}]}]})
+        books.append({**correct, "key": "other", "markets": [{**market, "last_update": "2026-11-16T00:00Z"}]})
+        books += [self.quote(key=str(index), price=p)["bookmakers"][0] for index, p in enumerate((float("inf"), 1e100, 1.000000001))]
+        self.assertEqual(self.read([good]), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2, 2)])
+        self.assertEqual(self.model(), [(2, 1)])
+
+    def test_bad_kickoffs_do_not_hide_an_independent_valid_event(self):
+        invalid = self.quote(kickoff="2026-11-20T19:45")
+        self.assertEqual(self.read([{**invalid, "id": "bad"}, self.quote()]), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2, 2)])
+
+    def test_the_source_is_read_at_receipt_not_at_the_scheduled_start_of_the_job(self):
+        get = http.json_getter(retries=0)
+        response = Mock(status=200, headers={})
+        response.read.return_value = json.dumps([self.quote()]).encode()
+        with patch.object(get.pool, "request", return_value=response), patch.object(odds, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 11, 20, 19, 46, tzinfo=timezone.utc)
+            self.assertEqual(self.read(get), "ok")
+        self.assertEqual((self.visible(), self.model()), ([], []))
+
+    def test_every_newer_snapshot_supersedes_the_previous_eligible_books_only(self):
+        first = self.quote()
+        first["bookmakers"].append(self.quote(key="winamax_fr")["bookmakers"][0])
+        self.assertEqual(self.read([first]), "ok")
+        self.assertEqual(len(self.visible()), 2)
+        second = self.quote(price=2.5)
+        second["bookmakers"][0]["last_update"] = "2026-11-15T08:30Z"
+        self.assertEqual(self.read([second], NOW + timedelta(hours=1)), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2)])
+        self.assertEqual(self.read([self.quote(price=3.0)], NOW + timedelta(hours=2)), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2)])
+        self.assertEqual(self.model(), [(2.5, 1)])
+        self.assertEqual(self.read([self.quote(key="pinnacle")], NOW + timedelta(hours=3)), "ok")
+        self.assertEqual(self.visible(), [])
+        third = self.quote(price=3.5, key="winamax_fr")
+        third["bookmakers"][0]["last_update"] = "2026-11-15T11:30Z"
+        self.assertEqual(self.read([third], NOW + timedelta(hours=4)), "ok")
+        self.assertEqual(self.visible(), [("winamax_fr", 3.5, 2)])
+
+    def test_out_of_order_league_response_cannot_rewind_prices_or_the_schedule(self):
+        later = NOW + timedelta(hours=1)
+
+        def delayed(url, headers):
+            self.assertEqual(self.read([self.quote(price=2.5)], later), "ok")
+            return [self.quote()]
+
+        self.read(delayed)
+        self.assertEqual((self.visible(), self.model()), ([("betclic_fr", 2.5, 2.5)], [(2.5, 1)]))
+        self.assertEqual(self.db.execute("SELECT last_success_at FROM ops.source_runs WHERE source='oddsapi'").fetchone(), (later,))
+
+    def test_reassignment_and_rescheduling_hide_prior_prices_and_reset_the_opening(self):
+        self.assertEqual(self.read([self.quote()]), "ok")
+        self.assertTrue(self.visible())
+        self.db.execute("UPDATE core.matches SET status='postponed' WHERE id=500")
+        self.assertEqual(self.visible(), [])
+        self.db.execute("UPDATE core.matches SET status='not_started', home_team_id=3 WHERE id=500")
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.read([self.quote(home="Lens", price=2.5)], NOW + timedelta(hours=1)), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2.5, 2.5)])
+        self.db.execute("UPDATE core.matches SET kickoff_at = kickoff_at + interval '30 minutes' WHERE id=500")
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.read([self.quote(home="Lens", price=3, kickoff="2026-11-20T20:15Z")], NOW + timedelta(hours=2)), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 3, 3)])
+
+    def test_unverified_legacy_rows_are_not_claimed_by_a_new_fixture(self):
+        self.db.execute("""INSERT INTO core.match_odds(season_id, match_id, bookmaker, title, home, draw, away, first_home, first_draw, first_away, fetched_at)
+                           VALUES (2026, 500, 'betclic_fr', 'Betclic', 4, 3, 2, 4, 3, 2, '2026-11-14T07:00Z')""")
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.read([self.quote()]), "ok")
+        self.assertEqual(self.visible(), [("betclic_fr", 2, 2)])
 
 
 if __name__ == "__main__":

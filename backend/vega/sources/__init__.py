@@ -242,7 +242,7 @@ def leave(conn, name, scope, instant):
 def record_run(conn, name, scope, instant, code, written, unmatched, detail=None, *, refusal=None):
     refusal_detail = detail[:2000] if name in ("sportscore", "open_matchday") and code and detail else None
     with conn.transaction():
-        if name == "sportscore":
+        if name in ("sportscore", "oddsapi"):
             conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT}'")
             lock_scope(conn, name, scope)
         recorded = conn.execute(
@@ -256,7 +256,7 @@ def record_run(conn, name, scope, instant, code, written, unmatched, detail=None
                  repeats=CASE WHEN EXCLUDED.detail IS NOT NULL
                    AND (ops.source_runs.error_code, ops.source_runs.detail) = (EXCLUDED.error_code, EXCLUDED.detail)
                    THEN ops.source_runs.repeats + 1 ELSE EXCLUDED.repeats END
-               WHERE EXCLUDED.source <> 'sportscore'
+               WHERE EXCLUDED.source NOT IN ('sportscore', 'oddsapi')
                   OR ops.source_runs.last_attempt_at IS NULL OR EXCLUDED.last_attempt_at > ops.source_runs.last_attempt_at
                   OR (EXCLUDED.last_attempt_at = ops.source_runs.last_attempt_at AND ops.source_runs.status <> 'ok')
                RETURNING repeats""",

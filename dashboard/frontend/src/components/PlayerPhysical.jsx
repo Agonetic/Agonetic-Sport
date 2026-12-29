@@ -263,12 +263,9 @@ function MatchLoad({ load, rows, group }) {
   const heading = useId();
   if (!load) return <p className={s.note}>{td("player.phys.noLoad")}</p>;
   const formatDays = (n) =>
-    td(
-      Math.abs(n) < 2 ? "player.return.days_one" : "player.return.days_other",
-      {
-        count: formatLocalizedNumber(n, n % 1 ? 1 : 0, locale),
-      },
-    );
+    td(pluralKey("player.return.days", n, n % 1 ? 1 : 0), {
+      count: formatLocalizedNumber(n, n % 1 ? 1 : 0, locale),
+    });
   const kpis = [
     [
       "Matchs joués",
@@ -431,7 +428,7 @@ export default function PlayerPhysical({ id, season, rows, group }) {
                 <Term label="Suivi physique">{td("player.phys.title")}</Term>
               </h2>
               <p>
-                {td("player.phys.sub", {
+                {td("player.phys.scope", {
                   name: block.name,
                   matches: td(pluralKey("player.phys.tracked", block.matches), {
                     count: formatLocalizedNumber(block.matches, 0, locale),

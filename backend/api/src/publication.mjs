@@ -5,6 +5,7 @@
  * an edition stands for a legacy partition (season × competition).
  */
 import { createHash } from "node:crypto";
+import { foldLetters } from "../../../dashboard/shared/fold-letters.js";
 import { matchesEtag, reject, send } from "./http.mjs";
 
 export const bindValue = (values, value) => {
@@ -48,6 +49,9 @@ export function parseReadScope(params) {
   generationParam(params);
   return { season, leagueIds };
 }
+
+/** What a statement over every competition of a season asks of the planner (db.mjs, PLANNER_SETTINGS); chosen leagues: nothing. */
+export const seasonPlan = (scope) => (scope.leagueIds === null ? { plan: ["groupedReads", "sortMemory"] } : undefined);
 
 /** `alias` must expose `season` (Agonetic label) and `league_id` (public competition id);
  * with `seasonId`, also `season_id`: the season's id is pinned, so only its partitions
@@ -139,15 +143,16 @@ const sha = (value) => createHash("sha256").update(JSON.stringify(value)).digest
  * A club's name and image are not in it (a club's version advances with every match of
  * every season); the day is, so none stays more than a day. `shape` names the answer's
  * form: a change of it changes the version, so no kept answer of another form is said
- * unchanged.
+ * unchanged. `options`: editionsVersion's.
  */
-export function scopeVersion(read, shape, scope, now) {
+export function scopeVersion(read, shape, scope, now, options) {
   return editionsVersion(
     read,
     [shape, scope.season],
     `SELECT e.competition_season_id AS id FROM api.edition_keys e WHERE e.season=$1 AND ($2::text[] IS NULL OR e.league_id=ANY($2::text[]))`,
     [scope.season, scope.leagueIds],
     now,
+    options,
   );
 }
 
@@ -260,7 +265,7 @@ export async function readValidator(req, params, scope, read, { periodKey = null
 
 /**
  * `version` and `etag`: an answer validated by what it is made from (players.mjs,
- * selectionVersion), not by the publication. Its meta gives the version, for the
+ * stateVersion), not by the publication. Its meta gives the version, for the
  * requests that follow to name.
  */
 export function readResponse(
@@ -300,11 +305,16 @@ export function readPageArgs(params, defaultLimit = 20) {
 }
 
 export const normalizedSql = (column) => `regexp_replace(normalize(lower(coalesce(${column},'')),NFD),'[̀-ͯ]','','g')`;
+/** A name as a search compares it, in SQL and here: the letters of api.player_keys.search_key (281). normalizedSql alone orders names. */
+export const foldSql = (column) =>
+  `translate(replace(replace(replace(replace(${normalizedSql(column)},'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'),'øłıđð','olidd')`;
 export const foldText = (value) =>
-  String(value || "")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
+  foldLetters(
+    String(value || "")
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .toLowerCase(),
+  );
 export const likeText = (value) => foldText(value).replace(/[\\%_]/g, "\\$&");
 export const finiteSql = (column) =>
   `(${column} IS NOT NULL AND ${column}::float8 NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8))`;

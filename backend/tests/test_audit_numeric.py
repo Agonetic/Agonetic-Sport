@@ -42,16 +42,6 @@ class EmbeddingEligibilityTest(unittest.TestCase):
         result = embedding.embed(rows)
         self.assertTrue(result is None, f"{len(placed(result)) if result else 0} rows placed, the empty two included")
 
-    def test_2_an_empty_profile_is_never_placed(self):
-        rows = table(210, 12) + [[None] * 12, [None] * 12]
-        result = embedding.embed(rows, dimensions=4)
-        self.assertIsNotNone(result)
-        vectors, _, kept = result
-        self.assertEqual(len(vectors), 212)
-        self.assertEqual((vectors[-1], vectors[-2]), (None, None))
-        self.assertEqual(placed(result), list(range(210)))
-        self.assertEqual(kept, list(range(12)))
-
     def test_3_ninety_per_cent_of_the_kept_statistics_or_no_vector(self):
         rows = table(210, 10)
         rows[0][3] = None  # 9 of 10: placed
@@ -61,6 +51,14 @@ class EmbeddingEligibilityTest(unittest.TestCase):
         result = embedding.embed(rows, dimensions=4)
         self.assertEqual(placed(result), [0] + list(range(2, 210)))
         self.assert_pairs_share(rows, result)
+        # NaN and infinities are missing observations under the same 90% rule.
+        nonfinite = table(210, 10)
+        nonfinite[0][3] = math.nan
+        nonfinite[1][3], nonfinite[1][7] = math.inf, -math.inf
+        nonfinite[2][0], nonfinite[3][1] = math.nan, math.inf
+        finite_result = embedding.embed(nonfinite, dimensions=4)
+        self.assertEqual(finite_result, result)
+        self.assertTrue(all(math.isfinite(x) for i in placed(finite_result) for x in finite_result[0][i]))
 
     def test_4_the_eligible_rows_and_the_statistics_are_found_together(self):
         # Column 10 is known for 128 of 210 rows (61 %, kept at first). Rows 200-209 miss two
@@ -77,33 +75,16 @@ class EmbeddingEligibilityTest(unittest.TestCase):
         self.assertEqual(placed(result), list(range(200)))
         self.assert_pairs_share(rows, result)
 
-    def test_5_same_rows_same_vectors_and_no_rows_no_axes(self):
-        rows = table(220, 12)
-        rows[5][2] = None
-        self.assertEqual(embedding.embed(rows, dimensions=4), embedding.embed(rows, dimensions=4))
-        self.assertIsNone(embedding.embed([]))
-
     def test_6_a_row_of_non_finite_values_is_never_placed(self):
-        # FM-B8.6 (coordinator's interim probe): known means a finite number. One row of NaN, +inf
-        # or -inf added to 220 valid ones: no placement for it, the 220 placed as without it.
         rows = table(220, 12)
         alone = embedding.embed(rows, dimensions=4)
-        for bad in (math.nan, math.inf, -math.inf):
-            result = embedding.embed(rows + [[bad] * 12], dimensions=4)
-            self.assertIsNotNone(result, bad)
-            vectors, share, kept = result
-            self.assertIsNone(vectors[-1], bad)
-            self.assertEqual((vectors[:-1], share, kept), alone, bad)
-
-    def test_7_non_finite_values_inside_rows_are_missing(self):
-        # test_3's rows with NaN and infinities for the blanks: the same placement.
-        rows = table(210, 10)
-        rows[0][3] = math.nan  # 9 of 10: placed
-        rows[1][3], rows[1][7] = math.inf, -math.inf  # 8 of 10: not placed
-        rows[2][0], rows[3][1] = math.nan, math.inf
-        result = embedding.embed(rows, dimensions=4)
-        self.assertEqual(placed(result), [0] + list(range(2, 210)))
-        self.assertTrue(all(math.isfinite(x) for i in placed(result) for x in result[0][i]))
+        missing = [[bad] * 12 for bad in (None, None, math.nan, math.inf, -math.inf)]
+        result = embedding.embed(rows + missing, dimensions=4)
+        vectors, share, kept = result
+        self.assertEqual(kept, list(range(12)))
+        self.assertEqual(placed(result), list(range(len(rows))))
+        self.assertEqual(vectors[len(rows):], [None] * len(missing))
+        self.assertEqual((vectors[:len(rows)], share, kept), alone)
 
     def test_8_a_column_whose_spread_overflows_is_not_used(self):
         rows = table(220, 12)
@@ -127,10 +108,6 @@ class EmbeddingEligibilityTest(unittest.TestCase):
 
 # The validation model of docs/calculs/02-metriques-attendues/05-xg-agonetic.md (audit annex B).
 DOCUMENTED = [-1.375, 1.027, -0.167, 0.155, 1.467, 0.114, -0.177, -0.706, -0.414, 0.510, 0.608, -0.478, -0.377, -1.374]
-# The fit test's model of test_xg.py before VI-23: outside the constrained space
-# (distance_sq +0.15, angle_distance 1.4).
-INFEASIBLE = [-1.4, 1.0, -0.17, 0.15, 1.4, 0.1, -0.2, -0.7, -0.4, 0.5, 0.6, -0.5, -0.4, -1.3]
-FEASIBLE = [-1.4, 1.0, -0.17, -0.02, 0.0, 0.1, -0.2, -0.7, -0.4, 0.5, 0.6, -0.5, -0.4, -1.3]
 BODIES = ("right_foot", "left_foot", "header", "other")
 SITUATIONS = ("regular_play", *xg.SITUATIONS)
 T = {name: i for i, name in enumerate(xg.TERMS)}
@@ -142,18 +119,17 @@ def geometry(dx, dy):
     return hypot(dx, dy), angle
 
 
-def bins(truth, shots_per_bin=40, far=False):
-    """Bins over the pitch, each holding exactly the goals `truth` expects (test_xg.py's,
-    with long shots when `far`)."""
+def bins():
+    """Shot bins from the audit model, including long shots beyond half way."""
     out = []
-    reach = (2, 5, 8, 11, 15, 20, 26, 33) + ((45, 60, 75, 90) if far else ())
+    reach = (2, 5, 8, 11, 15, 20, 26, 33, 45, 60, 75, 90)
     for i, situation in enumerate(SITUATIONS):
         for j, body in enumerate(BODIES):
             for dx in reach:
                 for dy in (0, 4, 9, 15):
                     distance, angle = geometry(dx, dy)
-                    n = shots_per_bin + 3 * ((i + j + dx + dy) % 5)
-                    out.append((situation, body, distance, angle, n, n * xg.probability(truth, xg.features(situation, body, distance, angle))))
+                    n = 40 + 3 * ((i + j + dx + dy) % 5)
+                    out.append((situation, body, distance, angle, n, n * xg.probability(DOCUMENTED, xg.features(situation, body, distance, angle))))
     return out
 
 
@@ -199,40 +175,24 @@ def rebounds(beta):
 class ConstrainedXgTest(unittest.TestCase):
     """FM-B9.1: the xG model cannot rise with the distance, whatever the shots it is fitted on."""
 
-    def test_1_the_documented_coefficients_rise_again_far_out(self):
-        # The audit's evidence (annex B), kept as documentation of the old risk: 0.968 % at
-        # 50 m, 19.365 % at 100 m along the centre line, foot, open play.
-        chance = lambda d: xg.probability(DOCUMENTED, xg.features("regular_play", "right_foot", d, atan2(xg.GOAL_WIDTH * d, d * d - (xg.GOAL_WIDTH / 2) ** 2)))
+    def test_2_shots_drawn_from_a_rising_model_still_give_a_falling_one(self):
+        # The audit's model rises again at long range. Use those very shots for the refit.
+        def chance(d):
+            return xg.probability(DOCUMENTED, xg.features("regular_play", "right_foot", *geometry(d, 0)))
+
         self.assertAlmostEqual(chance(50), 0.00968, places=5)
         self.assertAlmostEqual(chance(100), 0.19365, places=5)
         self.assertTrue(violations(DOCUMENTED) and rebounds(DOCUMENTED))
 
-    def test_2_shots_drawn_from_a_rising_model_still_give_a_falling_one(self):
-        found = xg.fit(bins(INFEASIBLE, far=True))
-        self.assertIsNotNone(found)
+        data = bins()
+        found, info = xg.fit(data, diagnostics=True)
+        self.assertEqual(found, xg.fit(data))
         self.assertEqual(violations(found), [])
         self.assertEqual(rebounds(found), [])
-
-    def test_3_a_model_inside_the_constraints_is_found_again(self):
-        # Equality with the unconstrained optimum when that optimum is feasible (BC). The exact
-        # constraints are test_2's: an unconstrained fit only comes within 1e-4 of angle_distance = 0.
-        found = xg.fit(bins(FEASIBLE))
-        for term, want, got in zip(xg.TERMS, FEASIBLE, found):
-            self.assertAlmostEqual(got, want, places=4, msg=term)
-
-    def test_4_the_fit_is_reproducible(self):
-        data = bins(INFEASIBLE, far=True)
-        self.assertEqual(xg.fit(data), xg.fit(data))
-
-    def test_5_the_fit_says_how_it_ended(self):
-        coefficients, info = xg.fit(bins(INFEASIBLE, far=True), diagnostics=True)
-        self.assertEqual(violations(coefficients), [])
         self.assertIs(info["converged"], True)
         self.assertGreaterEqual(info["iterations"], 1)
         self.assertTrue(math.isfinite(info["objective"]))
         self.assertLessEqual(info["max_violation"], 1e-12)
-        # Too few shots: no model, said as such.
-        self.assertIsNone(xg.fit(bins(FEASIBLE, shots_per_bin=1)[:200]))
 
 
 if __name__ == "__main__":

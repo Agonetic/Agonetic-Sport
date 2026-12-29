@@ -50,7 +50,7 @@ class GuardTest(unittest.TestCase):
         self.x(f"""TRUNCATE core.matches, core.rounds, core.competition_seasons, core.competitions, core.provider_ids, core.teams,
                    core.source_revisions, ops.resource_versions, ops.archive_plans, ops.archive_plan_seasons{extra} RESTART IDENTITY CASCADE""")
         with self.db.transaction():
-            archives.Loader(self.db).season(L, season(), PROVIDER)
+            self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
         self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
         self.copy = self.ids[f"r:{RU2}:0"]
         self.edition = self.x("SELECT id FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone()[0]
@@ -65,7 +65,7 @@ class GuardTest(unittest.TestCase):
         return conn
 
     def plan(self, with_copy=False):
-        return archives.season_plan(self.db, L, season(with_copy=with_copy), PROVIDER, COPY)
+        return archives._season(self.db, L, season(with_copy=with_copy), PROVIDER, COPY, {}, write=False)
 
     def apply(self, plan, conn=None, with_copy=False):
         return archives.apply_season(conn or self.db, L, season(with_copy=with_copy), PROVIDER, COPY, plan, {})
@@ -141,10 +141,16 @@ class GuardTest(unittest.TestCase):
         self.x("UPDATE core.matches SET archive_position=500 WHERE id=%s", (twin,))
         expected = self.plan()
         self.assertIn((twin, "position"), [(m.get("id"), m["class"]) for m in expected["matches"]])
-        self.assertEqual(len(expected["removed"]), 2)
+        removed = {r["key"]: r for r in expected["removed"]}
+        self.assertEqual(sorted(removed), [f"r:{RU2}:0", f"r:{RU2}:1"])
+        entry = removed[f"r:{RU2}:0"]
+        self.assertEqual((entry["id"], entry["events"], entry["dependents"]), (self.copy, [], []))
+        self.assertEqual(entry["row"]["home_team_name"], "FK Krasnodar")
+        self.assertEqual((entry["twin"]["key"], entry["twin"]["id"]), (f"r:{RU1}:0", twin))
         self.assertEqual(self.apply(expected, self.other()), "applied")
-        self.assertFalse(self.x("SELECT 1 FROM core.matches WHERE id=%s", (self.copy,)).fetchone())
-        self.assertEqual(self.x("SELECT archive_position FROM core.matches WHERE id=%s", (twin,)).fetchone()[0], 0)
+        self.assertFalse(self.x("SELECT 1 FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone())
+        remaining = self.x("SELECT archive_key, id, archive_position FROM core.matches ORDER BY archive_key").fetchall()
+        self.assertEqual(remaining, [(f"r:{RU1}:0", twin, 0), (f"r:{RU1}:1", self.ids[f"r:{RU1}:1"], 1)])
         self.assertEqual(self.plan()["removed"], [])
 
     def test_24e_the_plan_state_is_read_after_its_lock(self):

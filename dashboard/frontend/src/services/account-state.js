@@ -28,8 +28,10 @@ import {
 } from "./account-return.js";
 import {
   createAccountAdapter,
+  createWaitingAdapter,
   createAccountApi,
   forgetMerged,
+  onlyMerged,
 } from "./account-sync.js";
 import { paywallMode, providePass } from "./plan-access.js";
 import { clearPreferences, setPreferencesSync } from "./user-preferences.js";
@@ -50,6 +52,12 @@ const listeners = new Set();
 let reading = null,
   readLocal = null,
   current = null;
+// The browser's contract when the page opened, until the session is known: a star chosen in between is told from it.
+let opened = null;
+// Signed out without having asked to: "ended" (no session any more) or "unread" (Neon out of reach); then `waits`, once
+// what changes is kept for the next sign-in.
+let apart = null,
+  waits = false;
 // While « Se déconnecter » or a deletion runs, the session still reads « signed in »: no new adapter may attach then,
 // or its first load writes the account back into the stores just emptied (FAILURE_MODES § 78).
 let leaving = false;
@@ -84,9 +92,38 @@ function detach() {
   setPreferencesSync(null);
 }
 
+/** Signed out without having asked to: a star given meanwhile is not lost at the next sign-in. */
+function wait() {
+  const accountId = onlyMerged(storage());
+  const now = opened ?? readLocal();
+  if (waits || !apart || !accountId || !now) return;
+  waits = true;
+  opened = null;
+  const ended = apart === "ended";
+  // The person signed in on another tab since: that one saves.
+  const elsewhere = () => ended && hasHint(storage());
+  let isFirst = true;
+  setPreferencesSync(
+    createWaitingAdapter({
+      accountId,
+      readLocal: () => (readLocal && !elsewhere() ? readLocal() : null),
+      opened: now,
+      storage: storage(),
+      ended,
+      async again() {
+        if (!isFirst && hasHint(storage()))
+          await refreshSession({ force: true });
+        isFirst = false;
+      },
+    }),
+  );
+}
+
 function attach() {
-  if (leaving || !accountSyncOn() || state.status !== "signed-in" || !readLocal)
-    return;
+  if (leaving || !accountSyncOn() || !readLocal) return;
+  if (state.status === "signed-out") return wait();
+  if (state.status !== "signed-in") return;
+  waits = false;
   const accountId = state.user.id;
   if (current?.accountId === accountId) return;
   detach();
@@ -95,9 +132,11 @@ function attach() {
     api,
     accountId,
     readLocal: () => (readLocal ? readLocal() : null),
+    opened: opened ?? undefined,
     onStatus: (sync) => current?.adapter === adapter && set({ sync }),
     onSessionLost: () => refreshSession({ force: true }),
   });
+  opened = null;
   const own = { accountId, adapter, api, hinted: hasHint(storage()) };
   current = own;
   const whileSignedIn =
@@ -277,16 +316,21 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
 /** AccountSync.jsx: the browser's contract, once both stores are loaded. Returns the undo. */
 export function provideLocalPreferences(read) {
   readLocal = read;
+  if (state.status === "unknown") opened ??= read();
   attach();
   return () => {
     if (readLocal === read) readLocal = null;
   };
 }
 
-function signedOut() {
+function signedOut(why = null) {
   detach();
   forgetConversation();
+  if (waits) setPreferencesSync(null);
+  waits = false;
+  apart = why;
   held = asking = null;
+  if (!why) opened = null;
   set({
     status: "signed-out",
     user: null,
@@ -309,7 +353,7 @@ export function refreshSession({ force = false } = {}) {
   const here = currentPage();
   const returning = hasVerifier(here.search);
   if (!readsSession({ storage: storage(), force, search: here.search })) {
-    if (state.status === "unknown") signedOut();
+    if (state.status === "unknown") signedOut("ended");
     return Promise.resolve(state);
   }
   reading = (async () => {
@@ -351,13 +395,13 @@ export function refreshSession({ force = false } = {}) {
         });
       } else {
         clearHint(storage());
-        signedOut();
+        signedOut("ended");
       }
     } catch (thrown) {
       // A refused verifier comes back as a thrown HTTP error (@neon/auth's createHttpResponseError).
       if (returning) return failedReturn(here, thrown);
       // Neon out of reach: shown signed out, nothing removed from the stores.
-      if (state.status === "unknown") signedOut();
+      if (state.status === "unknown") signedOut("unread");
     }
     return state;
   })();

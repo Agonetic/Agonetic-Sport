@@ -22,6 +22,7 @@ geometry (the guards of embed).
 """
 
 from math import isfinite, sqrt
+from operator import mul
 
 from .metric_catalog import PLAYER_METRICS
 
@@ -32,6 +33,7 @@ MIN_PLAYERS = 200  # below, no axes are learnt
 MIN_COVERAGE = 0.6  # a statistic measured for fewer of the players is left out
 MIN_KNOWN = (9, 10)  # a player measured on fewer of the statistics kept than 9 in 10 is not placed
 CLIP = 3.0  # standard deviations: one extreme statistic does not place a player alone
+_ARRAY_MIN_CELLS = 100_000  # small or sparse groups need not pay for loading NumPy
 # Not a way of playing: discipline, own goals, penalties and what only a few matches carry.
 EXCLUDED = frozenset({
     "own_goals", "yellow_cards", "red_cards", "penalties_won", "penalties_missed", "penalties_scored",
@@ -72,16 +74,23 @@ def standardise(rows):
     return [list(row) for row in zip(*columns)] if columns else [], kept
 
 
-def _scale(values):
+def _scale(values, *, finite=None):
     """A column's (mean, spread) over its known values, or None when it is measured for fewer
     than MIN_COVERAGE of the rows (or two of them), does not vary, or has moments that are not
     finite (a value so large that its square overflows)."""
-    measured = [v for v in values if known(v)]
+    measured = [v for v in values if known(v)] if finite is None else values[finite]
     if len(measured) < MIN_COVERAGE * len(values) or len(measured) < 2:
         return None
-    mean = sum(measured) / len(measured)
-    spread = sqrt(sum((v - mean) * (v - mean) for v in measured) / len(measured)) if isfinite(mean) else mean
-    return (mean, spread) if isfinite(mean) and isfinite(spread) and spread > 1e-12 else None
+    mean = sum(measured if finite is None else memoryview(measured)) / len(measured)
+    if not isfinite(mean):
+        return None
+    if finite is None:
+        squares = ((v - mean) * (v - mean) for v in measured)
+    else:
+        gap = measured - mean
+        squares = memoryview(gap * gap)
+    spread = sqrt(sum(squares) / len(measured))
+    return (mean, spread) if isfinite(spread) and spread > 1e-12 else None
 
 
 def eligible(rows):
@@ -110,12 +119,77 @@ def covariance(table):
     columns = list(zip(*table))
     means = [sum(column) / count for column in columns]
     centred = [[v - mean for v in column] for column, mean in zip(columns, means)]
+    return _covariance(centred, count), means
+
+
+def _covariance(centred, count, *, arrays=False):
     size = len(centred)
     matrix = [[0.0] * size for _ in range(size)]
     for i in range(size):
         for j in range(i, size):
-            matrix[i][j] = matrix[j][i] = sum(a * b for a, b in zip(centred[i], centred[j])) / count
-    return matrix, means
+            products = memoryview(centred[i] * centred[j]) if arrays else map(mul, centred[i], centred[j])
+            matrix[i][j] = matrix[j][i] = sum(products) / count
+    return matrix
+
+
+def _use_arrays(rows):
+    """Only per90's floats and None. Casting would accept booleans and text or round integers."""
+    width = len(rows[0])
+    if len(rows) * width < _ARRAY_MIN_CELLS or type(rows) not in (list, tuple):
+        return False
+    count = 0
+    for row in rows:
+        if type(row) not in (list, tuple) or len(row) != width:
+            return False
+        for value in row:
+            if value is not None:
+                if type(value) is not float:
+                    return False
+                count += 1
+    return count >= _ARRAY_MIN_CELLS
+
+
+def _array_fit(rows, dimensions):
+    """Eligibility, standardisation and covariance for the worker's float/None table.
+
+    Only elementwise float arithmetic runs in NumPy. A memoryview of doubles yields Python
+    floats, so sum keeps exactly the scalar order and rounding (including covariance).
+    A matrix product or a NumPy reduction can change even the signs of the axes.
+    """
+    import numpy as np
+
+    values = np.asarray(rows, dtype=np.float64)  # None becomes NaN
+    members = np.arange(len(rows))
+    need, of = MIN_KNOWN
+    # A squared deviation can overflow. _scale discards that statistic.
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        finite = np.isfinite(values)
+        while len(members) >= MIN_PLAYERS:
+            scales = {}
+            for j, column in enumerate(values.T):
+                scale = _scale(column, finite=finite[:, j])
+                if scale is not None:
+                    scales[j] = scale
+            kept = list(scales)
+            left = of * finite[:, kept].sum(axis=1) >= need * len(kept)
+            if left.all():
+                break
+            values, finite, members = values[left], finite[left], members[left]
+        else:
+            return None
+        if len(kept) < dimensions:
+            return None
+
+        # Reuse the scales of the final round. The mean after clipping can be nonzero.
+        centred = np.zeros((len(kept), len(members)))
+        for column, j in zip(centred, kept):
+            mean, spread = scales[j]
+            mask = finite[:, j]
+            column[mask] = np.clip((values[mask, j] - mean) / spread, -CLIP, CLIP)
+            column -= sum(memoryview(column)) / len(members)
+        matrix = _covariance(centred, len(members), arrays=True)
+    # Stream Python floats by player, without a second copy of the full table.
+    return members.tolist(), kept, matrix, zip(*map(memoryview, centred))
 
 
 def orthonormalise(axes, tol=1e-12):
@@ -193,25 +267,27 @@ def embed(rows, dimensions=DIMENSIONS):
     that is not finite."""
     if len(rows) < MIN_PLAYERS:
         return None
-    members, kept = eligible(rows)
-    if len(members) < MIN_PLAYERS or len(kept) < dimensions:
-        return None
-    # The same columns as eligible's: standardise keeps them on the same rows.
-    table, kept = standardise([rows[i] for i in members])
-    matrix, means = covariance(table)
+    if _use_arrays(rows):
+        fit = _array_fit(rows, dimensions)
+        if fit is None:
+            return None
+        members, kept, matrix, centred = fit
+    else:
+        members, kept = eligible(rows)
+        if len(members) < MIN_PLAYERS or len(kept) < dimensions:
+            return None
+        table, kept = standardise([rows[i] for i in members])
+        matrix, means = covariance(table)
+        centred = ([v - m for v, m in zip(row, means)] for row in table)
     axes = principal_axes(matrix, dimensions)
     total = sum(matrix[i][i] for i in range(len(matrix)))
     vectors = [None] * len(rows)
-    for i, row in zip(members, table):
-        vectors[i] = [sum((value - mean) * weight for value, mean, weight in zip(row, means, axis)) for _, axis in axes]
+    for i, row in zip(members, centred):
+        vectors[i] = [sum(map(mul, row, axis)) for _, axis in axes]
     share = sum(value for value, _ in axes) / total if total else 0.0
     if not isfinite(share) or not all(isfinite(x) for i in members for x in vectors[i]):
         return None
     return vectors, share, kept
-
-
-def distance(a, b):
-    return sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
 
 
 def statistics():
@@ -256,7 +332,6 @@ def refresh(conn, season):
     ]
     fitted = embed_by_subspace(matrix, subspace_keys)
     placed = []
-    total_weight = 0
     weighted_share = 0.0
     max_kept = 0
     for (_, sub_name), (idxs, vectors, kept_share, kept) in fitted.items():
@@ -268,7 +343,6 @@ def refresh(conn, season):
                 placed.append((row[0], row[1], bool(row[2]), sub_name, vec))
                 n_placed += 1
         if n_placed > 0:
-            total_weight += n_placed
             weighted_share += n_placed * kept_share
             max_kept = max(max_kept, len(kept))
     with conn.transaction():
@@ -278,7 +352,7 @@ def refresh(conn, season):
             return 0
         conn.execute(
             "INSERT INTO agg.embedding_models(season_id, version, players, statistics, variance_kept) VALUES (%s, %s, %s, %s, %s)",
-            (season, MODEL_VERSION, len(placed), max_kept, weighted_share / total_weight),
+            (season, MODEL_VERSION, len(placed), max_kept, weighted_share / len(placed)),
         )
         names = ", ".join(f"e{i + 1}" for i in range(DIMENSIONS))
         with conn.cursor().copy(f"COPY agg.player_embeddings(season_id, player_id, minutes, women, subspace, {names}) FROM STDIN") as copy:

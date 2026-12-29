@@ -17,9 +17,6 @@ import { useMatchContext } from "./MatchContext.jsx";
 import { AbsenceGlyph, useUpcomingAbsences } from "./Absences.jsx";
 import { absenceKind } from "../services/team-absences.js";
 import { absenceReason } from "../services/absence-reasons.js";
-const ModelPanel = React.lazy(() =>
-  import("./MatchAnalyses.jsx").then((m) => ({ default: m.ModelPanel })),
-);
 const PreviewAnalysis = React.lazy(() => import("./PreviewAnalysis.jsx"));
 const TrackRecord = React.lazy(() => import("./TrackRecord.jsx"));
 const Bench = React.lazy(() => import("./tools/Bench.jsx"));
@@ -59,6 +56,7 @@ import {
 import {
   keyPlayerRows,
   lastSixSummary,
+  topAbsentStars,
   useMatchPreviewInsights,
   verdictSummary,
 } from "../services/match-preview-insights.js";
@@ -199,27 +197,7 @@ function bestClubVegaPlayer(clubs, side) {
 
 /** Of the players the « Absents » card shows, the one with the best season grade/Score Agonetic (>= 300 mins). */
 function greatAbsent(match, clubs, absents, t, td, locale) {
-  if (!clubs.value) return null;
-  let best = null;
-  for (const side of ["home", "away"]) {
-    const rows = absents[side].view?.rows || [];
-    if (!rows.length) continue;
-    const profiles = new Map(
-      clubSquad(clubs.value.data, clubs[side]).profiles.map((p) => [p.id, p]),
-    );
-    for (const a of rows) {
-      const p = profiles.get(a.player.id);
-      if (
-        !p ||
-        !(p.minutes >= SEASON_MINUTES) ||
-        (!isNumber(p.score) && !isNumber(p.grade))
-      )
-        continue;
-      const metric = isNumber(p.score) ? p.score : p.grade * 10;
-      if (!best || metric > best.metric)
-        best = { side, profile: p, absence: a, metric };
-    }
-  }
+  const [best] = topAbsentStars(clubs, absents, 1);
   if (!best) return null;
   const { profile, absence } = best;
   const goals = profileCount(profile, "goals"),
@@ -285,8 +263,11 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
     ...(answer.form ? [[td("match.preview.last10Xg"), true]] : []),
     reading.lineups
       ? [td("match.preview.confirmedLineups"), true]
-      : [td("match.preview.probableEleven"), false],
-    [td("match.absents"), false],
+      : [td("match.preview.probableEleven"), Boolean(reading.probable)],
+    // An eleven, probable or confirmed, leaves the absent players out: they count through it.
+    ...(reading.lineups || reading.probable
+      ? []
+      : [[td("match.absents"), false]]),
   ];
 
   const handleVote = (next) => {
@@ -453,7 +434,12 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
         </div>
         {!reading.lineups && missingNames && (
           <p className={s.missingCallout}>
-            {td("match.preview.caveatMissingStar", { names: missingNames })}
+            {td(
+              reading.probable
+                ? "match.preview.caveatMissingCounted"
+                : "match.preview.caveatMissingStar",
+              { names: missingNames },
+            )}
           </p>
         )}
         <div className={s.caveatBottom}>
@@ -1683,11 +1669,7 @@ export default function MatchPreview({ match }) {
         </>
       )}
 
-      {/* Preserve entered market odds when changing sections. */}
       <div className={s.section} hidden={!overview}>
-        <React.Suspense fallback={null}>
-          <ModelPanel match={match} answer={answer} />
-        </React.Suspense>
         <MatchOdds match={match} />
       </div>
     </div>

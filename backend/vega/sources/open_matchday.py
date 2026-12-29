@@ -29,7 +29,7 @@ In a folder that copies a league of Opta's (COPIES_OPTA), a match Opta holds is 
 give it a second time (docs/audits/2026-12-25/FAILURE_MODES_COPIED_LEAGUES_REFUSED.md). A refused folder has its line in the log.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from datetime import timedelta
 import io
@@ -37,6 +37,7 @@ import re
 
 from . import MAX_SILENT, SILENT, SourceError, failure, failure_once, fixture_identity, open_matchday_history, opta_leagues, same_match, snapshot
 from .cups import _round, _team
+from .. import match_reports
 from ..scope import REMOVED_FOLDERS
 from ..seasons import sporting_season
 from ..store import Store
@@ -48,18 +49,21 @@ EUROPE = set("ALB AND ARM AUT AZE BEL BIH BLR BUL CRO CYP CZE DEN ENG ESP EST FI
              "LTU LUX LVA MDA MKD MLT MNE NED NIR NOR POL POR ROU RUS SCO SMR SRB SUI SVK SVN SWE TUR UEFA UKR WAL".split())
 FOLDER = re.compile(r"^[A-Z0-9_]+_[a-z0-9-]+$")
 # The folders that copy a league PitchAPI holds, with that league's PitchAPI key (reviewed
-# 17 Nov 2026 against core: same country, same division). Cups and the leagues PitchAPI does not
+# 17 Nov 2026 against core: same country, same division; Belgium's and Turkey's second, Iceland's, Ireland's and
+# Israel's first, forgotten then, 25 Dec by their results). Cups and the leagues PitchAPI does not
 # hold (English fifth division and below, Wales, Ireland's second and third, Scotland's lower
 # divisions, Poland's second and third, Cyprus, Kazakhstan, Ukraine, Slovenia…) are not here.
 COVERED = {
-    "AUT_1_bundesliga": "l_3zsMpo", "BEL_1_pro-league": "l_2L6d1F", "CRO_1_hnl": "l_2tFk9k", "CZE_1_chance-liga": "l_0F4I4F",
+    "AUT_1_bundesliga": "l_3zsMpo", "BEL_1_pro-league": "l_2L6d1F", "BEL_2_challenger-pro-league": "l_1pQOHK", "CRO_1_hnl": "l_2tFk9k", "CZE_1_chance-liga": "l_0F4I4F",
     "DEN_1_superliga": "l_49Zmno", "ENG_1_premier-league": "l_4WFCIZ", "ENG_2_championship": "l_4DWyTT", "ENG_3_league-one": "l_0ahLw8",
     "ENG_4_league-two": "l_1W6idJ", "ESP_1_la-liga": "l_0ErfuF", "ESP_2_segunda-division": "l_3kyHLd", "FIN_1_veikkausliiga": "l_3Ci5Cg",
     "FRA_1_ligue-1": "l_3FJFUl", "FRA_2_ligue-2": "l_0275VP", "GER_1_bundesliga": "l_1Isor4", "GER_2_2-bundesliga": "l_3hvsne",
-    "GER_3_3-liga": "l_47077Y", "GRE_1_super-league": "l_3xwVF2", "ITA_1_serie-a": "l_0ALvwF", "ITA_2_serie-b": "l_0jy5yE",
+    "GER_3_3-liga": "l_47077Y", "GRE_1_super-league": "l_3xwVF2", "IRE_1_premier-division": "l_1eJSA7",
+    "ISL_1_besta-deild-karla": "l_1TTHxD", "ISR_1_premier-league": "l_16Sq13", "ITA_1_serie-a": "l_0ALvwF", "ITA_2_serie-b": "l_0jy5yE",
     "NED_1_eredivisie": "l_4H43wr", "NED_2_eerste-divisie": "l_49KZaB", "NOR_1_eliteserien": "l_0uqFK8", "POL_1_ekstraklasa": "l_214sqK",
     "POR_1_primeira-liga": "l_4QexZg", "ROU_1_liga-1": "l_0kSJLz", "RUS_1_premier-liga": "l_2Mh0jT", "SCO_1_premiership": "l_1LMdEO",
     "SUI_1_super-league": "l_4d6Bwl", "SVK_1_nike-liga": "l_4MU9Yh", "SWE_1_allsvenskan": "l_1XsMdH", "TUR_1_super-lig": "l_0S1uaf",
+    "TUR_2_1-lig": "l_1BFfna",
     "UEFA_1_champions-league": "l_0bfbkO", "UEFA_1_europa-league": "l_38d9HA", "UEFA_1_conference-league": "l_2WZ2tt",
 }
 # The folders that copy a league Opta's files bring (vega/panna), with Opta's key of it. Both are read: the league's matches are in
@@ -118,10 +122,6 @@ def season_label(code):
     if not re.fullmatch(r"\d{4}", str(code or "")):
         raise SourceError("INVALID_SEASON")
     return f"20{code[:2]}/20{code[2:]}"
-
-
-def rows(text):
-    return list(csv.DictReader(io.StringIO(text.lstrip("﻿"), newline="")))
 
 
 def read_files(get, league, code, folder):
@@ -285,22 +285,24 @@ def _refuse_truncated(cup_key, stored, snap, named):
                                                    f"snapshot: {', '.join(gone[:5])}")
 
 
-def _respelt(folder, season, snap, before, clubs):
+def _respelt(folder, season, snap, before, clubs, shown):
     """The rows of the files under the names the base has, and how many of their results were a match already given. The
-    source renames its clubs: a row that is a stored match takes its names, and so do the other rows of these clubs."""
+    source renames its clubs: a row that is a stored match takes its names, and so do the other rows of these clubs. `shown`:
+    Opta's matches under the source's names, all that is left of them once its own rows are gone."""
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
-    strangers = {row[side] for row in snap.values() for side in ("home", "away")} - {m[f"{side}_team_name"] for m in before.values() for side in ("home", "away")}
+    known = before | shown
+    strangers = {row[side] for row in snap.values() for side in ("home", "away")} - {m[f"{side}_team_name"] for m in known.values() for side in ("home", "away")}
     loose = {k: clubs.of_file(row) for k, row in snap.items() if k not in keys}
-    found = same_match.find(loose, {k: clubs.of_base(m) for k, m in before.items()}, {keys[k] for k in snap if k in keys}, strangers)
+    found = same_match.find(loose, {k: clubs.of_base(m) for k, m in known.items()}, {keys[k] for k in snap if k in keys}, strangers)
     heard = defaultdict(set)
     for k, stored in found.items():
         for side in ("home", "away"):
-            heard[snap[k][side]].add(before[stored][f"{side}_team_name"] or snap[k][side])
+            heard[snap[k][side]].add(known[stored][f"{side}_team_name"] or snap[k][side])
     names = {new: next(iter(old)) for new, old in heard.items() if len(old) == 1 and new in strangers}
     out, twice = {}, 0
     for k, row in snap.items():
         if k in loose:
-            home, away = (((k in found and before[found[k]][f"{side}_team_name"]) or names.get(row[side], row[side])) for side in ("home", "away"))
+            home, away = (((k in found and known[found[k]][f"{side}_team_name"]) or names.get(row[side], row[side])) for side in ("home", "away"))
             row, was = dict(row, home=home, away=away), k
             k = f"{folder}:{season}:{row['date']}|{home}|{away}"
             given = out.get(k) or (snap.get(k) if k != was else None)
@@ -327,7 +329,7 @@ def _apart(conn, folder, season, edition, before, snap, attested, cup_key):
     lone = {k: m for k, m in opta.items() if m["id"] not in mine}
     teams = {m[f"{side}_team_id"] for m in (*before.values(), *lone.values()) for side in ("home", "away")} - {None}
     clubs = same_match.Clubs(conn, {row[side] for row in snap.values() for side in ("home", "away")}, teams)
-    rows, twice = _respelt(folder, season, snap, before, clubs)
+    rows, twice = _respelt(folder, season, snap, before, clubs, {k: m for k, m in lone.items() if m["home_team_name"] and m["away_team_name"]})
     before, held = opta_leagues.split(before)
     theirs = opta_leagues.told(None, held, before, rows)
     keys = {name: stored for stored, m in before.items() for provider, name, _ in m["keys"] if provider == "open_matchday"}
@@ -409,17 +411,26 @@ def _show(conn, m, home, away, round_id, place, final=None):
     return changed
 
 
+# What is said of the source's row alone, and goes with it when another stays in its place: PitchAPI has the same tie
+# (identity.duplicates), the other days the row had (fixture_identity).
+ITS_OWN = ("ops.data_warnings.match_id", "ops.provider_links.entity_id")
+
+
 def _drop_beside(conn, beside, stored, report):
     """Take out the matches of the source that are another stored one, their address leading to it. Returns how many went."""
     left = {}
     for m, other in beside.values():
         conn.execute("UPDATE core.match_redirects SET match_id=%s WHERE match_id=%s", (stored[other]["id"], m["id"]))
-    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left)
+    snapshot.remove(conn, "open_matchday", {k: m for k, (m, _) in beside.items()}, (), list(STATS.values()), left, (*match_reports.FOLLOWS, *ITS_OWN))
     report.extend(left[k] for k in sorted(left))
     for k, (m, other) in beside.items():
         if k not in left:
             conn.execute("""INSERT INTO core.match_redirects(old_match_id, match_id) VALUES (%s, %s)
                             ON CONFLICT (old_match_id) DO UPDATE SET match_id=EXCLUDED.match_id""", (m["id"], stored[other]["id"]))
+    if len(left) < len(beside):
+        conn.execute("DELETE FROM ops.provider_links WHERE entity_type='match' AND provider='open_matchday' AND entity_id = ANY(%s)",
+                     ([m["id"] for k, (m, _) in beside.items() if k not in left],))
+        match_reports.follow(conn)
     return len(beside) - len(left)
 
 
@@ -700,6 +711,12 @@ def prepare(conn, get, scope, now):
     return summary, [(*known, read) for known, read in zip(wanted, files)], stopped
 
 
+def _said(left):
+    """What a read left as it was, for the log: how many of each code, and what holds the rows that could not go."""
+    codes, holders = Counter(code for code, _ in left), sorted({detail.rsplit(" is held by ", 1)[1] for _, detail in left if " is held by " in detail})
+    return " ".join([*(f"{code}={n}" for code, n in sorted(codes.items())), *(["held_by=" + ",".join(holders).replace(", ", ",").replace(" ", "_")] if holders else [])])
+
+
 def run(conn, get, scope, now, prepared=None):
     summary, leagues, stopped = prepared if prepared is not None else prepare(conn, get, scope, now)
     season = season_label(summary["season"])
@@ -729,6 +746,7 @@ def run(conn, get, scope, now, prepared=None):
                         # Once while the state stays the same (§37, §36 m3): the hold is not traced at each read.
                         failure_once(conn, error_code, f"{cup_key}: {detail}", edition and edition[0])
                     unmatched += 1
+                    print(f"source=open_matchday scope={scope} folder={folder} outcome=left {_said(left)}", flush=True)
         except SourceError as error:
             # This competition is not written now (its files unreadable, or not the complete snapshot that
             # keeps its results): its edition stays as it was; the others go on. The scope is ok all the same, so the

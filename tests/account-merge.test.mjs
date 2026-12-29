@@ -37,15 +37,12 @@ const view = (id, name = id) => ({ id, name, query: "pos=F", settings: NOT_CHOSE
 const template = (id, name = id) => ({ id, name, groups: [], minMinutes: 450, weights: [{ key: "xg", direction: "max", weight: 1 }] });
 const ids = (items) => items.map((item) => item.id);
 
-test("NOT_CHOSEN is the contract with nothing chosen", () => {
-  assert.deepEqual(NOT_CHOSEN, contract());
-  assert.ok(Object.isFrozen(NOT_CHOSEN));
-});
-
 test("M1 the account's value wins, its « not chosen » values take the browser's", () => {
   const account = contract({ focus: "all", country: "FRA", theme: null, leagues: [], competition: "l_A1" });
   const browser = contract({ focus: "europe", country: "BRA", theme: "light", leagues: ["l_B1"], competition: "l_B2", homePriority: "location", defaultSeason: "2025/2026" });
   const { contract: merged } = mergeFirstSignIn(account, browser);
+  assert.ok(Object.isFrozen(NOT_CHOSEN));
+  assert.deepEqual(NOT_CHOSEN, contract());
   assert.equal(merged.focus, "all"); // the account chose « all »
   assert.equal(merged.country, "FRA");
   assert.equal(merged.competition, "l_A1");

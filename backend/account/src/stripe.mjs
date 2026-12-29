@@ -5,16 +5,38 @@
  *
  * What a plan is lives on the prices (metadata `vega_plan`, lookup key `vega_<plan>_<interval>`), written by
  * scripts/stripe-setup.mjs; what they cost and open, in dashboard/shared/plan-access.js. The account id is on the
- * customer (metadata `vega_account`). Card, address, e-mail and invoices stay at Stripe.
+ * customer, and on the subscription should the customer be deleted (metadata `vega_account`). Card, address, e-mail and
+ * invoices stay at Stripe.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LEVELS, PRICES, TRIAL_DAYS } from "../../../dashboard/shared/plan-access.js";
 import { CONSENT, LANGUAGES } from "./billing-texts.mjs";
-import { createMailer, isEnding, languageOf, mailsOwed, periodEnd, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
+import { isEnding, languageOf, mailerFromEnv, mailsOwed, periodEnd, siteOf, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
 import { withTimeout } from "./session.mjs";
 import { StoreRefusal } from "./store-client.mjs";
 
 export const STRIPE_VERSION = "2026-12-16.endive";
+const INVOICE_EVENTS = new Set(["invoice.paid", "invoice.payment_failed", "invoice.payment_action_required"]);
+const REVIEW_EVENTS = new Set([
+  "charge.dispute.created", "radar.early_fraud_warning.created", "invoice.finalization_failed", "refund.created", "refund.failed",
+]);
+/** One list for initial setup and upgrades of the existing destination. */
+export const BILLING_EVENTS = [
+  "checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
+  "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed",
+  ...INVOICE_EVENTS, ...REVIEW_EVENTS,
+];
+
+/** Current and older invoice formats, with an expanded subscription or just its id. One-off invoices have neither. */
+function subscriptionId(type, object) {
+  let ref;
+  if (type?.startsWith("customer.subscription.")) ref = object;
+  else if (type === "checkout.session.completed") ref = object?.subscription;
+  else if (INVOICE_EVENTS.has(type)) ref = object?.parent?.subscription_details?.subscription ?? object?.subscription;
+  const id = typeof ref === "string" ? ref : ref?.id;
+  return typeof id === "string" && /^sub_\w+$/.test(id) ? id : null;
+}
+
 const API = "https://api.stripe.com/v1/";
 const DAY = 86_400;
 /** A signature older than this is refused: a captured event cannot be sent again later. */
@@ -23,6 +45,8 @@ export const TOLERANCE = 300;
 const HELD = new Set(["trialing", "active", "past_due", "unpaid", "paused"]);
 /** Those that open a plan and still take money. */
 const PAYING = new Set(["trialing", "active", "past_due"]);
+/** Those that wait for a payment: refused, given up, or without a card to ask. */
+const OWING = new Set(["past_due", "unpaid", "paused"]);
 /** Days added to the 14: a period that ends on a weekend or a holiday runs to the next working day. */
 const GRACE_DAYS = 3;
 /** Days a plan that renews stays open past its period, while Stripe's news of the renewal is late. */
@@ -30,6 +54,8 @@ const LATE_DAYS = 2;
 /** 1 Jan 2027: in the United Kingdom, 14 days run again from the end of a trial and from each yearly renewal. */
 const UK_RENEWALS = 1_798_761_600;
 const GONE = "resource_missing";
+/** What Stripe would refuse again (docs.stripe.com/api/errors): 409, 424 and 429 only ask for another try. */
+const isRefusal = ({ status }) => status >= 400 && status < 500 && ![409, 424, 429].includes(status);
 
 /** A refusal that has its own answer (`code` of front.mjs), or a failure of Stripe (`status` 0: no answer). */
 export class BillingError extends Error {
@@ -116,16 +142,18 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     throw new BillingError("PAYMENTS_FAILED", { status, stripeCode: code });
   }
   const list = async (path, params) => (await call("GET", path, { limit: 100, ...params })).data;
+  /** Nothing, for a customer Stripe does not know: made in the other mode. */
+  const noneIfGone = (error) => {
+    if (error.stripeCode === GONE) return [];
+    throw error;
+  };
 
-  /** Every subscription of a customer, the last one begun first. None for a customer Stripe does not know. */
-  async function subscriptionsOf(customer) {
-    try {
-      return (await list("subscriptions", { customer, status: "all", expand: ["data.customer"] })).sort((a, b) => b.start_date - a.start_date);
-    } catch (error) {
-      if (error.stripeCode === GONE) return [];
-      throw error;
-    }
-  }
+  /** Every subscription of a customer, the last one begun first. */
+  const subscriptionsOf = async (customer) => (await list("subscriptions", { customer, status: "all", expand: ["data.customer"] }).catch(noneIfGone)).sort((a, b) => b.start_date - a.start_date);
+  const openPages = (customer) => list("checkout/sessions", { customer, status: "open" }).catch(noneIfGone);
+  const closePage = ({ id }) => call("POST", `checkout/sessions/${id}/expire`);
+  /** Closes the open payment pages: always before the subscriptions are read, so that one paid meanwhile is among them. */
+  const closePages = async (customer) => void (await Promise.all((await openPages(customer)).map(closePage)));
 
   /**
    * The account's customer at Stripe, made at its first payment, under the address the person signs in with: the
@@ -183,56 +211,179 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     }
   }
 
-  /** The refunds already made on a payment, by us or by hand. */
-  const refundsOf = async (payment) => (await list("refunds", { payment_intent: payment })).filter(({ status }) => status !== "failed" && status !== "canceled");
+  function refundProblem(refund, subscription) {
+    if (refund.status === "succeeded" || refund.status === "pending") return null;
+    log(JSON.stringify({ alert: "billing_review", type: "withdrawal_refund", object: refund.id, subscription }));
+    return new BillingError("PAYMENTS_FAILED");
+  }
+
+  /** A refund can fail after acceptance. A repeat must not promise it again, or pay it out twice. */
+  async function refundsOf(payment, subscription) {
+    const refunds = await list("refunds", { payment_intent: payment });
+    for (const refund of refunds) {
+      if (refund.metadata?.vega_withdrawal !== subscription) continue;
+      const problem = refundProblem(refund, subscription);
+      if (problem) throw problem;
+    }
+    return refunds.filter(({ status }) => status !== "failed" && status !== "canceled");
+  }
+
+  /**
+   * Annual Plus to monthly Pro can leave a negative invoice. Stripe carries that difference forward
+   * on the customer, separate from the payment. Only convert credit traced to this subscription's
+   * prorations. A later debit consumes it first, even if an unrelated credit has since arrived.
+   */
+  function changeCredit(sub, invoices) {
+    const customer = sub.customer.id, currency = sub.currency;
+    const eligible = invoices.filter((i) => i.customer === customer && i.currency === currency &&
+      i.billing_reason === "subscription_update" && i.total < 0 && i.ending_balance < i.starting_balance &&
+      i.lines.data.some((line) => line.amount < 0 && (line.parent?.subscription_item_details?.proration ?? line.proration)));
+    if (!eligible.length) return null;
+    const path = `customers/${customer}/balance_transactions`;
+    const review = () => log(JSON.stringify({ alert: "billing_review", type: "withdrawal_credit", object: sub.id }));
+    async function read() {
+      const expected = new Map(eligible.map((i) => [i.id, Math.min(-i.total, i.starting_balance - i.ending_balance)]));
+      const rows = await list(path);
+      let available = 0, converted = 0, balance = 0, unexpectedDebit = false;
+      for (const row of rows.reverse()) {
+        if (row.currency !== currency || row.customer !== customer) continue;
+        balance = row.ending_balance;
+        if (row.type === "adjustment" && row.metadata?.vega_withdrawal === sub.id) {
+          converted += row.amount;
+          if (row.amount > 0 && balance > 0) unexpectedDebit = true;
+        }
+        if (row.type === "applied_to_invoice" && row.amount < 0 && expected.has(row.invoice)) {
+          available += Math.min(-row.amount, expected.get(row.invoice));
+          expected.delete(row.invoice);
+        } else if (row.amount > 0) available -= row.amount;
+        available = Math.max(0, Math.min(available, -balance));
+      }
+      // Incomplete or ambiguous history must be checked before promising a refund.
+      if (expected.size || !Number.isSafeInteger(available)) throw new BillingError("PAYMENTS_FAILED");
+      return { available, converted, balance, unexpectedDebit };
+    }
+    const adjust = (amount, suffix) => call("POST", path, { amount, currency, metadata: { vega_withdrawal: sub.id } }, `vega-credit-${sub.id}-${suffix}`);
+    return {
+      review,
+      async remaining() {
+        try {
+          return (await read()).available;
+        } catch (error) {
+          review();
+          throw error;
+        }
+      },
+      // Offset the credit only after returning it to the original payment. A lost reply can
+      // be recovered from the ledger even after the Stripe idempotency key has expired.
+      async offset(amount) {
+        try {
+          const current = await read();
+          if (current.converted === amount) {
+            if (current.unexpectedDebit) {
+              await adjust(-amount, "reverse");
+              review();
+            }
+            return;
+          }
+          if (current.converted !== 0 || current.available < amount) return review();
+          const change = await adjust(amount, "refund");
+          // A different invoice may have used credit between the read and the write. Never leave
+          // the customer with a debit in that case. Undo this adjustment only.
+          if (change.ending_balance !== current.balance + amount) {
+            await adjust(-amount, "reverse");
+            review();
+          }
+        } catch (error) {
+          review();
+          throw error;
+        }
+      },
+    };
+  }
+
+  /** Stops a subscription at once, for good. The answer may be all that was lost: read again before it is a failure. */
+  async function stop({ id, schedule }, reason) {
+    // One held by a schedule cannot be stopped as the others are. Not released, it is the cancellation that fails.
+    if (schedule) await call("POST", `subscription_schedules/${schedule.id ?? schedule}/release`).catch(() => {});
+    const comment = `${reason} ${new Date(now() * 1000).toISOString()}`;
+    await call("DELETE", `subscriptions/${id}`, { prorate: false, invoice_now: false, cancellation_details: { comment } }).catch(async (error) => {
+      if ((await call("GET", `subscriptions/${id}`)).status !== "canceled") throw error;
+    });
+  }
 
   /**
    * Stops a subscription at once and gives back what was not used: { refunded, paid }, in cents. Asked again after a
-   * try that stopped halfway, it pays what that try owed, not a day less, and nothing twice.
+   * try that stopped halfway, it pays what that try owed, not a day less, and nothing twice. `refusal`: Stripe said no
+   * to a refund (a payment disputed at the bank). It stops all the same, and a person sees to the money.
    */
   async function settle(sub, reason) {
-    const schedule = sub.schedule?.id ?? sub.schedule;
-    // A subscription held by a schedule cannot be stopped as we stop the others.
-    if (schedule)
-      await call("POST", `subscription_schedules/${schedule}/release`).catch((error) => {
-        if (error.stripeCode !== GONE) throw error;
-      });
     const invoices = (await list("invoices", { subscription: sub.id, status: "paid", expand: ["data.payments"] })).sort((a, b) => b.created - a.created);
     const payments = [];
     for (const { id, amount_paid, payments: made } of invoices) {
       const payment = made?.data.find(({ status, payment }) => status === "paid" && payment.type === "payment_intent")?.payment.payment_intent;
-      if (payment && amount_paid > 0) payments.push({ invoice: id, payment, left: amount_paid, refunds: await refundsOf(payment) });
+      if (payment && amount_paid > 0) payments.push({ invoice: id, payment, left: amount_paid, refunds: await refundsOf(payment, sub.id) });
     }
     const paid = payments.reduce((sum, { left }) => sum + left, 0);
     const before = payments.flatMap(({ refunds }) => refunds), ours = before.filter(({ metadata }) => metadata?.vega_withdrawal === sub.id);
     const total = (refunds) => refunds.reduce((sum, { amount }) => sum + amount, 0);
     const unused = invoices.reduce((sum, invoice) => sum + unusedPart(invoice, now()), 0);
-    const due = ours.length ? Number(ours[0].metadata.vega_due ?? total(before)) : Math.min(paid, Math.max(0, Math.ceil(unused - 1e-9)));
-    let owed = Math.max(0, due - total(before)), refunded = total(before);
+    const ordinary = Math.min(paid, Math.max(0, Math.ceil(unused - 1e-9)));
+    const ledger = changeCredit(sub, invoices);
+    const credit = ours.length ? Number(ours[0].metadata.vega_credit ?? 0)
+      : Math.min(paid - ordinary, (await ledger?.remaining()) ?? 0);
+    const due = ours.length ? Number(ours[0].metadata.vega_due ?? total(before)) : ordinary + credit;
+    let owed = Math.max(0, due - total(before)), refunded = total(before), refusal = null;
+    let pending = before.some((refund) => refund.status !== "succeeded");
     for (const { invoice, payment, left, refunds } of payments) {
       const amount = Math.min(owed, left - total(refunds));
       if (amount <= 0) continue;
-      await call("POST", "refunds", { payment_intent: payment, amount, metadata: { vega_withdrawal: sub.id, vega_due: due } }, `vega-withdrawal-${invoice}-${due}`);
+      try {
+        const metadata = { vega_withdrawal: sub.id, vega_due: due, ...(credit > 0 && { vega_credit: credit }) };
+        const refund = await call("POST", "refunds", { payment_intent: payment, amount, metadata }, `vega-withdrawal-${invoice}-${due}`);
+        refusal = refundProblem(refund, sub.id);
+        if (refusal) break;
+        if (refund.status === "pending") pending = true;
+      } catch (error) {
+        if (!isRefusal(error)) throw error;
+        refusal = error;
+        break;
+      }
       owed -= amount;
       refunded += amount;
     }
-    await call("DELETE", `subscriptions/${sub.id}`, { prorate: false, invoice_now: false, cancellation_details: { comment: `${reason} ${new Date(now() * 1000).toISOString()}` } });
-    return { refunded, paid };
+    if (credit > 0 && !refusal && !owed && ledger) {
+      if (pending) ledger.review();
+      else {
+        try {
+          await ledger.offset(credit);
+        } catch (error) {
+          // The card refund has succeeded. An adjustment refused for good needs manual review,
+          // but must not keep the subscription renewing. For a transient error a retry resumes it.
+          if (!isRefusal(error)) throw error;
+        }
+      }
+    }
+    // The note is read again by a second statement (`withdraw`): what was refused is never said to be done.
+    await stop(sub, refusal ? `refund refused, ${reason}` : reason);
+    return { refunded, paid, refusal };
   }
 
   const levelOf = (price) => LEVELS[price.metadata?.vega_plan] ?? 0;
+  /** The account of a subscription: on its customer or, once the customer is deleted (only its id is left), on itself. */
+  const accountOf = ({ customer, metadata }) => customer?.metadata?.vega_account ?? (customer?.deleted ? metadata?.vega_account : undefined);
   /**
    * Writes a subscription, just read from Stripe, on its account. False: not one of ours, or its account is gone. One
-   * paid by an account that was deleted meanwhile is stopped and given back: nobody could cancel it any more.
+   * that still renews on a deleted account is stopped, for nobody could cancel it any more; a period begun within the
+   * days of a withdrawal is given back, an older one is not.
    */
   async function record(sub, readAt, next) {
-    const accountId = sub.customer?.metadata?.vega_account;
+    const accountId = accountOf(sub);
     if (!accountId) return false;
     const level = Math.max(...sub.items.data.map(({ price }) => levelOf(price)));
     if (level < LEVELS.plus) throw new Error("a subscription to no known plan");
     const { price } = sub.items.data[0], end = periodEnd(sub);
-    // A test card costs nothing: what it buys on a real site lasts a day.
-    const last = isTest ? readAt + DAY : Infinity;
+    // A test card costs nothing: what it buys on a real site lasts a day, from the purchase.
+    const last = isTest ? sub.start_date + DAY : Infinity;
     const isLateAllowed = PAYING.has(sub.status) && !isEnding(sub);
     try {
       const { language } = await store.call("recordSubscription", {
@@ -248,6 +399,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
           isEnding: isEnding(sub),
           amount: price.unit_amount,
           interval: price.recurring.interval,
+          ...(next === UNREAD && { isNextUnread: true }),
           ...(next?.price && levelOf(next.price) >= LEVELS.plus && { next: { level: levelOf(next.price), amount: next.price.unit_amount, interval: next.price.recurring.interval } }),
           readAt,
         },
@@ -257,8 +409,11 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     } catch (error) {
       if (!(error instanceof StoreRefusal && error.code === "ACCOUNT_ERASED")) throw error;
       if (HELD.has(sub.status) && !isEnding(sub)) {
-        const { refunded } = await settle(sub, "account deleted");
-        log(JSON.stringify({ alert: "a deleted account still paid: stopped", subscription: sub.id, refunded }));
+        const isRecent = now() - sub.items.data[0].current_period_start <= (WITHDRAWAL_DAYS + GRACE_DAYS) * DAY;
+        let refunded = 0, refusal = null;
+        if (isRecent) ({ refunded, refusal } = await settle(sub, "account deleted"));
+        else await stop(sub, "account deleted");
+        log(JSON.stringify({ alert: "a deleted account still paid: stopped", subscription: sub.id, refunded, ...(refusal && { refund: "refused" }) }));
       }
       return false;
     }
@@ -312,16 +467,17 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     /** The payment page: { url, hasTrial }. The site compares `hasTrial` with what it showed. */
     async checkout({ accountId, email = null, plan, interval, locale, terms }) {
       const [customer, price] = await Promise.all([customerOf(accountId, locale, email), priceOf(plan, interval)]);
-      const [held, open] = await Promise.all([subscriptionsOf(customer), list("checkout/sessions", { customer, status: "open" })]);
+      // Two tabs would be two subscriptions.
+      await closePages(customer);
+      const held = await subscriptionsOf(customer);
       const live = held.find(({ status }) => HELD.has(status));
       if (live) {
         // Stripe knows a subscription the base did not: its event was lost. Written now.
         await refresh(live.id);
         throw new BillingError("ALREADY_SUBSCRIBED");
       }
-      // Two tabs would be two subscriptions.
-      await Promise.all(open.map(({ id }) => call("POST", `checkout/sessions/${id}/expire`)));
-      const hasTrial = plan === "plus" && TRIAL_DAYS > 0 && held.length === 0 && !(await hadTrial(email, customer));
+      // An address that cannot be looked up does not cost the purchase.
+      const hasTrial = plan === "plus" && TRIAL_DAYS > 0 && held.length === 0 && !(await hadTrial(email, customer).catch(() => false));
       const mine = await call("POST", "checkout/sessions", {
         mode: "subscription",
         customer,
@@ -335,11 +491,11 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         adaptive_pricing: { enabled: false },
         consent_collection: { terms_of_service: "required" },
         custom_text: { terms_of_service_acceptance: { message: CONSENT[locale].replace("{url}", site + TERMS[terms]) } },
-        subscription_data: { metadata: { vega_lang: locale, vega_terms: terms }, ...(hasTrial && { trial_period_days: TRIAL_DAYS }) },
+        subscription_data: { metadata: { vega_account: accountId, vega_lang: locale, vega_terms: terms }, ...(hasTrial && { trial_period_days: TRIAL_DAYS }) },
       });
-      // Two orders at the same instant did not see each other above: the last page made is the one that stays.
-      const [last = mine, ...others] = (await list("checkout/sessions", { customer, status: "open" })).sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1));
-      await Promise.all(others.map(({ id }) => call("POST", `checkout/sessions/${id}/expire`).catch(() => {})));
+      // Two orders at the same instant did not see each other above: the last page made is the one that stays, for both.
+      const [last = mine, ...others] = (await openPages(customer).catch(() => [])).sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1));
+      await Promise.all(others.map((page) => closePage(page).catch(() => {})));
       return { url: last.url, hasTrial };
     },
 
@@ -376,33 +532,45 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
 
     /**
      * Before an account is deleted: nothing may take money after it. { isPaying: true }: a subscription still renews,
-     * and the person cancels it first. Open payment pages are closed, and a subscription that opens nothing is stopped.
+     * and the person cancels it first. Open payment pages are closed, and a subscription that waits for a payment is
+     * stopped, cancelled or not: Stripe would go on trying the card.
      */
     async leave({ accountId }) {
       const { customerId: customer } = await store.call("getCustomer", { accountId });
       if (!customer) return { isPaying: false };
-      const held = (await subscriptionsOf(customer)).filter((sub) => HELD.has(sub.status) && !isEnding(sub));
-      const paying = held.filter(({ status }) => PAYING.has(status));
+      await closePages(customer);
+      const readAt = clock(), all = await subscriptionsOf(customer);
+      const paying = all.filter((sub) => HELD.has(sub.status) && !OWING.has(sub.status) && !isEnding(sub));
       if (paying.length) {
         for (const { id } of paying) await refresh(id);
         return { isPaying: true };
       }
-      for (const { id } of held) await call("DELETE", `subscriptions/${id}`, { prorate: false, invoice_now: false });
-      const open = await list("checkout/sessions", { customer, status: "open" }).catch((error) => {
-        if (error.stripeCode === GONE) return [];
-        throw error;
-      });
-      for (const { id } of open) await call("POST", `checkout/sessions/${id}/expire`);
+      // Each is written as it stands: an event may be late, and the base keeps an account whose plan it believes to renew.
+      for (const sub of all) {
+        if (!OWING.has(sub.status)) await record(sub, readAt).catch(() => {});
+        else {
+          await stop(sub, "account deleted");
+          await refresh(sub.id);
+        }
+      }
       return { isPaying: false };
     },
 
     /** One event: { ok } (false: not signed by Stripe). A throw asks Stripe to send it again. */
     async webhook({ raw, signature }) {
       if (!isSigned(raw, signature, webhookSecret, now())) return { ok: false };
-      const { type, data } = JSON.parse(raw.toString("utf8"));
+      const { id: event, type, data } = JSON.parse(raw.toString("utf8"));
       const object = data?.object;
-      const id = /^customer\.subscription\./.test(type) ? object?.id : type === "checkout.session.completed" ? object?.subscription : null;
-      if (typeof id !== "string") return { ok: true };
+      // Partial refunds and warnings are not cancellations. Alert on manual refunds and on failures of any refund,
+      // including our own withdrawals. Keep only the references needed to find the incident in Stripe.
+      if (REVIEW_EVENTS.has(type)) {
+        if (type !== "refund.created" || !object?.metadata?.vega_withdrawal) {
+          log(JSON.stringify({ alert: "billing_review", event, type, object: object?.id }));
+        }
+        return { ok: true };
+      }
+      const id = subscriptionId(type, object);
+      if (!id) return { ok: true };
       let found;
       try {
         found = await refresh(id);
@@ -416,9 +584,10 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     },
 
     /**
-     * The right to withdraw (14 days): what was not used is refunded, then the subscription stops at once.
+     * The right to withdraw (14 days): what was not used is refunded, then the subscription stops at once. Two that run
+     * side by side are both left: the statement does not say which one. A refund refused throws, once all is stopped.
      * { outcome: "done", refunded, paid, currency, again } (`again`: it was done before, nothing new) |
-     * { outcome: "late" } | { outcome: "none" }.
+     * { outcome: "late" } (with these sums if another one was in time) | { outcome: "none" }.
      */
     async withdraw({ accountId }) {
       const { customerId } = await store.call("getCustomer", { accountId });
@@ -429,39 +598,48 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         if (!/^withdrawal /.test(last?.cancellation_details?.comment ?? "")) return { outcome: "none" };
         // Sent twice (a second click, an answer lost on the way): the same answer, not « no subscription ».
         const paid = (await list("invoices", { subscription: last.id, status: "paid", expand: ["data.payments"] })).filter(({ amount_paid }) => amount_paid > 0);
-        const refunds = await Promise.all(paid.flatMap(({ payments }) => payments?.data ?? []).filter(({ payment }) => payment.type === "payment_intent").map(({ payment }) => refundsOf(payment.payment_intent)));
+        const refunds = await Promise.all(paid.flatMap(({ payments }) => payments?.data ?? []).filter(({ payment }) => payment.type === "payment_intent").map(({ payment }) => refundsOf(payment.payment_intent, last.id)));
         const refunded = refunds.flat().reduce((sum, { amount }) => sum + amount, 0);
         return { outcome: "done", refunded, paid: paid.reduce((sum, { amount_paid }) => sum + amount_paid, 0), currency: last.currency, again: true };
       }
       // All of them: whoever paid twice by accident withdraws once.
-      const open = held.filter((one) => canWithdraw(one, now()));
-      if (!open.length) return { outcome: "late" };
-      let refunded = 0, paid = 0;
-      for (const sub of open) {
-        const settled = await settle(sub, "withdrawal");
-        refunded += settled.refunded;
-        paid += settled.paid;
-        await refresh(sub.id);
+      const left = held.filter((one) => canWithdraw(one, now()));
+      let refunded = 0, paid = 0, refusal = null;
+      for (const sub of left) {
+        const one = await settle(sub, "withdrawal");
+        refunded += one.refunded;
+        paid += one.paid;
+        refusal ??= one.refusal;
+        // Given back and stopped: a failure here would say the opposite. Stripe's event writes it, or the daily run.
+        await refresh(sub.id).catch(() => {});
       }
-      return { outcome: "done", refunded, paid, currency: open[0].currency };
+      if (refusal) throw refusal;
+      const sums = { refunded, paid, currency: held[0].currency };
+      // One too old goes on: it is not said that all has stopped.
+      if (left.length < held.length) return { outcome: "late", ...(left.length && sums) };
+      return { outcome: "done", ...sums };
     },
 
-    /** Once a day: the mails due, and each subscription written again, should an event have been lost. */
+    /**
+     * Once a day: the mails due, and each subscription written again, should an event have been lost. The cancelled ones
+     * are asked for by name, those whose period is not over: the base would keep their plan open until then.
+     */
     async daily() {
       let after, sent = 0, read = 0, unwritten = 0;
-      do {
+      for (const which of [{}, { status: "canceled", current_period_end: { gt: now() } }]) do {
         const readAt = clock();
-        const page = await call("GET", "subscriptions", { limit: 100, starting_after: after, expand: ["data.customer"] });
+        const page = await call("GET", "subscriptions", { limit: 100, starting_after: after, expand: ["data.customer"], ...which });
         const look = async (sub) => {
           const next = await nextOf(sub);
-          const isOurs = await record(sub, readAt, next).catch(() => {
+          const isOurs = await record(sub, readAt, next).catch((error) => {
             unwritten += 1;
-            return true;
+            // Stripe's failure is the one of a deleted account whose subscription could not be stopped: it gets no mail.
+            return !(error instanceof BillingError);
           });
           if (isOurs) sent += await sendOwed(sub, next).catch(() => 0);
         };
         read += page.data.length;
-        const ours = page.data.filter(({ customer }) => customer?.metadata?.vega_account);
+        const ours = page.data.filter(accountOf);
         // A few at a time: the store has eight copies, shared with everybody's requests.
         for (let i = 0; i < ours.length; i += 4) await Promise.all(ours.slice(i, i + 4).map(look));
         after = page.has_more ? page.data.at(-1).id : null;
@@ -472,18 +650,21 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   };
 }
 
-/** The provider from the environment, or null while Stripe is not connected. Half a configuration is an error. */
+/**
+ * The provider from the environment, or null while Stripe is not connected. Half a configuration is an error: a payment
+ * needs its e-mails, though Resend's two settings may stand alone (the sign-in e-mails, auth-mails.mjs).
+ */
 export function stripeFromEnv(env, { store, ...deps }) {
-  const names = ["VEGA_STRIPE_SECRET_KEY", "VEGA_STRIPE_WEBHOOK_SECRET", "VEGA_RESEND_API_KEY", "VEGA_MAIL_FROM"];
-  const missing = names.filter((name) => !env[name]);
-  if (missing.length === names.length) return null;
+  const stripe = ["VEGA_STRIPE_SECRET_KEY", "VEGA_STRIPE_WEBHOOK_SECRET"];
+  if (!stripe.some((name) => env[name])) return null;
+  const missing = [...stripe, "VEGA_RESEND_API_KEY", "VEGA_MAIL_FROM"].filter((name) => !env[name]);
   if (missing.length) throw new Error(`missing ${missing.join(", ")}`);
   return createStripeBilling({
     ...deps,
     store,
     secretKey: env.VEGA_STRIPE_SECRET_KEY,
     webhookSecret: env.VEGA_STRIPE_WEBHOOK_SECRET,
-    mailer: createMailer({ apiKey: env.VEGA_RESEND_API_KEY, from: env.VEGA_MAIL_FROM, ...(deps.fetch && { fetch: deps.fetch }) }),
-    site: env.VEGA_SITE_URL || "https://app.agonetic.com",
+    mailer: mailerFromEnv(env, { ...(deps.fetch && { fetch: deps.fetch }), ...(deps.log && { log: deps.log }) }),
+    site: siteOf(env),
   });
 }

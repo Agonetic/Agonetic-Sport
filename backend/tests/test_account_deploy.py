@@ -184,7 +184,7 @@ LIVE_BRANCH = [
     ("python3", "infra/aws/package_api.py <tmp>/live-package live"),
     ("s3 cp", f"s3://{RELEASES}/releases/v2-live/{hashlib.sha256(b'live').hexdigest()}.zip"),
     ("deploy", "vega-v2-live", "ImageTag", "ReleaseKey", "ApiKeyExpires", "LiveProvider", "LiveExposure",
-     "LivePollInterval", "LiveMaxRpm", "LiveDailyBudget", "LiveQuotaReserve", "LiveStream", "LiveRolloverAt"),
+     "LivePollInterval", "LiveMaxRpm", "LiveDailyBudget", "LiveQuotaReserve", "LiveSpareShare", "LiveStream", "LiveRolloverAt"),
 ]
 API_WAF_BRANCH = [
     ("npm", "ci --ignore-scripts --prefix backend/api"),
@@ -220,13 +220,13 @@ TODAY = [
     ("wave", [[p] for p in PROBES]),
 ]
 # A second Deploy of the same commit (GH340): Step 4 skipped (sql_sha and secrets unchanged), existing release ZIPs
-# skipped via s3api head-object, no build, no stop.
+# skipped via s3api head-object, no build, no stop. The account was prepared: the web ACL gets the site's address.
 TODAY_AGAIN = [
     ("deploy", "vega-v2-database"),
     ("deploy", "vega-v2-worker", *WORKER),
     ("wave", [
         [w for w in LIVE_BRANCH if w[0] != "s3 cp"],
-        [w for w in API_WAF_BRANCH if w[0] != "s3 cp"],
+        [(*w, "SiteOrigin") if w[1] == "vega-v2-waf" else w for w in API_WAF_BRANCH if w[0] != "s3 cp"],
     ]),
     API_DEPLOY,
     ("wave", WAVE2_BRANCHES),
@@ -520,6 +520,18 @@ class AccountDeployTest(unittest.TestCase):
                 self.assertEqual({line for line in run.out.splitlines() if value in line}, {f"::add-mask::{value}"})
         self.assertIn("account: payments open in Stripe's test mode", run.out)
 
+    def test_s14_resend_alone_reaches_the_stack_masked_and_opens_no_payment(self):
+        state = prepared(base_state())
+        for name in ("/vega/v2/resend-api-key", "/vega/v2/mail-from"):
+            kind, value, _ = self.PAYMENTS[name]
+            state["params"][name] = {"Type": kind, "Value": value}
+        run = self.deploy(state, actions=True)
+        self.assertEqual(run.code, 0, run.log)
+        given = run.overrides("vega-v2-account")[0]
+        self.assertEqual([given[parameter] for _, _, parameter in self.PAYMENTS.values()], ["", "", "re_" + "c" * 20, "Agonetic Sport <hello@agonetic.com>"])
+        self.assertEqual({line for line in run.out.splitlines() if "re_" + "c" * 20 in line}, {"::add-mask::re_" + "c" * 20})
+        self.assertIn("payments answer 503 PAYMENTS_UNAVAILABLE", run.out)
+
     def test_k13_half_of_the_payments_or_a_wrong_value_stops_before_any_change(self):
         for missing in self.PAYMENTS:
             with self.subTest(missing=missing):
@@ -527,6 +539,12 @@ class AccountDeployTest(unittest.TestCase):
                 for name, (kind, value, _) in self.PAYMENTS.items():
                     if name != missing:
                         state["params"][name] = {"Type": kind, "Value": value}
+                self.assert_refused(self.deploy(state), "all four or none")
+        for alone in self.PAYMENTS:
+            with self.subTest(alone=alone):
+                state = prepared(base_state())
+                kind, value, _ = self.PAYMENTS[alone]
+                state["params"][alone] = {"Type": kind, "Value": value}
                 self.assert_refused(self.deploy(state), "all four or none")
         for name, value in {"/vega/v2/stripe-secret-key": "pk_live_abc", "/vega/v2/stripe-webhook-secret": "secret", "/vega/v2/mail-from": "hello@agonetic.com"}.items():
             with self.subTest(malformed=name):

@@ -22,18 +22,23 @@ import {
   FANTASY_BY_ID,
   parseFantasyInput,
 } from "../services/fantasy-leagues.js";
+import { foldText } from "../services/fold-text.js";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const SEARCH_CONCURRENCY = 4;
 const UPSTREAM_TIMEOUT_MS = 10000;
+/** What searches in a row without an answer may cost a roster before it stops asking. */
+const SEARCH_PATIENCE_MS = 5000;
 const MAX_ROSTER_ITEMS = 30;
-const DEFAULT_SEASON = "2026/2027";
 const SEASON_RE = /^\d{4}\/\d{4}$/;
 
+const CACHE_LIMIT = 400;
 const cache = new Map();
+let publicReads = new Map();
 
 export function clearFantasyCache() {
   cache.clear();
+  publicReads = new Map();
 }
 
 function cacheGet(key, now = Date.now()) {
@@ -47,26 +52,8 @@ function cacheGet(key, now = Date.now()) {
 }
 
 function cacheSet(key, value, ttl = CACHE_TTL_MS, now = Date.now()) {
-  if (cache.size > 400) cache.delete(cache.keys().next().value);
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
   cache.set(key, { value, expires: now + ttl });
-}
-
-export function foldText(value) {
-  return String(value || "")
-    .replace(/ß/g, "ss")
-    .replace(/ẞ/g, "ss")
-    .replace(/[øØ]/g, "o")
-    .replace(/[æÆ]/g, "ae")
-    .replace(/[œŒ]/g, "oe")
-    .replace(/[łŁ]/g, "l")
-    .replace(/[đĐ]/g, "d")
-    .replace(/[ıİ]/g, "i")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s'-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 const CLUB_ALIASES = Object.freeze({
@@ -81,7 +68,6 @@ const CLUB_ALIASES = Object.freeze({
   newcastle: "newcastle united",
   brighton: "brighton hove albion",
   bournemouth: "afc bournemouth",
-  "crystal palace": "crystal palace",
   psg: "paris saint germain",
   om: "olympique marseille",
   ol: "olympique lyonnais",
@@ -89,7 +75,6 @@ const CLUB_ALIASES = Object.freeze({
   barca: "barcelona",
   inter: "internazionale",
   "ac milan": "milan",
-  "inter miami": "inter miami",
   lafc: "los angeles fc",
   nycfc: "new york city",
   "ny red bulls": "new york red bulls",
@@ -125,6 +110,16 @@ const CLUB_NOISE = new Set([
   "do",
 ]);
 
+/** Words that many clubs carry: sharing one does not make two names one club. */
+const COMMON_CLUB_WORDS = new Set([
+  "united",
+  "city",
+  "real",
+  "athletic",
+  "atletico",
+  "west",
+]);
+
 function normalizeClub(raw) {
   const folded = foldText(raw).replace(/'/g, "");
   const aliased = CLUB_ALIASES[folded] || folded;
@@ -146,9 +141,14 @@ function clubsMatch(a, b) {
   const nb = normalizeClub(b);
   if (!na || !nb) return false;
   if (na === nb || na.includes(nb) || nb.includes(na)) return true;
-  const ta = new Set(na.split(" ").filter((w) => w.length >= 3));
+  const ta = na.split(" ").filter((w) => w.length >= 3);
   const tb = nb.split(" ").filter((w) => w.length >= 3);
-  return tb.some((w) => ta.has(w));
+  const isCommon = (w) => COMMON_CLUB_WORDS.has(w);
+  const shared = tb.filter((w) => ta.includes(w));
+  // Manchester United and Manchester City share their town, not their club.
+  if (ta.some(isCommon) && tb.some(isCommon) && !shared.some(isCommon))
+    return false;
+  return shared.some((w) => !isCommon(w));
 }
 
 function nameTokens(raw) {
@@ -173,13 +173,10 @@ async function mapConcurrent(items, limit, fn) {
 
 async function fetchJson(
   url,
-  {
-    fetchImpl = globalThis.fetch,
-    timeoutMs = UPSTREAM_TIMEOUT_MS,
-    headers = {},
-  } = {},
+  { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } = {},
+  controller = new AbortController(),
 ) {
-  const controller = new AbortController();
+  let interrupted = true;
   const timer = setTimeout(
     () => controller.abort(new Error("timeout")),
     timeoutMs,
@@ -189,12 +186,12 @@ async function fetchJson(
       headers: {
         accept: "application/json",
         "user-agent": `VegaSport/1.0 (+${SITE_URL})`,
-        ...headers,
       },
       cache: "no-store",
       signal: controller.signal,
     });
     if (res.status === 204) return { ok: false, status: 204, data: null };
+    interrupted = res.ok && !res.headers?.has("retry-after");
     const text = await res.text();
     if (!res.ok) return { ok: false, status: res.status, data: null };
     try {
@@ -203,16 +200,10 @@ async function fetchJson(
       return { ok: false, status: 502, data: null };
     }
   } catch {
-    return { ok: false, status: 502, data: null };
+    return { ok: false, status: 502, data: null, interrupted };
   } finally {
     clearTimeout(timer);
   }
-}
-
-function resolveSeason(season) {
-  return typeof season === "string" && SEASON_RE.test(season.trim())
-    ? season.trim()
-    : DEFAULT_SEASON;
 }
 
 function getApiOrigin(override) {
@@ -220,7 +211,23 @@ function getApiOrigin(override) {
   return String(raw).replace(/\/+$/, "");
 }
 
-/** Matches Agonetic Read API's /api/search NFD folding (preserves ß, ø, æ, & etc.). */
+/** The season asked for, or the site's current one when the page did not know it yet. */
+async function resolveSeason(season, { fetchImpl, apiOrigin }) {
+  if (typeof season === "string" && SEASON_RE.test(season.trim()))
+    return season.trim();
+  const key = "vega:default-season";
+  const cached = cacheGet(key);
+  if (cached) return cached;
+  const res = await fetchJson(
+    `${getApiOrigin(apiOrigin)}/api/dashboard/manifest`,
+    { fetchImpl },
+  );
+  const current = res.data?.defaultSeason || "";
+  if (current) cacheSet(key, current);
+  return current;
+}
+
+/** The text for /api/search, without accents; the Read API folds ß, ø, æ, etc. itself. */
 function vegaSearchQuery(value) {
   return String(value || "")
     .normalize("NFD")
@@ -231,17 +238,43 @@ function vegaSearchQuery(value) {
     .trim();
 }
 
-async function searchVega(query, season, { fetchImpl, apiOrigin }) {
+/**
+ * Whether the site's own search answers, over one roster. Each player asks up to four times and four are read at once:
+ * a search that says nothing for 10 s would hold the visitor for minutes, then hand back a team without a player.
+ */
+function searchHealth() {
+  const health = {
+    answered: false,
+    failures: 0,
+    failingSince: 0,
+    down: false,
+  };
+  // Those still waiting when the roster stops asking stop too.
+  health.over = new Promise((resolve) => {
+    health.stop = () => {
+      health.down = true;
+      resolve({ ok: false, status: 502, data: null });
+    };
+  });
+  return health;
+}
+
+async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
   const q = vegaSearchQuery(query);
   if (q.length < 2) return { players: [], clubs: [] };
   const key = `vega:search:${season}:${q}`;
   const cached = cacheGet(key);
   if (cached) return cached;
+  if (health.down) return { players: [], clubs: [], failed: true };
+  const asked = Date.now();
   const params = new URLSearchParams({ q, season });
-  const res = await fetchJson(
-    `${getApiOrigin(apiOrigin)}/api/search?${params}`,
-    { fetchImpl, timeoutMs: 10000 },
-  );
+  const res = await Promise.race([
+    fetchJson(`${getApiOrigin(apiOrigin)}/api/search?${params}`, {
+      fetchImpl,
+      timeoutMs: 10000,
+    }),
+    health.over,
+  ]);
   const body =
     res.ok &&
     res.data &&
@@ -249,6 +282,18 @@ async function searchVega(query, season, { fetchImpl, apiOrigin }) {
     Array.isArray(res.data.clubs)
       ? res.data
       : { players: [], clubs: [] };
+  // A question the API refuses (400) is an answer: the other names may be fine.
+  if (!res.ok && res.status !== 400) {
+    if (!health.failures++) health.failingSince = asked;
+    if (
+      health.failures >= SEARCH_CONCURRENCY &&
+      Date.now() - health.failingSince >= SEARCH_PATIENCE_MS
+    )
+      health.stop();
+    return { ...body, failed: true };
+  }
+  health.answered = true;
+  health.failures = 0;
   if (res.ok) cacheSet(key, body, CACHE_TTL_MS);
   return body;
 }
@@ -326,7 +371,7 @@ export function scorePlayerCandidate(candidate, player) {
   return score;
 }
 
-async function resolveOnePlayer(player, season, deps) {
+async function resolveOnePlayer(player, season, deps, health) {
   const queries = [];
   const clubHint = clubTokenForSearch(player.clubName);
   const cleanWeb = vegaSearchQuery(player.webName || "");
@@ -357,7 +402,7 @@ async function resolveOnePlayer(player, season, deps) {
   let bestScore = -100;
 
   for (const q of queries.slice(0, 4)) {
-    const res = await searchVega(q, season, deps);
+    const res = await searchVega(q, season, deps, health);
     for (const cand of res.players) {
       const score = scorePlayerCandidate(cand, player);
       if (score > bestScore) {
@@ -375,7 +420,6 @@ async function resolveOnePlayer(player, season, deps) {
       vegaPlayerId: "",
       vegaPlayerName: player.name,
       vegaImageUrl: "",
-      vegaTeamId: "",
       matched: false,
     };
   }
@@ -387,18 +431,23 @@ async function resolveOnePlayer(player, season, deps) {
     vegaPlayerName: best.name,
     vegaImageUrl: best.imageUrl || "",
     vegaTeamName: best.meta || "",
-    vegaTeamId: "",
     matched: true,
   };
 }
 
 /** Resolves Agonetic player IDs + club IDs for a list of external/manual fantasy players. */
 export async function matchPlayersToVega(players, season, deps = {}) {
-  const safeSeason = resolveSeason(season);
+  return (await matchRoster(players, season, deps)).players;
+}
+
+/** matchPlayersToVega, and `unavailable`: the site's search did not answer, « unmatched » then says nothing of the names. */
+async function matchRoster(players, season, deps) {
+  const safeSeason = await resolveSeason(season, deps);
+  const health = searchHealth();
   const resolved = await mapConcurrent(
     players.slice(0, MAX_ROSTER_ITEMS),
     SEARCH_CONCURRENCY,
-    (player) => resolveOnePlayer(player, safeSeason, deps),
+    (player) => resolveOnePlayer(player, safeSeason, deps, health),
   );
 
   // Resolve unique matched Agonetic club names -> Agonetic team IDs (t_...) for fixture highlighting.
@@ -417,7 +466,8 @@ export async function matchPlayersToVega(players, season, deps = {}) {
       if (cached) clubIdByName.set(clubName, cached);
       return;
     }
-    const res = await searchVega(clubName, safeSeason, deps);
+    const res = await searchVega(clubName, safeSeason, deps, health);
+    if (res.failed) return;
     const exact =
       res.clubs.find((c) => foldText(c.name) === foldText(clubName)) ||
       res.clubs.find((c) => clubsMatch(c.name, clubName)) ||
@@ -427,31 +477,143 @@ export async function matchPlayersToVega(players, season, deps = {}) {
     if (id) clubIdByName.set(clubName, id);
   });
 
-  return resolved.map((p) => {
+  const matched = resolved.map((p) => {
     const vegaTeamId = p.vegaTeamName
       ? clubIdByName.get(p.vegaTeamName) || ""
       : "";
     const { vegaTeamName: _drop, ...clean } = p;
     return { ...clean, vegaTeamId };
   });
+  return {
+    players: matched,
+    unavailable:
+      !safeSeason ||
+      health.down ||
+      health.failures >= SEARCH_CONCURRENCY ||
+      (health.failures > 0 && !health.answered),
+  };
+}
+
+/** The answer when a roster could not be looked up: the team the visitor already has stays as it is. */
+function searchUnavailable() {
+  return {
+    ok: false,
+    status: 502,
+    code: "UPSTREAM_UNAVAILABLE",
+    message: "Player search temporarily unavailable.",
+  };
 }
 
 // ── Pulselive / FPL engine (FPL, Liga Portugal, SPL, Eliteserien, Allsvenskan) ──
 
 const PULSELIVE_POS = { 1: "G", 2: "D", 3: "M", 4: "F" };
 
-async function getPulseliveBootstrap(provider, deps) {
-  const key = `pulselive:boot:${provider.id}`;
-  const cached = cacheGet(key);
+// Everyone has their own deadline, including callers that arrive during
+// the second download. Abort that download when its last reader leaves.
+async function waitForPublicRead(request, deadline) {
+  const data = await request.promise;
+  if (!request.followup) return data;
+  const expire = () => {
+    if (deadline === request.latest) request.retry.abort();
+    return null;
+  };
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return expire();
+  let timer;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(expire()), remaining);
+    });
+    return await Promise.race([request.followup, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Only public files share a download. Replacing the map on clear keeps
+// old responses from populating the new cache or deleting newer requests.
+async function publicPulselive(
+  key,
+  url,
+  deps,
+  ttl,
+  decode,
+  reads = publicReads,
+) {
+  const active = reads === publicReads;
+  const cached = active && cacheGet(key);
   if (cached) return cached;
-  const res = await fetchJson(
+  const { fetchImpl = globalThis.fetch, timeoutMs = UPSTREAM_TIMEOUT_MS } =
+    deps;
+  const deadline = Date.now() + timeoutMs;
+  const pending = active && reads.get(key);
+  if (
+    pending &&
+    pending.fetchImpl === fetchImpl &&
+    pending.timeoutMs === timeoutMs
+  ) {
+    pending.latest = Math.max(pending.latest, deadline);
+    return waitForPublicRead(pending, deadline);
+  }
+
+  // Gameweeks are caller-supplied. Keep serving requests at capacity without
+  // tracking additional keys, and never replace a different client's read.
+  const track = active && !pending && reads.size < CACHE_LIMIT;
+  const request = { fetchImpl, timeoutMs, latest: 0 };
+  const save = (r) => {
+    if (request.retry?.signal.aborted) return null;
+    const data = r.ok ? decode(r.data) : null;
+    if (data && reads === publicReads) cacheSet(key, data, ttl);
+    return data;
+  };
+  const release = () => {
+    request.retry?.signal.removeEventListener("abort", release);
+    if (reads.get(key) === request) reads.delete(key);
+  };
+  request.promise = fetchJson(url, deps).then((r) => {
+    // At most one extra transport attempt for overlapping readers. Keep
+    // the provider timeout as an upper bound even if more visitors arrive.
+    if (r.interrupted && request.latest > Date.now() && reads === publicReads) {
+      request.retry = new AbortController();
+      request.retry.signal.addEventListener("abort", release, { once: true });
+      request.followup = fetchJson(url, deps, request.retry)
+        .then(save)
+        .finally(release);
+    }
+    return save(r);
+  });
+  if (track) reads.set(key, request);
+  try {
+    return await waitForPublicRead(request, deadline);
+  } finally {
+    if (!request.followup) release();
+  }
+}
+
+function getPulseliveBootstrap(provider, deps) {
+  return publicPulselive(
+    `pulselive:boot:${provider.id}`,
     `${provider.apiBase}/api/bootstrap-static/`,
     deps,
+    CACHE_TTL_MS,
+    normalizePulseliveBootstrap,
   );
-  if (!res.ok || !res.data || !Array.isArray(res.data.elements)) return null;
-  const elements = new Map(res.data.elements.map((el) => [el.id, el]));
-  const teams = new Map((res.data.teams || []).map((tm) => [tm.id, tm]));
-  const events = Array.isArray(res.data.events) ? res.data.events : [];
+}
+
+const validRows = (rows) =>
+  Array.isArray(rows) &&
+  rows.every((row) => row && typeof row === "object" && !Array.isArray(row));
+
+function normalizePulseliveBootstrap(data) {
+  if (
+    !validRows(data?.elements) ||
+    !validRows(data.teams ?? []) ||
+    !validRows(data.events ?? [])
+  )
+    return null;
+  const elements = new Map(data.elements.map((el) => [el.id, el]));
+  const teams = new Map((data.teams || []).map((tm) => [tm.id, tm]));
+  const events = Array.isArray(data.events) ? data.events : [];
   const currentEventObj =
     events.find((e) => e.is_current) ||
     events.filter((e) => e.finished).slice(-1)[0] ||
@@ -465,11 +627,10 @@ async function getPulseliveBootstrap(provider, deps) {
         Date.parse(e.deadline_time) > Date.now(),
     ) ||
     null;
-  const slim = {
+  return {
     elements,
     teams,
     currentEvent: currentEventObj?.id || 1,
-    currentEventFinished: currentEventObj?.finished === true,
     nextEvent: nextEventObj
       ? {
           id: Number(nextEventObj.id) || null,
@@ -480,10 +641,8 @@ async function getPulseliveBootstrap(provider, deps) {
               : "",
         }
       : null,
-    totalPlayers: Number(res.data.total_players) || null,
+    totalPlayers: Number(data.total_players) || null,
   };
-  cacheSet(key, slim, CACHE_TTL_MS);
-  return slim;
 }
 
 function normalizePulseliveLeagues(entry) {
@@ -616,7 +775,8 @@ async function syncPulseliveProvider(provider, teamId, season, deps) {
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, season, deps);
+  const { players, unavailable } = await matchRoster(rawPlayers, season, deps);
+  if (unavailable) return searchUnavailable();
   const managerName =
     `${entry.player_first_name || ""} ${entry.player_last_name || ""}`.trim();
   const matchedCount = players.filter((p) => p.matched).length;
@@ -811,11 +971,12 @@ async function syncCartolaProvider(provider, teamId, season, deps) {
   const bench = (Array.isArray(data.reservas) ? data.reservas : [])
     .map((a) => mapAtleta(a, true))
     .filter(Boolean);
-  const players = await matchPlayersToVega(
+  const { players, unavailable } = await matchRoster(
     [...starters, ...bench],
     season,
     deps,
   );
+  if (unavailable) return searchUnavailable();
   const matchedCount = players.filter((p) => p.matched).length;
 
   const overallRank = Number(data.ranking?.atual?.posicao);
@@ -980,14 +1141,26 @@ async function syncFantraxProvider(
     .slice(0, 8);
 
   // Detect which soccer catalog holds this league's player IDs (MLS, EPL, or ITA).
-  let playerCatalog = {};
+  let playerCatalog = null;
+  let unread = false;
   for (const sport of FANTRAX_SPORTS) {
     const map = await getFantraxPlayerMap(provider, sport, deps);
-    if (map && sampleIds.some((id) => Boolean(map[id]))) {
+    if (!map) unread = true;
+    else if (sampleIds.some((id) => Boolean(map[id]))) {
       playerCatalog = map;
       break;
     }
   }
+  // Names no list gives are not an empty team when a list could not be read.
+  if (!playerCatalog && unread && sampleIds.length) {
+    return {
+      ok: false,
+      status: 502,
+      code: "UPSTREAM_UNAVAILABLE",
+      message: "Fantrax player lists temporarily unavailable.",
+    };
+  }
+  playerCatalog ||= {};
 
   const rawPlayers = rosterItems
     .map((item) => {
@@ -1013,7 +1186,8 @@ async function syncFantraxProvider(
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, season, deps);
+  const { players, unavailable } = await matchRoster(rawPlayers, season, deps);
+  if (unavailable) return searchUnavailable();
   const matchedCount = players.filter((p) => p.matched).length;
 
   const rawStandings = Array.isArray(standingsRes?.data)
@@ -1118,7 +1292,6 @@ export async function fetchFantasyLeagueStandings(
     providerId,
     leagueId: cleanId,
     leagueName: String(res.data.league?.name || ""),
-    hasNext: Boolean(res.data.standings.has_next),
     rows,
   };
   cacheSet(cacheKey, payload, 5 * 60 * 1000);
@@ -1130,7 +1303,7 @@ export async function fetchFantasyLeagueStandings(
  * and matches players to Agonetic IDs so we can compare shared players, differentials, and captaincy.
  */
 export async function fetchFantasyRivalSquad(
-  { providerId, rivalId, gameweek = null, season = DEFAULT_SEASON } = {},
+  { providerId, rivalId, gameweek = null, season = "" } = {},
   deps = {},
 ) {
   const provider = FANTASY_BY_ID[providerId];
@@ -1151,7 +1324,7 @@ export async function fetchFantasyRivalSquad(
       message: "Invalid rival team identifier.",
     };
   }
-  const safeSeason = resolveSeason(season);
+  const safeSeason = await resolveSeason(season, deps);
   const cacheKey = `pulselive:rival:${providerId}:${cleanId}:${gameweek || "cur"}:${safeSeason}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
@@ -1229,7 +1402,12 @@ export async function fetchFantasyRivalSquad(
     })
     .filter(Boolean);
 
-  const players = await matchPlayersToVega(rawPlayers, safeSeason, deps);
+  // A rival is compared by the game's own ids: their team is shown even without the site's search, but not kept.
+  const { players, unavailable } = await matchRoster(
+    rawPlayers,
+    safeSeason,
+    deps,
+  );
   const payload = {
     ok: true,
     providerId,
@@ -1241,10 +1419,9 @@ export async function fetchFantasyRivalSquad(
     totalPoints: entry.summary_overall_points ?? null,
     overallRank: entry.summary_overall_rank ?? null,
     eventPoints: entry.summary_event_points ?? null,
-    activeChip: picksRes.data.active_chip || "",
     players,
   };
-  cacheSet(cacheKey, payload, 5 * 60 * 1000);
+  if (!unavailable) cacheSet(cacheKey, payload, 5 * 60 * 1000);
   return payload;
 }
 
@@ -1312,21 +1489,12 @@ export async function fetchFantasyHistory(
     }),
   );
 
-  const pastSeasons = (Array.isArray(res.data.past) ? res.data.past : [])
-    .slice(-5)
-    .map((p) => ({
-      season: String(p.season_name || "").slice(0, 16),
-      totalPoints: Number(p.total_points) || 0,
-      rank: Number(p.rank) > 0 ? Number(p.rank) : null,
-    }));
-
   const payload = {
     ok: true,
     providerId,
     teamId: cleanId,
     rounds,
     chips,
-    pastSeasons,
   };
   cacheSet(cacheKey, payload, 10 * 60 * 1000);
   return payload;
@@ -1358,6 +1526,7 @@ export async function fetchFantasyLiveGameweek(
       message: "Invalid team identifier.",
     };
   }
+  const reads = publicReads;
   const boot = await getPulseliveBootstrap(provider, deps);
   if (!boot) {
     return {
@@ -1375,47 +1544,35 @@ export async function fetchFantasyLiveGameweek(
   const fixCacheKey = `pulselive:live-fx:${providerId}:${gw}`;
   const picksCacheKey = `pulselive:live-pk:${providerId}:${cleanId}:${gw}`;
 
-  let liveData = cacheGet(liveCacheKey);
-  let fixData = cacheGet(fixCacheKey);
-  let picksData = cacheGet(picksCacheKey);
-
-  const tasks = [];
-  if (!liveData) {
-    tasks.push(
-      fetchJson(`${provider.apiBase}/api/event/${gw}/live/`, deps).then((r) => {
-        if (r.ok && r.data) {
-          liveData = r.data;
-          cacheSet(liveCacheKey, liveData, 45 * 1000);
-        }
-      }),
-    );
-  }
-  if (!fixData) {
-    tasks.push(
-      fetchJson(`${provider.apiBase}/api/fixtures/?event=${gw}`, deps).then(
-        (r) => {
-          if (r.ok && Array.isArray(r.data)) {
-            fixData = r.data;
-            cacheSet(fixCacheKey, fixData, 45 * 1000);
-          }
-        },
-      ),
-    );
-  }
-  if (!picksData) {
-    tasks.push(
+  const picks = reads === publicReads ? cacheGet(picksCacheKey) : null;
+  const [liveData, fixData, picksData] = await Promise.all([
+    publicPulselive(
+      liveCacheKey,
+      `${provider.apiBase}/api/event/${gw}/live/`,
+      deps,
+      45 * 1000,
+      (data) => (validRows(data?.elements) ? data : null),
+      reads,
+    ),
+    publicPulselive(
+      fixCacheKey,
+      `${provider.apiBase}/api/fixtures/?event=${gw}`,
+      deps,
+      45 * 1000,
+      (data) => (validRows(data) ? data : null),
+      reads,
+    ),
+    picks ||
       fetchJson(
         `${provider.apiBase}/api/entry/${encodeURIComponent(cleanId)}/event/${gw}/picks/`,
         deps,
       ).then((r) => {
-        if (r.ok && r.data && Array.isArray(r.data.picks)) {
-          picksData = r.data;
-          cacheSet(picksCacheKey, picksData, 2 * 60 * 1000);
-        }
+        if (!r.ok || !Array.isArray(r.data?.picks)) return null;
+        if (reads === publicReads)
+          cacheSet(picksCacheKey, r.data, 2 * 60 * 1000);
+        return r.data;
       }),
-    );
-  }
-  await Promise.all(tasks);
+  ]);
 
   if (
     !liveData ||
@@ -1547,7 +1704,6 @@ export async function fetchFantasyLiveGameweek(
     providerId,
     teamId: cleanId,
     gameweek: gw,
-    activeChip,
     isLive: anyLive,
     liveTotal,
     benchTotal,
@@ -1579,6 +1735,7 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
+  const reads = publicReads;
   const boot = await getPulseliveBootstrap(provider, deps);
   if (!boot) {
     return {
@@ -1609,7 +1766,6 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
           el.web_name,
         webName: el.web_name || "",
         clubName: club?.name || "",
-        clubShort: club?.short_name || "",
         position: PULSELIVE_POS[el.element_type] || "",
         price: Number.isFinite(Number(el.now_cost))
           ? Number(el.now_cost) / 10
@@ -1638,18 +1794,16 @@ export async function fetchFantasyMarket({ providerId } = {}, deps = {}) {
   const payload = {
     ok: true,
     providerId,
-    currentEvent: boot.currentEvent,
-    nextEvent: boot.nextEvent,
     players,
   };
-  cacheSet(cacheKey, payload, CACHE_TTL_MS);
+  if (reads === publicReads) cacheSet(cacheKey, payload, CACHE_TTL_MS);
   return payload;
 }
 
 // ── Public Entrypoints ─────────────────────────────────────────────────────────
 
 export async function syncFantasyTeam(
-  { providerId, teamId, subTeamId = "", season = DEFAULT_SEASON } = {},
+  { providerId, teamId, subTeamId = "", season = "" } = {},
   deps = {},
 ) {
   const provider = FANTASY_BY_ID[providerId];
@@ -1746,7 +1900,7 @@ export function parseRosterText(raw) {
 
 /** Batch-resolves pasted roster text or a list of player names against Agonetic-Sport's Read API. */
 export async function resolveManualRoster(
-  { providerId, text = "", names = null, season = DEFAULT_SEASON } = {},
+  { providerId, text = "", names = null, season = "" } = {},
   deps = {},
 ) {
   const provider = FANTASY_BY_ID[providerId];
@@ -1769,7 +1923,8 @@ export async function resolveManualRoster(
       message: "No player names found to import.",
     };
   }
-  const players = await matchPlayersToVega(parsed, season, deps);
+  const { players, unavailable } = await matchRoster(parsed, season, deps);
+  if (unavailable) return searchUnavailable();
   return {
     ok: true,
     providerId,

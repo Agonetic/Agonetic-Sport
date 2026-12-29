@@ -68,6 +68,11 @@ def stored(conn, provider, edition):
     return {} if edition is None else _read(conn, provider, "m.competition_season_id = %s AND p.is_current", (edition,))
 
 
+def of_matches(conn, provider, matches):
+    """The same, of these matches."""
+    return _read(conn, provider, "m.id = ANY(%s) AND p.is_current", (list(matches),))
+
+
 def elsewhere(conn, provider, edition, keys):
     """Resolve current keys of another edition and refuse incoming keys retired in any edition."""
     if not keys:
@@ -133,13 +138,21 @@ def _claim(conn, provider, expected):
 # has no foreign key, and the forecast pass removes the rows of the forecasts gone.
 # The bookmakers' prices read for the forecast's private trial (262) hold nothing: no page reads them, and the row of a
 # match gone is read by nobody.
+# Nor does what our calculations write about every match, whoever gives it: with it, none of the 219 matches to take out of
+# eight competitions on 26 December 2026 went (FAILURE_MODES_FROZEN_CUPS.md, E). The strengths (032) are worked out again
+# when one of their matches is gone (worker.elo_due). The mark of a match whose players' figures are prepared (249) goes with
+# it; the figures themselves, where there are any, hold it. The calendar as it was known (233) is a log no page reads: it stays.
+# The matches a round lists (109) are every match with a day, whoever gives it: with it, neither of the two ties never played of the
+# Slovenian Cup went on 28 December 2026. The calculator takes the line of a match gone out of its list (rounds.refresh); what a round
+# publishes of a match, its team of the round (agg.round_teams), holds it.
 LAPSING = ("agg.match_forecasts.match_id", "core.international_goals.match_id", "agg.match_forecast_log.match_id",
-           "agg.match_forecast_terms.match_id", "core.market_odds.match_id")
+           "agg.match_forecast_terms.match_id", "core.market_odds.match_id", "agg.team_elo.match_id",
+           "agg.dated_player_state.match_id", "agg.league_round_matches.match_id", "ml_shadow.fixture_schedule_revisions.match_id")
 # A match's own fields that no snapshot writes (COLUMNS): another authority's facts on the parent.
 PARENT_FIELDS = ("kickoff_at", "venue_id", "referee_id", "attendance")
 
 
-def _guard_dependents(conn, provider, ids, stat_columns):
+def _guard_dependents(conn, provider, ids, stat_columns, follows=(), own_fields=False):
     """{match id: what holds it} of the withdrawn matches (locked by _claim) that must stay: another authority's
     statistics, a parent field no snapshot writes, or anything else naming the match but an ordinary forecast."""
     held = {}
@@ -147,13 +160,13 @@ def _guard_dependents(conn, provider, ids, stat_columns):
     # that any other provider names. Counting the copy would keep every withdrawn fixture on the site forever.
     # The same goes for the record of an approved key correction (251).
     owned = ["core.provider_ids.entity_id", "ops.identity_baseline_keys.entity_id",
-             "ops.identity_corrections.entity_id", *LAPSING]
+             "ops.identity_corrections.entity_id", *LAPSING, *follows]
     season_by_match = {}
     for match, season_id, *values in conn.execute(
             f"SELECT id, season_id, {', '.join(PARENT_FIELDS)} FROM core.matches WHERE id = ANY(%s) ORDER BY id", (ids,)).fetchall():
         if season_id is not None:
             season_by_match[match] = season_id
-        fields = [name for name, value in zip(PARENT_FIELDS, values) if value is not None]
+        fields = [] if own_fields else [name for name, value in zip(PARENT_FIELDS, values) if value is not None]
         if fields:
             held.setdefault(match, ", ".join(f"core.matches.{name}" for name in fields))
     seasons = sorted(set(season_by_match.values()))
@@ -234,10 +247,12 @@ def write(conn, provider, key, values, found, changed=False):
     return found["id"], outcome
 
 
-def remove(conn, provider, before, keep, stat_columns=None, held=None):
+def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(), own_fields=False):
     """Delete matches whose current keys the snapshot withdrew, including their former aliases. A match something
     else holds refuses the snapshot (SourceError MATCH_HAS_DEPENDENTS or SHARED_MATCH); with `held` (a dict), it stays
-    as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35)."""
+    as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35). `follows`: what names
+    a match and goes with it to the one that stays in its place, which the caller moves, or that the provider's own import wrote.
+    `own_fields`: the kick-off, the stadium and the referee are the provider's too (Opta), so they hold nothing."""
     gone = {m["id"]: (m, key) for key, m in before.items() if key not in keep}
     if held is not None:
         for match, (m, key) in sorted(gone.items()):
@@ -246,7 +261,7 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None):
                 del gone[match]
     if gone:
         _claim(conn, provider, gone)
-        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns)
+        holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields)
         if holding and held is None:
             match = min(holding)
             raise SourceError("MATCH_HAS_DEPENDENTS", f"{provider}: match {match} is held by {holding[match]}")
@@ -254,10 +269,6 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None):
             held[gone[match][1]] = ("MATCH_HAS_DEPENDENTS", f"{provider}: {gone[match][1]} (match {match}) is held by {what}")
             del gone[match]
     if gone:
-        from ..panna.reep import supersede_reep_links_on_delete
-
-        for mid in sorted(gone):
-            supersede_reep_links_on_delete(conn, "match", int(mid), reason="snapshot_match_deleted")
         conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider=%s AND entity_id = ANY(%s)",
                      (provider, list(gone)))
         conn.execute("DELETE FROM core.matches WHERE id=ANY(%s)", (list(gone),))

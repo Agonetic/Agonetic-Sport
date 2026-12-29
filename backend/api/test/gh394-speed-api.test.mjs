@@ -79,11 +79,20 @@ test("SP-4: /api/read/home returns 304 across 5-min rollover, invalidates on kic
   }
 
   // Singleflight coalescing: two concurrent cold calls on a fresh handler run only 1 home payload query!
-  let homeSqlCalls = 0;
+  // The home statement waits until both have read their version: on a busy machine the first home could end before the second
+  // request asked for it, and two reads in turn are then right.
+  let homeSqlCalls = 0, versions = 0, bothAsk;
+  const asked = new Promise((resolve) => (bothAsk = resolve));
   const countingRead = {
     read: async (q, values, opts) => {
-      if (String(q).includes("/*vega:v2:home*/")) homeSqlCalls += 1;
-      return context.reader.read(q, values, opts);
+      if (String(q).includes("/*vega:v2:home*/")) {
+        homeSqlCalls += 1;
+        await asked;
+        return context.reader.read(q, values, opts);
+      }
+      const rows = await context.reader.read(q, values, opts);
+      if (++versions === 2) bothAsk();
+      return rows;
     },
   };
   const handler = createHandler({ read: countingRead.read, clock: () => context.now });
@@ -158,6 +167,12 @@ test("SP-5: /api/fixtures/season?detail=nav returns compact nav payload and edit
     full.body.data.matches.map((m) => [m.id, m.status, m.score_home, m.score_away, m.home_team.id, m.away_team.id]),
   );
   assert.ok(JSON.stringify(nav.body).length < JSON.stringify(full.body).length, "detail=nav must be smaller than full");
+  // The base's expected result on the played matches whose two xG are known, as the league's summary gives it.
+  const summary = await get("/api/read/league?season=2025/2026&league=l_3FJFUl&detail=summary&limit=100");
+  const outcomes = ({ matches }) => matches.filter((m) => m.outcome).map((m) => [m.id, m.outcome]).sort();
+  assert.ok(outcomes(nav.body.data).length);
+  assert.deepEqual(outcomes(nav.body.data), outcomes(summary.body.data));
+  assert.ok(nav.body.data.matches.every((m) => !m.outcome || m.status === "finished"));
   assert.match(nav.body.meta.version, /^[a-f0-9]{16}$/);
   assert.equal((await get("/api/fixtures/season?league=l_3FJFUl&season=2025/2026&detail=bogus")).response.status, 400);
 

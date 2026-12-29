@@ -8,6 +8,7 @@ import useLeagueSeason from "../hooks/useLeagueSeason.js";
 import useLineupRates from "../hooks/useLineupRates.js";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { pluralKey } from "../i18n/engine.js";
 import {
   anchored,
   forecastSteps,
@@ -339,7 +340,8 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
   );
   const rates = ratesRead.value;
 
-  const published = answer?.forecast;
+  // Once both elevens are confirmed, the one the rest of the page shows.
+  const published = answer?.lineups?.forecast ?? answer?.forecast;
   const fixture = calendar.matches?.find((m) => m.id === match.id);
   const goals = useMemo(
     () =>
@@ -354,7 +356,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
     [goals],
   );
 
-  const [out, setOut] = useState(() => new Map());
+  const [swaps, setSwaps] = useState(() => new Map());
   // undefined: nothing chosen yet, the costliest absence is shown; null: closed.
   const [choice, setPicked] = useState(undefined);
   const chances = useMemo(() => {
@@ -364,6 +366,8 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
   }, [model, before, goals]);
   const sideOf = (id) =>
     SIDES.find((side) => squads?.[side].starters.some((p) => p.id === id));
+  // The line-ups are read again while the page is open: a starter who left them is no longer replaced.
+  const out = new Map([...swaps].filter(([id]) => sideOf(id)));
   const effect = (side, elo) => {
     const odds = side === "home" ? chances(elo, 0) : chances(0, elo);
     return 100 * (odds[side] - before[side]);
@@ -437,7 +441,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
     choice === undefined ? costs?.[favourite][0]?.starter.id : choice;
   const pickedSide = picked && sideOf(picked),
     pickedPlayer =
-      picked && squads[pickedSide].starters.find((p) => p.id === picked);
+      pickedSide && squads[pickedSide].starters.find((p) => p.id === picked);
   /** Who can still come in for a starter: nobody comes in twice. */
   const optionsFor = (starter, side) =>
     replacements(
@@ -455,7 +459,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
       ? optionsFor(pickedPlayer, pickedSide).slice(0, 4)
       : [];
   const swap = (id, change) =>
-    setOut((now) => {
+    setSwaps((now) => {
       const next = new Map(now);
       if (change) next.set(id, change);
       else next.delete(id);
@@ -542,7 +546,7 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
                   type="button"
                   className="an-text"
                   data-reset=""
-                  onClick={() => setOut(new Map())}
+                  onClick={() => setSwaps(new Map())}
                 >
                   {td("analysis.preview.reset")}
                 </button>
@@ -564,9 +568,18 @@ export default function PreviewAnalysis({ match, answer, clubs, absents }) {
           <Block
             id="preview-now"
             title={
-              pickedPlayer
-                ? td("analysis.preview.without", { player: pickedPlayer.name })
-                : td("analysis.day.forecast")
+              // The figures are those of the players taken out: « Sans » is said of him alone once he is.
+              pickedPlayer && !out.has(picked)
+                ? td("analysis.preview.replace", { player: pickedPlayer.name })
+                : pickedPlayer && out.size === 1
+                  ? td("analysis.preview.without", {
+                      player: pickedPlayer.name,
+                    })
+                  : out.size
+                    ? td(pluralKey("analysis.preview.changes", out.size), {
+                        count: out.size,
+                      })
+                    : td("analysis.day.forecast")
             }
             tools={
               pickedPlayer && (

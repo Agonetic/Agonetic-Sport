@@ -69,28 +69,32 @@ cut AS (
   SELECT universe, role, percentile_cont(%(top)s) WITHIN GROUP (ORDER BY rate) AS threshold,
     count(*) AS regulars, greatest(stddev_pop(rate), 1e-6) AS role_sd
   FROM regular GROUP BY universe, role),
-candidate AS (
-  SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate, c.regulars, c.threshold, c.role_sd
-  FROM pool p
-  JOIN cut c ON c.universe = p.universe AND c.role = p.role AND c.regulars >= %(regulars)s
-  JOIN core.players pl ON pl.id = p.player_id
-  LEFT JOIN linked_dob linked ON linked.player_id = p.player_id
-  WHERE {_CANDIDATES} AND p.rate >= c.threshold
-    AND NOT EXISTS (SELECT 1 FROM agg.player_level e
-                    WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible)
-    AND NOT EXISTS (SELECT 1 FROM agg.player_power e
-                    WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible
-                      AND NOT EXISTS (SELECT 1 FROM agg.player_level l
-                                      WHERE l.season_id = e.season_id AND l.player_id = e.player_id))
-    AND coalesce(pl.birth_date, linked.birth_date) > make_date(%(season)s - %(age)s, 8, 1)),
 placed AS (
-  SELECT c.*,
-    (SELECT count(*) FILTER (WHERE r.rate < c.rate) * 100.0 / count(*)
-     FROM regular r WHERE r.universe = c.universe AND r.role = c.role) AS percentile
-  FROM candidate c)
-SELECT player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd
-FROM placed
-ORDER BY percentile DESC, rate DESC, player_id
+  -- Only rates at or above the cut can match or beat a flagged player. RANGE includes
+  -- every tied regular, so subtracting this count leaves those strictly below.
+  SELECT r.*, c.regulars, c.threshold, c.role_sd,
+    count(*) FILTER (WHERE r.eligible) OVER (
+      PARTITION BY r.universe, r.role ORDER BY r.rate DESC RANGE UNBOUNDED PRECEDING
+    ) AS at_or_above
+  FROM pool r
+  JOIN cut c ON c.universe = r.universe AND c.role = r.role AND c.regulars >= %(regulars)s
+  WHERE r.linked AND r.rate >= c.threshold
+    -- Skip sorting the regulars altogether in seasons with no candidates.
+    AND EXISTS (SELECT 1 FROM pool p WHERE {_CANDIDATES}))
+SELECT p.player_id, p.role, p.team_id, p.universe, p.minutes, p.rate,
+  (p.regulars - p.at_or_above) * 100.0 / p.regulars AS percentile, p.regulars, p.threshold, p.role_sd
+FROM placed p
+JOIN core.players pl ON pl.id = p.player_id
+LEFT JOIN linked_dob linked ON linked.player_id = p.player_id
+WHERE {_CANDIDATES}
+  AND NOT EXISTS (SELECT 1 FROM agg.player_level e
+                  WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible)
+  AND NOT EXISTS (SELECT 1 FROM agg.player_power e
+                  WHERE e.player_id = p.player_id AND e.season_id < %(season)s AND e.eligible
+                    AND NOT EXISTS (SELECT 1 FROM agg.player_level l
+                                    WHERE l.season_id = e.season_id AND l.player_id = e.player_id))
+  AND coalesce(pl.birth_date, linked.birth_date) > make_date(%(season)s - %(age)s, 8, 1)
+ORDER BY percentile DESC, p.rate DESC, p.player_id
 """
 
 COUNT_CANDIDATES = f"""
@@ -99,24 +103,60 @@ SELECT count(*) FROM pool p WHERE {_CANDIDATES}
 """
 
 
+_BATCH = 4096
+_REMOVE_STALE = """
+DELETE FROM agg.player_breakouts b
+WHERE b.season_id = %s
+  AND NOT EXISTS (SELECT FROM unnest(%s::integer[]) AS kept(player_id) WHERE kept.player_id = b.player_id)
+"""
+
+# Compare the values as stored (not float8 rates or numeric percentiles). Unlike a conflicting
+# INSERT, MERGE also leaves a matching, unchanged tuple unlocked.
+_PUBLISH = """
+MERGE INTO agg.player_breakouts b
+USING unnest(%s::integer[], %s::text[], %s::integer[], %s::integer[], %s::real[],
+             %s::real[], %s::integer[], %s::integer[], %s::text[], %s::real[])
+  AS v(player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
+ON b.season_id = %s AND b.player_id = v.player_id
+WHEN MATCHED AND
+  (b.role, b.team_id, b.minutes, b.rate, b.percentile, b.regulars, b.rank, b.universe, b.exceedance_prob)
+  IS DISTINCT FROM
+  (v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+THEN UPDATE SET
+  (role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob) =
+  (v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+WHEN NOT MATCHED THEN
+  INSERT (season_id, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
+  VALUES (%s, v.player_id, v.role, v.team_id, v.minutes, v.rate, v.percentile, v.regulars, v.rank, v.universe, v.exceedance_prob)
+"""
+
+
 def refresh(conn, season):
     """Flag the season's breakout players (after its ranking / level); returns (candidates, flagged)."""
     params = {"season": season, "minutes": MIN_MINUTES, "top": TOP_SHARE, "regulars": MIN_REGULARS, "age": MAX_AGE}
     rows = conn.execute(FLAG, params).fetchall()
     candidates = conn.execute(COUNT_CANDIDATES, params).fetchone()[0]
+    player_ids = [row[0] for row in rows]
+    if len(set(player_ids)) != len(player_ids):
+        # The old INSERT rejected duplicates. Separate batches must not overwrite one another.
+        from psycopg.errors import UniqueViolation
+
+        raise UniqueViolation("duplicate player in breakout ranking")
     with conn.transaction():
-        conn.execute("DELETE FROM agg.player_breakouts WHERE season_id = %s", (season,))
-        for rank, (player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd) in enumerate(rows, 1):
-            prob = exceedance_probability(rate, minutes, threshold, prior_sd=max(float(role_sd or 0.0), 1.0))
-            conn.execute(
-                """INSERT INTO agg.player_breakouts(season_id, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, exceedance_prob)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (season, player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, prob),
-            )
+        # Lock this season's run first, including its initial publication. A waiting publisher
+        # must see the previous list in full before it removes anyone missing from its own.
         conn.execute(
             """INSERT INTO agg.breakout_runs(season_id, version, candidates, flagged) VALUES (%s, %s, %s, %s)
                ON CONFLICT (season_id) DO UPDATE SET version = EXCLUDED.version, computed_at = now(),
                  candidates = EXCLUDED.candidates, flagged = EXCLUDED.flagged""",
             (season, MODEL_VERSION, candidates, len(rows)),
         )
+        conn.execute(_REMOVE_STALE, (season, player_ids))
+        for start in range(0, len(rows), _BATCH):
+            batch = []
+            for rank, row in enumerate(rows[start:start + _BATCH], start + 1):
+                player_id, role, team_id, universe, minutes, rate, percentile, regulars, threshold, role_sd = row
+                prob = exceedance_probability(rate, minutes, threshold, prior_sd=max(float(role_sd or 0.0), 1.0))
+                batch.append((player_id, role, team_id, minutes, rate, percentile, regulars, rank, universe, prob))
+            conn.execute(_PUBLISH, (*map(list, zip(*batch)), season, season))
     return candidates, len(rows)

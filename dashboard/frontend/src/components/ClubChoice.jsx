@@ -93,19 +93,34 @@ function ClubPreview({ club, onPick }) {
         <Crest team={club} />
         <div>
           <h2>{clubLabel(club.name)}</h2>
-          {figures?.rank != null && (
+          {figures?.rank != null ? (
             <p>
               {t("follow.standing", {
                 rank: formatOrdinal(figures.rank),
                 points: figures.points,
               })}
             </p>
+          ) : (
+            !settled && <p aria-hidden="true">{"\u00a0"}</p>
           )}
         </div>
         <button type="button" onClick={() => onPick(null)}>
           {t("signin.changeClub")}
         </button>
       </header>
+      {/* On a phone the form is below: it does not move when the figures arrive. */}
+      {!outlook && !settled && (
+        <dl className="scene-held" aria-hidden="true">
+          <div>
+            <dt>
+              {"\u00a0"}
+              <br />
+              {"\u00a0"}
+            </dt>
+            <dd>{"\u00a0"}</dd>
+          </div>
+        </dl>
+      )}
       {outlook && (
         <dl>
           <div>

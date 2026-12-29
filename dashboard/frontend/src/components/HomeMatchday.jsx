@@ -1,8 +1,6 @@
 "use client";
 import Link from "next/link";
 import React, {
-  lazy,
-  Suspense,
   useId,
   useLayoutEffect,
   useMemo,
@@ -10,18 +8,21 @@ import React, {
   useState,
 } from "react";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import { PhoneFoldToggle } from "./PhoneFold.jsx";
 import { Media, Segments } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { nationalTeamLabel } from "../services/national-flags.js";
 import { Term } from "./Hint.jsx";
+import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useCrestColours from "../hooks/useCrestColours.js";
 import useLiveMatch from "../hooks/useLiveMatch.js";
 import { json, useResource } from "../services/resources.js";
 import { matchGrade10 } from "../services/grades.js";
 import { number } from "../services/format.js";
-import { kickoffFormatter } from "../services/fixtures.js";
+import { formatClock, useVisitorTimeZone } from "../i18n/formatters.js";
 import { liveTickState } from "../services/match-live.js";
 import { liveForecast } from "../services/forecasts.js";
 import {
@@ -55,8 +56,10 @@ import {
   shortDay,
 } from "./HomeCommon.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { localizeCountry } from "../i18n/countries.js";
 
-const ShotLog = lazy(() => import("./HomeShotLog.jsx"));
+const loadShotLog = codeOf(() => import("./HomeShotLog.jsx"));
+const ShotLog = part(loadShotLog);
 
 /**
  * Opens the strip on its anchor (the first tick not finished): up to two ticks before it stay in view, or their day's
@@ -145,6 +148,12 @@ export function HomeTicker({
   const ids = days.flatMap(({ matches }) => matches.map((match) => match.id));
   const start = Math.max(0, ids.indexOf(anchor) - 2);
   const initial = new Set(ids.slice(start, start + 10));
+  // A phone's width holds one match before the anchor, the anchor and the next one's edge: the others' crests are off it.
+  const shown = Math.max(0, ids.indexOf(anchor) - 1);
+  const imagesOf = (id) => ({
+    deferImages: !initial.has(id),
+    imagesLater: ![0, 1, 2].includes(ids.indexOf(id) - shown) && "phone",
+  });
   const range = `${period ? weekPeriodLabel(period, lang) : t("home.tickerOfWeek")}${period?.current === false ? t("common.archivesSuffix") : ""}`;
   return (
     <>
@@ -182,7 +191,7 @@ export function HomeTicker({
                 <ComingTick
                   key={m.id}
                   match={m}
-                  deferImages={!initial.has(m.id)}
+                  {...imagesOf(m.id)}
                   competitions={competitions}
                   f={f}
                   anchor={m.id === anchor}
@@ -194,7 +203,7 @@ export function HomeTicker({
                 <ClubTick
                   key={m.id}
                   match={m}
-                  deferImages={!initial.has(m.id)}
+                  {...imagesOf(m.id)}
                   competitions={competitions}
                   f={f}
                 />
@@ -214,18 +223,32 @@ export function HomeTicker({
           }}
         />
       )}
+      <LiveFirstScript
+        kickoffs={days.flatMap(({ matches }) =>
+          matches.filter((m) => m.tick).map((m) => m.time),
+        )}
+      />
     </>
   );
 }
 
 /**
  * A match to come or in play, in a result's box: the competition, the draw probability when known, and either the
- * kick-off (Paris time, as « À l'affiche ») or the live clock / status from `useLiveMatch` when `m.tick === "live"`.
+ * kick-off (the visitor's hour, as the calendar) or the live clock / status from `useLiveMatch` when `m.tick === "live"`.
  * Each team row carries its win probability inline on the right (before any live score, matching played results'
  * inline xG) so every card in the strip shares the same compact three-line height with zero bottom gap.
  */
-function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
-  const { t } = useI18n();
+function ComingTick({
+  match: m,
+  competitions,
+  f,
+  anchor,
+  now,
+  deferImages,
+  imagesLater,
+}) {
+  const { t, locale } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const { fixture } = m,
     live = m.tick === "live",
     liveData = useLiveMatch(fixture.id, live, { scoreOnly: true }),
@@ -249,7 +272,7 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
           kickoffText:
             live || !Number.isFinite(m.time)
               ? ""
-              : kickoffFormatter.format(m.time),
+              : formatClock(m.time, locale, timeZone),
           t,
           now,
         }),
@@ -335,6 +358,24 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
             {`${t("filters.result.draw")} ${odds.draw} %`}
           </small>
         )}
+        {/* The page is kept: opened later, the match has started or is over. */}
+        {!tickLive.scores && !tickLive.isOver && (
+          <>
+            {!live && (
+              <LiveFirstPlace
+                className="home-tick-live"
+                id={fixture.id}
+                data-tone="live"
+              >
+                <i className="home-tick-dot" aria-hidden="true" />
+                <span>{t("common.live")}</span>
+              </LiveFirstPlace>
+            )}
+            <LiveFirstPlace id={fixture.id} when="final provisional">
+              {t("common.finished")}
+            </LiveFirstPlace>
+          </>
+        )}
         {tickLive.tone ? (
           <span className="home-tick-live" data-tone={tickLive.tone}>
             {tickLive.showDot && (
@@ -370,6 +411,7 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
             >
               <Media
                 defer={deferImages}
+                afterCode={imagesLater}
                 name={team.name}
                 url={team.image_url}
                 className="crest home-crest-xs"
@@ -384,8 +426,15 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
                 {`${prob} %`}
               </small>
             )}
-            {score !== null && (
+            {score !== null ? (
               <b>{penScore !== null ? `${score} (${penScore})` : score}</b>
+            ) : (
+              <LiveFirstPlace
+                as="b"
+                id={fixture.id}
+                side={i === 0 ? "home" : "away"}
+                when={ANY_SCORE}
+              />
             )}
           </div>
         );
@@ -394,10 +443,10 @@ function ComingTick({ match: m, competitions, f, anchor, now, deferImages }) {
   );
 }
 
-/** A national teams' result: the flags, the French names, the tournament; no expected goals. */
+/** A national teams' result: the flags, the names, the tournament; no expected goals. */
 function NationalTick({ match: m }) {
   const f = useFootballData();
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   return (
     <div className="home-tick">
       <div className="home-tick-top">
@@ -412,7 +461,7 @@ function NationalTick({ match: m }) {
           body = (
             <>
               <NationalFlag name={team.name} season={m.date.slice(0, 4)} />
-              <span>{nationalTeamLabel(team.name)}</span>
+              <span>{localizeCountry(nationalTeamLabel(team.name), lang)}</span>
               <b>{team.score}</b>
             </>
           );
@@ -435,7 +484,7 @@ function NationalTick({ match: m }) {
   );
 }
 
-function ClubTick({ match: m, competitions, f, deferImages }) {
+function ClubTick({ match: m, competitions, f, deferImages, imagesLater }) {
   const { t } = useI18n();
   const hx = Number.isFinite(m.home.xg) ? m.home.xg : null,
     ax = Number.isFinite(m.away.xg) ? m.away.xg : null,
@@ -473,6 +522,7 @@ function ClubTick({ match: m, competitions, f, deferImages }) {
             >
               <Media
                 defer={deferImages}
+                afterCode={imagesLater}
                 name={team.name}
                 url={team.imageUrl}
                 className="crest home-crest-xs"
@@ -1120,7 +1170,7 @@ export function MatchOfTheWeek({
             }
           >
             {lastName(g.player)} {shotMinute(g)}
-            {g.ownGoal ? " (csc)" : g.penalty ? " (p)" : ""}
+            {g.ownGoal ? ` ${t("home.ownGoalAbbr")}` : g.penalty ? " (p)" : ""}
           </button>
         </React.Fragment>
       ));
@@ -1133,10 +1183,12 @@ export function MatchOfTheWeek({
           href={f.href("/clubs/", { id: club.id })}
           prefetch={false}
         >
+          {/* On a phone, the largest image of the home's first screen. Asked for first, it delayed the first paint. */}
           <Media
             name={club.name}
             url={club.imageUrl}
             className="crest home-crest-lg"
+            priority="low"
           />
           <span>
             <strong title={club.name}>{clubLabel(club.name)}</strong>
@@ -1335,6 +1387,7 @@ export function MatchOfTheWeek({
                 name={bestPlayer.name}
                 url={bestPlayer.imageUrl}
                 className="player-avatar"
+                afterCode="phone"
               />
               <span>
                 <small>{t("home.bestMatchGrade")}</small>
@@ -1353,7 +1406,7 @@ export function MatchOfTheWeek({
         </div>
       </div>
       {logOpen && (
-        <Suspense fallback={null}>
+        <Apart code={loadShotLog} fallback={null}>
           <ShotLog
             match={match}
             rows={rows}
@@ -1366,7 +1419,7 @@ export function MatchOfTheWeek({
               setLogOpen(false);
             }}
           />
-        </Suspense>
+        </Apart>
       )}
     </article>
   );

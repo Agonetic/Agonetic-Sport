@@ -13,11 +13,12 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { planChangesEn } from "./legal-plan-changes.js";
 
 const Ref = legalRefs(() => saleUs.sections);
 const Name = () => <LegalPublisher lang="en" />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="contactEmail" />;
+const Email = () => <LegalField name="supportEmail" />;
 const Withdraw = () => (
   <Link prefetch={false} href="/retractation">
     Withdraw from contract here
@@ -30,7 +31,7 @@ export const saleUs = {
   title: "Terms of Sale — United States",
   description:
     "Terms of sale of Agonetic Sport subscriptions for consumers in the United States: plans and prices, automatic renewal, free trial, notices, online cancellation and the 14-day refund.",
-  updated: "2026-12-25",
+  updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live in the United States.",
   siblings: [
@@ -245,13 +246,7 @@ export const saleUs = {
             charged. Moving to a higher plan, or from monthly to yearly billing,
             during the trial ends it: the first charge is made that day.
           </li>
-          <li>
-            You can change plan or billing period from “My account”. Moving to a
-            higher plan takes effect at once, and you pay the difference for the
-            rest of the current period. Moving to a lower plan, or from yearly
-            to monthly billing, even for a higher plan, takes effect at the end
-            of the period already paid.
-          </li>
+          <li>{planChangesEn}</li>
         </ul>
       ),
     },

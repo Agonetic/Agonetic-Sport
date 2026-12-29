@@ -13,7 +13,7 @@ and prints GitHub outputs (KEY=value lines) for $GITHUB_OUTPUT:
   git diff --name-only --no-renames -z origin/main HEAD | python backend/ci/changed_suites.py -z
   python backend/ci/changed_suites.py --full     # everything (manual run, force-push, unknown change)
 
-Pull requests, branch pushes, and non-forced pushes to main (diffed against the newest verified-green main ancestor
+Pull requests and non-forced pushes to main (diffed against the newest verified-green main ancestor
 via backend/ci/main_base.py) run only what their changed files can break; workflow_dispatch, forced pushes, and any
 missing/unverified base run everything. A path's zones are, together:
 - the zones of its folder (ZONES);
@@ -68,7 +68,7 @@ ZONES = {
     # templates/scripts: any backend file except Node test suites, pure PannaData/REEP E2E tests, plus infra/aws/.
     "python": (
         r"backend/(?!api/test/|account/test/|assistant/(?:test|eval)/|tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep))",
-        r"infra/aws/", r"infra/ml_matchnet/",
+        r"infra/aws/",
     ),
     # Dedicated PannaData/REEP suite (~67% of Python test time): runs only when Panna/REEP, SQL schema, core store/
     # worker/model modules imported by Panna, or Panna test/requirement files change.
@@ -79,10 +79,10 @@ ZONES = {
         r"backend/sql/",
         r"backend/requirements\.txt$",
         r"backend/vega/__init__\.py$",
-        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|open_matchday_restore|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
+        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
-        r"backend/tests/(?:template_base|test_deploy_migrations|panna_harness|prerequisites)\.py$",
+        r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",
         r"backend/ci/durations\.json$",
     ),
     # What deploy.sh runs or ships (infra/aws/*.py, the migrations, the API bundles, the image) and its tests.
@@ -90,7 +90,7 @@ ZONES = {
         r"infra/aws/", r"backend/sql/", r"backend/panna/sql/", r"backend/api/(?!test/)", r"backend/account/(?!test/)",
         r"backend/assistant/(?!test/|eval/)", r"backend/Dockerfile", r"backend/requirements\.txt$", r"backend/vega/migrate\.py$",
         r"\.github/workflows/deploy\.yml$",
-        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_repo|prerequisites)\.py$",
+        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_programs|deploy_repo|prerequisites)\.py$",
         r"backend/tests/fixtures/",
         r"backend/ci/durations\.json$",
     ),
@@ -104,7 +104,7 @@ ZONES = {
         r"backend/tests/(template_base|archive_fixtures|cup_samples|test_open_matchday)\.py$",
         r"backend/ci/durations\.json$",
     ),
-    "infra": (r"infra/aws/", r"infra/ml_matchnet/", r"backend/tests/test_deploy_state\.py$"),
+    "infra": (r"infra/aws/", r"backend/tests/test_deploy_state\.py$"),
     # Matches backend/Dockerfile.dockerignore: only inputs actually copied into the worker image rebuild it.
     "image": (
         r"backend/Dockerfile", r"backend/requirements\.txt$", r"backend/vega/", r"backend/sql/",
@@ -113,13 +113,9 @@ ZONES = {
     "package": (r"backend/api/(?!test/)", r"backend/account/(?!test/)", r"backend/assistant/(?!test/|eval/)", r"infra/aws/package_api\.py$", r"infra/aws/[^/]+\.mjs$"),
 }
 SUITES = ("python", "panna", "deploy", "api")
-# Each suite's entries in the « Suites » matrix, side by side on their own runner and PostgreSQL:
-# (the tests alone, measured on main on 24 December 2026; a part's own setup, about a minute, comes on top)
-# - python-1..5: non-Panna, non-Deploy Python suites (~840s total -> ~3 min/shard)
-# - panna-1..2: PannaData/REEP suites (~52s total -> ~0.5 min/shard)
-# - deploy-1..4: Deploy end-to-end and grant suites (~900s total -> ~4 min/shard)
-# - api-1..3: Read API, Account API and assistant Node suites (~440s total -> ~2.5 min/shard)
-PARTS = {"python": 5, "panna": 2, "deploy": 4, "api": 3}
+# Each part gets a runner with four lanes (lanes.py). The longest lane determines the part's time.
+# Refresh durations.json from full CI runs after changing an expensive test or its setup (durations.py).
+PARTS = {"python": 4, "panna": 1, "deploy": 2, "api": 2}
 FLAGS = ("site", "infra", "image", "package")
 
 # Zone -> the tests CI actually runs whose sources name the files they read (globs from the repository's root).
@@ -356,7 +352,7 @@ def zones(paths, full=False, root=ROOT):
 
 def outputs(needed):
     suites = [s for s in SUITES if s in needed]
-    parts = [s if PARTS[s] == 1 else f"{s}-{i}" for s in suites for i in range(1, PARTS[s] + 1)]
+    parts = [f"{s}-{i}" for s in suites for i in range(1, PARTS[s] + 1)]
     lines = ["suites=" + json.dumps(suites, separators=(",", ":")), "parts=" + json.dumps(parts, separators=(",", ":"))]
     lines += [f"{zone}={'true' if zone in needed else 'false'}" for zone in FLAGS]
     return "\n".join(lines)

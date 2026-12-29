@@ -278,6 +278,7 @@
   isolation: isolate;
   width: 100%;
   margin-top: 56px;
+  scroll-margin-top: calc(var(--header-h) + 12px);
   border-spacing: 0;
   table-layout: fixed;
   font-size: 14px;
@@ -296,7 +297,6 @@
   width: var(--plan);
   padding: 16px 0;
   background: var(--bg);
-  box-shadow: 0 1px var(--border-strong);
 }
 .table thead th:first-child {
   width: var(--first);
@@ -319,6 +319,14 @@
   color: var(--muted);
   font-size: 13px;
   font-weight: 400;
+}
+/* Where the block is, tab by tab. */
+.table [scope="row"] small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
 }
 .table tr[data-feature] > * {
   border-top: 1px solid var(--border);
@@ -405,7 +413,15 @@
   }
   .switch button,
   .button {
+    position: relative;
     height: 36px;
+  }
+  /* A finger's 44px, drawn at 36. */
+  .switch button::after,
+  .button::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
   }
   .plan {
     display: grid;

@@ -199,6 +199,7 @@ export default function ShotZones({
         <div className="vx-icons">
           <button
             type="button"
+            data-no-early-tap=""
             aria-label={td("match.vx.link")}
             title={td("match.vx.link")}
             onClick={async () => {

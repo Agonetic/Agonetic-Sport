@@ -28,7 +28,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { root } from "./support/render-component.mjs";
 import { compileImageRoute } from "./support/report-image-route.mjs";
-// Namespaces: before the change some exports are missing, and each test fails on its own.
 import * as reportData from "../dashboard/frontend/src/server/report-data.js";
 import * as reports from "../dashboard/frontend/src/services/reports.js";
 import { GET as reportRoute } from "../dashboard/frontend/app/api/rapport/route.js";
@@ -69,7 +68,7 @@ function answer(pathname) {
   if (/^\/api\/(players|teams|matches)\/[^/]+$/.test(pathname)) return null;
   if (pathname === "/api/read/player") return PLAYER_READ;
   if (pathname === "/api/read/club") return CLUB_READ;
-  if (pathname === "/api/rankings/level/player") return { player: { score: 70.5, rank: 12, position: "FW", blocks: {} } };
+  if (pathname === "/api/rankings/level/player") return { player: { score: 70.5, rank: 12, position: "Avant-centre", positionKey: "centre_forward", blocks: 8.1, positions: [] } };
   if (pathname === "/api/rankings/power") return { rows: [{ teamId: REAL.club, rank: 3, score: 80.2, elo: 1800, eloChange: 4 }] };
   if (pathname === `/api/matches/${REAL.match}/stats`) return { data: { periods: [{ period: "All", groups: [{ items: [{ key: "expected_goals", home: "1.20", away: "0.40" }] }] }] } };
   if (pathname === "/api/rankings/match") return { grades: [{ playerId: REAL.player, teamId: REAL.club, name: "Real Player", grade: 71 }] };
@@ -283,8 +282,6 @@ test("I1 the image route: the same refusals before any read or drawing", async (
 
 test("P1 the page reads the report at the helper's address, which the route accepts", () => {
   const { reportUrl } = reports;
-  assert.equal(typeof reportUrl, "function", "services/reports.js writes the report's address");
-  assert.equal(typeof reportData.reportQuery, "function", "report-data.js reads a route's query");
   assert.equal(reportUrl("t_aaaaa1"), "/api/rapport?id=t_aaaaa1");
   assert.equal(reportUrl("t_aaaaa1", "2025/2026"), "/api/rapport?id=t_aaaaa1&season=2025%2F2026");
   for (const season of [undefined, "", "2025/2026"])

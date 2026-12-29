@@ -8,13 +8,27 @@
  *         and later loads return the account's contract as it is.
  * save()  PUT with If-Match; on 409 the three-way merge against the last contract loaded or saved, written with the
  *         new revision and returned (the seam re-applies it). One request at a time.
+ * keep()  a change of this browser stays in its storage until the account holds it (UNSENT_KEY); rebase() puts back,
+ *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
-import { mergeFirstSignIn, mergeThreeWay } from "./account-merge.js";
-import { validateContract } from "./user-preferences.js";
+import { CHANGES_TYPE, changesOf } from "./account-changes.js";
+import {
+  mergeFirstSignIn,
+  mergeThreeWay,
+  withAdditions,
+} from "./account-merge.js";
+import { LIMITS, validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
+/**
+ * { id, base, revision, mine, sent?, lost? }: the account as last known, this browser's contract, a save not answered
+ * yet, the first of those before it that never were.
+ */
+export const UNSENT_KEY = "vega.account.unsent.v1";
 const ROUNDS = 3;
+/** A save under it outlives its page (browsers take up to 64 KB for that); over it, it goes as changes. */
+const LONG = 20000;
 
 /** A refusal or failure of /api/account: `status` (0 when unreachable), `code`, `message`, `retry`, `revision`. */
 export class AccountApiError extends Error {
@@ -45,9 +59,18 @@ export function createAccountApi({
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
   base = "/api/account",
 } = {}) {
-  async function call(method, path, { body, ifMatch } = {}) {
+  async function call(
+    method,
+    path,
+    {
+      body,
+      ifMatch,
+      content = body === undefined ? undefined : JSON.stringify(body),
+      type = "application/json",
+    } = {},
+  ) {
     const headers = { accept: "application/json" };
-    if (method !== "GET") headers["content-type"] = "application/json";
+    if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
       headers["if-match"] = String(ifMatch);
     let response;
@@ -55,7 +78,11 @@ export function createAccountApi({
       response = await fetchImpl(`${base}${path}`, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: content,
+        // A save sent while the page is being left still arrives; browsers take up to 64 KB for it.
+        ...(method === "PUT" && content.length < LONG
+          ? { keepalive: true }
+          : {}),
         cache: "no-store",
         credentials: "same-origin",
       });
@@ -71,6 +98,29 @@ export function createAccountApi({
     if (!response.ok) throw new AccountApiError(response.status, data);
     return data;
   }
+  let takesChanges = true;
+  /**
+   * `from`: the contract the account holds at that revision, when it is known. Long lists then go as what changed in
+   * them. Refused (another release answers, the lists are not the ones it holds), nothing was saved: they go whole.
+   */
+  async function putPreferences(contract, revision, from) {
+    const content = JSON.stringify(contract);
+    if (takesChanges && from && revision && content.length >= LONG)
+      try {
+        return await call("PUT", "/preferences", {
+          body: changesOf(from, contract),
+          type: CHANGES_TYPE,
+          ifMatch: revision,
+        });
+      } catch (error) {
+        const { status } = error;
+        // No session, another device's save, an erased account, no clear answer: the same whichever way it is sent.
+        if (status < 400 || status >= 500 || [401, 409, 410].includes(status))
+          throw error;
+        takesChanges = false;
+      }
+    return call("PUT", "/preferences", { content, ifMatch: revision });
+  }
   return {
     session: () => call("POST", "/session"),
     completeOnboarding: () => call("POST", "/onboarding"),
@@ -82,8 +132,7 @@ export function createAccountApi({
     checkout: (order) => call("POST", "/checkout", { body: order }),
     portal: (change) => call("POST", "/portal", { body: change }),
     getPreferences: () => call("GET", "/preferences"),
-    putPreferences: (contract, revision) =>
-      call("PUT", "/preferences", { body: contract, ifMatch: revision }),
+    putPreferences,
     exportData: () => call("GET", "/export"),
     /** The questions left to the assistant; the personal keys of the MCP server. */
     getAssistant: () => call("GET", "/assistant"),
@@ -114,6 +163,11 @@ function writeMarkers(storage, list) {
 /** Whether this browser already merged its data into that account. */
 export const hasMerged = (storage, accountId) =>
   markers(storage).includes(accountId);
+/** The account whose lists this browser holds, signed out without having asked to; null when several may be. */
+export function onlyMerged(storage) {
+  const list = markers(storage);
+  return list.length === 1 ? list[0] : null;
+}
 export function markMerged(storage, accountId) {
   const list = markers(storage).filter((id) => id !== accountId);
   writeMarkers(storage, [...list, accountId]);
@@ -124,6 +178,162 @@ export function forgetMerged(storage, accountId) {
     storage,
     markers(storage).filter((id) => id !== accountId),
   );
+  writeUnsent(storage, null);
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** What a contract holds, one line each: every star, list, view and index, every other choice. */
+function linesOf(contract) {
+  const lines = new Map();
+  for (const [key, value] of Object.entries(contract))
+    if (!["lists", "views", "templates"].includes(key))
+      lines.set(key, JSON.stringify(value));
+    else
+      for (const { entries = [], ...item } of value) {
+        lines.set(`${key} ${item.id}`, JSON.stringify(item));
+        for (const entry of entries)
+          lines.set(
+            `${key} ${item.id} ${entry.kind} ${entry.id}`,
+            JSON.stringify(entry),
+          );
+      }
+  return lines;
+}
+/** The one of `known` and the later `saves` that `theirs` is nearest to, over what those saves changed. */
+function nearest(theirs, known, saves) {
+  const now = linesOf(theirs);
+  const all = [known, ...saves].map((one) => ({ one, lines: linesOf(one) }));
+  const changed = [
+    ...new Set(all.flatMap(({ lines }) => [...lines.keys()])),
+  ].filter((key) =>
+    all.some(({ lines }) => lines.get(key) !== all[0].lines.get(key)),
+  );
+  const [before, first, last] = all.map(({ one, lines }) => ({
+    one,
+    away: changed.filter((key) => lines.get(key) !== now.get(key)).length,
+  }));
+  const best = first.away <= before.away ? first : before;
+  return (last?.away < best.away ? last : best).one;
+}
+// A star can leave several snapshots of the same large lists beside the browser's own copy.
+// If they do not fit, keep the base whole. In later snapshots, a number points to an identical
+// entry of the base list with the same id. New and changed entries stay whole.
+function savedLists({ lists }) {
+  const seen = new Set();
+  if (!Array.isArray(lists) || !lists.length || lists.length > LIMITS.lists)
+    throw new Error("Invalid saved lists");
+  for (const { id, entries } of lists) {
+    if (
+      typeof id !== "string" ||
+      !id ||
+      seen.has(id) ||
+      !Array.isArray(entries) ||
+      entries.length > LIMITS.entries
+    )
+      throw new Error("Invalid saved list");
+    seen.add(id);
+  }
+  return lists;
+}
+function mapLists(contract, mapEntries) {
+  return {
+    ...contract,
+    lists: savedLists(contract).map((list) => ({
+      ...list,
+      entries: mapEntries(list.id, list.entries),
+    })),
+  };
+}
+function packUnsent({ id, revision, base, mine, sent, lost }) {
+  const indexes = new Map();
+  for (const list of base.lists) {
+    const index = new Map();
+    list.entries.forEach((entry, i) => {
+      if (!index.has(entry.kind)) index.set(entry.kind, new Map());
+      index.get(entry.kind).set(entry.id, { i, entry });
+    });
+    indexes.set(list.id, index);
+  }
+  const pack = (value) =>
+    value &&
+    mapLists(value, (listId, entries) => {
+      const index = indexes.get(listId);
+      if (!index) return entries;
+      return entries.map((entry) => {
+        const match = index.get(entry.kind)?.get(entry.id);
+        if (!match) return entry;
+        if (match.entry === entry) return match.i;
+        // Compare the entire entry, including its scope. Nothing is cached across edits.
+        match.json ??= JSON.stringify(match.entry);
+        return match.json === JSON.stringify(entry) ? match.i : entry;
+      });
+    });
+  const packed = { mine: pack(mine), lost: pack(lost) };
+  packed.sent = sent === mine ? packed.mine : pack(sent);
+  return { id, revision, base, packed };
+}
+function unpackUnsent({ id, revision, base, packed }) {
+  const kept = { id, revision, base };
+  const lists = new Map(
+    savedLists(base).map((list) => [list.id, list.entries]),
+  );
+  for (const key of ["mine", "sent", "lost"]) {
+    if (packed[key] == null) continue;
+    kept[key] = mapLists(packed[key], (listId, entries) => {
+      // Bound the expansion to one copy of each original entry per snapshot.
+      const source = lists.get(listId),
+        seen = new Set();
+      return entries.map((entry) => {
+        if (Number.isSafeInteger(entry)) {
+          if (seen.has(entry)) throw new Error("Repeated saved entry");
+          seen.add(entry);
+          entry = source?.[entry];
+        }
+        if (!entry || typeof entry !== "object" || Array.isArray(entry))
+          throw new Error("Invalid saved entry");
+        return entry;
+      });
+    });
+  }
+  return kept;
+}
+function readUnsent(storage, accountId) {
+  try {
+    const saved = JSON.parse(storage?.getItem(UNSENT_KEY) || "null");
+    if (saved?.id !== accountId) return null;
+    // A full record is authoritative, even if a page left an unrelated property on it.
+    if (saved.mine !== undefined) delete saved.packed;
+    // Positions refer to the original lists. Validation can drop an obsolete entry and shift them.
+    const kept = saved.packed ? unpackUnsent(saved) : saved;
+    for (const key of ["base", "mine", "sent", "lost"])
+      if (kept[key] || key === "base" || key === "mine")
+        kept[key] = validateContract(kept[key]);
+    return kept;
+  } catch {
+    return null;
+  }
+}
+/** `id`: only that account's is removed; the late answer of a person who left must not erase the next one's. */
+function writeUnsent(storage, kept, id) {
+  const own = (record) => record?.startsWith(`{"id":${JSON.stringify(id)},`);
+  if (kept) {
+    try {
+      // Older tabs can read every record that fit before.
+      return storage?.setItem(UNSENT_KEY, JSON.stringify(kept));
+    } catch {}
+    try {
+      const compact = JSON.stringify(packUnsent(kept));
+      // Another tab may have signed out or changed accounts while we were packing the lists.
+      const pending = storage?.getItem(UNSENT_KEY);
+      if (!hasMerged(storage, id) || (pending && !own(pending))) return;
+      return storage?.setItem(UNSENT_KEY, compact);
+    } catch {}
+  }
+  // Also when it could not be written: an older one would bring back what was undone since.
+  try {
+    if (!id || own(storage?.getItem(UNSENT_KEY)))
+      storage?.removeItem(UNSENT_KEY);
+  } catch {}
 }
 
 const browserStorage = () => {
@@ -157,12 +367,14 @@ const FINAL = new Set([
 
 /**
  * `api`: createAccountApi(); `readLocal()`: the browser's contract (toContract of the stores), null while they are
- * not loaded; `onStatus({ state, reason? })`: syncing | synced | failed | stopped; `onSessionLost()`: a 401.
+ * not loaded; `opened`: the same when the page opened, if a change may have come since; `onStatus({ state, reason? })`:
+ * syncing | synced | failed | stopped; `onSessionLost()`: a 401.
  */
 export function createAccountAdapter({
   api,
   accountId,
   readLocal,
+  opened = readLocal(),
   storage = browserStorage(),
   onStatus = () => {},
   onSessionLost = () => {},
@@ -171,6 +383,31 @@ export function createAccountAdapter({
     revision = null,
     loaded = false,
     queue = Promise.resolve();
+  let left = readUnsent(storage, accountId), // by an earlier page
+    unsent = left ?? { base: opened };
+  const keep = (patch) => {
+    unsent = { ...unsent, ...patch };
+    // Not merged: the first sign-in unites everything, and after a sign-out nothing of the account stays here.
+    const waits =
+      hasMerged(storage, accountId) &&
+      (unsent.sent || !same(unsent.mine, unsent.base));
+    writeUnsent(
+      storage,
+      waits ? { id: accountId, ...unsent } : null,
+      accountId,
+    );
+  };
+  /**
+   * What this browser's contract and the account's both come from: a save nobody saw answered if it arrived, else the
+   * account as last known. After other writes, the one the account is nearest to; back to what it was before them, the
+   * save arrived and was undone elsewhere.
+   */
+  const shared = ({ base: known, revision: at, sent, lost }, theirs) => {
+    const saves = [lost, sent].filter(Boolean);
+    const exact = saves.find((one) => same(one, theirs));
+    if (exact || !saves.length || revision <= at + 1) return exact ?? known;
+    return same(known, theirs) ? saves[0] : nearest(theirs, known, saves);
+  };
   const status = (state, reason) => {
     try {
       onStatus(reason === undefined ? { state } : { state, reason });
@@ -196,11 +433,21 @@ export function createAccountAdapter({
   function report(error) {
     status("stopped", error?.message || "La synchronisation s'est arrêtée.");
   }
-  const put = async (contract, ifMatch) => {
-    const answer = await api.putPreferences(contract, ifMatch ?? undefined);
+  /** `over`: the contract the account holds at `ifMatch`. */
+  const put = async (contract, ifMatch, over) => {
+    const answer = await api.putPreferences(
+      contract,
+      ifMatch ?? undefined,
+      over ?? undefined,
+    );
     base = contract;
     revision = Number.isSafeInteger(answer?.revision) ? answer.revision : null;
   };
+  /** Refused, and said so: any other failure may be an answer lost, the save having arrived. */
+  const answered = (error) =>
+    error instanceof AccountApiError &&
+    error.status >= 400 &&
+    error.status < 500;
   const stale = (error) =>
     error instanceof AccountApiError &&
     error.status === 409 &&
@@ -210,12 +457,14 @@ export function createAccountAdapter({
     const local = readLocal();
     if (!local)
       throw new Error("Préférences du navigateur pas encore chargées.");
+    opened ??= local;
     for (let round = 0; ; round++) {
       const held = await api.getPreferences();
       const remote = held?.contract ?? null;
       revision = Number.isSafeInteger(held?.revision) ? held.revision : null;
       if (remote === null) {
         const mine = validateContract(local);
+        ((left = null), (opened = local));
         await put(mine);
         markMerged(storage, accountId);
         return mine;
@@ -226,6 +475,7 @@ export function createAccountAdapter({
         base = theirs;
         return theirs;
       }
+      ((left = null), (opened = local));
       const { contract: merged, error } = mergeFirstSignIn(theirs, local);
       if (error) report(error);
       if (JSON.stringify(merged) === JSON.stringify(theirs)) {
@@ -234,7 +484,7 @@ export function createAccountAdapter({
         return theirs;
       }
       try {
-        await put(merged, revision);
+        await put(merged, revision, theirs);
       } catch (failure) {
         if (stale(failure) && round < ROUNDS) continue;
         throw failure;
@@ -246,22 +496,38 @@ export function createAccountAdapter({
 
   async function saveOnce(contract) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
-    let sending = contract;
+    let sending = contract,
+      from = base,
+      over = base;
+    const { sent, lost } = unsent,
+      known = { base, revision, sent, lost },
+      onItsWay = { sent: contract, lost: lost ?? sent };
+    keep({ mine: contract, ...onItsWay });
     for (let round = 0; ; round++) {
       try {
-        await put(sending, revision);
+        await put(sending, revision, over);
+        const mine =
+          sending === contract
+            ? unsent.mine
+            : mergeThreeWay(contract, unsent.mine, sending);
+        keep({ base, revision, mine, sent: undefined, lost: undefined });
         return sending === contract ? undefined : sending;
       } catch (failure) {
+        if (answered(failure)) keep({ sent, lost }); // this one did not arrive
         if (!stale(failure) || round >= ROUNDS) throw failure;
       }
       const held = await api.getPreferences();
       revision = Number.isSafeInteger(held?.revision) ? held.revision : null;
+      over = null;
       if (held?.contract == null) continue; // emptied there: written as it is
       if (!readable(held.contract))
         throw new Error(
           `Version de préférences non reconnue : ${held.contract?.v}.`,
         );
-      sending = mergeThreeWay(base, contract, held.contract);
+      over = validateContract(held.contract);
+      if (round === 0) from = shared(known, over);
+      sending = mergeThreeWay(from, contract, over);
+      keep(onItsWay);
     }
   }
 
@@ -281,15 +547,49 @@ export function createAccountAdapter({
     save: (contract) =>
       serial(async () => {
         status("syncing");
+        const known = revision;
         try {
           const out = await saveOnce(contract);
           status("synced");
           return out;
         } catch (error) {
+          // With the revision read for a merge that was not written, the next save would replace the other device's.
+          revision = known;
+          // Refused for good: kept, it would be sent again at every page, and no later change would ever pass.
+          const refused = FINAL.has(error?.code) && { mine: unsent.base };
+          if (refused && loaded) keep(refused);
           return failed(error);
         }
       }),
     report,
+    /** For the seam: what changed here while a save was under way, onto the contract that save gave back. */
+    merge: mergeThreeWay,
+    /** The browser's contract changed: kept until it is saved. */
+    keep() {
+      const local = readLocal();
+      if (local)
+        keep({
+          mine:
+            loaded || !left ? local : mergeThreeWay(opened, local, left.mine),
+        });
+    },
+    /** The contract just loaded, with this browser's changes that the account never received. */
+    rebase(theirs) {
+      const local = readLocal();
+      if (!local) return theirs;
+      let from = opened,
+        mine = local;
+      if (left) {
+        from = shared(left, theirs);
+        mine = mergeThreeWay(opened, local, left.mine);
+      }
+      // No write since: the save of the page that went may still be on its way.
+      const { sent, lost } = left?.revision === revision ? left : {};
+      left = null;
+      const out = same(mine, from) ? theirs : mergeThreeWay(from, mine, theirs);
+      keep({ base: theirs, revision, mine: out, sent, lost });
+      return out;
+    },
     /** The sign-out's last save: { ok, error }, never a throw. */
     async flush(contract) {
       try {
@@ -301,4 +601,38 @@ export function createAccountAdapter({
     },
   };
   return adapter;
+}
+
+/**
+ * The same, signed out without having asked to: nothing is read nor saved, what changes is kept for this account's next
+ * sign-in. `ended` (no session any more, whoever is there): only what is added, nothing is taken off the account.
+ * `again()`: called when set, then at each change: the session may be back.
+ */
+export function createWaitingAdapter({
+  accountId,
+  readLocal,
+  opened,
+  storage,
+  ended,
+  again,
+}) {
+  const base = readUnsent(storage, accountId)?.base ?? opened;
+  // What the account had and the browser still showed when the page opened.
+  const held = mergeThreeWay(withAdditions(base, opened), opened, base);
+  const local = () => {
+    const now = readLocal();
+    return now && withAdditions(held, now);
+  };
+  const { keep } = createAccountAdapter({
+    api: null,
+    accountId,
+    opened,
+    storage,
+    readLocal: ended ? local : readLocal,
+  });
+  const signedOut = async () => {
+    await again();
+    throw new Error("Signed out.");
+  };
+  return { keep, load: signedOut, save: signedOut };
 }

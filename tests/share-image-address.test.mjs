@@ -11,13 +11,17 @@
 //     to the one spelling, naming the visitor's language when it had none. Private, without a read or a drawing.
 //  O3 A kind or an id that cannot be: 400, without a read or a drawing, kept by no one.
 //  O4 An entity without data answers 404, a failed drawing 502: as before.
+//  O5 A social network that obeys robots.txt may ask for the image (27 December 2026: `Disallow: /api/` closed it), and for
+//     nothing else under /api/.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { compile } from "./support/render-component.mjs";
+import { compile, root } from "./support/render-component.mjs";
 import * as cardsServer from "../dashboard/frontend/src/i18n/cards-server.js";
 import * as seo from "../dashboard/frontend/src/server/seo.js";
 import { resolveEntityId } from "../dashboard/frontend/src/server/entity-bootstrap.js";
+import robots from "../dashboard/frontend/app/robots.js";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 
 const SITE = "https://site.test";
@@ -157,4 +161,22 @@ test("O4 an entity without data and a failed drawing answer as before", async ()
   } finally {
     console.error = log;
   }
+});
+
+test("O5 robots.txt lets a social network ask for the share image, and for nothing else under /api/", async () => {
+  // RFC 9309, 2.2.2: the longest rule that begins the address wins, and of two as long, the one that allows.
+  const longest = (rules, target) => Math.max(-1, ...[rules].flat().filter((rule) => target.startsWith(rule)).map((rule) => rule.length));
+  const groups = [robots().rules].flat();
+  assert.deepEqual(groups.map(({ userAgent }) => userAgent), ["*"], "a robot with a group of its own reads no other");
+  const open = (target) => longest(groups[0].allow, target) >= longest(groups[0].disallow, target);
+  for (const [kind, id] of [["player", "p_2e0FPo"], ["club", "t_0tnX1I"], ["match", "m_8kQ2pL"]])
+    for (const lang of SUPPORTED_LANGUAGES) {
+      const image = address.shareImageUrl(kind, id, "2026/2027", lang);
+      assert.ok(open(image), image);
+    }
+  const routes = await fs.readdir(path.join(root, "dashboard/frontend/app/api"));
+  assert.ok(routes.includes("og") && routes.length > 10, `${routes.length} routes read`);
+  assert.deepEqual(routes.filter((name) => open(`/api/${name}`)), ["og"]);
+  assert.ok(open("/joueurs?id=p_2e0FPo"));
+  for (const closed of ["/api/", "/compte", "/connexion", "/rapport", "/data/teams.json"]) assert.ok(!open(closed), closed);
 });

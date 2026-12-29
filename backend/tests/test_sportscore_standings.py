@@ -239,9 +239,10 @@ class SportScoreFreshnessTest(SportScoreDatabase):
         from vega.store import connect_local
 
         with patch.object(sportscore, "scopes", lambda _: {self.scope: sportscore.PERIOD}), connect_local(DSN) as writer:
-            for delay in (3, 0):
+            for index, delay in enumerate((3, 0)):
                 with self.subTest(delay=delay):
-                    self.setUp()
+                    if index:
+                        self.setUp()
                     later = T0 + delay * H
                     published = []
 

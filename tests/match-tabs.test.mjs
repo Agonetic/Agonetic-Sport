@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  boardRows, cardCount, cardsOf, leaders, lineupView, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
+  boardRows, cardCount, cardsOf, lineupView, markerSpot, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
 } from "../dashboard/frontend/src/services/match-tabs.js";
 
 const match = { home: { id: "t_h" }, away: { id: "t_a" } };
@@ -64,7 +64,7 @@ test("each starter's match on the line-up, and the substitutes in the order they
   assert.equal(view.home.coach, "Coach");
 });
 
-test("the players board: who came on, sorted by any column, and the match's leaders", () => {
+test("the players board: who came on, sorted by any column", () => {
   const rows = boardRows(players, events, new Map([["p_a", { grade: 71 }], ["p_b", { grade: 55 }]]));
   assert.deepEqual(rows.map((r) => r.id), ["p_a", "p_b", "p_c", "p_k"]);
   assert.deepEqual([rows[1].off, rows[2].on, rows[0].recovered, rows[1].recovered], [60, 60, 3, null]);
@@ -72,9 +72,6 @@ test("the players board: who came on, sorted by any column, and the match's lead
   // A missing value goes last whatever the direction.
   assert.deepEqual(sortRows(rows, { key: "passes", direction: "asc" }).map((r) => r.id).slice(0, 2), ["p_a", "p_b"]);
   assert.equal(sortRows(rows, { key: "passes", direction: "asc" }).at(-1).passes, null);
-  const top = leaders(rows);
-  // p_c's xG is not published: his threat is unknown and cannot lead (VI-23 B5); p_a knows both.
-  assert.deepEqual([top.grade.id, top.threat.id, top.passes.id, top.duels.id], ["p_a", "p_a", "p_b", "p_a"]);
 });
 
 test("the two teams' play by phase, a row only where both have a value", () => {
@@ -113,4 +110,16 @@ test("the player table and line-ups display precise grades while preserving the 
   const lineups = { home: { starters: payload.map(({ player }) => ({ player_id: player.id, name: player.name })) } };
   const display = lineupView(lineups, [], playerRows(payload), ranking);
   assert.deepEqual(display.home.starters.map((row) => row.grade), [below, above, below, 48.5, 0, null]);
+});
+
+// iPhone, 28 December 2026: the photo of a player hid the yellow card and the exit minute of the one drawn above him.
+test("a marker higher on the pitch is drawn in front of the one below it, on both sides and both pitches", () => {
+  for (const standing of [true, false])
+    for (const side of ["home", "away"]) {
+      const spots = [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].map(([x, y]) => markerSpot({ x, y }, side, standing)).sort((a, b) => a.top - b.top);
+      assert.ok(spots[0].layer > spots[1].layer && spots[1].layer > spots[2].layer, `${side} ${standing}`);
+      assert.ok(spots.every(({ layer }) => Number.isInteger(layer) && layer >= 1 && layer <= 101));
+    }
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "home", true), { left: 8, top: 97, layer: 4 });
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "away", true), { left: 92, top: 3, layer: 98 });
 });

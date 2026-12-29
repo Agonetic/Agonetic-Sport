@@ -7,6 +7,9 @@
 //  T3 The other tab did not hear it (asleep, or kept for « back »): its next change saves nothing either.
 //  T4 Both tabs signed in: a change made in one still reaches the account.
 //  T5 A browser that cannot keep the hint: the sync goes on as before.
+//  T7 A page just opened, the session not known yet: a star chosen then stays, and reaches the account.
+//  T8 The session ended by itself, or cannot be read (Neon out of reach): a star given then reaches the account at the
+//     next sign-in. Nobody signed in: what is taken off after the session's end does not leave the account.
 //  T6 The tab that was asleep is the one to press « Se déconnecter », or to finish the welcome: the same.
 // Each tab runs its own copy of the site's modules; localStorage, the account API and Neon's client are the test's.
 import test from "node:test";
@@ -89,7 +92,7 @@ async function open(t, { keepsHint = true } = {}) {
     },
   };
   kept.set(LISTS, "[]");
-  const mount = async (name) => {
+  const mount = async (name, before) => {
     const tab = (tabs[name] = { name, isAwake: true, listeners: [] });
     // One `window` per tab: only its listeners matter here, and they are added while the modules load.
     globalThis.window = { document: {}, location: { pathname: "/", search: "" }, sessionStorage: { removeItem() {} }, addEventListener: (type, listen) => type === "storage" && tab.listeners.push(listen) };
@@ -107,11 +110,13 @@ async function open(t, { keepsHint = true } = {}) {
     });
     tab.listeners.push(({ key }) => key === LISTS && preferences.preferencesChanged());
     state.provideLocalPreferences(preferences.currentContract);
+    before?.((ids) => as(() => (localStorage.setItem(LISTS, JSON.stringify(ids)), preferences.preferencesChanged())));
     await state.refreshSession({ force: true });
     await settle();
     return Object.assign(tab, {
       state,
       follow: (id) => as(() => (localStorage.setItem(LISTS, JSON.stringify([...JSON.parse(kept.get(LISTS)), id])), preferences.preferencesChanged())),
+      choose: (ids) => as(() => (localStorage.setItem(LISTS, JSON.stringify(ids)), preferences.preferencesChanged())),
       leave: () => as(() => state.signOut()),
     });
   };
@@ -124,7 +129,7 @@ async function open(t, { keepsHint = true } = {}) {
     t.mock.timers.tick(1000);
     await settle();
   };
-  return { a, b, account, end, kept, log, second };
+  return { a, b, account, end, kept, log, mount, second };
 }
 
 test("T1 the hint goes first, then the stores, then the session", async (t) => {
@@ -153,7 +158,7 @@ for (const [name, setUp] of [
   });
 
 test("T3 a tab that was asleep: its next change saves nothing and it reads as signed out", async (t) => {
-  const { a, b, account, end, second } = await open(t);
+  const { a, b, account, end, kept, second } = await open(t);
   end.fails = true;
   b.isAwake = false;
   await a.leave();
@@ -163,6 +168,7 @@ test("T3 a tab that was asleep: its next change saves nothing and it reads as si
   await second();
   assert.deepEqual(account.saves, OWN_LAST_SAVE);
   assert.equal(b.state.getAccountState().status, "signed-out");
+  assert.equal(kept.has("vega.account.unsent.v1"), false);
 });
 
 test("T4 both tabs signed in: a change still reaches the account", async (t) => {
@@ -197,3 +203,113 @@ for (const [name, press, said] of [
     assert.deepEqual(account.lists, ["t_cluba", "t_clubb"]);
     assert.equal(b.state.getAccountState().status, "signed-out");
   });
+
+test("T7 a star chosen before the session is known stays, and what another device did too", async (t) => {
+  const { a, b, account, kept, mount, second } = await open(t);
+  a.isAwake = b.isAwake = false;
+  account.lists = ["t_clubb", "t_phone"]; // t_cluba taken off there, t_phone added
+  account.revision++;
+  await mount("c", (follow) => follow(["t_cluba", "t_clubb", "t_new"]));
+  assert.deepEqual(JSON.parse(kept.get(LISTS)), ["t_clubb", "t_phone", "t_new"]);
+  await second();
+  assert.deepEqual(account.lists, ["t_clubb", "t_phone", "t_new"]);
+});
+
+test("T8 signed out without having asked to: a star given then reaches the account at the next sign-in", async (t) => {
+  const unread = () => {
+    globalThis.testNeon.getSession = async () => {
+      throw new Error("network");
+    };
+  };
+  /** Both tabs closed, the session gone (`lose`), then a page opened. */
+  const start = async (t, lose = ({ account }) => (account.session = false)) => {
+    const browser = await open(t);
+    const { a, b, account, kept, mount, second } = browser;
+    a.isAwake = b.isAwake = false;
+    const { getSession } = globalThis.testNeon;
+    lose(browser);
+    let page = await mount("c");
+    assert.equal(page.state.getAccountState().status, "signed-out");
+    let pages = 0;
+    const reload = async () => ((page.isAwake = false), (page = await mount(`d${pages++}`)));
+    return {
+      ...browser,
+      star: (id) => page.follow(id),
+      unstar: (id) => page.choose(JSON.parse(kept.get(LISTS)).filter((held) => held !== id)),
+      reload,
+      signIn: async () => {
+        globalThis.testNeon.getSession = getSession;
+        account.session = true;
+        await reload();
+        await second();
+        assert.equal(page.state.getAccountState().status, "signed-in");
+        assert.deepEqual([JSON.parse(kept.get(LISTS)), kept.has("vega.account.unsent.v1")], [account.lists, false]);
+        return account.lists;
+      },
+    };
+  };
+  await t.test("the session ended: the star stays, and so does what another device did", async (t) => {
+    const { star, account, signIn } = await start(t);
+    star("t_clubc");
+    (account.lists = ["t_clubb", "t_phone"]), account.revision++;
+    assert.deepEqual(await signIn(), ["t_clubb", "t_phone", "t_clubc"]);
+  });
+  await t.test("the session ended: given on one page and taken off on the next, nothing is sent", async (t) => {
+    const { star, unstar, reload, account, signIn } = await start(t);
+    star("t_clubc"), await reload(), unstar("t_clubc");
+    account.saves.length = 0;
+    assert.deepEqual(await signIn(), ["t_cluba", "t_clubb"]);
+    assert.deepEqual(account.saves, []);
+  });
+  await t.test("the session ended: nothing taken off then leaves the account", async (t) => {
+    const { star, unstar, reload, signIn } = await start(t);
+    unstar("t_cluba"), star("t_clubc"), await reload(), unstar("t_clubb"), star("t_clubd");
+    assert.deepEqual(await signIn(), ["t_cluba", "t_clubb", "t_clubc", "t_clubd"]);
+  });
+  await t.test("the session ended with a club taken off that had not been sent: it stays off", async (t) => {
+    const { star, reload, signIn } = await start(t, ({ account, kept }) => {
+      const contract = (ids) => ({ v: 1, lists: [{ id: "main", name: "Ma sélection", entries: ids.map((id) => ({ id, kind: "clubs", name: id, season: "", imageUrl: "" })) }] });
+      kept.set("vega.account.unsent.v1", JSON.stringify({ id: "person-1", base: contract(["t_cluba", "t_clubb"]), revision: account.revision, mine: contract(["t_clubb"]) }));
+      kept.set(LISTS, '["t_clubb"]');
+      account.session = false;
+    });
+    star("t_clubc"), await reload(), star("t_clubd");
+    assert.deepEqual(await signIn(), ["t_clubb", "t_clubc", "t_clubd"]);
+  });
+  await t.test("the session cannot be read: the star stays, the one taken off too", async (t) => {
+    const { star, unstar, signIn } = await start(t, unread);
+    star("t_clubc"), unstar("t_cluba");
+    assert.deepEqual(await signIn(), ["t_clubb", "t_clubc"]);
+  });
+  await t.test("the session is read again at the next change: it is saved at once", async (t) => {
+    let getSession;
+    const { star, account, second } = await start(t, () => ((getSession = globalThis.testNeon.getSession), unread()));
+    star("t_clubc");
+    await settle();
+    assert.deepEqual(account.lists, ["t_cluba", "t_clubb"]);
+    globalThis.testNeon.getSession = getSession;
+    star("t_clubd");
+    await settle(), await second();
+    assert.deepEqual(account.lists, ["t_cluba", "t_clubb", "t_clubc", "t_clubd"]);
+  });
+  await t.test("a page left open signed out, the person signed in on another: what the account loses later stays off", async (t) => {
+    const { account, kept, mount, second } = await start(t); // page « c » stays awake
+    (account.lists = ["t_cluba", "t_clubb", "t_phone"]), account.revision++;
+    account.session = true;
+    const page = await mount("e");
+    await second();
+    assert.deepEqual(JSON.parse(kept.get(LISTS)), ["t_cluba", "t_clubb", "t_phone"]);
+    page.isAwake = false;
+    (account.lists = ["t_cluba", "t_clubb"]), account.revision++;
+    await mount("f"), await second();
+    assert.deepEqual([account.lists, JSON.parse(kept.get(LISTS))], [["t_cluba", "t_clubb"], ["t_cluba", "t_clubb"]]);
+  });
+  await t.test("two people have used this browser: nobody knows whose the star is, as before", async (t) => {
+    const { star, account, signIn } = await start(t, ({ account, kept }) => {
+      kept.set("vega.account.merged.v1", '["person-1","person-2"]');
+      account.session = false;
+    });
+    star("t_clubc");
+    assert.deepEqual(await signIn(), ["t_cluba", "t_clubb"]);
+  });
+});

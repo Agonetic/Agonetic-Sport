@@ -22,7 +22,6 @@ import {
 import {
   formatLocaleDate,
   formatLocaleNumber,
-  formatLocalePercent,
   formatRegionName,
   loadCoreMessages,
   setActiveLocale,
@@ -36,9 +35,11 @@ import {
   subscribeExtra,
 } from "./extra-registry.js";
 import {
+  askDetails,
   getCachedDetails,
   hasDetailsConsumer,
   loadDetails,
+  readDetailsAhead,
   seedDetails,
   subscribeDetails,
   translateDetailFrom,
@@ -62,8 +63,6 @@ const fallbackContext = {
   setLanguage: async () => {},
   formatNumber: (value, options) =>
     formatLocaleNumber(value, DEFAULT_LANGUAGE, options),
-  formatPercent: (value, digits) =>
-    formatLocalePercent(value, DEFAULT_LANGUAGE, digits),
   formatDate: (value, options) =>
     formatLocaleDate(value, DEFAULT_LANGUAGE, options),
   formatRegion: (iso2) => formatRegionName(iso2, DEFAULT_LANGUAGE),
@@ -173,6 +172,7 @@ export function I18nProvider({
 
   // Re-sync when a detail route chunk registers detailsFr or seeds/loads non-FR details.
   useEffect(() => {
+    let endAsking = null;
     const syncDetails = () => {
       const next = getCachedDetails(state.lang);
       if (next && next !== state.details) {
@@ -186,12 +186,34 @@ export function I18nProvider({
         hasDetailsConsumer() &&
         !next
       ) {
-        void loadDetails(state.lang);
+        endAsking ||= askDetails(state.lang);
       }
     };
     syncDetails();
-    return subscribeDetails(syncDetails);
+    const unsubscribe = subscribeDetails(syncDetails);
+    return () => {
+      unsubscribe();
+      endAsking?.();
+    };
   }, [state.lang, state.details]);
+
+  // A match, a player or a club opened inside the site: its texts are asked for at the tap.
+  useEffect(() => {
+    if (state.lang === DEFAULT_LANGUAGE) return undefined;
+    const onClick = (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+        return;
+      const link = event.target?.closest?.("a[href]");
+      if (
+        link &&
+        link.origin === window.location.origin &&
+        /[?&]id=[mpt]_/.test(link.search)
+      )
+        readDetailsAhead(state.lang);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [state.lang]);
 
   // Re-sync when a route-only chunk registers extra translations (account/auth/onboarding/fantasy).
   useEffect(() => {
@@ -235,6 +257,11 @@ export function I18nProvider({
           : Promise.resolve(getCachedDetails(normalized)),
       ]);
       if (!mountedRef.current || seq !== switchSeqRef.current) return;
+      // Its texts did not come: the page keeps the language it is written in, and the next choice asks again.
+      if (!messages) {
+        setState((prev) => ({ ...prev, loading: false }));
+        return;
+      }
       setActiveLocale(normalized, messages);
       if (persist) applyLanguage(normalized, { emit: false });
       else if (typeof document !== "undefined")
@@ -358,7 +385,6 @@ export function I18nProvider({
         translateDetailFrom(state.details || getCachedDetails(lang), key, vars),
       setLanguage,
       formatNumber: (v, options) => formatLocaleNumber(v, lang, options),
-      formatPercent: (v, digits) => formatLocalePercent(v, lang, digits),
       formatDate: (v, options) => formatLocaleDate(v, lang, options),
       formatRegion: (iso2) => formatRegionName(iso2, lang),
     };

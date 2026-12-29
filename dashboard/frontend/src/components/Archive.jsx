@@ -1,24 +1,25 @@
 import "../competitions-pills.css";
 import "../openfootball-history.css";
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import BackLink from "./BackLink.jsx";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { archiveIndex, archivePage } from "../services/catalog-client.js";
 import {
-  archiveIndex,
-  archivePage,
+  ARCHIVE_ASKED,
+  ARCHIVE_ASKS,
+  ARCHIVE_PAGE_SIZE,
   archiveQuery,
-  archiveSeason,
-  supportsBoundedArchive,
-} from "../services/catalog-client.js";
+  archiveReadKey,
+} from "../services/archive-read.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useDebouncedValue from "../hooks/useDebouncedValue.js";
 import {
-  archiveRows,
-  archiveSeasons,
-  buildArchiveSeason,
-  teamSimilarity,
-} from "../services/archive.js";
+  useHydrated,
+  useStaticHydration,
+  useStaticQuery,
+} from "../hooks/useStaticRender.js";
+import { archiveSeasons, goalSide } from "../services/archive.js";
 import { date } from "../services/format.js";
 import { useResource } from "../services/resources.js";
 import { orderedCompetitions } from "../services/competition-selector.js";
@@ -27,9 +28,8 @@ import { AsyncState, Card, Empty, Pager, Skeleton } from "./UI.jsx";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import Icon from "./Icon.jsx";
+import IfOld from "./IfOld.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-
-const PAGE_SIZE = 50;
 
 function scoreText([home, away]) {
   return home === null || away === null || home === undefined
@@ -40,23 +40,16 @@ function scoreText([home, away]) {
 /** Match list: only matches with goal events link to their sub-page. */
 export function ArchiveResults({
   rows,
-  page,
   pagination,
   onPage,
   matchHref,
   onOpen,
 }) {
   const { t, formatDate } = useI18n();
-  const pages =
-      pagination?.pages ?? Math.max(1, Math.ceil(rows.length / PAGE_SIZE)),
-    current = pagination?.page ?? Math.min(page, pages),
-    visible = pagination
-      ? rows
-      : rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
   if (!rows.length) return <Empty>{t("archives.emptySelection")}</Empty>;
   // § 82: one block a day, one line a match, the score in a pill; no table sliding sideways on a phone.
   const days = [];
-  for (const match of visible) {
+  for (const match of rows) {
     const last = days[days.length - 1];
     if (last && last.date === match.date) last.matches.push(match);
     else days.push({ date: match.date, matches: [match] });
@@ -135,7 +128,11 @@ export function ArchiveResults({
           </section>
         ))}
       </div>
-      <Pager page={current} total={pages} onChange={onPage} />
+      <Pager
+        page={pagination.page}
+        total={pagination.pages}
+        onChange={onPage}
+      />
     </>
   );
 }
@@ -150,14 +147,6 @@ export function ArchiveHeading({ children }) {
       )}
     </>
   );
-}
-
-function goalSide(match, goal) {
-  const home = teamSimilarity(goal.team, match.team1),
-    away = teamSimilarity(goal.team, match.team2);
-  if (home > away) return "home";
-  if (away > home) return "away";
-  return "unknown";
 }
 
 /** Sub-page: the goals of one archived match. */
@@ -201,7 +190,7 @@ export function ArchiveMatchDetail({ match, backHref }) {
       )}
       <ol className="archive-goals">
         {match.goals.map((goal, index) => {
-          const side = goalSide(match, goal);
+          const side = goalSide(goal, match) || "unknown";
           return (
             <li key={index} className={`archive-goal archive-goal-${side}`}>
               <span className="archive-goal-minute">
@@ -228,7 +217,6 @@ function SeasonArchive({
   params,
   setParams,
   hrefWith,
-  bounded,
   generation,
   indexState,
 }) {
@@ -244,38 +232,34 @@ function SeasonArchive({
     season: entry.id,
     ...(matchKey
       ? { match: matchKey }
-      : { competition, q: settledQuery, page, limit: PAGE_SIZE }),
+      : { competition, q: settledQuery, page, limit: ARCHIVE_PAGE_SIZE }),
     version: params.get("av") || undefined,
   };
-  const scope = bounded ? archiveQuery(readParams) : entry.id;
+  const scope = archiveQuery(readParams);
+  const readKey = archiveReadKey(generation, scope);
   const resource = useResource(
-    `archive:${bounded ? "read" : "season"}:${generation}:${scope}`,
+    readKey,
     async ({ signal }) => {
-      if (bounded) {
-        try {
-          return await archivePage(readParams, { signal });
-        } catch (error) {
-          if (matchKey && error.status === 409)
-            return { data: { publicationChanged: true } };
-          if (matchKey && error.status === 404)
-            return { data: { match: null } };
-          throw error;
-        }
+      try {
+        return await archivePage(readParams, { signal });
+      } catch (error) {
+        if (matchKey && error.status === 409)
+          return { data: { publicationChanged: true } };
+        if (matchKey && error.status === 404) return { data: { match: null } };
+        throw error;
       }
-      const [results, goals] = await Promise.all([
-        entry.results ? archiveSeason("results", entry.id, { signal }) : null,
-        entry.goals ? archiveSeason("goals", entry.id, { signal }) : null,
-      ]);
-      return buildArchiveSeason(results, goals);
     },
-    !bounded || Boolean(matchKey) || !searchPending,
+    Boolean(matchKey) || !searchPending,
   );
   // A new publication can refresh the same page without erasing its last
   // complete result. Different filters/pages never inherit each other's rows.
+  // Nor is it the list of an HTML too old to be shown: only its hydration sees that one.
   const previous = useRef(null);
+  const hydrated = useHydrated();
   useEffect(() => {
-    if (resource.value) previous.current = { scope, value: resource.value };
-  }, [resource.value, scope]);
+    if (hydrated && resource.value)
+      previous.current = { scope, value: resource.value };
+  }, [hydrated, resource.value, scope]);
   const displayed =
     !resource.value && previous.current?.scope === scope
       ? {
@@ -287,7 +271,7 @@ function SeasonArchive({
           error: undefined,
         }
       : resource;
-  const edition = bounded ? displayed.value?.data : displayed.value;
+  const edition = displayed.value?.data;
   // These facets describe the whole edition, independently of search and pagination.
   const facetVersion = readParams.version || generation;
   const lastFacets = useRef(null);
@@ -303,7 +287,7 @@ function SeasonArchive({
     (lastFacets.current?.version === facetVersion
       ? lastFacets.current?.competitions
       : undefined);
-  const version = bounded ? displayed.value?.meta?.version : undefined;
+  const version = displayed.value?.meta?.version;
   const matchHref = (match) => hrefWith({ m: match.key, av: version });
   if (matchKey)
     return (
@@ -311,7 +295,7 @@ function SeasonArchive({
         <ArchiveHeading />
         <AsyncState resource={displayed}>
           {(value) => {
-            if (bounded && value.data.publicationChanged)
+            if (value.data.publicationChanged)
               return (
                 <Card title={t("archives.updatedTitle")}>
                   <p>{t("archives.updatedText")}</p>
@@ -322,9 +306,7 @@ function SeasonArchive({
                   />
                 </Card>
               );
-            const match = bounded
-              ? value.data.match
-              : value.matches.find((item) => item.key === matchKey);
+            const match = value.data.match;
             return match?.goals?.length ? (
               <ArchiveMatchDetail
                 match={match}
@@ -402,12 +384,15 @@ function SeasonArchive({
           aria-busy={searchPending || displayed.refreshing || displayed.loading}
         >
           <AsyncState resource={displayed}>
-            {(value) =>
-              bounded ? (
+            {(value) => (
+              <>
+                {/* The list the page's HTML brings, for the address that asks for it. */}
+                <IfOld resource={readKey} asks={ARCHIVE_ASKED}>
+                  <Skeleton />
+                </IfOld>
                 <ArchiveResults
                   rows={value.data.matches}
                   pagination={value.pagination}
-                  page={page}
                   onPage={(next) =>
                     setParams({
                       ap: next > 1 ? String(next) : null,
@@ -419,20 +404,8 @@ function SeasonArchive({
                     router.push(matchHref(match), { scroll: true })
                   }
                 />
-              ) : (
-                <SeasonList
-                  season={value}
-                  competition={competition}
-                  query={settledQuery}
-                  page={page}
-                  setParams={setParams}
-                  matchHref={matchHref}
-                  onOpen={(match) =>
-                    router.push(matchHref(match), { scroll: true })
-                  }
-                />
-              )
-            }
+              </>
+            )}
           </AsyncState>
         </div>
       </div>
@@ -440,42 +413,23 @@ function SeasonArchive({
   );
 }
 
-function SeasonList({
-  season,
-  competition,
-  query,
-  page,
-  setParams,
-  matchHref,
-  onOpen,
-}) {
-  const rows = useMemo(
-    () => archiveRows(season, competition, query),
-    [season, competition, query],
-  );
-  return (
-    <ArchiveResults
-      rows={rows}
-      page={page}
-      onPage={(next) => setParams({ ap: next > 1 ? String(next) : null })}
-      matchHref={matchHref}
-      onOpen={onOpen}
-    />
-  );
-}
-
 export default function Archive() {
   const f = useFootballData();
   const { t } = useI18n();
   const pathname = publicPathname(usePathname());
-  const params = useSearchParams();
+  // The page is static: it hydrates as its HTML was made, without the address's query (GH #439).
+  const address = useSearchParams();
+  const params = useStaticQuery(address);
+  // An address that asks for another list then starts on its own, with nothing kept of the one the HTML brought.
+  const replaced =
+    useStaticHydration() && ARCHIVE_ASKS.some((name) => address.get(name));
+  const keyOf = (entry) => (replaced ? "html" : entry.id);
   const generation =
     f?.manifest?.publicationVersion ||
     f?.manifest?.scouting?.sourceDigest ||
     "";
-  const bounded = supportsBoundedArchive(f?.manifest);
   const requestedEdition = (params.get("as") || "").replace("-", "/");
-  const directEdition = bounded && /^\d{4}(?:\/\d{4})?$/.test(requestedEdition);
+  const directEdition = /^\d{4}(?:\/\d{4})?$/.test(requestedEdition);
   const indexes = useResource(
     `archive:indexes:${generation}`,
     async ({ signal }) => {
@@ -524,13 +478,12 @@ export default function Archive() {
     // directly linked edition or silently redirect it to another season.
     return (
       <SeasonArchive
-        key={entry.id}
+        key={keyOf(entry)}
         seasons={known ? available : [entry, ...available]}
         entry={entry}
         params={params}
         setParams={setParams}
         hrefWith={hrefWith}
-        bounded={bounded}
         generation={generation}
         indexState={displayedIndexes}
       />
@@ -558,13 +511,12 @@ export default function Archive() {
         const entry = seasons.find((item) => item.id === id) || seasons[0];
         return (
           <SeasonArchive
-            key={entry.id}
+            key={keyOf(entry)}
             seasons={seasons}
             entry={entry}
             params={params}
             setParams={setParams}
             hrefWith={hrefWith}
-            bounded={bounded}
             generation={generation}
           />
         );

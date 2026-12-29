@@ -11,11 +11,12 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { planChangesEn } from "./legal-plan-changes.js";
 
 const Ref = legalRefs(() => saleIntl.sections);
 const Name = () => <LegalPublisher lang="en" />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="contactEmail" />;
+const Email = () => <LegalField name="supportEmail" />;
 const Withdraw = () => (
   <Link prefetch={false} href="/retractation">
     Withdraw from contract here
@@ -28,7 +29,7 @@ export const saleIntl = {
   title: "Terms of Sale — Other countries",
   description:
     "Terms of sale of Agonetic Sport subscriptions for consumers outside Europe, the United Kingdom and the United States: plans and prices, trial, renewal, cancelling, the 14-day withdrawal and your local rights.",
-  updated: "2026-12-25",
+  updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live outside Europe, the United Kingdom and the United States.",
   siblings: [
@@ -249,12 +250,8 @@ export const saleIntl = {
           A subscription runs for a month or a year from the day it starts and
           renews automatically for the same length until you cancel it. The next
           renewal date is always shown in “My account”. For a yearly
-          subscription, we remind you by email 35 days before each renewal. You
-          can change plan or payment period from “My account”: moving to a
-          higher plan takes effect at once, and you pay the difference for the
-          rest of the current period; moving to a lower plan, or from yearly to
-          monthly payment, even for a higher plan, takes effect at the end of
-          the period already paid.
+          subscription, we remind you by email 35 days before each renewal.{" "}
+          {planChangesEn}
         </p>
       ),
     },

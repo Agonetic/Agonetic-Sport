@@ -14,11 +14,12 @@ import {
   legalRefs,
 } from "../components/Legal.jsx";
 import { SITE_URL } from "../brand-config.js";
+import { planChangesEn } from "./legal-plan-changes.js";
 
 const Ref = legalRefs(() => saleUk.sections);
 const Name = () => <LegalPublisher lang="en" />;
 const Address = () => <LegalField name="publisherAddress" before=", " />;
-const Email = () => <LegalField name="contactEmail" />;
+const Email = () => <LegalField name="supportEmail" />;
 const Withdraw = () => (
   <Link prefetch={false} href="/retractation">
     Withdraw from contract here
@@ -31,7 +32,7 @@ export const saleUk = {
   title: "Terms of Sale — United Kingdom",
   description:
     "Terms of sale of Agonetic Sport subscriptions for consumers in the United Kingdom: plans and prices, free trial, renewal and reminders, cancelling, the 14-day cooling-off period and your rights.",
-  updated: "2026-12-25",
+  updated: "2026-12-26",
   intro:
     "These terms apply to Agonetic Sport's paid subscriptions, monthly or yearly, if you live in the United Kingdom.",
   siblings: [
@@ -309,13 +310,7 @@ export const saleUk = {
             renews automatically for the same length until you end it. The next
             renewal date is always shown in “My account”.
           </p>
-          <p>
-            You can change plan or payment period from “My account”. Moving to a
-            higher plan takes effect at once, and you pay the difference for the
-            rest of the current period. Moving to a lower plan, or from yearly
-            to monthly payment, even for a higher plan, takes effect at the end
-            of the period already paid.
-          </p>
+          <p>{planChangesEn}</p>
           <p>We send you a reminder by email:</p>
           <ul>
             <li>three days before a free trial ends;</li>

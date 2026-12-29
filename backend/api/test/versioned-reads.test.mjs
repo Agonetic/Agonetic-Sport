@@ -115,6 +115,29 @@ test("the version changes with the scope's editions and with the day, not with a
   }
 });
 
+test("the club list follows the Elo run its power comes from", { skip }, async () => {
+  const clubs = "/api/read/clubs?season=2025/2026&leagues=all";
+  const elo = (body) => body.data.clubs[0].power.elo;
+  const held = await get(clubs);
+  const etag = held.response.headers.get("etag");
+  assert.equal((await get(clubs, { "if-none-match": etag })).response.status, 304);
+  // A new run (power.refresh_elo), without a match written.
+  const { rows: before } = await owner.query("SELECT id FROM agg.power_runs WHERE kind='elo' AND status='published'");
+  const { rows: ranked } = await owner.query("SELECT season_id,team_id,elo,run_id FROM agg.team_power");
+  await owner.query("UPDATE agg.power_runs SET status='superseded' WHERE kind='elo'");
+  const { rows: [run] } = await owner.query("INSERT INTO agg.power_runs(kind,method_version,status,finished_at) VALUES ('elo','test','published',now()) RETURNING id");
+  await owner.query("UPDATE agg.team_power SET elo=elo+10,run_id=$1", [run.id]);
+  try {
+    const next = await get(clubs, { "if-none-match": etag });
+    assert.equal(next.response.status, 200);
+    assert.equal(elo(next.body), elo(held.body) + 10);
+    assert.notEqual(next.body.meta.version, held.body.meta.version);
+  } finally {
+    for (const r of ranked) await owner.query("UPDATE agg.team_power SET elo=$3,run_id=$4 WHERE season_id=$1 AND team_id=$2", [r.season_id, r.team_id, r.elo, r.run_id]);
+    await owner.query("DELETE FROM agg.power_runs WHERE id=$1", [run.id]);
+    await owner.query("UPDATE agg.power_runs SET status='published' WHERE id=ANY($1)", [before.map((r) => r.id)]);
+  }
+});
 
 const club = "/api/read/club?season=2025/2026&leagues=all&team=t_aaaaa1";
 const player = "/api/read/player?season=2025/2026&leagues=all&player=p_aaaab1";
@@ -221,4 +244,37 @@ test("GH139-b–e: a club's validators follow its matches to come's forecasts, n
   }
   // The same forecast again: the same versions.
   assert.deepEqual((await Promise.all(sides.map((path) => read(path)))).map((r) => r.version), start.slice(0, 2).map((r) => r.version));
+});
+
+// FAILURE_MODES_REDONE.md, WR-35g: the rates found with the line-ups are written without a version either.
+test("WR-35g: a club's validators follow the rates its next match's line-ups give", { skip }, async () => {
+  const M6 = "match_id=api.internal_id('match','m_aaaaa6')";
+  const paths = ["t_aaaaa2", "t_aaaaa3"].map((team) => `/api/read/club?season=2025/2026&leagues=all&team=${team}`);
+  const read = async (path, headers) => {
+    const { response, body } = await get(path, headers);
+    return { status: response.status, etag: response.headers.get("etag"), rates: body?.data.fixtures.find((f) => f.id === "m_aaaaa6")?.rates };
+  };
+  await owner.query(`CREATE TEMP TABLE wr35g AS SELECT * FROM agg.match_lineup_forecasts WHERE ${M6}`);
+  try {
+    await owner.query(`DELETE FROM agg.match_lineup_forecasts WHERE ${M6}`);
+    let held = await Promise.all(paths.map((path) => read(path)));
+    for (const [home, away] of [[1.7, 0.92], [1.45, 1.05]]) {
+      await owner.query(
+        `INSERT INTO agg.match_lineup_forecasts(match_id,season_id,home_win,draw,away_win,home_goals,away_goals,likely_home,likely_away,
+           home_elo,away_elo,home_deviation,away_deviation,elo_per_unit)
+         SELECT id,season_id,0.5,0.25,0.25,$1,$2,1,1,1700,1600,0.1,0.1,40 FROM core.matches WHERE id=api.internal_id('match','m_aaaaa6')
+         ON CONFLICT(match_id) DO UPDATE SET home_goals=EXCLUDED.home_goals,away_goals=EXCLUDED.away_goals`, [home, away]);
+      const now = await Promise.all(paths.map((path, i) => read(path, { "if-none-match": held[i].etag })));
+      for (const [i, path] of paths.entries()) {
+        assert.equal(now[i].status, 200, `${path}: the tag held before the line-ups`);
+        assert.deepEqual(now[i].rates, { home, away }, path);
+        assert.equal((await get(path, { "if-none-match": now[i].etag })).response.status, 304, path);
+      }
+      held = now;
+    }
+  } finally {
+    await owner.query(`DELETE FROM agg.match_lineup_forecasts WHERE ${M6}`);
+    await owner.query("INSERT INTO agg.match_lineup_forecasts SELECT * FROM wr35g");
+    await owner.query("DROP TABLE wr35g");
+  }
 });

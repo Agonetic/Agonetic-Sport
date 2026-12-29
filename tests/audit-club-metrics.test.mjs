@@ -11,13 +11,13 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { buildEuropePoolFromSummary, summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
+import { outcomeChances } from "../dashboard/shared/match-outcome.js";
+import { compileSource } from "./support/compile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url)),
   requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react"),
-  babel = requireLocal("next/dist/compiled/babel/core"),
-  preset = requireLocal("next/dist/compiled/babel/preset-react"),
-  commonjs = requireLocal("next/dist/compiled/babel/plugin-transform-modules-commonjs");
+  React = requireLocal("react");
 
 /** club-scout.js; `league` answers the league reads: {league id: {clubs, matches}}. */
 function loadClubScout(league = {}) {
@@ -44,9 +44,7 @@ function loadClubScout(league = {}) {
     if (cache.has(file)) return cache.get(file).exports;
     const mod = { exports: {} };
     cache.set(file, mod);
-    const code = babel.transformSync(fs.readFileSync(file, "utf8"), {
-      presets: [[preset, { runtime: "classic" }]], plugins: [commonjs], babelrc: false, configFile: false, filename: file,
-    }).code;
+    const code = compileSource(fs.readFileSync(file, "utf8"), file);
     vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
       (name) => {
         if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
@@ -61,7 +59,7 @@ function loadClubScout(league = {}) {
 }
 
 const scout = loadClubScout();
-const { METRICS, outcomeChances, teamRows, opponentStrength } = scout;
+const { METRICS, teamRows, opponentStrength } = scout;
 
 /* Independent reference of the expected-points law: log-space Poisson, 200 goals a side. */
 function law(a, b) {
@@ -70,7 +68,7 @@ function law(a, b) {
     for (let i = 2; i <= k; i++) lg += Math.log(i);
     return Math.exp(-l + k * Math.log(l) - lg);
   });
-  const pa = pmf(Math.max(0.01, a)), pb = pmf(Math.max(0.01, b));
+  const pa = pmf(a), pb = pmf(b);
   let win = 0, draw = 0, loss = 0;
   for (let i = 0; i < 200; i++)
     for (let j = 0; j < 200; j++) {
@@ -170,14 +168,6 @@ test("each input removed alone makes its indicator unknown (failure matrix)", ()
   assert.deepEqual(wrong, []);
 });
 
-test("the audit's row: the opponent's figures unknown", () => {
-  const r = row({ gf: 1, ga: 2,
-    own: { xg: 1, xgot: 1, oppHalfPasses: 100, touchesBox: 10, tackles: 10, possession: 50, duels: 20, aerials: 8 },
-    opp: { xg: 1, ownHalfPasses: 200 } });
-  const got = Object.fromEntries(["keeper", "fieldTilt", "boxShare", "ppda", "defActions", "duels", "aerials"].map((k) => [k, METRICS[k].get([r])]));
-  assert.deepEqual(got, { keeper: null, fieldTilt: null, boxShare: null, ppda: null, defActions: null, duels: null, aerials: null });
-});
-
 test("a missing xG does not hide an indicator that does not read it", () => {
   const rows = [complete(), complete({ own: { xg: null, npxg: null, possession: 45, duels: 30 }, opp: { xg: null, npxg: null, duels: 30 } })];
   close(METRICS.possession.get(rows), 50, 1e-9, "possession");
@@ -258,11 +248,11 @@ test("an own goal is neither the scorer's finishing nor the keeper's fault (15f)
 
 /* -------------------------------------------------------------- xPts law */
 
-test("the expected-points law: symmetric, monotonic, complete, with its floor", () => {
+test("the expected-points law: symmetric, monotonic, complete, without a floor", () => {
   const six = outcomeChances(6, 6);
   close(six.win, six.loss, 1e-12, "6 v 6 win = loss");
   close(six.xpts, 1.441786889393, 1e-9, "6 v 6");
-  close(outcomeChances(0, 0).xpts, 1.009851652188, 1e-9, "0 v 0 floored");
+  assert.deepEqual(outcomeChances(0, 0), { win: 0, draw: 1, loss: 0, xpts: 1 }, "no chance on either side is a draw");
   for (const [a, b, value] of [[1, 1, 1.345745838723], [6, 1, 2.9204797647], [8, 1, 2.980046839625], [1.8, 0.9, 1.987180740701], [2.2, 1.0, 2.132300503421]])
     close(outcomeChances(a, b).xpts, value, 1e-9, `${a} v ${b}`);
   for (const [a, b] of [[1.8, 0.9], [0.3, 2.6], [12, 3], [30, 0.2]]) {
@@ -279,6 +269,15 @@ test("the expected-points law: symmetric, monotonic, complete, with its floor", 
       previous = value;
     }
   }
+});
+
+test("a club's row counts the expected result the match carries, for its side", () => {
+  const sent = { id: "m1", status: "finished", date: "2026-01-01", leagueId: "l_x", coverage: { teamStatsReliable: true }, outcome: [0.5, 0.3, 0.2],
+    home: { id: OPP, score: 1 }, away: { id: CLUB, score: 0 }, stats: [{ key: "expected_goals", home: 1, away: 1 }] };
+  const [row] = teamRows([sent], CLUB), [unread] = teamRows([{ ...sent, coverage: { teamStatsReliable: false } }], CLUB);
+  close(row.xpts, 3 * 0.2 + 0.3, 1e-12, "away side");
+  assert.deepEqual([row.chances.win, row.chances.draw, row.chances.loss], [0.2, 0.3, 0.5]);
+  assert.deepEqual([unread.xpts, unread.chances], [null, null], "statistics that are not reliable give none");
 });
 
 test("an impossible expected-goals input has no law", () => {
@@ -305,6 +304,33 @@ const fixture = (id, leagueId, home, away, hs, as, xg) => ({
   coverage: { teamStatsReliable: true },
   stats: [{ key: "total_shots", home: 10, away: 8 }, ...(xg ? [{ key: "expected_goals", home: xg[0], away: xg[1] }] : [])],
 });
+
+test("one pass over a match's statistics gives both sides, keeping the first occurrence of each key", () => {
+  const m = fixture("m1", "l_one", OPP, CLUB, 1, 0, [0.8, 0]);
+  let reads = 0;
+  m.stats = [
+    { key: "total_shots", home: "9", away: 0 },
+    { key: "passes", home: null },
+    { key: "__proto__", home: 7, away: 8 },
+    ...m.stats,
+    { key: "passes", home: 50, away: 90 },
+    { key: "expected_goals", home: 2, away: 3 },
+    { key: "physical_metrics_number_of_sprints", home: Infinity, away: 120 },
+  ].map(({ key, ...values }) => ({ ...values, get key() { reads++; return key; } }));
+  const [away] = teamRows([m], CLUB);
+  assert.equal(reads, m.stats.length);
+  const names = [...NAMES, "distance", "running", "sprinting", "walking", "sprints"];
+  for (const side of [away.own, away.opp]) assert.deepEqual(Object.keys(side), names);
+  assert.deepEqual([away.own.shots, away.own.passes, away.own.xg, away.own.sprints], [0, null, 0, 120]);
+  assert.deepEqual([away.opp.shots, away.opp.passes, away.opp.xg, away.opp.sprints], [null, null, 0.8, null]);
+  assert.deepEqual(away.chances, outcomeChances(0, 0.8));
+  const [home] = teamRows([m], OPP);
+  assert.deepEqual([home.own, home.opp], [away.opp, away.own]);
+  away.own.shots++;
+  assert.equal(home.opp.shots, 0);
+  assert.equal(m.stats[0].away, 0);
+});
+
 const club = (id) => ({ id, name: id, imageUrl: null, country: "FRA" });
 const LEAGUES = {
   l_one: {
@@ -334,23 +360,17 @@ const cohortOf = async (id) => {
   return { s, cohort, by: Object.fromEntries(cohort.clubs.map((c) => [c.id, c])) };
 };
 
-test("the audit's club: season points apart, actual and expected points on the same matches", async () => {
-  const { by } = await cohortOf("l_two");
-  const d = by.t_d;
-  // Unchanged meanings: every match's points, the covered matches' xPts. Subtracting them
-  // (ClubScoutTabs.jsx:86, 291-298, owned by VI-22) still gives the audit's +4.65: the
-  // consumer's handoff (FAILURE_MODES §11), not a value of this service.
+test("clubs are placed on xPts per covered match unless every club is covered", async () => {
+  const { s, cohort, by } = await cohortOf("l_one");
+  // In the mixed-coverage league, season points include both matches, while the paired delta
+  // uses only the one match with xG for both sides.
+  const d = (await cohortOf("l_two")).by.t_d;
   assert.equal(d.record.points, 6);
   close(d.xptsTotal, 1.345745838723, 1e-6, "xptsTotal");
   close(d.record.points - d.xptsTotal, 4.654254161277, 1e-6, "unpaired consumer gap");
-  assert.equal(d.pairedMatches, 1);
-  assert.equal(d.pairedActualPoints, 3);
+  assert.deepEqual([d.pairedMatches, d.pairedActualPoints], [1, 3]);
   close(d.pairedExpectedPoints, 1.345745838723, 1e-9, "paired xPts");
   close(d.pairedPointsDelta, 1.654254161277, 1e-9, "paired delta");
-});
-
-test("clubs are placed on xPts per covered match unless every club is covered", async () => {
-  const { s, cohort, by } = await cohortOf("l_one");
   const a = law(1, 1).xpts + law(2, 0.5).xpts + law(0.5, 0.5).xpts, b = law(3, 0.2).xpts;
   // B's one covered match is worth more than A's average; C, never covered, comes last.
   assert.ok(b > a / 3);
@@ -382,15 +402,6 @@ test("the xG difference is read on the matches that know both xG", async () => {
   close(e.pairedXgDelta, 1.0, 1e-12, "E paired delta");
   close(e.pairedXgDeltaPerMatch, 1.0, 1e-12, "E paired delta per match");
   assert.deepEqual([f.pairedXgMatches, f.pairedXgFor, f.pairedXgAgainst, f.pairedXgDelta, f.pairedXgDeltaPerMatch], [0, null, null, null, null]);
-});
-
-test("an opponent's strength is its paired xG difference, unknown without one", () => {
-  // Marginal means apart from the paired differences, so that the two readings disagree.
-  const clubs = [["x1", 1.2, 1.0, null], ["x2", 0.8, 1.3, 0.5], ["x3", 1.2, 1.0, 0.2], ["x4", 0.9, 1.0, -0.1], ["x5", 0.8, 1.1, -0.3], ["x6", 1.8, 1.0, 0.8]]
-    .map(([id, xg, xga, delta]) => ({ id, values: { xg, xga }, pairedXgMatches: delta === null ? 0 : 4, pairedXgDeltaPerMatch: delta }));
-  assert.equal(opponentStrength({ clubs }, "x1"), null);
-  // x2 (+0.5 per match) among the five clubs with a paired difference: three below, itself equal.
-  assert.equal(opponentStrength({ clubs }, "x2").centile, 70);
 });
 
 /* ---------------------------------------------------- the shot profile (§7.5, stage 3) */
@@ -605,10 +616,10 @@ test("every reference keeps a measured self and leaves its inputs unchanged (§1
   const { s, fixture, cohort, dossier, cohortOf5 } = await selectedDossier();
   const d = dossier();
   const cup = await cohortOf5(CUP5), other = await cohortOf5({ id: "l_other", name: "Autre", country: "ESP" });
-  // The Europe pool as buildEuropePool makes it from /api/clubs/europe(/matches): records without a shot list.
-  const pool = s.buildEuropePool({ season: SEASON5, builtAt: null, leagues: [SEL_LEAGUE], uefa: [], levels: {},
+  // The Europe pool as /api/clubs/europe/summary makes it: records without a shot list.
+  const pool = buildEuropePoolFromSummary(summarizeEuropeMatches({ season: SEASON5, builtAt: null, leagues: [SEL_LEAGUE], uefa: [], levels: {},
     clubs: [SEL, "t_p1", "t_p2", "t_p3"].map((id, i) => ({ ...club(id), leagueId: SEL_LEAGUE.id, level: 1500 + i, uefaCoefficient: null })),
-    matches: fixture.leagues[SEL_LEAGUE.id].matches.map(({ shots, ...m }) => m) });
+    matches: fixture.leagues[SEL_LEAGUE.id].matches.map(({ shots, ...m }) => m) }));
   assert.ok(pool.clubs.some((c) => c.id === SEL));
   const inputs = () => structuredClone({ cohort, cup, other, pool, self: d.self, clubs: d.clubs });
   const before = inputs();

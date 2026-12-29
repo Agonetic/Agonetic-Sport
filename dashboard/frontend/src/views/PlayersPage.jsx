@@ -1,8 +1,8 @@
 "use client";
 import "../players-pills.css";
-import { Skeleton } from "../components/UI.jsx";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { useEntryState } from "../hooks/useEntryState.js";
 import { useAccess } from "../hooks/useAccess.js";
 import React, {
   lazy,
@@ -22,7 +22,7 @@ import {
   useFootballData,
   useFootballFilters,
 } from "../hooks/FootballContext.jsx";
-const LazyProfile = lazy(() => import("../components/PlayerSeasonProfile.jsx"));
+const LazyProfile = lazy(loadPlayerProfile);
 import { PAGE_SIZE } from "../services/directory-report.js";
 import PlayerWorkspace from "../components/PlayerWorkspace.jsx";
 import PlayersSkeleton from "../components/PlayersSkeleton.jsx";
@@ -35,11 +35,11 @@ import {
   cohortGroupParams,
   compactGeneration,
   compactQuery,
+  compactScope,
   playerReadParams,
 } from "../services/compact-reads.js";
 import {
   aggregateSeason,
-  aggregateSeasonPlayers,
   finishedAppearances,
   MIN_SEASON_MINUTES,
 } from "../services/season-player.js";
@@ -50,7 +50,6 @@ import {
   rankSeasonPlayers,
 } from "../services/player-leaderboard.js";
 import {
-  filterPlayerAverages,
   playerAverage,
   playerDirectoryScope,
   searchPlayerAverages,
@@ -58,13 +57,16 @@ import {
 } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
 import { readDuel } from "../services/duel.js";
+import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
+const FIRST_PAGE = Object.freeze({ key: "", page: 1 });
 const OTHER_PROFILE_VIEWS = [
   "stats",
+  "scouting",
   "advanced",
   "games",
   "similar",
@@ -75,38 +77,35 @@ const OTHER_PROFILE_VIEWS = [
   "matches",
 ];
 
-// The pages of the directory's cohort read at once, after the first.
-const DIRECTORY_COHORT_PAGES = 4;
-
+// The directory and the in-app shell load a player's code when one is opened; his own page brings it (PlayerPage.jsx).
 function DeferredProfile(props) {
   const { t } = useI18n();
   return (
     <Suspense
-      fallback={
-        <Skeleton
-          data-page-loading=""
-          label={t("players.loadingProfile")}
-          lines={2}
-        />
-      }
+      fallback={<PlayersSkeleton player label={t("players.loadingProfile")} />}
     >
       <LazyProfile {...props} />
     </Suspense>
   );
 }
 
-export default function PlayersPage({ Profile = DeferredProfile }) {
+/** `Transfer`: the tool « S'il signe là », from the page whose HTML already shows it. */
+export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const { t } = useI18n();
   const params = useStaticQuery(useSearchParams());
   const profileView = params.get("playerView") || "overview";
   const f = useFootball(),
     fData = useFootballData(),
     fFilters = useFootballFilters(),
-    [manualSort, setManualSort] = useState(null),
+    [manualSort, setManualSort] = useEntryState("players:sort", null),
     [fantasyOnly, setFantasyOnly] = useState(false),
     fantasy = useFantasySquads() || {},
     activeFantasyFilter = Boolean(fantasyOnly && fantasy.hasFantasyPlayers),
-    [directoryPage, setDirectoryPage] = useState({ key: "", page: 1 }),
+    // Its page, with the publication it was read in: « back » finds the same rows, without a new read.
+    [directoryPage, setDirectoryPage] = useEntryState(
+      "players:page",
+      FIRST_PAGE,
+    ),
     [directoryFence, setDirectoryFence] = useState({ key: "", version: "" }),
     [comparisonIntent, setComparisonIntent] = useState(""),
     [cohortHints, setCohortHints] = useState({
@@ -127,6 +126,7 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
         prev.key === next.key &&
         prev.minTotalMinutes === next.minTotalMinutes &&
         prev.waitingLevel === next.waitingLevel &&
+        prev.apart === next.apart &&
         sameTeams
       )
         return prev;
@@ -134,6 +134,11 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
     });
   }, []);
   const id = params.get("id") || f.entityId || null;
+  // The profile's code starts with the page, not after his season's read (as ClubsPage.jsx).
+  useEffect(() => {
+    if (id && Profile === DeferredProfile)
+      void loadPlayerProfile().catch(() => {});
+  }, [id, Profile]);
   const duel = readDuel(params.get("duel"));
   // An address with players to compare opens « Comparer », alone he waits for the other (PL-3).
   const directoryView =
@@ -230,10 +235,11 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
       generation: undefined,
     }),
     requestedPage = directoryPage.key === queryKey ? directoryPage.page : 1,
+    fence =
+      directoryFence.key === queryKey ? directoryFence : directoryPage.fence,
     activeFence =
-      directoryFence.key === queryKey &&
-      requestedPage !== directoryFence.sourcePage
-        ? directoryFence.version
+      fence?.key === queryKey && requestedPage !== fence.sourcePage
+        ? fence.version
         : "",
     baseDirectoryParams = { ...pageFilters, page: requestedPage },
     directoryParams =
@@ -381,10 +387,6 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
     : undefined;
   // Overview, Stats avancées and similar profiles rank against one cohort:
   // the whole position group in the selected competitions.
-  const localProfiles = useMemo(
-    () => aggregateSeasonPlayers(summaryRows),
-    [summaryRows],
-  );
   const radarGroup = cohortGroupParams(
     f.manifest,
     subject?.minutes >= MIN_SEASON_MINUTES ? subject.role?.group : undefined,
@@ -404,6 +406,9 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
         }
       : {}),
   });
+  // A women's club player's peers play in her competitions, none of them the men's the directory opens on.
+  if (cohortHints.apart && radarLeagues?.length)
+    cohortParams.leagues = compactScope(radarLeagues);
   const subjectGroup = subject?.role?.group;
   if (overview) {
     Object.assign(cohortParams, radarGroup);
@@ -436,6 +441,7 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
           "similar",
           "compare",
           "advanced",
+          "scouting",
           "evolution",
           "games",
           "physical",
@@ -452,30 +458,16 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
     enabled: needsCohort,
     allPages: true,
     // Profile cohorts (and the all-positions comparison) read a bounded
-    // pair of pages at a time. The directory's cohort is every player of the
-    // selection: its pages are read four at a time.
-    parallelPages: id ? true : DIRECTORY_COHORT_PAGES,
+    // pair of pages at a time.
+    parallelPages: true,
     refreshManifest: f.refreshManifest,
     // A cohort that names no publication is asked again at each new one: the API
     // answers that it is unchanged, or gives the new one.
     clock: cohortParams.generation ? "" : compactGeneration(f.manifest),
   });
   const profiles = useMemo(
-    () =>
-      f.compactMode
-        ? cohort.value?.data.players.map((row) => row.profile) || []
-        : localProfiles,
-    [f.compactMode, cohort.value, localProfiles],
-  );
-  // Each profile's averages on the basis, its paired finishing gap and its totals
-  // (player-directory.js playerAverage).
-  const averages = useMemo(
-    () => profiles.map((profile) => playerAverage(profile, mode)),
-    [profiles, mode],
-  );
-  const eligible = useMemo(
-    () => filterPlayerAverages(averages, filters),
-    [averages, filters.minutes, filters.advanced],
+    () => cohort.value?.data.players.map((row) => row.profile) || [],
+    [cohort.value],
   );
   const directoryRows = useMemo(() => {
     if (f.compactMode && directoryRead && activeFantasyFilter) {
@@ -502,14 +494,8 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
         score: row.power?.score ?? null,
       }));
     }
-    const base = activeFantasyFilter
-      ? eligible.filter((row) => fantasy.playerIds.has(row.playerId))
-      : eligible;
-    return ranking
-      ? rankSeasonPlayers(searchPlayerAverages(base, filters.query), ranking)
-      : sortPlayerAverages(searchPlayerAverages(base, filters.query), sort);
+    return [];
   }, [
-    eligible,
     filters.query,
     sort,
     ranking,
@@ -534,7 +520,6 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
     return contextRows.filter((row) => row.playerId === id);
   }, [id, contextRows]);
   const mergedTeams = useMemo(() => {
-    if (!f.compactMode) return null;
     return [
       ...new Map(
         [
@@ -545,20 +530,12 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
         ].map((team) => [team.id, team]),
       ).values(),
     ];
-  }, [
-    f.compactMode,
-    fData.data.teams,
-    directory.value,
-    fantasyDirectory.value,
-    cohort.value,
-  ]);
+  }, [fData.data.teams, directory.value, fantasyDirectory.value, cohort.value]);
   const displayDataContext = useMemo(
     () =>
-      mergedTeams
-        ? Object.assign(Object.create(fData), {
-            data: { ...fData.data, teams: mergedTeams },
-          })
-        : fData,
+      Object.assign(Object.create(fData), {
+        data: { ...fData.data, teams: mergedTeams },
+      }),
     [fData, mergedTeams],
   );
   const displayFilterContext = useMemo(
@@ -567,8 +544,6 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
   );
   const displayContext = useMemo(() => {
     const profileFilters = id ? { filters } : {};
-    if (!mergedTeams)
-      return id ? Object.assign(Object.create(f), profileFilters) : f;
     return Object.assign(Object.create(f), {
       ...profileFilters,
       data: { ...f.data, teams: mergedTeams },
@@ -595,7 +570,10 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             performanceComparison={Boolean(id)}
           >
             {id && !overview && cohortTab && needsCohort && cohort.loading && (
-              <Skeleton label={t("players.loadingComparisons")} lines={2} />
+              // Said, not drawn: the tab shows its own wait, and two grey lines here pushed the whole page down and up again.
+              <p className="sr-only" role="status">
+                {t("players.loadingComparisons")}
+              </p>
             )}
             {id && !overview && needsCohort && cohort.error && (
               <p role="alert" className="notice notice-warning">
@@ -612,7 +590,6 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
                 scopeRows={summaryRows}
                 profiles={profiles}
                 comparisonsReady={
-                  !f.compactMode ||
                   (overview && !radarEligible) ||
                   // null: they failed, as said above.
                   (cohort.error ? null : Boolean(cohort.value))
@@ -627,11 +604,11 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
             {!id && (
               <PlayerWorkspace
                 view={directoryView}
+                Transfer={Transfer}
                 duel={duel}
                 summaryRows={summaryRows}
                 minimum={minimum}
                 rows={visibleDirectory}
-                players={averages}
                 sort={sort}
                 onSort={setSort}
                 ranking={ranking}
@@ -654,16 +631,14 @@ export default function PlayersPage({ Profile = DeferredProfile }) {
                 onPage={
                   f.compactMode && !activeFantasyFilter
                     ? (value) =>
-                        setDirectoryPage({ key: queryKey, page: value })
+                        setDirectoryPage({ key: queryKey, page: value, fence })
                     : undefined
                 }
                 resource={
-                  f.compactMode
-                    ? directoryView === "table"
-                      ? activeFantasyFilter
-                        ? fantasyDirectory
-                        : directory
-                      : null
+                  directoryView === "table"
+                    ? activeFantasyFilter
+                      ? fantasyDirectory
+                      : directory
                     : null
                 }
               />

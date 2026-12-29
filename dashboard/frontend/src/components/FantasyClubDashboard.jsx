@@ -56,16 +56,23 @@ import { evaluateFantasyClub } from "../services/fantasy-scoring.js";
 import {
   buildGameweekPlanner,
   computeDeadlineReadiness,
+  currentClubFixtures,
   estimateLiveFantasyFromVega,
   findTransferUpgrades,
+  playedMatch,
   summarizeFantasyHistory,
 } from "../services/fantasy-analytics.js";
 import { countryFlag } from "../services/home-country.js";
+import {
+  isLiveWindow,
+  isProvisionalFallbackWindow,
+  readLive,
+} from "../services/live-client.js";
 import { number } from "../services/format.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { useI18nExtra } from "../i18n/extra-client.js";
-import { Empty, Grade, Media, Skeleton } from "./UI.jsx";
+import { Empty, Grade, Media, Missing, Skeleton } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 
@@ -197,6 +204,7 @@ export default function FantasyClubDashboard() {
   const [filterLine, setFilterLine] = useState("all");
   const [sortBy, setSortBy] = useState("perf");
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState("");
 
   // Tab state (persisted in URL via replaceState for deep links)
   const urlTab = params.get("fantasyTab");
@@ -239,6 +247,7 @@ export default function FantasyClubDashboard() {
     if (!active || active.provider.syncMode !== "live_api" || refreshing)
       return;
     setRefreshing(true);
+    setRefreshFailed("");
     try {
       const res = await syncFantasyProvider({
         providerId: active.providerId,
@@ -248,6 +257,8 @@ export default function FantasyClubDashboard() {
       });
       if (res.ok && !res.needsTeamSelection) {
         fantasy.saveSquad(active.providerId, res, f.season || "");
+      } else {
+        setRefreshFailed(active.providerId);
       }
     } finally {
       setRefreshing(false);
@@ -369,6 +380,9 @@ export default function FantasyClubDashboard() {
   const leagueIdForFixtures = hasPublishedLeague
     ? active?.provider?.leagueId || ""
     : "";
+  const needsSeasonFixtures = Boolean(
+    active && leagueIdForFixtures && f.season,
+  );
   const fixturesRes = useResource(
     `fantasy-fixtures:${leagueIdForFixtures}:${f.season || ""}`,
     () =>
@@ -380,7 +394,7 @@ export default function FantasyClubDashboard() {
             detail: "nav",
           }),
       ).catch(() => null),
-    Boolean(active && leagueIdForFixtures && f.season),
+    needsSeasonFixtures,
   );
   const seasonFixtures = useMemo(() => {
     const fromSeason =
@@ -493,7 +507,11 @@ export default function FantasyClubDashboard() {
       teamId: active.squad.teamId,
       gameweek: active.squad.gameweek || null,
     }).then((res) => {
-      setLiveApiState({ key, loading: false, data: res.ok ? res : null });
+      setLiveApiState((prev) =>
+        prev.key === key
+          ? { key, loading: false, data: res.ok ? res : null }
+          : prev,
+      );
     });
   }, [
     isPulselive,
@@ -508,35 +526,96 @@ export default function FantasyClubDashboard() {
     }
   }, [isPulselive, mountedTabs, loadPulseliveLive]);
 
+  const estimatesLive = Boolean(
+    active && !isPulselive && mountedTabs.has("live"),
+  );
   const liveFixtureIds = useMemo(() => {
-    if (isPulselive || !mountedTabs.has("live") || !activeTeamIds.length)
-      return [];
-    const teamSet = new Set(activeTeamIds);
+    if (!estimatesLive) return [];
+    const clubs = new Set(activeTeamIds);
     return seasonFixtures
       .filter((fx) => {
-        const h = fx.home_team?.id || fx.home?.id;
-        const a = fx.away_team?.id || fx.away?.id;
-        return (h && teamSet.has(h)) || (a && teamSet.has(a));
+        const match = {
+          id: fx.id,
+          status: fx.status,
+          timeUtc: fx.time_utc || fx.timeUtc,
+        };
+        return (
+          (clubs.has(fx.home_team?.id || fx.home?.id) ||
+            clubs.has(fx.away_team?.id || fx.away?.id)) &&
+          (isLiveWindow(match, clockNow) ||
+            isProvisionalFallbackWindow(match, clockNow))
+        );
       })
-      .slice(0, 20)
-      .map((fx) => fx.id)
-      .filter(Boolean);
-  }, [isPulselive, mountedTabs, activeTeamIds, seasonFixtures]);
+      .map((fx) => fx.id);
+  }, [estimatesLive, activeTeamIds, seasonFixtures, clockNow]);
   const vegaLiveScores = useLiveScores(
     liveFixtureIds,
-    !isPulselive && mountedTabs.has("live") && liveFixtureIds.length > 0,
+    estimatesLive,
+    liveFixtureIds,
   );
+  const clubFixtures = useMemo(
+    () =>
+      estimatesLive
+        ? currentClubFixtures(seasonFixtures, {
+            liveScores: vegaLiveScores,
+            now: clockNow,
+          })
+        : new Map(),
+    [estimatesLive, seasonFixtures, vegaLiveScores, clockNow],
+  );
+  const playedIds = [
+    ...new Set(activeTeamIds.map((id) => clubFixtures.get(id))),
+  ]
+    .filter((fx) => fx?.status === "finished")
+    .map((fx) => fx.id)
+    .sort();
+  const playedRead = useResource(
+    `fantasy-played:${playedIds.join(",")}`,
+    async ({ signal }) => {
+      const read = (id, part) =>
+        fetchApiJson(`/api/matches/${id}/${part}`, { signal }).then(
+          (body) => body.data,
+          (error) => {
+            if (error.status !== 404) throw error;
+            return null;
+          },
+        );
+      const matches = playedIds.map(async (id) => {
+        const events = await read(id, "events");
+        // Its events are not in the base yet: the live feed keeps them until they are.
+        if (!events) return [id, await readLive(id).catch(() => null)];
+        return [id, playedMatch(events, await read(id, "players"))];
+      });
+      return Object.fromEntries(await Promise.all(matches));
+    },
+    playedIds.length > 0,
+  );
+  const liveLoading = isPulselive
+    ? liveApiState.loading
+    : (needsSeasonFixtures && fixturesRes.loading) ||
+      (playedIds.length > 0 && playedRead.loading);
 
   const liveMatchdayData = useMemo(() => {
     if (!active) return null;
     if (isPulselive) return liveApiState.data;
+    if (!estimatesLive || liveLoading) return null;
     return estimateLiveFantasyFromVega({
       providerId: active.providerId,
       squad: active.squad,
-      fixtures: seasonFixtures,
+      clubFixtures,
       liveScores: vegaLiveScores,
+      played: playedRead.value,
     });
-  }, [active, isPulselive, liveApiState.data, seasonFixtures, vegaLiveScores]);
+  }, [
+    active,
+    isPulselive,
+    estimatesLive,
+    liveLoading,
+    liveApiState.data,
+    clubFixtures,
+    vegaLiveScores,
+    playedRead.value,
+  ]);
 
   const squadPlayersByExt = useMemo(() => {
     const map = new Map();
@@ -952,6 +1031,13 @@ export default function FantasyClubDashboard() {
             </div>
           </dl>
         </section>
+
+        {refreshFailed === provider.id && (
+          <div className="fc-strip" data-tone="neg" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>{t("account.fantasy.syncFailed")}</span>
+          </div>
+        )}
 
         {/* Feature #7 — Pre-Deadline Readiness Strip (always visible above tabs) */}
         {readiness && (
@@ -1503,14 +1589,18 @@ export default function FantasyClubDashboard() {
         {/* PANE 3: Feature #5 Live Matchday Fantasy Points */}
         {mountedTabs.has("live") && (
           <div hidden={activeTab !== "live"}>
-            <FantasyLivePane
-              liveData={liveMatchdayData}
-              loading={isPulselive ? liveApiState.loading : false}
-              onRefresh={isPulselive ? loadPulseliveLive : null}
-              squadPlayersByExt={squadPlayersByExt}
-              href={f.href}
-              t={t}
-            />
+            {playedRead.error ? (
+              <Missing read={playedRead} />
+            ) : (
+              <FantasyLivePane
+                liveData={liveMatchdayData}
+                loading={liveLoading}
+                onRefresh={isPulselive ? loadPulseliveLive : null}
+                squadPlayersByExt={squadPlayersByExt}
+                href={f.href}
+                t={t}
+              />
+            )}
           </div>
         )}
 
@@ -1530,6 +1620,7 @@ export default function FantasyClubDashboard() {
         {mountedTabs.has("league") && (
           <div hidden={activeTab !== "league"}>
             <FantasyLeaguePane
+              key={`${provider.id}:${squad.teamId}`}
               provider={provider}
               squad={squad}
               rowsById={rowsById}

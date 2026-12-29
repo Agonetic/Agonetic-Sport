@@ -3,7 +3,7 @@
  * vega_account, one connection per copy of the function). It takes typed commands and nothing
  * else, and answers `{ ok: true, value }` or `{ ok: false, code, message }`; an unexpected
  * failure is thrown (the Lambda runtime reports it as a function error). Failure modes:
- * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, section 15.
+ * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, section 17.
  *
  * Commands: COMMANDS below. Every write of one account
  * runs under a transaction lock on that account, so two writes never mix. The preferences are one
@@ -385,10 +385,12 @@ export function createStore({ pool, hooks = {} }) {
         const { rows } = await client.query("SELECT account.record_subscription($1, $2, $3::smallint, $4, to_timestamp($5), $6, to_timestamp($7)) AS written", [
           s.id, id, s.level, s.status, s.periodEnd, s.isEnding, s.readAt,
         ]);
+        // A change to come that Stripe did not let us read (isNextUnread) stays the last one known.
         if (rows[0].written)
           await client.query(
-            "UPDATE account.subscriptions SET access_until = to_timestamp($2), billed_amount = $3, billed_interval = $4, next_level = $5, next_amount = $6, next_interval = $7 WHERE subscription_id = $1",
-            [s.id, s.accessUntil ?? null, s.amount ?? null, s.interval ?? null, s.next?.level ?? null, s.next?.amount ?? null, s.next?.interval ?? null],
+            `UPDATE account.subscriptions SET access_until = to_timestamp($2), billed_amount = $3, billed_interval = $4, next_level = CASE WHEN $8 THEN next_level ELSE $5 END,
+               next_amount = CASE WHEN $8 THEN next_amount ELSE $6 END, next_interval = CASE WHEN $8 THEN next_interval ELSE $7 END WHERE subscription_id = $1`,
+            [s.id, s.accessUntil ?? null, s.amount ?? null, s.interval ?? null, s.next?.level ?? null, s.next?.amount ?? null, s.next?.interval ?? null, s.isNextUnread ?? false],
           );
         // The language the person chose on the site, for the e-mails (null: never chosen).
         const kept = await client.query("SELECT document ->> 'language' AS language FROM account.preferences WHERE account_id = $1", [id]);

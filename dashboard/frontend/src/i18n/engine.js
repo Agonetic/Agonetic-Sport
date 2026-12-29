@@ -6,6 +6,7 @@ import {
   LANGUAGE_META,
   localeOf,
   normalizeLanguage,
+  textOf,
 } from "./config.js";
 import frCoreMessages from "./messages-core/fr.js";
 import { loadCorePack } from "./messages-loader.js";
@@ -58,19 +59,19 @@ export function setActiveLocale(lang, messages) {
   }
 }
 
-/** Loads only the core global UI catalog for `lang` (0 client JS chunk bytes for non-FR locales). */
+/** Loads only the core global UI catalog for `lang` (0 client JS chunk bytes for non-FR locales); null when it did not
+ * come: nothing is kept then, and the next call asks again. */
 export async function loadCoreMessages(lang) {
   const normalized = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
   if (coreCache.has(normalized)) return coreCache.get(normalized);
   if (coreInflight.has(normalized)) return coreInflight.get(normalized);
   const promise = Promise.resolve(loadCorePack(normalized))
     .then((loaded) => {
-      const dict =
-        loaded && typeof loaded === "object" ? loaded : frCoreMessages;
-      coreCache.set(normalized, dict);
-      return dict;
+      if (!loaded || typeof loaded !== "object") return null;
+      coreCache.set(normalized, loaded);
+      return loaded;
     })
-    .catch(() => frCoreMessages)
+    .catch(() => null)
     .finally(() => {
       coreInflight.delete(normalized);
     });
@@ -86,18 +87,18 @@ export async function loadMessages(lang) {
     loadCoreMessages(normalized),
     loadExtraMessages(normalized),
   ]);
-  const merged = Object.freeze({ ...core, ...extra });
-  mergedCache.set(normalized, merged);
+  const merged = Object.freeze({ ...(core || frCoreMessages), ...extra });
+  if (core) mergedCache.set(normalized, merged);
   return merged;
 }
 
 export function translate(messages, key, vars, lang = getActiveLanguage()) {
   const dict = messages || getActiveMessages() || frCoreMessages;
   const raw =
-    dict[key] ??
-    getCachedExtra(lang)?.[key] ??
-    frCoreMessages[key] ??
-    getCachedExtra(DEFAULT_LANGUAGE)?.[key] ??
+    textOf(dict, key) ??
+    textOf(getCachedExtra(lang), key) ??
+    textOf(frCoreMessages, key) ??
+    textOf(getCachedExtra(DEFAULT_LANGUAGE), key) ??
     key;
   if (!vars || typeof raw !== "string") return raw;
   return (
@@ -136,20 +137,6 @@ export function formatLocaleNumber(
     numberFormatters.set(key, fmt);
   }
   return fmt.format(num);
-}
-
-export function formatLocalePercent(
-  value,
-  lang = getActiveLanguage(),
-  digits = 1,
-) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return "—";
-  return formatLocaleNumber(num / 100, lang, {
-    style: "percent",
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  });
 }
 
 const dateFormatters = new Map();
@@ -195,8 +182,21 @@ export function languageMeta(lang = getActiveLanguage()) {
   return LANGUAGE_META[normalizeLanguage(lang) || DEFAULT_LANGUAGE];
 }
 
-export function pluralKey(base, count) {
-  return count === 1 ? `${base}_one` : `${base}_other`;
+const pluralRules = new Map();
+/** The key of the text that goes with `count` in the active language (Russian has four). `digits`: the decimals shown,
+ * when they are fixed (« 1.0 points », « 5,0 очка »). */
+export function pluralKey(base, count, digits) {
+  const locale = activeLocale();
+  const id = `${locale}|${digits}`;
+  let rules = pluralRules.get(id);
+  if (!rules) {
+    rules = new Intl.PluralRules(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    pluralRules.set(id, rules);
+  }
+  return `${base}_${rules.select(count)}`;
 }
 
 /** Locale-aware ordinal (1er/2e, 1st/2nd/3rd/4th, 1º, 1., 1e, 1-е). */

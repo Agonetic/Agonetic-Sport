@@ -36,11 +36,25 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
     connectionString,
     max,
     types,
+    // The base cuts a statement at `timeoutMs`, but only a base that answers. One that says nothing (its machine
+    // replaced, a route lost, or a connection that vanished while the copy slept) held the request until Lambda killed
+    // the copy, 25 s later, with no answer and no line in the log. The reader stops waiting by itself: for a connection
+    // after as long as a statement has, for an answer 2 s after the base should have cut it. The request answers 503,
+    // which the distribution replaces by the copy it holds. The first limit is the client's, not the pool's, whose own
+    // also cuts a statement waiting for its turn behind another.
+    Client: class extends pg.Client {
+      constructor(options) {
+        super({ ...options, connectionTimeoutMillis: timeoutMs });
+      }
+    },
+    query_timeout: timeoutMs + 2000,
     // A connection is kept six minutes in the pool (strictly above api-index.mjs's 5 min
     // idleSessionMs, GH #140, so PostgreSQL always reclaims frozen Lambda sessions first;
     // pg defaults to 10 s which caused 30–75 ms reconnects after short pauses).
     idleTimeoutMillis: 360_000,
     keepAlive: true,
+    // The statements of one checkout are sent together, without waiting for each answer (`transaction`, below).
+    pipeline: true,
     // RDS: TLS verified against the bundled regional CA, never disabled.
     ...(ca && { ssl: { ca, rejectUnauthorized: true } }),
     // jit=off: the reads' plans are costly enough to trigger JIT, whose compile time was
@@ -119,33 +133,31 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
           reported ??= failure;
         };
         client.on("error", heard);
-        const give = (failure) => {
-          client.removeListener("error", heard);
-          // A connection that was lost is not given back to the pool.
-          client.release(reported ?? (failure && lost(failure) ? failure : undefined));
-        };
         resolve(
-          transaction(client, sql, values, settings).then(
-            (rows) => (give(null), rows),
-            (failure) => {
-              give(failure);
-              throw failure;
-            },
-          ),
+          transaction(client, sql, values, settings).then(({ failure, ended, rows }) => {
+            client.removeListener("error", heard);
+            // Given back once its transaction has ended, dropped otherwise: the next request would run inside a failed one, and be
+            // refused for it (25P02).
+            client.release(reported ?? (ended ? undefined : failure));
+            if (failure) throw failure;
+            return rows;
+          }),
         );
       }),
     );
+  // One round trip for the whole transaction (`pipeline`, above), as for a statement alone: asked one after the other,
+  // its settings would cost three more. Each is answered on its own: after one the base refuses, the statement does not
+  // run and the COMMIT already sent rolls back. The first failure is the cause of those behind it.
+  // Whether the transaction has `ended` is for the COMMIT's own answer to say: not when it is lost with the connection, nor
+  // when a cancel lands on it.
   const transaction = async (client, sql, values, settings) => {
-    try {
-      await client.query("BEGIN");
-      for (const name of settings) await client.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);
-      const { rows } = await client.query(sql, values);
-      await client.query("COMMIT");
-      return rows;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    }
+    const texts = ["BEGIN", ...settings.map((name) => `SET LOCAL ${PLANNER_SETTINGS[name]}`)];
+    const answers = await Promise.allSettled([...texts.map((text) => client.query(text)), client.query(sql, values), client.query("COMMIT")]);
+    return {
+      failure: answers.find(({ status }) => status === "rejected")?.reason,
+      ended: answers.at(-1).status === "fulfilled",
+      rows: answers.at(-2).value?.rows,
+    };
   };
   return {
     /** `plan`: names of PLANNER_SETTINGS the statement is planned with. `opened(first)`:
@@ -181,5 +193,38 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
  * fixture of its scope through a LIKE no index serves: a stranger sending new words each
  * time holds a connection 3 s at most, not 8 (security review of 23 November 2026).
  * Lower only: backend/AGENTS.md A3 forbids raising the read API's timeout.
+ *
+ * groupedReads: a page read alone is priced four times one read in a row, PostgreSQL's
+ * default. Production's 1.1 (infra/aws/database.yaml) suits the pages of a few rows; over
+ * every competition the planner then walked a whole season through an index, 5,000 pages
+ * from the disk one after the other. A bitmap reads the same pages in groups, asked for
+ * ahead: with nothing in memory, on a disk of 1.3 ms a read, the players by goals took
+ * 3.0 s instead of 10.0 on 25 December 2026, the players in form 2.8 instead of 18.4
+ * (docs/audits/2026-12-25/FAILURE_MODES_COLD_READS.md, F).
+ *
+ * bitmapReads: no walk through an index, one page after the other. The big clubs' summary
+ * reads the rows of 1,600 matches in each of its tables, and the planner expects those of ten:
+ * a walk looked cheaper, even at groupedReads' price. With nothing in memory, on a disk of
+ * 0.6 ms a read, 1.0 s instead of 1.9 (docs/audits/2026-12-25/FAILURE_MODES_EUROPE_SUMMARY.md).
+ *
+ * sortMemory: 16 MB for a sort, not 4: grouped rows come unsorted, and sorting a season's
+ * would otherwise write temporary files.
+ *
+ * writtenJoins: the joins are made in the order the statement and its views write them. The planner otherwise compares
+ * the orders of up to eight tables at a time, again at each request: for a page of the calendar, 20 to 60 ms spent
+ * choosing how to make lookups by key that took 6 (25 December 2026). Only where the written order is the good one, the
+ * matches first and then what each of them names: the home's statement took ten times longer that way.
+ *
+ * noKeptLists: no list kept in memory and compared whole with each row. In a written order the planner cannot move a table
+ * it takes for one row (its statistics missing): with the key table's gone, every match was compared with 90,000 keys, 5.3 s
+ * for a league's season (26 December 2026). It joins them by hash or by key instead: 0.05 s. The same plans otherwise.
  */
-export const PLANNER_SETTINGS = { hashJoins: "enable_nestloop = off", searchTimeout: "statement_timeout = 3000" };
+export const PLANNER_SETTINGS = {
+  hashJoins: "enable_nestloop = off",
+  searchTimeout: "statement_timeout = 3000",
+  groupedReads: "random_page_cost = 4",
+  bitmapReads: "enable_indexscan = off",
+  sortMemory: "work_mem = '16MB'",
+  writtenJoins: "join_collapse_limit = 1",
+  noKeptLists: "enable_material = off",
+};

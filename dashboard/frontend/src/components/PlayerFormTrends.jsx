@@ -60,9 +60,11 @@ export default function PlayerFormTrends({ trend = "up" }) {
   const leagues = compactScope(
     directoryScopeIds(f.manifest, f.season, f.focus, f.filters),
   );
-  const read = usePlayerForm(f.season, leagues);
-  const data = read.value;
   const minutes = trend === "minutes";
+  const read = usePlayerForm(f.season, leagues, trend);
+  const data = read.value;
+  // The list on screen first; the other then, so that the filter goes from one to the other without a wait.
+  usePlayerForm(f.season, leagues, minutes ? "up" : "minutes", Boolean(data));
   const rows = data?.[trend] || [];
   return (
     <div className={r.root}>

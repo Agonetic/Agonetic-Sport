@@ -19,7 +19,8 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { get, skip } from "./context.mjs";
+import { createHandler } from "../src/handler.mjs";
+import { context, get, skip } from "./context.mjs";
 
 const grade = (z) => Math.round(1000 / (1 + 10 ** (-z / 4))) / 10;
 
@@ -93,11 +94,12 @@ async function setup(x) {
 const form = async (query = "") => get(`/api/player-form?season=2025/2026${query}`);
 const ids = (list) => list.map((p) => p.id);
 
-test("up and down: last five graded matches against the five before, on the grade scale", { skip }, async () => {
+test("league form: last five graded matches against the five before, and the club’s last ten games for playing time", { skip }, async () => {
   const { response, body } = await form("&leagues=l_3FJFUl");
   assert.equal(response.status, 200);
   const { data } = body;
   assert.equal(data.as_of, "2025-10-12");
+  // The exact lists exclude the other league, zero change, too few matches or minutes and stale form.
   assert.deepEqual(ids(data.up), ["p_aaab28", "p_aaab21"]);
   const up = Object.fromEntries(data.up.map((p) => [p.id, p]));
   assert.equal(up.p_aaab21.grade_before, grade(0));
@@ -111,16 +113,18 @@ test("up and down: last five graded matches against the five before, on the grad
   assert.equal(up.p_aaab28.grade_before, grade(0));
   assert.deepEqual(ids(data.down), ["p_aaab22"]);
   assert.equal(data.down[0].delta, Math.round((grade(-1) - grade(1)) * 10) / 10);
-});
 
-test("a player at 0, on too few matches or minutes, or not seen for a month is in neither list", { skip }, async () => {
-  const { data } = (await form("&leagues=l_3FJFUl")).body;
-  const all = [...ids(data.up), ...ids(data.down)];
-  for (const id of ["p_aaab23", "p_aaab24", "p_aaab25", "p_aaab26"]) assert.ok(!all.includes(id), id);
+  // The club's last ten games, including a zero for each absence and excluding a transfer.
+  assert.deepEqual(ids(data.minutes), ["p_aaab29"]);
+  const [row] = data.minutes;
+  assert.equal(row.minutes_before, 0);
+  assert.equal(row.minutes_last, 450);
+  assert.equal(row.delta, 450);
+  assert.deepEqual(row.minutes, [0, 0, 0, 0, 0, 90, 90, 90, 90, 90]);
+  assert.deepEqual(row.team, { id: "t_aaaaa1", name: "Olympique Été" });
 });
 
 test("the competitions of the page bound every list", { skip }, async () => {
-  assert.ok(!ids((await form("&leagues=l_3FJFUl")).body.data.up).includes("p_aaab27"));
   assert.ok(ids((await form("&leagues=l_9ligu2")).body.data.up).includes("p_aaab27"));
   const both = ids((await form("&leagues=l_3FJFUl,l_9ligu2")).body.data.up);
   assert.ok(both.includes("p_aaab27") && both.includes("p_aaab21"), both.join());
@@ -131,27 +135,72 @@ test("the competitions of the page bound every list", { skip }, async () => {
   assert.deepEqual([none.up, none.down, none.minutes], [[], [], []]);
 });
 
-test("playing time: the club's last ten matches, an absence at 0, no transfer", { skip }, async () => {
-  const { data } = (await form("&leagues=l_3FJFUl")).body;
-  assert.deepEqual(ids(data.minutes), ["p_aaab29"]);
-  const [row] = data.minutes;
-  assert.equal(row.minutes_before, 0);
-  assert.equal(row.minutes_last, 450);
-  assert.equal(row.delta, 450);
-  assert.deepEqual(row.minutes, [0, 0, 0, 0, 0, 90, 90, 90, 90, 90]);
-  assert.deepEqual(row.team, { id: "t_aaaaa1", name: "Olympique Été" });
-});
-
 test("the limit cuts each list", { skip }, async () => {
   const { data } = (await form("&leagues=l_3FJFUl&limit=1")).body;
   assert.deepEqual(ids(data.up), ["p_aaab28"]);
 });
 
+// docs/audits/2026-12-26/FAILURE_MODES_PLAYER_FORM.md
+test("one list alone: its part of the whole answer, by its statement alone", { skip }, async () => {
+  const sent = [];
+  const handle = createHandler({ clock: () => context.now, read: (sql, values, options) => (sent.push(sql), context.reader.read(sql, values, options)) });
+  const ask = async (query) => {
+    sent.length = 0;
+    const response = await handle(new Request(`https://api.test/api/player-form?season=2025/2026${query}`));
+    assert.equal(response.status, 200, query);
+    return { data: (await response.json()).data, views: ["grades", "minutes"].filter((view) => sent.some((sql) => sql.includes(`api.player_form_${view}`))) };
+  };
+  for (const scope of ["&leagues=l_3FJFUl", "&leagues=l_3FJFUl,l_9ligu2", ""]) {
+    const { up, down, minutes, ...rest } = (await ask(scope)).data;
+    const grades = await ask(`${scope}&list=grades`), time = await ask(`${scope}&list=minutes`);
+    assert.deepEqual([grades.views, time.views], [["grades"], ["minutes"]]);
+    assert.deepEqual([grades.data.up, grades.data.down, grades.data.minutes], [up, down, undefined], scope);
+    assert.deepEqual([time.data.up, time.data.down, time.data.minutes], [undefined, undefined, minutes], scope);
+    // The day comes with the players: a list without any has none, as the whole answer when all three are empty.
+    for (const { data } of [grades, time]) assert.ok(!data.as_of || data.as_of === rest.as_of, scope);
+  }
+  assert.deepEqual((await ask("&leagues=none&list=minutes")).data, { season: "2025/2026", minutes: [] });
+  assert.deepEqual((await ask("&leagues=none&list=grades")).data, { season: "2025/2026", up: [], down: [] });
+});
+
+// Every player of the scope had his club's ten matches written out, played or not, sorted twice: 1.8 of the 2.7 s of the answer over
+// every competition, for twenty players shown.
+test("playing time: the statement makes no row for the matches a player missed, but for the players shown", { skip }, async () => {
+  const sent = [];
+  const handle = createHandler({ clock: () => context.now, read: (sql, values, options) => (sent.push([sql, values]), context.reader.read(sql, values, options)) });
+  assert.equal((await handle(new Request("https://api.test/api/player-form?season=2025/2026&leagues=l_3FJFUl"))).status, 200);
+  const [sql, values] = sent.find(([text]) => text.includes("api.player_form_minutes"));
+  const [row] = await context.reader.read(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, values);
+  const nodes = [], walk = (node) => (nodes.push(node), (node.Plans || []).forEach(walk));
+  walk(row["QUERY PLAN"][0].Plan);
+  const rows = (node) => node["Actual Rows"] * node["Actual Loops"];
+  const [{ read }] = await context.reader.read("SELECT count(*)::int AS read FROM api.player_form_minutes WHERE season_id=2025");
+  // His ten matches for each of the players who played: more rows than the season has. Counted where they are sorted and added up,
+  // the same whatever the plan: a join's own rows depend on its order, and a base without statistics multiplies them.
+  const taken = nodes.filter((node) => /Sort|Aggregate/.test(node["Node Type"])).flatMap((node) => node.Plans.map(rows));
+  assert.ok(taken.length && Math.max(...taken) <= read, `${Math.max(...taken)} rows sorted or added up for ${read} appearances`);
+});
+
 test("malformed parameters are refused", { skip }, async () => {
   for (const path of ["/api/player-form", "/api/player-form?season=25", "/api/player-form?season=2025/2026&leagues=x",
-    "/api/player-form?season=2025/2026&limit=0", "/api/player-form?season=2025/2026&limit=51", "/api/player-form?season=2025/2026&kind=up"])
+    "/api/player-form?season=2025/2026&limit=0", "/api/player-form?season=2025/2026&limit=51", "/api/player-form?season=2025/2026&kind=up",
+    "/api/player-form?season=2025/2026&list=up", "/api/player-form?season=2025/2026&list="])
     assert.equal((await get(path)).response.status, 400, path);
   const { response, body } = await get("/api/player-form?season=2030/2031");
   assert.equal(response.status, 200);
   assert.deepEqual([body.data.up, body.data.down, body.data.minutes], [[], [], []]);
+});
+
+// Over every competition, a season's matches are read in groups of pages (db.mjs, PLANNER_SETTINGS.groupedReads): one after the
+// other, its two statements were 7 s in production on 25 December 2026, for a limit of 8.
+test("every competition's matches are read in groups of pages, chosen ones as usual", { skip }, async () => {
+  const sent = [];
+  const handle = createHandler({ clock: () => context.now, read: (sql, values, options) => (sent.push([sql, options?.plan ?? null]), context.reader.read(sql, values, options)) });
+  const plans = async (leagues) => {
+    sent.length = 0;
+    assert.equal((await handle(new Request(`https://api.test/api/player-form?season=2025/2026${leagues}`))).status, 200);
+    return sent.filter(([sql]) => /api\.player_form_(?:grades|minutes)/.test(sql)).map(([, plan]) => plan);
+  };
+  assert.deepEqual(await plans(""), [["groupedReads", "sortMemory"], ["groupedReads", "sortMemory"]]);
+  assert.deepEqual(await plans("&leagues=l_3FJFUl,l_9ligu2"), [null, null]);
 });

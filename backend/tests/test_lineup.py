@@ -1,5 +1,4 @@
-"""What a line-up adds to a forecast (vega/lineup.py): the pure calculations. The values of
-points() and replace() are those backend/api/test/lineup.test.mjs checks on the API's copy."""
+"""What a line-up adds to a forecast (vega/lineup.py): the pure calculations."""
 import random
 import unittest
 from math import exp
@@ -52,6 +51,12 @@ class LineupTest(unittest.TestCase):
         self.assertAlmostEqual(usual["A"][1], 3 * now_a, places=9)
         self.assertEqual(usual["B"][0], 4)
         self.assertAlmostEqual(usual["B"][1], 4 * now_b, places=9)
+        # With no appearance for 9 in the later matches, his role falls back to the minutes he played.
+        args = matches, appearances, starters, previous
+        _, _, measured = lineup.deviations(*args, measured_gks={9})
+        self.assertGreater(measured["A"][1], usual["A"][1])
+        self.assertEqual(lineup.deviations(*args, usuals_only=True), ([], {}, usual))
+        self.assertEqual(lineup.deviations(*args, measured_gks={9}, usuals_only=True), ([], {}, measured))
 
     def test_a_date_belongs_to_the_award_year_that_starts_in_august(self):
         from datetime import date
@@ -77,19 +82,6 @@ class LineupTest(unittest.TestCase):
         self.assertGreater(lineup.likelihood(rows, coefficients, elo / 400), lineup.likelihood(rows, coefficients, 0.0))
         # Too few matches: nothing is fitted.
         self.assertIsNone(lineup.fit(rows[: lineup.MIN_FIT - 1], coefficients))
-
-    def test_a_replacement_reads_as_elo_points_then_as_points_per_league_match(self):
-        model = {"home": (0.26, 0.93), "away": (0.32, 0.91), "rho": -0.03}
-        self.assertAlmostEqual(lineup.points(model, 1650, 1520), 1.9154036860888715, places=12)
-        self.assertAlmostEqual(lineup.points(model, 1500, 1500), 1.3686359975976474, places=12)
-        shift, gain = lineup.replace(model, 44.8, 1650, 1520, 0.31, 0.05)
-        self.assertAlmostEqual(shift, 11.648)
-        self.assertAlmostEqual(gain, 0.046919724825661646, places=12)
-        shift, loss = lineup.replace(model, 44.8, 1400, 1520, -0.12, 0.2)
-        self.assertAlmostEqual(shift, -14.336)
-        self.assertAlmostEqual(loss, -0.05230882216908672, places=12)
-        # The same player in his own place changes nothing.
-        self.assertEqual(lineup.replace(model, 44.8, 1500, 1500, 0.2, 0.2), (0.0, 0.0))
 
 
 if __name__ == "__main__":

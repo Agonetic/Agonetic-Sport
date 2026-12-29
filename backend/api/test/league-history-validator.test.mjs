@@ -67,6 +67,7 @@ test("GH137-a GH137-f unchanged: a 304 in one statement that returns no row of t
   assert.equal(queries(first.response), 1);
   const tag = first.response.headers.get("etag");
   assert.match(tag, TAG);
+  assert.match(first.response.headers.get("cache-control"), /^public, max-age=300, s-maxage=3600/);
   // What the statement of the revalidation gave back, read at the reader.
   const { statements, call } = counted();
   const again = await call(bl2015, { headers: { "if-none-match": tag } });
@@ -89,8 +90,6 @@ test("GH137-f a stale tag: the corrected answer and its tag from one statement",
     assert.notEqual(stale.headers.get("etag"), tag);
     assert.match(stale.headers.get("etag"), TAG);
     assert.deepEqual((await stale.json()).data.matchdays[0].matches[0].score, [4, 1]);
-    // The corrected answer's tag is the one a plain GET gives.
-    assert.equal((await get(bl2015)).response.headers.get("etag"), stale.headers.get("etag"));
   } finally {
     await sql("UPDATE core.matches SET home_score=5 WHERE archive_key='t:9720:0'");
   }

@@ -1,5 +1,5 @@
 // The questions, the personal keys and the calls an account may use (sql/006, src/assistant-store.mjs, src/keys.mjs),
-// through the real front and the real store on a local PostgreSQL. Failure modes: FAILURE_MODES.md, section 15.
+// through the real front and the real store on a local PostgreSQL. Failure modes: FAILURE_MODES.md, section 17.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { ASSISTANT_PLANS, MCP_KEYS_MAX, MCP_PLANS, REFUNDS_PER_DAY, TRIALS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";

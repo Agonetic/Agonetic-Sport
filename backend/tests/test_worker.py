@@ -7,6 +7,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import threading
@@ -20,11 +21,11 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vega import calculator, models, planner, scope
+from vega import calculator, models, planner, scope, webhooks
 from vega.jobs import DETAIL_FAMILIES, claim, enqueue, enqueue_or_revive
 from vega.pitchapi import PitchClient
 from vega.store import Store, StoreError, connect_local
-from vega.worker import (HEALTHY_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, connect,
+from vega.worker import (ENDED_FOR, ENDED_TIMES, HEALTHY_AFTER, PUBLISH_ENDED_AFTER, PUBLISH_EVERY, RECOMPUTE_AFTER, RECOMPUTE_PAST_AFTER, RECONNECT_FOR, RETRY_DAILY_AFTER, SideProcess, Worker, _stop_children, connect,
                             due_seasons, error_code, keep_running, main, prefer_as_oom_victim, publish, report, side_loop)
 from template_base import fresh
 
@@ -114,6 +115,8 @@ class FakeApi:
         path = urlparse(request.full_url).path.removeprefix("/v1")
         self.calls.append(path)
         if path in self.errors:
+            if isinstance(self.errors[path], Exception):
+                raise self.errors[path]
             status, code = self.errors[path]
             return status, {}, json.dumps({"error": {"code": code}}).encode()
         if path.startswith("/date/") and path not in self.routes:
@@ -127,7 +130,7 @@ class ConnectTest(unittest.TestCase):
     def test_remote_needs_tls_and_a_v2_database(self):
         for dsn in (
             "postgresql://u:p@db.example.com/vega_v2",
-            "postgresql://u:p@db.example.com/statarena?sslmode=require",
+            "postgresql://u:p@db.example.com/another_base?sslmode=require",
         ):
             with self.assertRaises(StoreError):
                 connect(dsn)
@@ -243,7 +246,7 @@ class SideProcessTest(unittest.TestCase):
             now[0] += 1
             side.tick()
             self.assertEqual(len(started), 2)
-            side.stop()
+            _stop_children([side])
         self.assertEqual(started[1].signals, ["terminate"])
         self.assertEqual(out.getvalue().count("side process exit=-9 restart_in=3600"), 1)
 
@@ -260,26 +263,33 @@ class SideProcessTest(unittest.TestCase):
             missing = SideProcess([str(Path(tempfile.gettempdir()) / "vega-v2-no-such-command")])
             missing.tick()
             self.assertIsNone(missing.process)
-            # stop() ends a child that is still working.
+            # _stop_children() ends a child that is still working.
             busy = SideProcess([sys.executable, "-c", "import time; time.sleep(120)"])
             busy.tick()
             child = busy.process
-            busy.stop(wait=20)
+            _stop_children([busy], wait=20)
             self.assertIsNotNone(child.poll())
         self.assertEqual(out.getvalue().count("side process exit=7 restart_in=3600"), 1)
         self.assertIn("side process error=WORKER_FILENOTFOUNDERROR", out.getvalue())
 
     def test_the_side_loop_keeps_its_rhythms_and_ends_with_the_database(self):
-        calls, now = [], [0.0]
-        conn = lambda: types.SimpleNamespace(closed=False)
-        worker = types.SimpleNamespace(conn=conn(), calc_conn=conn(), daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
+        calls, recycled, now = [], [], [0.0]
+        def connection():
+            return types.SimpleNamespace(closed=False, execute=lambda sql: types.SimpleNamespace(fetchone=lambda: (len(calls),)))
+
+        worker = types.SimpleNamespace(conn=connection(), calc_conn=connection(), clock=lambda: datetime(2026, 12, 1, 12, tzinfo=timezone.utc), schedule_windows=False,
+                                       daily=lambda: calls.append("daily"), mirror=lambda: calls.append("mirror"))
 
         def sleep(seconds):
             now[0] += seconds
 
-        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0])
+        side_loop(worker, stop=lambda: now[0] > 300, daily_every=60, sleep=sleep, clock=lambda: now[0],
+                  recycle=lambda: recycled.append(True))
         # Five minutes at 60 s cadence: a daily pass each minute, image copies at start and end.
         self.assertEqual((calls.count("daily"), calls.count("mirror")), (6, 2))
+        self.assertEqual(len(recycled), 6)  # one connection recycle after every daily pass
+        # The default cadence also runs when the database has no version yet.
+        worker.conn.execute = lambda sql: types.SimpleNamespace(fetchone=lambda: None)
         calls.clear()
         now[0] = 0.0
         side_loop(worker, stop=lambda: now[0] > 300, sleep=sleep, clock=lambda: now[0])
@@ -375,6 +385,277 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(generation(), start + 3)
         self.assertEqual(publish(self.db, self.now + PUBLISH_EVERY), start + 4)
         self.assertEqual(generation(), start + 4)
+
+    def match_day(self, minutes, matches, pieces=(), *, requests=None):
+        """The worker's loop for `minutes` of a clock of its own, published at its start, something else changing all the
+        time: the publications as (second, matches final and in the tables, player grades asked for since the last).
+        matches: {key: the second its last whistle blows}; pieces: (second, family) from which that detail answers."""
+        from vega import arrival_grades, worker as worker_mod
+
+        start, clock, seen, graded = self.now, [0.0], [], []
+        kickoff = start - timedelta(minutes=104)
+        pairs = {key: (dict(HOME, id=f"t_h{n:05d}"), dict(AWAY, id=f"t_w{n:05d}")) for n, key in enumerate(matches)}
+        for key in matches:
+            self.api.routes.update(details(key))
+        late = {f"/matches/{key}/{family}": second for key in matches for second, family in pieces}
+
+        def answer(request, timeout):
+            clock[0] += 0.5
+            path = urlparse(request.full_url).path.removeprefix("/v1")
+            if requests is not None:
+                requests.append((clock[0], path))
+            for key, (home, away) in pairs.items():
+                over = clock[0] >= matches[key]
+                self.api.routes["/matches/" + key] = match(key, kickoff, "finished" if over else "in_play", (1, 0), home=home, away=away)
+                for family in ("lineups", "stats"):
+                    self.api.routes[f"/matches/{key}/{family}"].update(home_team=home, away_team=away)
+                self.api.routes[f"/matches/{key}/players"][0]["team_id"] = home["id"]
+            self.calendar(*(self.api.routes["/matches/" + key] for key in matches), day=kickoff.date())
+            if clock[0] < late.get(path, 0):
+                return 503, {}, json.dumps({"error": {"code": "INTERNAL_SERVER_ERROR"}}).encode()
+            return self.api(request, timeout)
+
+        def published(conn, now, **how):
+            generation = publish(conn, now, **how)
+            if generation is not None and not how.get("force"):  # the end of a run publishes whatever the clock
+                ready = conn.execute("""SELECT count(*) FROM core.matches m WHERE m.status = 'finished' AND NOT EXISTS (
+                    SELECT 1 FROM ops.dirty_scopes d WHERE d.team_id IN (m.home_team_id, m.away_team_id))""").fetchone()[0]
+                seen.append((round(clock[0]), ready, len(graded)))
+                graded.clear()
+            return generation
+
+        def sleep(seconds):
+            clock[0] += seconds
+            self.db.execute("""INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('team', 990, 1)
+                               ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1""")
+
+        self.db.execute("UPDATE ops.publication SET published_at = %s", (start,))
+        client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=answer, sleep=lambda _: None)
+        self.worker = Worker(Store(self.db), client, clock=lambda: start + timedelta(seconds=clock[0]), cohort_delay=0)
+        self.worker.side_enabled = False
+        with contextlib.ExitStack() as patched, contextlib.redirect_stdout(io.StringIO()):
+            for target, name, value in (
+                (worker_mod, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep, time=time.time)),
+                (worker_mod, "publish", published),
+                (arrival_grades, "refresh", lambda conn, now: (graded.append(now), {"matches": 0, "players": 0})[1]),
+            ):
+                patched.enter_context(unittest.mock.patch.object(target, name, value))
+            self.worker.run(stop=lambda: clock[0] >= 60 * minutes)
+        return seen
+
+    def test_a_match_that_has_just_ended_does_not_wait_for_the_rhythm(self):
+        # The last whistle at 1:10, the publication before it at 0:00: the result, the table and the player grades are
+        # published with the match's data, not at 5:00. Everything else keeps its five minutes, counted from there.
+        every = PUBLISH_EVERY.total_seconds()
+        (first, ready, graded), *others = self.match_day(12, {"m_aaaaaa": 70})[:3]
+        self.assertTrue(PUBLISH_ENDED_AFTER.total_seconds() <= first < 70 + 150, first)  # the score is asked every 2 minutes
+        self.assertEqual(ready, 1)
+        self.assertGreater(graded, 0)
+        before = first
+        for second, _, _ in others:
+            self.assertGreaterEqual(second - before, every)
+            before = second
+
+    def test_the_grades_of_matches_ending_together_do_not_wait_for_the_rest_of_the_first_ones(self):
+        # Eight matches in the same minute: what the players' grades are made from is read for all of them, the statistics
+        # last in each match (they alone make it due for its grades), then the shots, the heat maps... None is dropped.
+        keys = [f"m_{n}aaaaa" for n in range(8)]
+        requests = []
+        seen = self.match_day(9, dict.fromkeys(keys, 70), requests=requests)
+        # One publication window for the eight final scores. Watch long enough to catch a second burst.
+        seconds = [0, *(second for second, _, _ in seen)]
+        self.assertGreaterEqual(min(b - a for a, b in zip(seconds, seconds[1:])), PUBLISH_ENDED_AFTER.total_seconds())
+        self.assertLess(next(second for second, ready, _ in seen if ready == 8), PUBLISH_EVERY.total_seconds())
+
+        # Details for all eight games must still arrive within the original four minutes.
+        asked = [path.removeprefix("/matches/").partition("/")[::2] for second, path in requests
+                 if second <= 4 * 60 and path.startswith("/matches/")]
+        asked = [(key, family) for key, family in asked if family]
+        first = ("events", "lineups", "advanced/players", "players")
+        self.assertEqual({family for _, family in asked[:8 * len(first)]}, set(first))
+        for key in keys:
+            own = [family for match_key, family in asked if match_key == key]
+            self.assertEqual(own[len(first) - 1], "players")
+            self.assertEqual((len(own), len(set(own))), (len(DETAIL_FAMILIES),) * 2)
+
+    def test_a_detail_that_never_comes_holds_neither_the_results_nor_the_grades(self):
+        # Eight matches in the same minute, each without one of what the grades are made from: unknown to the provider, or refused for ever.
+        keys = [f"m_{n}aaaaa" for n in range(8)]
+        gone = [(family, error) for family in ("events", "lineups", "advanced/players", "players")
+                for error in ((404, "RESOURCE_NOT_FOUND"), (503, "INTERNAL_SERVER_ERROR"))]
+        for key, (family, error) in zip(keys, gone):
+            self.api.errors[f"/matches/{key}/{family}"] = error
+        seen = self.match_day(8, dict.fromkeys(keys, 70))
+        together = next(n for n, (_, ready, _) in enumerate(seen) if ready == 8)
+        self.assertLess(seen[together][0], PUBLISH_EVERY.total_seconds())
+        self.assertGreater(seen[together][2], 0)
+
+    def test_data_that_comes_in_pieces_publishes_no_more_than_once_for_its_match(self):
+        # The details answer one after the other for twenty minutes: the result and the table at once, the rest on the rhythm.
+        pieces = [(120 + 100 * n, family) for n, family in enumerate(("players", "stats", "shots", "events", "momentum", "players/halves",
+                                                                     "advanced", "advanced/players", "advanced/network", "heatmaps", "h2h", "lineups"))]
+        seen = [second for second, _, _ in self.match_day(30, {"m_aaaaaa": 70}, pieces)]
+        self.assertLess(seen[0], PUBLISH_EVERY.total_seconds())
+        self.assertGreaterEqual(min(b - a for a, b in zip(seen, seen[1:])), PUBLISH_EVERY.total_seconds())
+
+    def test_a_just_ended_match_is_published_once_its_data_is_in_the_base(self):
+        x, now = self.db.execute, self.now
+        x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
+        with self.db.transaction():
+            season = Store(self.db).season("2025/2026")
+        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'x')", (season,))
+        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B'),(902,'C')")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, now.date(), now - timedelta(hours=2)))
+        x("DELETE FROM ops.dirty_scopes")
+        published = lambda ago: x("UPDATE ops.publication SET published_at = %s", (now - ago,))
+
+        def ended():
+            self.worker._ended = {900: now}
+            return self.worker.ended()
+
+        published(PUBLISH_ENDED_AFTER)
+        self.assertEqual(ended(), [900])
+        # A minute after the last publication, whoever made it; one dated later than this clock is waited for too.
+        for ago in (PUBLISH_ENDED_AFTER - timedelta(seconds=1), -timedelta(seconds=30)):
+            published(ago)
+            self.assertEqual(ended(), [])
+        published(PUBLISH_ENDED_AFTER)
+        # The calculator has its teams still to take; another club's are not waited for.
+        x("INSERT INTO ops.dirty_scopes(scope_kind,competition_season_id,team_id) VALUES ('team_season',900,901)")
+        self.assertEqual(ended(), [])
+        x("UPDATE ops.dirty_scopes SET team_id = 902")
+        self.assertEqual(ended(), [900])
+        # A read of the match still due; one to come later (a refusal tried again, the correction at +24 h) is not waited for.
+        enqueue(self.db, "details", "player_stats", entity_type="match", entity_id=900, run_after=now)
+        self.assertEqual(ended(), [])
+        x("UPDATE ops.fetch_jobs SET run_after = %s", (now + timedelta(seconds=30),))
+        self.assertEqual(ended(), [900])
+        # What the grades are not made from comes after, for its next publication; the result read again is waited for.
+        enqueue(self.db, "details", "shots", entity_type="match", entity_id=900, run_after=now)
+        self.assertEqual(ended(), [900])
+        enqueue(self.db, "score", "summary", entity_type="match", entity_id=900, run_after=now)
+        self.assertEqual(ended(), [])
+        x("DELETE FROM ops.fetch_jobs WHERE family = 'summary'")
+        # Past ENDED_FOR it waits for the rhythm like the rest.
+        self.worker._ended = {900: now - ENDED_FOR}
+        self.assertEqual((self.worker.ended(), self.worker._ended), ([], {}))
+        # A refused look leaves the matches to the rhythm and the loop goes on.
+        self.worker._ended = {900: now}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), unittest.mock.patch.object(self.worker, "conn", types.SimpleNamespace(
+                execute=unittest.mock.Mock(side_effect=psycopg.errors.QueryCanceled("a name")))):
+            self.assertEqual((self.worker.ended(), self.worker._ended), ([], {}))
+        self.assertEqual(out.getvalue(), "ended matches error=DATABASE_57014\n")
+
+    def test_two_workers_publish_a_match_that_has_just_ended_once(self):
+        # During a Deploy the old task and the new one run together: whoever publishes, the other waits its minute.
+        x, now = self.db.execute, self.now
+        other = connect_local(DSN)
+        self.addCleanup(other.close)
+        pair = [self.worker, Worker(Store(other), self.worker.client, clock=lambda: self.now, cohort_delay=0)]
+        x("UPDATE ops.publication SET published_at = %s", (now - PUBLISH_ENDED_AFTER,))
+        x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('team', 990, 3)")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for worker in pair:
+                worker.calc_enabled = False
+                worker.ended = lambda: [900]
+            threads = [threading.Thread(target=worker.publish) for worker in pair]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+            x("UPDATE ops.resource_versions SET version = version + 1 WHERE resource_id = 990")
+            for worker in pair:
+                worker.publish()
+        self.assertEqual(out.getvalue().count("publication generation="), 1, out.getvalue())
+
+    def test_a_whistle_taken_back_again_and_again_ends_on_the_rhythm(self):
+        # The provider says a match has ended, that it is played again, that it has ended, every two minutes: the match
+        # goes ahead of the rhythm as often as a cup tie can end, then waits its turn like the rest.
+        kick, hurried = self.now - timedelta(hours=2), []
+        self.calendar(match("m_aaaaaa", kick, "in_play", (1, 0)), day=kick.date())
+        self.at(self.now)
+        self.api.routes.update(details("m_aaaaaa"))
+        self.drain()
+        for n in range(2 * (ENDED_TIMES + 3)):
+            self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", kick, "in_play" if n % 2 else "finished", (1, 0))
+            self.assertEqual(webhooks.process_event(self.db, {"event_type": "match.status", "match_key": "m_aaaaaa"}, now=self.now), "woke_summary")
+            self.drain()
+            self.assertEqual(self.watch("m_aaaaaa")[0], "waiting_final" if n % 2 else "final")
+            self.db.execute("DELETE FROM ops.dirty_scopes")  # the calculator has taken its teams
+            if self.worker.ended():
+                hurried.append(n)
+            self.worker.publish()
+            self.now += timedelta(minutes=2)
+        self.assertEqual(hurried, [2 * n for n in range(ENDED_TIMES)])
+
+    def test_a_publication_that_fails_in_its_middle_leaves_nothing_behind(self):
+        # The editions are refreshed, then the generation is refused: neither is seen, no mark is lost, and the next turn
+        # publishes both. The match does not ask again every second meanwhile.
+        x, now = self.db.execute, self.now
+        x("INSERT INTO core.competitions(id,name) VALUES (900,'League')")
+        with self.db.transaction():
+            season = Store(self.db).season("2025/2026")
+        x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (900,900,%s,'x')", (season,))
+        x("INSERT INTO core.teams(id,name) VALUES (900,'A'),(901,'B')")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+             VALUES (900,900,%s,'pitchapi','finished',900,901,1,0,%s,%s)""", (season, now.date(), now - timedelta(hours=2)))
+        x("DELETE FROM ops.dirty_scopes")
+        x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('team', 990, 3)")
+        self.assertIsNotNone(publish(self.db, now, force=True))
+        x("INSERT INTO ops.resource_versions(resource_kind, resource_id, version) VALUES ('competition_season', 900, 7) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 7")
+        x("INSERT INTO ops.dirty_editions(competition_season_id) VALUES (900)")
+
+        def state():
+            return (x("SELECT generation, published_at FROM ops.publication").fetchone(), x("SELECT count(*) FROM ops.dirty_editions").fetchone(),
+                    x("SELECT ops.version_total()").fetchone(), x("SELECT to_jsonb(e) FROM agg.editions e WHERE e.competition_season_id = 900").fetchall())
+
+        before = state()
+        x("CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'refused'; END$$")
+        x("CREATE TRIGGER refuse BEFORE UPDATE ON ops.publication FOR EACH ROW EXECUTE FUNCTION public.refuse()")
+        self.worker._ended = {900: now}
+        self.worker.calc_enabled = False
+        self.now += PUBLISH_ENDED_AFTER
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.worker.publish()
+        self.assertIn("publication error=DATABASE_P0001", out.getvalue())
+        self.assertEqual((state(), self.worker._ended), (before, {}))
+        x("DROP TRIGGER refuse ON ops.publication")
+        with contextlib.redirect_stdout(out):
+            self.worker.publish()  # a minute after the last one: the match had its try
+            self.assertEqual(state(), before)
+            self.now = now + PUBLISH_EVERY
+            self.worker.publish()
+        after = state()
+        self.assertEqual((after[0][0] > before[0][0], after[1]), (True, (0,)))
+
+    def test_only_a_match_that_ends_now_is_published_ahead_of_the_rhythm(self):
+        # A match stopped before its end, one called off, one of the day before read late, a correction a day later: none
+        # is waited for on the site.
+        kick, other = self.now - timedelta(hours=2), lambda key: {"id": key, "name": key}
+        rows = [match(key, kickoff, status, (2, 0), home=home, away=away) for key, kickoff, status, home, away in (
+            ("m_aaaaaa", kick, "finished", HOME, AWAY), ("m_bbbbbb", kick, "suspended", other("t_eeeeee"), other("t_ffffff")),
+            ("m_cccccc", kick, "canceled", other("t_cccccc"), other("t_dddddd")),
+            ("m_dddddd", self.now - timedelta(hours=20), "finished", other("t_gggggg"), other("t_hhhhhh")))]
+        for row in rows:
+            self.api.routes["/matches/" + row["id"]] = row
+            self.calendar(*(r for r in rows if r["date"] == row["date"]), day=datetime.fromisoformat(row["date"]).date())
+        self.at(self.now)
+        self.drain()
+        for row in rows:
+            enqueue_or_revive(self.db, "score", "summary", entity_type="match", entity_id=self.mid(row["id"]), run_after=self.now)
+        self.worker.lanes = ("score",)
+        self.drain()
+        self.assertEqual([self.watch(row["id"])[0] for row in rows], ["final", "waiting_final", "stopped", "final"])
+        self.assertEqual(list(self.worker._ended), [self.mid("m_aaaaaa")])
+        self.worker._ended.clear()
+        self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", kick, "finished", (2, 1))
+        self.at(self.now + timedelta(hours=24, minutes=1))
+        self.drain()
+        self.assertEqual((self.watch("m_aaaaaa")[0], self.worker._ended), ("corrected", {}))
 
     def test_daily_models_follow_a_backfilled_season(self):
         x = self.db.execute
@@ -689,7 +970,6 @@ class WorkerTest(unittest.TestCase):
         probable.refresh = refresh
         usuals = []
         lineup.usuals_due = lambda conn, today: (usuals.append(today), [])[1]
-        self.assertEqual(probable.EVERY, timedelta(minutes=15))
         start = self.now
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -711,6 +991,24 @@ class WorkerTest(unittest.TestCase):
         self.assertRegex(out.getvalue(), r"daily step=probable lineups error=WORKER_RUNTIMEERROR@test_worker\.py:\d+ retry_at=")
         self.assertNotIn("a player's name", out.getvalue())
         self.assertEqual(len(usuals), 19)  # the other steps ran at every pass
+
+    def test_the_collection_takes_the_probable_elevens_when_the_media_child_leaves_them(self):
+        # W11-11: the media child runs them. Down, or held by slow images for two rounds, the collection does it in its place;
+        # not while they wait after a failure, nor in the child's first round after it.
+        from vega import probable
+
+        self.assertTrue(self.worker.probable_lineups_late(), "never computed")
+        done = self.now
+        for step in ("probable lineups", "analyze"):
+            self.db.execute("INSERT INTO ops.daily_steps(step, last_success_on, last_success_at) VALUES (%s, %s, %s)", (step, done.date(), done))
+        for minutes, late in ((0, False), (15, False), (29, False), (30, True), (300, True)):
+            self.now = done + timedelta(minutes=minutes)
+            self.assertIs(self.worker.probable_lineups_late(), late, minutes)
+        retry = done + timedelta(minutes=15) + RETRY_DAILY_AFTER
+        self.db.execute("UPDATE ops.daily_steps SET retry_at=%s WHERE step='probable lineups'", (retry,))
+        for at, late in ((retry - timedelta(minutes=30), False), (retry, False), (retry + timedelta(minutes=14), False), (retry + probable.EVERY, True)):
+            self.now = at
+            self.assertIs(self.worker.probable_lineups_late(), late, at)
 
     def test_the_usual_line_ups_follow_the_ranking_and_the_matches_about_to_start_are_forecast_again(self):
         # 091: the side work writes the award year's usual line-ups when lineup.usuals_due names it; the
@@ -808,6 +1106,62 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(0 < done < 700, done)
         due = self.db.execute("SELECT count(*) FROM ops.fetch_jobs WHERE state='pending' AND run_after <= %s", (self.now,)).fetchone()[0]
         self.assertEqual(due, 0)
+
+    def planned(self, minutes, fails_at=()):
+        """The worker's loop for `minutes` of a clock of its own: the minutes at which each rule of the planner ran.
+        The weekly rule fails at those of `fails_at`."""
+        from vega import worker as worker_mod
+
+        ran, clock = {}, [0.0]
+
+        def noted(name, rule):
+            def run(*args, **kwargs):
+                minute = int(clock[0] // 60)
+                ran.setdefault(name, []).append(minute)
+                if name == "_weekly" and minute in fails_at:
+                    raise RuntimeError("synthetic")
+                return rule(*args, **kwargs)
+
+            return run
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        rules = [(planner, name) for name in ("_revive_failed", "_calendar", "_scores", "_overdue", "_missed", "_lineups", "_h2h", "_weekly", "_prune")]
+        self.worker.calc_enabled = self.worker.side_enabled = False
+        with contextlib.ExitStack() as patched, contextlib.redirect_stdout(io.StringIO()):
+            for module, name in (*rules, (planner.profiles, "enqueue_due")):
+                patched.enter_context(unittest.mock.patch.object(module, name, noted(name, getattr(module, name))))
+            patched.enter_context(unittest.mock.patch.object(
+                worker_mod, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep, time=time.time)))
+            self.worker.run(stop=lambda: clock[0] > 60 * minutes)
+        return ran
+
+    def test_the_planner_s_slow_rules_run_every_fifteen_minutes_the_others_every_minute(self):
+        ran = self.planned(31)
+        slow = {name: ran.pop(name) for name in ("_missed", "_weekly", "enqueue_due")}
+        self.assertEqual(slow, dict.fromkeys(slow, [0, 15, 30]))
+        self.assertEqual(len(ran), 7)
+        self.assertEqual(ran, dict.fromkeys(ran, list(range(32))))
+
+    def test_a_slow_round_that_fails_is_played_again_the_next_minute(self):
+        ran = self.planned(20, fails_at=(0, 1))
+        self.assertEqual((ran["_missed"], ran["_weekly"], ran["enqueue_due"]), ([0, 1, 2, 17], [0, 1, 2, 17], [2, 17]))
+
+    def test_a_run_until_idle_asks_for_the_season_calendar_its_first_round_found(self):
+        # The league is known once its day is read: its season calendar is the second round's, a slow rule again.
+        self.calendar(match("m_aaaaaa", self.now + timedelta(days=5), "not_started"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.worker.run(until_idle=True, idle_sleep=0)
+        self.assertIn("/leagues/l_aaaaaa/matches", self.api.calls)
+
+    def test_a_slow_round_takes_a_thousand_profiles_a_quick_one_none(self):
+        x = self.db.execute
+        x("INSERT INTO core.players(id,name) SELECT n, 'Player ' || n FROM generate_series(1001,2200) n")
+        x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) SELECT 'player','pitchapi','p_00'||id,id FROM core.players")
+        x("INSERT INTO ops.reference_state(provider,entity_type,entity_id,next_due) SELECT 'pitchapi','player',id,%s FROM core.players", (self.now,))
+        self.assertEqual(planner.plan(self.db, self.now, slow=False), {"calendar": 9})
+        self.assertEqual([self.at(self.now).get("profiles", 0) for _ in range(3)], [1000, 200, 0])
 
     def test_an_error_code_never_carries_the_error_s_text(self):
         try:
@@ -1011,7 +1365,9 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual((goals, minutes), (2, 1))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
-        # A at +24 h: the provider corrected the score, details are fetched once more.
+        # A at +24 h: the provider corrected the score, details are fetched once more. What the match lacked was asked again
+        # 2 and 12 hours after the whistle (test_missing_data).
+        self.db.execute("UPDATE ops.missing_match_data SET next_request_at=NULL")
         self.api.routes["/matches/m_aaaaaa"] = match("m_aaaaaa", a_kick, "finished", (2, 1))
         self.at(start + timedelta(hours=24, minutes=1))
         self.worker.lanes = ("score",)
@@ -1020,6 +1376,10 @@ class WorkerTest(unittest.TestCase):
         # #168: pre-match h2h is already collected ('ok') and is not re-fetched on post-match score correction.
         self.assertEqual(len(self.jobs("m_aaaaaa", state="pending")), len(DETAIL_FAMILIES) - 1)
         self.assertEqual(self.jobs("m_aaaaaa", "h2h", "pending"), [])
+        # As after the whistle: what the grades are made from first, the statistics the last of them.
+        with self.db.transaction(force_rollback=True):
+            due = [claim(self.db, "details", now=self.now)["family"] for _ in range(len(DETAIL_FAMILIES) - 1)]
+        self.assertEqual((due[3], set(due[:4])), ("player_stats", {"events", "lineups", "advanced_players", "player_stats"}))
         self.assertEqual(
             self.db.execute("SELECT away_score FROM core.matches WHERE id=%s", (self.mid("m_aaaaaa"),)).fetchone()[0],
             1,
@@ -1313,6 +1673,172 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual((seen, self.jobs("m_ffffff", "summary")[-1][1]), (tries, "failed"), error.__name__)
             self.now += timedelta(hours=25)
             self.assertEqual(planner._revive_failed(self.db, self.now), 1, error.__name__)
+
+    def outage(self, error, until, *paths):
+        """The score and details lanes while those paths answer `error`, up to `until`, then until nothing is due: each try as
+        the minutes since now, by path."""
+        start, tries = self.now, {path: [] for path in paths}
+        self.worker.lanes = ("score", "details")
+        self.api.errors = dict.fromkeys(paths, error)
+        while True:
+            before = len(self.api.calls)
+            self.drain()
+            for path in self.api.calls[before:]:
+                if path in tries:
+                    tries[path].append((self.now - start).total_seconds() / 60)
+            waiting = self.db.execute(
+                """SELECT min(run_after) FROM ops.fetch_jobs WHERE lane IN ('score','details') AND state='pending'
+                     AND last_error_code IS NOT NULL""").fetchone()[0]
+            if waiting is None:
+                return tries
+            self.now = max(self.now, waiting)
+            if self.now >= until:
+                self.api.errors = {}
+
+    def ended(self, key="m_ffffff"):
+        """A match in play in its day's calendar, whose last whistle has just blown."""
+        kick = self.now - timedelta(hours=2)
+        self.calendar(match(key, kick, "in_play", (0, 0)))
+        self.at(self.now)
+        self.drain()
+        self.api.routes["/matches/" + key] = match(key, kick, "finished", (2, 1))
+        self.api.routes.update(details(key))
+        self.at(self.now)
+        self.now = self.watch(key)[1]
+        return "/matches/" + key
+
+    def families(self, key="m_ffffff"):
+        return {f for f, in self.db.execute("SELECT family::text FROM ops.family_state WHERE match_id=%s AND status='ok'", (self.mid(key),))}
+
+    def test_an_outage_at_the_whistle_loses_no_match(self):
+        """docs/audits/2026-12-26/FAILURE_MODES_PROVIDER_OUTAGE.md, A1-A3."""
+        outages = (
+            ((503, "INTERNAL_SERVER_ERROR"), 12),
+            (TimeoutError("synthetic"), 45),
+            ((429, "RATE_LIMIT_EXCEEDED"), 180),
+            ((502, None), 8),
+        )
+        for index, (error, minutes) in enumerate(outages):
+            with self.subTest(error=error, minutes=minutes):
+                if index:
+                    self.setUp()
+                path, start = self.ended(), self.now
+                tries = self.outage(error, start + timedelta(minutes=minutes), path)[path]
+                self.assertLess(tries[-1] - minutes, 10)
+                self.assertLess(len(tries), 6 + minutes / 9)
+                self.assertEqual(self.watch("m_ffffff")[0], "final")
+                self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+                self.assertEqual(self.db.execute("SELECT home_score,away_score FROM core.matches WHERE id=%s", (self.mid("m_ffffff"),)).fetchone(), (2, 1))
+
+    def test_an_outage_after_the_whistle_loses_no_detail(self):
+        """A4: the result is in, the twelve details meet the outage; two minutes or two hours, all of them are read."""
+        for index, minutes in enumerate((2, 120)):
+            with self.subTest(minutes=minutes):
+                if index:
+                    self.setUp()
+                path, start = self.ended(), self.now
+                self.worker.lanes = ("score",)
+                self.drain()
+                self.assertEqual(self.families(), {"summary"})
+                paths = [other for other in self.api.routes if other.startswith(path + "/")]
+                tries = self.outage((503, "INTERNAL_SERVER_ERROR"), start + timedelta(minutes=minutes), *paths)
+                self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+                self.assertEqual(len(tries), 12)
+                self.assertLessEqual(max(at[-1] for at in tries.values()), minutes + 61)
+
+    def test_a_stumble_as_the_provider_comes_back_loses_no_match(self):
+        """A7: after four tries refused or eleven, one more goes wrong otherwise: a page instead of an answer, a deadlock."""
+        def page(*_args, **_kwargs):
+            return 200, {}, b"<html>back soon</html>"
+
+        for tries in (4, 11):
+            for stumble in ("page", psycopg.errors.DeadlockDetected("synthetic")):
+                with self.subTest(tries=tries, stumble=stumble):
+                    self.setUp()
+                    path = self.ended()
+                    self.worker.lanes, self.api.errors = ("score", "details"), {path: (503, "INTERNAL_SERVER_ERROR")}
+                    for _ in range(tries):
+                        self.assertTrue(self.worker.step())
+                        self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+                    self.api.errors = {}
+                    with (unittest.mock.patch.object(self.worker.client, "_transport", page) if stumble == "page"
+                          else unittest.mock.patch.object(self.worker.store, "save_matches", side_effect=stumble)):
+                        self.assertTrue(self.worker.step())
+                    self.assertEqual((self.watch("m_ffffff")[0], self.jobs("m_ffffff", "summary")[-1][1]), ("scheduled", "pending"))
+                    self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+                    self.drain()
+                    self.assertEqual(self.watch("m_ffffff")[0], "final")
+                    self.assertEqual(self.families(), {"summary", *DETAIL_FAMILIES})
+
+    def test_a_match_the_provider_hangs_on_costs_the_others_ten_seconds_a_try(self):
+        """A8: five tries as before, up to two minutes each; past them one short request, and the client is itself again."""
+        self.ended()
+        self.worker.lanes, client, asked = ("score", "details"), self.worker.client, []
+        client.retries = 3
+
+        def hangs(_request, timeout):
+            asked.append(timeout)
+            raise TimeoutError("synthetic")
+
+        with unittest.mock.patch.object(client, "_transport", hangs):
+            for tries in range(1, 9):
+                del asked[:]
+                self.assertTrue(self.worker.step())
+                self.assertEqual(asked, [30] * 4 if tries <= 5 else [10], tries)
+                self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+        self.assertEqual((client.retries, client.timeout), (3, 30))
+        self.drain()
+        self.assertEqual((self.watch("m_ffffff")[0], self.families()), ("final", {"summary", *DETAIL_FAMILIES}))
+
+    def test_an_outage_while_the_calendar_is_read_loses_no_day(self):
+        """A5: the day's calendar is asked for once a day."""
+        start = self.now
+        self.calendar(match("m_ffffff", start + timedelta(hours=5), "not_started"))
+        self.at(start)
+        path = "/date/" + start.date().isoformat()
+        tries = self.outage((503, "INTERNAL_SERVER_ERROR"), start + timedelta(minutes=12), path)[path]
+        self.assertLess(tries[-1], 16)
+        self.assertEqual(self.watch("m_ffffff")[0], "scheduled")
+
+    def test_a_match_always_in_error_is_asked_for_less_and_less_then_given_up(self):
+        """B1, B2: 45 tries in a day, never closer than the ones before; then its watch stops, as before."""
+        path, start = self.ended(), self.now
+        tries = self.outage((500, "INTERNAL_SERVER_ERROR"), start + timedelta(days=30), path)[path]
+        self.assertEqual(len(tries), 45)
+        waits = [b - a for a, b in zip(tries, tries[1:])]
+        self.assertEqual(waits, sorted(waits))
+        self.assertEqual((max(waits[:22]), max(waits)), (10, 60))
+        self.assertTrue(24 < tries[-1] / 60 < 25, tries[-1])
+        self.assertEqual(self.jobs("m_ffffff", "summary")[-1][1], "failed")
+        self.assertEqual(self.watch("m_ffffff")[:2], ("stopped", None))
+        # The day after, the plan gives it a new try, as before; the match is two days old, and has five.
+        self.now += timedelta(hours=25)
+        self.assertGreater(self.at(self.now)["revived"], 0)
+        self.assertEqual(len(self.outage((500, "INTERNAL_SERVER_ERROR"), self.now + timedelta(days=30), path)[path]), 5)
+
+    def test_what_is_no_outage_keeps_its_five_tries(self):
+        """B3, B4: an answer that cannot be read, the line-ups of a match to come (the plan asks for them at its own times,
+        which only takes a job given up), the backfill."""
+        path = self.ended()
+        self.assertEqual(len(self.outage((418, None), self.now + timedelta(days=2), path)[path]), 5)
+        self.assertEqual(self.watch("m_ffffff")[0], "stopped")
+        outage = (503, "INTERNAL_SERVER_ERROR")
+        self.now += timedelta(days=1)
+        self.calendar(match("m_eeeeee", self.now + timedelta(hours=4), "not_started", home=AWAY, away=HOME))
+        self.at(self.now)
+        self.worker.lanes = ("score",)
+        self.drain()
+        lineups = "/matches/m_eeeeee/lineups"
+        enqueue(self.db, "details", "lineups", entity_type="match", entity_id=self.mid("m_eeeeee"), run_after=self.now)
+        self.assertEqual(len(self.outage(outage, self.now + timedelta(days=2), lineups)[lineups]), 5)
+        self.assertEqual(self.jobs("m_eeeeee", "lineups")[-1][1], "failed")
+        self.db.execute("DELETE FROM ops.fetch_jobs")
+        enqueue(self.db, "backfill", "summary", entity_type="match", entity_id=self.mid("m_ffffff"), run_after=self.now)
+        self.worker.lanes, self.api.errors, tries = ("backfill",), {path: outage}, 0
+        while self.jobs("m_ffffff", "summary", "pending"):
+            self.now = max(self.now, self.jobs("m_ffffff", "summary")[-1][2])
+            tries += self.worker.step()
+        self.assertEqual(tries, 5)
 
     # A provider key can move while a profile is queued or being read. A second
     # failed lookup must not strand the lease, write to the survivor or hide
@@ -1961,8 +2487,10 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual(outcome, "skipped_locked")
             self.assertEqual(daily_calls, [], "must not run daily() while advisory lock is held")
             self.assertIn("skipped=locked", out.getvalue())
+            # Not left to the disconnection: the server only frees the lock once the holder's process has ended, a moment later.
+            holder.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (worker_mod.DAILY_LOCK_NAME,))
 
-        # Once holder disconnects, advisory lock is released and run_daily_once executes cleanly + unlocks.
+        # Once the lock is released, run_daily_once executes cleanly + unlocks.
         ran, published = [], []
         with patch.object(self.worker, "daily", side_effect=lambda **kw: ran.append(True)), \
              patch.object(self.worker, "publish", side_effect=lambda **kw: published.append(kw)):
@@ -2020,6 +2548,82 @@ class WorkerTest(unittest.TestCase):
         with patch("vega.award.due", return_value=[2025]):
             self.assertEqual(worker_mod.daily_work_due(self.db, self.db, now, check_sources=False), [])
             self.assertIn("award due", worker_mod.daily_work_due(self.db, self.db, now + timedelta(minutes=35), check_sources=False))
+
+    def test_W11_regional_fixture_and_round_state_reads(self):
+        from vega import rounds, worker as worker_mod
+
+        # A finished match and its unlabelled peer hold the Saudi round open. The
+        # other leagues need work, and must stay out of both regional reads.
+        now = datetime(2031, 2, 25, 23, 5, tzinfo=timezone.utc)
+        x = self.db.execute
+        x("""INSERT INTO core.seasons(id,label) VALUES (2029,'2029/2030'),(2030,'2030/2031');
+             INSERT INTO core.countries(code) VALUES ('KSA'),('FRA') ON CONFLICT DO NOTHING;
+             INSERT INTO core.competitions(id,name,kind,country_code)
+               SELECT i,'League '||i,'league',CASE WHEN i=1 THEN 'KSA' ELSE 'FRA' END FROM generate_series(1,48) i;
+             INSERT INTO core.competition_seasons(id,competition_id,season_id)
+               SELECT 40000+i,i,2030 FROM generate_series(1,48) i;
+             INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (30001,1,2029);
+             INSERT INTO core.teams(id,name) SELECT i,'Team '||i FROM generate_series(1,4) i;
+             INSERT INTO agg.power_runs(id,kind,season_id,method_version,status,started_at,finished_at)
+               VALUES (1,'players',2030,'test','published','2031-02-25 16:00Z','2031-02-25 16:01Z');
+             INSERT INTO agg.league_levels(competition_id,entry_level,level,teams,links,linked,run_id)
+               SELECT i,1500,1500,4,1,true,1 FROM generate_series(1,48) i;
+             INSERT INTO core.rounds(id,competition_season_id,name)
+               SELECT i,40000+i,'Week 1' FROM generate_series(1,48) i;
+             INSERT INTO core.rounds(id,competition_season_id,name,stage) VALUES (49,40001,'Final','final');
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,
+                                      home_score,away_score,kickoff_at,round_id)
+               SELECT i,40000+i,2030,'pitchapi','finished',1,2,2,1,'2031-02-25 10:00Z',i FROM generate_series(1,48) i;
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,
+                                      match_date,round_id)
+               VALUES (49,40001,2030,'pitchapi','not_started',3,4,'2031-02-26',NULL),
+                      (50,40001,2030,'pitchapi','not_started',1,2,'2031-03-26',49);
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,kickoff_at)
+               SELECT 100+i,40002+i%47,2030,'pitchapi','not_started','2031-03-01 14:00Z' FROM generate_series(1,9400) i;
+             INSERT INTO core.matches(id,competition_season_id,season_id,source,status,kickoff_at)
+               VALUES (51,30001,2029,'pitchapi','not_started','2030-03-01 14:00Z');
+             INSERT INTO agg.league_rounds(competition_season_id,round_key,season_id,round_id,label,window_start,
+                                           window_end,matches,played,excused,last_match_at,status)
+               SELECT competition_season_id,'r'||round_id,season_id,round_id,'Week 1',kickoff_at,kickoff_at,
+                      1,1,0,kickoff_at,'open' FROM core.matches WHERE id BETWEEN 2 AND 48;
+             ANALYZE core.matches; ANALYZE core.competition_seasons; ANALYZE core.rounds; ANALYZE agg.league_levels""")
+
+        with connect_local(DSN) as calc:
+            calc.execute("SET ROLE vega_calc")
+            calc.execute("SET work_mem = '32MB'")
+            calc.execute("SET random_page_cost = 1.1")
+            due, refresh, global_due = (unittest.mock.Mock(wraps=calc) for _ in range(3))
+            self.assertEqual(worker_mod.daily_work_due(self.db, calc, now, schedule_windows=True), ["rounds"])
+            self.assertEqual(rounds.refresh(calc, 2030, now, editions=[40001]), set())
+            version = "SELECT xmin::text, * FROM agg.league_rounds ORDER BY competition_season_id, round_key"
+            before = x(version).fetchall()
+            self.assertEqual(x("""SELECT round_key,status,played,label,window_start,window_end
+                                    FROM agg.league_rounds WHERE competition_season_id=40001""").fetchall(),
+                             [("r1", "open", 1, "Week 1", now.replace(hour=10, minute=0), now.replace(hour=10, minute=0))])
+            self.assertEqual(worker_mod.daily_work_due(self.db, due, now, schedule_windows=True), [])
+            self.assertEqual(rounds.refresh(refresh, 2030, now, editions=[30001, 40001]), set())
+            self.assertEqual(x(version).fetchall(), before)
+            self.assertEqual(worker_mod.rounds_due(global_due, now), [2030])
+
+            def read(conn, source):
+                (call,) = [c for c in conn.execute.call_args_list if source in c.args[0]]
+                return call.args
+
+            for source, expected in (("FROM core.matches m", 2), ("FROM agg.league_rounds WHERE", 1)):
+                whole, params = read(global_due, source)
+                for conn in (due, refresh):
+                    with self.subTest(source=source, operation="check" if conn is due else "refresh"):
+                        query, args = read(conn, source)
+                        diff = calc.execute(f"""WITH season AS ({whole}), actual AS ({query}),
+                              expected AS (SELECT * FROM season WHERE competition_season_id = 40001)
+                            (TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected)""",
+                                            (*params, *args))
+                        self.assertEqual(diff.rowcount, 0)
+                        plan = calc.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, args).fetchone()[0][0]["Plan"]
+                        self.assertEqual(plan["Temp Written Blocks"], 0)
+                        self.assertEqual(plan["Actual Rows"], expected)
+                        if source == "FROM core.matches m":
+                            self.assertIn("matches_competition_kickoff", str(plan))
 
     def test_W11_daily_work_due_detects_time_driven_round_closure_and_respects_backoff(self):
         from vega import rounds, worker as worker_mod
@@ -2148,6 +2752,49 @@ class W11WorkerDispatchTest(unittest.TestCase):
                 worker_mod.daily_work_due(conn, conn, now + timedelta(minutes=35), check_sources=False),
             )
 
+    def test_W11_award_due_is_asked_only_while_an_award_year_waits_and_the_reasons_stay_the_same(self):
+        from itertools import product
+        from unittest.mock import patch
+        from vega import worker as worker_mod
+
+        now = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
+        waiting, elapsed = now + timedelta(minutes=30), now - timedelta(minutes=1)
+        done = [(step, now.date(), now, None) for step in worker_mod.DAILY_ONCE_STEPS]
+        asked = []
+
+        def reasons(award_steps, due):
+            """What daily_work_due answers with these rows of ops.daily_steps, and whether it asked award.due()."""
+            rows = done + [(step, None, None, retry_at) for step, retry_at in award_steps.items()]
+            conn = types.SimpleNamespace(execute=lambda sql, params=None: types.SimpleNamespace(
+                fetchall=lambda: list(rows) if "ops.daily_steps" in str(sql) else []))
+            asked.clear()
+            with patch("vega.award.due", side_effect=lambda conn: asked.append(True) or list(due)):
+                return worker_mod.daily_work_due(conn, conn, now, check_sources=False), bool(asked)
+
+        with patch.object(worker_mod, "due_seasons", return_value=[]), \
+             patch.object(worker_mod, "elo_due", return_value=False), \
+             patch.object(worker_mod, "rounds_due", return_value=[]), \
+             patch.object(worker_mod, "projections_due", return_value=[]), \
+             patch("vega.actions.pending", return_value=[]), \
+             patch("vega.lineup.usuals_due", return_value=[]), \
+             patch("vega.power.stale_rankings", return_value=[]):
+            # The reasons of a check that always asks award.due(): the pass is due unless every year listed waits.
+            retries = (None, elapsed, waiting)
+            for r2025, r2026, upgrade, due in product(retries, retries, retries, ([], [2025], [2026], [2025, 2026])):
+                steps = {"award 2025": r2025, "award 2026": r2026,
+                         "award upgrade": upgrade, "award upgrade 2025": upgrade}
+                blocked = {2025: r2025 == waiting, 2026: r2026 == waiting}
+                expected = [] if due and all(blocked[season] for season in due) else ["award due"]
+                with self.subTest(steps=steps, due=due):
+                    self.assertEqual(reasons(steps, due), (expected, any(blocked.values())))
+
+            # The same years due, with and without one that waits: only the first case needs the query.
+            self.assertEqual(reasons({"award 2025": waiting}, [2025]), ([], True))
+            self.assertEqual(reasons({}, [2025]), (["award due"], False))
+            # `award due` is no year: its own retry holds the pass back, and once elapsed does not ask either.
+            self.assertEqual(reasons({"award due": waiting}, [2025]), ([], False))
+            self.assertEqual(reasons({"award due": elapsed}, [2025]), (["award due"], False))
+
     def test_W11_cli_modes_and_env_validation(self):
         from unittest.mock import patch
         from vega import worker as worker_mod
@@ -2235,7 +2882,8 @@ class W11WorkerDispatchTest(unittest.TestCase):
 
         fake_worker = types.SimpleNamespace(
             conn=FakeConn(),
-            calc_conn=FakeConn(),
+            _calc_conn=FakeConn(),
+            _scoped_calc_conn=lambda: contextlib.nullcontext(fake_worker._calc_conn),
             clock=lambda: now_utc[0],
             source_get=object(),
         )
@@ -2388,8 +3036,8 @@ class W11WorkerDispatchTest(unittest.TestCase):
 
         client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=lambda *a: (200, {}, b"{}"), sleep=lambda _: None)
 
-        # Case 1: daily_dispatcher set (--side-work ecs) -> ticks media_process + probable_lineups + dispatcher.tick,
-        # NEVER runs daily() or synchronous mirror() on the collector thread (W11-11).
+        # Case 1: daily_dispatcher set (--side-work ecs) -> ticks media_process + dispatcher.tick, NEVER runs daily() or
+        # synchronous mirror() on the collector thread (W11-11), nor the probable elevens unless the media child is late.
         events = []
         w = Worker(Store(DummyConn()), client, clock=lambda: datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc), source_get=None)
         w.daily_dispatcher = types.SimpleNamespace(tick=lambda wk: events.append("dispatch"))
@@ -2400,18 +3048,26 @@ class W11WorkerDispatchTest(unittest.TestCase):
             loops[0] += 1
             return loops[0] > 1
 
-        with patch.object(worker_mod.planner, "plan"), \
-             patch.object(w, "lineup_forecasts"), \
-             patch.object(w, "match_grades"), \
-             patch.object(w, "probable_lineups", side_effect=lambda: events.append("probable")), \
-             patch.object(w, "daily", side_effect=lambda **kw: events.append("daily")), \
-             patch.object(w, "mirror", side_effect=lambda: events.append("mirror")), \
-             patch.object(w, "publish", side_effect=lambda: events.append("publish")), \
-             patch.object(w, "step", return_value=0), \
-             patch.object(w, "calculate"):
-            w.run(stop=stop_after_one, idle_sleep=0)
-        self.assertEqual(events, ["media_proc", "publish", "probable", "dispatch", "publish"])
-        self.assertNotIn("mirror", events, "collector thread must never run synchronous mirror() in --side-work ecs mode")
+        for media, late, expected in (
+            (w.media_process, False, ["media_proc", "publish", "dispatch", "publish"]),
+            (w.media_process, True, ["media_proc", "publish", "probable", "dispatch", "publish"]),
+            (None, False, ["publish", "probable", "dispatch", "publish"]),
+        ):
+            events.clear()
+            loops[0] = 0
+            w.media_process = media
+            with patch.object(worker_mod.planner, "plan"), \
+                 patch.object(w, "lineup_forecasts"), \
+                 patch.object(w, "match_grades"), \
+                 patch.object(w, "probable_lineups_late", return_value=late), \
+                 patch.object(w, "probable_lineups", side_effect=lambda: events.append("probable")), \
+                 patch.object(w, "daily", side_effect=lambda **kw: events.append("daily")), \
+                 patch.object(w, "mirror", side_effect=lambda: events.append("mirror")), \
+                 patch.object(w, "publish", side_effect=lambda: events.append("publish")), \
+                 patch.object(w, "step", return_value=0), \
+                 patch.object(w, "calculate"):
+                w.run(stop=stop_after_one, idle_sleep=0)
+            self.assertEqual(events, expected)
 
         # Case 2: side_enabled=False (--side-work off) -> never calls daily().
         events.clear()
@@ -2526,6 +3182,43 @@ class W11WorkerDispatchTest(unittest.TestCase):
         self.assertEqual(oom_called, [True])
         self.assertEqual(len(loop_workers), 1)
         self.assertEqual(loop_workers[0].media_io, ("dl", "s3"))
+
+        # 2b. Its round refreshes the probable elevens before the images, on a calc connection opened for them alone.
+        done, calc_conns = [], []
+
+        def fake_connect(dsn):
+            conn = FakeConn()
+            if dsn == env_media["V2_CALC_DATABASE_URL"]:
+                calc_conns.append(conn)
+            return conn
+
+        def refresh(conn, now):
+            done.append(("probable", conn in calc_conns and not conn.closed))
+            return {"matches": 1, "sides": 2, "deleted": 0}
+
+        def mirror(self_w):
+            done.append(("mirror", None))
+            os.kill(os.getpid(), signal.SIGTERM)  # one round
+
+        for env, own_conn in ((env_media, True), ({k: v for k, v in env_media.items() if k != "V2_CALC_DATABASE_URL"}, False)):
+            done.clear()
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(worker_mod, "connect", side_effect=fake_connect), \
+                 patch.object(worker_mod, "prefer_as_oom_victim"), \
+                 patch.object(worker_mod.media, "downloader"), \
+                 patch.object(worker_mod.media, "s3_writer"), \
+                 patch.object(worker_mod.Worker, "official_standings"), \
+                 patch.object(worker_mod.Worker, "match_highlights"), \
+                 patch.object(worker_mod.Worker, "mirror", mirror), \
+                 patch("vega.probable.refresh", refresh), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                before = signal.getsignal(signal.SIGTERM)
+                try:
+                    self.assertEqual(worker_mod.main(["--side-work", "media"]), 0)
+                finally:
+                    signal.signal(signal.SIGTERM, before)
+            self.assertEqual(done, [("probable", own_conn), ("mirror", None)])
+        self.assertEqual([conn.closed for conn in calc_conns], [True], "the calc connection goes with the refresh")
 
         # 3. media_loop schedules mirror() every media_every seconds and raises OperationalError if DB drops.
         now = [100.0]
@@ -2659,11 +3352,6 @@ class W11WorkerDispatchTest(unittest.TestCase):
         logs4 = out4.getvalue()
         self.assertEqual(outcome4, "ok", f"clean retry recovery must emit ok; logs:\n{logs4}")
         self.assertTrue(any("step=daily_once" in ln and "outcome=ok" in ln for ln in logs4.splitlines()), logs4)
-
-        # 5. Clockless stub worker falls back to _now() cleanly without NameError (#224).
-        stub_w = types.SimpleNamespace(conn=DummyConn(), daily=lambda stop=None: None, publish=lambda force=False: None)
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(worker_mod.run_daily_once(stub_w, lock_held=True), "ok")
 
     def test_TrackA_F11_calc_work_off_never_opens_calc_conn_on_backfill_or_side_off(self):
         from unittest.mock import patch

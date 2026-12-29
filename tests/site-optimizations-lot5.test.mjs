@@ -51,7 +51,6 @@ test("OPT-5A: slimBootstrapManifest slashes SSR manifest >=60%, preserves active
     capabilities: {
       compactReads: { home: true, "home-local": true, clubs: true, players: true },
       versionedReads: { home: true, "home-local": true, clubs: true, players: true },
-      resolvedMedia: true,
     },
     competitions: leagueIds.map((id, i) => ({
       id,
@@ -209,14 +208,14 @@ test("OPT-5A: a player's, a club's and a match's own page carry the slim manifes
     assert.equal(seeded._slim, true, kind);
     assert.deepEqual(seeded.seasons.map((s) => s.id), manifest.seasons.map((s) => s.id), "every season stays in the selector");
     // What the page opens on needs no second read.
-    assert.equal(slimManifestLacks(seeded, { season: boot.state.season, clubs: kind === "club" }), false, kind);
+    assert.equal(slimManifestLacks(seeded, { season: boot.state.season }), false, kind);
     return { boot, digests: seeded.seasons.map((s) => Boolean(s.chunks[0].sourceDigest)), countries: Object.keys(seeded.clubCountries).length };
   };
   const player = await seed("player", "id=p_v0000123");
   assert.deepEqual([player.digests, player.countries], [[true, false, false], 0]);
-  // The club's page reads countries (ClubsPage.jsx, club-scout.js).
+  // A club's own page names no country: the clubs' list, which does, reads them when it is opened (FootballContext.jsx).
   const own = await seed("club", "id=t_0tnX1I");
-  assert.deepEqual([own.digests, own.countries], [[true, false, false], 2]);
+  assert.deepEqual([own.digests, own.countries], [[true, false, false], 0]);
   // An address that names a season: that one and those after it.
   const past = await seed("club", "id=t_0tnX1I&season=2025%2F2026");
   assert.deepEqual([past.boot.state.season, past.digests], ["2025/2026", [true, true, false]]);
@@ -232,7 +231,7 @@ test("the clubs' directory is seeded under the question the page asks", async ()
     storage: "aws-relational",
     publicationVersion: "pub-500",
     defaultSeason: "2026/2027",
-    capabilities: { compactReads: { clubs: true }, versionedReads: { clubs: true }, resolvedMedia: true },
+    capabilities: { compactReads: { clubs: true }, versionedReads: { clubs: true } },
     competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "France" }],
     seasons: [{ id: "2026/2027", chunks: [{ leagueId: "l_3FJFUl", sourceDigest: "a", meta: { matchCount: 1 } }] }],
   };

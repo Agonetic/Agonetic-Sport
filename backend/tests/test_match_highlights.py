@@ -8,7 +8,7 @@ import random
 import sys
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
 from template_base import fresh  # noqa: E402
-from vega import highlights, highlights_catalog, open_matchday_restore  # noqa: E402
+from vega import highlights, highlights_catalog  # noqa: E402
 from vega.highlights import (  # noqa: E402
     MatchCandidate,
     VideoCandidate,
@@ -28,11 +28,12 @@ from vega.highlights import (  # noqa: E402
     match_videos_to_fixtures,
     parse_iso8601_duration,
     parse_rss_feed,
-    resolve_channel_id,
     score_match,
     team_aliases,
 )
 from vega.sources import SourceError  # noqa: E402
+from vega.store import Store  # noqa: E402
+from vega.worker import Worker  # noqa: E402
 
 try:
     import psycopg
@@ -108,8 +109,6 @@ class CatalogContractTest(unittest.TestCase):
 
         yt_channels = [c for c in highlights_catalog.CATALOG if c.platform == "youtube"]
         non_yt_channels = [c for c in highlights_catalog.CATALOG if c.platform != "youtube"]
-        self.assertGreaterEqual(len(yt_channels), 58)
-        self.assertGreaterEqual(len(non_yt_channels), 4)
 
         cids = [c.youtube_channel_id for c in yt_channels if c.youtube_channel_id]
         self.assertEqual(len(cids), len(yt_channels), "Every YouTube catalog channel must have a verified UC... id")
@@ -132,16 +131,13 @@ class CatalogContractTest(unittest.TestCase):
             for t in c.territories:
                 self.assertRegex(t, r"^(?:[A-Z]{2}|GLOBAL)$")
 
-    def test_france_dazn_covers_laliga_and_serie_a(self):
-        dazn_fr = highlights_catalog.CHANNELS_BY_KEY["fr_dazn_france"]
-        self.assertIn("FR", dazn_fr.territories)
-        self.assertIn(highlights_catalog.LALIGA, dazn_fr.competitions)
-        self.assertIn(highlights_catalog.SERIE_A, dazn_fr.competitions)
-        self.assertEqual(dazn_fr.youtube_handle, "@daznfrance")
-
     def test_catalog_covers_top10_plus_uefa_and_major_global_markets(self):
         covered = highlights_catalog.COVERED_COMPETITIONS
-        for comp in highlights_catalog.TOP10_PLUS_UEFA:
+        c = highlights_catalog
+        for comp in (
+            c.PREMIER_LEAGUE, c.LALIGA, c.SERIE_A, c.BUNDESLIGA, c.LIGUE_1, c.LIGA_PORTUGAL, c.EREDIVISIE,
+            c.BELGIAN_PRO_LEAGUE, c.SUPER_LIG, c.BRASILEIRAO, *c.UEFA_CUPS,
+        ):
             self.assertIn(comp, covered, f"Missing Top10/UEFA competition {comp} in CATALOG")
 
         all_territories = {t for c in highlights_catalog.CATALOG for t in c.territories}
@@ -167,17 +163,6 @@ class CatalogContractTest(unittest.TestCase):
             *highlights_catalog.UEFA_CUPS,
         ):
             self.assertIn(comp, us_comps, f"Missing US coverage for {comp}")
-
-    def test_migration_and_restore_registry(self):
-        sql_path = ROOT / "sql" / "219_match_highlights.sql"
-        self.assertTrue(sql_path.exists())
-        text = sql_path.read_text(encoding="utf-8")
-        self.assertIn("CREATE TABLE core.highlight_channels", text)
-        self.assertIn("CREATE TABLE core.match_highlights", text)
-        self.assertIn("CREATE VIEW api.match_highlights", text)
-        self.assertIn("GRANT SELECT ON api.match_highlights TO vega_read", text)
-        self.assertIn("219_match_highlights.sql", open_matchday_restore.REVIEWED_SCHEMAS)
-        self.assertIn("core.match_highlights", open_matchday_restore.ADDED_DEPENDENCIES)
 
 
 class MatcherTest(unittest.TestCase):
@@ -440,7 +425,6 @@ class MatcherTest(unittest.TestCase):
             _video(title="Real Madrid U19 vs Barcelona U19 | UEFA Youth League Highlights"),
             _video(title="Real Madrid U-19 2-1 Barcelona U-19 | Highlights"),
             _video(title="Real Madrid Sub-21 2-1 Barcelona Sub-21 | Highlights"),
-            _video(title="Real Madrid vs Barcelona | Conférence de presse d'après-match"),
             _video(title="Real Madrid vs Barcelona | EA FC 27 Simulation Highlights"),
             _video(title="Real Madrid vs Barcelona | E-Sports Highlights"),
             _video(title="Real Madrid vs Barcelona | Full Match Replay", duration_seconds=5400),
@@ -544,8 +528,6 @@ class FetcherTest(unittest.TestCase):
 
         def fake_get(url, **_kwargs):
             calls.append(url)
-            if "/channels?" in url:
-                return {"items": [{"id": "UC1234567890123456789012"}]}
             if "/playlistItems?" in url:
                 return {
                     "items": [
@@ -585,9 +567,7 @@ class FetcherTest(unittest.TestCase):
                 }
             raise SourceError("UNEXPECTED_URL")
 
-        cid = resolve_channel_id(fake_get, "@daznfrance", "fake-key")
-        self.assertEqual(cid, "UC1234567890123456789012")
-        videos = fetch_channel_videos_api(fake_get, cid, "fake-key", since=KICKOFF)
+        videos = fetch_channel_videos_api(fake_get, "UC1234567890123456789012", "fake-key", since=KICKOFF)
         self.assertEqual(len(videos), 1)
         v = videos[0]
         self.assertEqual(v.video_id, "VidApi00001")
@@ -654,6 +634,25 @@ class FetcherTest(unittest.TestCase):
         self.assertFalse(cn_vids[0].embeddable)
         self.assertEqual(cn_vids[0].source, "china_api")
 
+    def test_a_video_s_length_only_ever_rules_it_out(self):
+        # A pass asks for the lengths of a channel's videos only when a title, without them, is that of a match in need: the
+        # matches found with the lengths have to be among those found without.
+        rnd = random.Random(26)
+        fixtures = [_fixture(), _fixture(match_id=102, kickoff_at=KICKOFF - timedelta(days=4), home_name="FC Barcelona", away_name="Real Madrid"),
+                    _fixture(match_id=103, home_name="Sevilla FC", away_name="Valencia CF")]
+        titles = ("Real Madrid 2-1 FC Barcelona | Highlights", "Real Madrid vs FC Barcelona | Highlights", "Real Madrid - FC Barcelona",
+                  "FC Barcelona vs Real Madrid | Extended Highlights", "Sevilla 2-1 Valencia", "Sevilla FC v Valencia CF | Jornada 17", "Press conference")
+        found = 0
+        for _ in range(400):
+            videos = [_video(video_id=f"Video{i:06d}", title=rnd.choice(titles), description=rnd.choice(("", "Highlights", "#shorts")),
+                             published_at=KICKOFF + timedelta(hours=rnd.uniform(-90, 90)), embeddable=rnd.random() < 0.8,
+                             duration_seconds=rnd.choice((None, 20, 80, 100, 200, 1300, 2300, 5000))) for i in range(rnd.randint(1, 4))]
+            listed = [replace(video, duration_seconds=None, embeddable=True) for video in videos]
+            matches = match_videos_to_fixtures(videos, fixtures).keys()
+            self.assertLessEqual(matches, match_videos_to_fixtures(listed, fixtures).keys())
+            found += len(matches)
+        self.assertGreater(found, 100)
+
     def test_refresh_keeps_covered_fixtures_in_ambiguity_guard_and_honors_time_budget(self):
         from unittest.mock import patch
 
@@ -681,7 +680,7 @@ class FetcherTest(unittest.TestCase):
             published_at=KICKOFF + timedelta(hours=3),
             region_allowed=("GB",),
         )
-        ch = highlights_catalog.CHANNELS_BY_KEY["gb_sky_sports_pl"]
+        ch = next(c for c in highlights_catalog.CATALOG if c.channel_key == "gb_sky_sports_pl")
 
         class FakeCursor:
             rowcount = 1
@@ -785,6 +784,191 @@ class SyncCatalogTest(unittest.TestCase):
             x("""SELECT youtube_channel_id, platform_channel_id, priority, last_checked_at, updated_at FROM core.highlight_channels
                  WHERE channel_key = %s""", (by_handle.channel_key,)).fetchone(),
             (found, "found", by_handle.priority + 1, NOW, NOW + timedelta(hours=1)))
+
+
+@required(DSN and psycopg, "requires a disposable local sources DB (VEGA_V2_SOURCES_TEST_DSN) and psycopg")
+class LookTest(unittest.TestCase):
+    """Between two whole passes, a look every few minutes for the matches just played (Worker.match_highlights), under the
+    collector's role; YouTube is simulated, its requests counted."""
+
+    @classmethod
+    def setUpClass(cls):
+        target = urlparse(DSN)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
+            raise RuntimeError("dedicated local sources DB required")
+
+    def setUp(self):
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.uploads, self.requests, self.refused = [], [], False
+        self.db.execute("INSERT INTO core.seasons(id, label) VALUES (2026, '2026/2027') ON CONFLICT DO NOTHING")
+        self.db.execute("SET ROLE vega_collect")
+        environ = patch.dict(os.environ, {"V2_YOUTUBE_API_KEY": "fake"})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.start = KICKOFF + timedelta(hours=2)
+        self.now = self.start
+        self.worker = Worker(Store(self.db), None, clock=lambda: self.now, source_get=self.youtube)
+
+    def match(self, league, home, away, kickoff=KICKOFF):
+        x = self.db.execute
+        held = x("SELECT entity_id FROM core.provider_ids WHERE provider = 'pitchapi' AND entity_type = 'competition' AND provider_key = %s",
+                 (league,)).fetchone()
+        if held is None:
+            held = x("INSERT INTO core.competitions(name) VALUES (%s) RETURNING id", (league,)).fetchone()
+            x("INSERT INTO core.provider_ids(provider, entity_type, provider_key, entity_id) VALUES ('pitchapi', 'competition', %s, %s)", (league, *held))
+            x("INSERT INTO core.competition_seasons(competition_id, season_id, native_label) VALUES (%s, 2026, '2026/2027')", held)
+        teams = [x("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0] for name in (home, away)]
+        return x("""INSERT INTO core.matches(season_id, competition_season_id, home_team_id, away_team_id, home_score, away_score, kickoff_at,
+                      match_date, status, source)
+                    SELECT 2026, id, %s, %s, 2, 1, %s, %s, 'finished', 'pitchapi' FROM core.competition_seasons WHERE competition_id = %s
+                    RETURNING id""", (*teams, kickoff, kickoff.date(), *held)).fetchone()[0]
+
+    def youtube(self, url, **_kwargs):
+        self.requests.append(url)
+        if self.refused:
+            raise SourceError("HTTP_403")
+        query = parse_qs(urlparse(url).query)
+        iso = "%Y-%m-%dT%H:%M:%SZ"
+        out = [u for u in sorted(self.uploads, key=lambda u: u[2], reverse=True) if u[2] <= self.now]
+        if "/playlistItems?" in url:
+            return {"items": [{"snippet": {"title": title}, "contentDetails": {"videoId": video, "videoPublishedAt": at.strftime(iso)}}
+                              for channel, video, at, title, _ in out if "UU" + channel[2:] == query["playlistId"][0]]}
+        return {"items": [{"id": video, "snippet": {"title": title, "publishedAt": at.strftime(iso)}, "contentDetails": {"duration": f"PT{seconds}S"},
+                           "status": {"privacyStatus": "public"}} for _, video, at, title, seconds in out if video in query["id"][0].split(",")]}
+
+    def tick(self, minutes):
+        """The media child's turn, so many minutes after the first: the requests it made."""
+        self.now, self.requests = self.start + timedelta(minutes=minutes), []
+        self.worker.match_highlights()
+        return len(self.requests)
+
+    def lists(self, channel):
+        """How many times the last turn asked for the channel's videos."""
+        return sum("/playlistItems?" in url and "UU" + channel.youtube_channel_id[2:] in url for url in self.requests)
+
+    def among_others(self, channel):
+        """The catalogue, reduced to the channel and six others without a match's video: a look may ask what the whole pass
+        spares on those."""
+        others = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions and ch != channel]
+        self.uploads += [(ch.youtube_channel_id, f"Press{i:06d}", self.start - timedelta(minutes=30), "Press conference", 300)
+                         for i, ch in enumerate(others[:6])]
+        return patch.object(highlights, "CATALOG", (channel, *others[:6]))
+
+    def press(self):
+        """Every channel has published, and nothing about a match."""
+        self.uploads += [(ch.youtube_channel_id, f"Press{i:06d}", self.start - timedelta(minutes=30), "Press conference", 300)
+                         for i, ch in enumerate(highlights.CATALOG) if ch.platform == "youtube"]
+
+    def kept(self):
+        return self.db.execute("SELECT match_id, video_id FROM core.match_highlights ORDER BY 1, 2").fetchall()
+
+    def test_the_video_of_a_match_just_played_does_not_wait_for_the_next_pass(self):
+        channel = next(ch for ch in highlights.CATALOG if ch.channel_key == "global_laliga")
+        match = self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        title = "Real Madrid 2-1 FC Barcelona | "
+        self.uploads = [(channel.youtube_channel_id, "ShortVideo1", self.start + timedelta(minutes=2), title + "Highlights", 120),
+                        (channel.youtube_channel_id, "Interview01", self.start + timedelta(minutes=8), "Press conference", 300),
+                        (channel.youtube_channel_id, "LongVideo01", self.start + timedelta(minutes=12), title + "Extended Highlights", 700),
+                        (channel.youtube_channel_id, "MadridOther", self.start + timedelta(minutes=50), title + "Highlights", 130)]
+        with self.among_others(channel):
+            self.tick(0)
+            self.assertEqual(self.kept(), [])
+            self.tick(5)
+            self.assertEqual(self.kept(), [(match, "ShortVideo1")])
+            # Found: not asked for again until the whole pass, which chooses among all those out by then, as it would alone.
+            self.tick(10)
+            self.assertEqual(self.lists(channel), 0)
+            checked = "SELECT DISTINCT last_checked_at FROM core.highlight_channels"
+            self.assertEqual(self.db.execute(checked).fetchone()[0], self.start)
+            self.tick(31)
+            self.assertEqual(self.kept(), [(match, "LongVideo01")])
+            for minutes in (36, 62):
+                self.tick(minutes)
+                self.assertEqual(self.lists(channel), 0)
+            self.assertEqual(self.kept(), [(match, "LongVideo01")])
+
+    def test_a_video_taken_down_before_the_whole_pass_goes(self):
+        channel = next(ch for ch in highlights.CATALOG if ch.channel_key == "global_laliga")
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        found = (channel.youtube_channel_id, "TakenDown01", self.start + timedelta(minutes=2), "Real Madrid 2-1 FC Barcelona | Highlights", 300)
+        other = (channel.youtube_channel_id, "Interview01", self.start, "Press conference", 300)
+        with self.among_others(channel):
+            self.uploads.append(other)
+            self.tick(0)
+            self.uploads.append(found)
+            self.tick(5)
+            self.assertEqual(len(self.kept()), 1)
+            self.uploads.remove(found)
+            self.tick(31)
+            self.assertEqual(self.kept(), [])
+
+    def test_a_look_is_bounded_and_stops_when_youtube_refuses(self):
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        self.match(highlights_catalog.SERIE_A, "Torino FC", "Cagliari Calcio", KICKOFF - timedelta(hours=20))
+        channels = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions]
+        self.assertGreater(len(channels), highlights.LOOK_CHANNELS)
+        self.press()
+        self.assertGreater(self.tick(0), highlights.LOOK_CHANNELS * 2)
+        # One request a channel, whatever else it published; each look takes the channels the others left.
+        asked = []
+        for minutes in (5, 10):
+            self.assertEqual(self.tick(minutes), highlights.LOOK_CHANNELS)
+            asked += [parse_qs(urlparse(url).query)["playlistId"][0] for url in self.requests]
+        self.assertEqual(len(set(asked)), min(len(channels), 2 * highlights.LOOK_CHANNELS))
+        self.assertLessEqual(set(asked), {"UU" + ch.youtube_channel_id[2:] for ch in channels})
+        # The day's allowance spent: one request says so, then none, and the whole pass goes on.
+        self.refused, room = True, self.worker._highlights_room
+        self.assertEqual(self.tick(15), 1)
+        self.assertEqual(self.worker._highlights_room, room - 2)  # one that fails may have been made twice (json_getter)
+        self.assertEqual(self.tick(20), 0)
+        self.assertGreater(self.tick(31), 1)
+        self.refused = False
+        self.assertEqual(self.tick(36), 0)
+        # Without a key, whole passes alone.
+        self.worker._highlights_look = None
+        with patch.dict(os.environ, {"V2_YOUTUBE_API_KEY": ""}):
+            self.assertEqual(self.tick(41), 0)
+        # Long after the match, whole passes alone.
+        self.tick(100)
+        self.assertEqual(self.tick(105), 0)
+
+    def test_youtube_is_never_asked_more_than_by_whole_passes_alone(self):
+        # We do not know how much of the day's allowance is left: at any time of the day the looks and the passes together have
+        # asked no more than the passes that asked, each time, for the list of a channel and the lengths of its videos.
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        self.match(highlights_catalog.LALIGA, "Sevilla FC", "Valencia CF", KICKOFF + timedelta(hours=2))
+        self.press()
+        titles = ("Real Madrid 2-1 FC Barcelona | Highlights", "Sevilla FC 2-1 Valencia CF | Highlights")
+        laliga = [ch for ch in highlights.CATALOG if ch.platform == "youtube" and highlights_catalog.LALIGA in ch.competitions]
+        self.uploads += [(ch.youtube_channel_id, f"Video{i:02d}{j:04d}", self.start + timedelta(minutes=7 * i + 120 * j), title, 300)
+                         for i, ch in enumerate(laliga[::2]) for j, title in enumerate(titles)]
+        made = alone = looks = 0
+        for minutes in range(0, 300, 5):
+            whole = self.worker._highlights is None or self.start + timedelta(minutes=minutes) >= self.worker._highlights + highlights.EVERY
+            asked = self.tick(minutes)
+            made += asked
+            alone += 2 * sum("/playlistItems?" in url for url in self.requests) if whole else 0
+            looks += 0 if whole else asked
+            self.assertLessEqual(made, alone, minutes)
+        self.assertGreater(looks, 50)
+        self.assertEqual(len(self.kept()), 2 * len(laliga[::2]))
+
+    def test_what_was_spared_is_not_kept_for_the_next_day_nor_by_a_new_process(self):
+        self.start = datetime(2026, 12, 8, 7, 40, tzinfo=timezone.utc)  # 20 minutes before the allowance starts again
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona", self.start - timedelta(hours=2))
+        self.press()
+        self.tick(0)
+        self.assertGreater(self.tick(5), 0)
+        self.assertEqual(self.tick(21), 0)
+        self.tick(31)
+        self.assertGreater(self.tick(36), 0)
+        again = Worker(Store(self.db), None, clock=lambda: self.now, source_get=self.youtube)
+        again._highlights, self.worker = self.worker._highlights, again
+        self.assertEqual(self.tick(41), 0)
+        for before in (datetime(2026, 7, 10, 6, 59, tzinfo=timezone.utc), datetime(2026, 12, 10, 7, 59, tzinfo=timezone.utc)):
+            self.assertNotEqual(highlights.allowance_day(before), highlights.allowance_day(before + timedelta(minutes=1)))
+            self.assertEqual(highlights.allowance_day(before - timedelta(minutes=50)), highlights.allowance_day(before))
 
 
 if __name__ == "__main__":

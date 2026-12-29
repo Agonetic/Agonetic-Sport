@@ -1,5 +1,5 @@
 "use client";
-import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import React, { lazy, Suspense, useMemo, useState } from "react";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import {
@@ -28,7 +28,8 @@ import {
   loadPlayerSeason,
   playerRoutes,
 } from "../services/scouting-history.js";
-import { useResource } from "../services/resources.js";
+import { primeHeldResource, useResource } from "../services/resources.js";
+import { peerNeeds } from "../services/comparison-peers.js";
 import {
   compactGeneration,
   compactQuery,
@@ -37,7 +38,7 @@ import {
   readCompactPages,
   supportsCompactRead,
 } from "../services/compact-reads.js";
-import { isNumber, number } from "../services/format.js";
+import { isNumber } from "../services/format.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
 import {
   EUROPE_FOCUS,
@@ -69,10 +70,14 @@ import {
 
 const COLORS = ["#3b8eff", "#bc8a37", "#a579df", "#dc6d7a"];
 
+/**
+ * `own`: the same players, read alone (`includePeers: false`): their role and minutes narrow what is read of the others
+ * (comparison-peers.js) to those with `minMinutes` or more. Without it, everyone is read.
+ */
 export async function comparisonSamples(
   f,
   entries,
-  { signal, includePeers = true } = {},
+  { signal, includePeers = true, own = null, minMinutes = 0 } = {},
 ) {
   const routing = await playerRoutes(
       f.manifest,
@@ -80,9 +85,20 @@ export async function comparisonSamples(
       fetch,
       { signal },
     ),
-    cohorts = new Map();
+    cohorts = new Map(),
+    needs = own
+      ? peerNeeds(
+          f.manifest,
+          own.map((item) => ({
+            scope: item.cohortScope,
+            group: item.profile.role?.group,
+            minutes: item.profile.minutes,
+          })),
+          minMinutes,
+        )
+      : [];
   return Promise.all(
-    entries.map(async (entry) => {
+    entries.map(async (entry, index) => {
       const available = routing.routes[entry.id]?.[entry.season] || [],
         selectedIds = available.filter(
           (id) =>
@@ -112,47 +128,62 @@ export async function comparisonSamples(
         supportsCompactRead(f.manifest, "players") &&
         (includePeers || !supportsCompactRead(f.manifest, "player"))
       ) {
-        const params = {
-            ...playerReadParams(
-              {
-                manifest: f.manifest,
-                season: entry.season,
-                focus: entry.scope.focus,
-                filters: {
-                  league: "all",
-                  leagues: selectedIds,
-                  query: "",
-                  minutes: 0,
-                  basis: "total",
-                  match: "all",
-                  advanced: context,
+        const read = (need) => {
+          const params = {
+              ...playerReadParams(
+                {
+                  manifest: f.manifest,
+                  season: entry.season,
+                  focus: entry.scope.focus,
+                  filters: {
+                    league: "all",
+                    leagues: selectedIds,
+                    query: "",
+                    minutes: 0,
+                    basis: "total",
+                    match: "all",
+                    advanced: context,
+                  },
                 },
-              },
-              { cohort: true, limit: 100 },
-            ),
-            leagues: compactScope(selectedIds),
-          },
-          key = compactQuery(params);
-        if (!cohorts.has(key))
-          cohorts.set(
-            key,
-            readCompactPages("players", params, { signal }).then((value) =>
-              value.pages.flatMap((page) =>
-                page.players.map((row) => row.profile),
+                {
+                  cohort: true,
+                  limit: 100,
+                  minTotalMinutes: need?.minTotalMinutes,
+                },
               ),
-            ),
-          );
-        const profiles = await cohorts.get(key);
+              ...need?.role,
+              leagues: compactScope(selectedIds),
+            },
+            key = compactQuery(params);
+          if (!cohorts.has(key))
+            cohorts.set(
+              key,
+              readCompactPages("players", params, { signal }).then((value) =>
+                value.pages.flatMap((page) =>
+                  page.players.map((row) => row.profile),
+                ),
+              ),
+            );
+          return cohorts.get(key);
+        };
+        const himself = (profile) => profile.id === entry.id,
+          need = needs[index];
+        let profiles = await read(need),
+          profile = profiles.find(himself);
+        // His peers are those of the role the API gives him: found under another, or not at all, everyone is read.
+        if (need && profile?.role?.group !== own[index].profile.role.group) {
+          profiles = await read(null);
+          profile = profiles.find(himself);
+        }
         return {
           ...entry,
-          profile:
-            profiles.find((profile) => profile.id === entry.id) ||
-            empty.profile,
+          profile: profile || empty.profile,
           profiles,
           available,
+          // In one order whoever is read: the names are shown where they differ from the other player's.
           competitionNames: [
-            ...new Set(profiles.flatMap((profile) => profile.leagues || [])),
-          ],
+            ...new Set(profiles.flatMap((peer) => peer.leagues || [])),
+          ].sort(),
         };
       }
       const loaded = new Set(
@@ -372,7 +403,7 @@ function PlayerCard({
 }
 
 /** Centiles among each player's role on the chosen axes; an axis read on hover, focus or tap. */
-function ComparisonRadar({
+export function ComparisonRadar({
   keys,
   samples,
   centiles,
@@ -442,8 +473,13 @@ function ComparisonRadar({
               aria-pressed={on}
               aria-label={`${fullLabel} : ${samples.map((sample, n) => `${sample.name} ${centiles[n][key] ?? "—"}`).join(", ")}`}
               data-radar-axis={key}
-              onMouseEnter={() => onActive(key)}
-              onFocus={() => onActive(key)}
+              // As the « i » (Hint.jsx): a finger's tap would open it before its click, which then closed it.
+              onPointerEnter={(event) =>
+                event.pointerType === "mouse" && onActive(key)
+              }
+              onFocus={(event) =>
+                event.currentTarget.matches(":focus-visible") && onActive(key)
+              }
               onClick={() => onActive(on ? null : key)}
             >
               <text x={x} y={y + 4} textAnchor="middle">
@@ -481,10 +517,36 @@ function ComparisonContent({
   onActive,
 }) {
   const { t, td, locale } = useI18n();
-  const cohorts = useMemo(
-    () => samples.map((item) => buildCohorts(item.profiles, minMinutes)),
-    [samples, minMinutes],
-  );
+  const cohorts = useMemo(() => {
+    // The same compact read gives several players the very same profiles.
+    const byProfiles = new Map();
+    return samples.map(({ profiles }) => {
+      if (!byProfiles.has(profiles))
+        byProfiles.set(profiles, buildCohorts(profiles, minMinutes));
+      return byProfiles.get(profiles);
+    });
+  }, [samples, minMinutes]);
+  const paired = Boolean(duel);
+  const tableMedians = useMemo(() => {
+    // Hiding the markers still leaves the medians in the scale of the bars.
+    // The two-player board has no such bars: its detail reads advancedMetric.
+    if (paired) return [];
+    return keys.map((key) => {
+      const byGroup = new Map();
+      return samples.map(({ profile }, i) => {
+        if (basis === "centiles") return 50;
+        const group = cohorts[i].groups.get(profile.role?.group);
+        if (!group) return null;
+        if (!byGroup.has(group)) {
+          const values = group.profiles
+            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
+            .map((p) => profileValue(p, key, basis));
+          byGroup.set(group, median(values));
+        }
+        return byGroup.get(group);
+      });
+    });
+  }, [paired, keys, samples, cohorts, basis]);
   const rank = (i, key) =>
     displayMetricPercentile(
       key,
@@ -502,21 +564,15 @@ function ComparisonContent({
         : basis === "total"
           ? (SCOUT_METRICS[key].decimals ?? 0)
           : 2;
-  const centiles = samples.map((_, i) =>
-    Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
-  );
-  const peerMedian = (item, i, key) =>
-    basis === "centiles"
-      ? 50
-      : median(
-          (cohorts[i].groups.get(item.profile.role?.group)?.profiles || [])
-            .filter((p) => rankMetric(p, key, cohorts[i]).percentile != null)
-            .map((p) => profileValue(p, key, basis)),
-        );
+  const centiles =
+    !duel &&
+    samples.map((_, i) =>
+      Object.fromEntries(keys.map((key) => [key, rank(i, key)])),
+    );
   const reference = samples.findIndex((sample) => sample.replaces);
-  const rows = keys.map((key) => {
+  const rows = keys.map((key, index) => {
     const values = samples.map((item, i) => value(item, i, key));
-    const medians = samples.map((item, i) => peerMedian(item, i, key));
+    const medians = tableMedians[index] || [];
     const counts = samples.map(
       (item, i) => rankMetric(item.profile, key, cohorts[i]).count,
     );
@@ -538,7 +594,7 @@ function ComparisonContent({
     return { key, values, medians, best, gap, max, counts };
   });
   const leads = rows.filter((row) => row.best >= 0);
-  const table = (
+  const table = !duel && (
     <div className={c.tableWrap}>
       <table className={c.table}>
         <caption className="sr-only">{td("player.cmp.tableCaption")}</caption>
@@ -706,7 +762,7 @@ function ComparisonContent({
           </div>
         )
       )}
-      {!duel && table}
+      {table}
     </>
   );
 }
@@ -739,6 +795,7 @@ export default function PlayerComparison({ onClose, ids }) {
     ),
     [withMedian, setWithMedian] = useState(true),
     [minMinutes, setMinMinutes] = useState(paired ? REPORT_MINUTES : 450),
+    [openedAt] = useState(minMinutes),
     [settings, setSettings] = useState(false),
     [active, setActive] = useState(null);
   const keys = ids ? previewKeys : r.data.settings.comparisonMetrics;
@@ -747,37 +804,36 @@ export default function PlayerComparison({ onClose, ids }) {
     if (ids) setPreviewKeys(comparisonMetrics);
     else r.setSettings({ comparisonMetrics });
   };
-  useEffect(() => {
-    if (!ids || !onClose) return;
-    const close = (e) => {
-      if (
-        e.key === "Escape" &&
-        !e.defaultPrevented &&
-        !document.querySelector("dialog[open]")
-      ) {
-        if (settings) setSettings(false);
-        else onClose();
-      }
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [ids, settings, onClose]);
   // Expanding the slim catalogue replaces FootballDataClient without
   // changing either compact read. Keep both mounted for that publication.
   // Local and unversioned reads still depend on the actual client instance.
-  const compactPair =
-    paired &&
+  const compactReads =
     supportsCompactRead(f.manifest, "players") &&
     supportsCompactRead(f.manifest, "player");
+  const compactPair = paired && compactReads;
   const generation = compactPair && compactGeneration(f.manifest);
   const source = generation
     ? "publication:" + generation
     : "client:" + f.client.id;
   const selection = source + ":" + entries.map(comparisonKey).join("|");
+  // Their own matches: the role and minutes that narrow what is read of the others, then the duel's match by match.
+  const ownKey = `duel-games:${selection}`;
+  const readOwn = ({ signal }) =>
+    comparisonSamples(f, entries, { signal, includePeers: false });
+  // The peers read count from the minutes the comparison opens on. Asked for less, their role is read whole.
+  const readFrom = compactReads && minMinutes < openedAt ? 0 : openedAt;
   const resource = useResource(
-    `comparison:${selection}`,
+    `comparison:${selection}:${readFrom}`,
     async ({ signal }) => {
-      const samples = await comparisonSamples(f, entries, { signal });
+      const own = compactReads
+        ? await primeHeldResource(ownKey, readOwn, { signal }).catch(() => null)
+        : null;
+      signal.throwIfAborted();
+      const samples = await comparisonSamples(f, entries, {
+        signal,
+        own,
+        minMinutes: readFrom,
+      });
       return samples.map((item) => ({
         ...item,
         name: item.name || item.profile.name || item.id,
@@ -786,19 +842,14 @@ export default function PlayerComparison({ onClose, ids }) {
     },
     entries.length >= 2,
   );
-  // Cohort responses omit match logs. Fetch just the two actors in the
-  // background with the same competition and appearance filters.
-  const gameLogs = useResource(
-    `duel-games:${selection}`,
-    async ({ signal }) => {
-      const pair = await comparisonSamples(f, entries, {
-        signal,
-        includePeers: false,
-      });
-      return pair.map((item) => item.gameRows || []);
-    },
-    compactPair,
+  // Cohort responses omit match logs: the two actors' own come from their read
+  // alone, with the same competition and appearance filters.
+  const ownRead = useResource(ownKey, readOwn, compactPair);
+  const gameRows = useMemo(
+    () => ownRead.value?.map((item) => item.gameRows || []),
+    [ownRead.value],
   );
+  const gameLogs = { ...ownRead, value: gameRows };
   const change = (index, patch) => {
     setLeagues(null);
     if (ids)
@@ -979,16 +1030,6 @@ export default function PlayerComparison({ onClose, ids }) {
         </style>
         {ids && (
           <div className="pc-top">
-            {onClose && (
-              <button
-                type="button"
-                data-duel-back=""
-                aria-label={t("ui.close")}
-                onClick={onClose}
-              >
-                <Icon name="back" />
-              </button>
-            )}
             <h1 className="sr-only">{title}</h1>
             <small>{season}</small>
             {options}

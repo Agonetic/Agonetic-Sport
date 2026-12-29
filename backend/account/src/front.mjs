@@ -14,11 +14,12 @@
  *   POST   /account/checkout           { plan, interval } -> { url, hasTrial } of the payment page (section 13)
  *   POST   /account/portal             { url } of the customer portal; { plan, interval }: on that change
  *   POST   /account/withdrawal         the 14 days: refunds and stops (section 14)
- *   GET    /account/assistant          the questions left to the assistant (section 15)
+ *   GET    /account/assistant          the questions left to the assistant (section 17)
  *   GET    /account/keys               the personal keys of the MCP server, never their text
  *   POST   /account/keys               { name } -> { key, ... }: its text, given this once
  *   POST   /account/keys/revoke        { id }
  *   DELETE /account                    AWS rows, then the Neon user
+ * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
 import { createKeyring, passTimes, signPass } from "./pass.mjs";
 import { checkContract, ContractError } from "./contract.mjs";
@@ -27,13 +28,14 @@ import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from
 import { neonFromEnv } from "./neon.mjs";
 import { stripeFromEnv } from "./stripe.mjs";
 import { LANGUAGES } from "./billing-texts.mjs";
-import { TERMS } from "./mails.mjs";
+import { mailerFromEnv, siteOf, TERMS } from "./mails.mjs";
+import { createAuthMails } from "./auth-mails.mjs";
 import { isKeyName } from "./assistant-store.mjs";
 import { createKey } from "./keys.mjs";
 
 /** The largest body of a PUT, decoded. A Function URL takes 6 MB; 4 MiB in base64 is 5.6 MB. */
 export const MAX_BODY = 4 * 1024 * 1024;
-/** The largest event read from Stripe: one holds one object. */
+/** The largest event read from Stripe or Neon: one holds one object. */
 const MAX_EVENT = 512 * 1024;
 const ROUTES = {
   "/account/session": { POST: "session" },
@@ -52,6 +54,8 @@ const ROUTES = {
 const WITH_BODY = new Set(["putPreferences", "checkout", "createKey", "revokeKey"]);
 /** Stripe's calls: no session, a signature on the body instead (stripe.mjs). */
 export const WEBHOOK = "/account/stripe";
+/** Neon Auth's calls: a code or a link to send (auth-mails.mjs). */
+export const AUTH_MAIL = "/account/auth-mail";
 /** A checkout's body: names only, never a price (B2). The language and the terms are those the buyer reads. */
 const ORDER = { plan: ["plus", "pro"], interval: ["month", "year"], locale: LANGUAGES, terms: Object.keys(TERMS) };
 const isOf = (keys, value) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => ORDER[key].includes(value[key]));
@@ -95,6 +99,8 @@ const CODES = {
   KEYS_LIMIT: [409, false, "Nombre maximal de clés atteint : supprimez-en une."],
   DELETION_UNAVAILABLE: [503, false, "La suppression du compte n'est pas encore disponible."],
   IDENTITY_DELETE_FAILED: [502, true, "Vos données Agonetic sont effacées ; la suppression de l'identifiant de connexion a échoué. Réessayez."],
+  MAIL_UNAVAILABLE: [503, true, "L'e-mail n'est pas parti. Réessayez."],
+  MAIL_REFUSED: [422, false, "L'e-mail ne peut pas partir."],
   STORE_UNAVAILABLE: [503, true, "Comptes momentanément indisponibles."],
   NOT_CONFIGURED: [503, false, "Comptes non configurés."],
   INTERNAL: [500, false, "Erreur interne."],
@@ -120,9 +126,9 @@ function failure(code, headers = {}, { message, path, retry, extra } = {}) {
 /**
  * `verifier`: createSessionVerifier; `origins`: the site origins allowed by CORS; `keyring`: the
  * pass keys (pass.mjs); `store`: createStoreClient; `neon`: { deleteUser } or null (deletion
- * then fails closed); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `clock`: whole seconds; `log`: one line per request.
+ * then fails closed); `billing`: the payment provider (stripe.mjs) or null (payments not open: section 13); `authMails`: createAuthMails, or null (no such route); `clock`: whole seconds; `log`: one line per request.
  */
-export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
+export function createFront({ verifier, origins, keyring, store, neon = null, billing = null, authMails = null, clock = () => Math.floor(Date.now() / 1000), log = () => {} }) {
   const allowed = new Set(origins);
 
   /** The provider's page, or a refusal that says nothing of its error (B5). */
@@ -244,6 +250,15 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     }
   }
 
+  /** Neon's call: a 5xx has it sent again at once, twice at most. */
+  async function authMail(event, headers, note) {
+    const raw = bytesOf(event);
+    if (raw.length > MAX_EVENT) return failure("BODY_TOO_LARGE");
+    const { code, reason } = await authMails({ raw, headers });
+    note.reason = reason;
+    return code ? failure(code) : reply(200, { received: true });
+  }
+
   async function serve(event, note) {
     const method = event?.requestContext?.http?.method,
       path = event?.rawPath;
@@ -253,6 +268,10 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     if (path === WEBHOOK && method === "POST") {
       note.route = path;
       return webhook(event, headers, note);
+    }
+    if (path === AUTH_MAIL && method === "POST" && authMails) {
+      note.route = path;
+      return authMail(event, headers, note);
     }
     if (!Object.hasOwn(ROUTES, path)) return failure("NOT_FOUND");
     note.route = path;
@@ -373,7 +392,7 @@ export function keyringOf(env) {
 /**
  * The front from its environment (the Lambda entry). A missing or invalid setting makes every
  * request answer 503 NOT_CONFIGURED, and the cold start logs the names of the faulty settings
- * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, clock, log } for tests.
+ * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, mailFetch, clock, log } for tests.
  */
 export function createFrontFromEnv(env, deps = {}) {
   const log = deps.log ?? (() => {});
@@ -407,6 +426,16 @@ export function createFrontFromEnv(env, deps = {}) {
   } catch (error) {
     log(JSON.stringify({ configuration: "payments closed", problem: error.message }));
   }
+  // The sign-in e-mails close alone too, and without them each call of Neon's is a loss.
+  let mailer = null;
+  try {
+    mailer = mailerFromEnv(env, { log, ...(deps.mailFetch && { fetch: deps.mailFetch }) });
+    if (!mailer) log(JSON.stringify({ configuration: "no Resend key: POST /account/auth-mail answers 503 MAIL_UNAVAILABLE" }));
+  } catch (error) {
+    log(JSON.stringify({ configuration: "sign-in e-mails closed", problem: error.message }));
+  }
+  const clock = deps.clock ?? (() => Math.floor(Date.now() / 1000));
+  const authMails = createAuthMails({ verifier, mailer, site: siteOf(env), clock, log });
   if (!neon) log(JSON.stringify({ configuration: "no Neon API key: DELETE /account answers 503 DELETION_UNAVAILABLE" }));
-  return createFront({ verifier, origins, keyring, store, neon, billing, ...(deps.clock && { clock: deps.clock }), log });
+  return createFront({ verifier, origins, keyring, store, neon, billing, authMails, clock, log });
 }

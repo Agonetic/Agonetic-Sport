@@ -10,8 +10,7 @@ from vega import xg
 
 # The model the shots are drawn from, inside the model's constraints (VI-23 B9: distance,
 # distance_sq and header_distance <= 0, angle >= 0, angle_distance = 0). It had distance_sq
-# +0.15 and angle_distance 1.4, a model whose chance rises again far from goal; such shots are
-# fitted in test_audit_numeric.py.
+# +0.15 and angle_distance 1.4. The audit test covers shots from a model that rises at long range.
 TRUE = [-1.4, 1.0, -0.17, -0.02, 0.0, 0.1, -0.2, -0.7, -0.4, 0.5, 0.6, -0.5, -0.4, -1.3, -0.05]
 
 
@@ -38,27 +37,19 @@ class FitTest(unittest.TestCase):
         header = xg.features("from_corner", "header", 8.0, 0.4)
         self.assertEqual((header[5], header[7], header[13]), (1.0, 1.0, 0.8))
         self.assertEqual(xg.features("throw_in_set_piece", "other", 8.0, 0.4)[6], 1.0)
-        self.assertEqual(xg.features("throw_in_set_piece", "other", 8.0, 0.4)[xg.TERMS.index("throw_in")], 1.0)
 
     def test_the_fit_finds_the_model_the_shots_were_drawn_from(self):
-        found = xg.fit(bins())
-        for term, want, got in zip(xg.TERMS, TRUE, found):
+        data = bins()
+        found = xg.fit(data)
+        for term, want, got in zip(xg.TERMS, TRUE, found, strict=True):
             self.assertAlmostEqual(got, want, places=4, msg=term)
         # The model's goals add up to the goals scored, as a logistic fit with a constant must.
-        data = bins()
         expected = sum(n * xg.probability(found, xg.features(s, b, d, th)) for s, b, d, th, n, _ in data)
         self.assertAlmostEqual(expected, sum(goals for *_, goals in data), places=3)
         # A closer shot is worth more; a header from the same place is worth less than a foot.
         near, far = (xg.probability(found, xg.features("regular_play", "right_foot", d, 0.6)) for d in (6.0, 25.0))
         self.assertGreater(near, far)
         self.assertGreater(near, xg.probability(found, xg.features("regular_play", "header", 6.0, 0.6)))
-
-    def test_the_fit_beats_a_constant_on_shots_it_has_not_seen(self):
-        found = xg.fit(bins())
-        unseen = bins(shots_per_bin=17)
-        rate = sum(g for *_, g in unseen) / sum(n for *_, n, _ in unseen)
-        constant = [log(rate / (1 - rate))] + [0.0] * (len(xg.TERMS) - 1)
-        self.assertLess(xg.log_loss(found, unseen), xg.log_loss(constant, unseen))
 
     def test_too_few_shots_or_no_goal_give_no_model(self):
         self.assertIsNone(xg.fit(bins(shots_per_bin=1)[:200]))

@@ -121,14 +121,6 @@ test("FM-W2.1: crestTarget resolves CloudFront direct URL + /api/crest fallback 
   ]) {
     assert.equal(crestTarget(bad), null, String(bad));
   }
-
-  const hookSrc = readFrontend("src/hooks/useCrestColours.js");
-  assert.match(hookSrc, /crest-loader\.js/, "useCrestColours must delegate to crest-loader.js");
-  assert.doesNotMatch(
-    hookSrc,
-    /["']\/api\/crest["']\s*\+/,
-    "useCrestColours must not unconditionally rewrite CloudFront URLs to /api/crest",
-  );
 });
 
 test("FM-W2.1: direct CloudFront CORS image sets crossOrigin before src and makes zero /api/crest or fetch calls", async () => {
@@ -682,6 +674,7 @@ test("FM-W2.9: proxy.js routes default-state vega.home.v1 and Header Logo focus=
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
     "./src/services/view-pages.js": await import("../dashboard/frontend/src/services/view-pages.js"),
   });
 

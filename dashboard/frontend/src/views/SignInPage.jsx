@@ -14,6 +14,8 @@ import Boundary from "../components/Boundary.jsx";
 import ConsentSettingsLink from "../components/ConsentSettingsLink.jsx";
 import LanguagePicker from "../components/LanguagePicker.jsx";
 import { useAccount } from "../hooks/useAccount.js";
+import { useAfterReturn } from "../hooks/useAfterReturn.js";
+import { useFieldInSight } from "../hooks/useFieldInSight.js";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { authClient } from "../services/auth-client.js";
 import { expectSession, sessionChanged } from "../services/account-state.js";
@@ -45,6 +47,8 @@ const view = (name) =>
   );
 const SignInScene = view("SignInScene");
 const ClubChoice = view("ClubChoice");
+/** The form comes under the stage (account.css). */
+const STACKED = "(max-width: 820px)";
 /** The shortest password an account takes. */
 const PASSWORD_LENGTH = 8;
 
@@ -84,6 +88,8 @@ function SignInSteps({ params }) {
   const [fromGoogle, setFromGoogle] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  // Back from Google's page without signing in.
+  useAfterReturn(() => setBusy(false));
   const [wait, setWait] = useState(0);
   // Neon does not say that an address already has an account, and sends it no code: said once one was asked for.
   const [isCreated, setCreated] = useState(false);
@@ -97,6 +103,8 @@ function SignInSteps({ params }) {
     if (club && !followed) research?.toggleFavorite(club);
   };
   const form = useRef(null);
+  const title = useRef(null);
+  useFieldInSight(form);
   const mounted = useRef(false);
   // The refusal that ended the code: Neon answers « wrong code » to anything typed after it (R4).
   const ended = useRef(null);
@@ -147,6 +155,11 @@ function SignInSteps({ params }) {
   useEffect(() => {
     if (!mounted.current) {
       mounted.current = true;
+      return;
+    }
+    // On a phone the clubs come first: the keyboard would open by itself and push them off the screen.
+    if (mode === "sign-up" && window.matchMedia(STACKED).matches) {
+      title.current?.focus({ preventScroll: true });
       return;
     }
     const fields = [...(form.current?.querySelectorAll("input") ?? [])];
@@ -364,7 +377,9 @@ function SignInSteps({ params }) {
                 {t("signin.signInAction")}
               </button>
             )}
-            <h1 className="signin-title">{step.title}</h1>
+            <h1 className="signin-title" ref={title} tabIndex={-1}>
+              {step.title}
+            </h1>
             {!signUp && (
               <button
                 type="button"
@@ -442,7 +457,11 @@ function SignInSteps({ params }) {
                   maxLength={64}
                   required
                   value={code}
-                  onChange={(e) => setCode(cleanCode(e.target.value))}
+                  onChange={(e) => {
+                    setCode(cleanCode(e.target.value));
+                    // The refusal was the last code's, unless no other can pass (R4).
+                    if (!ended.current) setError("");
+                  }}
                   aria-invalid={error && !fromGoogle ? true : undefined}
                 />
                 {cells.map((digit, index) => (
@@ -572,8 +591,16 @@ function SignInSteps({ params }) {
 
 function SignInFrame({ next, label, mode, club, onClub, children }) {
   const { t } = useI18n();
-  const [ready, setReady] = useState(false);
-  useEffect(() => setReady(true), []);
+  const [stacked, setStacked] = useState(null);
+  useEffect(() => {
+    const phone = window.matchMedia(STACKED);
+    const read = () => setStacked(phone.matches);
+    read();
+    phone.addEventListener("change", read);
+    return () => phone.removeEventListener("change", read);
+  }, []);
+  // Null until the page's code runs: the scene comes after the form. On a phone only the clubs to choose from do.
+  const scene = stacked === false || (stacked && mode === "sign-up");
   return (
     <main className="signin" id="main" data-mode={mode}>
       <section className="signin-stage" aria-label={t("signin.scene")}>
@@ -585,8 +612,8 @@ function SignInFrame({ next, label, mode, club, onClub, children }) {
         >
           <AgoneticLogo width={150} height={33} />
         </Link>
-        {ready && (
-          <Boundary>
+        {scene && (
+          <Boundary fallback={<i className="scene-none" hidden />}>
             <Suspense fallback={null}>
               <style href="vega-signin-scene" precedence="signin">
                 {sceneStyles}
@@ -687,6 +714,8 @@ function PasswordRecovery() {
   const { t } = useI18n();
   const account = useAccount();
   const token = useRef(null);
+  const form = useRef(null);
+  useFieldInSight(form);
   const [status, setStatus] = useState("loading");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -779,7 +808,7 @@ function PasswordRecovery() {
           </a>
         </>
       ) : status === "loading" ? null : (
-        <form className="signin-form" onSubmit={submit}>
+        <form className="signin-form" onSubmit={submit} ref={form}>
           <div className="signin-box">
             <div className="signin-field">
               <div className="signin-password-row">

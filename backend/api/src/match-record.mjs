@@ -23,9 +23,11 @@ const SHOT_FIELDS = `'id',x.id,'playerId',x.player_public_id,'playerName',x.play
 // `scoring`: each side's own goals for and penalty attempts (132, api.match_scoring), for the reads
 // a club profile ranks clubs with (actors.mjs); a record read without it carries neither field.
 // `goals`: the match's goal events, which its record keeps when it has no shot (assembleMatch).
-export const matchRecordColumns = ({ shots = true, players = true, teamStats = true, scoring = false, goals = false, season = "f.season_id" } = {}) => `row_to_json(f) AS fixture,
+// `outcome`: what the match's chances were worth (outcomeColumn), for the reads that add up a club's expected points.
+export const matchRecordColumns = ({ shots = true, players = true, teamStats = true, scoring = false, goals = false, outcome = false, season = "f.season_id" } = {}) => `row_to_json(f) AS fixture,
  ${scoring ? `${scoringColumn(season, "f.match_id")},` : ""}
  ${goals ? `${goalsColumn(season)},` : ""}
+ ${outcome ? `${outcomeColumn(season)},` : ""}
  (SELECT json_agg(s ORDER BY s.side DESC) FROM api.match_sides s WHERE s.season_id=${season} AND s.match_id=f.match_id) sides,
  ${teamStats ? `(SELECT to_json(t) FROM api.match_team_sides t WHERE t.season_id=${season} AND t.match_id=f.match_id AND t.team_id=f.home_internal_id AND t.period='all')` : "NULL::json"} home_stats,
  ${teamStats ? `(SELECT to_json(t) FROM api.match_team_sides t WHERE t.season_id=${season} AND t.match_id=f.match_id AND t.team_id=f.away_internal_id AND t.period='all')` : "NULL::json"} away_stats,
@@ -50,6 +52,13 @@ const goalsColumn = (season) =>
 export const scoringColumn = (season, match) =>
   `(SELECT row_to_json(v) FROM api.match_scoring v WHERE v.season_id=${season} AND v.match_id=${match}) scoring`;
 
+/** The SQL column of a played match's expected result: the chances of a home win, a draw and an away win, counted shot by
+ * shot (259, agg.match_xpts_v3), as the base counts a club's season. NULL without the two sides' xG. The away side's are
+ * the same three read backwards: the law runs once per match. */
+export const outcomeColumn = (season) =>
+  `(SELECT json_build_array(round(o.p_win::numeric,4),round(o.p_draw::numeric,4),round(o.p_loss::numeric,4)) FROM api.match_xpts o
+   WHERE f.status='finished' AND o.season_id=${season} AND o.match_id=f.match_id AND o.team_id=f.home_internal_id AND o.p_win IS NOT NULL) outcome`;
+
 /** A side's scoring (VI-23 stage 8, FAILURE_MODES §17.2): `ownGoalsFor`, the opponent's own goals in
  * its score, and `penaltyAttempts`; null when not established, 0 when established none. */
 export function sideScoring(scoring, name) {
@@ -60,7 +69,7 @@ const strip = (row) => (row ? Object.fromEntries(Object.entries(row).filter(([k]
 
 /** The legacy match object, or null when the match's details are not collected
  * (`allowPending`: the record of a scored match whose details are still coming). */
-export function assembleMatch(r, { statKeys, allowPending = false } = {}) {
+export function assembleMatch(r, { allowPending = false } = {}) {
   const f = r?.fixture;
   const state = r?.state || {};
   if (!f || (!state.detail_collected && !allowPending)) return null;
@@ -82,14 +91,13 @@ export function assembleMatch(r, { statKeys, allowPending = false } = {}) {
     shots: r.shots || [],
     // The goals of a match without a shot, for its states of play (docs/calculs/09-audit-2026-11/FAILURE_MODES.md, 94).
     ...(r.goals && !r.shots?.length ? { goals: r.goals } : {}),
-    stats: teamStats(strip(r.home_stats), strip(r.away_stats), statKeys),
+    ...(r.outcome ? { outcome: r.outcome } : {}),
+    stats: teamStats(strip(r.home_stats), strip(r.away_stats)),
     coverage: {
       players: Boolean(state.player_stats_ok) && n.listed > 0, playerStats: n.played > 0, grades: n.graded > 0,
       xg: n.xg > 0, xa: n.xa > 0, shots: Boolean(state.shots_ok), teamStatsReliable: Boolean(state.team_stats_ok),
       listedPlayers: n.listed ?? 0, playedPlayers: n.played ?? 0, gradedPlayers: n.graded ?? 0, xgPlayers: n.xg ?? 0, xaPlayers: n.xa ?? 0,
     },
-    warnings: [],
-    warningCodes: [],
     detailCollected: Boolean(state.detail_collected),
     players: n.ids || [],
   };

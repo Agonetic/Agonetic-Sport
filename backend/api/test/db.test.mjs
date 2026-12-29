@@ -4,7 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
-import { PLANNER_SETTINGS, createReader } from "../src/db.mjs";
+import net from "node:net";
+import { createReader } from "../src/db.mjs";
+import { seasonPlan } from "../src/publication.mjs";
 import { gate, lose, standIn, until } from "./pg-stand-in.mjs";
 
 /** A pool that answers each statement with the next outcome of a list. */
@@ -48,7 +50,6 @@ test("connections are kept six minutes in the pool and an idle one that closes e
   assert.equal(state.options.max, 4);
   assert.match(state.options.options, /default_transaction_read_only=on .*-c role=vega_read$/);
   // pg emits "error" on the pool for an idle client that failed: it has a listener.
-  assert.equal(typeof state.listeners.error, "function");
   assert.doesNotThrow(() => state.listeners.error(lost("ECONNRESET")));
 });
 
@@ -79,47 +80,63 @@ test("once only, and never a statement the base refused", async () => {
 });
 
 test("a statement with planner settings of its own runs alone in a transaction that sets them", async () => {
-  const { Pool, state } = fakePool([[], [], [{ n: 1 }], []]);
+  const { Pool, state } = fakePool([[], [], [], [{ n: 1 }], [], [{ n: 2 }]]);
   const reader = createReader("postgresql://reader@localhost/base", { Pool });
-  assert.deepEqual(await reader.read("SELECT $1::int AS n", [1], { plan: ["hashJoins"] }), [{ n: 1 }]);
-  assert.deepEqual(state.sent, [["BEGIN"], ["SET LOCAL enable_nestloop = off"], ["SELECT $1::int AS n", [1]], ["COMMIT"]]);
-  assert.deepEqual(state.released, [null]);
+  // A text search gets 3 s for its own statement, below the session's 8 s (backend/AGENTS.md A3).
+  assert.match(state.options.options, /-c statement_timeout=8000 /);
+  const plan = ["hashJoins", "searchTimeout"];
+  assert.deepEqual(await reader.read("SELECT $1::int AS n", [1], { plan }), [{ n: 1 }]);
+  assert.deepEqual(await reader.read("SELECT 2 AS n", [], { plan: [] }), [{ n: 2 }]);
   // The settings have names: nothing else reaches the base.
-  assert.deepEqual(Object.keys(PLANNER_SETTINGS), ["hashJoins", "searchTimeout"]);
   await assert.rejects(reader.read("SELECT 1", [], { plan: ["enable_seqscan = off"] }), /unknown planner setting/);
-  assert.equal(state.sent.length, 4);
-  // Without any, the statement is sent as before.
-  const plain = fakePool([[{ n: 2 }]]);
-  assert.deepEqual(await createReader("postgresql://reader@localhost/base", { Pool: plain.Pool }).read("SELECT 2 AS n", [], { plan: [] }), [{ n: 2 }]);
-  assert.deepEqual(plain.state.sent, [["SELECT 2 AS n", []]]);
+  assert.deepEqual(state.sent, [
+    ["BEGIN"],
+    ["SET LOCAL enable_nestloop = off"],
+    ["SET LOCAL statement_timeout = 3000"],
+    ["SELECT $1::int AS n", [1]],
+    ["COMMIT"],
+    ["SELECT 2 AS n", []],
+  ]);
+  assert.deepEqual(state.released, [null, null]);
 });
 
-// A search by text (`q` on /api/fixtures, security review of 23 November 2026): 3 s, not the session's 8, for its own
-// transaction alone. Lower only: backend/AGENTS.md A3 forbids raising the read API's timeout.
-test("a search's shorter statement timeout is set for its own transaction alone", async () => {
-  const { Pool, state } = fakePool([[], [], [{ n: 1 }], [], [{ n: 2 }]]);
+// A season over every competition (publication.mjs, seasonPlan): both settings, for its own transaction alone.
+test("a whole season's reads are grouped and its sorts kept in memory for its own transaction alone", async () => {
+  const { Pool, state } = fakePool([[], [], [], [{ n: 1 }], [], [{ n: 2 }]]);
   const reader = createReader("postgresql://reader@localhost/base", { Pool });
-  assert.match(state.options.options, /-c statement_timeout=8000 /);
-  assert.deepEqual(await reader.read("SELECT 1 AS n", [], { plan: ["searchTimeout"] }), [{ n: 1 }]);
-  assert.deepEqual(state.sent, [["BEGIN"], ["SET LOCAL statement_timeout = 3000"], ["SELECT 1 AS n", []], ["COMMIT"]]);
-  // The next statement is sent alone, under the session's 8 s: SET LOCAL ended with the transaction.
-  assert.deepEqual(await reader.read("SELECT 2 AS n"), [{ n: 2 }]);
+  assert.deepEqual(await reader.read("SELECT 1 AS n", [], seasonPlan({ leagueIds: null })), [{ n: 1 }]);
+  assert.deepEqual(state.sent.map(([sql]) => sql), ["BEGIN", "SET LOCAL random_page_cost = 4", "SET LOCAL work_mem = '16MB'", "SELECT 1 AS n", "COMMIT"]);
+  // Chosen leagues, or none of them: sent alone, as before.
+  assert.equal(seasonPlan({ leagueIds: [] }), undefined);
+  assert.deepEqual(await reader.read("SELECT 2 AS n", [], seasonPlan({ leagueIds: ["l_3FJFUl"] })), [{ n: 2 }]);
   assert.deepEqual(state.sent.at(-1), ["SELECT 2 AS n", []]);
-  assert.deepEqual(state.released, [null, null]);
 });
 
 test("a refused statement ends its transaction; a lost connection is not given back and the statement is sent once more", async () => {
   const refused = Object.assign(new Error("canceling statement due to statement timeout"), { severity: "ERROR", code: "57014" });
   let { Pool, state } = fakePool([[], [], refused, []]);
   await assert.rejects(createReader("postgresql://reader@localhost/base", { Pool }).read("SELECT 1", [], { plan: ["hashJoins"] }), refused);
-  assert.deepEqual(state.sent.map(([sql]) => sql), ["BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1", "ROLLBACK"]);
+  // The COMMIT left with the statement: the base rolls a failed transaction back on it (matches.test.mjs, on PostgreSQL).
+  assert.deepEqual(state.sent.map(([sql]) => sql), ["BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1", "COMMIT"]);
   assert.deepEqual(state.released, [null]);
   // The connection closes under the statement: it is dropped, and all is sent again on another.
   const closed = lost("ECONNRESET");
   ({ Pool, state } = fakePool([[], [], closed, closed, [], [], [{ n: 1 }], []]));
   assert.deepEqual(await createReader("postgresql://reader@localhost/base", { Pool }).read("SELECT 1 AS n", [], { plan: ["hashJoins"] }), [{ n: 1 }]);
-  assert.deepEqual(state.sent.map(([sql]) => sql), ["BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1 AS n", "ROLLBACK", "BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1 AS n", "COMMIT"]);
+  assert.deepEqual(state.sent.map(([sql]) => sql), ["BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1 AS n", "COMMIT", "BEGIN", "SET LOCAL enable_nestloop = off", "SELECT 1 AS n", "COMMIT"]);
   assert.deepEqual(state.released, [closed, null]);
+});
+
+// A cancel that lands on the COMMIT itself (26 December 2026, on PostgreSQL: 10 times in 44,000 statements cancelled without
+// pause): the transaction stays open and failed, and the next request of the connection was refused for it (25P02).
+test("a COMMIT the base refuses leaves no open transaction to the next statement: its connection is dropped", async () => {
+  const cancelled = Object.assign(new Error("canceling statement due to user request"), { severity: "ERROR", code: "57014" });
+  const { Pool, state } = fakePool([[], [], [{ n: 1 }], cancelled, [{ n: 2 }]]);
+  const reader = createReader("postgresql://reader@localhost/base", { Pool });
+  await assert.rejects(reader.read("SELECT 1 AS n", [], { plan: ["writtenJoins"] }), cancelled);
+  assert.deepEqual(state.released, [cancelled]);
+  assert.deepEqual(await reader.read("SELECT 2 AS n"), [{ n: 2 }]);
+  assert.deepEqual(state.released, [cancelled, null]);
 });
 
 // Incident of 20 November 2026 (VI-33): a copy of the function that sleeps keeps its
@@ -141,8 +158,10 @@ test("the base closes a session left idle, when asked to; a statement that found
   ({ Pool, state } = fakePool([idle, [{ n: 1 }]]));
   assert.deepEqual(await createReader("postgresql://reader@localhost/base", { Pool }).read("SELECT 1 AS n"), [{ n: 1 }]);
   assert.equal(state.sent.length, 2);
-  // In a transaction of its own, the closed session is not given back to the pool.
-  ({ Pool, state } = fakePool([idle, [], [], [], [{ n: 1 }], []]));
+  // In a transaction of its own, the closed session is not given back to the pool: what was sent behind its BEGIN fails
+  // with the connection, and the base's word is the one that counts.
+  const closed = new Error("Connection terminated unexpectedly");
+  ({ Pool, state } = fakePool([idle, closed, closed, closed, [], [], [{ n: 1 }], []]));
   assert.deepEqual(await createReader("postgresql://reader@localhost/base", { Pool }).read("SELECT 1 AS n", [], { plan: ["hashJoins"] }), [{ n: 1 }]);
   assert.deepEqual(state.released, [idle, null]);
   // A login out of connections (53300) is the base refusing: asking again at once would
@@ -245,8 +264,8 @@ test("GH140-h, i: a connection lost under a statement while another waits: heard
     assert.deepEqual([a, b], [[true, false], []], plan.join() || "ordinary");
     const statements = plan.length ? [...PLANNED, "SELECT 'a'"] : ["SELECT 'a'"];
     assert.deepEqual(base.sent, [...statements.map((sql) => [1, sql]), ...(plan.length ? [...statements, "COMMIT"] : statements).map((sql) => [2, sql]), [2, "SELECT 'b'"]]);
-    // The planned statement's ROLLBACK was tried on the dead connection, which refused it before the base.
-    assert.deepEqual(base.unsent, plan.length ? [[1, "ROLLBACK"]] : []);
+    // The planned statement's COMMIT waited behind it on the dead connection; nothing was tried on that one afterwards.
+    assert.deepEqual(base.unsent, []);
     assert.deepEqual(base.clients.map((c) => c.ended), [1, 0], "the dead connection dropped once");
   }
 });
@@ -271,4 +290,64 @@ test("GH140-k: a count that throws takes no statement with it", async (t) => {
   assert.deepEqual(await reader.read("SELECT 2", [], { opened: broken }), [{ n: 1 }]);
   // Both on the one connection, given back after each.
   assert.deepEqual(base.sent, [...PLANNED, "SELECT 1", "COMMIT", "SELECT 2"].map((sql) => [1, sql]));
+});
+
+/** A base that says nothing from some point on: to the connection itself, or to the statements after it. */
+async function silentBase(t, { connects }) {
+  const base = { connections: 0, statements: 0 }, sockets = new Set();
+  const server = net.createServer((socket) => {
+    base.connections++;
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      if (!connects) return;
+      socket.on("data", () => base.statements++);
+      // AuthenticationOk, ReadyForQuery.
+      socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  return { base, url: `postgresql://reader@127.0.0.1:${server.address().port}/base` };
+}
+
+test("a base that never opens the connection is waited for as long as a statement, once", async (t) => {
+  const { base, url } = await silentBase(t, { connects: false });
+  const reader = createReader(url, { max: 1, timeoutMs: 200 });
+  t.after(() => reader.end());
+  const started = performance.now();
+  await assert.rejects(reader.read("SELECT 1"), /timeout expired/);
+  const waited = performance.now() - started;
+  assert.ok(waited >= 190 && waited < 1500, `${waited} ms`);
+  assert.equal(base.connections, 1);
+});
+
+test("a connection that went silent is waited for 2 s past the base's own limit, then dropped", async (t) => {
+  for (const plan of [[], ["hashJoins"]]) {
+    const { base, url } = await silentBase(t, { connects: true });
+    const reader = createReader(url, { max: 1, timeoutMs: 100 });
+    t.after(() => reader.end());
+    const started = performance.now();
+    await assert.rejects(reader.read("SELECT 1", [], { plan }), /Query read timeout/);
+    const waited = performance.now() - started;
+    assert.ok(waited >= 2050 && waited < 4000, `${waited} ms`);
+    // Not sent again: the base may still be running it.
+    assert.equal(base.connections, 1);
+    // The next statement asks for a connection of its own.
+    await assert.rejects(reader.read("SELECT 2"), /Query read timeout/);
+    assert.equal(base.connections, 2);
+  }
+});
+
+test("a statement waiting for its turn behind a long one is not cut", async (t) => {
+  const held = gate();
+  const { Pool } = standIn(async (sql) => (sql === "SELECT 1" && (await held), [{ sql }]));
+  const reader = createReader("postgresql://reader@localhost/base", { Pool, max: 1, timeoutMs: 20 });
+  t.after(() => reader.end());
+  const both = Promise.all([reader.read("SELECT 1"), reader.read("SELECT 2")]);
+  setTimeout(held.open, 200);
+  assert.deepEqual(await both, [[{ sql: "SELECT 1" }], [{ sql: "SELECT 2" }]]);
 });

@@ -10,114 +10,6 @@ Computes and persists two edition-scoped aggregate tables read by api.match_prev
   when uncollected; never mixed with Opta chain_xg).
 """
 
-SLOTS = ("LW", "CF", "RW", "CAM", "CDM", "CM", "LB", "CB", "RB")
-
-
-def slot_of_position(pos, formation=None, top_pos=None):
-    """Map an Opta/PitchAPI position_id into one of the 9 tactical slots, or None.
-
-    Mirrors core.tactical_slot(smallint, text, smallint) in 221_match_preview_insights.sql
-    and aligns with vega.power.role_of().
-    """
-    if pos is None or pos <= 3 or pos == 11:
-        return None
-    row = pos // 10
-    place = pos % 10
-    digits = "".join(ch for ch in (formation or "") if ch.isdigit())
-    back_three = len(digits) >= 3 and digits[0] == "3"
-    front_four = len(digits) >= 3 and digits[-1] == "4"
-
-    if row == 3:
-        if place in (1, 2):
-            return "LB"
-        if place in (8, 9):
-            return "RB"
-        return "CB"
-    if row == 4:
-        if place <= 4:
-            return "LB"
-        if place >= 6:
-            return "RB"
-        return "CB"
-    if row == 5:
-        if place in (1, 2):
-            return "LB"
-        if place in (8, 9):
-            return "RB"
-        return "CDM"
-    if row == 6:
-        if place in (1, 2):
-            return "LB" if back_three else "LW"
-        if place in (8, 9):
-            return "RB" if back_three else "RW"
-        if place in (3, 7):
-            return "CM"
-        return "CDM"
-    if row == 7:
-        if place in (1, 2):
-            return "LB" if back_three else "LW"
-        if place in (8, 9):
-            return "RB" if back_three else "RW"
-        return "CM"
-    if row == 8:
-        if place in (1, 2):
-            return "LB" if back_three else "LW"
-        if place in (8, 9):
-            return "RB" if back_three else "RW"
-        return "CAM"
-    if row == 9:
-        if place in (1, 2, 3):
-            return "LW"
-        if place in (7, 8, 9):
-            return "RW"
-        return "CF" if ((top_pos if top_pos is not None else 100) // 10) <= 9 else "CAM"
-    if row in (10, 11):
-        if place in (1, 2):
-            return "LW"
-        if place in (8, 9):
-            return "RW"
-        if place == 3:
-            return "CF" if front_four else "LW"
-        if place == 7:
-            return "CF" if front_four else "RW"
-        return "CF"
-    return None
-
-
-def channel_of_y(y, max_y=100.0):
-    """Classify pitch y into 'right', 'centre', or 'left' (Agonetic orientation: y=0 right, y=max left)."""
-    if y is None or max_y is None or max_y <= 0:
-        return None
-    ratio = float(y) / float(max_y)
-    if ratio < (1.0 / 3.0):
-        return "right"
-    if ratio < (2.0 / 3.0):
-        return "centre"
-    return "left"
-
-
-def final_third_channels_from_heatmap(cells):
-    """Compute final-third (left, centre, right) action totals from a 16x12 PitchAPI cell array."""
-    if not cells or len(cells) != 192:
-        return (0.0, 0.0, 0.0)
-    left = centre = right = 0.0
-    for idx, val in enumerate(cells):
-        if not val:
-            continue
-        col = idx % 16
-        if col < 10:
-            continue
-        weight = val / 3.0 if col == 10 else float(val)
-        row = idx // 16
-        if row <= 3:
-            right += weight
-        elif row <= 7:
-            centre += weight
-        else:
-            left += weight
-    return (left, centre, right)
-
-
 ATTACKING_ZONES_SQL = """
 WITH picked_matches AS MATERIALIZED (
   SELECT m.id AS match_id, m.home_team_id, m.away_team_id
@@ -291,7 +183,7 @@ picked_lineups AS MATERIALIZED (
     AND l.match_id = ANY(ARRAY(SELECT match_id FROM needed_opp_matches))
 ),
 picked_lp AS MATERIALIZED (
-  SELECT lp.match_id, lp.team_id, lp.player_id, lp.position_id
+  SELECT lp.match_id, lp.team_id, lp.player_id, lp.position_id, lp.pitch_y
   FROM core.lineup_players lp
   WHERE lp.season_id = %(sid)s
     AND lp.match_id = ANY(ARRAY(SELECT match_id FROM needed_opp_matches))
@@ -327,7 +219,7 @@ opp_sides AS MATERIALIZED (
 ),
 opp_stats AS MATERIALIZED (
   SELECT ps.match_id, ps.team_id, ps.player_id, ps.position_id, ps.goals, ps.assists, ps.xg, ps.xa,
-    lp.position_id AS lp_position_id, od.position, od.position_side, od.sub_position, pa.xt_total
+    nullif(lp.position_id, 0::smallint) AS lp_position_id, nullif(lp.pitch_y, 0) AS lp_pitch_y, od.position, od.position_side, od.sub_position, pa.xt_total
   FROM picked_pms ps
   LEFT JOIN picked_lp lp
     ON lp.match_id = ps.match_id AND lp.player_id = ps.player_id
@@ -345,7 +237,10 @@ opp_raw AS (
     ps.position AS od_position,
     ps.position_side AS od_side,
     ps.sub_position AS od_sub,
-    nullif(ps.lp_position_id, 0::smallint) AS lp_pos,
+    -- The provider's codes run from the right (32) to the left (38), Opta's from the left to the right, as the slots do.
+    -- A line-up holds either; the place, which only the provider gives, says which (1: the right).
+    CASE WHEN (ps.lp_position_id %% 10 < 5) = (ps.lp_pitch_y < 0.5) THEN ps.lp_position_id
+         ELSE (ps.lp_position_id / 10 * 10 + 10 - ps.lp_position_id %% 10)::smallint END AS lp_pos,
     nullif(ps.position_id, 0::smallint) AS ps_pos,
     tm.formation,
     tm.top_pos,

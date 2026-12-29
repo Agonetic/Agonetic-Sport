@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "D",
   "follow.lossShort": "L",
   "onboarding.pillar1Title": "Matches & probabilities",
-  "onboarding.pillar1Text":
-    "Shot-by-shot xG, lineups, pass networks and forecasts across 77+ competitions.",
+  "onboarding.pillar1Text": "Shot-by-shot xG, lineups and forecasts.",
   "onboarding.pillar2Title": "Players & Agonetic Score",
   "onboarding.pillar2Text":
-    "Role percentiles, Ballon d’Or race, comparisons and similar player profiles.",
+    "Role percentiles, Ballon d’Or race and comparisons.",
   "onboarding.pillar3Title": "Tailored to your favourites",
   "onboarding.pillar3Text":
     "Your clubs, players and leagues surface automatically across the site, synced to your account.",
@@ -122,10 +121,8 @@ export default {
     "This link is invalid or has expired. Request a new one.",
   "account.save": "Save",
   "account.exportFailed": "Export failed. Please try again.",
-  "account.deleteConfirmPrompt":
-    "Type {word} to delete the account and its preferences",
+  "account.deleteConfirmPrompt": "Type {word} to confirm",
   "account.deletePermanent": "Delete permanently",
-  "account.erased": "Your account is deleted.",
   "account.showMore_one": "Show 1 more",
   "account.showMore_other": "Show {count} more",
   "account.sync.failed": "Sync failed",
@@ -239,11 +236,11 @@ export default {
     "You keep access until {date}, and nothing will be charged after that.",
   "account.billing.banner.canceling.copy":
     "You keep access until the end of the period you paid for.",
-  "account.billing.banner.past_due.title": "Payment declined",
+  "account.billing.banner.past_due.title": "Payment pending",
   "account.billing.banner.past_due.copy":
-    "Update your card with “Manage my subscription” to keep your plan.",
+    "If your bank asks for confirmation, follow the instructions in the email from Stripe. Otherwise, check your card under “Manage my subscription”.",
   "account.billing.banner.past_due.copyWithDate":
-    "Update your card with “Manage my subscription” to keep your plan.",
+    "If your bank asks for confirmation, follow the instructions in the email from Stripe. Otherwise, check your card under “Manage my subscription”.",
   "account.billing.ended": "Your subscription ended on {date}.",
   "account.billing.status.free": "Free",
   "account.billing.status.active": "Active",
@@ -264,7 +261,7 @@ export default {
   "account.notif.newsletterTitle": "Weekly digest",
   "account.notif.receiveMatchNoTeams": "Nothing. Follow a club to get these.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "Push is enabled but turned off on this device. Turn on device push above or enable email.",
+    "Push is enabled but turned off on this device. Turn on device push here or enable email.",
   "account.ai.comingSoon": "Coming soon",
   "account.ai.connectAction": "Connect",
   "account.fantasy.syncedSummary":
@@ -382,9 +379,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "XI average / round",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "Goal (G +10 · D +6 · M +5 · F +4)",
+  "fantasyClub.criteria.laligaGoal": "Goal (G/D +6 · M +5 · F +4)",
   "fantasyClub.criteria.assist": "Assist (+3)",
   "fantasyClub.criteria.saves3": "3 saves (+1)",
-  "fantasyClub.criteria.gradeBonus": "Grade bonus (+1 to +3)",
+  "fantasyClub.criteria.gradeBonus": "Grade bonus ≥ 6.7 (+0.4 to +2.2)",
   "fantasyClub.criteria.captain2x": "Captain ×2",
   "fantasyClub.criteria.mpgGrade": "Rating /10 (5.0 floor · MPG goal ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Real goal = +1 MPG goal",

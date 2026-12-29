@@ -43,7 +43,7 @@ const CARDS = Object.freeze({
     competition: "Compétition",
     venueDate: "Lieu / Date",
     vegaAnalysis: "Analyse Agonetic",
-    dataAsOf: "{n}/6 · données au {date}",
+    dataAsOf: "{n}/{count} · données au {date}",
     reportTitles: {
       player: [
         "Le joueur",
@@ -105,7 +105,7 @@ const CARDS = Object.freeze({
     competition: "Competition",
     venueDate: "Venue / Date",
     vegaAnalysis: "Agonetic Analysis",
-    dataAsOf: "{n}/6 · data as of {date}",
+    dataAsOf: "{n}/{count} · data as of {date}",
     reportTitles: {
       player: [
         "The player",
@@ -159,7 +159,7 @@ const CARDS = Object.freeze({
     minPlayed: "{count} min jugados",
     powerRanking: "Power Ranking",
     vegaRanking: "Ranking Agonetic",
-    recordWdl: "Balance V-E-D",
+    recordWdl: "Balance G-E-P",
     goalsForAgainst: "Goles a favor / contra",
     allComps: "Todas las competiciones",
     xgLabel: "Goles esperados (xG)",
@@ -167,7 +167,7 @@ const CARDS = Object.freeze({
     competition: "Competición",
     venueDate: "Estadio / Fecha",
     vegaAnalysis: "Análisis Agonetic",
-    dataAsOf: "{n}/6 · datos al {date}",
+    dataAsOf: "{n}/{count} · datos al {date}",
     reportTitles: {
       player: [
         "El jugador",
@@ -229,7 +229,7 @@ const CARDS = Object.freeze({
     competition: "Wettbewerb",
     venueDate: "Stadion / Datum",
     vegaAnalysis: "Agonetic-Analyse",
-    dataAsOf: "{n}/6 · Stand {date}",
+    dataAsOf: "{n}/{count} · Stand {date}",
     reportTitles: {
       player: [
         "Der Spieler",
@@ -283,7 +283,7 @@ const CARDS = Object.freeze({
     minPlayed: "{count} min giocati",
     powerRanking: "Power Ranking",
     vegaRanking: "Ranking Agonetic",
-    recordWdl: "Bilancio V-P-S",
+    recordWdl: "Bilancio V-N-P",
     goalsForAgainst: "Gol fatti / subiti",
     allComps: "Tutte le competizioni",
     xgLabel: "Gol attesi (xG)",
@@ -291,7 +291,7 @@ const CARDS = Object.freeze({
     competition: "Competizione",
     venueDate: "Stadio / Data",
     vegaAnalysis: "Analisi Agonetic",
-    dataAsOf: "{n}/6 · dati al {date}",
+    dataAsOf: "{n}/{count} · dati al {date}",
     reportTitles: {
       player: [
         "Il giocatore",
@@ -353,7 +353,7 @@ const CARDS = Object.freeze({
     competition: "Competitie",
     venueDate: "Stadion / Datum",
     vegaAnalysis: "Agonetic-analyse",
-    dataAsOf: "{n}/6 · gegevens op {date}",
+    dataAsOf: "{n}/{count} · gegevens op {date}",
     reportTitles: {
       player: [
         "De speler",
@@ -415,7 +415,7 @@ const CARDS = Object.freeze({
     competition: "Competição",
     venueDate: "Estádio / Data",
     vegaAnalysis: "Análise Agonetic",
-    dataAsOf: "{n}/6 · dados em {date}",
+    dataAsOf: "{n}/{count} · dados em {date}",
     reportTitles: {
       player: [
         "O jogador",
@@ -465,7 +465,7 @@ const CARDS = Object.freeze({
     goals: "Голы",
     assists: "Голевые передачи",
     matchesShort: "{count} м.",
-    matchesLong: "{count} матчей",
+    matchesLong: "матчей: {count}",
     minPlayed: "{count} мин на поле",
     powerRanking: "Рейтинг силы",
     vegaRanking: "Рейтинг Agonetic",
@@ -477,7 +477,7 @@ const CARDS = Object.freeze({
     competition: "Турнир",
     venueDate: "Стадион / Дата",
     vegaAnalysis: "Анализ Agonetic",
-    dataAsOf: "{n}/6 · данные на {date}",
+    dataAsOf: "{n}/{count} · данные на {date}",
     reportTitles: {
       player: [
         "Игрок",
@@ -519,7 +519,7 @@ const EXTRA_COPY = Object.freeze({
     "{age} anni",
     "{age} jaar",
     "{age} anos",
-    "{age} лет",
+    "возраст: {age}",
   ],
   contractUntil: [
     "Sous contrat jusqu'en {year}",
@@ -612,25 +612,15 @@ const EXTRA_COPY = Object.freeze({
     "Finalizações (no alvo)",
     "Удары (в створ)",
   ],
-  rolePercentileSub: [
-    "Centile parmi les {count} joueurs classés à son poste",
-    "Percentile among {count} ranked players at this position",
-    "Percentil entre los {count} jugadores clasificados en su puesto",
-    "Perzentil unter {count} bewerteten Spielern auf dieser Position",
-    "Percentile tra i {count} giocatori classificati nel ruolo",
-    "Percentiel onder {count} spelers op deze positie",
-    "Percentil entre {count} jogadores ranqueados na posição",
-    "Перцентиль среди {count} игроков на этой позиции",
-  ],
-  percentileSuffix: [
-    "{ordinal} centile",
-    "{ordinal} percentile",
-    "percentil {value}",
-    "{ordinal} Perzentil",
-    "{value}° percentile",
-    "{value}e percentiel",
-    "percentil {value}",
-    "{value}-й перцентиль",
+  positionGapSub: [
+    "écart avec le joueur moyen du poste, en écarts-types",
+    "difference from the average player in this position, in standard deviations",
+    "diferencia con el jugador medio del puesto, en desviaciones estándar",
+    "Abweichung vom Durchschnittsspieler dieser Position, in Standardabweichungen",
+    "scarto dal giocatore medio del ruolo, in deviazioni standard",
+    "verschil met de gemiddelde speler op deze positie, in standaardafwijkingen",
+    "diferença para o jogador médio da posição, em desvios padrão",
+    "разница со средним игроком этой позиции, в стандартных отклонениях",
   ],
   profileUnavailable: [
     "Profil indisponible pour cette saison.",
@@ -643,14 +633,14 @@ const EXTRA_COPY = Object.freeze({
     "Профиль недоступен для этого сезона.",
   ],
   last10Sub: [
-    "Note Agonetic sur 100 de ses dix derniers matchs (50 = un match ordinaire à son poste)",
-    "Agonetic grade out of 100 over last ten matches (50 = average for the position)",
-    "Nota Agonetic sobre 100 en sus últimos diez partidos (50 = partido medio en su puesto)",
-    "Agonetic-Note von 100 aus den letzten zehn Spielen (50 = Durchschnitt auf der Position)",
-    "Voto Agonetic su 100 delle ultime dieci partite (50 = gara nella media del ruolo)",
-    "Agonetic-cijfer op 100 over de laatste tien wedstrijden (50 = gemiddeld voor de positie)",
-    "Nota Agonetic de 0 a 100 nos últimos dez jogos (50 = jogo médio na posição)",
-    "Оценка Agonetic из 100 за последние 10 матчей (50 = средний уровень на позиции)",
+    "Note Agonetic sur 10 de ses dix derniers matchs (5 = un match ordinaire à son poste)",
+    "Agonetic grade out of 10 over last ten matches (5 = average for the position)",
+    "Nota Agonetic sobre 10 en sus últimos diez partidos (5 = partido medio en su puesto)",
+    "Agonetic-Note von 10 aus den letzten zehn Spielen (5 = Durchschnitt auf der Position)",
+    "Voto Agonetic su 10 delle ultime dieci partite (5 = gara nella media del ruolo)",
+    "Agonetic-cijfer op 10 over de laatste tien wedstrijden (5 = gemiddeld voor de positie)",
+    "Nota Agonetic de 0 a 10 nos últimos dez jogos (5 = jogo médio na posição)",
+    "Оценка Agonetic из 10 за последние 10 матчей (5 = средний уровень на позиции)",
   ],
   noGradedSeason: [
     "Aucun match noté cette saison.",
@@ -733,8 +723,27 @@ const EXTRA_COPY = Object.freeze({
     "{count} fin.",
     "{count} уд.",
   ],
-  moneyM: ["M€", "M€", "M€", "Mio. €", "M€", "M€", "M€", "млн €"],
-  moneyK: ["k€", "k€", "k€", "Tsd. €", "k€", "k€", "k€", "тыс. €"],
+  // As on the page (« club.eurMillion », « club.eurThousand »).
+  moneyM: [
+    "{value} M€",
+    "€{value}M",
+    "{value} M€",
+    "{value} Mio. €",
+    "{value} Mln €",
+    "€{value} mln",
+    "€{value} mi",
+    "{value} млн €",
+  ],
+  moneyK: [
+    "{value} k€",
+    "€{value}K",
+    "{value} mil €",
+    "{value} Tsd. €",
+    "{value} mila €",
+    "€{value}k",
+    "€{value} mil",
+    "{value} тыс. €",
+  ],
   maxLabel: ["max", "max", "máx.", "Max.", "max", "max", "máx.", "макс."],
   clubLeagueRank: [
     "{rank} de {league} · {pts} pts",
@@ -1039,6 +1048,16 @@ const CARD_POSITIONS = Object.freeze({
     "Meia-atacante",
     "Атакующий полузащитник",
   ],
+  "milieu excentré": [
+    "Milieu excentré",
+    "Wide midfielder",
+    "Interior de banda",
+    "Äußerer Mittelfeldspieler",
+    "Esterno di centrocampo",
+    "Flankmiddenvelder",
+    "Meia pelos lados",
+    "Фланговый полузащитник",
+  ],
   "milieu central": [
     "Milieu central",
     "Central midfielder",
@@ -1251,24 +1270,15 @@ const CARD_POSITIONS = Object.freeze({
   ],
 });
 
+/** The phases of play, under the names of the player's page (« player.family » in the details packs). */
 const CARD_PHASES = Object.freeze({
-  finition: [
-    "Finition",
-    "Finishing",
-    "Definición",
-    "Abschluss",
-    "Finalizzazione",
-    "Afwerking",
-    "Finalização",
-    "Завершение",
-  ],
-  création: [
+  creation: [
     "Création",
     "Creation",
     "Creación",
-    "Kreation",
+    "Kreativität",
     "Creazione",
-    "Creatie",
+    "Creativiteit",
     "Criação",
     "Созидание",
   ],
@@ -1282,7 +1292,27 @@ const CARD_PHASES = Object.freeze({
     "Progressão",
     "Продвижение",
   ],
-  défense: [
+  finishing: [
+    "Finition",
+    "Finishing",
+    "Finalización",
+    "Abschluss",
+    "Finalizzazione",
+    "Afronding",
+    "Finalização",
+    "Завершение",
+  ],
+  retention: [
+    "Sécurité de balle",
+    "Ball security",
+    "Seguridad de balón",
+    "Ballsicherheit",
+    "Sicurezza palla",
+    "Balvastheid",
+    "Segurança de bola",
+    "Надёжность с мячом",
+  ],
+  defence: [
     "Défense",
     "Defending",
     "Defensa",
@@ -1291,136 +1321,6 @@ const CARD_PHASES = Object.freeze({
     "Verdediging",
     "Defesa",
     "Оборона",
-  ],
-  conservation: [
-    "Conservation",
-    "Ball retention",
-    "Conservación",
-    "Ballbehauptung",
-    "Conservazione",
-    "Balbehoud",
-    "Retenção de bola",
-    "Владение мячом",
-  ],
-  "sécurité de balle": [
-    "Sécurité de balle",
-    "Ball security",
-    "Seguridad de balón",
-    "Ballsicherheit",
-    "Sicurezza palla",
-    "Balvastheid",
-    "Segurança com a bola",
-    "Надёжность с мячом",
-  ],
-  passe: [
-    "Passe",
-    "Passing",
-    "Pase",
-    "Passspiel",
-    "Passaggi",
-    "Passing",
-    "Passe",
-    "Пасы",
-  ],
-  gardien: [
-    "Gardien",
-    "Goalkeeping",
-    "Portería",
-    "Torwartspiel",
-    "Portiere",
-    "Keepen",
-    "Goleiro",
-    "Игра вратаря",
-  ],
-  arrêts: [
-    "Arrêts",
-    "Shot-stopping",
-    "Paradas",
-    "Paraden",
-    "Parate",
-    "Reddingen",
-    "Defesas",
-    "Сейвы",
-  ],
-  "jeu aérien": [
-    "Jeu aérien",
-    "Aerial play",
-    "Juego aéreo",
-    "Kopfballspiel",
-    "Gioco aereo",
-    "Luchtduels",
-    "Jogo aéreo",
-    "Игра в воздухе",
-  ],
-  "appels en profondeur": [
-    "Appels en profondeur",
-    "Runs in behind",
-    "Desmarques en profundidad",
-    "Tiefenläufe",
-    "Attacco alla profondità",
-    "Diepgang",
-    "Movimentação em profundidade",
-    "Открывания за спину",
-  ],
-  relance: [
-    "Relance",
-    "Distribution",
-    "Salida de balón",
-    "Spieleröffnung",
-    "Impostazione",
-    "Spelhervatting",
-    "Reposição",
-    "Ввод мяча",
-  ],
-  construction: [
-    "Construction",
-    "Build-up",
-    "Construcción",
-    "Spielaufbau",
-    "Costruzione",
-    "Opbouw",
-    "Construção",
-    "Построение атак",
-  ],
-  percussion: [
-    "Percussion",
-    "Ball carrying",
-    "Desborde",
-    "Dribbling",
-    "Strappi",
-    "Dribbelen",
-    "Condução",
-    "Обыгрыш",
-  ],
-  "présence offensive": [
-    "Présence offensive",
-    "Box presence",
-    "Presencia ofensiva",
-    "Offensivpräsenz",
-    "Presenza offensiva",
-    "Aanvallende dreiging",
-    "Presença ofensiva",
-    "Активность в атаке",
-  ],
-  récupération: [
-    "Récupération",
-    "Ball recovery",
-    "Recuperación",
-    "Balleroberung",
-    "Recupero palla",
-    "Balverovering",
-    "Recuperação",
-    "Отбор и перехваты",
-  ],
-  "défense de surface": [
-    "Défense de surface",
-    "Box defending",
-    "Defensa de área",
-    "Strafraumverteidigung",
-    "Difesa d'area",
-    "Strafschopgebied",
-    "Defesa de área",
-    "Оборона в штрафной",
   ],
 });
 
@@ -1668,9 +1568,9 @@ const CARD_MATCH_STATS = Object.freeze({
 });
 
 const CARD_RESULT_LETTERS = Object.freeze({
-  V: ["V", "W", "V", "S", "V", "W", "V", "В"],
-  N: ["N", "D", "E", "U", "P", "G", "E", "Н"],
-  D: ["D", "L", "D", "N", "S", "V", "D", "П"],
+  V: ["V", "W", "G", "S", "V", "W", "V", "В"],
+  N: ["N", "D", "E", "U", "N", "G", "E", "Н"],
+  D: ["D", "L", "P", "N", "P", "V", "D", "П"],
 });
 
 const MERGED_CARDS = Object.freeze(
@@ -1705,11 +1605,8 @@ export function cardPosition(raw, lang = DEFAULT_LANGUAGE) {
   return entry ? entry[langIndex(lang)] : raw;
 }
 
-export function cardPhase(raw, lang = DEFAULT_LANGUAGE) {
-  if (!raw) return "";
-  const entry = CARD_PHASES[String(raw).trim().toLowerCase()];
-  return entry ? entry[langIndex(lang)] : raw;
-}
+export const cardPhase = (key, lang = DEFAULT_LANGUAGE) =>
+  CARD_PHASES[key][langIndex(lang)];
 
 export function cardMatchStat(raw, lang = DEFAULT_LANGUAGE) {
   if (!raw) return "";
@@ -1749,6 +1646,22 @@ export function cardDate(iso, lang = DEFAULT_LANGUAGE) {
   })
     .format(new Date(`${iso.slice(0, 10)}T00:00:00Z`))
     .replace(/[\u00a0\u2009\u202f]/g, " ");
+}
+
+/**
+ * What stands for the score of a match to come: its hour in Paris, the time zone of every page kept for all, or its
+ * day alone when the hour is not set (midnight UTC, services/match-nav.js).
+ */
+export function cardKickoff({ date, time }, lang = DEFAULT_LANGUAGE) {
+  const at = new Date(time || NaN);
+  if (Number.isNaN(at.getTime()) || /T00:00/.test(time))
+    return cardDate(date, lang);
+  const hour = new Intl.DateTimeFormat(localeOf(lang), {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Europe/Paris",
+  }).format(at);
+  return `${hour} (Paris)`.replace(/[\u00a0\u2009\u202f]/g, " ");
 }
 
 export function requestCardLanguage(request) {

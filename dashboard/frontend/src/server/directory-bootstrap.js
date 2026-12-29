@@ -6,7 +6,12 @@ import { PAGE_SIZE } from "../services/directory-report.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
-import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import {
+  KEPT_GRACE_MS,
+  pageReader,
+  pageReads,
+  readBeside,
+} from "./page-read.js";
 import { currentSeason } from "./report-data.js";
 import {
   calendarPlace,
@@ -14,7 +19,12 @@ import {
   weekFilters,
 } from "../services/calendar-week.js";
 import { parisDay } from "../services/fixtures.js";
+import { seasonLabel } from "../services/format.js";
 import { archiveSeasons } from "../../../shared/archive.js";
+import {
+  archiveReadKey,
+  openingArchiveQuery,
+} from "../services/archive-read.js";
 import {
   clubsReadParams,
   compactGeneration,
@@ -28,9 +38,20 @@ import {
   playerDirectoryRanking,
 } from "../services/player-leaderboard.js";
 import { slimBootstrapManifest } from "../services/bootstrap-manifest.js";
+import {
+  FEATURED_EUROPE_IDS,
+  openingSeason,
+} from "../services/competition-selector.js";
+import {
+  SIMPLE_LEAGUES,
+  standingsKey,
+  standingsOfSeason,
+} from "../services/competition-standings.js";
+import { WORLD_CUP_ID } from "../services/cup-catalog.js";
+import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
+import { leagueColumns, leagueColumnsKey } from "../services/season-board.js";
+import { shownUntil } from "./shown-until.js";
 
-const servesCupWorkerIndex = (manifest) =>
-  manifest?.capabilities?.cupWorkerIndex === true;
 const breakoutEntries = (body) =>
   (body?.rows || []).map((row) => ({ ...row, score: row.percentile }));
 const normalizeLevelBody = (body) =>
@@ -51,6 +72,9 @@ const BOOTSTRAP_BUDGET_MS = 1600;
 // 2 × 100 matches (WEEK_LIMIT).
 const CALENDAR_BOOTSTRAP_PAGES = 2;
 
+// The archives gain matches a few times a year. A page kept longer than a day shows its skeleton, as before.
+const ARCHIVE_SHOWN_MS = 24 * 3600_000;
+
 const ROUTE_PATH = Object.freeze({
   "power-ranking": "/power-ranking",
   "classement-joueurs": "/classement-joueurs",
@@ -62,7 +86,7 @@ const ROUTE_PATH = Object.freeze({
   joueurs: "/joueurs",
 });
 
-const serverJson = pageReader({
+export const serverJson = pageReader({
   origin,
   headers: edgeKeyHeaders,
   budgetMs: BOOTSTRAP_BUDGET_MS,
@@ -70,6 +94,82 @@ const serverJson = pageReader({
 });
 
 const quiet = (promise) => promise.catch(() => null);
+
+/* What the page of one nation (/nations?id=) or of one league (/competitions?id=) opens on. */
+// What a page made for the first time waits for it, from the start of its reads; the API gives up a read after 8 s.
+const OWN_READ = Object.freeze({ waitMs: 200, budgetMs: 8000, keptS: 86_400 });
+// With nothing kept, a nation takes the API 0.15 to 1.1 s (docs/audits/2026-12-26/FAILURE_MODES_NATION_FIRST_VISIT.md).
+const NATION_READ = Object.freeze({ ...OWN_READ, bareMs: 1200 });
+// Which columns a league's table has, and when its next match ends: neither changes within the hour.
+const SEASON_READ = Object.freeze({ ...OWN_READ, revalidate: 3600 });
+// Twice the largest nation of December 2026 (France, 200,000 characters).
+const OWN_LARGEST = 400_000;
+
+/** Only the leagues whose page opens on a table: a cup's page reads another body under the same key. */
+function ownPath(kind, id, season) {
+  if (kind === "nations")
+    return `/api/nations/${id}?${new URLSearchParams({ season })}`;
+  const league =
+    kind === "competitions" &&
+    (SPORTSCORE_LEAGUES[id] || SIMPLE_LEAGUES.has(id)) &&
+    id !== WORLD_CUP_ID &&
+    !FEATURED_EUROPE_IDS.includes(id);
+  return league ? `/api/standings?competition=${id}` : null;
+}
+
+/** What the page of one nation or league opens on, or null when it is not what the page would show. `read()`: the body
+ * asked at `ownPath`. The browser asks again as its code starts (time 0), and shows none of it past `until`. */
+async function ownResources(
+  kind,
+  id,
+  read,
+  { manifest, season, asked, now, fetchJson },
+) {
+  const own = (key, value, matches, more) => ({
+    resources: { [key]: value, ...more },
+    resourceTimes: { [key]: 0 },
+    resourceUntil: { [key]: shownUntil(matches, now) },
+  });
+  if (kind === "nations") {
+    const nation = (await read())?.data;
+    return season === asked &&
+      nation?.id === id &&
+      nation.season === season &&
+      nation.matches?.length &&
+      JSON.stringify(nation).length <= OWN_LARGEST
+      ? own(`nation:${id}:${season}`, nation, nation.matches)
+      : null;
+  }
+  const league = manifest.competitions?.find((item) => item.id === id);
+  // The page reads a season other than the latest at another address.
+  const latest = league?.seasons?.[0];
+  if (
+    !latest ||
+    openingSeason(league, manifest, season, parisDay(now)) !== latest
+  )
+    return null;
+  // As the browser asks for them (fixture-pages.js, forecasts.js).
+  const [body, calendar, projected] = await Promise.all([
+    read(),
+    ...[
+      `/api/fixtures/season?${new URLSearchParams({ league: id, season: String(latest).replace("-", "/"), detail: "nav" })}`,
+      `/api/forecasts/season?${new URLSearchParams({ competition: id, season: seasonLabel(latest) })}`,
+    ].map((path) => readBeside(fetchJson, path, SEASON_READ)()),
+  ]);
+  const matches = calendar?.data?.matches;
+  // Without the season or the answer about its forecast, the table would open on columns it then changes.
+  return matches?.length &&
+    projected !== undefined &&
+    standingsOfSeason(body, latest)?.tables?.some((table) => table.rows?.length)
+    ? own(standingsKey(id, latest, manifest), body, matches, {
+        [leagueColumnsKey(id, latest)]: leagueColumns(
+          matches,
+          body.tables[0].rows,
+          projected,
+        ),
+      })
+    : null;
+}
 
 async function readCalendarWeekServer(filters, fetchJson, signal) {
   if (!filters) return null;
@@ -102,12 +202,28 @@ async function readCalendarWeekServer(filters, fetchJson, signal) {
   return { matches, complete, generation, last };
 }
 
+/** The archives' seasons and the list the page opens on: the first page of the latest one. */
+async function readOpeningArchive(readJson, signal) {
+  const read = (path) => quiet(readJson(path, { revalidate: 3600, signal }));
+  const [results, goals] = await Promise.all([
+    read("/api/archives/index?kind=results"),
+    read("/api/archives/index?kind=goals"),
+  ]);
+  if (!results && !goals) return {};
+  const seasons = archiveSeasons(results, goals);
+  if (!seasons.length) return { seasons };
+  const query = openingArchiveQuery(seasons[0].id);
+  const list = await read(`/api/read/archive?${query}`);
+  return { seasons, query, list: list?.data?.matches?.length ? list : null };
+}
+
 export async function prepareDirectoryBootstrap(
   kind,
   fetchJson = serverJson,
   now = Date.now(),
   // `rows: false`: the season and its competitions, without what the directory lists (a tool's page).
-  { timeoutMs, rows = true } = {},
+  // `id`: the nation or the competition whose own page this is.
+  { timeoutMs, rows = true, id = "" } = {},
 ) {
   const page = ROUTE_PATH[kind];
   if (!page) return null;
@@ -129,6 +245,14 @@ export async function prepareDirectoryBootstrap(
           revalidate: 60,
           signal,
         });
+        const path = id && ownPath(kind, id, optimisticSeason);
+        const own =
+          path &&
+          readBeside(
+            fetchJson,
+            path,
+            kind === "nations" ? NATION_READ : OWN_READ,
+          );
         let speculative = null;
         if (canSpeculate) {
           if (kind === "power-ranking") {
@@ -188,20 +312,7 @@ export async function prepareDirectoryBootstrap(
               ),
             );
           } else if (kind === "archives") {
-            speculative = Promise.all([
-              quiet(
-                readJson("/api/archives/index?kind=results", {
-                  revalidate: 3600,
-                  signal,
-                }),
-              ),
-              quiet(
-                readJson("/api/archives/index?kind=goals", {
-                  revalidate: 3600,
-                  signal,
-                }),
-              ),
-            ]);
+            speculative = readOpeningArchive(readJson, signal);
           }
         }
 
@@ -218,6 +329,17 @@ export async function prepareDirectoryBootstrap(
           }),
         };
         if (!rows) return { resources, state: { page, season } };
+        const opening =
+          own &&
+          quiet(
+            ownResources(kind, id, own, {
+              manifest,
+              season,
+              asked: optimisticSeason,
+              now,
+              fetchJson,
+            }),
+          );
 
         if (kind === "power-ranking") {
           const [playersBody, clubsBody] =
@@ -319,23 +441,13 @@ export async function prepareDirectoryBootstrap(
             resources[`nations:${season}`] = nationsBody.data;
           }
         } else if (kind === "competitions") {
-          if (servesCupWorkerIndex(manifest)) {
-            const workerCups = await quiet(
-              readJson("/api/cup-index?kind=worker", {
-                revalidate: 300,
-                signal,
-              }),
-            );
-            if (workerCups) resources["cup-worker-index"] = workerCups;
-          } else {
-            const legacyCups = await quiet(
-              readJson("/api/cup-index?kind=supplemental", {
-                revalidate: 300,
-                signal,
-              }),
-            );
-            if (legacyCups) resources["supplemental-cup-index"] = legacyCups;
-          }
+          const cups = await quiet(
+            readJson("/api/cup-index?kind=supplemental", {
+              revalidate: 300,
+              signal,
+            }),
+          );
+          if (cups) resources["supplemental-cup-index"] = cups;
         } else if (kind === "matchs") {
           const bounds = seasonBounds(manifest, season);
           const place = calendarPlace({ today: parisDay(now), bounds });
@@ -360,27 +472,17 @@ export async function prepareDirectoryBootstrap(
             }
           }
         } else if (kind === "archives") {
-          const [resultsIndex, goalsIndex] = speculative
-            ? await speculative
-            : await Promise.all([
-                quiet(
-                  readJson("/api/archives/index?kind=results", {
-                    revalidate: 3600,
-                    signal,
-                  }),
-                ),
-                quiet(
-                  readJson("/api/archives/index?kind=goals", {
-                    revalidate: 3600,
-                    signal,
-                  }),
-                ),
-              ]);
-          if (resultsIndex || goalsIndex) {
-            resources[`archive:indexes:${generation}`] = archiveSeasons(
-              resultsIndex,
-              goalsIndex,
-            );
+          const { seasons, query, list } = await (speculative ||
+            readOpeningArchive(readJson, signal));
+          if (seasons) resources[`archive:indexes:${generation}`] = seasons;
+          if (list) {
+            const key = archiveReadKey(generation, query);
+            resources[key] = list;
+            return {
+              resources,
+              resourceUntil: { [key]: now + ARCHIVE_SHOWN_MS },
+              state: { page, season },
+            };
           }
         } else if (kind === "clubs") {
           if (supportsCompactRead(manifest, "clubs")) {
@@ -390,7 +492,6 @@ export async function prepareDirectoryBootstrap(
             const httpQuery = compactQuery({
               ...named,
               ...(versionedClubs ? { generation: undefined } : {}),
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/clubs?${httpQuery}`, {
@@ -403,12 +504,6 @@ export async function prepareDirectoryBootstrap(
                 body.meta = { ...body.meta, generation: String(compactGen) };
               }
               resources[`compact:clubs:${compactQuery(params)}:`] = body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         } else if (kind === "joueurs") {
@@ -436,7 +531,6 @@ export async function prepareDirectoryBootstrap(
             const clock = params.generation ? "" : compactGen;
             const httpQuery = compactQuery({
               ...params,
-              ...(manifest.capabilities?.resolvedMedia ? { media: 1 } : {}),
             });
             const body = await quiet(
               readJson(`/api/read/players?${httpQuery}`, {
@@ -447,18 +541,14 @@ export async function prepareDirectoryBootstrap(
             if (body?.data) {
               resources[`compact:players:${compactQuery(params)}:${clock}`] =
                 body;
-              if (body.media)
-                return {
-                  resources,
-                  state: { page, season },
-                  media: body.media,
-                };
             }
           }
         }
 
+        const seeded = await opening;
         return {
-          resources,
+          ...seeded,
+          resources: { ...resources, ...seeded?.resources },
           state: { page, season },
         };
       },

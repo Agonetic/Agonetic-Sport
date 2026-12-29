@@ -23,7 +23,7 @@ rows and lineup facts intact, even for matches still inside the write window.
 Rolling back a native batch retains its keys for audit. Those administrative
 retirements must no longer drive legacy imports, profile enrichment, fixture
 resolution or new bridge links. Ordinary historical keys on the same player
-or club remain usable. Legacy production without migration 247 must still run.
+or club remain usable.
 A validation command must verify all three assets before evaluating predictions.
 Run validation read-only and fail a mismatch without changing checkpoints or emitting a heartbeat.
 A finished match can gain independent lineup evidence after a native checkpoint.
@@ -44,7 +44,7 @@ or replace independent minutes before a correction.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import date
+from datetime import date, timedelta
 import io
 import json
 import os
@@ -68,6 +68,8 @@ AUDIT = ["--mode", "native-identity-audit"]
 REPLAY = ["--mode", "native-identity-replay"]
 BASELINE = ["--mode", "identity-baseline"]
 VERIFY = ["--mode", "identity-verify"]
+# These seal the reference themselves, once their matches are in it.
+SEALED_LATER = ("test_a_cup_tie_whose_club_played_another_that_day_goes_and_does_not_come_back",)
 HEALTHY = dict(status="ok", schema_ready=True, registry_ready=True, memberships=1, clubs=1,
                linked_players=1, linked_clubs=1, lineup_confirmed=1, tm_confirmed=0,
                candidates=0, conflicts=0, unresolved=0, observed_at="2026-11-28T14:20:00Z")
@@ -157,13 +159,6 @@ class NativeRollback(unittest.TestCase):
             self.assertFalse(reep.load_quarantined_reep_keys(db, "player", "pitchapi"))
         self.assertEqual(registry, sql("SELECT xmin::text,* FROM core.provider_ids ORDER BY entity_type,provider_key").fetchall())
         self.assertTrue(baseline_report(db)["ok"])
-        # A previous migration state has no native ledger and only legacy aliases.
-        sql("RESET ROLE")
-        with db.transaction(force_rollback=True):
-            sql("ALTER TABLE ops.native_identity_additions RENAME TO hidden_for_legacy_schema")
-            sql("SET LOCAL ROLE vega_collect")
-            self.assertEqual(ingest._opta_player_map(db)["ordinary"], ids["player"])
-            self.assertEqual(ingest._opta_team_map(db)["ordinary"], ids["team"])
 
 
 @unittest.skipUnless(DSN, "needs a disposable local PostgreSQL 18 database")
@@ -204,10 +199,13 @@ class NativeSync(unittest.TestCase):
         team = self.db.execute("INSERT INTO core.teams(name) VALUES ('Fixture club') RETURNING id").fetchone()[0]
         self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
                             VALUES ('team','opta','fixture_team',%s)""", (team,))
-        if self._testMethodName != "test_missing_baseline_blocks_import":
-            self.assertEqual(self.invoke(BASELINE), 0)
-            self.assertTrue(self.summary["ok"])
-            self.assertEqual(self.markers, [])
+        if self._testMethodName not in ("test_missing_baseline_blocks_import", *SEALED_LATER):
+            self.seal()
+
+    def seal(self):
+        self.assertEqual(self.invoke(BASELINE), 0)
+        self.assertTrue(self.summary["ok"])
+        self.assertEqual(self.markers, [])
 
     def invoke(self, args=SCHEDULED, *, collect=False):
         buf = io.StringIO()
@@ -591,6 +589,173 @@ class NativeSync(unittest.TestCase):
     def test_wait_for_current_match_key_on_unchanged_fixtures(self):
         # A match marked PitchAPI without a current key must wait.
         self._late_opponent("match")
+
+    def _next_night(self, disputed):
+        """A season read once, with m_recent still to come; then a doubt on PSG's identity, and the next night's file: m_recent
+        ended 2-1 and a new match of the club is announced."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        name = "opta_fixtures.parquet"
+        table = pq.read_table(self.assets[name]["path"])
+        rows = table.to_pylist()
+        scores = ("home_score", "away_score", "home_score_ht", "away_score_ht")
+        coming = [dict(r, match_status="Fixture", **dict.fromkeys(scores)) if r["match_id"] == "m_recent" else r for r in rows]
+
+        def publish(content, stamp):
+            path = self.root / name
+            pq.write_table(pa.Table.from_pylist(content, schema=table.schema), path)
+            self.assets[name] = _asset_entry("opta-latest", path, stamp)
+
+        publish(coming, "2025-11-28T00:00:00Z")
+        self.load_facts()
+        sql = self.db.execute
+        club = sql("SELECT entity_id FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND provider_key='opta_t_psg'").fetchone()[0]
+        self.assertEqual(self._match("m_recent")[1:], ("not_started", None, None))
+        sql("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+               VALUES ('team','opta',%s,'Paris SG',%s,'AMBIGUOUS_TEAM_CANDIDATES','pending')""", (disputed, [club]))
+        # The registry was sealed while the doubt was open: every key of the club is withheld in it, for good.
+        sql("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+               VALUES ('team','opta','opta_t_psg',%s,true,true,false)""", (club,))
+        new = dict(coming[-1], match_id="m_new", match_date="2026-02-14")
+        self.assertEqual(coming[-1]["match_id"], "m_recent")
+        publish([*rows, new], "2025-11-29T00:00:00Z")
+        return club
+
+    def _match(self, key):
+        return self.db.execute("""SELECT m.id,m.status::text,m.home_score,m.away_score FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
+                                  WHERE p.entity_type='match' AND p.provider='opta' AND p.provider_key=%s""", (key,)).fetchone()
+
+    def test_a_club_another_key_names_keeps_its_results_and_its_matches(self):
+        # From 22 to 28 December 2026, 61 clubs named by another key's open review had none of their matches read: no result, no new match.
+        club = self._next_night("another_club")
+        eleven = "SELECT count(*) FROM core.opta_lineup_details WHERE match_id=%s AND team_id=%s"
+        ours = (self._match("m_recent")[0], club)
+        self.assertGreater(self.db.execute(eleven, ours).fetchone()[0], 0)
+        self.db.execute("DELETE FROM core.opta_lineup_details WHERE match_id=%s", ours[:1])
+        sync._set_state(self.db, self.assets["opta_lineups.parquet"], "error")
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertEqual(self._match("m_recent")[1:], ("finished", 2, 1))
+        self.assertEqual((self._match("m_new") or (None, None))[1], "not_started")
+        self.assertGreater(self.db.execute(eleven, ours).fetchone()[0], 0)
+        rows = "SELECT xmin::text,* FROM core.matches ORDER BY id"
+        before = self.db.execute(rows).fetchall()
+        sync._set_state(self.db, self.assets["opta_fixtures.parquet"], "error")
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertEqual(self.db.execute(rows).fetchall(), before)
+
+    def test_a_disputed_club_key_opens_no_match_but_ends_those_it_has(self):
+        # The match has its own key: whose club it is changes nothing to its score.
+        self._next_night("opta_t_psg")
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertEqual(self._match("m_recent")[1:], ("finished", 2, 1))
+        self.assertIsNone(self._match("m_new"))
+
+    def test_a_disputed_club_key_never_turns_a_score_around(self):
+        # PitchAPI has the match the other way round (neutral ground): the club that is known says which side is which.
+        club = self._next_night("opta_t_psg")
+        sql = self.db.execute
+        match = self._match("m_recent")[0]
+        sql("UPDATE core.matches SET home_team_id=away_team_id, away_team_id=home_team_id WHERE id=%s", (match,))
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_AAAAAA',%s)", (match,))
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertEqual(self._match("m_recent")[1:], ("finished", 1, 2))
+        self.assertEqual(sql("SELECT away_team_id FROM core.matches WHERE id=%s", (match,)).fetchone()[0], club)
+
+    def test_two_disputed_club_keys_leave_a_match_of_two_sources_alone(self):
+        # Nothing says which side is which: PitchAPI, which has the match too, gives its score.
+        self._next_night("opta_t_psg")
+        sql = self.db.execute
+        sql("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+               VALUES ('team','opta','opta_t_ol','Lyon','AMBIGUOUS_TEAM_CANDIDATES','pending')""")
+        sql("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_AAAAAA',%s)", (self._match("m_recent")[0],))
+        self.assertEqual(self.invoke(collect=True), 0, self.summary)
+        self.assertEqual(self._match("m_recent")[1:], ("not_started", None, None))
+
+    def test_a_cup_tie_whose_club_played_another_that_day_goes_and_does_not_come_back(self):
+        # Slovenian Cup, 26 August 2026: the draw was put right, and the source kept the two ties of the first one, still to come
+        # and cancelled, beside those that were played.
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        name, day = "opta_fixtures.parquet", date.today() - timedelta(days=30)
+        table = pq.read_table(self.assets[name]["path"])
+        blank = dict(table.to_pylist()[0], venue_neutral=False)
+
+        def fixture(key, home, away, status="Fixture", score=(None, None), cup="Slovenian_Cup", on=day):
+            year = on.year if on.month >= 7 else on.year - 1
+            return dict(blank, match_id=key, home_team=home, away_team=away, home_team_id=f"o_{home}", away_team_id=f"o_{away}", match_status=status,
+                        home_score=score[0], away_score=score[1], home_score_ht=None, away_score_ht=None, competition=cup, match_date=on.isoformat(),
+                        season=f"{year}-{year + 1}")
+
+        def publish(rows):
+            path = self.root / name
+            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+            self.assets[name] = _asset_entry("opta-latest", path, f"2025-11-{len(rows):02d}T00:00:00Z")
+
+        early, late = day - timedelta(days=20), date.today() - timedelta(days=1)
+        clubs = ("Zarica", "Trzic", "Gorica", "Tolmin", "Sava", "Rence", "Izola", "Brda")
+        first = [fixture(f"round1_{a}", a, b, "Played", ("1", "0"), "Slovenian_Liga", early) for a, b in zip(clubs[::2], clubs[1::2])]
+        first += [fixture("friendly1", "Morocco", "Ghana", "Played", ("0", "0"), "Intl_Friendlies", early), fixture("friendly2", "Mali", "Kenya", "Played", ("0", "0"), "Intl_Friendlies", early),
+                  fixture("league1", "Kyiv", "Bereh", "Played", ("2", "0"), "Ukrainian_Premier_League", early), fixture("league2", "Lviv", "Odesa", "Played", ("2", "0"), "Ukrainian_Premier_League", early)]
+        drawn = [fixture("drawn", "Zarica", "Trzic"), fixture("cancelled", "Gorica", "Tolmin", "Cancelled"), fixture("both", "Izola", "Brda"),
+                 fixture("yesterday", "Zarica", "Gorica", on=late), fixture("alone", "Zarica", "Brda", on=day + timedelta(days=5)),
+                 fixture("friendly", "Morocco", "Ghana", "Cancelled", cup="Intl_Friendlies"), fixture("league", "Kyiv", "Bereh", "Postponed", cup="Ukrainian_Premier_League")]
+        publish([*first, *drawn])
+        self.load_facts()
+        kept = {"drawn", "cancelled", "both", "yesterday", "alone", "friendly", "league"}
+        self.assertEqual({key for key in kept if self._match(key)}, kept)
+        # They were in the base when the reference was sealed, as in production.
+        self.seal()
+        # PitchAPI has this one too: Opta's list alone does not say that it is not to be played.
+        self.db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_BOTHXX',%s)", (self._match("both")[0],))
+        played = [fixture("sava", "Sava", "Trzic", "Played", ("9", "1")), fixture("rence", "Rence", "Tolmin", "Played", ("0", "2")),
+                  fixture("izola", "Izola", "Rence", "Played", ("1", "1")), fixture("yesterday2", "Zarica", "Sava", "Played", ("1", "1"), on=late),
+                  fixture("mali", "Morocco", "Mali", "Played", ("1", "1"), "Intl_Friendlies"), fixture("lviv", "Kyiv", "Lviv", "Played", ("1", "1"), "Ukrainian_Premier_League")]
+        gone = [self._match(key)[0] for key in ("drawn", "cancelled")]
+        # The calculator had listed them in their round, as it does every match with a day: that holds nothing (28 December 2026, both stayed).
+        edition, season = self.db.execute("SELECT competition_season_id, season_id FROM core.matches WHERE id=%s", (gone[0],)).fetchone()
+        self.db.execute("""INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused, last_match_at, status)
+                           VALUES (%s, 'w1', %s, '1', now(), now(), 3, 0, 0, now(), 'open')""", (edition, season))
+        self.db.execute("INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id) SELECT %s, 'w1', unnest(%s::int[])", (edition, gone))
+        publish([*first, *drawn, *played])
+        self.assertEqual(self.invoke(collect=True), 0, [r for r in self.records if "replaced" in r.get("event", "")])
+        self.assertEqual({key for key in kept if self._match(key)}, kept - {"drawn", "cancelled"}, [r for r in self.records if "replaced" in r.get("event", "")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE id=ANY(%s)", (gone,)).fetchone()[0], 0)
+        self.assertEqual([self._match(key)[1:] for key in ("sava", "rence")], [("finished", 9, 1), ("finished", 0, 2)])
+        said = next(r for r in self.records if r.get("event") == "replaced_ties")
+        self.assertEqual((said["status"], said["found"], said["removed"], [h["match"] for h in said["held"]]), ("ok", 3, 2, [self._match("both")[0]]))
+        # The source keeps them in its list: they are not created again the next night.
+        rows = "SELECT xmin::text,* FROM core.matches ORDER BY id"
+        before = self.db.execute(rows).fetchall()
+        # Nor does the import stop on their keys, gone on purpose (28 December 2026, 22:00 UTC: nothing was loaded, opta_keys_lost 2).
+        self.assertEqual(self._import_again(name), (0, 0))
+        self.assertEqual(self.db.execute(rows).fetchall(), before)
+        recorded = "SELECT provider_key, entity_id, is_current FROM ops.identity_corrections ORDER BY 1"
+        self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
+        # The two of production left before the removal recorded it: migration 287 does, and nothing but these two.
+        record = next((Path(__file__).parents[1] / "sql").glob("*_replaced_ties_recorded.sql")).read_text()
+        self.assertIn("(792175,792187)", record)
+        self.db.execute("DELETE FROM ops.identity_corrections")
+        self.assertEqual(self._import_again(name), (1, 2))
+        for _ in range(2):
+            self.db.execute(record.replace("(792175,792187)", f"({gone[0]},{gone[1]})"))
+            self.assertEqual(self.db.execute(recorded).fetchall(), [("cancelled", None, None), ("drawn", None, None)])
+        self.assertEqual(self._import_again(name), (0, 0))
+        # Given another day by the source, a tie removed does not come back, and does not stop the import either.
+        publish([*first, fixture("drawn", "Zarica", "Trzic", on=day + timedelta(days=9)), *drawn[1:], *played, fixture("new", "Izola", "Trzic", "Played", ("2", "0"), on=day + timedelta(days=9))])
+        self.assertEqual(self._import_again(name), (0, 0))
+        self.assertEqual((self._match("drawn"), self._match("new")[1:]), (None, ("finished", 2, 0)))
+        # A key that goes with no command still stops it.
+        self.db.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='opta' AND provider_key='alone'")
+        self.assertEqual(self._import_again(name), (1, 1))
+
+    def _import_again(self, name):
+        """The night after, with one file to read again: the exit code, and the sealed Opta keys that the import's own check misses."""
+        sync._set_state(self.db, self.assets[name], "error")
+        code = self.invoke(collect=True)
+        check = next(r for r in self.records if r.get("event", "").startswith("native_identity_guard"))
+        return code, check["opta_keys_lost"]
 
     def test_wait_for_independent_name_on_unchanged_fixtures(self):
         # A display spelling cannot authorize a club. A later source

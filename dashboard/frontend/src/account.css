@@ -79,6 +79,9 @@
   background: var(--veil);
   color: var(--ink-strong);
 }
+.signin-close:hover {
+  color: var(--ink-strong);
+}
 .signin-panel {
   display: grid;
   grid-template-rows: 1fr auto;
@@ -123,6 +126,7 @@
   font-size: 13.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  outline: none;
 }
 .signin-google,
 .signin-submit {
@@ -457,7 +461,14 @@ a.signin-submit:hover {
     flex: none;
     min-height: 62px;
     margin: 0;
-    border-radius: 0 0 26px 26px;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+  /* The clubs above the form come with the page's code: their place is held, or they threw the form down under the thumb.
+     Given back when they cannot be read. */
+  .signin[data-mode="sign-up"] .signin-stage:not(:has(.scene, .scene-none)) {
+    min-height: 202px;
   }
   .signin-wordmark {
     top: 18px;
@@ -499,16 +510,11 @@ a.signin-submit:hover {
 
 /* /compte */
 .account {
-  --acc-card: var(--bg);
-  --acc-ring: var(--border);
   --acc-line: color-mix(in srgb, var(--border) 85%, transparent);
   --acc-foot: color-mix(in srgb, var(--surface-subtle) 45%, var(--surface));
   --acc-field: color-mix(in srgb, var(--ink) 4%, var(--surface));
   --acc-field-ring: color-mix(in srgb, var(--ink) 11%, transparent);
-  --acc-radius: 8px;
   --acc-radius-in: 6px;
-  --acc-pad: 20px;
-  --acc-gap: 30px;
   --acc-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
   color: var(--ink);
   font-size: 14px;
@@ -668,43 +674,45 @@ html[data-theme="light"] .account {
     text-align: right;
   }
 }
-.account-form {
-  gap: 16px;
-  justify-items: stretch;
-  width: 100%;
-  padding: 18px;
-  border-radius: var(--acc-radius-in);
-  background: var(--acc-foot);
-  box-shadow: inset 0 0 0 1px var(--acc-line);
+/* « Supprimer mon compte », opened: one line, the word to type then the two answers. */
+.account-erase {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   animation: account-rise 0.24s var(--acc-ease) both;
 }
-.account-form .signin-field {
-  gap: 7px;
-  font-size: 12.5px;
+.account-erase > :is(input, button) {
+  height: 44px;
 }
-.account-form .signin-field input:not([type="checkbox"]):not([type="radio"]) {
-  height: 42px;
-  padding: 0 16px;
+:root .account .account-erase input {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 0 18px;
   border: 0;
   border-radius: 999px;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--acc-field-ring);
+  background: color-mix(in srgb, var(--ink) 6%, var(--bg));
+  color: var(--ink-strong);
   font-size: 14px;
+  text-overflow: ellipsis;
+  transition: background-color 0.16s ease;
 }
-.account-form
-  .signin-field
-  input:not([type="checkbox"]):not([type="radio"]):focus-visible {
-  outline: 0;
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent);
+:root .account .account-erase input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
-.account-form .account-actions {
-  justify-content: flex-end;
+/* The caret and the fill say where one types; the transparent outline is drawn by the high-contrast modes only. */
+:root .account .account-erase input:focus-visible {
+  outline: 2px solid transparent;
+  background: color-mix(in srgb, var(--ink) 11%, var(--bg));
 }
-.account-form-danger {
-  background: color-mix(in srgb, var(--danger) 5%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent);
+/* Red once the word is typed, not before. */
+.account-erase .account-button-danger:disabled {
+  background: var(--pill-quiet);
+  color: var(--muted);
+  opacity: 1;
+}
+.account-erase .account-error {
+  flex-basis: 100%;
 }
 .account-done {
   display: inline-flex;
@@ -896,12 +904,8 @@ html:not([data-theme="light"]) .account-switch-thumb {
   opacity: 0.8;
 }
 
-.account-section {
-  min-width: 0;
-}
 /* ----------------------------------------------------------------- sections, grids & cards */
 
-.account-section,
 .account-tabpanel > [id] {
   scroll-margin-top: calc(var(--header-h) + 74px);
 }
@@ -974,8 +978,25 @@ html:not([data-theme="light"]) .account-switch-thumb {
   color: var(--muted);
   translate: none;
 }
+.home-country-picker {
+  position: relative;
+}
+.home-country-button {
+  white-space: nowrap;
+}
 .account-country .home-country-menu {
+  top: calc(100% + 4px);
   min-width: 240px;
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+}
+.home-country-menu .home-country-none {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.home-country-menu .home-country-auto {
+  margin-bottom: 6px;
+  color: var(--muted);
 }
 .account-language {
   position: relative;
@@ -1215,7 +1236,9 @@ html:not([data-theme="light"]) .account-switch-thumb {
 }
 .account-squad-chip[data-matched="false"] {
   opacity: 0.65;
-  box-shadow: inset 0 0 0 1px dashed var(--acc-line);
+  box-shadow: none;
+  outline: 1px dashed var(--acc-line);
+  outline-offset: -1px;
 }
 .account-squad-chip[data-bench="true"] {
   opacity: 0.78;
@@ -2273,20 +2296,17 @@ html[data-theme="light"] .account-mark-claude {
 
 /* ----------------------------------------------------------------- phone (390 px) */
 @media (max-width: 640px) {
-  .account {
-    --acc-pad: 14px;
-    --acc-gap: 24px;
-  }
   .account-tile {
     width: 36px;
     height: 36px;
     border-radius: 12px;
   }
-  .account-form {
-    padding: 16px;
-  }
-  .account-form .signin-field input:not([type="checkbox"]):not([type="radio"]) {
+  :root .account .account-erase input {
+    flex-basis: 100%;
     font-size: 16px;
+  }
+  .account-erase button {
+    flex: 1 1 auto;
   }
   :root .account .account-input {
     font-size: 16px;

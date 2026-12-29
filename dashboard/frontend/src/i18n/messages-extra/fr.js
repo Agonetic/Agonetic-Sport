@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "N",
   "follow.lossShort": "D",
   "onboarding.pillar1Title": "Matchs & probabilités",
-  "onboarding.pillar1Text":
-    "xG tir par tir, compositions, réseaux de passes et pronostics sur 77+ compétitions.",
+  "onboarding.pillar1Text": "xG tir par tir, compositions et pronostics.",
   "onboarding.pillar2Title": "Joueurs & Score Agonetic",
   "onboarding.pillar2Text":
-    "Centiles par rôle, course au Ballon d’Or, comparaisons et profils similaires.",
+    "Centiles par rôle, course au Ballon d’Or et comparaisons.",
   "onboarding.pillar3Title": "Un site réglé sur vos favoris",
   "onboarding.pillar3Text":
     "Vos clubs, joueurs et ligues remontent automatiquement sur tout le site, synchronisés sur votre compte.",
@@ -122,10 +121,8 @@ export default {
     "Ce lien est invalide ou a expiré. Demandez-en un nouveau.",
   "account.save": "Enregistrer",
   "account.exportFailed": "L’export a échoué. Réessayez.",
-  "account.deleteConfirmPrompt":
-    "Tapez {word} pour supprimer le compte et ses préférences",
+  "account.deleteConfirmPrompt": "Tapez {word} pour confirmer",
   "account.deletePermanent": "Supprimer définitivement",
-  "account.erased": "Votre compte est supprimé.",
   "account.showMore_one": "Afficher l’autre",
   "account.showMore_other": "Afficher les {count} autres",
   "account.sync.failed": "Synchronisation en échec",
@@ -244,11 +241,11 @@ export default {
     "Vous gardez l’accès jusqu’au {date}, puis plus rien ne sera prélevé.",
   "account.billing.banner.canceling.copy":
     "Vous gardez l’accès jusqu’à la fin de la période payée.",
-  "account.billing.banner.past_due.title": "Paiement refusé",
+  "account.billing.banner.past_due.title": "Paiement en attente",
   "account.billing.banner.past_due.copy":
-    "Mettez votre carte à jour avec « Gérer mon abonnement » pour garder votre offre.",
+    "Si votre banque demande une confirmation, suivez les instructions de Stripe reçues par e-mail. Sinon, vérifiez votre carte dans « Gérer mon abonnement ».",
   "account.billing.banner.past_due.copyWithDate":
-    "Mettez votre carte à jour avec « Gérer mon abonnement » pour garder votre offre.",
+    "Si votre banque demande une confirmation, suivez les instructions de Stripe reçues par e-mail. Sinon, vérifiez votre carte dans « Gérer mon abonnement ».",
   "account.billing.ended": "Votre abonnement a pris fin le {date}.",
   "account.billing.status.free": "Gratuit",
   "account.billing.status.active": "Actif",
@@ -389,12 +386,13 @@ export default {
     "Barème Fantavoto (Fantacalcio / Gran DT)",
   "fantasyClub.ruleset.fantavoto.primaryKpi": "Fantavoto moyen du XI",
   "fantasyClub.ruleset.cartola_scouts.title": "Barème Scouts Cartola FC",
-  "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Média XI / rodada",
+  "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Moyenne XI / journée",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "But (G +10 · D +6 · M +5 · A +4)",
+  "fantasyClub.criteria.laligaGoal": "But (G/D +6 · M +5 · A +4)",
   "fantasyClub.criteria.assist": "Passe D. (+3)",
   "fantasyClub.criteria.saves3": "3 arrêts (+1)",
-  "fantasyClub.criteria.gradeBonus": "Bonus note (+1 à +3)",
+  "fantasyClub.criteria.gradeBonus": "Bonus note ≥ 6,7 (+0,4 à +2,2)",
   "fantasyClub.criteria.captain2x": "Capitaine ×2",
   "fantasyClub.criteria.mpgGrade": "Note /10 (seuil 5.0 · but MPG ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "But réel = +1 but MPG",
@@ -425,10 +423,10 @@ export default {
   "fantasyClub.criteria.carFSFC": "FS (+0,5) / FC (-0,3)",
   "fantasyClub.rank.title": "Classement & mini-ligues",
   "fantasyClub.rank.privateNotice":
-    "{league} ne publie pas de classement externe sans connexion privée : Agonetic évalue directement les performances de ton effectif selon le barème officiel.",
+    "{league} ne publie pas de classement externe sans connexion privée : Agonetic évalue directement les performances de votre effectif selon le barème officiel.",
   "fantasyClub.rank.lastRound": "Dernière journée : {pts} pts",
   "fantasyClub.rank.refreshHint":
-    "Actualise ton équipe pour charger ton classement général et tes mini-ligues.",
+    "Actualisez votre équipe pour charger votre classement général et vos mini-ligues.",
   "fantasyClub.rank.loadAction": "Charger le classement",
   "fantasyClub.rank.privateScope": "Privée",
   "fantasyClub.rank.officialScope": "Officielle",
@@ -439,7 +437,7 @@ export default {
   "fantasyClub.rank.colTeam": "Équipe",
   "fantasyClub.rank.colRound": "Journée",
   "fantasyClub.rank.colTotal": "Total",
-  "fantasyClub.rank.youBadge": "Toi",
+  "fantasyClub.rank.youBadge": "Vous",
   "account.fantasy.tabBookmarklet": "Import 1 clic",
   "account.fantasy.bookmarkletTitle": "Envoyer depuis votre ligue en 1 clic",
   "account.fantasy.bookmarkletDesc":

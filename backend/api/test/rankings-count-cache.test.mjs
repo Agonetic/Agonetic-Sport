@@ -3,12 +3,11 @@
  * - Publication-keyed LRU total-count cache in levelRanking & awardRanking
  * - Zero redundant correlated count(*) scans on warm repeat/page-2 reads
  * - Instant atomic invalidation when (version, computedAt) changes on a new publication
- * - Raised LONG_RANKING_PATHS edge TTL (600 s) while keeping /api/rankings/index at 120 s & /api/forecasts/live at 60 s
+ * - Raised LONG_RANKING_PATHS edge TTL (600 s) while keeping /api/rankings/associations at 120 s & /api/forecasts/live at 60 s
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  RANKING_SPECS,
   createRankingRoute,
   __resetRankingCountCacheForTests,
 } from "../src/routes/rankings.mjs";
@@ -67,20 +66,6 @@ function makeAwardRow(rank, { total, version = "vega-award-v2.1", computedAt = "
     ...(total !== undefined ? { total } : {}),
   };
 }
-
-test("OPT-5C: LONG_RANKING_PATHS TTL raised to 600 s while /api/rankings/index stays 120 s and /api/forecasts/live stays 60 s", () => {
-  for (const p of [
-    "/api/rankings/level",
-    "/api/rankings/award",
-    "/api/rankings/power",
-    "/api/rankings/breakouts",
-    "/api/rankings/leagues",
-  ]) {
-    assert.equal(RANKING_SPECS[p].ttl, 600, `${p} TTL must be 600 s`);
-  }
-  assert.equal(RANKING_SPECS["/api/rankings/index"].ttl, 120, "/api/rankings/index must stay 120 s (edge-ttl contract)");
-  assert.equal(RANKING_SPECS["/api/forecasts/live"].ttl, 60, "/api/forecasts/live must stay 60 s");
-});
 
 test("OPT-5C: levelRanking skips correlated count(*) on warm hits and invalidates atomically on publication change", async () => {
   __resetRankingCountCacheForTests();

@@ -7,13 +7,11 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { compileSource } from "./support/compile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url)),
   requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  React = requireLocal("react"),
-  babel = requireLocal("next/dist/compiled/babel/core"),
-  preset = requireLocal("next/dist/compiled/babel/preset-react"),
-  commonjs = requireLocal("next/dist/compiled/babel/plugin-transform-modules-commonjs");
+  React = requireLocal("react");
 
 const LIGUE_1 = { id: "l_3FJFUl", name: "Ligue 1", country: "FRA" };
 const CUP = "l_0bfbkO";
@@ -36,12 +34,16 @@ const MATCHES = [
 const page = (matches) => ({ pages: [{ matches, fixtures: [], appearances: [], teams: [], competitions: [] }] });
 
 /** club-scout.js with its real code; React, the football context and the reads stubbed. */
-function loadClubScout(reads, params_seen) {
+function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait) {
   const stubs = {
     react: React,
     "../hooks/FootballContext.jsx": { useFootball: () => null },
     "../data-url.js": { apiUrl: (p) => p },
-    "./public-api-fetch.js": { publicApiFetch: async () => assert.fail("no other read") },
+    // The league's official table, for the points it took from a club; every other read is a mistake.
+    "./public-api-fetch.js": {
+      publicApiFetch: async (url) =>
+        url.startsWith("/api/standings?") ? standings(url) : assert.fail("no other read"),
+    },
     "./compact-reads.js": {
       compactGeneration: (manifest) => manifest?.publicationVersion || "",
       compactScope: (ids) => ids.join(","),
@@ -50,6 +52,7 @@ function loadClubScout(reads, params_seen) {
       readCompactPages: async (kind, params) => {
         reads.push([kind, params.team || params.league || params.leagues, params.detail || ""]);
         params_seen?.push([kind, params]);
+        await wait?.(kind, params);
         // The league's clubs are read by name and crest alone: no analysis.
         if (kind === "clubs") return assert.equal(params.analysis, undefined), { pages: [{ clubs: CLUBS }] };
         if (kind === "league")
@@ -64,13 +67,7 @@ function loadClubScout(reads, params_seen) {
     if (cache.has(file)) return cache.get(file).exports;
     const mod = { exports: {} };
     cache.set(file, mod);
-    const code = babel.transformSync(fs.readFileSync(file, "utf8"), {
-      presets: [[preset, { runtime: "classic" }]],
-      plugins: [commonjs],
-      babelrc: false,
-      configFile: false,
-      filename: file,
-    }).code;
+    const code = compileSource(fs.readFileSync(file, "utf8"), file);
     vm.runInThisContext("(function(require,module,exports,process){" + code + "\n})", { filename: file })(
       (name) => {
         if (name in stubs && (file.endsWith("club-scout.js") || name === "react")) return stubs[name];
@@ -137,6 +134,55 @@ test("the same publication is read once, whoever asks", async () => {
   assert.equal(reads.length, 2);
 });
 
+test("a page left open keeps the last two publications' cohorts, not every one since it was opened", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const cohort = (generation) => scout.leagueCohort(LIGUE_1, { season: "2025/2026", generation: String(generation), whole: true }).promise;
+  for (let generation = 30; generation < 50; generation++) await cohort(generation);
+  assert.equal(reads.length, 40);
+  // The publication shown and the one before it are not read again.
+  const [shown, before] = [await cohort(49), await cohort(48)];
+  assert.equal(await cohort(49), shown);
+  assert.equal(await cohort(48), before);
+  assert.equal(reads.length, 40);
+  // The older ones were let go: asked for, they are read again.
+  await cohort(30);
+  assert.equal(reads.length, 42);
+});
+
+test("two seasons and several leagues of one publication are all kept", async () => {
+  const reads = [];
+  const scout = loadClubScout(reads);
+  const asked = [];
+  for (const season of ["2024/2025", "2025/2026"])
+    for (const id of ["l_3FJFUl", "l_aaaaa1", "l_aaaaa2"]) asked.push([{ ...LIGUE_1, id }, { season, generation: "60", whole: true }]);
+  const first = await Promise.all(asked.map(([league, publication]) => scout.leagueCohort(league, publication).promise));
+  const count = reads.length;
+  const again = await Promise.all(asked.map(([league, publication]) => scout.leagueCohort(league, publication).promise));
+  again.forEach((value, i) => assert.equal(value, first[i]));
+  assert.equal(reads.length, count);
+});
+
+test("a read let go that fails later does not take away the one that replaced it", async () => {
+  const reads = [];
+  const held = [];
+  // The first read of the league at publication 70 waits, then fails.
+  const scout = loadClubScout(reads, undefined, undefined, (kind, { generation }) =>
+    kind === "league" && generation === "70" && !held.length ? new Promise((_, reject) => held.push(reject)) : null);
+  const at = (generation) => scout.leagueCohort(LIGUE_1, { season: "2025/2026", generation, whole: true }).promise;
+  const failing = assert.rejects(at("70"), /network/);
+  await at("71");
+  await at("72");
+  const again = at("70");
+  assert.equal(reads.length, 8, "publication 70, let go, is read again");
+  const replaced = await again;
+  held[0](new Error("network"));
+  await failing;
+  const count = reads.length;
+  assert.equal(await at("70"), replaced);
+  assert.equal(reads.length, count);
+});
+
 test("the finished matches alone give the same cohort", async () => {
   const reads = [];
   const scout = loadClubScout(reads);
@@ -172,4 +218,57 @@ test("the page's read of a club is recognised before its comparisons start", () 
   assert.equal(scout.isClubRead({ matches: own.map((m) => ({ ...m, stats: [] })) }, "t_aaaaa1"), false);
   for (const data of [null, {}, { matches: [] }]) assert.equal(scout.isClubRead(data, "t_aaaaa1"), false);
   assert.equal(scout.isClubRead({ matches: own }, null), false);
+});
+
+test("the points a league took from a club are off its total and its place, not off what each match gave", async () => {
+  const row = (id, wins, draws, losses, points) => ({ id, wins, draws, losses, played: wins + draws + losses, points });
+  const official = (first) => ({
+    source: "SportScore",
+    tables: [{ rows: [row("t_aaaaa2", 0, 1, 1, 1), row("t_aaaaa3", 0, 1, 1, 1), row("t_aaaaa1", 2, 0, 0, first)] }],
+  });
+  const answers = (body, urls = []) => async (url) => (urls.push(url), { ok: true, json: async () => body });
+  const publication = { season: "2025/2026", generation: "20", whole: true };
+  const cohort = async (standings) => {
+    const { clubs } = await loadClubScout([], undefined, standings).leagueCohort(LIGUE_1, publication).promise;
+    return clubs;
+  };
+  const urls = [];
+  const clubs = await cohort(answers(official(0), urls));
+  assert.deepEqual(urls, [`/api/standings?competition=${LIGUE_1.id}&season=2025%2F2026`]);
+  assert.deepEqual(
+    clubs.map((c) => [c.id, c.position, c.record.points, c.record.deducted ?? 0]),
+    [["t_aaaaa2", 1, 1, 0], ["t_aaaaa3", 2, 1, 0], ["t_aaaaa1", 3, 0, 6]],
+  );
+  // What its matches gave, beside their xPts, is what it was: only the total and the place move.
+  const [same] = (await cohort()).filter((c) => c.id === "t_aaaaa1"),
+    last = clubs[2];
+  assert.equal(same.record.points, 6);
+  assert.deepEqual(
+    [last.pairedActualPoints, last.pairedPointsDelta, last.values, last.xptsPosition],
+    [6, same.pairedPointsDelta, same.values, same.xptsPosition],
+  );
+  // Nothing taken, a table worked out from the results, several tables, no answer: the results' points.
+  for (const standings of [
+    answers(official(6)),
+    answers({ ...official(0), source: "Vega" }),
+    answers({ ...official(0), tables: [...official(0).tables, ...official(0).tables] }),
+    answers({}),
+    async () => ({ ok: false }),
+    async () => {
+      throw new Error("offline");
+    },
+  ])
+    assert.deepEqual(
+      (await cohort(standings)).map((c) => [c.id, c.record.points]),
+      [["t_aaaaa1", 6], ["t_aaaaa2", 1], ["t_aaaaa3", 1]],
+    );
+});
+
+test("a league without an official table asks for none", async () => {
+  const other = { id: "l_nowhere", name: "Elsewhere", country: "XXX" };
+  await loadClubScout([], undefined, async () => assert.fail("no table to read")).leagueCohort(other, {
+    season: "2025/2026",
+    generation: "21",
+    whole: true,
+  }).promise;
 });

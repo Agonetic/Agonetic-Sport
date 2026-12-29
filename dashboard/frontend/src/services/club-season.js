@@ -1,5 +1,5 @@
 /**
- * The season of a club that plays a calendar-year one. From January to June the site is on 2026/2027 while Palmeiras plays 2027, filed under
+ * The season of a club that plays a calendar-year one, and of its players. From January to June the site is on 2026/2027 while Palmeiras plays 2027, filed under
  * 2027/2028: the manifest names the clubs already playing there (`clubsAhead`, backend/api/src/routes/system.mjs). Without it, every season
  * below is the one given. docs/audits/2026-12-25/FAILURE_MODES_CLUB_CALENDAR_YEAR.md.
  */
@@ -20,19 +20,69 @@ export function pageSeason(manifest, { asked, remembered, club }) {
   return club ? clubSeason(manifest, club, season) : season;
 }
 
-/** Whether a page's season is remembered for the next one: not the one its club alone is on. */
-export function keepsSeason(manifest, { club, season }) {
-  return !(club && season === manifest?.clubsAhead?.season);
+/** Whether a page's season is remembered for the next one: not the one its club, or its player, alone is on. */
+export function keepsSeason(manifest, { club, player, season }) {
+  return !((club || player) && season === manifest?.clubsAhead?.season);
 }
 
 /**
- * The season a link carries, from a page on `season` (`club`: the one whose page is open). Another club opens on its own season, a list on
- * the site's; a season the visitor chose for the open club stays.
+ * The season a link carries, from a page on `season` (`club`, `player`: the one whose page is open). Another club opens on its own season, a
+ * list on the site's; a season the visitor chose for the open club stays. A player's link names none ("") from the site's season: the
+ * manifest cannot name the players, his page finds his season (playsAhead).
  */
-export function linkSeason(manifest, { season, page, id, club }) {
-  const ahead = manifest?.clubsAhead;
+export function linkSeason(manifest, { season, page, id, club, player }) {
+  const ahead = manifest?.clubsAhead,
+    site = manifest?.defaultSeason;
   if (!ahead || (club && clubSeason(manifest, club, season) !== season))
     return season;
-  if (id) return page === "/clubs" ? clubSeason(manifest, id, season) : season;
-  return club && season === ahead.season ? manifest.defaultSeason : season;
+  const own = (club || player) && season === ahead.season;
+  if (!id) return own ? site : season;
+  if (page === "/clubs") return clubSeason(manifest, id, season);
+  return page === "/joueurs" &&
+    id !== player &&
+    (season === site || (player && own))
+    ? ""
+    : season;
+}
+
+// A player's matches with minutes: a bench gives his page nothing to show.
+const played = (rows, from = "") =>
+  (rows || []).filter((row) => row.minutes > 0 && row.date >= from);
+
+/**
+ * Whether a player's next season is worth a read, from his matches of the site's (`rows`): he played there for a club that is on the next
+ * one, or not at all for thirty days (a transfer, a first season).
+ */
+export function mayPlayAhead(manifest, rows, now = Date.now()) {
+  const ahead = manifest?.clubsAhead;
+  if (!ahead) return false;
+  const month = new Date(now - 30 * 86_400_000).toISOString().slice(0, 10);
+  return (
+    !played(rows, month).length ||
+    played(rows).some((row) => ahead.clubs.includes(row.teamId))
+  );
+}
+
+/** Whether a player's page opens on the next season (`next`: his matches there): as a club's, more matches there since 1 January, one of
+ * them for a club that is on it. docs/audits/2026-12-26/FAILURE_MODES_PLAYER_CALENDAR_YEAR.md. */
+export function playsAhead(manifest, rows, next) {
+  const ahead = manifest?.clubsAhead,
+    there = played(next);
+  return Boolean(
+    ahead &&
+    there.some((row) => ahead.clubs.includes(row.teamId)) &&
+    there.length > played(rows, `${ahead.season.slice(0, 4)}-01-01`).length,
+  );
+}
+
+/**
+ * The club's own ground: that of its last home match in its league. A final on neutral ground names a « home »
+ * side too (PSG in Qatar, 16 Dec 2026); without a league match, the last home match.
+ */
+export function clubGround(rows, league) {
+  const home = rows.filter((row) => row.side === "home" && row.match.stadium);
+  return (
+    (home.findLast((row) => row.match.leagueId === league?.id) || home.at(-1))
+      ?.match.stadium ?? null
+  );
 }

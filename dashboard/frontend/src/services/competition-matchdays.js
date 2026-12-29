@@ -1,5 +1,3 @@
-import { activeLocale } from "../i18n/engine.js";
-
 function instant(match) {
   const value = match.time_utc || match.timeUtc || match.date;
   if (!value) return null;
@@ -179,19 +177,6 @@ export function defaultMatchday(
   return selected || known[0]?.key || groups[0]?.key || null;
 }
 
-export function nearestUntried(matches, tried, now = Date.now(), limit = 24) {
-  return (matches || [])
-    .filter((match) => match.id && !tried.has(match.id))
-    .map((match, order) => ({
-      match,
-      order,
-      distance: Math.abs((instant(match) ?? Infinity) - now),
-    }))
-    .sort((a, b) => a.distance - b.distance || a.order - b.order)
-    .slice(0, limit)
-    .map(({ match }) => match);
-}
-
 const isPlayed = (match) =>
   match.status === "finished" || match.finished === true;
 const teamKey = (team) => team?.id || team?.name || null;
@@ -362,50 +347,4 @@ export function withWeeklyMatchdays(groups) {
     });
   }
   return out;
-}
-
-const parisDayFormats = new Map();
-const parisParts = (time) => {
-  const loc = activeLocale();
-  let fmt = parisDayFormats.get(loc);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(loc, {
-      timeZone: "Europe/Paris",
-      day: "numeric",
-      month: "short",
-    });
-    parisDayFormats.set(loc, fmt);
-  }
-  const parts = Object.fromEntries(
-    fmt.formatToParts(new Date(time)).map((p) => [p.type, p.value]),
-  );
-  return { day: parts.day, month: parts.month };
-};
-
-/** A matchday's line under its title (§ 83): its days in Paris, « 20 – 22 nov. », then « 9 matchs joués »,
- *  « 3 joués sur 9 » or « 9 matchs à venir ». */
-export function matchdaySummary(group) {
-  const matches = group?.matches || [];
-  if (!matches.length) return "";
-  const times = matches.map(instant).filter((time) => time != null);
-  let days = "";
-  if (times.length) {
-    const first = parisParts(Math.min(...times));
-    const last = parisParts(Math.max(...times));
-    days =
-      first.day === last.day && first.month === last.month
-        ? `${first.day} ${first.month}`
-        : first.month === last.month
-          ? `${first.day} – ${last.day} ${last.month}`
-          : `${first.day} ${first.month} – ${last.day} ${last.month}`;
-  }
-  const n = matches.length;
-  const played = matches.filter(isPlayed).length;
-  const state =
-    played === n
-      ? `${n} ${n > 1 ? "matchs joués" : "match joué"}`
-      : played
-        ? `${played} ${played > 1 ? "joués" : "joué"} sur ${n}`
-        : `${n} ${n > 1 ? "matchs à venir" : "match à venir"}`;
-  return days ? `${days} · ${state}` : state;
 }

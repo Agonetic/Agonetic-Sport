@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { Hint } from "./Hint.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -12,6 +12,8 @@ import {
   pitchCells,
   pressStats,
   linkPlayers,
+  minuteMark,
+  minutesPlayed,
   sum,
 } from "../services/match-lens.js";
 import { Markings, TeamKey } from "./MatchStudio.jsx";
@@ -468,15 +470,8 @@ export function NoShot({ view, match }) {
   );
 }
 
-export function Momentum({ match, view, maxTime, compact = false }) {
-  const { td } = useI18n();
-  const [metric, setMetric] = useState("xt"),
-    [span, setSpan] = useState(10),
-    [at, setAt] = useState(null);
-  const stop = Math.max(1, maxTime ?? view.hi ?? view.length);
-  const lo = maxTime ? 0 : (view.lo ?? 0);
+function momentumCurve(view, lo, stop, span, metric) {
   const length = stop - lo;
-  const metrics = ["xt", "tilt", "entries", ...(view.completeXg ? ["xg"] : [])];
   const values = Array.from({ length }, (_, idx) => {
     const end = lo + idx + 1,
       start = Math.max(lo, end - span);
@@ -485,18 +480,21 @@ export function Momentum({ match, view, maxTime, compact = false }) {
     );
     const pair = sides.map((side) => windowStats(bySide(actions, side)));
     const passes = pair[0].tilt + pair[1].tilt;
+    const figures = pair.map((v) =>
+      metric === "tilt" ? (passes ? (100 * v.tilt) / passes : 0) : v[metric],
+    );
+    // The curve is drawn per minute played: added time is no peak of its own.
+    const share =
+      metric === "tilt" ? 1 : (end - start) / minutesPlayed(view, start, end);
     return {
       start,
       end,
       pair,
-      values: pair.map((v) =>
-        metric === "tilt" ? (passes ? (100 * v.tilt) / passes : 0) : v[metric],
-      ),
+      figures,
+      values: figures.map((v) => v * share),
     };
   });
-  const active = values[Math.min(length - 1, at ?? length - 1)];
   const peak = Math.max(0.001, ...values.flatMap((v) => v.values));
-  const digits = metric === "entries" || metric === "tilt" ? 0 : 2;
   const markers = view.markers.filter(
     (e) => e.minute < stop && e.kind !== "yellow",
   );
@@ -512,6 +510,24 @@ export function Momentum({ match, view, maxTime, compact = false }) {
       )
       .join(" ") +
     " L680 100Z";
+  return { values, areas: sides.map((_, i) => area(i)), markers };
+}
+
+export function Momentum({ match, view, maxTime, compact = false }) {
+  const { td } = useI18n();
+  const [metric, setMetric] = useState("xt"),
+    [span, setSpan] = useState(10),
+    [at, setAt] = useState(null);
+  const stop = Math.max(1, maxTime ?? view.hi ?? view.length);
+  const lo = maxTime ? 0 : (view.lo ?? 0);
+  const length = stop - lo;
+  const metrics = ["xt", "tilt", "entries", ...(view.completeXg ? ["xg"] : [])];
+  const { values, areas, markers } = useMemo(
+    () => momentumCurve(view, lo, stop, span, metric),
+    [view, lo, stop, span, metric],
+  );
+  const active = values[Math.min(length - 1, at ?? length - 1)];
+  const digits = metric === "entries" || metric === "tilt" ? 0 : 2;
   return (
     <div className={"mx-studio vx-momentum" + (compact ? " vx-compact" : "")}>
       <section>
@@ -549,7 +565,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
               <i />
               {clubLabel(match[s].name)}{" "}
               <b>
-                {fmt(active.values[i], digits)}
+                {fmt(active.figures[i], digits)}
                 {metric === "tilt" ? " %" : ""}
               </b>
             </div>
@@ -565,7 +581,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
             {sides.map((s, i) => (
               <path
                 key={s}
-                d={area(i)}
+                d={areas[i]}
                 data-club={s}
                 stroke="var(--mx-team)"
                 fill="var(--mx-team)"
@@ -646,7 +662,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
       <aside>
         <div className="vx-native">
           <b>
-            {active.start}′ – {active.end}′
+            {active.start}′ – {minuteMark(view, active.end)}′
           </b>
           <Hint label="xT" text={td(vk("xtHelp"))} />
         </div>

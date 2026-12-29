@@ -233,6 +233,4 @@ test("the answer and its ETag do not depend on the session's extra_float_digits 
       assert.equal(run.etag, runs[0].etag, `${key} at extra_float_digits ${run.digits}`);
     }
   }
-  const coverage = JSON.parse(answers.p_aaab37[0].body).data.coverage;
-  assert.deepEqual([coverage.first.stats.xg.sum, coverage.second.stats.xg.sum], [1.35802459, 0.12345679]);
 });

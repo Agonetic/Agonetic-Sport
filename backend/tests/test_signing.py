@@ -64,6 +64,18 @@ class Formulas(unittest.TestCase):
         self.assertEqual(signing.fee_terms(15)[3], 0.0)
         self.assertGreater(signing.fee_terms(16)[3], 0.0)
 
+    def test_the_price_moves_the_chances_and_not_their_average(self):
+        rng, rows = random.Random(7), []
+        for day in signing.windows(date(2022, 7, 1), date(2024, 1, 1)):
+            for n in range(400):
+                x, fee = rng.gauss(0, 1), rng.choice((0.0, 5.0, 40.0)) if n % 2 else None
+                rows.append(arrival(day, rng.random() < signing.sigmoid(x - 0.5 + (fee or 0) / 40), x, fee=fee))
+        said = signing.sigmoid(signing.score(signing.fit_chance(rows), rows))
+        # The arrivals hold as many regulars as their chances add up to: fitted apart, the price counted twice.
+        self.assertAlmostEqual(float(said.mean()), sum(a["y"] for a in rows) / len(rows), places=6)
+        dear = [i for i, a in enumerate(rows) if a["fee"] == 40.0]
+        self.assertAlmostEqual(float(said[dear].mean()), sum(rows[i]["y"] for i in dear) / len(dear), delta=0.03)
+
     def test_a_hundred_seasons_hold_exactly_the_chance_above_half(self):
         rng = random.Random(3)
         logits = [rng.gauss(-0.3, 1) for _ in range(800)]
@@ -113,7 +125,7 @@ ROLES = ("goalkeeper", "centre_back", "centre_back", "full_back", "full_back", "
          "central_midfielder", "winger", "winger", "centre_forward")
 CLUBS, SQUAD, MOVED = 6, 16, 4  # clubs of a league, players of a club, players who leave it at each window
 FIRST, TODAY = date(2021, 7, 1), date(2026, 9, 15)
-SMALL = {"MIN_FIT": 200, "MIN_JUDGED": 60, "MIN_MOVES": 60, "MIN_PEERS": 6}
+SMALL = {"MIN_FIT": 200, "MIN_JUDGED": 60, "MIN_MOVES": 60, "MIN_PEERS": 6, "IDEAS": 5}
 
 
 def football(db):
@@ -206,6 +218,17 @@ class Database(unittest.TestCase):
     def one(self, sql, *args):
         return self.db.execute(sql, args).fetchone()
 
+    def ideas(self):
+        """Those the API takes: kept beside the model, for the day written."""
+        return sorted(p for (p,) in self.db.execute("""SELECT jsonb_array_elements_text(m.payload->'ideas'->'players')::integer
+            FROM api.signing_models m JOIN api.signing_runs r ON r.as_of = m.payload->'ideas'->>'asOf'"""))
+
+    def dearest(self):
+        """As the API reads them (backend/api/src/routes/signing.mjs), over every player."""
+        return sorted(p for (p,) in self.db.execute("""SELECT p.player_key FROM api.signing_players p
+            WHERE NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
+            ORDER BY p.market_value_eur DESC NULLS LAST, (p.data->>'elo')::float8 DESC, p.player_key LIMIT %s""", (SMALL["IDEAS"],)))
+
     def test_the_whole_calculation_and_its_rhythm(self):
         fitted, players, clubs = signing.daily(self.db, TODAY)
         self.assertGreaterEqual(fitted, SMALL["MIN_FIT"])
@@ -225,15 +248,29 @@ class Database(unittest.TestCase):
         self.assertNotIn("goalkeeper", roles)
         self.assertGreaterEqual(least, signing.MIN_MINUTES)
         self.assertEqual(players, self.one("SELECT count(*) FROM agg.signing_players")[0])
+        # Whom the API opens on: the dearest outside the five leagues, by the last value the site shows, as many as asked for.
+        self.assertEqual(self.ideas(), self.dearest())
+        self.assertEqual((len(self.ideas()), self.one("SELECT count(*) FROM agg.signing_players WHERE player_id = ANY(%s) AND data->>'league' <> '3'", self.ideas())[0]),
+                         (SMALL["IDEAS"], 0))
         # The same day again: nothing is due, nothing is written.
         written = self.one("SELECT max(xmin::text::bigint) FROM agg.signing_players")[0]
         self.assertEqual(signing.daily(self.db, TODAY), (None, None, None))
         self.assertEqual(self.one("SELECT max(xmin::text::bigint) FROM agg.signing_players")[0], written)
-        # The next day, the players and the clubs alone.
+        # The next day, the players and the clubs alone, and the dearest again: a value read since counts, not one through a link in quarantine.
+        before = self.ideas()
+        poor, doubtful = [p for (p,) in self.db.execute("SELECT player_id FROM agg.signing_players WHERE data->>'league' = '3' AND NOT player_id = ANY(%s) ORDER BY 1 LIMIT 2", (before,))]
+        self.db.execute("""INSERT INTO core.player_market_values(player_id, valued_at, value_eur, source, as_of)
+                           SELECT unnest(%s::integer[]), '2026-09-02', 90000000, 'transfermarkt', '2026-09-02'""", ([poor, doubtful],))
+        self.db.execute("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at)
+                           VALUES ('player', 'transfermarkt', 'x1', %s, 'test', now())""", (doubtful,))
         self.assertEqual(signing.daily(self.db, TODAY + timedelta(days=1)), (None, players, clubs))
+        self.assertEqual(self.ideas(), self.dearest())
+        self.assertEqual((poor in self.ideas(), doubtful in self.ideas(), len(set(before) - set(self.ideas()))), (True, False, 1))
         self.assertEqual(self.one("SELECT count(*), max(as_of) FROM agg.signing_runs"), (1, TODAY + timedelta(days=1)))
         # A month later, one model in the place of the other, its arrivals with it.
+        kept = self.ideas()
         self.assertEqual(signing.refresh(self.db, TODAY + signing.REFIT_AFTER), fitted)
+        self.assertEqual((len(kept), self.ideas()), (SMALL["IDEAS"], kept))  # and the day's dearest beside it
         self.assertEqual(self.one("SELECT count(*), min(id) > %s FROM agg.signing_models", number), (1, True))
         self.assertEqual(self.one("SELECT count(*) FROM agg.signing_arrivals")[0], count)
         # Too few arrivals: the model in place stays, and serves.

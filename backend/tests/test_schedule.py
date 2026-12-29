@@ -60,14 +60,14 @@ class ScheduleModuleTest(unittest.TestCase):
         # 03:00 Paris winter == 02:00 UTC -> europe_africa + global
         t_night = datetime(2026, 12, 8, 3, 0, tzinfo=paris_winter)
         self.assertTrue(schedule.in_global_night_window(t_night))
-        self.assertTrue(schedule.is_country_in_night_window("FRA", t_night))
-        self.assertFalse(schedule.is_country_in_night_window("BRA", t_night))
+        self.assertIn(schedule.region_of("FRA"), schedule.active_regions(t_night))
+        self.assertNotIn(schedule.region_of("BRA"), schedule.active_regions(t_night))
 
         # 12:30 Paris winter == 11:30 UTC -> quiet
         t_noon = datetime(2026, 12, 8, 12, 30, tzinfo=paris_winter)
         self.assertFalse(schedule.in_global_night_window(t_noon))
-        self.assertFalse(schedule.is_country_in_night_window("FRA", t_noon))
-        self.assertFalse(schedule.is_country_in_night_window("BRA", t_noon))
+        self.assertNotIn(schedule.region_of("FRA"), schedule.active_regions(t_noon))
+        self.assertNotIn(schedule.region_of("BRA"), schedule.active_regions(t_noon))
 
         cases = {
             "FRA": "europe_africa", "ENG": "europe_africa", "ESP": "europe_africa",
@@ -149,13 +149,14 @@ class WorkerNightWindowGatingTest(unittest.TestCase):
 
         # 1. Only FRA has a finished round & stale projection -> americas_east window sees nothing due!
         fra_match = [(10, 1001, 501, "J15", "finished", kickoff, 1, 2)]
-        conn_fra, _ = self._make_fake_conn(
+        conn_fra, queries = self._make_fake_conn(
             now=now, editions=editions, match_rows=fra_match, stale_proj_rows=[(2026, 10, "FRA")], daily_steps=[],
         )
         with patch.object(worker_mod, "due_seasons", return_value=[2026]) as mock_due, \
              patch.object(worker_mod, "elo_due", return_value=True) as mock_elo:
             reasons = worker_mod.daily_work_due(conn_fra, conn_fra, now, check_sources=False, schedule_windows=True)
         self.assertEqual(reasons, [])
+        self.assertEqual([args for sql, args in queries if "FROM core.matches m" in sql], [(2026, [20])])
         mock_due.assert_not_called()
         mock_elo.assert_not_called()
 
@@ -416,6 +417,13 @@ class ScopedRefreshAndDispatcherTest(unittest.TestCase):
         self.assertIn("{Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}", wtask)
         self.assertIn("{Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}", dtask)
         self.assertNotIn("VEGA_SCHEDULE_WINDOWS", btask)
+
+    def test_worker_yaml_shows_the_odds_in_the_task_that_reads_them_and_the_one_that_launches_it(self):
+        """The worker launches the daily task for a reading that is due: a reading only one of them knows is never made."""
+        text = WORKER_YAML.read_text(encoding="utf-8")
+        for name, shown in (("WorkerTask", True), ("DailyTask", True), ("BackfillTask", False)):
+            with self.subTest(name):
+                self.assertIs("{Name: V2_ODDS_SHOWN, Value: 'true'}" in _resource_block(text, name), shown)
 
     def test_worker_yaml_turns_the_match_reports_on_for_the_reader_alone(self):
         """PN-199: the task that runs the Transfermarkt reader, no other, and 100 requests an hour at most."""

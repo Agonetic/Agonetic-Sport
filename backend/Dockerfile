@@ -26,7 +26,12 @@ ARG VEGA_DEPS_REFRESH=2026-11-26
 RUN echo "dependencies of $VEGA_DEPS_REFRESH" && apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt .
 RUN echo "dependencies of $VEGA_DEPS_REFRESH" && pip install --no-cache-dir -r requirements.txt
+# The base image ships the standard library without its .pyc and the tasks run on a read-only disk: every start compiled
+# it again. pip compiles its own packages. Two layers, so that a code change does not rebuild the library's.
+# unchecked-hash: the .pyc is used whatever the .py's date (by default another date makes Python ignore it, silently).
+RUN python -m compileall -q --invalidation-mode unchecked-hash -x site-packages /usr/local/lib/python3.*
 COPY backend/vega vega
+RUN python -m compileall -q --invalidation-mode unchecked-hash vega
 COPY backend/sql sql
 # The account's tables, applied by the migrate task apart from the football schemas, only once the
 # account is on (vega/migrate.py ACCOUNT_SQL, backend/account/DEPLOYMENT.md section 4).
@@ -48,6 +53,8 @@ COPY dashboard/frontend/src/services/wikidata-club.js dashboard/frontend/src/ser
 COPY dashboard/frontend/src/data-url.js dashboard/frontend/src/model.js dashboard/frontend/src/
 # data-url.js imports this module to map the site's reads to the API's routes.
 COPY dashboard/frontend/src/services/api-routes.js dashboard/frontend/src/services/
+# model.js folds a name's letters with this module.
+COPY dashboard/shared/fold-letters.js dashboard/shared/
 COPY dashboard/shared/player-aliases.js dashboard/shared/league-rules.json dashboard/shared/cup-logos.json dashboard/shared/
 # The cup source projections (vega/sources/cups.py) read these services of the site.
 COPY dashboard/frontend/src/services/openfootball-france-cup.js dashboard/frontend/src/services/openfootball-cups.js \

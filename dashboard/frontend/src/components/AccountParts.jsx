@@ -16,6 +16,7 @@ import {
 import HomeCountryMenu from "./HomeCountryMenu.jsx";
 import { FollowedCompetitionsPicker } from "./CompetitionPicker.jsx";
 import { useAccount } from "../hooks/useAccount.js";
+import { useResearch } from "../hooks/ResearchContext.jsx";
 import {
   useFootballData,
   useFootballFilters,
@@ -62,7 +63,6 @@ import {
   writeNotificationPrefs,
 } from "../services/local-preferences.js";
 import {
-  currentContract,
   DEFAULT_NOTIFICATION_PREFS,
   preferencesChanged,
 } from "../services/user-preferences.js";
@@ -458,25 +458,27 @@ export function useAccountPage() {
   const [leaving, setLeaving] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   const [theme, chooseTheme] = useTheme();
-  const [contract, setContract] = useState(null);
-
-  useEffect(() => {
-    setContract(currentContract());
-    const timer = window.setTimeout(() => setContract(currentContract()), 1200);
-    return () => window.clearTimeout(timer);
-  }, [account.status, account.sync, f.preferences]);
-
-  const summary = useMemo(
-    () => accountSummary(contract, { shown: Infinity }),
-    [contract],
+  // The same loaded stores as PreferencesSync. Research already validates each list on read and update.
+  const research = useResearch();
+  const lists =
+    f.preferencesReady && research?.ready ? research.data.lists : null;
+  const followedClubsCount = useMemo(
+    () => accountSummary({ lists }).counts.clubs,
+    [lists],
   );
   const competitions = useCompetitions(f);
 
   const seen = useRef(false);
   useEffect(() => {
     if (account.status === "signed-in") seen.current = true;
-    if (account.status === "signed-out" && !leaving)
-      router.replace(seen.current ? "/" : signInHref(ACCOUNT_PATH));
+    if (account.status === "signed-out" && !leaving) {
+      // Payment reminders link directly to the plan. Carry only a known section through sign-in.
+      const { tab, anchor } = resolveAccountTarget(window.location.hash);
+      const destination = anchor ? `#${anchor}` : hashForTab(tab);
+      router.replace(
+        seen.current ? "/" : signInHref(ACCOUNT_PATH + destination),
+      );
+    }
   }, [account.status, leaving, router]);
 
   const ready = account.status === "signed-in";
@@ -499,7 +501,7 @@ export function useAccountPage() {
   const fantasy = useFantasyLinks(f.season);
   const fantasyCount = Object.keys(fantasy.links || {}).length;
   const notifications = useNotificationSettings(
-    summary.counts.clubs,
+    followedClubsCount,
     fantasyCount,
   );
 
@@ -533,7 +535,7 @@ export function useAccountPage() {
     rereadBilling,
     syncState: sync ? account.sync.state : "unavailable",
     syncNote: localizeSyncNote(account.sync, sync, t),
-    followedClubsCount: summary.counts.clubs,
+    followedClubsCount,
     fantasyCount,
     competitions,
     theme,
@@ -823,6 +825,7 @@ export function DeleteAction({
   buttonClassName = "account-button account-button-danger",
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -835,11 +838,7 @@ export function DeleteAction({
     setError("");
     page.setLeaving(true);
     const out = await eraseAccount();
-    // The page says it in the account's place (views/AccountPage.jsx), which is much shorter.
-    if (out.ok) {
-      window.scrollTo(0, 0);
-      return page.setLeaving("erased");
-    }
+    if (out.ok) return router.replace("/");
     page.setLeaving(false);
     setBusy(false);
     setError(localizeDeletionError(out.error, t));
@@ -851,7 +850,10 @@ export function DeleteAction({
         <button
           className={buttonClassName}
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            router.prefetch("/"); // where the deletion ends
+            setOpen(true);
+          }}
         >
           <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
           <span>{t("account.deleteAccount")}</span>
@@ -859,48 +861,46 @@ export function DeleteAction({
       </div>
     );
 
+  const prompt = t("account.deleteConfirmPrompt", { word: CONFIRM });
   return (
     <form
-      className={`account-action account-form account-form-danger ${className}`.trim()}
+      className={`account-action account-erase ${className}`.trim()}
       onSubmit={erase}
     >
-      <label className="signin-field">
-        <span>{t("account.deleteConfirmPrompt", { word: CONFIRM })}</span>
-        <input
-          name="confirm"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck="false"
-          autoFocus
-          value={typed}
-          onChange={(event) => setTyped(event.target.value)}
-        />
-      </label>
+      <input
+        name="confirm"
+        aria-label={prompt}
+        placeholder={prompt}
+        autoComplete="off"
+        autoCapitalize="characters"
+        spellCheck="false"
+        autoFocus
+        value={typed}
+        onChange={(event) => setTyped(event.target.value)}
+      />
+      <button
+        className="account-btn-outline"
+        type="button"
+        onClick={() => {
+          setOpen(false);
+          setTyped("");
+          setError("");
+        }}
+      >
+        {t("account.cancel")}
+      </button>
+      <button
+        className="account-button account-button-danger"
+        type="submit"
+        disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
+      >
+        {t("account.deletePermanent")}
+      </button>
       {error && (
         <p className="account-error" role="alert">
           {error}
         </p>
       )}
-      <span className="account-actions">
-        <button
-          className="account-btn-ghost"
-          type="button"
-          onClick={() => {
-            setOpen(false);
-            setTyped("");
-            setError("");
-          }}
-        >
-          {t("account.cancel")}
-        </button>
-        <button
-          className="account-button account-button-danger"
-          type="submit"
-          disabled={typed.trim().toUpperCase() !== CONFIRM || busy}
-        >
-          {t("account.deletePermanent")}
-        </button>
-      </span>
     </form>
   );
 }

@@ -12,19 +12,8 @@ export async function GET(request) {
   const editions = Object.hasOwn(SOURCES, competition || "")
     ? SOURCES[competition]
     : null;
-  let source =
+  const source =
     editions && Object.hasOwn(editions, season || "") ? editions[season] : null;
-  if (!source && competition === "germany-cup") {
-    const match = /^(\d{4})\/(\d{4})$/.exec(season || "");
-    const year = new Date().getUTCFullYear();
-    if (
-      match &&
-      Number(match[1]) >= 2025 &&
-      Number(match[1]) <= year + 1 &&
-      Number(match[2]) === Number(match[1]) + 1
-    )
-      source = ["dfb", match[1]];
-  }
   if (!source)
     return Response.json(
       { error: "Compétition ou édition indisponible." },
@@ -38,7 +27,7 @@ export async function GET(request) {
       {
         headers: {
           "User-Agent":
-            "STATARENA (+https://github.com/OrionQuantPlatform/STATARENA/issues)",
+            "Agonetic (+https://github.com/Agonetic/Vega-Sport/issues)",
         },
         signal: AbortSignal.timeout(15000),
         next: { revalidate: 900 },

@@ -61,6 +61,7 @@ HANDOFF_CHECK_INTERVAL = 30.0  # fast initial handoff cadence for newly finished
 SETTLED_HANDOFF_CHECK_INTERVAL = 1800.0  # 30-min audit cadence once core_complete_at is set and clean (60x less idle DDB/SQL)
 UNSETTLED_HANDOFF_FAST_CHECKS = 10  # keep 30s cadence for first ~5 min after finish, then back off to 10 min
 UNSETTLED_HANDOFF_MAX_INTERVAL = 600.0
+HANDOFF_DETAILS_WAIT = timedelta(minutes=10)  # core's score waits this long at most for its events and statistics
 LEASE = timedelta(seconds=60)  # renewed every 20 s on a fresh clock
 LEASE_RENEW_INTERVAL = 20.0
 TRACK_INTERVAL = 60.0
@@ -478,6 +479,8 @@ class Ingestor:
         self._stats_cache = {}
         self._absence_frames = {}  # (match, seq) -> set of distinct fetched_at ISO strings
         self._handoff_next_check = {}  # match -> datetime for P2-13 settled-match throttling
+        self._handoff_seen = {}  # match -> handoff.core_mark of the last check
+        self._handoff_details_since = {}  # match -> when core's score was first seen without its details
         self._last_lease_at = None
         self._last_state_refresh = None
         self._last_views_refresh = None
@@ -754,14 +757,9 @@ class Ingestor:
 
     def _get_states(self, now, *, force=False):
         if force or self._last_state_refresh is None or (now - self._last_state_refresh).total_seconds() >= self.state_refresh_interval:
-            both = getattr(self.store, "states_and_views", None)
-            if both is not None:
-                loaded, views = both(now=now.timestamp())
-                loaded = list(loaded)
-                self._detail_views = dict(views or {})
-                self._last_views_refresh = now
-            else:
-                loaded = list(self.store.states())
+            loaded, views = self.store.states_and_views(now=now.timestamp())
+            self._detail_views = dict(views or {})
+            self._last_views_refresh = now
             prev_cache = self._states_cache
             self._states_cache = {
                 s["match"]: _merge_state_cache(s, prev_cache.get(s["match"]))
@@ -1282,6 +1280,8 @@ class Ingestor:
                     self._migrate_rotated_partition(state, new_key, now, states)
                     continue
 
+                self._recall_hand_over(state, row, now)
+
                 # Compute proposed updates on a copy so a failed match lease NEVER mutates in-memory state (Fable P2-2)!
                 candidate = dict(state)
                 if core_status is not None:
@@ -1417,11 +1417,15 @@ class Ingestor:
                 self.log(f"live provider={self.adapter.name} match={match} outcome=match_fence_deferred scope=refresh")
 
     def _effective_span(self, state, now):
+        if state.get("status") == "scheduled":
+            return MAX_LIVE_SPAN  # not begun: it still may
+        span = MATCH_SPAN
         if state.get("status") in ("in_play", "half_time"):
             last_live = _when(state.get("last_live_contact_at"))
             if last_live is not None and (now - last_live) <= WEATHER_CONTACT_WINDOW:
-                return MAX_LIVE_SPAN
-        return MATCH_SPAN
+                span = MAX_LIVE_SPAN
+        began = _when(state.get("began_at"))
+        return max(span, began + MATCH_SPAN - _when(state["kickoff_at"])) if began is not None else span
 
     def _needs_normal_polling(self, state, now):
         """True when a match would still be actively polled on its normal lifecycle (ignoring staging recovery)."""
@@ -1636,11 +1640,12 @@ class Ingestor:
                                 due_items.append(fresh_state)
                 else:
                     # If span expired naturally without terminal status, mark forced_finish=True before hand_over.
+                    # A match that never began is not over: only core says what became of it (_refresh_tracked).
                     if (
                         not state.get("staging")
                         and not state.get("key_retired")
                         and not state.get("out_of_scope")
-                        and state["status"] not in ("finished", "abandoned")
+                        and state["status"] not in ("scheduled", "finished", "abandoned")
                         and now >= kickoff + self._effective_span(state, now)
                     ):
                         self._force_finish(state, now)
@@ -1651,7 +1656,7 @@ class Ingestor:
                         and not self._explicit_cancellations()
                     ):
                         self._finalize_provisional(state, now)
-                    if not state.get("staging"):
+                    if not state.get("staging") and state["status"] != "scheduled":
                         self.hand_over(state, now)
                     settled = (
                         (bool(state.get("core_complete_at")) and not state.get("pending_handoff_funnel"))
@@ -1688,7 +1693,7 @@ class Ingestor:
 
                 # Optional arguments by signature, never by a TypeError retry: a callback bug must not re-run the
                 # batch (duplicate dispatch, RPM debit and quota charge, PL-32). With on_result each completed poll
-                # is applied at once (PL-31); results an older adapter returns are applied below as before.
+                # is applied at once (PL-31).
                 batch_kwargs = _supported_kwargs(
                     self.adapter.poll_batch,
                     {
@@ -1699,25 +1704,7 @@ class Ingestor:
                         "on_input": self._poll_input,
                     },
                 )
-                batch_results = self.adapter.poll_batch(pairs, now, **batch_kwargs)
-                for st, snap, err in batch_results:
-                    self._renew_ingestor_lease()
-                    if self._should_stop():
-                        return False
-                    if err is not None:
-                        if isinstance(err, (LiveError, ValueError, TypeError, psycopg.errors.QueryCanceled)):
-                            self.log(f"live provider={self.adapter.name} fixture={st['provider_match']} error={err}")
-                            continue
-                        raise err
-                    if snap is not None:
-                        try:
-                            self._apply_snapshot(st, snap, self.clock())
-                        except MatchFenceError:
-                            self._evict_match(st["match"])
-                            self.log(f"live provider={self.adapter.name} match={st['match']} outcome=match_fence_deferred scope=apply")
-                        except psycopg.errors.QueryCanceled:
-                            self._unwind_conn()
-                            self.log(f"live provider={self.adapter.name} match={st['match']} outcome=db_query_timeout scope=apply")
+                self.adapter.poll_batch(pairs, now, **batch_kwargs)
             else:
                 for st in due_items:
                     self._renew_ingestor_lease()
@@ -1753,6 +1740,7 @@ class Ingestor:
                     s["status"] == "scheduled"
                     and s.get("core_status") in ("in_play", "suspended")
                     and (kickoff_dt is None or fresh_now >= kickoff_dt)
+                    and self._needs_polling(s, fresh_now)
                 )
                 if is_live_in_play or is_core_in_play_missing_live:
                     ref = (
@@ -2622,11 +2610,11 @@ class Ingestor:
                                 mutated.append(tomb)
                                 soft_removed = True
 
-            # 5b. Cards & Substitutions: NEVER set is_cancelled=True! Track absences by DISTINCT fetched_at ISO (Fable P1-2)!
+            # 5b. Cards, substitutions & shoot-out kicks (no score of the match tells a kick's correction): NEVER set is_cancelled=True! Track absences by DISTINCT fetched_at ISO (Fable P1-2)!
             if can_check_card_disappearance:
                 frame_iso = _iso(snap.fetched_at)
                 for st in unmatched_stored:
-                    if st["event_type"] in GOAL_TYPES:
+                    if st["event_type"] in GOAL_TYPES and st.get("period") != "penalties":
                         continue
                     key = (match, st["seq"])
                     seen_frames = self._absence_frames.setdefault(key, set())
@@ -3022,6 +3010,8 @@ class Ingestor:
             candidate.pop("finished_at", None)
         elif eff_status == "finished" and not candidate.get("finished_at"):
             candidate["finished_at"] = _iso(now)
+        if state.get("status") == "scheduled" and eff_status in ("in_play", "half_time"):
+            candidate["began_at"] = _iso(now - timedelta(minutes=eff_minute or 0))
         # PL-65 & PL-66 & R2-P2-9: persist half_time_since across rollovers, resetting on a distinct break (e.g. extra-time HT)!
         if eff_status == "half_time":
             prev_min = state.get("minute") or 0
@@ -3267,6 +3257,38 @@ class Ingestor:
         if int(fresh.get("revision", 0) or 0) != expected_rev or int(fresh.get("generation", 0) or 0) != expected_gen:
             raise MatchFenceError("match revision or generation superseded during handoff")
 
+    def _recall_hand_over(self, state, row, now):
+        """Core has moved since the last check, or the wait for the details is over: hand_over() reads it this round.
+
+        Its back-off alone left an open page up to 10 minutes without a result that core already had."""
+        match = state["match"]
+        entry, seen = self._handoff_next_check.get(match), self._handoff_seen.get(match)
+        if entry is None or seen is None or state.get("core_complete_at"):
+            return
+        since = self._handoff_details_since.get(match)
+        if row.get("core_mark") not in (None, seen) or (since is not None and now >= since + HANDOFF_DETAILS_WAIT):
+            self._handoff_next_check[match] = (now, *entry[1:])
+
+    def _awaits_details(self, state, view, families, settled, now):
+        """True while core has a finished match's score without its events or statistics, for HANDOFF_DETAILS_WAIT at most.
+
+        Told of the score alone, an open page leaves its live view with neither events nor statistics to show. A result
+        that differs from the live one is told at once."""
+        match = state["match"]
+        shown = (state.get("home_score"), state.get("away_score"))
+        pens = view.get("penalty_score") if view is not None else None
+        if (
+            settled
+            or "score" not in families
+            or "score" in (state.get("core_families") or [])
+            or view["status"] != "finished"
+            or view["score"] != shown
+            or (pens is not None and None not in pens and pens != (state.get("home_penalty_score"), state.get("away_penalty_score")))
+        ):
+            self._handoff_details_since.pop(match, None)
+            return False
+        return now < self._handoff_details_since.setdefault(match, now) + HANDOFF_DETAILS_WAIT
+
     def hand_over(self, state, now):
         # Never finalize or touch an interrupted staged snapshot or rotated alias row (P1-11, P2-08).
         if state.get("staging") is True or state.get("replaced_by") or self._should_stop(now):
@@ -3274,7 +3296,7 @@ class Ingestor:
         match = state["match"]
         match_id = state["match_id"]
 
-        # Always finish pending child expiry propagation even when core_view() is throttled!
+        # Always finish pending child expiry propagation even when the core read is throttled!
         # PL-54: also bypass the core throttle whenever a failed handoff funnel update awaits retry.
         is_settled = bool(state.get("core_complete_at"))
         if is_settled:
@@ -3365,6 +3387,11 @@ class Ingestor:
         except _StopWriteError:
             self._evict_match(match)
             return
+
+        if view is not None:
+            self._handoff_seen[match] = handoff.core_mark(view)
+        if self._awaits_details(state, view, families, settled, now):
+            families = list(state.get("core_families") or [])
 
         # 2. Checkpoint DynamoDB StateTable ONLY AFTER Postgres commit succeeds & match lease is held (Fable P2-2)!
         families_changed = families != state.get("core_families")
@@ -4142,7 +4169,6 @@ def main(
                 environ["V2_LIVE_EVENTS_HTTP"],
                 region,
                 log=safe_log,
-                async_mode=True,
                 on_published=_on_broadcast_published,
                 should_stop=lambda: stop_requested[0] or (ingestor is not None and bool(ingestor.stop_reason)),
             )
@@ -4157,6 +4183,7 @@ def main(
                 ("V2_LIVE_MAX_RPM", "max_rpm"),
                 ("V2_LIVE_DAILY_BUDGET", "daily_budget"),
                 ("V2_LIVE_QUOTA_RESERVE", "quota_reserve"),
+                ("V2_LIVE_SPARE_SHARE", "spare_share"),
                 ("V2_LIVE_STREAM", "stream_mode"),
             ):
                 if env_key in environ and environ[env_key] != "":

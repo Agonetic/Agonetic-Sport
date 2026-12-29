@@ -1,8 +1,7 @@
 """The site data of dashboard/shared as rows (zones, cup logos, SportScore ids) and one team
-per real team across cup sources. (SportsAPI, a second source of the FIFA and UEFA rankings that
-never ran without its key, was removed on 17 Nov 2026: VI-21.)"""
+per real team across cup sources."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
@@ -49,15 +48,6 @@ class ParseTest(unittest.TestCase):
         scopes = list(curated.scopes(NOW))
         self.assertLess(scopes.index("national_teams"), scopes.index("team_identity"))  # the merge reads the flag
 
-    def test_club_core_names(self):
-        self.assertEqual(identity.club_core("West Ham United FC"), identity.club_core("West Ham United"))
-        self.assertEqual(identity.club_core("1. FC Köln"), "koln")
-        self.assertNotEqual(identity.club_core("Racing Club de Lens"), identity.club_core("Racing Club de Strasbourg"))
-        # The club-form words are kept apart: they can refuse a match, never make one.
-        self.assertEqual(identity.club_parts("CA Bastia"), ("bastia", frozenset({"ca"})))
-        self.assertEqual(identity.club_parts("1. FK Příbram"), ("pribram", frozenset({"fc"})))
-        self.assertEqual(identity.club_parts("FC"), ("", frozenset({"fc"})))
-
     def test_archive_teams_are_matched_in_their_country(self):
         exact = {("angleterre", "westhamunited"): {20}, (None, "westhamunited"): {20}, ("france", "scbastia"): {24}, (None, "scbastia"): {24},
                  ("espagne", "racing"): {21, 22}, (None, "racing"): {21, 22}, ("portugal", "fcporto"): {28}}
@@ -65,7 +55,7 @@ class ParseTest(unittest.TestCase):
                 ("france", "bastia"): {24: {frozenset({"sc"})}}, (None, "bastia"): {24: {frozenset({"sc"})}},
                 ("portugal", "porto"): {28: {frozenset({"fc"})}}, ("russie", "krasnodar"): {29: {frozenset({"fc"})}},
                 ("italie", "sassuolo"): {30: {frozenset()}}}
-        match = lambda name, country: identity.match_archive_team((exact, core), name, country)
+        match = lambda name, country: identity._archive_match((exact, core), name, country)[0]
         self.assertEqual(match("West Ham United", "angleterre"), 20)
         self.assertEqual(match("West Ham United FC", "angleterre"), 20)  # the form says nothing against
         self.assertEqual(match("West Ham United FC", "europe"), 20)  # a European cup: among every club
@@ -79,6 +69,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(match("US Sassuolo Calcio", "italie"), 30)
         self.assertIsNone(match("Racing", "espagne"))  # two clubs answer
         self.assertIsNone(match("FC", "france"))  # nothing left of the name
+        self.assertEqual(identity.club_parts("1. FK Příbram"), ("pribram", frozenset({"fc"})))
         self.assertIsNone(match("West Ham United", ""))
 
     def test_archive_teams_take_the_reviewed_club_spellings(self):
@@ -98,7 +89,7 @@ class ParseTest(unittest.TestCase):
                     exact.setdefault((where, identity.normalize(name)), set()).add(team)
                     key, forms = identity.club_parts(name)
                     core.setdefault((where, key), {}).setdefault(team, set()).add(forms)
-        match = lambda name, country: identity.match_archive_team((exact, core), name, country)
+        match = lambda name, country: identity._archive_match((exact, core), name, country)[0]
         cases = {"france": {"Lille OSC": "Lille", "Olympique Lyonnais": "Lyon", "Olympique Lyon": "Lyon", "Olympique Marseille": "Marseille",
                             "Stade Rennais": "Rennes", "Stade Rennes": "Rennes", "Stade de Reims": "Reims", "Stade Reims": "Reims",
                             "Stade Brestois 29": "Brest", "Stade Brest": "Brest", "ESTAC Troyes": "Troyes", "Girondins Bordeaux": "Bordeaux",
@@ -214,12 +205,6 @@ class ParseTest(unittest.TestCase):
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
 class SourceIdentityTest(unittest.TestCase):
-    def setUp(self):
-        # Merges are off in production for now (identity.MERGES); these tests check their rules.
-        patcher = mock.patch.object(identity, "MERGES", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     @classmethod
     def setUpClass(cls):
         from vega.store import Store
@@ -326,7 +311,6 @@ class SourceIdentityTest(unittest.TestCase):
                                  [(owner, current)])
 
     def test_standings_retry_only_attempts_the_selected_failed_scope_once(self):
-        from datetime import timedelta
         import io
         import json
         from contextlib import redirect_stdout
@@ -369,6 +353,50 @@ class SourceIdentityTest(unittest.TestCase):
         self.assertIn("italian-serie-a", refused.call_args.args[0])
         self.assertEqual(x("SELECT error_code FROM ops.source_runs WHERE source='sportscore' AND scope=%s", (scope,)).fetchone(),
                          ("HTTP_503",))
+
+    def test_one_source_is_read_at_once_whatever_its_period_and_the_hour(self):
+        # The cups are read once a night, in a window: `--read-source` reads one source now, and nothing else.
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from vega import sources, worker
+
+        def run(*args):
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"V2_DATABASE_URL": DSN, "VEGA_SCHEDULE_WINDOWS": "1"}), \
+                    mock.patch.object(worker, "Worker", side_effect=AssertionError("full worker started")), \
+                    mock.patch("vega.sources.http.json_getter", return_value=mock.Mock(side_effect=sources.SourceError("HTTP_503"))) as getter, \
+                    redirect_stdout(buf):
+                rc = worker.main(["--read-source", *args])
+            self.assertNotIn("postgresql", buf.getvalue())
+            return rc, json.loads(buf.getvalue()), getter
+
+        x = self.db.execute
+        x("DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
+        self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
+        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega", "--migrate"), ("vega", "open_matchday")):
+            with self.subTest(args=args):
+                rc, said, getter = run(*args)
+                self.assertEqual((rc, said["status"]), (1, "error"))
+                getter.assert_not_called()
+        self.assertEqual(x("SELECT count(*) FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')").fetchone(), (0,))
+        # Read a minute ago: not due before its period, read all the same, twice in a row too; its other scopes are not.
+        sources.record_run(self.db, "vega", "editorial_lists", datetime.now(timezone.utc) - timedelta(minutes=1), None, 0, 0)
+        before = x("SELECT last_success_at FROM ops.source_runs WHERE source='vega'").fetchone()[0]
+        for _ in range(2):
+            rc, said, _getter = run("vega:editorial_lists")
+            self.assertEqual((rc, said["status"], said["outcomes"]), (0, "ok", {"editorial_lists": "ok"}))
+        rows = x("SELECT scope, last_success_at FROM ops.source_runs WHERE source='vega'").fetchall()
+        self.assertEqual([scope for scope, _ in rows], ["editorial_lists"])
+        self.assertGreater(rows[0][1], before)
+        # A source that does not answer is an error that says so; it is not hidden behind the exit code of the task.
+        rc, said, _getter = run("open_matchday")
+        self.assertEqual((rc, said["status"], said["outcomes"]), (1, "error", {"europe": "HTTP_503"}))
+        # The nightly task holds the lock: nothing is read beside it.
+        with psycopg.connect(DSN, autocommit=True) as other:
+            self.assertTrue(worker.try_acquire_daily_lock(other))
+            rc, said, _getter = run("vega:editorial_lists")
+        self.assertEqual((rc, said["code"]), (1, "DAILY_LOCKED"))
 
     def test_editorial_lists_as_rows(self):
         # Serie A is the only listed entity the seed knows: twelfth league of the title
@@ -421,16 +449,11 @@ class SourceIdentityTest(unittest.TestCase):
         x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period) VALUES (2015, 50, 30, 'all')")
         with self.db.transaction():
             curated.country_names(self.db)
-        # Something computed still names the archive Telstar: its merge waits, the others go on.
         run = x("INSERT INTO agg.power_runs(kind, method_version) VALUES ('elo', 'test') RETURNING id").fetchone()[0]
         x("INSERT INTO agg.team_power(season_id, team_id, scope, elo, elo_change, matches, rank, run_id) VALUES (2015, 33, 'clubs', 1500, 0, 1, 1, %s)", (run,))
         # As the worker does it: the collect role, which reads and writes core and ops only.
         x("SET ROLE vega_collect")
         self.addCleanup(x, "RESET ROLE")
-        # Merges off: the pass looks at every candidate and merges none.
-        with mock.patch.object(identity, "MERGES", False), self.db.transaction():
-            self.assertEqual(identity.run(self.db, None, "teams", NOW), (0, 11))
-        self.assertIsNone(x("SELECT merged_into FROM core.teams WHERE id = 33").fetchone()[0])
         # Something computed still names the archive Telstar: no matter, its row stays (as a
         # pointer) and the next pass computes the club.
         with self.db.transaction():

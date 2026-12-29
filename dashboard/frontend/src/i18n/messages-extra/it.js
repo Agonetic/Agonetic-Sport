@@ -82,13 +82,12 @@ export default {
   "follow.loss": "Sconfitta",
   "follow.winShort": "V",
   "follow.drawShort": "N",
-  "follow.lossShort": "S",
+  "follow.lossShort": "P",
   "onboarding.pillar1Title": "Partite e probabilità",
-  "onboarding.pillar1Text":
-    "xG tiro per tiro, formazioni, reti di passaggi e pronostici su oltre 77 competizioni.",
+  "onboarding.pillar1Text": "xG tiro per tiro, formazioni e pronostici.",
   "onboarding.pillar2Title": "Giocatori e Score Agonetic",
   "onboarding.pillar2Text":
-    "Percentili per ruolo, corsa al Pallone d’Oro, confronti e profili simili.",
+    "Percentili per ruolo, corsa al Pallone d’Oro e confronti.",
   "onboarding.pillar3Title": "Su misura per i tuoi preferiti",
   "onboarding.pillar3Text":
     "I tuoi club, giocatori e campionati emergono automaticamente su tutto il sito, sincronizzati con il tuo account.",
@@ -122,10 +121,8 @@ export default {
     "Questo link non è valido o è scaduto. Richiedine uno nuovo.",
   "account.save": "Salva",
   "account.exportFailed": "Esportazione non riuscita. Riprova.",
-  "account.deleteConfirmPrompt":
-    "Digita {word} per eliminare l’account e le sue preferenze",
+  "account.deleteConfirmPrompt": "Digita {word} per confermare",
   "account.deletePermanent": "Elimina definitivamente",
-  "account.erased": "Il tuo account è stato eliminato.",
   "account.showMore_one": "Mostra un altro",
   "account.showMore_other": "Mostra gli altri {count}",
   "account.sync.failed": "Sincronizzazione non riuscita",
@@ -241,11 +238,11 @@ export default {
     "Mantieni l’accesso fino al {date}, poi non ci saranno altri addebiti.",
   "account.billing.banner.canceling.copy":
     "Mantieni l’accesso fino alla fine del periodo pagato.",
-  "account.billing.banner.past_due.title": "Pagamento rifiutato",
+  "account.billing.banner.past_due.title": "Pagamento in sospeso",
   "account.billing.banner.past_due.copy":
-    "Aggiorna la carta da «Gestisci l’abbonamento» per mantenere il tuo piano.",
+    "Se la tua banca richiede una conferma, segui le istruzioni nell’email di Stripe. Altrimenti, controlla la carta in «Gestisci l’abbonamento».",
   "account.billing.banner.past_due.copyWithDate":
-    "Aggiorna la carta da «Gestisci l’abbonamento» per mantenere il tuo piano.",
+    "Se la tua banca richiede una conferma, segui le istruzioni nell’email di Stripe. Altrimenti, controlla la carta in «Gestisci l’abbonamento».",
   "account.billing.ended": "Il tuo abbonamento è terminato il {date}.",
   "account.billing.status.free": "Gratuito",
   "account.billing.status.active": "Attivo",
@@ -267,7 +264,7 @@ export default {
   "account.notif.receiveMatchNoTeams":
     "Nulla. Segui un club per attivare questi avvisi.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "Il push è attivo ma spento su questo dispositivo. Attiva il push qui sopra o abilita l'e-mail.",
+    "Il push è attivo ma spento su questo dispositivo. Attiva il push qui o abilita l'e-mail.",
   "account.ai.comingSoon": "Prossimamente",
   "account.ai.connectAction": "Connetti",
   "account.fantasy.syncedSummary":
@@ -393,9 +390,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Media XI / giornata",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "Gol (P +10 · D +6 · C +5 · A +4)",
+  "fantasyClub.criteria.laligaGoal": "Gol (P/D +6 · C +5 · A +4)",
   "fantasyClub.criteria.assist": "Assist (+3)",
   "fantasyClub.criteria.saves3": "3 parate (+1)",
-  "fantasyClub.criteria.gradeBonus": "Bonus voto (+1 a +3)",
+  "fantasyClub.criteria.gradeBonus": "Bonus voto ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitano ×2",
   "fantasyClub.criteria.mpgGrade": "Voto /10 (soglia 5.0 · gol MPG ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Gol reale = +1 gol MPG",

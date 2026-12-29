@@ -27,11 +27,17 @@ import {
   staleLiveFantasyTargets,
   writeFantasySquads,
 } from "../services/fantasy-squads.js";
+import {
+  mirrorHomeState,
+  readBrowserHomeState,
+} from "../services/home-bootstrap-preferences.js";
 
 export default function PreferencesSync() {
   const f = useFootballData();
   const research = useResearch();
   const ready = Boolean(f?.preferencesReady && research?.ready);
+  const canSyncFantasy = ready && Boolean(f?.season);
+  const scheduleFantasy = useRef(null);
   const latest = useRef(null);
   latest.current = { f, research };
 
@@ -41,7 +47,7 @@ export default function PreferencesSync() {
     let cancelled = false;
 
     const triggerAutoSync = () => {
-      if (cancelled) return;
+      if (cancelled || !latest.current?.f?.season) return;
       const stale = staleLiveFantasyTargets(
         readFantasyLinks(),
         readFantasySquads(),
@@ -49,9 +55,10 @@ export default function PreferencesSync() {
       if (!stale.length) return;
       import("../services/fantasy-autosync.js")
         .then(({ runFantasyAutoSync }) => {
-          if (cancelled) return;
+          const season = latest.current?.f?.season;
+          if (cancelled || !season) return;
           return runFantasyAutoSync({
-            season: latest.current?.f?.season || "",
+            season,
             getResearchData: () => latest.current?.research?.data || null,
             updateResearch: latest.current?.research?.update || null,
             onWatchlistUpdated: () => preferencesChanged(),
@@ -111,8 +118,7 @@ export default function PreferencesSync() {
       },
     });
 
-    // Run once gently after hydration for returning visitors whose cached live squads expired (> 6h).
-    scheduleAutoSync(1500);
+    scheduleFantasy.current = scheduleAutoSync;
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") scheduleAutoSync(400);
@@ -121,14 +127,27 @@ export default function PreferencesSync() {
 
     return () => {
       cancelled = true;
+      scheduleFantasy.current = null;
       if (timer) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       disconnect?.();
     };
   }, [ready]);
 
+  // Sign-in can open before the catalogue. Start the squad refresh once its
+  // season is known without disconnecting the account's preference stores.
+  useEffect(() => {
+    if (canSyncFantasy) scheduleFantasy.current?.();
+  }, [canSyncFantasy]);
+
   useEffect(() => {
     if (ready) preferencesChanged();
+  }, [ready, f?.preferences, research?.data]);
+
+  // The home's cookie follows a choice made on any page (a star, the account's lists), not only on the home: else the
+  // next home comes back made for the old choice, and stays masked until the page has started.
+  useEffect(() => {
+    if (ready) mirrorHomeState(readBrowserHomeState());
   }, [ready, f?.preferences, research?.data]);
 
   return null;

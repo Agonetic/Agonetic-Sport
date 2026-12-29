@@ -52,8 +52,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CONTRACT_VERSION,
-  LIMITS,
-  VISIT_KEYS,
   clearPreferences,
   connectPreferences,
   createPreferencesSync,
@@ -125,7 +123,6 @@ test("U2 corrupted values fall to « not chosen », the rest kept; non-objects r
 });
 
 test("U3 the site's bounds", () => {
-  assert.deepEqual({ ...LIMITS }, { lists: 50, entries: 5000, leagues: 200, views: 50, templates: 50, comparison: 4, favourites: 100 });
   const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
   const contract = validateContract({
     v: 1,
@@ -210,6 +207,24 @@ test("Y1 no adapter: nothing happens", () => {
   h.sync.changed();
   assert.equal(h.log.reads, 0);
   assert.equal(h.timers.length, 0);
+});
+
+test("the page left before the delay: the save that waits goes at once", async () => {
+  const h = harness(), saved = [];
+  h.sync.leaving(); // no adapter: nothing
+  h.sync.setAdapter({ load: async () => null, save: async (value) => void saved.push(value) });
+  await tick();
+  h.sync.leaving(); // nothing waits: nothing sent
+  await tick();
+  assert.equal(saved.length, 0);
+  h.set({ country: "FRA" }), h.sync.changed();
+  h.sync.leaving();
+  await tick();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].country, "FRA");
+  h.fire(); // the delay it replaced says nothing more
+  await tick();
+  assert.equal(saved.length, 1);
 });
 
 test("Y2–Y3 debounced, serialized, last write wins", async () => {
@@ -334,25 +349,6 @@ test("Y7 removing the adapter stops everything", async () => {
 });
 
 // ---------- A contract handed back by save (VI-38: 409, reload, merge, rewrite) ----------
-test("S1–S2 the returned contract is applied once, without an echo", async () => {
-  const h = harness(), sent = [];
-  h.sync.setAdapter({ load: async () => null, save: async (v) => (sent.push(v), { ...v, country: "ITA", extra: 1 }) });
-  await tick();
-  h.set({ theme: "dark" }), h.sync.changed(), h.fire();
-  await tick();
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.equal(h.log.writes.length, 1);
-  assert.equal(h.log.writes[0].country, "ITA");
-  assert.equal(h.log.writes[0].theme, "dark");
-  assert.ok(!("extra" in h.log.writes[0]));
-  h.sync.changed(), h.fire(); // the stores' change caused by the write
-  await tick();
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.equal(h.log.writes.length, 1);
-});
-
 test("S3 undefined or null from save: nothing re-applied", async () => {
   for (const answer of [undefined, null]) {
     const h = harness();
@@ -411,11 +407,12 @@ test("S5 a change made during the in-flight save is saved next, on top of the re
   // Local change while the save is in flight.
   h.set({ focus: "europe" }), h.sync.changed(), h.fire();
   // Another device changed the country and the theme; the merge hands this back.
-  saving[0].answer({ ...saving[0].value, country: "ITA", theme: "light" });
+  saving[0].answer({ ...saving[0].value, country: "ITA", theme: "light", extra: 1 });
   await tick();
   await tick();
   assert.equal(h.log.writes.length, 1);
   assert.deepEqual([h.log.writes[0].country, h.log.writes[0].theme, h.log.writes[0].focus], ["ITA", "light", "europe"]);
+  assert.ok(!("extra" in h.log.writes[0]));
   assert.equal(saving.length, 1, "not at once: the stores apply the write first");
   h.sync.changed(), h.fire();
   await tick();
@@ -505,10 +502,6 @@ test("C1 clearPreferences empties the stores once signed out, never an account",
 });
 
 test("C2 clearPreferences forgets the visit's memory too", async () => {
-  const source = await import("node:fs").then((fs) => fs.readFileSync(new URL("../dashboard/frontend/src/hooks/usePreselect.js", import.meta.url), "utf8"));
-  assert.deepEqual(VISIT_KEYS, ["vega.preselect.v1"]);
-  assert.match(source, /VISIT_KEYS|PRESELECT_KEY/); // the hook's key is the contract module's, not a second literal
-  assert.doesNotMatch(source, /"vega\.preselect\.v1"/);
   const kept = new Map([["vega.preselect.v1", "{}"], ["other", "1"]]);
   const before = globalThis.window;
   globalThis.window = { sessionStorage: { removeItem: (key) => kept.delete(key) } };

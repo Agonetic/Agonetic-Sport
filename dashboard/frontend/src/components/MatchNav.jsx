@@ -5,6 +5,8 @@
  * neighbouring round at either end) around a strip of the six before and six after. Without the season's list the
  * button is plain text and there is no thread. */
 import React, {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -36,6 +38,7 @@ import {
   recoverMatchNavUnpinned,
 } from "../services/match-nav.js";
 import { number } from "../services/format.js";
+import { withoutResult } from "../services/fixtures.js";
 import { ClubCrest, Modal } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
@@ -53,6 +56,7 @@ const instant = (m) => {
   return Number.isFinite(value) ? new Date(value) : null;
 };
 const finished = (m) =>
+  withoutResult(m) ||
   ["finished", "abandoned", "awarded", "canceled", "postponed"].includes(
     m.status,
   );
@@ -70,7 +74,8 @@ const day = (m, locale, timeZone = "Europe/Paris") =>
     ? formatLocalizedDate(instant(m), locale, {
         day: "numeric",
         month: "short",
-        timeZone,
+        // A date without its time is the same day everywhere.
+        timeZone: m.timeUtc ? timeZone : "UTC",
       })
     : "";
 const shortWeek = (group, locale) =>
@@ -91,18 +96,22 @@ const describe = (m, td, locale, timeZone = "Europe/Paris") =>
 function useMatchHref(league, season) {
   const f = useFootballData();
   const view = useStaticQuery(useSearchParams()).get("view");
-  return (m, { isLive = false } = {}) =>
-    f.href("/matchs/", {
-      tab: m.status === "not_started" && !isLive ? "upcoming" : "results",
-      id: m.id,
-      competition: league,
-      sourceSeason: season,
-      ...(view ? { view } : {}),
-    });
+  return useCallback(
+    (m, { isLive = false } = {}) =>
+      f.href("/matchs/", {
+        tab: m.status === "not_started" && !isLive ? "upcoming" : "results",
+        id: m.id,
+        competition: league,
+        sourceSeason: season,
+        ...(view ? { view } : {}),
+      }),
+    [f, league, season, view],
+  );
 }
 
-function Step({ match, href, direction }) {
+const Step = memo(function Step({ match, href, direction }) {
   const { td, locale } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const previous = direction === "previous";
   if (!match)
     return (
@@ -110,7 +119,7 @@ function Step({ match, href, direction }) {
         <Icon name={previous ? "back" : "arrow"} />
       </span>
     );
-  const label = `${previous ? td("match.prevMatch") : td("match.nextMatch")} : ${describe(match, td, locale)}`;
+  const label = `${previous ? td("match.prevMatch") : td("match.nextMatch")} : ${describe(match, td, locale, timeZone)}`;
   return (
     <Link
       className={s.step}
@@ -122,7 +131,7 @@ function Step({ match, href, direction }) {
       <Icon name={previous ? "back" : "arrow"} />
     </Link>
   );
-}
+});
 
 /** A round's short name on a tile: « J14 » for a numbered round, omitted for weekly groups (the tile already shows the match date), else its label. */
 const roundTag = (group, t, td, locale) =>
@@ -139,9 +148,15 @@ const OFF_STATUS_KEYS = {
   suspended: "calendar.suspended",
 };
 const offStatusLabel = (match, t) =>
-  OFF_STATUS_KEYS[match?.status] ? t(OFF_STATUS_KEYS[match.status]) : null;
+  withoutResult(match)
+    ? t("calendar.withoutResult")
+    : OFF_STATUS_KEYS[match?.status]
+      ? t(OFF_STATUS_KEYS[match.status])
+      : null;
 
-function Tile({
+/** Its props are all that a tile reads from the strip: a live message changes `liveData` for one match, and only that
+ * tile is drawn again. */
+const Tile = memo(function Tile({
   match,
   group,
   current,
@@ -151,6 +166,7 @@ function Tile({
   inplayModel = null,
 }) {
   const { t, td, locale } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const isFinished = finished(match);
   const coreScore = played(match);
   const inWindow = now != null ? isLiveWindow(match, now) : true;
@@ -226,7 +242,7 @@ function Tile({
       ? `${match.home.name} ${hasLiveScore ? `${tick.scores[0]}–${tick.scores[1]}${penSuffix}` : td("match.vsWord")} ${match.away.name}, ${tick.clock}`
       : offLabel
         ? `${match.home.name} ${coreScore ? `${match.home.score}–${match.away.score}` : td("match.vsWord")} ${match.away.name}, ${offLabel}`
-        : describe(match, td, locale)) + oddsAriaSuffix;
+        : describe(match, td, locale, timeZone)) + oddsAriaSuffix;
   const tag = roundTag(group, t, td, locale);
   const sep = tag ? " · " : "";
   return (
@@ -259,9 +275,9 @@ function Tile({
             ) : (
               <>
                 {sep}
-                {day(match, locale)}
+                {day(match, locale, timeZone)}
                 {!coreScore && instant(match) && match.timeUtc
-                  ? ` · ${result(match, locale)}`
+                  ? ` · ${result(match, locale, timeZone)}`
                   : ""}
               </>
             )}
@@ -295,7 +311,7 @@ function Tile({
       </Link>
     </li>
   );
-}
+});
 
 /** A match's score, its kick-off time, or « à venir » while its time is not set. */
 const middle = (m, td, locale, timeZone = "Europe/Paris") =>
@@ -401,7 +417,7 @@ function Days({
           weekday: "long",
           day: "numeric",
           month: "long",
-          timeZone,
+          timeZone: m.timeUtc ? timeZone : "UTC",
         })
       : td("match.dateTbd");
     if (days.at(-1)?.name !== name) days.push({ name, matches: [] });
@@ -444,6 +460,7 @@ function Picker({
   now = null,
 }) {
   const { td, locale } = useI18n();
+  const timeZone = useVisitorTimeZone();
   const [selected, setSelected] = useState(currentGroup.key);
   const [query, setQuery] = useState("");
   const grid = useRef(null);
@@ -474,18 +491,19 @@ function Picker({
         .filter((g) => g.matches.length)
     : [];
   const span = (g) => {
-    const first = g.matches[0],
-      last = g.matches.at(-1);
-    return day(first, locale) === day(last, locale)
-      ? day(first, locale)
-      : `${day(first, locale)} – ${day(last, locale)}`;
+    const first = day(g.matches[0], locale, timeZone),
+      last = day(g.matches.at(-1), locale, timeZone);
+    return first === last ? first : `${first} – ${last}`;
   };
   const state = (g) => {
     const n = g.matches.filter(played).length;
     if (n === g.matches.length)
       return td(pluralKey("match.matchesPlayed", n), { count: n });
     return n
-      ? td("match.playedOf", { played: n, total: g.matches.length })
+      ? td(pluralKey("match.playedOf", n), {
+          played: n,
+          total: g.matches.length,
+        })
       : td("match.upcomingLower");
   };
   const groupLabel = (g) => localizeRoundLabel(g.label, td, locale);

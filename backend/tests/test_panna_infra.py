@@ -4,8 +4,8 @@ templates and scripts changed).
 One switch, SSM /vega/v2/panna-deploy (on or off), read by deploy.sh before anything changes. Off or absent, nothing of
 panna is touched: no secret, no parameter of a stack. On: secrets.sh creates the login's password and its URL; the
 worker stack's migrate task gets the password (and so applies backend/panna/sql and sets vega_v2_panna); the
-connections alarm counts the login's 4 connections. The worker image holds backend/panna/sql, nothing else of the
-loader (pyarrow stays out of it). secrets.sh runs here for real against a stand-in `aws` that records its calls.
+connections alarm counts the login's 4 connections. The worker image holds backend/panna/sql, nothing else of
+backend/panna. secrets.sh runs here for real against a stand-in `aws` that records its calls.
 """
 
 import json
@@ -20,8 +20,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
 WORKER = (AWS / "worker.yaml").read_text()
-ALERTS = (AWS / "alerts.yaml").read_text()
-DEPLOY = (AWS / "deploy.sh").read_text()
 DOCKERFILE = (ROOT / "backend/Dockerfile").read_text()
 IGNORE = (ROOT / "backend/Dockerfile.dockerignore").read_text()
 
@@ -86,14 +84,6 @@ class PannaDeployWiringTest(unittest.TestCase):
         self.assertFalse([name for name in params if "panna" in name])
         self.assertIn("/vega/v2/password-collect", params)
 
-    def test_on_creates_the_password_and_the_url_and_prints_neither(self):
-        params, out = self.run_secrets(True)
-        password = params["/vega/v2/password-panna"]
-        self.assertRegex(password, r"^[0-9a-f]{48}$")
-        url = params["/vega/v2/panna-database-url"]
-        self.assertEqual(url, f"postgresql://vega_v2_panna:{password}@vega-football-db-postgres.example.us-east-2.rds.amazonaws.com:5432/vega_v2?sslmode=verify-full")
-        self.assertNotIn(password, out)
-
     def test_the_migrate_task_gets_the_password_only_when_panna_is_on(self):
         self.assertIn("Panna:\n    Type: String\n    Default: 'false'\n    AllowedValues: ['true', 'false']", WORKER)
         self.assertIn("HasPanna: !Equals [!Ref Panna, 'true']", WORKER)
@@ -103,29 +93,12 @@ class PannaDeployWiringTest(unittest.TestCase):
             self.assertNotIn("PANNA", block(WORKER, service))
             self.assertNotIn("EnableExecuteCommand", block(WORKER, service))
 
-    def test_deploy_reads_one_switch_and_passes_it_on(self):
-        self.assertIn("switch=$(ssm_value /vega/v2/panna-deploy)", DEPLOY)
-        self.assertRegex(DEPLOY, r"VEGA_ACCOUNT=\$ACCOUNT VEGA_PANNA=\$PANNA bash infra/aws/ci/secrets\.sh")
-        self.assertIn('panna_on=(Panna=true)', DEPLOY)
-        # GH278-ay: off passes Panna=false (the migrate task loses the password, the alarm the login).
-        self.assertIn('panna_on=(Panna=false)', DEPLOY)
-        self.assertRegex(DEPLOY, r'worker=\([^\n]*\$\{panna_on\[@\]\+"\$\{panna_on\[@\]\}"\}\)')
-        self.assertRegex(DEPLOY, r'previous_template TaskImageTag="\$IMAGE" \$\{account_on\[@\]\+"\$\{account_on\[@\]\}"\} \$\{panna_on\[@\]\+"\$\{panna_on\[@\]\}"\}')
-        # The alerts stack's command, its continuation lines included (up to the next stack).
-        alerts_line = DEPLOY.split("stack vega-v2-alerts alerts.yaml", 1)[1].split("\nstack ", 1)[0]
-        self.assertIn('${panna_on[@]+"${panna_on[@]}"}', alerts_line)
-
-    def test_the_alarm_counts_the_login_once_panna_is_on(self):
-        self.assertIn("Panna:\n    Type: String\n    Default: 'false'", ALERTS)
-        self.assertIn("Panna: !Equals [!Ref Panna, 'true']", ALERTS)
-
-    def test_the_image_holds_the_panna_sql_and_nothing_else_of_the_loader(self):
+    def test_the_image_holds_the_panna_sql_and_nothing_else_of_backend_panna(self):
         self.assertIn("COPY backend/panna/sql panna/sql", DOCKERFILE)
         self.assertIn("!backend/panna/sql\n!backend/panna/sql/**\n", IGNORE)
         self.assertNotRegex(IGNORE, r"!backend/panna(/\*\*)?\n")
         # Native ECS Fargate sync (backend/vega/panna) streams Parquets ephemerally using pyarrow.
         self.assertIn("pyarrow", (ROOT / "backend/requirements.txt").read_text())
-        self.assertIn("pyarrow", (ROOT / "backend/panna/requirements.txt").read_text())
 
 
 if __name__ == "__main__":

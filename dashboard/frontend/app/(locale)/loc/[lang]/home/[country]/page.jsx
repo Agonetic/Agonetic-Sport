@@ -1,7 +1,12 @@
 import "../../../../../../src/match-analysis.css";
 import Page from "../../../../../../src/views/OverviewPage.jsx";
 import Providers from "../../../../../providers.jsx";
+import {
+  homeBudget,
+  homesAhead,
+} from "../../../../../../src/server/home-ahead.js";
 import { prepareHomeBootstrap } from "../../../../../../src/server/home-bootstrap.js";
+import { homeBootstrapGuardScript } from "../../../../../../src/services/home-bootstrap-preferences.js";
 import { safeJsonLd, websiteJsonLd } from "../../../../../../src/server/seo.js";
 import {
   DEFAULT_LANGUAGE,
@@ -14,8 +19,9 @@ export const dynamic = "force-static";
 export const revalidate = 120;
 export const dynamicParams = true;
 
-export function generateStaticParams() {
-  return [];
+const ahead = homesAhead();
+export function generateStaticParams({ params }) {
+  return ahead(params.lang);
 }
 
 export async function generateMetadata({ params }) {
@@ -52,6 +58,7 @@ export default async function HomeStaticPage({ params }) {
   try {
     bootstrap = await prepareHomeBootstrap(search, null, undefined, undefined, {
       country,
+      timeoutMs: homeBudget(),
     });
   } catch {
     // Ordinary client reader retains its visible retry/error behavior.
@@ -62,6 +69,12 @@ export default async function HomeStaticPage({ params }) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{
           __html: safeJsonLd(websiteJsonLd(resolved?.lang)),
+        }}
+      />
+      <script
+        id="vega-home-scope"
+        dangerouslySetInnerHTML={{
+          __html: homeBootstrapGuardScript(bootstrap),
         }}
       />
       <Providers home bootstrap={bootstrap}>

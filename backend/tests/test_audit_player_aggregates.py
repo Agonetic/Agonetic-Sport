@@ -115,11 +115,9 @@ class FinishedOnlyAggregatesTest(unittest.TestCase):
         self.assertAlmostEqual(xg, 0.5, places=5)
         self.assertEqual(xg_n, 1)
         self.assertEqual((passes, passes_n), (30, 1))
-
-    def test_2_a_player_of_unfinished_matches_only_has_no_season_row(self):
-        # FM-B1.5: Eleven played only the canceled match; Thirteen is only named for a future one.
-        self.assertIsNone(self.one("SELECT 1 FROM agg.player_season_stats WHERE player_id=11"))
-        self.assertIsNone(self.one("SELECT 1 FROM agg.player_season_stats WHERE player_id=13"))
+        # Players appearing only in canceled or future matches have no season row.
+        for player in (11, 13):
+            self.assertIsNone(self.one("SELECT 1 FROM agg.player_season_stats WHERE player_id=%s", player), player)
 
     def test_3_the_player_list_reads_finished_matches_only(self):
         # FM-B1.6: the list's row of Ten (060/116 refresh): one played match, no unknown match
@@ -141,16 +139,14 @@ class FinishedOnlyAggregatesTest(unittest.TestCase):
                             WHERE competition_season_id=1 AND metric='appearances' AND profile_group='O'""")[0]
         self.assertEqual(peers, 2)
 
-    def test_5_the_team_side_already_reads_finished_matches(self):
-        # BC: the team aggregates count matches 1 and 8 (the awarded match is not finished).
-        self.assertEqual(self.one("SELECT matches, won, goals_for FROM agg.team_season_stats WHERE team_id=1 AND competition_season_id=1"), (2, 2, 3))
-
     def test_6_a_finished_match_corrected_to_canceled_leaves_no_stale_row(self):
         # FM-B1.4: match 8 is corrected to canceled; the dirty scope is processed as the
         # collector queues it. Twelve's season, list row and peer disappear; the team's
         # aggregates follow (BC).
         from vega.calculator import process_dirty
 
+        # The awarded match is not finished; before correction only matches 1 and 8 count.
+        self.assertEqual(self.one("SELECT matches, won, goals_for FROM agg.team_season_stats WHERE team_id=1 AND competition_season_id=1"), (2, 2, 3))
         self.assertEqual(self.one("SELECT appearances FROM agg.player_season_stats WHERE player_id=12")[0], 1)
         self.db.execute("UPDATE core.matches SET status='canceled', home_score=NULL, away_score=NULL WHERE id=8")
         self.db.execute("INSERT INTO ops.dirty_scopes(scope_kind,competition_season_id) VALUES('competition_season',1)")

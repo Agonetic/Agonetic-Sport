@@ -25,7 +25,7 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 ## 2. Who asks, and what they have left
 
 `src/agent/handler.mjs`, `test/assistant-handler.test.mjs`. The counting itself is the store's: `backend/account/FAILURE_MODES.md`,
-section 15.
+section 17.
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
@@ -125,4 +125,3 @@ Not held by a test: a Function URL is reported to rename `WWW-Authenticate` to `
 
 Open: PitchAPI's written agreement, for a paid display (the assistant) and above all for a copy handed to a third party
 (the MCP server). The server stays closed until then (`DEPLOYMENT.md`).
-

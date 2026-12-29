@@ -1,9 +1,9 @@
 /* The phone's own sizes (640px and under), GH #422. The owner, on the phone build of 6 Dec 2026: « c'est
    beaucoup trop gros [...] on est sur mobile, le fonctionnement change et l'écran aussi, on ne peut pas garder
    les mêmes tailles et mêmes boutons ». Validated on docs/maquettes/mobile-densite-avant-apres.png (« Valide,
-   applique »), after the detail pages of docs/maquettes/mobile-app-a-b.html.
+   applique »).
 
-   The scale itself is in theme.css (text), filter-bar.css and match-pills.css (pills). Here: the parts whose
+   The scale itself is in theme.css (text) and filter-bar.css (pills). Here: the parts whose
    desktop or « 44px everywhere » sizes the pages set themselves: titles 22px, key figures 20px, cards with 14px
    corners, the home's strip of matches, page tabs underlined (not pills), the players' table as a list, the
    match's scoreboard. Loaded after the pages' sheets; each rule starts with `:root main.workspace` so it
@@ -56,6 +56,10 @@
   }
   :root main.workspace .team-hero-figs .team-fig-form dd {
     padding-top: 4px;
+  }
+  /* Their grey places take the same height: nothing below moves when they come. */
+  :root main.workspace .team-hero-figs .skeleton-line:nth-child(2) {
+    height: 20px !important;
   }
 
   /* ---------- Cards & full-bleed grand team hero (GH #457: keeps team-color radial tint) ---------- */

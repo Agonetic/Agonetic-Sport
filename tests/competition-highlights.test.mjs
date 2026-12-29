@@ -28,39 +28,18 @@ test("highlights sort results and upcoming matches while excluding stale fixture
 
 test("historical seasons do not show old fixtures as upcoming and respect the limit", () => {
   const now = Date.parse("2026-11-02T12:00:00Z");
-  const matches = Array.from({ length: 6 }, (_, i) => fixture("r" + i, "finished", "2025-05-" + String(20 + i), null, "A", "B", [1, 0]));
+  const matches = Array.from({ length: 10 }, (_, i) => fixture("r" + i, "finished", "2025-05-" + String(20 + i), null, "A", "B", [1, 0]));
   matches.push(fixture("old-fixture", "not_started", "2025-05-28", null));
-  const result = competitionHighlights(matches, now, 4);
-  assert.deepEqual(result.recent.map((m) => m.id), ["r5", "r4", "r3", "r2"]);
+  const result = competitionHighlights(matches, now, 7);
+  assert.deepEqual(result.recent.map((m) => m.id), ["r9", "r8", "r7", "r6", "r5", "r4", "r3"]);
   assert.deepEqual(result.upcoming, []);
 });
-
 
 test("result capacity adapts to the standings and available room", () => {
   assert.equal(recentResultCapacity({ standingsHeight: 1400, upcomingHeight: 400, headerHeight: 50, rowHeight: 100 }), 9);
   assert.equal(recentResultCapacity({ standingsHeight: 450, upcomingHeight: 350, headerHeight: 50, rowHeight: 100 }), 2);
   assert.equal(recentResultCapacity({ standingsHeight: 4000, upcomingHeight: 400, headerHeight: 50, rowHeight: 100 }), 20);
   assert.equal(recentResultCapacity({ standingsHeight: 1000, upcomingHeight: 400, headerHeight: 50, rowHeight: 0 }), 5);
-});
-
-test("expanded highlights retain their chronological order", () => {
-  const now = Date.parse("2026-11-02T12:00:00Z");
-  const matches = Array.from({ length: 10 }, (_, i) => fixture("r" + i, "finished", "2026-10-" + String(10 + i), null, "A", "B", [1, 0]));
-  const result = competitionHighlights(matches, now, 7);
-  assert.deepEqual(result.recent.map((m) => m.id), ["r9", "r8", "r7", "r6", "r5", "r4", "r3"]);
-});
-
-test("a short table shows fewer next matches before the column runs past it", async () => {
-  const { nextUpcomingLimit, recentResultRoom } = await import("../dashboard/frontend/src/services/competition-highlights.js");
-  const sizes = { standingsHeight: 900, upcomingHeight: 760, headerHeight: 50, rowHeight: 60 };
-  assert.equal(recentResultRoom(sizes), 1);
-  // One result only would fit: one next match fewer, down to one.
-  assert.equal(nextUpcomingLimit({ limit: 4, room: 1, upcomingRow: 80, resultRow: 60 }), 3);
-  assert.equal(nextUpcomingLimit({ limit: 1, room: 0, upcomingRow: 80, resultRow: 60 }), 1);
-  // Room for two results and an upcoming row again: one more, up to four.
-  assert.equal(nextUpcomingLimit({ limit: 3, room: 4, upcomingRow: 80, resultRow: 60 }), 4);
-  assert.equal(nextUpcomingLimit({ limit: 3, room: 3, upcomingRow: 80, resultRow: 60 }), 3);
-  assert.equal(nextUpcomingLimit({ limit: 4, room: 9, upcomingRow: 80, resultRow: 60 }), 4);
 });
 
 test("the next matches beside the table are worked out from the sizes, whatever was shown before", async () => {

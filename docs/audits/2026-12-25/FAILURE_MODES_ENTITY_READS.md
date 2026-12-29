@@ -1,6 +1,6 @@
 # Failure modes: the search, the directory, a nation, a match to come, a past squad and a table read less
 
-Written before the code (25 December 2026). Tests: `backend/api/test/search-steps.test.mjs`, `directory-search.test.mjs`,
+Written before the code (25 December 2026). Tests: `backend/api/test/search-steps.test.mjs`, `directory-search-season.test.mjs`, `directory-search.test.mjs`,
 `directory-full-names.test.mjs`, `players-parameters.test.mjs`, `entity-reads.test.mjs`, `players-support.test.mjs`, `backend/tests/test_entity_reads.py`, `test_standings_verdict_once.py`.
 
 These reads answer in seconds, or with a 503 at 8 s, when the database has not kept their blocks in memory. Each works out far more
@@ -22,6 +22,11 @@ judgement, and judged step by step until seven are found.
 - **A5.** What the name leaves to the club or the league must be answered in one match of the season. A name whose missing terms no
   club and no league hold together is dropped early; no other is.
 - **A6.** A word that hundreds of names hold: the names judged are those of the first steps, not all of them.
+- **A7.** A letter and a word that only a club's name holds ("i daf"), when that club has few players this season, or none: every name
+  with the letter was checked against the season, 3 to 8 s in production and sometimes a 503. A term that at most 400 matches answer
+  gives its players first. The same players, whether the club plays at home or away and whether the term is a club's or a league's.
+- **A8.** A club with more matches than that, or one term of each kind: the names are checked one by one as before, and the answer is
+  the same.
 
 ## B. One word in the directory, over every competition (`q`)
 
@@ -136,3 +141,20 @@ the kept error, for a page of the whole directory (read again at once) and for a
 - One letter over the whole selection of every competition (`q=a&whole=1`): 35,000 players named, 2.4 to 9 s, and over 25 s with
   `minutes=0`. Without nested loops it takes 3.5 s in every case, but the usual one gets slower. The site never asks it: it reads whole
   selections without a text.
+
+## P. A nation set beside others (`/api/nations/lines`)
+
+The « Analyse » tab of a nation read twelve nation pages, nine rankings and the level of some 80 players one by one: about 98 requests.
+One read now gives the Elo and the ranked players of the nations it names, 13 at most.
+
+- **P1.** The same Elo and the same players, scores and positions as the nation's page and each player's level, whatever the nation.
+  The former tab read the 200 first players of each position, then the missing ones only for a nation with an incomplete line:
+  the tab of another nation could leave out one of its best defenders. Every player of the squad counts now.
+- **P2.** A score is rounded to one decimal before any mean, as in the reads it replaces: a mean of raw scores differs in the
+  second decimal.
+- **P3.** An unknown id, a club or a place still to be taken (« Winner Group A ») is left out, and takes nothing from the others.
+  A nation without a squad is there, with nobody.
+- **P4.** The Elo starts on the day the site starts reading it (`ELO_START`): an earlier one would hide points without an error.
+- **P5.** A season without levels keeps the Elo; a season the base does not hold gives no nation.
+- **P6.** Only the levels of the squads' players are read, and no player's career.
+- **P7.** Fourteen ids, the same id twice, a malformed one, none: a 400, before any read.

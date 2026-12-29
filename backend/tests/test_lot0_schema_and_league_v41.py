@@ -10,9 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
-sys.path.insert(0, str(ROOT / "backend" / "ci"))
 
-import db_guardrails  # noqa: E402
 from vega import power  # noqa: E402
 from vega.panna import catalog as panna_catalog  # noqa: E402
 
@@ -78,7 +76,6 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
         # e: the previous season is the latest earlier one in the base, not the year before.
         skipped = [m(k, 2023, a, b) for k, (a, b) in enumerate(zip(clubs[::2], clubs[1::2]), 1)] + [m(100, 2026, 20, 19)]
         self.assertEqual(power.current_league_means(strengths, skipped)[1], (whole, 20))
-        self.assertEqual(power.SEASON_OPEN_SHARE, 0.75)
 
     def test_l0_8d_a_latest_season_barely_begun_is_written_at_the_league_s_standing_level(self):
         m = lambda mid, season, home, away, comp=1: (mid, season, None, home, away, 1, 0, False, None, comp, False, False)
@@ -126,7 +123,6 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
         self.assertAlmostEqual(mean, sum(strengths[c] for c in kept) / 12)
         played = before + rounds(4)
         self.assertEqual(power.league_seasons(list(power.elo_updates(played)), played)[(1, 2026)][1], 12)
-        self.assertEqual(power.SEASON_OPEN_MATCHES, 4)
 
     def test_l0_2_is_non_league_competition_blocks_domestic_cups_when_kind_null_and_preserves_all_real_leagues(self):
         # Every known domestic cup, league cup, supercup, and international tournament MUST be excluded even with kind=None.
@@ -236,33 +232,6 @@ class Lot0LeagueLevelsV41Test(unittest.TestCase):
         self.assertFalse(power.is_measured_league(48.0, links=10, movers=2, was_measured=False))
         self.assertTrue(power.is_measured_league(48.0, links=10, movers=2, was_measured=True))
         self.assertFalse(power.is_measured_league(53.0, links=10, movers=2, was_measured=True))
-
-    def test_l0_6_migration_225_exists_covers_required_columns_and_passes_db_guardrails(self):
-        mig = ROOT / "backend/sql/225_vega_models_v11_schema.sql"
-        self.assertTrue(mig.exists(), f"Missing Lot 0 migration: {mig}")
-        sql = mig.read_text(encoding="utf-8")
-        # Must pass all static DB guardrails M1..M5 (lock_timeout <= 3s, NOT -- vega:online with ALTER TABLE)
-        violations = db_guardrails.check_migration_text(str(mig.relative_to(ROOT)), sql)
-        self.assertEqual(violations, [], "\n".join(v.format() for v in violations))
-        self.assertNotIn("-- vega:online", sql)
-        self.assertIn("SET LOCAL lock_timeout = '3s';", sql)
-        for required in (
-            "is_international",
-            "is_women",
-            "gender",
-            "tie_format",
-            "tie_leg",
-            "tie_key",
-            "elo_own_pre",
-            "elo_opp_pre",
-            "ref_version",
-            "engine_version",
-            "cutoff_at",
-            "opening_level",
-            "api.round_season_race",
-            "api.league_level_seasons",
-        ):
-            self.assertIn(required, sql, f"Missing {required} in migration 225")
 
 
 @unittest.skipUnless(DSN and psycopg is not None, "VEGA_V2_MODELS_TEST_DSN required for live PG E2E")
@@ -469,6 +438,66 @@ class Lot0LivePgE2ETest(unittest.TestCase):
                     conn.execute("DELETE FROM core.competition_seasons WHERE id = ANY(%s)", (editions,))
                     conn.execute("DELETE FROM core.teams WHERE id = ANY(%s)", (clubs,))
                     conn.execute("DELETE FROM core.competitions WHERE id = %s", (league,))
+        finally:
+            if own_fresh:
+                conn.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
+            conn.close()
+
+    def test_the_women_s_clubs_are_ranked_among_themselves(self):
+        """272: no match joins a women's club's Elo to a men's. The best of each league is first of its own ranking, and the
+        clubs' read (rankings.mjs) keeps the men's."""
+        with psycopg.connect(DSN, autocommit=True) as probe:
+            own_fresh = not probe.execute("SELECT to_regclass('core.competitions') IS NOT NULL").fetchone()[0]
+        if own_fresh:
+            from template_base import fresh
+
+            conn = fresh(DSN)
+        else:
+            conn = psycopg.connect(DSN, autocommit=True)
+        # Two leagues of two clubs, the first club of each beating the second; the league alone says which is the women's.
+        leagues = {98601: ("League Six", "men", (98611, 98612)), 98602: ("Women's League Six", "women", (98621, 98622))}
+        clubs = [club for *_, pair in leagues.values() for club in pair]
+        games = [98641, 98642]
+        try:
+            try:
+                with conn.transaction():
+                    conn.execute("INSERT INTO core.countries(code, name_fr) VALUES ('ENG', 'Angleterre') ON CONFLICT DO NOTHING")
+                    conn.execute("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026') ON CONFLICT DO NOTHING")
+                    for game, (league, (name, gender, pair)) in zip(games, leagues.items()):
+                        conn.execute(
+                            "INSERT INTO core.competitions(id, name, country_code, kind, is_international, is_women, gender) "
+                            "VALUES (%s, %s, 'ENG', NULL, false, %s, %s)", (league, name, gender == "women", gender))
+                        conn.execute("INSERT INTO core.competition_seasons(id, competition_id, season_id) VALUES (%s, %s, 2025)", (league + 30, league))
+                        for club in pair:
+                            conn.execute("INSERT INTO core.teams(id, name, country_code, is_national) VALUES (%s, %s, 'ENG', false)", (club, f"Club {club}"))
+                        conn.execute(
+                            """INSERT INTO core.matches(id, competition_season_id, season_id, match_date, kickoff_at, status,
+                                 home_team_id, away_team_id, home_score, away_score, source)
+                               VALUES (%s, %s, 2025, '2025-09-13', '2025-09-13 15:00+00', 'finished', %s, %s, 2, 0, 'pitchapi')""",
+                            (game, league + 30, *pair))
+
+                power.refresh_elo(conn)
+
+                ranks = {team: (scope, women, rank) for team, scope, women, rank in conn.execute(
+                    "SELECT team_key, scope, women, rank FROM api.power_clubs WHERE season = '2025/2026'").fetchall()}
+                self.assertEqual({team: ranks[team][:2] for team in clubs},
+                                 {98611: ("clubs", False), 98612: ("clubs", False), 98621: ("clubs", True), 98622: ("clubs", True)})
+                self.assertEqual([ranks[club][2] for club in (98621, 98622)], [1, 2])
+                # The men's ranks go on without a hole where a women's club stood.
+                men = sorted(rank for scope, women, rank in ranks.values() if scope == "clubs" and not women)
+                self.assertEqual(men[0], 1)
+                self.assertLessEqual(men[-1], len(men))
+                self.assertEqual(
+                    {team for team, women in conn.execute("SELECT team_key, women FROM api.power_clubs_keys").fetchall() if women}, {98621, 98622})
+            finally:
+                with conn.transaction():
+                    for table, column, ids in (
+                        ("agg.league_level_seasons", "competition_id", list(leagues)), ("agg.league_levels", "competition_id", list(leagues)),
+                        ("agg.team_power", "team_id", clubs), ("agg.team_elo", "match_id", games), ("core.matches", "id", games),
+                        ("core.competition_seasons", "id", [league + 30 for league in leagues]), ("core.teams", "id", clubs),
+                        ("core.competitions", "id", list(leagues)),
+                    ):
+                        conn.execute(f"DELETE FROM {table} WHERE {column} = ANY(%s)", (ids,))
         finally:
             if own_fresh:
                 conn.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")

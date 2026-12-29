@@ -1,17 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { useHydrated } from "../hooks/useStaticRender.js";
 import { Empty, Media, Skeleton } from "./UI.jsx";
 import { StandingsTableSkeleton } from "./CompetitionSkeleton.jsx";
+import IfOld from "./IfOld.jsx";
 import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { nationalFlagCode } from "../services/national-flags.js";
-import {
-  normalizeText,
-  number,
-  date,
-  seasonLabel,
-} from "../services/format.js";
+import { normalizeText, number, seasonLabel } from "../services/format.js";
 import { useResource, json } from "../services/resources.js";
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
 import { hasUefaStandings } from "../services/uefa-standings.js";
@@ -39,6 +36,8 @@ import {
   localizeStandingsStage,
   plainLeagueTable,
   resultDerived,
+  wholeSeasonTable,
+  standingsKey,
   standingsOfSeason,
   standingsFromFixtures,
   standingsPhaseGroups,
@@ -234,7 +233,6 @@ function useMatchRange(compact, teams, rows = [], clubs = []) {
 function ResultStandings({
   compact,
   matches,
-  source,
   highlightTeams,
   competition,
   season,
@@ -263,9 +261,7 @@ function ResultStandings({
           {t("competitions.matchesCounted", { count: number(table.played) })}
           {table.lastDate
             ? t("competitions.lastMatchOn", {
-                date: formatDate
-                  ? formatDate(table.lastDate)
-                  : date(table.lastDate),
+                date: formatDate(table.lastDate),
               })
             : ""}
         </span>
@@ -496,6 +492,7 @@ function SportscoreTable({
                       name={row.name}
                       url={row.imageUrl}
                       fallbackUrl={club?.image_url || club?.imageUrl}
+                      afterCode
                     />
                   )}
                   <span>{row.name}</span>
@@ -546,20 +543,21 @@ function SportscoreTable({
         places={multiple ? null : places}
         observed={observed}
       />
+      {table.halved && (
+        <p className="standings-note">{t("competitions.halvedPoints")}</p>
+      )}
     </section>
   );
 }
 
-// Standings and projections must read the same edition, rank and points adjustments.
-export function usePublishedStandings(competition, season, served) {
+function usePublishedStandings(competition, season, served) {
   const f = useFootballData();
   const latest = competition?.seasons?.[0];
   const current = Boolean(latest) && String(latest) === String(season);
   const historicUefa = !current && hasUefaStandings(competition.id, season);
   const cup =
     competition.id === WORLD_CUP_ID ||
-    FEATURED_EUROPE_IDS.includes(competition.id) ||
-    competition.cupWorker;
+    FEATURED_EUROPE_IDS.includes(competition.id);
   const linkClub = (row) => clubHref(f, competition, season, cup, row, row);
   const servedSeason = served && !cup;
   const expectTable =
@@ -570,15 +568,8 @@ export function usePublishedStandings(competition, season, served) {
     historicUefa ||
     (current && Boolean(SPORTSCORE_LEAGUES[competition.id])) ||
     servedSeason;
-  const resource = useResource(
-    "sportscore-standings:" +
-      competition.id +
-      ":" +
-      season +
-      ":" +
-      (f.manifest?.publicationVersion ||
-        f.manifest?.scouting?.sourceDigest ||
-        ""),
+  const read = useResource(
+    standingsKey(competition.id, season, f.manifest),
     () => {
       const url =
         "/api/standings?competition=" +
@@ -592,6 +583,18 @@ export function usePublishedStandings(competition, season, served) {
     },
     enabled,
   );
+  // A new publication asks again under another key: the table drawn stays until its answer comes.
+  const scope = `${competition.id}:${season}`;
+  const drawn = useRef(null);
+  // Not the one of a page too old, dropped as soon as it has hydrated.
+  const hydrated = useHydrated();
+  useEffect(() => {
+    if (hydrated && read.value) drawn.current = { scope, value: read.value };
+  }, [hydrated, scope, read.value]);
+  const resource =
+    enabled && read.loading && !read.value && drawn.current?.scope === scope
+      ? { ...read, loading: false, value: drawn.current.value }
+      : read;
   const external = cup
     ? resource
     : { ...resource, value: standingsOfSeason(resource.value, season) };
@@ -603,7 +606,6 @@ export default function CompetitionStandings({
   competition,
   season,
   matches,
-  source,
   fixturesLoading = false,
   fixturesError,
   onRetry,
@@ -615,6 +617,7 @@ export default function CompetitionStandings({
   // else the one the base computes from the results), before any fixture is loaded.
   served = false,
 }) {
+  const f = useFootballData();
   const { t } = useI18n();
   const { linkClub, external, enabled, current, cup, expectTable } =
     usePublishedStandings(competition, season, served);
@@ -624,16 +627,23 @@ export default function CompetitionStandings({
   useEffect(() => {
     setSelectedStage(null);
   }, [competition.id, season]);
-  const phaseLayout = useMemo(
-    () => standingsPhaseGroups(external.value?.tables),
-    [external.value?.tables],
-  );
   const derived = resultDerived(external.value);
+  const published = external.value?.tables;
+  const whole = useMemo(
+    () =>
+      derived && !current ? wholeSeasonTable(competition, published) : null,
+    [derived, current, competition, published],
+  );
+  const phaseLayout = useMemo(
+    () => standingsPhaseGroups(whole || published),
+    [whole, published],
+  );
   const readable =
-    Boolean(external.value?.tables?.length) &&
+    Boolean(published?.length) &&
     (!derived ||
+      Boolean(whole) ||
       external.value.format === "split" ||
-      plainLeagueTable(competition, external.value.tables, season));
+      plainLeagueTable(competition, published, season));
   useEffect(() => {
     if (!enabled || (!external.loading && !readable)) onNeedFixtures?.();
   }, [enabled, external.loading, readable, onNeedFixtures]);
@@ -652,6 +662,11 @@ export default function CompetitionStandings({
       />
     );
   if (enabled && readable) {
+    const tooOld = (
+      <IfOld resource={standingsKey(competition.id, season, f.manifest)}>
+        <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
+      </IfOld>
+    );
     const activePhase =
       (phaseLayout.hasPhases &&
         phaseLayout.phases.find((phase) => phase.stage === selectedStage)) ||
@@ -668,7 +683,12 @@ export default function CompetitionStandings({
         competitionId: competition.id,
         fates,
       });
-      return renderLeague(tables[0].rows, derived, linkClub, zones);
+      return (
+        <>
+          {tooOld}
+          {renderLeague(tables[0].rows, derived, linkClub, zones)}
+        </>
+      );
     }
     const counted =
       tables.reduce(
@@ -678,6 +698,7 @@ export default function CompetitionStandings({
       ) / 2;
     return (
       <div className="competition-standings">
+        {tooOld}
         {phaseLayout.hasPhases && (
           <div
             className="segmented-control standings-phases"
@@ -758,7 +779,6 @@ export default function CompetitionStandings({
       <ResultStandings
         compact={compact}
         matches={matches}
-        source={source}
         highlightTeams={highlightTeams}
         competition={competition}
         season={season}

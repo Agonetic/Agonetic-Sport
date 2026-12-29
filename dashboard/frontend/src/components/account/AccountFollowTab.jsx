@@ -1,7 +1,15 @@
 "use client";
 // « Suivi » (docs/COMPTES_SITE.md, section 12): the next matches of the followed clubs, their season as the model
 // projects it and the last grades of the followed players. The names and the stars wait for no read (F4).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { Check, Plus, Search, Star } from "lucide-react";
 import { formatOrdinal, pluralKey } from "../../i18n/engine.js";
@@ -9,14 +17,17 @@ import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useResearch } from "../../hooks/ResearchContext.jsx";
 import {
   useClubSeason,
+  useNear,
   usePlayerNotes,
   useSuggestions,
   useUpcoming,
 } from "../../hooks/useFollowed.js";
 import {
+  absenceNow,
   follow,
   followed,
   highlights,
+  restore,
   unfollow,
 } from "../../services/followed.js";
 import { fmt, percent } from "../../services/format.js";
@@ -58,8 +69,12 @@ function useCut(list, size) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const rest = open ? 0 : Math.max(0, list.length - size);
+  const shown = useMemo(
+    () => (rest ? list.slice(0, size) : list),
+    [list, rest, size],
+  );
   return [
-    rest ? list.slice(0, size) : list,
+    shown,
     rest > 0 && (
       <button
         type="button"
@@ -140,14 +155,55 @@ function MatchRow({ match, href }) {
   );
 }
 
-function PlayerRow({ entry, href, onKnown, onDrop }) {
+const UNREAD = { grades: [], settled: false };
+
+function FirstPlayer({ near, ...props }) {
+  const notes = usePlayerNotes(props.entry.id, near);
+  return <PlayerLine {...props} notes={notes} />;
+}
+
+// The reader stays mounted after the first visit so it can keep the answers
+// when the row leaves the screen. Publish changes before the browser paints.
+const PlayerReader = memo(function PlayerReader({ id, near, onRead }) {
+  const { grades, score, team, injuries, settled } = usePlayerNotes(id, near);
+  useLayoutEffect(() => {
+    onRead({ grades, score, team, injuries, settled });
+  }, [grades, score, team, injuries, settled, onRead]);
+  return null;
+});
+
+// memo: a row that learns its grades tells the page, which would draw all the others again.
+const PlayerRow = memo(function PlayerRow(props) {
+  const [row, near] = useNear(props.first);
+  // Keep the link and star mounted even when a removal changes the first six.
+  const [initiallyFirst] = useState(() => props.first);
+  const [notes, setNotes] = useState(null);
+  if (initiallyFirst) return <FirstPlayer {...props} row={row} near={near} />;
+  return (
+    <>
+      <PlayerLine {...props} row={row} notes={notes ?? UNREAD} />
+      {(near || notes) && (
+        <PlayerReader id={props.entry.id} near={near} onRead={setNotes} />
+      )}
+    </>
+  );
+});
+
+function PlayerLine({ entry, href, onKnown, onDrop, row, notes }) {
   const { t, formatDate } = useI18n();
-  const { grades, score, team, absence, settled } = usePlayerNotes(entry.id);
-  useEffect(() => onKnown(entry.id, grades), [entry.id, grades, onKnown]);
+  const { grades, score, team, injuries, settled } = notes;
+  // Unread and newly mounted readers agree about an unknown grade. An empty
+  // report must still clear an earlier result, for example after a season change.
+  const known = grades.length ? grades : undefined;
+  useEffect(() => onKnown(entry.id, known), [entry.id, known, onKnown]);
   const last = grades.findLast((m) => m.grade != null);
+  // On a tab left open overnight the same injuries can mean a different caption.
+  const absence =
+    injuries &&
+    absenceNow(injuries, grades, new Date().toISOString().slice(0, 10));
   const back = absence?.end && new Date(absence.end);
   return (
-    <li className="follow-player" data-settled={settled}>
+    <li ref={row} className="follow-player" data-settled={settled}>
       <Link prefetch={false} href={href}>
         <Media kind="player" name={entry.name} url={entry.imageUrl} />
         <span>
@@ -196,7 +252,7 @@ function PlayerRow({ entry, href, onKnown, onDrop }) {
         ))}
       </span>
       <output>{last ? fmt(last.grade / 10) : "–"}</output>
-      <StarButton name={entry.name} onDrop={onDrop} />
+      <StarButton name={entry.name} onDrop={() => onDrop(entry)} />
     </li>
   );
 }
@@ -335,28 +391,37 @@ export default function AccountFollowTab({ page, editCompetitions }) {
 
   // What each row learns, for the three figures of the top.
   const [known, setKnown] = useState({});
-  const onKnown = useCallback(
-    (id, value) =>
-      setKnown((now) => (now[id] === value ? now : { ...now, [id]: value })),
-    [],
-  );
+  const onKnown = useCallback((id, value) => {
+    // Missing club figures (F3) and offscreen grades (F14) are already
+    // unknown. A later empty report still clears any earlier result.
+    const next =
+      value == null || (Array.isArray(value) && !value.length)
+        ? undefined
+        : value;
+    setKnown((now) => (now[id] === next ? now : { ...now, [id]: next }));
+  }, []);
   const top = highlights({
     matches,
     clubs: clubs.map((entry) => ({ ...entry, figures: known[entry.id] })),
-    players: players.map((entry) => ({ ...entry, grades: known[entry.id] })),
+    players: players
+      .filter((entry) => known[entry.id]?.length)
+      .map((entry) => ({ ...entry, grades: known[entry.id] })),
   });
 
   const [adding, setAdding] = useState("");
   const [undo, setUndo] = useState(null);
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const drop = (entry) => {
-    const before = lists.lists;
-    research.update((now) => unfollow(now, entry.kind, entry.id));
-    setUndo({ name: entry.name, lists: before });
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setUndo(null), UNDO_MS);
-  };
+  const { update } = research;
+  const drop = useCallback(
+    (entry) => {
+      update((now) => unfollow(now, entry.kind, entry.id));
+      setUndo({ entry, lists: lists.lists });
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setUndo(null), UNDO_MS);
+    },
+    [update, lists],
+  );
   const toggle = (item) =>
     research.update((now) =>
       followed(now)[item.kind].some((one) => one.id === item.id)
@@ -367,6 +432,24 @@ export default function AccountFollowTab({ page, editCompetitions }) {
   const [shownMatches, moreMatches] = useCut(matches, MATCHES);
   const [shownPlayers, morePlayers] = useCut(players, PER_KIND);
   const [shownClubs, moreClubs] = useCut(clubs, PER_KIND);
+  // The top changes with each incoming grade. The rows and their links do not.
+  const playerRows = useMemo(
+    () => (
+      <ul className="account-favourites">
+        {shownPlayers.map((entry, index) => (
+          <PlayerRow
+            key={entry.id}
+            entry={entry}
+            first={index < PER_KIND}
+            href={f.href(PAGES.players, { id: entry.id })}
+            onKnown={onKnown}
+            onDrop={drop}
+          />
+        ))}
+      </ul>
+    ),
+    [shownPlayers, f, onKnown, drop],
+  );
   const jump = (id) =>
     document.getElementById(id)?.scrollIntoView({
       block: "start",
@@ -438,17 +521,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
                 <span>{t("follow.lastMatches")}</span>
                 <span>{t("follow.last")}</span>
               </p>
-              <ul className="account-favourites">
-                {shownPlayers.map((entry) => (
-                  <PlayerRow
-                    key={entry.id}
-                    entry={entry}
-                    href={page_("players", entry.id)}
-                    onKnown={onKnown}
-                    onDrop={() => drop(entry)}
-                  />
-                ))}
-              </ul>
+              {playerRows}
             </>
           ) : (
             none
@@ -536,11 +609,14 @@ export default function AccountFollowTab({ page, editCompetitions }) {
       )}
       {undo && (
         <div className="follow-undo" role="status">
-          {t("follow.removed", { name: clubLabel(undo.name) })}
+          {t("follow.removed", { name: clubLabel(undo.entry.name) })}
           <button
             type="button"
             onClick={() => {
-              research.update((now) => ({ ...now, lists: undo.lists }));
+              const { entry, lists: before } = undo;
+              research.update((now) =>
+                restore(now, before, entry.kind, entry.id),
+              );
               setUndo(null);
             }}
           >

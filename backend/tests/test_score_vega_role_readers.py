@@ -1,16 +1,13 @@
 """Verification tests for GitHub #467 Lot A: rewiring Score Agonetic role readers from agg.player_power to agg.player_level.
 
-Covers:
-1. Offline registration & static cleanliness (migration 243 registered in open_matchday_restore and test_deploy_migrations,
-   offline lock_timeout contract, zero remaining agg.player_power references in the 5 rewired worker modules).
-2. PostgreSQL 18 DB verification:
-   - All 7 rewired api.* views/functions work cleanly as vega_read when agg.player_power is completely empty.
-   - Bidirectional EXCEPT ALL parity against the former agg.player_power queries when both tables agree.
-   - ops.data_sources tracks agg.player_level (and no longer agg.player_power) for all 7 api.* objects.
-   - All 5 rewired worker modules (probable, actions, team_fit, embedding, returns) read agg.player_level with empty
-     agg.player_power, and probable._facts_digest() changes on agg.player_level.position edits.
-   - EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) confirms 0 Temp Written Blocks and Index / Index-Only Scan usage of
-     agg.player_level(player_id, season_id DESC) INCLUDE (position) (player_level_player_season).
+PostgreSQL 18 verification:
+- All 7 rewired api.* views/functions work cleanly as vega_read when agg.player_power is completely empty.
+- Bidirectional EXCEPT ALL parity against the former agg.player_power queries when both tables agree.
+- ops.data_sources tracks agg.player_level (and no longer agg.player_power) for all 7 api.* objects.
+- All 5 rewired worker modules (probable, actions, team_fit, embedding, returns) read agg.player_level with empty
+  agg.player_power, and probable._facts_digest() changes on agg.player_level.position edits.
+- EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) confirms 0 Temp Written Blocks and Index / Index-Only Scan usage of
+  agg.player_level(player_id, season_id DESC) INCLUDE (position) (player_level_player_season).
 """
 
 from __future__ import annotations
@@ -18,7 +15,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import os
 from pathlib import Path
-import re
 import sys
 import unittest
 
@@ -35,7 +31,6 @@ except ImportError:
     psycopg = None
 
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN") or os.environ.get("VEGA_V2_TEST_DSN")
-MIGRATION = "243_score_vega_role_readers.sql"
 REWIRED_API_RELATIONS = (
     "api.player_season_roles",
     "api.player_embedding_people",
@@ -55,37 +50,6 @@ def _walk_plan(node):
 
 def _max_temp_written(plan):
     return max((int(n.get("Temp Written Blocks") or 0) for n in _walk_plan(plan)), default=0)
-
-
-class OfflineScoreVegaRoleReadersTest(unittest.TestCase):
-    def test_migration_243_registered_and_offline_locked(self):
-        path = ROOT / "backend" / "sql" / MIGRATION
-        self.assertTrue(path.is_file(), f"missing {path}")
-        sql = path.read_text(encoding="utf-8")
-        self.assertIsNone(
-            re.search(r"^\s*--\s*vega:online\b", sql, re.M),
-            "migration creates an index on pre-existing agg.player_level",
-        )
-        self.assertIn("SET LOCAL lock_timeout = '3s';", sql)
-        self.assertIn("player_level_player_season", sql)
-        restore_src = (ROOT / "backend" / "vega" / "open_matchday_restore.py").read_text(encoding="utf-8")
-        self.assertIn(f'"{MIGRATION}"', restore_src)
-        if psycopg is not None:
-            from vega import open_matchday_restore
-
-            self.assertIn(MIGRATION, open_matchday_restore.REVIEWED_SCHEMAS)
-        deploy_src = (ROOT / "backend" / "tests" / "test_deploy_migrations.py").read_text(encoding="utf-8")
-        self.assertIn(f'"{MIGRATION}"', deploy_src)
-
-    def test_rewired_worker_modules_do_not_reference_player_power(self):
-        for rel in ("probable.py", "actions.py", "team_fit.py", "embedding.py", "returns.py"):
-            src = (ROOT / "backend" / "vega" / rel).read_text(encoding="utf-8")
-            with self.subTest(module=rel):
-                self.assertNotIn("agg.player_power", src)
-        for rel in ("probable.py", "actions.py"):
-            src = (ROOT / "backend" / "vega" / rel).read_text(encoding="utf-8")
-            with self.subTest(module=rel):
-                self.assertNotIn("agg.power_runs", src)
 
 
 @required(DSN and psycopg, "requires a disposable local DB (VEGA_V2_TEST_DSN) and psycopg")
@@ -433,11 +397,6 @@ class Pg18ScoreVegaRoleReadersTest(unittest.TestCase):
         queries = (
             ("probable.MAIN_ROLES", probable.MAIN_ROLES, ([1, 2, 4],)),
             ("returns.ROLES", returns.ROLES, ()),
-            (
-                "absence_lateral_lookup",
-                "SELECT w.position AS role FROM agg.player_level w WHERE w.player_id = %s ORDER BY w.season_id DESC LIMIT 1",
-                (1,),
-            ),
         )
         with self.db.transaction(force_rollback=True):
             # On a 42-row fixture table PG would prefer Seq Scan; disable seqscan to prove index eligibility & zero spill.

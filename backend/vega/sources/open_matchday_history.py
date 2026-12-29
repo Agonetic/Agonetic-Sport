@@ -1,8 +1,8 @@
 """Evidence and retention checks for completed Open Matchday results (FAILURE_MODES.md §41).
 
 Three pinned files attest finals:
-- open_matchday_history.json, the 35 results withdrawn on 18 November 2026, with the ids the restore tool
-  (vega.open_matchday_restore) brings back: never created here;
+- open_matchday_history.json, the 35 results withdrawn on 18 November 2026, with the ids they had: never created here,
+  and never merged, moved or renamed under those ids (WITHDRAWN_IDS);
 - open_matchday_published.json, the results the source published, then dropped from its sliding window, rebuilt from
   its Git history (each with the commit that published it; the English ones and 8625's final with the organizer's
   proof): created once in their edition when the base does not hold them;
@@ -19,7 +19,7 @@ from pathlib import Path
 from . import SourceError
 
 FILES = {
-    "open_matchday_reviewed.json": "6f29dbbcaeb72595a040aa4d93a35b0760f1a2eb7b1fdf90bff209905affe254",
+    "open_matchday_reviewed.json": "a3810ffd11c247afbda8848f52f81cdfea44660fde1dcd4109536917795f5eb4",
     "open_matchday_history.json": "2b92073f69f52809b618e2b94c86ca6f50f0e9721f12fe056b6e00cedc1c1377",
     "open_matchday_published.json": "7c9639c1204504e2e27cc59313384e600546dc912b90504fce058f26555a3d3c",
 }
@@ -49,6 +49,7 @@ def _finals():
 
 
 RESULTS = _load()
+WITHDRAWN_IDS = tuple(sorted(row["id_at_incident"] for row in RESULTS.values() if "id_at_incident" in row))
 FINALS = _finals()
 
 
@@ -206,7 +207,7 @@ def retained(conn, edition, before, incoming, attested, declared_results, shared
 
 def missing(conn, before, incoming, attested):
     """([key], [(code, detail)]): the attested results of the edition to create once (§41), after the version's rows are
-    written, and those not created with why. Never one of the 35 (the restore tool's), one the version lists or the base
+    written, and those not created with why. Never one of the 35 withdrawn on 18 November, one the version lists or the base
     holds, one whose key another match holds or held, one whose day and two teams (either way round) a match of any
     edition has, nor, without an organizer's proof, one dated on or after the version's first result (inside its
     window)."""

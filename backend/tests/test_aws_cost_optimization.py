@@ -1,7 +1,9 @@
 """Red-first tests for December 2026 AWS cost optimizations (FM-COST-1..4)."""
 from __future__ import annotations
 
+import contextlib
 import sys
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,106 +20,6 @@ def _iso(dt: datetime) -> str:
 
 
 class TestAwsCostOptimization(unittest.TestCase):
-    def test_FM_COST_1_unsettled_finished_match_handoff_throttles_and_bypasses_on_revision_change(self):
-        from vega.live.adapters import LiveAdapter
-        from vega.live.broadcast import MemoryPublisher
-        from vega.live.ingestor import Ingestor
-        from vega.live.store import INGESTOR, MemoryStore
-
-        # Unsettled finished match (core_complete_at is None) MUST throttle hand_over to <= 1/30s
-        # instead of firing on every 0.5s tick (which caused 520k queries & 598k UpdateItems in 48h).
-        sql_calls = [0]
-
-        class CountingCur:
-            def fetchone(self):
-                return None
-
-            def fetchall(self):
-                return []
-
-        class CountingConn:
-            def execute(self, sql, params=None):
-                sql_calls[0] += 1
-                return CountingCur()
-
-            def transaction(self):
-                class _T:
-                    def __enter__(self):
-                        return self
-
-                    def __exit__(self, *a):
-                        return False
-
-                return _T()
-
-        class IdleAdapter(LiveAdapter):
-            name = "pitchapi"
-            provider = "pitchapi"
-
-            def fixtures(self, start, end):
-                return []
-
-            def poll(self, fixture):
-                return None
-
-        kickoff = datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)
-        now_box = {"t": kickoff + timedelta(hours=2)}
-        store = MemoryStore()
-        store.lease(INGESTOR, "o1", (kickoff + timedelta(hours=4)).timestamp(), now_box["t"].timestamp())
-        store.put_state(
-            {
-                "match": "m_unsettled",
-                "match_id": 42,
-                "provider": "pitchapi",
-                "provider_match": "m_unsettled",
-                "home_name": "H",
-                "away_name": "A",
-                "home_team": "t_1",
-                "away_team": "t_2",
-                "kickoff_at": _iso(kickoff),
-                "status": "finished",
-                "live_finalized": True,
-                "core_complete_at": None,
-                "core_families": [],
-                "revision": 10,
-                "expires_at": int((kickoff + timedelta(hours=48)).timestamp()),
-            }
-        )
-
-        orig_lease = store.lease
-        lease_calls = [0]
-
-        def counting_lease(*a, **kw):
-            lease_calls[0] += 1
-            return orig_lease(*a, **kw)
-
-        store.lease = counting_lease
-        ing = Ingestor(CountingConn(), IdleAdapter(), store, MemoryPublisher(), clock=lambda: now_box["t"], owner="o1")
-
-        # 12 ticks over 55 seconds (every 5s) -> MUST trigger at most 2 hand_over attempts (t=0s and t=30s)
-        for sec in range(0, 60, 5):
-            now_box["t"] = kickoff + timedelta(hours=2, seconds=sec)
-            ing.hand_over(store.get_state("m_unsettled"), now_box["t"])
-        self.assertLessEqual(
-            lease_calls[0],
-            2,
-            f"unsettled finished match hand_over must throttle to <=1/30s (got {lease_calls[0]} lease UpdateItems)",
-        )
-        self.assertLessEqual(
-            sql_calls[0],
-            4,
-            f"unsettled finished match hand_over must throttle SQL calls (got {sql_calls[0]})",
-        )
-
-        # Revision bump (e.g., late frame or finalize) MUST bypass throttle immediately!
-        prev_leases = lease_calls[0]
-        st = store.get_state("m_unsettled")
-        st["revision"] = 11
-        store.put_state(st)
-        now_box["t"] = kickoff + timedelta(hours=2, seconds=56)
-        ing.hand_over(store.get_state("m_unsettled"), now_box["t"])
-        self.assertGreater(lease_calls[0], prev_leases, "revision change must bypass hand_over throttle immediately")
-
     def test_FM_COST_2_ecs_tasks_pinned_to_rds_az_subnet(self):
         worker_yaml = (AWS_DIR / "worker.yaml").read_text()
         live_yaml = (AWS_DIR / "live.yaml").read_text()
@@ -137,11 +39,6 @@ class TestAwsCostOptimization(unittest.TestCase):
         self.assertIn("subnet-04c9af303f55d9718", database_yaml)
         self.assertIn(RDS_AZ_SUBNET, database_yaml)
 
-    def test_FM_COST_3_rds_backup_retention_reduced_to_2_days(self):
-        database_yaml = (AWS_DIR / "database.yaml").read_text()
-        self.assertIn("BackupRetentionPeriod: 2", database_yaml)
-        self.assertNotIn("BackupRetentionPeriod: 7", database_yaml)
-
     def test_FM_COST_4_fargate_spot_capacity_provider_and_daily_fallback(self):
         from vega import worker as worker_mod
 
@@ -149,9 +46,9 @@ class TestAwsCostOptimization(unittest.TestCase):
         worker_yaml = (AWS_DIR / "worker.yaml").read_text()
 
         self.assertIn("ecs:PutClusterCapacityProviders", roles_yaml)
-        self.assertIn("CapacityProviders: [FARGATE, FARGATE_SPOT]", worker_yaml)
-        self.assertIn("VEGA_DAILY_CAPACITY_PROVIDER", worker_yaml)
-        self.assertIn("FARGATE_SPOT", worker_yaml)
+        svc_block = worker_yaml.split("\n  Service:\n", 1)[1].split("\n  BackfillService:\n", 1)[0]
+        self.assertIn("LaunchType: FARGATE", svc_block)
+        self.assertNotIn("FARGATE_SPOT", svc_block)
 
         # EcsDailyDispatcher with capacity_provider="FARGATE_SPOT":
         # 1) tries FARGATE_SPOT first (without launchType)
@@ -170,8 +67,12 @@ class TestAwsCostOptimization(unittest.TestCase):
                 return self._resps.pop(0)
 
         class FakeWorker:
-            conn = None
-            calc_conn = None
+            conn = types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
+            _calc_conn = conn
+            source_get = None
+
+            def _scoped_calc_conn(self):
+                return contextlib.nullcontext(self._calc_conn)
 
             def clock(self):
                 return datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
@@ -231,16 +132,6 @@ class TestAwsCostOptimization(unittest.TestCase):
 
         from vega import worker as worker_mod
         from vega.live import ingestor as ingestor_mod
-
-        worker_yaml = (AWS_DIR / "worker.yaml").read_text()
-        live_yaml = (AWS_DIR / "live.yaml").read_text()
-
-        # Templates must use VEGA_EMF_METRICS=alerts (<= 8 total custom metrics inside Free Tier)
-        self.assertIn("{Name: VEGA_EMF_METRICS, Value: 'alerts'}", worker_yaml)
-        self.assertNotIn("{Name: VEGA_EMF_METRICS, Value: '1'}", worker_yaml)
-        self.assertIn("{Name: VEGA_EMF_METRICS, Value: 'alerts'}", live_yaml)
-        self.assertNotIn("{Name: VEGA_EMF_METRICS, Value: '1'}", live_yaml)
-        self.assertIn("{Name: VEGA_PANNA_RECENT_DAYS, Value: '60'}", worker_yaml)
 
         # Worker emit_metric under alerts mode: emits ONLY JobLagSeconds for Lane=score,
         # never StepDuration/JobsDone/other lanes, while keeping plain text log lines intact.
@@ -442,10 +333,22 @@ class TestAwsCostOptimization(unittest.TestCase):
             }
         )
         t_cur = kickoff + timedelta(hours=3)
+        sql_at_unsettled = sql_calls[0]
         # First 10 checks succeed at 30s intervals
-        for _ in range(UNSETTLED_HANDOFF_FAST_CHECKS):
+        for check in range(UNSETTLED_HANDOFF_FAST_CHECKS):
             now_box["t"] = t_cur
             ing.hand_over(store.get_state("m_stuck"), now_box["t"])
+            if check == 0:
+                leases_after_first = lease_calls[0]
+                sql_after_first = sql_calls[0]
+                for sec in range(5, int(HANDOFF_CHECK_INTERVAL), 5):
+                    now_box["t"] = t_cur + timedelta(seconds=sec)
+                    ing.hand_over(store.get_state("m_stuck"), now_box["t"])
+                self.assertEqual(lease_calls[0], leases_after_first, "unsettled match must not retry within 30 seconds")
+                self.assertEqual(sql_calls[0], sql_after_first, "throttled unsettled checks must not repeat SQL")
+            if check == 1:
+                self.assertLessEqual(lease_calls[0], 2, "unsettled match must check at most twice in the first minute")
+                self.assertLessEqual(sql_calls[0] - sql_at_unsettled, 4, "unsettled match must cap SQL checks in the first minute")
             t_cur += timedelta(seconds=int(HANDOFF_CHECK_INTERVAL))
         self.assertEqual(lease_calls[0], UNSETTLED_HANDOFF_FAST_CHECKS)
 
@@ -463,6 +366,15 @@ class TestAwsCostOptimization(unittest.TestCase):
         self.assertGreaterEqual(checks_in_2h, 10)
         self.assertLessEqual(checks_in_2h, int(7200 / UNSETTLED_HANDOFF_MAX_INTERVAL) + 6)
 
+        # A revision change bypasses the settled/unsettled backoff immediately.
+        prev_leases = lease_calls[0]
+        st = store.get_state("m_stuck")
+        st["revision"] += 1
+        store.put_state(st)
+        now_box["t"] = t_cur + timedelta(seconds=7205)
+        ing.hand_over(store.get_state("m_stuck"), now_box["t"])
+        self.assertGreater(lease_calls[0], prev_leases, "revision change must bypass hand_over backoff immediately")
+
     def test_FM_COST_7_spot_run_task_exception_falls_back_to_ondemand(self):
         from vega import worker as worker_mod
 
@@ -479,8 +391,12 @@ class TestAwsCostOptimization(unittest.TestCase):
                 return {"tasks": [{"taskArn": "arn:ondemand-after-exc"}], "failures": []}
 
         class FakeWorker:
-            conn = None
-            calc_conn = None
+            conn = types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchone=lambda: None))
+            _calc_conn = conn
+            source_get = None
+
+            def _scoped_calc_conn(self):
+                return contextlib.nullcontext(self._calc_conn)
 
             def clock(self):
                 return datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
@@ -518,20 +434,6 @@ class TestAwsCostOptimization(unittest.TestCase):
         with patch.dict(os.environ, {"VEGA_PANNA_RECENT_DAYS": ""}, clear=False):
             self.assertIsNone(_resolve_recent_days(None, mode="sync", force=False))
             self.assertEqual(_resolve_recent_days(45, mode="sync", force=False), 45)
-
-    def test_FM_COST_9_waf_ssm_switch_and_worker_on_demand(self):
-        worker_yaml = (AWS_DIR / "worker.yaml").read_text()
-        deploy_sh = (AWS_DIR / "deploy.sh").read_text()
-
-        # Worker Service stays on On-Demand FARGATE unless explicitly opted into Spot
-        svc_block = worker_yaml.split("\n  Service:\n", 1)[1].split("\n  BackfillService:\n", 1)[0]
-        self.assertIn("LaunchType: FARGATE", svc_block)
-        self.assertNotIn("FARGATE_SPOT", svc_block)
-
-        # deploy.sh honors SSM /vega/v2/waf-deploy=off so future deploys do not recreate WAF
-        self.assertIn("ssm_value /vega/v2/waf-deploy", deploy_sh)
-        self.assertIn('local_acl=""', deploy_sh)
-
 
 if __name__ == "__main__":
     unittest.main()

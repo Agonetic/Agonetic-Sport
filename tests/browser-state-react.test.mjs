@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveI18nStub } from "./support/render-component.mjs";
+import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -198,25 +199,6 @@ function witness(store) {
   };
 }
 
-test("client remount starts with reconciled state and makes no identical storage write", async () => {
-  await withBrowser(async (f) => {
-    const w = witness(exampleStore());
-    f.local.external("example", { count: 5 });
-    await f.render(h(w.Probe));
-    assert.equal(w.commits.length, 1);
-    assert.deepEqual(w.value.data, { count: 5 });
-    assert.equal(w.value.ready, true);
-    const first = w.value.data;
-    await f.unmount();
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.equal(w.commits.length, 2);
-    assert.equal(w.value.data, first);
-    await f.act(() => w.value.set({ count: 5 }));
-    assert.equal(w.commits.length, 2);
-    assert.equal(f.local.writes.length, 0);
-  });
-});
-
 test("SSR and hydration use their request seed before reconciling browser storage", async () => {
   await withBrowser(async (f) => {
     const w = witness(exampleStore());
@@ -371,26 +353,6 @@ test("failed storage writes retain edits across remounts and retry without losin
   });
 });
 
-test("blocked or malformed storage never marks the cookie seed as reconciled", async () => {
-  await withBrowser(async (f) => {
-    const w = witness(exampleStore());
-    f.local.failRead = true;
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.deepEqual(w.value.data, { count: 0 });
-    assert.equal(
-      w.value.ready,
-      true,
-      "ready describes the client fallback, not the cookie",
-    );
-    await f.unmount();
-    f.local.failRead = false;
-    f.local.external("example", "{invalid");
-    await f.render(h(w.Probe, { serverValue: { count: 99 } }));
-    assert.deepEqual(w.value.data, { count: 0 });
-    assert.equal(f.local.writes.length, 0);
-  });
-});
-
 test("StrictMode and an abandoned render do not persist a bootstrap or leak listeners", async () => {
   await withBrowser(async (f) => {
     const w = witness(exampleStore());
@@ -473,11 +435,6 @@ test("readable storage overrides a request fallback before commit, including rec
 });
 
 async function providers() {
-  const babel = local("next/dist/compiled/babel/core");
-  const preset = local("next/dist/compiled/babel/preset-react");
-  const commonjs = local(
-    "next/dist/compiled/babel/plugin-transform-modules-commonjs",
-  );
   const manifest = {
     storage: "aws-relational",
     defaultSeason: season,
@@ -517,13 +474,7 @@ async function providers() {
           pathToFileURL(path.resolve(path.dirname(filename), name)).href
         );
     }
-    const code = babel.transformSync(source, {
-      presets: [[preset, { runtime: "classic" }]],
-      plugins: [commonjs],
-      babelrc: false,
-      configFile: false,
-      filename,
-    }).code;
+    const code = compileSource(source, filename);
     const mod = { exports: {} };
     vm.runInThisContext(`(function(require,module,exports){${code}\n})`, {
       filename,

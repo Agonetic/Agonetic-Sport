@@ -9,6 +9,7 @@ import { createPublicApiTransport } from "../dashboard/frontend/src/services/pub
 import { apiUrl } from "../dashboard/frontend/src/data-url.js";
 import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
+import { compileSource } from "./support/compile.mjs";
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 const source =
@@ -29,11 +30,6 @@ async function imageComponent(
 ) {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const requireLocal = createRequire(path.join(root, "dashboard/package.json"));
-  const babel = requireLocal("next/dist/compiled/babel/core"),
-    preset = requireLocal("next/dist/compiled/babel/preset-react"),
-    commonjs = requireLocal(
-      "next/dist/compiled/babel/plugin-transform-modules-commonjs",
-    );
   const filename = path.join(
     root,
     `dashboard/frontend/src/components/${component === "Media" ? "UI" : component}.jsx`,
@@ -106,11 +102,11 @@ async function imageComponent(
         imagePending: "imagePending",
       },
     },
-    "../services/resolved-media.js": { safeResolvedMedia: () => "" },
-    "./MediaContext.jsx": {
+    "../services/resolved-media.js": {
       safeResolvedMedia: () => "",
-      useResolvedMedia: () => resolved,
+      directMediaCopy: () => resolved,
     },
+    "../services/dialog-opener.js": {},
     "../hooks/useStaticRender.js": { useHydrated: hydrated },
     "./DirectMediaImage.jsx": { __esModule: true, default: () => null },
     "./Icon.jsx": { __esModule: true, default: () => null },
@@ -132,13 +128,7 @@ async function imageComponent(
     "../i18n/I18nProvider.jsx": defaultI18nStub,
     "../i18n/engine.js": i18nEngine,
   };
-  const code = babel.transformSync(await fs.readFile(filename, "utf8"), {
-    presets: [[preset, { runtime: "classic" }]],
-    plugins: [commonjs],
-    babelrc: false,
-    configFile: false,
-    filename,
-  }).code;
+  const code = compileSource(await fs.readFile(filename, "utf8"), filename);
   const mod = { exports: {} };
   vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
     filename,
@@ -154,19 +144,9 @@ async function imageComponent(
   );
   function createNode(key) {
     const attrs = new Map();
-    const listeners = new Map();
     return {
       key,
       props: null,
-      addEventListener(type, handler) {
-        listeners.set(type, handler);
-      },
-      removeEventListener(type, handler) {
-        if (listeners.get(type) === handler) listeners.delete(type);
-      },
-      dispatchEvent(event) {
-        listeners.get(event.type)?.(event);
-      },
       get src() {
         return attrs.get("src");
       },
@@ -229,7 +209,7 @@ async function imageComponent(
         } else {
           node ||= createNode(mediaKey);
           node.props = tree.props;
-          tree.props.ref.current = node;
+          if (tree.props.ref) tree.props.ref.current = node;
           if (component === "DirectMediaImage") node.src = tree.props.src;
         }
         // React changes the DOM/ref before passive cleanup. A source-change
@@ -563,23 +543,20 @@ test("Media preserves its single alternate source and then shows initials", asyn
   );
 });
 
-test("Media keeps initials after deferral and resets for a new source", async () => {
+test("Media keeps initials after its image failed and resets for a new source", async () => {
   await imageComponent(
-    async ({ render, commit, node }) => {
+    async ({ render, commit }) => {
       const props = {
         name: "Paris Club",
         url: "https://cdn.pitchapi.dev/first.webp",
       };
       const oldImage = render(props).props.children[1];
       commit();
-      node().dispatchEvent({ type: "vega:defer-image" });
-      let fallback = render(props).props.children[0];
-      commit();
-      assert.match(fallback.props.className, /image-fallback/);
       oldImage.props.onLoad();
       oldImage.props.onError();
-      fallback = render(props).props.children[0];
+      const fallback = render(props).props.children[0];
       commit();
+      assert.match(fallback.props.className, /image-fallback/);
       assert.deepEqual(fallback.props.children, ["PC"]);
       const replacement = render({
         ...props,
@@ -677,7 +654,7 @@ test("Media shows its neutral shell, not initials, until image load has decoded"
   );
 });
 
-// The address of a copy, as useResolvedMedia gives it.
+// The address of a copy, as directMediaCopy gives it.
 const COPY = "https://media.example/copy.webp";
 
 test("IM-1 IM-2 an image of the served page shows without waiting for React, one drawn later once decoded", async () => {

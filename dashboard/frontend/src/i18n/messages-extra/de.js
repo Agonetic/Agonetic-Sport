@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "U",
   "follow.lossShort": "N",
   "onboarding.pillar1Title": "Spiele & Wahrscheinlichkeiten",
-  "onboarding.pillar1Text":
-    "Schussgenaue xG, Aufstellungen, Passnetzwerke und Prognosen für über 77 Wettbewerbe.",
+  "onboarding.pillar1Text": "Schussgenaue xG, Aufstellungen und Prognosen.",
   "onboarding.pillar2Title": "Spieler & Agonetic Score",
   "onboarding.pillar2Text":
-    "Positionsperzentile, Ballon-d’Or-Rennen, Vergleiche und ähnliche Spielerprofile.",
+    "Positionsperzentile, Ballon-d’Or-Rennen und Vergleiche.",
   "onboarding.pillar3Title": "Auf deine Favoriten abgestimmt",
   "onboarding.pillar3Text":
     "Deine Klubs, Spieler und Ligen erscheinen überall zuerst, synchronisiert mit deinem Konto.",
@@ -122,10 +121,8 @@ export default {
     "Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.",
   "account.save": "Speichern",
   "account.exportFailed": "Export fehlgeschlagen. Bitte versuche es erneut.",
-  "account.deleteConfirmPrompt":
-    "Gib {word} ein, um das Konto und seine Einstellungen zu löschen",
+  "account.deleteConfirmPrompt": "Zum Bestätigen {word} eingeben",
   "account.deletePermanent": "Endgültig löschen",
-  "account.erased": "Dein Konto ist gelöscht.",
   "account.showMore_one": "1 weiteres anzeigen",
   "account.showMore_other": "{count} weitere anzeigen",
   "account.sync.failed": "Synchronisierung fehlgeschlagen",
@@ -245,11 +242,11 @@ export default {
     "Du behältst den Zugang bis zum {date}, danach wird nichts mehr abgebucht.",
   "account.billing.banner.canceling.copy":
     "Du behältst den Zugang bis zum Ende des bezahlten Zeitraums.",
-  "account.billing.banner.past_due.title": "Zahlung abgelehnt",
+  "account.billing.banner.past_due.title": "Zahlung ausstehend",
   "account.billing.banner.past_due.copy":
-    "Aktualisiere deine Karte unter „Abo verwalten“, um deinen Tarif zu behalten.",
+    "Wenn deine Bank eine Bestätigung verlangt, folge den Anweisungen in der E-Mail von Stripe. Andernfalls prüfe deine Karte unter „Abo verwalten“.",
   "account.billing.banner.past_due.copyWithDate":
-    "Aktualisiere deine Karte unter „Abo verwalten“, um deinen Tarif zu behalten.",
+    "Wenn deine Bank eine Bestätigung verlangt, folge den Anweisungen in der E-Mail von Stripe. Andernfalls prüfe deine Karte unter „Abo verwalten“.",
   "account.billing.ended": "Dein Abo ist am {date} abgelaufen.",
   "account.billing.status.free": "Kostenlos",
   "account.billing.status.active": "Aktiv",
@@ -271,7 +268,7 @@ export default {
   "account.notif.receiveMatchNoTeams":
     "Nichts. Folge einem Klub, um diese Berichte zu erhalten.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "Push ist aktiviert, aber auf diesem Gerät ausgeschaltet. Aktiviere Push oben oder schalte E-Mail ein.",
+    "Push ist aktiviert, aber auf diesem Gerät ausgeschaltet. Aktiviere Push hier oder schalte E-Mail ein.",
   "account.ai.comingSoon": "Demnächst",
   "account.ai.connectAction": "Verbinden",
   "account.fantasy.syncedSummary":
@@ -395,9 +392,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Startelf-Schnitt / Runde",
   "fantasyClub.criteria.appearance": "60+ Min (+2)",
   "fantasyClub.criteria.posGoal": "Tor (T +10 · A +6 · M +5 · S +4)",
+  "fantasyClub.criteria.laligaGoal": "Tor (T/A +6 · M +5 · S +4)",
   "fantasyClub.criteria.assist": "Vorlage (+3)",
   "fantasyClub.criteria.saves3": "3 Paraden (+1)",
-  "fantasyClub.criteria.gradeBonus": "Noten-Bonus (+1 bis +3)",
+  "fantasyClub.criteria.gradeBonus": "Noten-Bonus ≥ 6,7 (+0,4 bis +2,2)",
   "fantasyClub.criteria.captain2x": "Kapitän ×2",
   "fantasyClub.criteria.mpgGrade": "Note /10 (Schwelle 5.0 · MPG-Tor ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Echtes Tor = +1 MPG-Tor",

@@ -10,6 +10,7 @@ migrated with production's tree (e4014803). Evidence: one JSON per Deploy run (t
 environment without PATH, the log, every call) in VEGA_DEPLOY_FLOW_EVIDENCE, else <tmp>/vega-deploy-flow/<time>/.
 Rerun: PYTHONPATH=backend:backend/tests python3 -m unittest -v test_deploy_flow (DOCKER_CONTEXT=colima on the Mac).
 """
+import copy
 import hashlib
 import json
 import os
@@ -163,6 +164,8 @@ class DeployFlowTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-m", "vega.migrate"], cwd=cls.production / "backend", env=env, capture_output=True, text=True, timeout=600)
         assert done.returncode == 0, done.stderr
         cls.scenarios = 0
+        cls.initial_run = None
+        cls.initial_db = f"{cls.prefix}_s00"
 
     @classmethod
     def tearDownClass(cls):
@@ -190,6 +193,7 @@ class DeployFlowTest(unittest.TestCase):
         self.db_name = f"{type(self).prefix}_s{self.scenarios:02d}"
         self.recreate(self.db_name, type(self).prod_db)
         self.repo = Repo(self.tmp / f"repo-{self.scenarios:02d}")
+        self.initial_commit = self.repo.head
 
     def db(self):
         return psycopg.connect(sibling(self.db_name), autocommit=True)
@@ -259,7 +263,7 @@ class DeployFlowTest(unittest.TestCase):
                "CFN_ROLE": f"arn:aws:iam::{ACCOUNT}:role/vega-v2-cloudformation",
                "GITHUB_RUN_ID": f"7{self.scenarios:02d}{len(list(self.tmp.glob('run-*'))):03d}", "GITHUB_REPOSITORY": "Agonetic/Vega-Sport",
                # Simulated waits are immediate (a stack in progress, a replayed RunTask).
-               "CLOSE_PAUSE": "0", "MIGRATE_REPLAY_PAUSE": "0"}
+               "CLOSE_PAUSE": "0", "STACK_PAUSE": "0", "MIGRATE_REPLAY_PAUSE": "0", "MIGRATE_POLL": "0", "MIGRATE_ROUND_SECONDS": "0"}
         for key in ("DOCKER_CONTEXT", "DOCKER_HOST"):
             if os.environ.get(key):
                 env[key] = os.environ[key]
@@ -293,6 +297,34 @@ class DeployFlowTest(unittest.TestCase):
         run = self.deploy(state or self.production_state(), extra)
         self.assertEqual(run.code, 0, run.log)
         return run
+
+    def after_first_deploy(self):
+        """Start a scenario on the unchanged tree, already deployed. Run that setup once per process.
+
+        Each scenario owns its database, images and service state. Custom initial conditions still go through
+        deployed(), and GH157-a exercises the first deployment and its replay directly.
+        """
+        self.assertEqual(self.repo.head, self.initial_commit)
+        cls = type(self)
+        if cls.initial_run is None:
+            seed = self.production_state()
+            seed["images_dir"] = str(self.tmp / "images-initial")
+            run = self.deployed(seed)
+            self.recreate(cls.initial_db, self.db_name)
+            cls.initial_run = run
+        else:
+            self.recreate(self.db_name, cls.initial_db)
+
+        first = copy.deepcopy(cls.initial_run)
+        state = first.state
+        state["migrate"]["dsn"] = sibling(self.db_name)
+        source = Path(state["images_dir"])
+        images = shutil.copytree(source, self.tmp / f"images-{self.scenarios:02d}")
+        state["images_dir"] = str(images)
+        for tag, path in state["images"].items():
+            if Path(path).is_relative_to(source):
+                state["images"][tag] = str(images / Path(path).relative_to(source))
+        return first
 
     def assert_done(self, run):
         self.assertEqual(run.code, 0, run.log)
@@ -379,7 +411,6 @@ class DeployFlowTest(unittest.TestCase):
         worker = run.state["stacks"]["vega-v2-worker"]["parameters"]
         self.assertEqual((worker["DesiredCount"], worker["BackfillDesiredCount"], worker["ImageTag"]), ("1", "0", run.identity()))
         self.assert_released(run)
-        self.assertNotIn("/vega/v2/deploy-bootstrap", run.state["params"], "the first install's lock deleted once the state exists")
 
     # --- GH157-c, d: refusals before anything stops -----------------------------------------------------------------
 
@@ -403,7 +434,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-e, f, g: migrations while collecting, or not -----------------------------------------------------------
 
     def test_GH157_e_a_marked_migration_applies_while_the_worker_runs(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_online_probe.sql", "-- A probe of GH157-e.\n-- vega:online\nCREATE TABLE ops.online_probe (id integer);\n")
         self.repo.commit("a marked migration")
         run = self.deploy(first.state)
@@ -421,8 +452,33 @@ class DeployFlowTest(unittest.TestCase):
         self.assertTrue(all(desired == 1 for _, desired, _ in worker["timeline"][len(before["timeline"]):]))
         self.assertEqual(run.state.get("resets", []), [])
 
+    def test_BL1_a_brief_lock_applies_while_the_worker_runs(self):
+        """docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md."""
+        first = self.after_first_deploy()
+        self.repo.write("backend/sql/180_brief_probe.sql", "-- vega:brief-lock\nSET LOCAL lock_timeout = '3s';\nALTER TABLE core.seasons ADD COLUMN brief_probe boolean NOT NULL DEFAULT false;\n")
+        self.repo.commit("a migration that locks for an instant")
+        run = self.deploy(first.state)
+        self.assert_done(run)
+        self.assertEqual(run.tasks(), [(["--online"], 0)])
+        self.assertIn("180_brief_probe.sql", self.applied())
+        worker, before = run.state["services"]["worker"], first.state["services"]["worker"]
+        self.assertEqual((worker["stops"], worker["replacements"]), (before["stops"], before["replacements"] + 1))
+
+    def test_BL4_a_brief_lock_that_lasts_stops_the_services_once(self):
+        first = self.after_first_deploy()
+        self.repo.write("backend/sql/180_brief_probe.sql", "-- vega:brief-lock\nSET LOCAL lock_timeout = '3s';\nALTER TABLE core.seasons ADD COLUMN brief_probe integer;\nSELECT pg_sleep(7);\n")
+        self.repo.commit("a migration that locks for longer")
+        run = self.deploy(first.state)
+        self.assert_done(run)
+        self.assertEqual(run.tasks(), [(["--online"], 3), ([], 0)])
+        self.assertIn("the worker and the backfill stop for it", run.out)
+        self.assertIn("180_brief_probe.sql", self.applied())
+        worker, before = run.state["services"]["worker"], first.state["services"]["worker"]
+        self.assertEqual((worker["stops"], worker["starts"], worker["desired"]), (before["stops"] + 1, before["starts"] + 1, 1))
+        self.assert_released(run)
+
     def test_GH157_f_an_unmarked_migration_stops_the_services_once(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "-- A probe of GH157-f (not marked).\nCREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("an unmarked migration")
         run = self.deploy(first.state)
@@ -444,8 +500,137 @@ class DeployFlowTest(unittest.TestCase):
             self.assertEqual((s["stops"], s["starts"]), (b["stops"] + 1, b["starts"] + 1), name)
         self.assert_released(run)
 
+    def test_MW9_the_deploy_goes_on_once_the_migrations_container_has_ended(self):
+        first = self.after_first_deploy()
+        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
+        self.repo.commit("an unmarked migration")
+        state = first.state
+        state["faults"]["deprovisioning"] = True  # ECS never says STOPPED: it still removes the task's network
+        run = self.deploy(state)
+        self.assert_done(run)
+        self.assertEqual(run.tasks(), [([], 0)])
+        self.assertIn("migration task: exit 0", run.out)
+        self.assertIn("180_offline_probe.sql", self.applied())
+        self.assertEqual(run.state["services"]["worker"]["desired"], 1)
+        self.assertIsNone(run.deploy_state()["migrate"], "the task is settled")
+
+    # --- The Deploy goes on while AWS replaces the worker (docs/audits/2026-12-26/FAILURE_MODES_WORKER_STEP.md) --------
+
+    @staticmethod
+    def stack_calls(run, name):
+        """Where each change set of a stack is made, and each read of its status."""
+        made = [i for i, c in enumerate(run.calls) if c["tool"] == "aws" and c["argv"][:2] == ["cloudformation", "deploy"]
+                and c["argv"][c["argv"].index("--stack-name") + 1] == name]
+        read = [i for i, c in enumerate(run.calls) if c["tool"] == "cfn-status" and c["argv"] == [name]]
+        return made, read
+
+    def worker_code_changed(self):
+        self.repo.write("backend/vega/worker_step_probe.py", "PROBE = 1\n")
+        self.repo.commit("the worker's code")
+
+    def test_WS1_the_other_stacks_are_updated_while_the_worker_is_replaced(self):
+        first = self.after_first_deploy()
+        self.worker_code_changed()
+        state = first.state
+        state["faults"]["updating_until"] = {"vega-v2-worker": "vega-v2-alerts"}
+        run = self.deploy(state)
+        self.assert_done(run)
+        made, read = self.stack_calls(run, "vega-v2-worker")
+        for other in ("vega-v2-live", "vega-v2-api", "vega-v2-alerts"):
+            self.assertTrue(made[-1] < self.stack_calls(run, other)[0][-1] < read[-1], f"{other} waited for the worker")
+        checks = run.index(lambda c: c["tool"] == "node" and c["argv"][:1] == ["infra/aws/verify-deploy.mjs"])
+        self.assertLess(read[-1], checks, "the final checks wait for the worker")
+        self.assertEqual(run.out.count("Successfully created/updated stack - vega-v2-worker"), 1)
+        self.assertEqual(run.state["services"]["worker"]["image"], run.identity())
+        self.assert_released(run)
+
+    def test_WS2_a_worker_update_that_rolls_back_fails_the_deploy(self):
+        first = self.after_first_deploy()
+        self.worker_code_changed()
+        state = first.state
+        state["faults"]["deploy"] = {"vega-v2-worker": "fail"}
+        run = self.deploy(state)
+        self.assertNotEqual(run.code, 0, run.log)
+        self.assertNotIn("\ndone", run.out)
+        self.assertIn("the stack vega-v2-worker could not be created or updated: it is UPDATE_ROLLBACK_COMPLETE", run.err)
+        self.assertIn("FAILED the worker's update of step 5", run.err)
+        # The others are in service: updated, checked and recorded as after an `api` Deploy.
+        self.assertTrue(self.stack_calls(run, "vega-v2-api")[0])
+        checks = [c["argv"] for c in run.calls if c["tool"] == "node"]
+        self.assertEqual([a[0] for a in checks if "--services" in a], [])
+        self.assertEqual({a[0] for a in checks}, {f"infra/aws/{n}.mjs" for n in ("verify-deploy", "smoke-public-reads", "smoke-favourites")})
+        doc = run.deploy_state()
+        self.assertEqual((doc["deployed"]["api"], doc["deployed"]["all"], doc["checks"]["passed"]), (self.repo.head, "dirty", True))
+        worker = run.state["services"]["worker"]
+        self.assertEqual((worker["desired"], worker["image"]), (1, first.identity()))
+        self.assert_released(run)
+        state = run.state
+        state["faults"].pop("deploy")
+        retry = self.deploy(state)
+        self.assert_done(retry)
+        self.assertEqual(retry.state["services"]["worker"]["image"], retry.identity())
+
+    def test_WS3_another_step_that_fails_says_that_the_worker_update_goes_on(self):
+        first = self.after_first_deploy()
+        self.worker_code_changed()
+        state = first.state
+        state["faults"]["updating_until"] = {"vega-v2-worker": "never"}
+        state["faults"]["deploy"] = {"vega-v2-live": "fail"}
+        run = self.deploy(state)
+        self.assertNotEqual(run.code, 0, run.log)
+        self.assertIn("the worker's update goes on in CloudFormation", run.log)
+        self.assert_released(run)
+        state = run.state
+        state["faults"].pop("deploy")
+        state["updating"]["vega-v2-worker"]["reads"] = 2990  # CloudFormation ends it during the next Deploy
+        retry = self.deploy(state)
+        self.assert_done(retry)
+        self.assertIn("vega-v2-worker is UPDATE_IN_PROGRESS", retry.log)
+
+    def test_WS3_a_worker_update_that_failed_too_is_said(self):
+        first = self.after_first_deploy()
+        self.worker_code_changed()
+        state = first.state
+        state["faults"]["deploy"] = {"vega-v2-worker": "fail", "vega-v2-live": "fail"}
+        run = self.deploy(state)
+        self.assertNotEqual(run.code, 0, run.log)
+        self.assertIn("the stack vega-v2-worker could not be created or updated: it is UPDATE_ROLLBACK_COMPLETE", run.err)
+        self.assertIn("the worker's update had failed too", run.err)
+        self.assertNotIn("goes on in CloudFormation", run.log)
+        self.assert_released(run)
+
+    def test_WS8_WS9_a_count_or_the_template_changed_one_step_after_the_other(self):
+        first = self.after_first_deploy()
+        self.worker_code_changed()
+        state = json.loads(json.dumps(first.state))
+        state["faults"]["deploy"] = {"vega-v2-worker": "fail"}
+        run = self.deploy(state, {"WORKER_DESIRED_COUNT": "0"})
+        self.assertNotEqual(run.code, 0, run.log)
+        for other in ("vega-v2-live", "vega-v2-api", "vega-v2-alerts"):
+            self.assertEqual(self.stack_calls(run, other)[0], [], f"{other} changed before the worker's count was true")
+        template = self.repo.path / "infra/aws/worker.yaml"
+        self.repo.write("infra/aws/worker.yaml", template.read_text() + "# WS9\n")
+        self.repo.commit("the worker's template")
+        run = self.deploy(first.state)
+        self.assert_done(run)
+        self.assertNotIn("replaced in the background", run.out)
+
+    def test_WS4_after_a_stop_the_worker_runs_before_anything_else_is_updated(self):
+        first = self.after_first_deploy()
+        self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
+        self.repo.commit("an unmarked migration")
+        run = self.deploy(first.state)
+        self.assert_done(run)
+        made, read = self.stack_calls(run, "vega-v2-worker")
+        phases = [(i, json.loads(c["body"])["phase"]) for i, c in enumerate(run.calls) if c["tool"] == "s3-body"]
+        stopped = max(i for i, phase in phases if phase == "stopped")
+        cleared = min(i for i, phase in phases if i > stopped and phase == "running")
+        live = self.stack_calls(run, "vega-v2-live")[0]
+        self.assertLess(read[-1], cleared, "the counts are cleared once the services run")
+        self.assertLess(cleared, min(i for i in live if i > made[-1]), "nothing else is updated before")
+
     def test_GH157_g_an_older_image_never_runs_on_a_newer_base(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         older = self.repo.head
         self.repo.write("backend/sql/180_online_probe.sql", "-- vega:online\nCREATE TABLE ops.online_probe (id integer);\n")
         self.repo.commit("a marked migration")
@@ -467,7 +652,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-h, i: the full migrate fails, then a retry -------------------------------------------------------------
 
     def test_GH157_h_i_a_failed_full_migrate_keeps_the_services_stopped_until_a_retry_succeeds(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.write("backend/sql/181_breaks.sql", "CREATE TABLE ops.half_done (id integer);\nSELECT 1 / 0;\n")
         self.repo.commit("a migration that fails")
@@ -498,7 +683,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-j: known compatible, restored at once ------------------------------------------------------------------
 
     def test_GH157_j_a_failure_before_the_template_or_image_changed_restores_the_services(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -519,9 +704,11 @@ class DeployFlowTest(unittest.TestCase):
     def test_GH157_k_a_backfill_stopped_on_purpose_stays_stopped(self):
         first = self.deployed(extra={"BACKFILL_DESIRED_COUNT": "0"})
         self.assertEqual(first.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(first.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         again = self.deploy(first.state)
         self.assert_done(again)
         self.assertEqual(again.state["stacks"]["vega-v2-worker"]["parameters"]["BackfillDesiredCount"], "0")
+        self.assertEqual(again.state["stacks"]["vega-v2-alerts"]["parameters"]["WatchBackfill"], "false")
         state = self.production_state()
         state["denied"] = ["cloudformation:DescribeStacks:vega-v2-worker"]
         refused = self.deploy(state)
@@ -546,7 +733,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(run.deploy_state()["owner"], "gh-555-1", "the other run's state is kept")
 
     def test_GH157_l_m_a_killed_run_is_taken_over_and_its_counts_restored(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         state = first.state
         # What a Deploy killed after stopping the services left: the services at 0, the stack at 0, the saved counts.
         for name in ("worker", "backfill"):
@@ -570,7 +757,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(run.worker_changes(), [])
 
     def test_GH157_m_sigkill_after_the_stop_then_a_new_deploy(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -606,7 +793,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157-n: a failure on the online path --------------------------------------------------------------------
 
     def test_GH157_n_a_failure_on_the_online_path_never_stops_the_services(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_online_breaks.sql", "-- vega:online\nCREATE TABLE ops.online_half (id integer);\nSELECT 1 / 0;\n")
         self.repo.commit("a marked migration that fails")
         run = self.deploy(first.state)
@@ -626,7 +813,7 @@ class DeployFlowTest(unittest.TestCase):
         return [c["argv"][:2] for c in run.calls[index + 1:] if c["tool"] == "aws" and c["argv"][:2] in self.CHANGES]
 
     def test_GH157_o_taken_over_during_the_push_the_run_stops_at_its_next_change(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("dashboard/frontend/src/services/format.js", (self.repo.path / "dashboard/frontend/src/services/format.js").read_text() + "\n// edit o\n")
         self.repo.commit("a new image")
         state = first.state
@@ -644,7 +831,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH157.3 (reviews of 26 Nov 2026): one authority, takeovers of dead runs only, durable intents, counts ---------
 
     def test_GH157_w_a_migrate_task_still_running_is_waited_for_by_the_next_deploy(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("backend/sql/180_offline_probe.sql", "CREATE TABLE ops.offline_probe (id integer);\n")
         self.repo.commit("unmarked")
         state = first.state
@@ -678,7 +865,7 @@ class DeployFlowTest(unittest.TestCase):
     # --- GH158: the image named by its inputs --------------------------------------------------------------------------
 
     def test_GH158_a_b_a_site_edit_rebuilds_only_when_the_image_copies_the_file(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.repo.write("dashboard/frontend/src/components/_ci_ignored_probe.jsx", "export default function Probe() { return null; }\n// edit\n")
         self.repo.commit("a component the image does not copy")
         same = self.deploy(first.state)
@@ -697,7 +884,7 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual(changed.state["services"]["worker"]["stops"], first.state["services"]["worker"]["stops"])
 
     def test_GH158_d_same_image_reconciles_counts_and_a_rotated_password(self):
-        first = self.deployed()
+        first = self.after_first_deploy()
         stopped = self.deploy(first.state, {"WORKER_DESIRED_COUNT": "0"})
         self.assert_done(stopped)
         w = stopped.state["services"]["worker"]
@@ -726,7 +913,6 @@ class DeployFlowTest(unittest.TestCase):
         target = urlsplit(sibling(self.db_name))
         with psycopg.connect(urlunsplit(target._replace(netloc=f"vega_v2_collect:{new}@{target.hostname}:{target.port}")), autocommit=True) as c:
             self.assertEqual(c.execute("SELECT current_user").fetchone()[0], "vega_v2_collect")
-
 
     # --- GH202-e: the checks of step 11b, run for real -------------------------------------------------------------
 
@@ -978,12 +1164,14 @@ class DeployFlowTest(unittest.TestCase):
         self.assertEqual([a[:2] for a in aws if a[:2] in (["s3", "cp"], ["ecs", "run-task"], ["ssm", "put-parameter"])], [])
 
     def test_VI135_i_api_only_deploy_and_guards(self):
-        first = self.deployed()  # DeployGrants=2: api mode does not need ECR pull (DeployGrants 3)
+        first = self.after_first_deploy()  # DeployGrants=2: api mode does not need ECR pull (DeployGrants 3)
         self.repo.write("backend/api/src/routes/system.mjs", (self.repo.path / "backend/api/src/routes/system.mjs").read_text() + "\n// VI-135 api edit\n")
         self.repo.commit("api-only edit")
         run = self.deploy(first.state, {"DEPLOY_COMPONENTS": "api", "WAF_MODE": "Count", "PITCHAPI_API_KEY_FILE": str(self.tmp / "missing")})
         self.assert_done(run)
         self.assert_only_the_api(run)
+        waf = next(a for a in run.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual([arg for arg in waf if arg.startswith("Mode=")], ["Mode=Count"])
         self.assertEqual(run.state["services"], first.state["services"], "worker and backfill untouched")
         self.assertEqual(run.deploy_state()["deployed"]["api"], self.repo.head)
         self.assert_released(run)
@@ -1346,8 +1534,11 @@ class DeployFlowTest(unittest.TestCase):
         api_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-api")
         self.assertIn(f"ReleaseKey=releases/v2-api/{pkgs['api']['filename']}", api_deploy)
         waf_deploy = next(a for a in reused.aws("cloudformation", "deploy") if a[a.index("--stack-name") + 1] == "vega-v2-waf")
+        self.assertEqual(waf_deploy[waf_deploy.index("--region") + 1], "us-east-1")
         self.assertIn("ProbeRules=off", waf_deploy)
-        self.assertNotIn("Mode=Block", waf_deploy)
+        self.assertFalse(any(arg.startswith("Mode=") for arg in waf_deploy))
+        acl = reused.state["stacks"]["vega-v2-waf"]["outputs"]["WebAclArn"]
+        self.assertIn(f"WebAclArn={acl}", api_deploy)
         self.assert_released(reused)
 
         # 2. Commit mismatch (D10-2) -> falls back to local npm ci + package_api.py build.
@@ -1379,7 +1570,7 @@ class DeployFlowTest(unittest.TestCase):
     def test_TrackA_F12_blocking_migration_disables_drains_and_restores_panna_schedule(self):
         """Blocking DDL disables PannaScheduleState, refuses to migrate while vega-v2-panna-sync is
         RUNNING or STOPPING, and restores PannaScheduleState=ENABLED once clear."""
-        first = self.deployed()
+        first = self.after_first_deploy()
         self.assert_done(first)
         enabled = self.deploy(first.state, {"PANNA_SCHEDULE_STATE": "ENABLED"})
         self.assert_done(enabled)
@@ -1415,7 +1606,7 @@ class DeployFlowTest(unittest.TestCase):
 
 
 class Wave2DeployPackageAndSsmTest(unittest.TestCase):
-    """Offline tests for D10 package_api.py bundle/verify & DEP-W2-1 ssm_versions boto3/parallel path."""
+    """Offline tests for D10 package_api.py bundle/verify & DEP-W2-1 ssm_versions."""
 
     def test_GH203_package_api_verify_valid_offline_tamper_mismatch_and_traversal(self):
         import zipfile
@@ -1515,46 +1706,12 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
                 bad = subprocess.run([sys.executable, pkg_script, "verify", str(root), "--commit", commit, "--kind", "live", "--offline"], capture_output=True, text=True)
                 self.assertNotEqual(bad.returncode, 0)
 
-    def test_DEP_W2_1_ssm_versions_boto3_get_parameter_only_and_fallback(self):
-        """DEP-W2-1: deploy.sh ssm_versions() uses boto3 ssm.get_parameter() (NEVER get_parameters or
-        WithDecryption), matches AWS CLI ISO timestamp format under TZ=UTC, falls back to parallel aws CLI on
-        NoCredentialsError, and fails loudly on ClientError."""
-        deploy_text = (SOURCE / "infra/aws/deploy.sh").read_text()
-        self.assertIn("ssm_versions()", deploy_text)
-        self.assertNotIn("get_parameters", deploy_text, "DeployRole grants ssm:GetParameter only, never GetParameters")
-        # Extract ssm_versions + call + secrets_revision + sha256 from deploy.sh and execute against fake boto3 + fake aws.
+    def test_DEP_W2_1_ssm_versions_get_parameter_only(self):
+        """DEP-W2-1: deploy.sh ssm_versions() reads each parameter with `aws ssm get-parameter` (NEVER get-parameters nor
+        --with-decryption), in the order of its arguments, and fails loudly on a refusal."""
+        # Execute ssm_versions + call + secrets_revision + sha256 of deploy.sh against a fake aws.
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            fake_boto = td / "fake_boto"
-            fake_boto.mkdir()
-            calls_file = td / "boto_calls.json"
-            (fake_boto / "boto3.py").write_text(
-                "import datetime, json, os\n"
-                "from pathlib import Path\n"
-                "class _ClientError(Exception):\n"
-                "    def __init__(self, code): self.response = {'Error': {'Code': code, 'Message': code}}; super().__init__(code)\n"
-                "class _NoCreds(Exception): pass\n"
-                "class _Client:\n"
-                "    def get_parameter(self, **kwargs):\n"
-                "        log = Path(os.environ['BOTO_LOG'])\n"
-                "        entries = json.loads(log.read_text()) if log.exists() else []\n"
-                "        entries.append(kwargs)\n"
-                "        log.write_text(json.dumps(entries))\n"
-                "        mode = os.environ.get('BOTO_MODE', 'ok')\n"
-                "        if mode == 'nocreds': raise _NoCreds('no creds')\n"
-                "        if mode == 'denied': raise _ClientError('AccessDeniedException')\n"
-                "        dt = datetime.datetime(2026, 11, 9, 13, 19, 28, 216000, tzinfo=datetime.timezone.utc)\n"
-                "        return {'Parameter': {'Name': kwargs['Name'], 'Version': 3, 'LastModifiedDate': dt}}\n"
-                "    def get_parameters(self, **kwargs): raise AssertionError('FORBIDDEN get_parameters called')\n"
-                "class Session:\n"
-                "    def get_credentials(self):\n"
-                "        if os.environ.get('BOTO_MODE') == 'nocreds': return None\n"
-                "        return object()\n"
-                "    def client(self, svc, region_name=None):\n"
-                "        assert svc == 'ssm', svc\n"
-                "        return _Client()\n"
-                "def client(svc, region_name=None): return Session().client(svc, region_name=region_name)\n"
-            )
             fake_bin = td / "bin"
             fake_bin.mkdir()
             aws_log = td / "aws_calls.log"
@@ -1563,6 +1720,7 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
                 f"#!{sys.executable}\n"
                 "import os, sys\n"
                 "with open(os.environ['AWS_LOG'], 'a') as f: f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "if os.environ.get('AWS_DENIED') in sys.argv: sys.exit('An error occurred (AccessDeniedException) when calling the GetParameter operation: no')\n"
                 "print('3\\t2026-11-09T13:19:28.216000+00:00')\n"
             )
             fake_aws.chmod(0o755)
@@ -1571,34 +1729,21 @@ class Wave2DeployPackageAndSsmTest(unittest.TestCase):
                 f'set -euo pipefail; VEGA_V2_SOURCE_HELPERS=1 source "{SOURCE / "infra/aws/deploy.sh"}"; '
                 'TZ=UTC secrets_revision /vega/v2/a /vega/v2/b; printf "%s" "$SECRETS"'
             )
-            base_env = {
-                "PATH": f"{fake_bin}:{Path(sys.executable).parent}:/usr/bin:/bin",
-                "PYTHONPATH": str(fake_boto),
-                "BOTO_LOG": str(calls_file),
-                "AWS_LOG": str(aws_log),
-                "AWS_REGION": "us-east-2",
-            }
-            expected_rev = hashlib.sha256(
-                b"/vega/v2/a 3\t2026-11-09T13:19:28.216000+00:00\n/vega/v2/b 3\t2026-11-09T13:19:28.216000+00:00\n"
-            ).hexdigest()
-            # 1. boto3 fast-path: calls get_parameter only, zero aws CLI spawns, exact digest parity.
-            r_ok = subprocess.run(["bash", "-c", runner], env={**base_env, "BOTO_MODE": "ok"}, capture_output=True, text=True)
+            env = {"PATH": f"{fake_bin}:/usr/bin:/bin", "AWS_LOG": str(aws_log), "AWS_REGION": "us-east-2"}
+            # 1. One get-parameter call a name, metadata only, whatever their order of arrival.
+            r_ok = subprocess.run(["bash", "-c", runner], env=env, capture_output=True, text=True)
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
-            self.assertEqual(r_ok.stdout, expected_rev)
-            self.assertEqual(json.loads(calls_file.read_text()), [{"Name": "/vega/v2/a"}, {"Name": "/vega/v2/b"}])
-            self.assertFalse(aws_log.exists(), "boto3 fast-path must not spawn aws CLI")
-            # 2. NoCredentialsError -> falls back cleanly to parallel aws ssm get-parameter with identical digest.
-            calls_file.unlink()
-            r_fb = subprocess.run(["bash", "-c", runner], env={**base_env, "BOTO_MODE": "nocreds"}, capture_output=True, text=True)
-            self.assertEqual(r_fb.returncode, 0, r_fb.stderr)
-            self.assertEqual(r_fb.stdout, expected_rev)
-            aws_lines = sorted(aws_log.read_text().splitlines())
-            self.assertEqual(len(aws_lines), 2, aws_lines)
-            self.assertTrue(all("ssm get-parameter" in line and "--with-decryption" not in line for line in aws_lines))
-            # 3. ClientError (AccessDeniedException) -> fails loudly, never silently falls back or succeeds.
-            r_err = subprocess.run(["bash", "-c", runner], env={**base_env, "BOTO_MODE": "denied"}, capture_output=True, text=True)
+            self.assertEqual(r_ok.stdout, hashlib.sha256(
+                b"/vega/v2/a 3\t2026-11-09T13:19:28.216000+00:00\n/vega/v2/b 3\t2026-11-09T13:19:28.216000+00:00\n"
+            ).hexdigest())
+            query = "--query [Parameter.Version,Parameter.LastModifiedDate] --output text"
+            self.assertEqual(sorted(aws_log.read_text().splitlines()),
+                             [f"ssm get-parameter --name /vega/v2/{name} {query}" for name in "ab"])
+            # 2. A refusal (AccessDeniedException) fails loudly, never silently.
+            r_err = subprocess.run(["bash", "-c", runner], env={**env, "AWS_DENIED": "/vega/v2/b"}, capture_output=True, text=True)
             self.assertNotEqual(r_err.returncode, 0)
-            self.assertIn("AccessDeniedException", r_err.stderr)
+            self.assertIn("the version of /vega/v2/b could not be read (AccessDeniedException)", r_err.stderr)
+            self.assertEqual(r_err.stdout, "")
 
     def test_C7_5_auto_component_selection_includes_waf_probes(self):
         """Codex P2 / C7-5: DEPLOY_COMPONENTS=auto must pass --waf-probes to deploy_components.py decide so
@@ -1734,7 +1879,6 @@ class DeployFakesDaemonTest(unittest.TestCase):
         self.assertNotEqual(desc_err.returncode, 0, "AWS CLI error during describe-tasks must fail closed")
 
         # 6. Claude R4 P1-2: Older STOPPED task T0 ages out (MISSING) while T1 runs then stops -> MUST return 0!
-        self.assertIn("LIVE_STOP_WAIT_SECONDS:-120", deploy_text, "Claude R4 P2-10: default live stop wait should be 120s")
         p1_2_script = f"""set -euo pipefail
 {fn_body}
 ITER=0

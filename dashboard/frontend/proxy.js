@@ -13,10 +13,13 @@ import {
   decodeHomeState,
 } from "./src/services/home-bootstrap-preferences.js";
 import { MCP_PATHS, mcpOn } from "./src/services/account-switch.js";
+import {
+  playerMatchesQuery,
+  playerMatchesSegment,
+} from "./src/services/player-matches-page.js";
 import { viewPage, viewQuery } from "./src/services/view-pages.js";
 
 const INTERNAL_PREFIX = "/loc";
-const REDIRECT_PASSTHROUGH = new Set(["/calendrier", "/methode"]);
 const PUBLIC_ROUTES = new Set([
   "/",
   "/archives",
@@ -159,6 +162,10 @@ function resolveInternalTarget(
     if (listingPattern.test(rawId) && !asksMore)
       return `${INTERNAL_PREFIX}/${lang}${cleanPath}/e/${rawId}`;
   }
+  if (cleanPath === "/joueurs/matchs" && !isRsc) {
+    const segment = playerMatchesSegment(searchParams);
+    if (segment) return `${INTERNAL_PREFIX}/${lang}${cleanPath}/e/${segment}`;
+  }
   return `${INTERNAL_PREFIX}/${lang}${cleanPath}`;
 }
 
@@ -174,7 +181,6 @@ export function proxy(request) {
   const pathname = request.nextUrl?.pathname || "/";
   const cleanPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "");
 
-  if (cleanPath === "/lab") return NextResponse.next();
   // The MCP server's requests: no page, no language (src/server/mcp-proxy.js).
   if (mcpOn() && MCP_PATHS.includes(cleanPath)) return NextResponse.next();
 
@@ -206,6 +212,11 @@ export function proxy(request) {
       stripped = `/${section}`;
       const id = decodeSegment(rawId);
       if (id) redirectUrl.searchParams.set("id", id);
+    } else if (/^\/joueurs\/matchs\/e\/[^/]+$/.test(stripped)) {
+      const query = playerMatchesQuery(stripped.split("/").pop());
+      stripped = "/joueurs/matchs";
+      for (const [name, value] of query || [])
+        redirectUrl.searchParams.set(name, value);
     } else if (/^\/(joueurs|clubs|matchs)\/(?:d|s)$/.test(stripped)) {
       stripped = stripped.slice(0, -2);
     } else if (/^\/(?:joueurs|clubs|matchs)\/v\/[^/]+$/.test(stripped)) {
@@ -225,11 +236,6 @@ export function proxy(request) {
     }
     redirectUrl.pathname = stripped;
     return NextResponse.redirect(redirectUrl, 307);
-  }
-
-  // Let next.config.mjs redirects handle legacy `/calendrier` -> `/matchs` and `/methode` -> `/`.
-  if (REDIRECT_PASSTHROUGH.has(cleanPath)) {
-    return NextResponse.next();
   }
 
   const existingCookie = normalizeLanguage(

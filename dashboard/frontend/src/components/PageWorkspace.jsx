@@ -14,12 +14,9 @@ let initialNavigationRecorded = false;
  * components fill in their shells smoothly.
  */
 export default function PageWorkspace({ className = "", loader, children }) {
-  const main = useRef(null);
   const marked = useRef(false);
   const isInitialRef = useRef(!initialNavigationRecorded);
-  const mountedAtRef = useRef(
-    typeof performance !== "undefined" ? performance.now() : 0,
-  );
+  const mountedAtRef = useRef(performance.now());
   const bootstrap = useResourceBootstrap();
   const serverHome = Boolean(
     bootstrap?.homeReady && className.includes("home-page"),
@@ -31,18 +28,14 @@ export default function PageWorkspace({ className = "", loader, children }) {
         bootstrap.entityReady.id),
   );
   useEffect(() => {
-    if (marked.current || typeof window === "undefined") return;
+    if (marked.current) return;
     marked.current = true;
     const isInitial = isInitialRef.current;
     initialNavigationRecorded = true;
     try {
       performance.mark("vega:content");
     } catch {}
-    if (
-      !isMeasurementGranted() ||
-      new URLSearchParams(window.location.search).get("acceptance") === "1"
-    )
-      return;
+    if (!isMeasurementGranted()) return;
     const ms = measureContentReadyMs(
       performance.now(),
       mountedAtRef.current,
@@ -61,7 +54,6 @@ export default function PageWorkspace({ className = "", loader, children }) {
         </div>
       )}
       <main
-        ref={main}
         id="main"
         className={`workspace ${className}`}
         tabIndex="-1"

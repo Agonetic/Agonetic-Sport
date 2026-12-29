@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import pg from "pg";
-import { context, skip, get } from "./context.mjs";
+import { context, skip, get, profilesAlone } from "./context.mjs";
 import { parsePlayerRead, playerRollupQuery } from "../src/routes/players.mjs";
 import { resolveEditions } from "../src/publication.mjs";
 
@@ -45,7 +45,9 @@ test("only broad reads use the projection, with one season and match set per sou
   assert.doesNotMatch(query(narrow), /api\.dated_player_/);
   // A venue over several leagues reads as many appearances as a period (December 2026: 4.6 s live, 1 s projected).
   assert.match(query(cohort.replace("&from=2025-08-01&to=2025-08-05", "&venue=home")), /FROM api\.dated_player_facts/);
-  assert.doesNotMatch(query("season=2025/2026&leagues=l_3FJFUl&venue=home"), /api\.dated_player_/);
+  // One league's whole season too (240,000 pages asked for live, 3,000 projected); between dates, its few matches stay live.
+  assert.match(query("season=2025/2026&leagues=l_3FJFUl&venue=home"), /FROM api\.dated_player_facts/);
+  assert.doesNotMatch(query("season=2025/2026&leagues=l_3FJFUl&venue=home&from=2025-08-01"), /api\.dated_player_/);
 });
 
 before(async () => {
@@ -61,9 +63,9 @@ before(async () => {
     INSERT INTO core.players(id,name) SELECT 50000+i,'Forward '||i FROM generate_series(0,3199) i;
     INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
     SELECT 50000+i,100+i%10,2025,'pitchapi','finished',2,3,1,0,
-      CASE WHEN i<800 THEN '2025-08-01'::date+i/160 ELSE '2025-07-31'::date END FROM generate_series(0,4799) i;
+      CASE WHEN i<800 THEN '2025-08-01'::date+i/160 ELSE '2025-07-31'::date END FROM generate_series(0,2399) i;
     INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,touches,xg)
-    SELECT 2025,50000+i,2,50000+((i*20+j)%3200),90,1,40,0.125 FROM generate_series(0,4799) i,generate_series(0,19) j;
+    SELECT 2025,50000+i,2,50000+((i*20+j)%3200),90,1,40,0.125 FROM generate_series(0,2399) i,generate_series(0,19) j;
     INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,position_id,is_starter)
     SELECT season_id,match_id,team_id,player_id,CASE WHEN player_id%2=0 THEN 81 ELSE 91 END,true
     FROM core.player_match_stats WHERE season_id=2025 AND match_id>=50000;
@@ -73,6 +75,9 @@ before(async () => {
     ANALYZE core.matches; ANALYZE core.player_match_stats; ANALYZE core.lineup_players;
     ANALYZE agg.player_match_grades; ANALYZE core.players;
   `);
+  // Only now, or each foreign key check of the rows above plans again. From here each batch is planned for its own matches: the plan
+  // PostgreSQL keeps after a few calls expects ten of them, and a season took 30 s to rebuild instead of 2.5.
+  await db.query("SET plan_cache_mode=force_custom_plan");
 });
 after(() => db?.end());
 
@@ -303,23 +308,26 @@ test("dated fractional totals agree exactly across short, whole and corrected re
         assert.equal(p.finishingDelta, stats.finishing.sum);
       }
     }
-    return pages;
+    return whole;
   };
-  const both = async corrected => {
+  const both = async (corrected, dirty) => {
     const profiles = await verify("&detail=profile", corrected);
     const records = await verify("", corrected);
-    assert.deepEqual(records.map(({ id, profile }) => ({ id, profile })), profiles);
-    return profiles;
+    assert.deepEqual(profilesAlone(records.data.players), profiles.data.players);
+    // Single-league dated pages always use live rows. Only the whole reads can
+    // switch sources on refresh. They must still equal the paged answers above.
+    await refresh(dirty);
+    for (const [detail, expected] of [["&detail=profile", profiles], ["", records]]) {
+      const after = await read(path + detail + "&whole=1");
+      assert.deepEqual(after.data, expected.data);
+      assert.deepEqual(after.pagination, expected.pagination);
+    }
+    return profiles.data.players;
   };
-  const live = await both(false);
-  await refresh(matches);
-  assert.deepEqual(await both(false), live);
+  const live = await both(false, matches);
   await db.query(`UPDATE core.player_match_stats SET xg=1.5
     WHERE season_id=2025 AND match_id=50009 AND player_id=50180`);
-  const mixed = await both(true);
-  assert.notDeepEqual(mixed, live);
-  await refresh([50009]);
-  assert.deepEqual(await both(true), mixed);
+  assert.notDeepEqual(await both(true, [50009]), live);
 });
 
 test("fractional support and ranking survive the second sum across editions", { skip }, async () => {

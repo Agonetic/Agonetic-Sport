@@ -14,7 +14,7 @@ from psycopg import sql
 
 from . import ml_observations
 from .normalize import NormalizedFamily, number
-from .seasons import FIRST_SEASON, LAST_ARCHIVE_SEASON, season_id, sporting_season
+from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
 FAMILY_TABLES = {
     "shots": ("shots",),
@@ -33,12 +33,16 @@ FAMILY_TABLES = {
 # What the calculator reads of each family (calculator.PLAYER_SQL, TEAM_SQL and the game states, preview_insights,
 # agg.refresh_match_zeros, agg.refresh_player_list): a family queues the rows it can change and no other. Momentum, passing
 # networks, halves and head-to-heads feed no edition aggregate. The versions of the match, its clubs and players still move.
-_CLUBS, _BOTH = frozenset({"team_season"}), frozenset({"team_season", "player_season"})
+_NONE, _CLUBS, _BOTH = frozenset(), frozenset({"team_season"}), frozenset({"team_season", "player_season"})
 CALCULATED = {
     "shots": _CLUBS, "events": _CLUBS, "team_stats": _CLUBS, "advanced": _CLUBS, "heatmaps": _CLUBS,
     "lineups": _BOTH, "player_stats": _BOTH, "advanced_players": _BOTH,
     "momentum": frozenset(), "network": frozenset(), "player_halves": frozenset(), "h2h": frozenset(),
 }
+# The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
+COUNTED_STATUSES = ("finished", "awarded")
+# The tables that say who played a match: at the final whistle these players' seasons count it.
+PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
 UNCALCULATED_CELLS = frozenset({"attendance", "venue_id", "referee_id"})
 # A competition's country where PitchAPI gives the wrong one, by its key, reviewed one by one:
@@ -92,6 +96,12 @@ ENTITY_TABLE = {
     "referee": "referees",
     "venue": "venues",
     "match": "matches",
+}
+# The picture that a reference gives with its image_url: kind of asset, column of the entity.
+ENTITY_ASSET = {
+    "competition": ("logo", "logo_asset_id"),
+    "team": ("crest", "crest_asset_id"),
+    "player": ("photo", "photo_asset_id"),
 }
 FOREIGN_KIND = {
     "team_id": "team",
@@ -218,13 +228,23 @@ def connect(dsn, *, connect_timeout=None, options=None):
     return psycopg.connect(dsn, autocommit=True, **_connection_kwargs(dsn, connect_timeout=connect_timeout, options=options))
 
 
-def migrate(conn, *, vector=False):
+# A migration marked `-- vega:brief-lock` applied while the services run: its whole transaction, waits included, ends by
+# then (docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md). Under the read API's 8 s: most reads that wait for it still answer.
+BRIEF_LOCK_SECONDS = 6
+
+
+class BriefLockError(RuntimeError):
+    """A file given as `brief` was not applied: its name; the database's error is the cause."""
+
+
+def migrate(conn, *, vector=False, brief=frozenset()):
     """Apply immutable checksummed migrations; never touch an existing legacy schema.
 
     Each file commits on its own: a value added to an enum (ALTER TYPE ... ADD VALUE)
     can only be used once that transaction has committed, so a later file may rely on
     it. A failing file rolls back alone and stops the run. On a new database, the
     files up to the one creating ops.schema_migrations run as one transaction.
+    A file named in `brief` holds its locks for BRIEF_LOCK_SECONDS at most and fails as BriefLockError.
     """
     directory = Path(__file__).resolve().parents[1] / "sql"
     files = sorted(
@@ -254,21 +274,28 @@ def migrate(conn, *, vector=False):
                 )
     for name, source in sources:
         checksum = hashlib.sha256(source.encode()).digest()
-        with conn.transaction():
-            conn.execute("SET LOCAL lock_timeout = '3s'")
-            conn.execute(lock)
-            applied = conn.execute(
-                "SELECT checksum FROM ops.schema_migrations WHERE version=%s", (name,)
-            ).fetchone()
-            if applied:
-                if bytes(applied[0]) != checksum:
-                    raise StoreError("MIGRATION_CHECKSUM_CHANGED")
-                continue
-            conn.execute(source)
-            conn.execute(
-                "INSERT INTO ops.schema_migrations(version,checksum) VALUES(%s,%s)",
-                (name, checksum),
-            )
+        try:
+            with conn.transaction():
+                conn.execute("SET LOCAL lock_timeout = '3s'")
+                conn.execute(lock)
+                applied = conn.execute(
+                    "SELECT checksum FROM ops.schema_migrations WHERE version=%s", (name,)
+                ).fetchone()
+                if applied:
+                    if bytes(applied[0]) != checksum:
+                        raise StoreError("MIGRATION_CHECKSUM_CHANGED")
+                    continue
+                if name in brief:
+                    conn.execute(f"SET LOCAL transaction_timeout = '{BRIEF_LOCK_SECONDS}s'")
+                conn.execute(source)
+                conn.execute(
+                    "INSERT INTO ops.schema_migrations(version,checksum) VALUES(%s,%s)",
+                    (name, checksum),
+                )
+        except psycopg.Error as error:
+            if name not in brief:
+                raise
+            raise BriefLockError(name) from error
     # The tables the read API's views and functions read, tracked again when the map is older than the schema (182,
     # FAILURE_MODES_OPTIMISATIONS.md GH137A): a table a later migration adds to a read gets its triggers, and a tracking
     # that failed is made again by the next run. A run that applied nothing to an up-to-date map tracks nothing (and
@@ -940,24 +967,19 @@ class Store:
         except StoreError:
             return False
 
-    def _write_player_spellings(self, spellings):
+    def _write_player_spellings(self, spellings, kind="player"):
         ids, names = zip(*spellings)
         self.conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT 'player', id, name, lower(name), 'source_spelling', 'pitchapi'
+               SELECT %s, id, name, lower(name), 'source_spelling', 'pitchapi'
                FROM unnest(%s::integer[], %s::text[]) AS observed(id, name)
                ON CONFLICT DO NOTHING""",
-            (list(ids), list(names)),
+            (kind, list(ids), list(names)),
         )
 
-    def entity(self, kind, key, fields):
-        if kind == "match":
-            return
+    def _reference_row(self, kind, key, fields):
+        """The columns that a provider reference gives its entity, its picture aside."""
         table = ENTITY_TABLE[kind]
-        self.conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("pitchapi:" + kind + ":" + key,),
-        )
         row = {
             k: v
             for k, v in fields.items()
@@ -974,6 +996,17 @@ class Store:
         for name in ("shirt_number", "position_id"):
             if name in row:
                 row[name] = number(row[name], "smallint")
+        return row
+
+    def entity(self, kind, key, fields):
+        if kind == "match":
+            return
+        table = ENTITY_TABLE[kind]
+        self.conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("pitchapi:" + kind + ":" + key,),
+        )
+        row = self._reference_row(kind, key, fields)
         if row.get("country_code"):
             cc = row["country_code"]
             if not self._cache_has_country(cc):
@@ -983,11 +1016,7 @@ class Store:
                 )
                 self._cache_add_country(cc)
         if fields.get("image_url") and kind in ("competition", "team", "player"):
-            asset_kind, col = {
-                "competition": ("logo", "logo_asset_id"),
-                "team": ("crest", "crest_asset_id"),
-                "player": ("photo", "photo_asset_id"),
-            }[kind]
+            asset_kind, col = ENTITY_ASSET[kind]
             url = fields["image_url"]
             hit, aid = self._cache_get("assets", url)
             if not hit:
@@ -1214,13 +1243,16 @@ class Store:
         # Acquire per-key advisory locks in sorted (kind, key) order first, then pre-lock existing
         # entity rows in ascending numeric id order per kind to prevent AB/BA deadlocks against repair.
         keys_by_kind = {}
-        for (kind, key), fields in items:
+        if items:
+            # One statement: unnest hands the keys over, and so locks them, in that order.
             self.conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                ("pitchapi:" + kind + ":" + key,),
+                "SELECT count(pg_advisory_xact_lock(hashtextextended(k,0))) FROM unnest(%s::text[]) AS u(k)",
+                (["pitchapi:" + kind + ":" + key for (kind, key), _ in items],),
             )
+        for (kind, key), fields in items:
             if fields:
                 keys_by_kind.setdefault(kind, []).append(key)
+        locked = {}
         for kind, kind_keys in sorted(keys_by_kind.items()):
             table = ENTITY_TABLE.get(kind)
             if not table:
@@ -1260,8 +1292,92 @@ class Store:
                     ),
                     (resolved_ids,),
                 )
+                locked[kind] = set(resolved_ids)
+        known = self._known_references(items, locked)
         for (kind, key), fields in items:
-            self.entity(kind, key, fields)
+            if (kind, key) not in known:
+                self.entity(kind, key, fields)
+
+    def _known_references(self, items, locked):
+        """The references that say nothing new, read together: entity() has nothing to write for them.
+
+        Every detail of a match names the same clubs and players, nearly always as they already
+        stand. Call it with the keys and rows of references() locked: what it reads after them
+        cannot change before the commit. Any doubt (new, retired or merged key, value or picture
+        that differs) leaves the reference to entity().
+        """
+        by_kind = {}
+        for (kind, key), fields in items:
+            by_kind.setdefault(kind, {})[key] = fields
+        urls = sorted({
+            fields["image_url"]
+            for (kind, _), fields in items
+            if kind in ENTITY_ASSET and isinstance(fields.get("image_url"), str) and fields["image_url"]
+        })
+        assets = dict(self.conn.execute(
+            "SELECT source_url, id FROM core.assets WHERE source_url = ANY(%s)", (urls,)
+        ).fetchall()) if urls else {}
+        for url, aid in assets.items():
+            self._cache_set("assets", url, aid)
+        known = set()
+        for kind, refs in sorted(by_kind.items()):
+            table = ENTITY_TABLE[kind]
+            check_opta = kind in ("team", "player") and self._has_provenance
+            rows = {}
+            for key, fields in refs.items():
+                row = self._reference_row(kind, key, fields)
+                if fields.get("image_url") and kind in ENTITY_ASSET:
+                    if fields["image_url"] not in assets:
+                        continue
+                    row[ENTITY_ASSET[kind][1]] = assets[fields["image_url"]]
+                rows[key] = row
+            cols = sorted({col for row in rows.values() for col in row})
+            merges = kind in ("team", "player") and "merged_into" in self.columns.get(table, ())
+            held = self.conn.execute(
+                sql.SQL(
+                    """SELECT p.provider_key, p.entity_id, {opta}{cols}
+                       FROM core.provider_ids p JOIN core.{table} e ON e.id = p.entity_id
+                       WHERE p.entity_type=%s AND p.provider='pitchapi' AND p.provider_key = ANY(%s)
+                         AND p.is_current{live}"""
+                ).format(
+                    opta=sql.SQL(
+                        """EXISTS(SELECT 1 FROM core.provider_ids o
+                                  WHERE o.entity_type = p.entity_type AND o.entity_id = p.entity_id
+                                    AND o.provider = 'opta' AND o.is_current)"""
+                        if check_opta else "false"
+                    ),
+                    cols=sql.SQL("").join(sql.SQL(", e.{}").format(sql.Identifier(col)) for col in cols),
+                    table=sql.Identifier(table),
+                    live=sql.SQL(" AND e.merged_into IS NULL" if merges else ""),
+                ),
+                (kind, list(rows)),
+            ).fetchall() if rows else ()
+            spellings = []
+            for key, ident, is_opta, *values in sorted(held):
+                row = rows[key]
+                if row and ident not in locked.get(kind, ()):
+                    continue
+                now = dict(zip(cols, values))
+                name = row.pop("name", None)
+                if name is not None and not is_opta and name != now["name"]:
+                    continue
+                # Opta's values prevail over PitchAPI's, which only fill the empty ones.
+                if any(value != now[col] and not (is_opta and now[col] is not None and col != "country_code")
+                       for col, value in row.items()):
+                    continue
+                known.add((kind, key))
+                self._cache_set("resolve", (kind, key), ident)
+                self._cache_set("key_current", (kind, key), True)
+                if check_opta:
+                    self._cache_set("opta", (kind, ident), is_opta)
+                if isinstance(name, str) and name.strip() and (is_opta or kind == "player"):
+                    if is_opta or not self._cache_stack:
+                        spellings.append((ident, name.strip()))
+                    else:
+                        self._cache_stack[-1]["player_spellings"][(ident, name.strip())] = None
+            if spellings:
+                self._write_player_spellings(spellings, kind)
+        return known
 
     def season(self, label):
         """Create an Agonetic season ("YYYY/YYYY+1", id = start year) and its partitions."""
@@ -1284,28 +1400,6 @@ class Store:
         # One partition per season since 2021/2022, one shared partition for the
         # archives; created by the tables' owner (017_roles.sql).
         self.conn.execute("SELECT core.ensure_season_partitions(%s)", (sid,))
-        return sid
-        self.conn.execute(
-            "SELECT pg_advisory_xact_lock(92001,%s)", (0 if archive else sid,)
-        )
-        # One partition per season since 2021/2022; one shared partition for the archives.
-        values = (
-            sql.SQL(",").join(
-                sql.Literal(y) for y in range(FIRST_SEASON, LAST_ARCHIVE_SEASON + 1)
-            )
-            if archive
-            else sql.Literal(sid)
-        )
-        for table in self.partitions:
-            self.conn.execute(
-                sql.SQL(
-                    "CREATE TABLE IF NOT EXISTS core.{} PARTITION OF core.{} FOR VALUES IN ({})"
-                ).format(
-                    sql.Identifier(f"{table}_{suffix}"),
-                    sql.Identifier(table),
-                    values,
-                )
-            )
         return sid
 
     def edition(self, competition_id, native_label):
@@ -1419,6 +1513,12 @@ class Store:
                 self._bump("player", player)
         for kind, player, team in targets:
             self._dirty_queue.add((edition, kind, player, team))
+
+    def _own_edition(self, edition):
+        """Neither an archive nor a cup of another source: the calculator keeps its table on a pass by club."""
+        return self.conn.execute(
+            "SELECT archive_key IS NULL AND cup_key IS NULL FROM core.competition_seasons WHERE id=%s", (edition,)
+        ).fetchone()[0]
 
     def _flush_dirty_scopes(self):
         # Astra R5 P1-2: Flush ops.dirty_scopes in strictly sorted (competition_season_id, kind, player, team)
@@ -1565,6 +1665,9 @@ class Store:
                     locked_mids = set(sorted_mids)
             self.references(batch)
             prepared = []
+            # One edition and one attempt only. The first occurrence locks the round until
+            # commit, so later fixtures can reuse its id without rewriting the same name.
+            round_ids = {}
             for orig_idx, source in enumerate(raw_sources):
                 key = source["id"]
                 if (
@@ -1592,9 +1695,16 @@ class Store:
                     }
                 )
                 if "round_name" in source:
-                    row["round_id"] = self.round(
-                        competition_season_id, source["round_name"]
-                    )
+                    name = source["round_name"]
+                    name = name.strip() if isinstance(name, str) else ""
+                    if name and name not in round_ids:
+                        locked = self.conn.execute(
+                            "SELECT id FROM core.rounds WHERE competition_season_id=%s AND name=%s FOR UPDATE",
+                            (competition_season_id, name),
+                        ).fetchone()
+                        # A concurrent insert on a miss still goes through the conflict handler.
+                        round_ids[name] = locked[0] if locked else self.round(competition_season_id, name)
+                    row["round_id"] = round_ids.get(name)
                 row.update(
                     competition_season_id=competition_season_id,
                     season_id=sid,
@@ -1769,9 +1879,10 @@ class Store:
                 old_scopes = set()
                 moved = False
                 live_status = None
+                current = None
                 if mid:
                     current = self.conn.execute(
-                        "SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text FROM core.matches WHERE id=%s FOR UPDATE",
+                        "SELECT competition_season_id,season_id,home_team_id,away_team_id,source::text,match_date,status::text,first_finished_at FROM core.matches WHERE id=%s FOR UPDATE",
                         (mid,),
                     ).fetchone()
                     live_date, live_status = current[5], current[6]
@@ -1956,7 +2067,8 @@ class Store:
                     for tid in (row.get("home_team_id"), row.get("away_team_id")):
                         if tid:
                             split_check_teams.add(int(tid))
-                if row.get("status") == "finished":
+                # The locked row already tells us whether this result has a first whistle.
+                if row.get("status") == "finished" and (current is None or row.get("first_finished_at", current[7]) is None):
                     self.conn.execute(
                         "UPDATE core.matches SET first_finished_at=COALESCE(first_finished_at,now()) WHERE id=%s",
                         (mid,),
@@ -1989,7 +2101,25 @@ class Store:
                         or live_status in ("finished", "awarded")
                         or effective_status in ("finished", "awarded")
                     ):
-                        self._dirty(mid, competition_season_id, match_teams)
+                        # A match that ends for the first time, in its own edition and between its two clubs, counted for
+                        # nothing until now: it moves these clubs, its players and the table, which the calculator writes
+                        # on their pass. Anything else (a corrected score, a result taken back, another club or edition,
+                        # a match first seen finished) recalculates the edition whole.
+                        whistle = (
+                            current is not None
+                            and not moved
+                            and not linked_opta_match
+                            and row.get("status") == "finished"
+                            and live_status not in ("finished", "awarded")
+                            and current[7] is None
+                            and current[2] is not None
+                            and current[3] is not None
+                            and (row.get("home_team_id", current[2]), row.get("away_team_id", current[3])) == current[2:4]
+                            and self._own_edition(competition_season_id)
+                        )
+                        if whistle:
+                            match_teams |= self._scopes(mid, PLAYED, season_id=sid)
+                        self._dirty(mid, competition_season_id, match_teams, edition_wide=not whistle)
                     else:
                         self._bump("match", mid)
                         self._bump("competition_season", competition_season_id)
@@ -2206,17 +2336,23 @@ class Store:
                     "UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s",
                     (mid,),
                 )
+                # The line-ups of a match to come are read up to nine times (planner._lineups), and no figure counts them
+                # before it ends: their readers are told, nothing is recalculated. The final whistle queues the clubs
+                # and these players (save_matches), whatever was queued before.
+                counted = family != "lineups" or status in COUNTED_STATUSES
                 self._dirty(
                     mid,
                     eid,
                     scopes | self._scopes(mid, tables, season_id=sid),
                     edition_wide=False,
-                    kinds=CALCULATED[family],
+                    kinds=CALCULATED[family] if counted else _NONE,
                 )
             self.conn.execute(
                 "INSERT INTO ops.family_state(match_id,family,fingerprint,status,last_success_at,last_attempt_at) VALUES(%s,%s,%s,%s,now(),now()) ON CONFLICT(match_id,family) DO UPDATE SET fingerprint=EXCLUDED.fingerprint,status=EXCLUDED.status,last_success_at=now(),last_attempt_at=now(),updated_at=now()",
                 (mid, family, fingerprint, batch.coverage),
             )
+            if status == "finished":
+                self._note_missing(mid, family, "unavailable" if batch.coverage != "ok" else None if any(batch.rows.values()) else "empty")
             if self._has_provenance and batch.coverage == "ok":
                 self.conn.execute(
                     "INSERT INTO ops.family_provenance(match_id,family,provider,updated_at) VALUES(%s,%s,'pitchapi',now()) ON CONFLICT(match_id,family) DO UPDATE SET provider='pitchapi',updated_at=now()",
@@ -2237,6 +2373,24 @@ class Store:
                         batch=batch, resolve=self.resolve, received_at=receipt,
                     )
             return changed
+
+    def _note_missing(self, mid, family, reason):
+        """What a finished match still lacks after this answer, and when it is asked for again; None: it has the family."""
+        from .jobs import ASK_AGAIN, ASK_AGAIN_FOR, EXPECTED_FAMILIES
+
+        if family not in EXPECTED_FAMILIES:
+            return
+        if reason is None:
+            self.conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=%s AND family=%s", (mid, family))
+            return
+        self.conn.execute(
+            """INSERT INTO ops.missing_match_data AS d (match_id,family,reason,requests,next_request_at)
+               SELECT m.id, %(family)s, %(reason)s, 1, CASE WHEN m.kickoff_at > now() - %(for)s THEN now() + (%(waits)s::interval[])[1] END
+               FROM core.matches m WHERE m.id=%(mid)s
+               ON CONFLICT(match_id,family) DO UPDATE SET reason=EXCLUDED.reason, requests=d.requests+1, last_request_at=now(),
+                 next_request_at=CASE WHEN EXCLUDED.next_request_at IS NOT NULL THEN now() + (%(waits)s::interval[])[d.requests+1] END""",
+            {"mid": mid, "family": family, "reason": reason, "for": ASK_AGAIN_FOR, "waits": list(ASK_AGAIN)},
+        )
 
     def record_failure(self, mid, family, code, *, lease=None):
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
@@ -2263,6 +2417,19 @@ class Store:
             )
             # An attempt failure belongs to ops; core coverage describes the last
             # committed facts. Neither successful data nor its cache version changes.
+            from .jobs import EXPECTED_FAMILIES
+
+            if family in EXPECTED_FAMILIES:
+                # Missing, unless its rows are there. No date: the job has its own retries.
+                self.conn.execute(
+                    sql.SQL(
+                        """INSERT INTO ops.missing_match_data(match_id,family,reason,requests)
+                           SELECT m.id,%s,'error',0 FROM core.matches m
+                           LEFT JOIN core.match_coverage c ON c.season_id=m.season_id AND c.match_id=m.id
+                           WHERE m.id=%s AND m.status='finished' AND c.{} IS DISTINCT FROM 'ok' ON CONFLICT DO NOTHING"""
+                    ).format(sql.Identifier(family)),
+                    (family, mid),
+                )
 
     def log_attempt(
         self,

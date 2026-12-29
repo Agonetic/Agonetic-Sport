@@ -3,6 +3,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Link2, RotateCcw, Search, X } from "lucide-react";
 import {
   countWikiByCategory,
+  createWikiSearch,
   currentWikiTerm,
   filterWikiEntries,
   normalizeWikiText,
@@ -62,6 +63,7 @@ function WikiRow({
           </h3>
           <button
             type="button"
+            data-no-early-tap=""
             className={`wiki-anchor-btn${isCopied ? " is-copied" : ""}`}
             aria-label={interpolate(copy.copyLink, { title: entry.title })}
             title={
@@ -160,9 +162,11 @@ export default function WikiExplorer({
     const params = new URLSearchParams(window.location.search);
     const initialQ = (params.get("q") || "").trim();
     if (initialQ) setQuery(initialQ);
-    const initialHash = currentWikiTerm(
-      decodeURIComponent(window.location.hash.replace(/^#/, "")),
-    ).trim();
+    let hash = "";
+    try {
+      hash = decodeURIComponent(window.location.hash.replace(/^#/, ""));
+    } catch {} // a damaged address names no entry
+    const initialHash = currentWikiTerm(hash).trim();
     if (initialHash && entriesById.has(initialHash)) {
       setHighlightedId(initialHash);
       setPendingScrollId(initialHash);
@@ -221,13 +225,15 @@ export default function WikiExplorer({
   );
 
   const hasQuery = Boolean(normalizeWikiText(query));
+  const search = useMemo(() => createWikiSearch(entries), [entries]);
+  const matches = useMemo(() => search(query), [search, query]);
   const countsByCategory = useMemo(
-    () => countWikiByCategory(entries, query),
-    [entries, query],
+    () => countWikiByCategory(matches),
+    [matches],
   );
   const filteredEntries = useMemo(
-    () => filterWikiEntries(entries, { query, category: activeCategory }),
-    [entries, query, activeCategory],
+    () => filterWikiEntries(matches, { category: activeCategory }),
+    [matches, activeCategory],
   );
 
   const groupedSections = useMemo(() => {
@@ -297,11 +303,15 @@ export default function WikiExplorer({
         : `/wiki#${encodeURIComponent(id)}`;
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", `#${encodeURIComponent(id)}`);
-      navigator.clipboard?.writeText(url).catch(() => {});
+      navigator.clipboard
+        ?.writeText(url)
+        .then(() => {
+          setCopiedId(id);
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
+        })
+        .catch(() => {});
     }
-    setCopiedId(id);
-    clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
   };
 
   const handleJumpToTerm = (id) => {

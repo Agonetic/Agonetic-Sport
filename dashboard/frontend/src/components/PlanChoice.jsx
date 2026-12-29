@@ -110,14 +110,17 @@ export default function PlanChoice({ copy, title, drawings }) {
   // Their own plan, by the other period; a change already planned is seen where it was asked for.
   const isOtherPeriod =
     Boolean(held) && held !== interval && !billing.subscription.next;
-  /** What a subscriber is told under a change to `plan`: from the year to the month Stripe waits for the end. */
+  /** Stripe defers a shorter billing interval on the same plan. An upgrade takes effect on confirmation. */
   const changeNote = (plan) => {
     if (
       !isPaid ||
       !(LEVELS[plan] > level || (LEVELS[plan] === level && isOtherPeriod))
     )
       return null;
-    if (held === "year" && interval === "month") return copy.order.atEnd;
+    if (held === "year" && interval === "month") {
+      if (LEVELS[plan] === level) return copy.order.atEnd;
+      return firstPayment ? copy.order.endsTrial : copy.order.upgradeNow;
+    }
     return firstPayment ? copy.order.endsTrial : null;
   };
 
@@ -276,6 +279,10 @@ export default function PlanChoice({ copy, title, drawings }) {
                   {copy.order.resume}
                 </Link>
               )}
+              {/* The locks that showed where the paid blocks are went with the purchase: the table says it. */}
+              <a className={s.button} href="#plan-table">
+                {copy.table}
+              </a>
             </>
           ) : (
             isOpening && (

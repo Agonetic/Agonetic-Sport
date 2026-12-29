@@ -1,4 +1,5 @@
 import { FEATURED_EUROPE_IDS } from "./competition-selector.js";
+import { withoutResult } from "./fixtures.js";
 import { seasonStartYear } from "./standings-zones.js";
 // Preferred first divisions in the available PitchAPI catalogue.
 export const COUNTRY_LEAGUES = {
@@ -214,7 +215,7 @@ export function standingsFromFixtures(
     const h = teamRow(home),
       a = teamRow(away);
     if (!settled(match)) {
-      if (keepLog && match.status === "not_started") {
+      if (keepLog && match.status === "not_started" && !withoutResult(match)) {
         (h.upcoming ??= []).push(match);
         (a.upcoming ??= []).push(match);
       }
@@ -298,6 +299,10 @@ export function standingsOfSeason(body, season) {
   return !body || (served && wanted && served !== wanted) ? null : body;
 }
 
+/** A season's served table in the browser's cache, which the server fills too: a new publication asks for it again. */
+export const standingsKey = (id, season, manifest) =>
+  `sportscore-standings:${id}:${season}:${manifest?.publicationVersion || manifest?.scouting?.sourceDigest || ""}`;
+
 // Moved from CompetitionStandings.jsx so the preview of a match (§ 81.2, 81.6) applies the same rule.
 /** A table the base computed from the results, as the standings read marks it. */
 export const resultDerived = (body) => body?.source === "Vega";
@@ -323,6 +328,33 @@ export const plainLeagueTable = (competition, tables, season) =>
     tables[0].rows.every(
       (row) => row.played === 2 * (tables[0].rows.length - 1),
     ));
+
+// Leagues of two conferences or two tournaments a year, whose finished seasons still have one table of all their clubs, and
+// what comes first between two clubs level on points (docs/audits/2026-12-28/FAILURE_MODES_PAST_OVERALL_TABLES.md).
+const WHOLE_SEASON_LEAGUES = {
+  l_0eg6C9: "wins",
+  l_3yVUAO: "wins",
+  l_3UiOcj: "difference",
+  l_45VZuL: "difference",
+};
+/** The one table of a finished season of these leagues, once every club has as many matches; null otherwise. */
+export function wholeSeasonTable(competition, tables) {
+  const first = WHOLE_SEASON_LEAGUES[competition.id];
+  const rows = tables?.length === 1 ? tables[0].rows : [];
+  if (!first || rows.length < 3) return null;
+  if (rows.some((row) => !row.played || row.played !== rows[0].played))
+    return null;
+  const ordered = [...rows].sort(
+    (a, b) =>
+      b.points - a.points || b[first] - a[first] || a.position - b.position,
+  );
+  return [
+    {
+      ...tables[0],
+      rows: ordered.map((row, i) => ({ ...row, position: i + 1 })),
+    },
+  ];
+}
 
 const STAGE_KEY = {
   regular: "competitions.phase.regular",
@@ -411,6 +443,8 @@ export function localizeStandingsGroup(name, t) {
     )
   ) {
     key = "competitions.splitGroup.europePlayoffs";
+  } else if (low === "regular season") {
+    key = "competitions.phase.regular";
   }
   if (key) {
     const translated = t(key);

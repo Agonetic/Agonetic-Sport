@@ -13,7 +13,7 @@ import { clubLabel } from "./HomeCommon.jsx";
 import { ClubCrest, Empty, Media, Skeleton } from "./UI.jsx";
 import { useHoverBubble } from "./HoverCard.jsx";
 import PlayerRecent from "./PlayerRecent.jsx";
-import { AbsenceGlyph, AbsentRows } from "./Absences.jsx";
+import { AbsenceGlyph, AbsentRows, useUpcomingAbsences } from "./Absences.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useFantasySquads from "../hooks/useFantasySquads.js";
 import { FantasyBadges } from "./FantasyBadge.jsx";
@@ -26,6 +26,7 @@ import {
   lineupSides,
   lineupView,
   lineupsWatched,
+  markerSpot,
   playerRows,
   probableImages,
   probableView,
@@ -167,19 +168,6 @@ function useStanding() {
   return standing;
 }
 
-/** Where a starter stands, in % of the pitch box: his side attacks to the right (or up). */
-function spot(p, side, standing) {
-  const depth = 3 + p.x * 46,
-    across = 8 + p.y * 84;
-  if (standing)
-    return side === "home"
-      ? { left: across, top: 100 - depth }
-      : { left: 100 - across, top: depth };
-  return side === "home"
-    ? { left: depth, top: across }
-    : { left: 100 - depth, top: 100 - across };
-}
-
 /** A probable starter: how often he started in the basis, whom he replaces. */
 function ProbableNotes({ p, basis }) {
   const { td } = useI18n();
@@ -286,7 +274,7 @@ function Marker({
   fantasyBadges,
 }) {
   const { t, td } = useI18n();
-  const at = spot(p, side, standing);
+  const at = markerSpot(p, side, standing);
   const value = metric === "grade" ? null : row?.[metric];
   const metricLabel =
     metric === "passes"
@@ -376,7 +364,11 @@ function Marker({
       )}
     </>
   );
-  const style = { left: `${at.left}%`, top: `${at.top}%` };
+  const style = {
+    left: `${at.left}%`,
+    top: `${at.top}%`,
+    "--layer": at.layer,
+  };
   const hover = {
     onMouseEnter: (event) => bubble.show(event.currentTarget, line),
     onMouseLeave: bubble.hide,
@@ -498,7 +490,7 @@ function SideBench({
   team,
   data,
   before,
-  asOf,
+  absent,
   onOpen,
   hrefOf,
   badgesForPlayer,
@@ -535,8 +527,8 @@ function SideBench({
         {head}
         <Unplaced {...{ data, onOpen, hrefOf, badgesForPlayer }} />
         <p className={o.label}>{td("match.absents")}</p>
-        {data.absent.length ? (
-          <AbsentRows rows={data.absent} asOf={asOf} />
+        {absent.rows.length ? (
+          <AbsentRows {...absent} />
         ) : (
           <p className={o.none}>{td("match.noAbsent")}</p>
         )}
@@ -680,6 +672,7 @@ export default function MatchLineups({
     "lineups/probable",
     settled.current && wanted,
   );
+  const listed = useUpcomingAbsences(wanted ? match : null);
   // PL-76 / P2-17 / P2-18: while live before core collection, synthesize lineup events from live.events
   // instead of issuing guaranteed-404 requests to /events, /players, or /api/rankings/match; keep
   // players/grades gated until core finishes or both events+stats have handed over, and honor an
@@ -728,25 +721,47 @@ export default function MatchLineups({
     [view, probable.data],
   );
   if (!settled.current || (wanted && probable.loading && !probable.data))
-    return <Skeleton label={td("match.loadingLineups")} lines={4} />;
+    return (
+      <Skeleton
+        {...(before
+          ? null
+          : { "data-page-loading": "", className: "skeleton-screen" })}
+        label={td("match.loadingLineups")}
+        lines={4}
+      />
+    );
   if (!sides.home && !sides.away)
     return <Empty>{td("match.lineupsEmpty")}</Empty>;
   const open = (id) => f.setPlayer(`${match.id}:${id}`);
-  const asOf = probable.data?.computedAt?.slice(0, 10) || null;
+  // One list per match: the clubs' own absents, as « Avant-match » shows them. The probable eleven's list only holds
+  // the players it weighed (a long injury is not one); it stands in for a club that was not read.
+  const absentOf = (side) => {
+    const view = listed[side].view;
+    return view && (view.rows.length || view.squad?.read)
+      ? { rows: view.rows, asOf: view.asOf }
+      : {
+          rows: sides[side]?.absent || [],
+          asOf: probable.data?.computedAt?.slice(0, 10) || null,
+        };
+  };
+  const everyField = [
+    ["grade", td("match.review.grade")],
+    ["xg", "xG"],
+    ["xa", "xA"],
+    ["passes", t("metrics.passesAccurate")],
+  ];
   const fields = !metrics
     ? []
-    : [
-        ["grade", td("match.review.grade")],
-        ["xg", "xG"],
-        ["xa", "xA"],
-        ["passes", t("metrics.passesAccurate")],
-      ].filter(([key]) =>
+    : everyField.filter(([key]) =>
         Object.values(sides).some((side) =>
           side?.starters?.some((p) =>
             Number.isFinite(key === "grade" ? p.grade : byId.get(p.id)?.[key]),
           ),
         ),
       );
+  // The players' figures come after the pitch: the row that chooses among them keeps its place above it.
+  const fieldsAwaited =
+    metrics && fields.length < 2 && readCorePlayerPost && players.loading;
   const metric = fields.some(([key]) => key === choice)
     ? choice
     : fields[0]?.[0] || "grade";
@@ -795,6 +810,19 @@ export default function MatchLineups({
                   </span>
                 )}
               </div>
+            </div>
+          )}
+          {fieldsAwaited && (
+            <div
+              className="ms-lineup-metrics"
+              aria-hidden="true"
+              style={{ visibility: "hidden" }}
+            >
+              {everyField.map(([key, label]) => (
+                <button key={key} type="button" disabled>
+                  {label}
+                </button>
+              ))}
             </div>
           )}
           {metrics && fields.length > 1 && (
@@ -853,7 +881,7 @@ export default function MatchLineups({
             team={match.home}
             data={sides.home}
             before={before}
-            asOf={asOf}
+            absent={absentOf("home")}
             onOpen={open}
             hrefOf={playerHref}
             badgesForPlayer={fantasy.badgesForPlayer}
@@ -863,7 +891,7 @@ export default function MatchLineups({
             team={match.away}
             data={sides.away}
             before={before}
-            asOf={asOf}
+            absent={absentOf("away")}
             onOpen={open}
             hrefOf={playerHref}
             badgesForPlayer={fantasy.badgesForPlayer}

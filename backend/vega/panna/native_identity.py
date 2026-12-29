@@ -66,6 +66,26 @@ def _identity_holds(conn, kind):
     return NativeHolds(blocked_keys, blocked_entities, provider_keys)
 
 
+def undisputed_keys(conn, kind):
+    """The current Opta keys that nothing disputes, neither themselves nor their owner. An open question about another key holds
+    back every club it names, and the sealed registry withholds the keys these clubs had that day: they are no evidence for a
+    claim, but nothing says that they are wrong. An owner in quarantine, or claimed twice, is another matter: its keys stay out."""
+    return {key for key, in conn.execute(
+        """WITH doubtful AS (
+             SELECT entity_id FROM ops.provider_links WHERE entity_type=%(kind)s AND quarantined_at IS NOT NULL
+             UNION SELECT entity_id FROM ops.reep_links WHERE entity_type=%(kind)s AND status='quarantined'
+             UNION SELECT entity_id FROM ops.provider_link_conflicts WHERE entity_type=%(kind)s)
+           SELECT p.provider_key FROM core.provider_ids p WHERE p.entity_type=%(kind)s AND p.provider='opta' AND p.is_current
+             AND NOT EXISTS (SELECT 1 FROM doubtful d WHERE d.entity_id=p.entity_id)
+           EXCEPT SELECT provider_key FROM ops.identity_guard_blocks WHERE entity_type=%(kind)s AND provider='opta'
+           EXCEPT SELECT provider_key FROM ops.identity_review WHERE entity_type=%(kind)s AND provider='opta' AND status='ignored'
+           EXCEPT SELECT provider_key FROM ops.native_identity_conflicts WHERE entity_type=%(kind)s AND provider='opta'
+           EXCEPT SELECT provider_key FROM ops.native_identity_additions WHERE entity_type=%(kind)s AND provider='opta' AND retired_at IS NOT NULL
+           EXCEPT SELECT provider_key FROM ops.identity_corrected_keys WHERE entity_type=%(kind)s AND provider='opta' AND entity_id IS NULL
+           EXCEPT SELECT provider_key FROM ops.native_identity_candidates
+                  WHERE entity_type=%(kind)s AND reason='contradictory_lineup'""", {"kind": kind})}
+
+
 def pitch_team_spellings(conn, ids):
     """PitchAPI-only candidate pool, including owners without an Opta key."""
     holds = _identity_holds(conn, "team")
@@ -264,18 +284,27 @@ FROM ops.native_squad_memberships WHERE observed_at=%s
 """
 
 
+def seasons_played(first, last):
+    """Every season a match between two days can belong to, the latest first.
+
+    A calendar-year league files its matches under the year itself, and a season
+    crossing New Year under the year before, until the end of June.
+    """
+    return list(range(last.year, first.year - 2, -1))
+
+
 def _lineups(conn, as_of, limit):
     """Independent lineup sources on a bounded set of dual-key fixtures."""
-    sid = as_of.year - int(as_of.month < 7)
+    since = as_of - timedelta(days=60)
     ids = [r[0] for r in conn.execute("""
         SELECT m.id FROM core.matches m
-        WHERE m.season_id=%s::smallint AND m.match_date BETWEEN %s AND %s AND m.status='finished'
+        WHERE m.season_id=ANY(%s::smallint[]) AND m.match_date BETWEEN %s AND %s AND m.status='finished'
           AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
                       AND p.entity_id=m.id AND p.provider='pitchapi' AND p.is_current)
           AND EXISTS (SELECT 1 FROM core.provider_ids o WHERE o.entity_type='match'
                       AND o.entity_id=m.id AND o.provider='opta' AND o.is_current)
         ORDER BY m.match_date DESC,m.id DESC LIMIT %s
-        """, (sid, as_of - timedelta(days=60), as_of, limit))]
+        """, (seasons_played(since, as_of), since, as_of, limit))]
     evidence = defaultdict(set)
     games = set()
     for mid, tid, pid, shirt in independent_lineup_rows(conn, ids):

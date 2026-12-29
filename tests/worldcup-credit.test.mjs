@@ -12,9 +12,8 @@ import assert from "node:assert/strict";
 import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 import * as nationalFlags from "../dashboard/frontend/src/services/national-flags.js";
 import * as worldcupMatches from "../dashboard/frontend/src/services/worldcup-matches.js";
+import * as credit from "../dashboard/frontend/src/services/worldcup-credit.js";
 
-// Before the change the helper does not exist: its own test fails, the page's are still run.
-const credit = await import("../dashboard/frontend/src/services/worldcup-credit.js").catch(() => ({}));
 const GITHUB = "https://github.com/jfjelstul/worldcup";
 const REFUSED = [
   "javascript:alert(document.domain)",
@@ -37,7 +36,6 @@ const REFUSED = [
 ];
 
 test("W1 W2 the helper: a GitHub address over https, nothing else", () => {
-  assert.equal(typeof credit.creditHref, "function", "src/services/worldcup-credit.js exports creditHref");
   assert.equal(credit.creditHref(GITHUB), GITHUB);
   assert.equal(credit.creditHref("https://github.com/jfjelstul/worldcup/tree/master/data-csv"), "https://github.com/jfjelstul/worldcup/tree/master/data-csv");
   assert.equal(credit.creditHref("https://GitHub.com/jfjelstul/worldcup"), GITHUB);

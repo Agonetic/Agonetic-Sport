@@ -37,7 +37,7 @@
 //  L12 A nation's name: the home nations stayed in English in six languages (their code is not a region's), a
 //     team of the past took its successor's name outside French (West Germany → « Germany », the same title as
 //     Germany's page), and the region table names DR Congo « Congo - Kinshasa ». Expected: the site's own names
-//     for the home nations, a past team's own name, « DR Congo » as football says it; no two teams one title.
+//     for the home nations and the teams of the past, « DR Congo » as football says it; no two teams one title.
 //  L13 The page is made with the id alone. An address that also asks for an edition, a view, a team or a season
 //     was drawn for the id first (this season, « Classement », six reads nobody asked), then replaced by what
 //     it asks (review of 10 December 2026, traced). Expected: such an address keeps the directory's page, as
@@ -55,6 +55,7 @@ import { compile } from "./support/render-component.mjs";
 import * as i18nConfig from "../dashboard/frontend/src/i18n/config.js";
 import * as homePrefs from "../dashboard/frontend/src/services/home-bootstrap-preferences.js";
 import * as accountSwitch from "../dashboard/frontend/src/services/account-switch.js";
+import * as playerMatchesPage from "../dashboard/frontend/src/services/player-matches-page.js";
 import * as viewPages from "../dashboard/frontend/src/services/view-pages.js";
 import { publicPathname, routeEntitySegment } from "../dashboard/frontend/src/services/route-data.js";
 import { buildSitemapEntries } from "../dashboard/frontend/src/server/seo.js";
@@ -82,6 +83,7 @@ async function loadProxy() {
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/player-matches-page.js": playerMatchesPage,
     "./src/services/view-pages.js": viewPages,
   });
   return proxy;
@@ -259,7 +261,7 @@ const withCups = { state: { season: SEASON }, resources: { manifest: CATALOGUE, 
 test("SEO-L9: the server's catalogue is the one the page can open", () => {
   assert.equal(listingName("competitions", "l_3FJFUl", withCups), "Ligue 1");
   // L16: the name the page draws: its catalogue's entry (CompetitionsPage: findCompetition over mergeCupCatalog).
-  const drawn = (id) => findCompetition(mergeCupCatalog(CATALOGUE.competitions.filter((c) => SEASON_HELD.has(c.id)), CUPS, null), id)?.name;
+  const drawn = (id) => findCompetition(mergeCupCatalog(CATALOGUE.competitions.filter((c) => SEASON_HELD.has(c.id)), CUPS), id)?.name;
   assert.ok(drawn("l_v0000089") && drawn("l_1XLtP0"), "the fixture's premise");
   assert.equal(listingName("competitions", "l_v0000089", withCups), drawn("l_v0000089"), "a cup by its canonical id, under the page's name");
   assert.equal(listingName("competitions", "l_1XLtP0", withCups), drawn("l_1XLtP0"));
@@ -269,7 +271,7 @@ test("SEO-L9: the server's catalogue is the one the page can open", () => {
   assert.equal(listingCanonical("competitions", "l_v0000089", withCups), "/competitions?id=l_v0000089");
   assert.equal(listingCanonical("competitions", "l_1XLtP0", withCups), "/competitions?id=l_1XLtP0");
   assert.deepEqual(
-    sitemapCompetitions(CATALOGUE, SEASON, { supplemental: CUPS }).map((c) => c.id),
+    sitemapCompetitions(CATALOGUE, SEASON, CUPS).map((c) => c.id),
     ["l_3FJFUl", "l_4WFCIZ", "l_2Mh0jT", "l_v0000180", "l_v0000089", "l_1XLtP0"],
   );
   // The cup index could not be read: nothing is proved against an id the season does not hold.
@@ -277,12 +279,12 @@ test("SEO-L9: the server's catalogue is the one the page can open", () => {
   assert.equal(listingName("competitions", "l_v0000089", noCups), null);
   assert.equal(listingCanonical("competitions", "l_v0000089", noCups), "/competitions?id=l_v0000089");
   assert.equal(listingName("competitions", "l_3FJFUl", noCups), "Ligue 1");
-  assert.ok(sitemapCompetitions(CATALOGUE, SEASON, {}).some((c) => c.id === "l_v0000339"), "unread: the sitemap keeps what it had");
+  assert.ok(sitemapCompetitions(CATALOGUE, SEASON, null).some((c) => c.id === "l_v0000339"), "unread: the sitemap keeps what it had");
   // A manifest that gives no chunks for the season cannot tell: every competition it names is kept.
   const noSeasons = { state: { season: SEASON }, resources: { manifest: { competitions: CATALOGUE.competitions }, "supplemental-cup-index": CUPS } };
   assert.equal(listingName("competitions", "l_v0000339", noSeasons), "UEFA Euro");
-  assert.equal(sitemapCompetitions({ competitions: CATALOGUE.competitions }, SEASON, { supplemental: CUPS }).length, 7);
-  assert.deepEqual(sitemapCompetitions(null, SEASON, {}), []);
+  assert.equal(sitemapCompetitions({ competitions: CATALOGUE.competitions }, SEASON, CUPS).length, 7);
+  assert.deepEqual(sitemapCompetitions(null, SEASON, null), []);
 });
 
 test("SEO-L10: standings are promised only where the page asks for a table", () => {
@@ -348,11 +350,11 @@ test("SEO-L12: a nation's name in the page's language; no two teams one title", 
   const shown = (name, lang) => listingMetadata("nations", "t_000001", name, lang).title.split(" — ")[0];
   const england = { fr: "Angleterre", en: "England", es: "Inglaterra", de: "England", it: "Inghilterra", nl: "Engeland", pt: "Inglaterra", ru: "Англия" };
   const congo = { fr: "RD Congo", en: "DR Congo", es: "RD Congo", de: "DR Kongo", it: "RD Congo", nl: "DR Congo", pt: "RD Congo", ru: "ДР Конго" };
+  const westGermany = { fr: "Allemagne de l’Ouest", en: "West Germany", es: "Alemania Occidental", de: "BR Deutschland", it: "Germania Ovest", nl: "West-Duitsland", pt: "Alemanha Ocidental", ru: "ФРГ" };
   for (const lang of LANGS) {
     assert.equal(shown("England", lang), england[lang], lang);
     assert.equal(shown("Congo DR", lang), congo[lang], lang);
-    assert.equal(shown("West Germany", lang), lang === "fr" ? "Allemagne de l’Ouest" : "West Germany", lang);
-    assert.equal(shown("Soviet Union", lang), lang === "fr" ? "URSS" : "Soviet Union", lang);
+    assert.equal(shown("West Germany", lang), westGermany[lang], lang);
     const teams = ["Germany", "West Germany", "East Germany", "Russia", "Soviet Union", "Czech Republic", "Czechoslovakia", "Netherlands", "Dutch East Indies", "Congo DR", "Zaire"];
     assert.equal(new Set(teams.map((name) => shown(name, lang))).size, teams.length, `${lang}: ${teams.map((name) => shown(name, lang)).join(", ")}`);
   }

@@ -267,21 +267,30 @@ def load(conn, sid: int, mids) -> dict[int, list[Action]]:
 
 # What the reader asks for and writes (PN-175, PN-179) ------------------------
 
+# Only these seasons can pass the provenance join in _IN_NEED. Even an archive match from
+# another source can have Opta events. Keep newest first for lists shared by two seasons.
+_REPORT_SEASONS = """
+  SELECT DISTINCT m.season_id
+  FROM ops.family_provenance p JOIN core.matches m ON m.id = p.match_id
+  WHERE p.family = 'events' AND p.provider = 'opta'
+  ORDER BY m.season_id DESC"""
+
 # A finished match whose events are Opta's own, with an event of unknown half or goals that do not give the score. One pass
-# over the events of the season, or an index probe for each of `mids`.
+# over the events of the season, or an index probe for each of `mids`. MATERIALIZED: the planner expects one match where there
+# are hundreds, and would count the season's events again for each of them.
 _IN_NEED = """
   WITH told AS (
     SELECT match_id, team_id, event_type = 'goal' AND period IS DISTINCT FROM 'penalties' AS goal, period IS NULL AND minute IS NOT NULL AS unknown
     FROM core.match_events
     WHERE season_id = %(sid)s AND (%(mids)s::integer[] IS NULL OR match_id = ANY(%(mids)s))
       AND (event_type = 'goal' OR (period IS NULL AND minute IS NOT NULL))),
-  said AS (
+  said AS MATERIALIZED (
     SELECT s.match_id, bool_or(s.unknown) AS unknown, count(*) FILTER (WHERE s.goal AND s.team_id = m.home_team_id) AS home,
            count(*) FILTER (WHERE s.goal AND s.team_id = m.away_team_id) AS away
-    FROM told s JOIN core.matches m ON m.id = s.match_id GROUP BY s.match_id)
+    FROM told s JOIN core.matches m ON m.id = s.match_id AND m.season_id = %(sid)s GROUP BY s.match_id)
   SELECT m.id, m.season_id, m.match_date, c.provider_key AS code, co.kind::text AS kind, m.competition_season_id AS edition
   FROM core.matches m
-  JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
+  JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.season_id = %(sid)s
   JOIN core.competitions co ON co.id = cs.competition_id
   JOIN core.provider_ids c ON c.entity_type = 'competition' AND c.provider = 'opta' AND c.entity_id = co.id AND c.is_current
   JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
@@ -337,7 +346,7 @@ def _at_their_clubs(conn, wanted: dict[int, tuple[set[str], set[int]]]) -> set[s
 def enqueue(conn, now, current: int) -> int:
     """Queue the lists of the seasons with a match in need, and the reports of those already linked."""
     queued = 0
-    for (sid,) in conn.execute("SELECT id FROM core.seasons ORDER BY id DESC").fetchall():
+    for (sid,) in conn.execute(_REPORT_SEASONS).fetchall():
         needs = _in_need(conn, now, sid)
         if not needs:
             continue
@@ -354,9 +363,36 @@ def enqueue(conn, now, current: int) -> int:
     return queued
 
 
+# What names a match without holding it when another stays in its place (`follow`).
+FOLLOWS = ("ops.provider_games.match_id", "ops.match_reports.match_id", "ops.match_report_actions.match_id")
+
+
+def follow(conn) -> None:
+    """Two rows were one match, and one left: its game, its report and the report's rows go to the match its address leads to,
+    when that one has none; else they go (docs/audits/2026-12-25/FAILURE_MODES_FROZEN_CUPS.md, 20)."""
+    conn.execute(
+        """WITH gone AS (
+             SELECT g.game_key, r.match_id, row_number() OVER (PARTITION BY r.match_id ORDER BY g.game_key) AS n
+             FROM ops.provider_games g JOIN core.match_redirects r ON r.old_match_id = g.match_id
+             WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = g.match_id))
+           UPDATE ops.provider_games g
+           SET match_id = CASE WHEN gone.n = 1 AND NOT EXISTS (SELECT 1 FROM ops.provider_games o WHERE o.match_id = gone.match_id) THEN gone.match_id END
+           FROM gone WHERE g.game_key = gone.game_key""")
+    for gone, stays, sid in conn.execute(
+            """SELECT p.match_id, r.match_id, p.season_id FROM ops.match_reports p JOIN core.match_redirects r ON r.old_match_id = p.match_id
+               WHERE NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.id = p.match_id) ORDER BY p.match_id""").fetchall():
+        if conn.execute("SELECT 1 FROM ops.match_reports WHERE match_id = %s", (stays,)).fetchone():
+            conn.execute("DELETE FROM ops.match_report_actions WHERE season_id = %s AND match_id = %s", (sid, gone))
+            conn.execute("DELETE FROM ops.match_reports WHERE match_id = %s", (gone,))
+        else:
+            conn.execute("UPDATE ops.match_report_actions SET match_id = %s WHERE season_id = %s AND match_id = %s", (stays, sid, gone))
+            conn.execute("UPDATE ops.match_reports SET match_id = %s, applied_at = NULL WHERE match_id = %s", (stays, gone))
+
+
 def write_games(conn, code: str, year: int, games: list[Game], now, current: int) -> int:
-    """Keep a season's list, link its games to our matches and queue the reports those need. A link made stays; a game no
-    longer listed stays too."""
+    """Keep a season's list, link its games to our matches and queue the reports those need. A link made stays, or follows
+    its match; a game no longer listed stays too. A report is read for the matches Opta has: a game is linked to no other."""
+    follow(conn)
     conn.cursor().executemany(
         """INSERT INTO ops.provider_games AS o (game_key, competition_code, season_year, played_on, home_club, away_club, home_score, away_score,
                                                 minutes, shoot_out, winner_club)
@@ -376,6 +412,7 @@ def write_games(conn, code: str, year: int, games: list[Game], now, current: int
            JOIN core.provider_ids c ON c.entity_type = 'competition' AND c.provider = 'opta' AND c.entity_id = cs.competition_id AND c.is_current
            WHERE (c.provider_key = ANY(%s) OR %s) AND m.match_date BETWEEN %s AND %s AND m.status = 'finished'
              AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL
+             AND EXISTS (SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.entity_id = m.id AND o.provider = 'opta' AND o.is_current)
              AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)""",
         (ours, code.isdigit(), min(g.day for g in games) - timedelta(days=1), max(g.day for g in games) + timedelta(days=1))).fetchall()
     clubs = dict(conn.execute(

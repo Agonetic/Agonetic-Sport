@@ -13,10 +13,66 @@ const ORIGIN = process.env.NEXT_PUBLIC_API_ORIGIN || "";
 const OFF_FOR_MS = 30 * 1000;
 
 const LIVE_TIMEOUT_MS = 15_000;
+// A score is never read from the browser's own cache: on « back », Chrome answers every read a page makes while it loads
+// with the last visit's, however old. The edge keeps its 2 s copy either way.
+const SCORE_CACHE = "no-store";
 let cached = null,
   cachedAt = 0,
   pending = null,
   configGen = 0;
+
+// What the page's inline script asked (services/live-first.js) is waited for until this long after it was asked, then
+// the page asks itself: a read that hangs there holds the score no longer than that.
+const FIRST_WAIT_MS = 3_000;
+let firstAt = 0,
+  scoresFirst = null;
+async function waitForFirst(answer) {
+  let timer;
+  try {
+    return await Promise.race([
+      answer.catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(
+          resolve,
+          Math.max(0, firstAt + FIRST_WAIT_MS - Date.now()),
+          null,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What the page's inline script asked while the HTML loaded (services/live-first.js), taken once: the scores as if
+ * this module had read them then, and the settings, a promise (null: it could not read them, ask again). */
+function takeLiveFirst(origin, now) {
+  const first = typeof window === "undefined" ? null : window.__vegaLiveFirst;
+  if (!first?.config || first.origin !== origin) return null;
+  window.__vegaLiveFirst = {};
+  // Left there by a page that had no live match to follow: its « live off » would now be an old one.
+  if (now - first.at > WARM_PEEK_MS) return null;
+  firstAt = first.at;
+  const seq = ++scoresSeq;
+  const req = first.scores
+    .then((body) => {
+      const kept = keepScores(body, { origin, now: first.at, seq });
+      if (!kept) throw new Error("Direct indisponible.");
+      return kept;
+    })
+    .finally(() => {
+      if (scoresFirst?.request === req) scoresFirst = null;
+      if (scoresPending !== req) return;
+      scoresPending = null;
+      scoresPendingOrigin = null;
+    });
+  req.catch(() => {});
+  scoresPending = req;
+  scoresFirst = { request: req, wait: null };
+  scoresPendingOrigin = origin;
+  return first.config;
+}
+
 /** The live settings: { origin, enabled, http, realtime, key }, or null when they could not
  * be read. Settings that turn live on are kept for the visit (forgetLiveConfig drops them),
  * "live off" for OFF_FOR_MS, a failed read not at all: the next call asks again. */
@@ -35,15 +91,19 @@ export function loadLiveConfig({
         ? new AbortController()
         : null;
     const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
-    const req = fetcher(`${origin}/live/config`, {
-      signal: ac?.signal,
-      headers: { Accept: "application/json" },
-    })
-      .then((response) =>
+    const ask = () =>
+      fetcher(`${origin}/live/config`, {
+        signal: ac?.signal,
+        headers: { Accept: "application/json" },
+      }).then((response) =>
         response.ok
           ? response.json()
           : Promise.reject(new Error(String(response.status))),
-      )
+      );
+    const first = takeLiveFirst(origin, now);
+    const req = (
+      first ? waitForFirst(first).then((body) => body ?? ask()) : ask()
+    )
       .then((body) => {
         const settings = {
           origin,
@@ -195,6 +255,7 @@ export async function readLive(
   const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
   try {
     const response = await fetcher(`${origin}/live/matches/${id}`, {
+      cache: SCORE_CACHE,
       signal: ac?.signal ?? signal,
       headers: { Accept: "application/json" },
     });
@@ -236,6 +297,18 @@ let scoresCached = null,
   scoresForceOrigin = null,
   scoresSeq = 0;
 
+/** Keep a /live/scores answer unless a later request already answered; null when it is not one. */
+function keepScores(body, { origin, now, seq }) {
+  if (!body?.matches || typeof body.matches !== "object") return null;
+  if (seq >= scoresCachedSeq) {
+    scoresCached = body;
+    scoresCachedAt = now;
+    scoresCachedOrigin = origin;
+    scoresCachedSeq = seq;
+  }
+  return body;
+}
+
 /** Clear the in-memory /live/scores and /live/matches warm caches (used by tests and explicit refreshes). */
 export function clearLiveScoresCache() {
   scoresCached = null;
@@ -246,9 +319,15 @@ export function clearLiveScoresCache() {
   scoresPendingOrigin = null;
   scoresForcePending = null;
   scoresForceOrigin = null;
+  scoresFirst = null;
   scoresSeq += 1;
   matchCache.clear();
 }
+
+/** The /live/scores read under way, or null: lets a page whose inline script asked for it (services/live-first.js)
+ * start from its answer when that comes late. */
+export const pendingLiveScores = (origin = ORIGIN) =>
+  scoresPendingOrigin === origin ? scoresPending : null;
 
 /** Synchronously peek a warm score-only entry from the in-memory /live/scores cache (GH #399, LP-09). */
 export function peekLiveScore(
@@ -349,7 +428,19 @@ export function readLiveScores({
     return _withAbort(Promise.resolve(scoresCached), signal);
   }
   if (!force && scoresPending && scoresPendingOrigin === origin) {
-    return _withAbort(scoresPending, signal);
+    if (scoresPending !== scoresFirst?.request)
+      return _withAbort(scoresPending, signal);
+    // One deadline for all the cards. With a timer per card a fast fallback can
+    // finish before the next timer fires, starting a second read.
+    scoresFirst.wait ??= waitForFirst(scoresPending);
+    return _withAbort(
+      scoresFirst.wait.then(
+        (body) =>
+          body ??
+          readLiveScores({ config, fetcher, signal, timeoutMs, force: true }),
+      ),
+      signal,
+    );
   }
   if (force && scoresForcePending && scoresForceOrigin === origin) {
     return _withAbort(scoresForcePending, signal);
@@ -362,6 +453,7 @@ export function readLiveScores({
     timeoutId = setTimeout(() => transportAc.abort(), timeoutMs);
   }
   const req = fetcher(`${origin}/live/scores`, {
+    cache: SCORE_CACHE,
     signal: transportAc?.signal,
     headers: { Accept: "application/json" },
   })
@@ -374,23 +466,7 @@ export function readLiveScores({
       }
       return response.json();
     })
-    .then((body) => {
-      if (
-        body &&
-        typeof body === "object" &&
-        body.matches &&
-        typeof body.matches === "object"
-      ) {
-        if (seq >= scoresCachedSeq) {
-          scoresCached = body;
-          scoresCachedAt = now;
-          scoresCachedOrigin = origin;
-          scoresCachedSeq = seq;
-        }
-        return body;
-      }
-      return null;
-    })
+    .then((body) => keepScores(body, { origin, now, seq }))
     .finally(() => {
       if (timeoutId != null) clearTimeout(timeoutId);
       if (scoresPending === req) {

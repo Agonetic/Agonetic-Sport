@@ -1,7 +1,7 @@
 // Contract tests of /api/read/player and /api/read/club (relational-actors.js on main).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { get, skip } from "./context.mjs";
+import { context, get, skip } from "./context.mjs";
 
 const scope = "season=2025/2026&leagues=all";
 const DATA_KEYS = ["appearances", "competitions", "fixtures", "matches", "meta", "metrics", "teams"];
@@ -20,7 +20,7 @@ test("player profile: his matches, appearances and context", { skip }, async () 
     ["m_aaaaa1:p_aaaab1", 90, 2], ["m_aaaaa3:p_aaaab1", 90, 0], ["m_aaaaa5:p_aaaab1", 80, 0],
   ]);
   assert.deepEqual(d.teams.map((t) => t.id), ["t_aaaaa1", "t_aaaaa2", "t_aaaaa3", "t_aaaaa4"]);
-  assert.deepEqual(d.teams[0], { id: "t_aaaaa1", name: "Olympique Été", imageUrl: "https://img.example/t1.png", country: "FRA", leagueIds: ["l_3FJFUl"], sampleMatches: 3, seasons: ["2025/2026"] });
+  assert.deepEqual(d.teams[0], { id: "t_aaaaa1", name: "Olympique Été", imageUrl: "https://img.example/t1.png", country: "FRA", seasons: ["2025/2026"] });
   assert.equal(d.teams[2].country, null);
   assert.deepEqual(d.competitions.map((c) => c.id), ["l_3FJFUl"]);
   assert.deepEqual(body.pagination, { page: 1, limit: 25, total: 3, pages: 1, generation: "7" });
@@ -32,8 +32,6 @@ test("profile pages, summary detail and shots", { skip }, async () => {
   const page = (await get(`/api/read/player?${scope}&player=p_aaaab1&limit=2&page=2`)).body;
   assert.deepEqual(page.data.fixtures.map((f) => f.id), ["m_aaaaa1"]);
   assert.deepEqual(page.pagination, { page: 2, limit: 2, total: 3, pages: 2, generation: "7" });
-  const summary = (await get(`/api/read/player?${scope}&player=p_aaaab1&detail=summary`)).body.data;
-  assert.ok(summary.matches.every((m) => m.stats.length === 0 && Object.keys(m.coverage).length === 0));
   const shots = (await get(`/api/read/player?${scope}&player=p_aaaab1&include=shots`)).body.data;
   assert.equal(shots.matches.find((m) => m.id === "m_aaaaa1").shots.length, 3);
   assert.equal(shots.meta.shotsLoaded, true);
@@ -111,11 +109,28 @@ test("each side carries its match's scoring, alike in the league summary and the
   const league = (await get("/api/read/league?season=2025/2026&league=l_3FJFUl&detail=summary&played=1&limit=100")).body.data;
   assert.deepEqual(Object.fromEntries(league.matches.map((m) => [m.id, sides(m)])), want);
   assert.ok(league.matches.every((m) => Array.isArray(m.shots) && m.shots.length === 0), "a summary still carries no shot list");
+  const rows = await context.reader.read(`SELECT k.public_id id,x.p_win,x.p_draw,x.p_loss FROM api.match_xpts x JOIN api.fixtures f ON f.season_id=x.season_id AND f.match_id=x.match_id
+    AND f.home_internal_id=x.team_id AND f.status='finished' JOIN api.match_keys k ON k.match_id=x.match_id WHERE x.season_id=2025 AND x.p_win IS NOT NULL`);
+  const base = Object.fromEntries(rows.map((r) => [r.id, [r.p_win, r.p_draw, r.p_loss]]));
+  assert.ok(base.m_aaaaa1, "a match with its two xG");
+  assert.deepEqual(league.matches.filter((m) => m.outcome).map((m) => m.id).sort(), Object.keys(base).sort());
+  for (const [i, share] of league.matches.find((m) => m.id === "m_aaaaa1").outcome.entries())
+    assert.ok(Math.abs(share - base.m_aaaaa1[i]) <= 5.1e-5, `${share} != ${base.m_aaaaa1[i]}`);
+  const outcomes = Object.fromEntries(league.matches.map((m) => [m.id, m.outcome]));
   const full = (await get(`/api/read/club?${scope}&team=t_aaaaa1&include=shots`)).body.data;
-  for (const m of full.matches) assert.deepEqual(sides(m), want[m.id], m.id);
+  for (const m of full.matches) {
+    assert.deepEqual(sides(m), want[m.id], m.id);
+    assert.deepEqual(m.outcome, outcomes[m.id], m.id);
+  }
   assert.ok(full.matches.find((m) => m.id === "m_aaaaa1").shots.length > 0, "the full read keeps its shots");
   const summary = (await get(`/api/read/club?${scope}&team=t_aaaaa1&detail=summary`)).body.data;
-  for (const m of summary.matches) assert.deepEqual(sides(m), want[m.id], m.id);
+  for (const m of summary.matches) {
+    assert.deepEqual(sides(m), want[m.id], m.id);
+    assert.deepEqual(m.outcome, outcomes[m.id], m.id);
+  }
+  const player = (await get(`/api/read/player?${scope}&player=p_aaaab1&detail=summary`)).body.data;
+  assert.ok(player.matches.every((m) => m.stats.length === 0 && Object.keys(m.coverage).length === 0), "summary detail omits stats and coverage");
+  assert.ok(player.matches.length && player.matches.every((m) => !("outcome" in m)), "a player's read adds up no expected points");
 });
 
 test("GH139-a: a club's match to come carries the base forecast /api/forecasts/match gives; no other fixture does", { skip }, async () => {

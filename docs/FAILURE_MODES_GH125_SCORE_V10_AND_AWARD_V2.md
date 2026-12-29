@@ -71,6 +71,8 @@
 
 ## Part 3 — Walk-Forward Evaluation Harnesses (`backend/tools/`)
 
+Moved to Agonetic-Research: `evaluate_level.py` (EV-1). Removed, no command ever turned it on: the Shin margin of `evaluate_forecast.py` (EV-2).
+
 ### EV-1 — `backend/tools/evaluate_level.py` (New)
 - **Expected outcome**: Deterministic CLI with `synthetic` + `from-db` + `report` modes evaluating Score Vega v9.1 vs v10 on transfer panels & out-of-sample seasons:
   - Addition diagnostic (`mean XI own ~ c`),
@@ -81,7 +83,7 @@
 
 ### EV-2 — Shin Devigging in `backend/tools/evaluate_forecast.py`
 - **Failure mode**: `add_odds()` used naive proportional devigging (`(1/o) / sum(1/o)`), which suffers from favourite-longshot bias.
-- **Expected outcome**: Export `shin_devig(prices)` solving the exact Shin insider-trading equation `Σ p_i(z) = 1` via bisection (`z ∈ [0, 1)`), plus inverse-margin weighting across multi-bookmaker quotes (`weighted_market_probs`), default in `add_odds()` with `--devig shin|proportional`. On asymmetric odds (e.g. `1.20 / 6.50 / 15.0`), Shin shifts probability mass toward the heavy favourite relative to proportional devigging and sums to `1.0` within `1e-9`.
+- **Expected outcome**: Export `shin_devig(prices)` solving the exact Shin insider-trading equation `Σ p_i(z) = 1` via bisection (`z ∈ [0, 1)`), default in `add_odds()` with `--devig shin|proportional`. On asymmetric odds (e.g. `1.20 / 6.50 / 15.0`), Shin shifts probability mass toward the heavy favourite relative to proportional devigging and sums to `1.0` within `1e-9`.
 
 ### EV-3 — Real DB Snapshot Mode in `backend/tools/evaluate_xg.py`
 - **Failure mode**: `evaluate_xg.py` only supported synthetic inputs and lacked `(0, 0)` coordinate and penalty-shoot-out filtering for DB reads.

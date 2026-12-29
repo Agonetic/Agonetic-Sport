@@ -18,6 +18,7 @@ import {
 } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   Bookmark,
   Check,
   CircleCheck,
@@ -108,7 +109,6 @@ function SyncedSquadPanel({
   t,
 }) {
   const [expanded, setExpanded] = useState(false);
-  if (!squad || !squad.players?.length) return null;
   const matched = squad.players.filter((p) => p.matched);
   const shown = expanded ? squad.players : squad.players.slice(0, 8);
   const moreCount = squad.players.length - shown.length;
@@ -273,7 +273,6 @@ function SyncedSquadPanel({
 /** Inline Search + Paste Squad Builder for non-public-API countries (USA MLS, France MPG, Spain LaLiga, etc.). */
 function SquadImportBuilder({
   provider,
-  teamId,
   existingSquad,
   season,
   onSave,
@@ -313,7 +312,7 @@ function SquadImportBuilder({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await searchIdentities(q, season || "2026/2027", {
+        const res = await searchIdentities(q, season, {
           signal: controller.signal,
         });
         if (active) setSearchResults(res.players || []);
@@ -381,7 +380,7 @@ function SquadImportBuilder({
     const res = await resolveFantasyRoster({
       providerId: provider.id,
       text: pasteText,
-      season: season || "2026/2027",
+      season,
     });
     setImporting(false);
     if (!res.ok) {
@@ -421,7 +420,7 @@ function SquadImportBuilder({
       const res = await resolveFantasyRoster({
         providerId: provider.id,
         names: needsClubIds.map((p) => p.vegaPlayerName || p.name),
-        season: season || "2026/2027",
+        season,
       });
       setImporting(false);
       if (res.ok && Array.isArray(res.players)) {
@@ -743,6 +742,7 @@ function FantasyProviderRow({
     const q = cartolaQuery.trim();
     if (q.length < 2) {
       setCartolaHits([]);
+      setCartolaBusy(false);
       return undefined;
     }
     let live = true;
@@ -1089,7 +1089,6 @@ function FantasyProviderRow({
         <div className="account-league-extra">
           <SquadImportBuilder
             provider={provider}
-            teamId={linkedId || draft || provider.id}
             existingSquad={squad}
             season={f.season}
             onClose={() => setBuilderOpen(false)}
@@ -1130,18 +1129,16 @@ export default function AccountFantasySection({ page }) {
   const { f, fantasy } = page;
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
+  const [incoming, setIncoming] = useState(null);
   const [importBanner, setImportBanner] = useState(null);
 
   // Handle incoming 1-click bookmarklet imports (?fantasyImport=<providerId>&roster=<names>)
   useEffect(() => {
-    if (typeof window === "undefined") return undefined;
     const sp = new URLSearchParams(window.location.search);
     const providerId = sp.get("fantasyImport") || "";
-    const rawRoster = parseImportedRosterParam(sp.get("roster") || "");
-    if (!providerId || !FANTASY_BY_ID[providerId] || !rawRoster)
-      return undefined;
-    const lineCount = rawRoster.split("\n").filter(Boolean).length;
-    setImportBanner({ providerId, count: lineCount, done: false, matched: 0 });
+    const roster = parseImportedRosterParam(sp.get("roster") || "");
+    if (!providerId || !FANTASY_BY_ID[providerId] || !roster) return;
+    setIncoming({ providerId, roster });
     // Clean URL params immediately so reloads do not re-trigger import
     sp.delete("fantasyImport");
     sp.delete("roster");
@@ -1153,41 +1150,54 @@ export default function AccountFantasySection({ page }) {
         (nextSearch ? `?${nextSearch}` : "") +
         "#fantasy",
     );
+  }, []);
 
+  useEffect(() => {
+    if (!incoming) return undefined;
+    const { providerId, roster } = incoming;
+    const banner = {
+      providerId,
+      count: roster.split("\n").filter(Boolean).length,
+    };
+    setImportBanner(banner);
     let alive = true;
     resolveFantasyRoster({
       providerId,
-      text: rawRoster,
-      season: f.season || "2026/2027",
+      text: roster,
+      season: f.season,
     }).then((res) => {
       if (!alive) return;
-      if (res.ok && Array.isArray(res.players)) {
-        const matched = res.players.filter((p) => p.matched);
-        if (matched.length > 0) {
-          fantasy.saveManualSquad(
-            providerId,
-            FANTASY_BY_ID[providerId].shortName,
-            matched,
-            {
-              teamName: FANTASY_BY_ID[providerId].shortName,
-            },
-          );
-        }
+      if (!res.ok) {
         setImportBanner({
-          providerId,
-          count: lineCount,
-          done: true,
-          matched: matched.length,
+          ...banner,
+          error: localizeSyncError(res.code, t, "account.fantasy.pasteFailed"),
+          retry: true,
         });
-      } else {
-        setImportBanner(null);
+        return;
       }
+      const matched = res.players.filter((p) => p.matched);
+      if (!matched.length) {
+        setImportBanner({
+          ...banner,
+          error: t("account.fantasy.noPlayersMatched"),
+        });
+        return;
+      }
+      fantasy.saveManualSquad(
+        providerId,
+        FANTASY_BY_ID[providerId].shortName,
+        matched,
+        {
+          teamName: FANTASY_BY_ID[providerId].shortName,
+        },
+      );
+      setImportBanner({ ...banner, done: true, matched: matched.length });
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [incoming]);
 
   // One list: the linked games, then Fantasy Premier League, then the games of the person's country.
   const providers = useMemo(() => {
@@ -1205,7 +1215,6 @@ export default function AccountFantasySection({ page }) {
   const filtered = useMemo(
     () =>
       filterFantasyProviders(providers, {
-        region: "all",
         query,
         countryName: (code) => localizeCountry(code, lang),
       }),
@@ -1220,21 +1229,38 @@ export default function AccountFantasySection({ page }) {
   return (
     <div id="fantasy" className="account-fantasy">
       {importBanner && (
-        <div className="fc-strip" data-tone="pos" role="status">
-          <CircleCheck size={16} aria-hidden="true" />
+        <div
+          className="fc-strip"
+          data-tone={importBanner.error ? "neg" : "pos"}
+          role={importBanner.error ? "alert" : "status"}
+        >
+          {importBanner.error ? (
+            <AlertTriangle size={16} aria-hidden="true" />
+          ) : (
+            <CircleCheck size={16} aria-hidden="true" />
+          )}
           <span>
-            {importBanner.done
-              ? `${FANTASY_BY_ID[importBanner.providerId]?.shortName} · ${t(
-                  "account.fantasy.syncedSummary",
-                  {
+            {importBanner.error || importBanner.done
+              ? `${FANTASY_BY_ID[importBanner.providerId]?.shortName} · ${
+                  importBanner.error ||
+                  t("account.fantasy.syncedSummary", {
                     matched: importBanner.matched,
                     total: importBanner.count,
-                  },
-                )}`
+                  })
+                }`
               : t("account.fantasy.importBanner", {
                   count: importBanner.count,
                 })}
           </span>
+          {importBanner.retry && (
+            <button
+              type="button"
+              className="fc-btn fc-btn--sm fc-end"
+              onClick={() => setIncoming({ ...incoming })}
+            >
+              <span>{t("errors.retry")}</span>
+            </button>
+          )}
           {importBanner.done && (
             <Link
               prefetch={false}

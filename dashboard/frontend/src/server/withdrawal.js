@@ -8,6 +8,14 @@
  */
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
 import { withdrawalCopy } from "../i18n/subscription-server.js";
+import { legalSale } from "../content/legal-identity.js";
+import { resolveSiteUrl } from "../brand-config.js";
+import {
+  rows,
+  footLines,
+  mailPage,
+  paragraph,
+} from "../../../shared/mail-page.js";
 import { handleAccountRequest } from "./account-proxy.js";
 import {
   RATE_MAX_PER_IP,
@@ -222,7 +230,25 @@ export async function handleWithdrawal(
           }),
           mail({
             to: [receipt],
+            reply_to: legalSale.supportEmail,
             subject,
+            html: mailPage({
+              lang,
+              subject,
+              title: subject,
+              site: resolveSiteUrl(env),
+              contact: legalSale.supportEmail,
+              inner:
+                paragraph(thanks) +
+                paragraph(copy.statement) +
+                rows([
+                  [copy.name, name],
+                  [copy.account, subscriber],
+                  [receivedOn, date],
+                ]) +
+                paragraph(next) +
+                paragraph(keep, true),
+            }),
             text: [
               thanks,
               "",
@@ -234,6 +260,8 @@ export async function handleWithdrawal(
               next,
               "",
               keep,
+              "",
+              ...footLines(lang, legalSale.supportEmail),
               "",
               "Agonetic Sport",
             ].join("\n"),

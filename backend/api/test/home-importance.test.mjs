@@ -15,7 +15,8 @@
 // I1  a fixed list of clubs decides the order (v1's flaw) → v2 reads no list: two unknown clubs of a strong league
 //     outrank two unknown clubs of a weaker one, by their league's level.
 // I2  a side without an Elo makes the score NULL (and the match drops out or sorts last at random) → the side takes its
-//     league's level; with nothing known the level term is 0 and the balance 0.5: I = 0.5, never NULL.
+//     league's level, in a cup too, whatever the league's kind (NULL for the provider's); with nothing known the level
+//     term is 0 and the balance 0.5: I = 0.5, never NULL.
 // I3  the stakes drift from power.py (two copies of 1.15, one edited) → the values are rows of one migration, and a
 //     drift test (backend/tests/test_home_importance.py; and here, the round classification against power.round_of)
 //     compares them with power.py.
@@ -44,7 +45,7 @@
 // B7  the site merges home-local's matches into « À l'affiche » (24 Nov: the country inside the existing cards) and must
 //     keep them to the billboard's days, but the read does not say which days those are (an empty billboard says
 //     nothing) → `billboardWindow` {start, end}: the Paris days used, next to `billboard`, as home-local's `window`;
-//     kept by the compact presentation (media=1).
+//     kept by the compact presentation.
 //
 // The seed's week: "now" is Saturday 6 September 2025, 14:00 in Paris (context.mjs): yesterday is 5 Sep, the billboard
 // runs to 9 Sep and home-local to 13 Sep. The rows below are written after the seed; the next test file seeds again.
@@ -54,9 +55,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { get, skip } from "./context.mjs";
-import { createHandler, presentHome } from "../src/handler.mjs";
-import { compactHomePresentation } from "../src/home-presentation.mjs";
-import { CAPABILITIES, COMPACT_READS } from "../src/routes/system.mjs";
+import { createHandler } from "../src/handler.mjs";
+import { presentHome } from "../src/home-presentation.mjs";
 
 const home = "/api/read/home?season=2025/2026&leagues=all";
 const local = (query) => `/api/read/home-local?season=2025/2026&${query}`;
@@ -65,7 +65,7 @@ const league = (n) => "l_v" + String(n).padStart(7, "0");
 // Competitions: (id, name, country, kind, PitchAPI key or null, league level or null).
 const COMPETITIONS = [
   [980001, "Champions League", "UEFA", "cup", "l_0bfbkO", null],
-  [980002, "Ligue 2", "FRA", "league", null, 1500],
+  [980002, "Ligue 2", "FRA", null, null, 1500],
   [980003, "Série A", "BRA", "league", null, null],
   [980004, "World Cup", "WORLD", "international", "l_1XLtP0", null],
 ];
@@ -103,6 +103,8 @@ const MATCHES = [
   [980020, 980002, 980011, 980012, "2025-09-14T19:00:00Z", "2025-09-14", "not_started"],
   // I6, I7: a World Cup match between two national teams, on neutral ground.
   [980021, 980004, 980060, 980061, "2025-09-09T18:00:00Z", "2025-09-09", "not_started", null, ["Group A", "group"], true],
+  // I2: two Ligue 2 clubs without an Elo, in a cup without a level.
+  [980022, 980001, 980011, 980012, "2025-09-09T17:00:00Z", "2025-09-09", "not_started"],
 ];
 // Expected importances (rounded to 2 decimals), from the formula above:
 const W = {
@@ -110,6 +112,8 @@ const W = {
   [id(980001)]: 6.52,
   // I1, I2: neither side has an Elo: Ligue 2's level, 1500 each: level 1, balance from the home advantage alone.
   [id(980002)]: 1.83, [id(980007)]: 1.83, [id(980019)]: 1.83,
+  // I2: the same two clubs in the Champions League: 1.15 × 1 + the same balance.
+  [id(980022)]: 1.98,
   // I2: nothing known (Série A has no level): 0 + 0.5.
   [id(980003)]: 0.5,
   // The seed's m5 (Union Sud 1500 – Olympique Été 1700, finished on 5 Sep) and m6 (Racing 1650 – Stade Nord 1550, its
@@ -180,7 +184,7 @@ test("billboard: yesterday to today + 3 in Paris days, eight a day, day then imp
   // B7: the bounds used, yesterday → today + 3.
   assert.deepEqual(body.data.billboardWindow, { start: "2025-09-05", end: "2025-09-09" });
   // B1, B2, B4: 5 Sep (m5, 980005 at 00:30 Paris, 980004), 6 Sep (m6, 980009 in play), 7 Sep (the final, Ligue 2,
-  // Série A; not the postponed one), 8 Sep (eight of nine), 9 Sep (the World Cup; not 980007, 10 Sep in Paris).
+  // Série A; not the postponed one), 8 Sep (eight of nine), 9 Sep (the World Cup, the two Ligue 2 clubs' cup match; not 980007, 10 Sep in Paris).
   assert.deepEqual(
     weights(b),
     [
@@ -188,7 +192,7 @@ test("billboard: yesterday to today + 3 in Paris days, eight a day, day then imp
       ["m_aaaaa6", 2.73], [id(980009), 1.31],
       [id(980001), 6.52], [id(980002), 1.83], [id(980003), 0.5],
       ...[8, 7, 6, 5, 4, 3, 2, 1].map((i) => [id(980010 + i), W[id(980010 + i)]]),
-      [id(980021), 5.27],
+      [id(980021), 5.27], [id(980022), 1.98],
     ],
   );
   assert.deepEqual([...new Set(b.map((r) => r.day))], ["2025-09-05", "2025-09-06", "2025-09-07", "2025-09-08", "2025-09-09"]);
@@ -206,9 +210,8 @@ test("billboard: yesterday to today + 3 in Paris days, eight a day, day then imp
 test("billboard: the visitor's leagues only", { skip }, async () => {
   const { data } = (await get("/api/read/home?season=2025/2026&leagues=l_3FJFUl")).body;
   assert.deepEqual(weights(data.billboard), [["m_aaaaa5", 2.62], ["m_aaaaa6", 2.73]]); // B5
-  // B7: the window does not depend on the scope; media=1 keeps it.
+  // B7: the window does not depend on the scope.
   assert.deepEqual(data.billboardWindow, { start: "2025-09-05", end: "2025-09-09" });
-  assert.deepEqual((await get("/api/read/home?season=2025/2026&leagues=l_3FJFUl&media=1")).body.data.billboardWindow, data.billboardWindow);
 });
 
 test("highlights keep v1's order and carry v2 as weight2", { skip }, async () => {
@@ -218,9 +221,6 @@ test("highlights keep v1's order and carry v2 as weight2", { skip }, async () =>
   const v1 = [...h].sort((p, q) => q.weight - p.weight || p.time - q.time || (p.fixture.id < q.fixture.id ? -1 : 1));
   assert.deepEqual(h.map((r) => r.fixture.id), v1.map((r) => r.fixture.id));
   for (const r of h) assert.equal(r.weight2, W[r.fixture.id], r.fixture.id);
-  // media=1 (the site's read) keeps it too.
-  const compact = (await get(home + "&media=1")).body.data.highlights;
-  assert.deepEqual(compact.map((r) => [r.fixture.id, r.weight2]), h.map((r) => [r.fixture.id, r.weight2]));
 });
 
 test("importance: the nations' scale is a row, changed without touching a function", { skip }, async () => {
@@ -311,13 +311,10 @@ test("home-local: Brazil, a league without level, and an unknown country", { ski
   assert.equal((await get(local("country=ZZZ"), { "if-none-match": etag })).response.status, 304);
 });
 
-test("home-local: generation and media", { skip }, async () => {
+test("home-local: generation", { skip }, async () => {
   const { body } = await get(local("country=FRA"));
   assert.equal((await get(local("country=FRA&generation=" + body.meta.generation))).response.status, 200);
   assert.equal((await get(local("country=FRA&generation=999999999"))).response.status, 409); // L5
-  const media = await get(local("country=FRA&media=1"));
-  assert.equal(media.response.status, 200);
-  assert.equal(typeof media.body.media, "object");
 });
 
 // Without a database: what the route answers before any read, and how it maps what it reads (a reader that answers
@@ -385,34 +382,16 @@ test("home-local: the answer's form and its public cache", async () => {
   assert.ok(!head.seen.some((sql) => sql.includes("/*vega:v2:home-local*/")));
 });
 
-// Round 2 (the site's needs, without a database):
-// R1 the site reads only what the manifest announces (compactReads); home-local unannounced → the strip never shows
-//    → COMPACT_READS["home-local"] is true and in the manifest's capabilities.
-// R2 media=1's compact home keeps the ranks of the teams it shows only; « À l'affiche » teams lose « 1er en
-//    championnat » → the ranks of the billboard's teams are kept too, the others still trimmed.
-test("R1 the manifest announces home-local", () => {
-  assert.equal(COMPACT_READS["home-local"], true);
-  assert.equal(CAPABILITIES.compactReads["home-local"], true);
-});
-
-test("R2 media=1 keeps the ranks of the billboard's teams", () => {
+test("R2 the presentation keeps the ranks of the billboard's teams", () => {
   const rank = (id, n) => [id, { id, rank: n, leagueId: "l_3FJFUl", form: ["W"] }];
   const data = {
     results: [], highlights: [], tables: [], defences: [],
     ranks: [rank("t_aaaaa1", 1), rank("t_aaaaa2", 2), rank("t_aaaaa3", 3)],
     billboard: [{ fixture: { id: "m_aaaaa9", home_team: { id: "t_aaaaa1" }, away_team: { id: "t_aaaaa2" } }, time: 1, day: "2025-09-06", weight: 2 }],
   };
-  // The compact cards' trim: the billboard's teams are shown, so kept; a team shown nowhere is trimmed.
-  assert.deepEqual(compactHomePresentation(data).ranks, [["t_aaaaa1", { rank: 1, form: ["W"] }], ["t_aaaaa2", { rank: 2, form: ["W"] }]]);
-  // What the handler serves (presentHome puts back every club's rank for « Prochains matchs »): the billboard's teams in it.
+  // What the handler serves (presentHome gives every club's rank, for « Prochains matchs »): the billboard's teams in it.
   const served = new Map(presentHome(data).ranks);
   assert.equal(served.get("t_aaaaa1").rank, 1);
   assert.equal(served.get("t_aaaaa2").rank, 2);
   assert.equal(presentHome(data).billboard.length, 1);
-});
-
-test("B7 the compact presentation keeps the billboard's window", () => {
-  const data = { results: [], highlights: [], tables: [], defences: [], ranks: [], billboard: [], billboardWindow: { start: "2025-09-05", end: "2025-09-09" } };
-  assert.deepEqual(compactHomePresentation(data).billboardWindow, { start: "2025-09-05", end: "2025-09-09" });
-  assert.deepEqual(presentHome(data).billboardWindow, { start: "2025-09-05", end: "2025-09-09" });
 });

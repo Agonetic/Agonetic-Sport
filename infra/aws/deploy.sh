@@ -2,8 +2,8 @@
 # Deploy the backend, from the repository root. The same steps run in
 # .github/workflows/deploy.yml (vega-v2-deploy role) and on a workstation:
 #
-#   aws login --profile statarena
-#   AWS_PROFILE=statarena PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
+#   aws login --profile agonetic
+#   AWS_PROFILE=agonetic PITCHAPI_API_KEY_FILE=~/pitchapi.key bash infra/aws/deploy.sh
 #
 # Steps (FAILURE_MODES_OPTIMISATIONS.md GH157/GH158): the preflight (the account's, the roles' grants) and the Deploy's
 # own state (s3://<release bucket>/deploy/state.json, infra/aws/deploy_state.py: which run deploys, what it stopped);
@@ -49,6 +49,11 @@ export AWS_REGION=${AWS_REGION:-us-east-2}
 # Track parallel subshells (reconcile, SSM revisions, Wave 1, Wave 2, smoke tail) and drain/terminate them BEFORE releasing the Deploy state lock (DEP-6 / DEP-W2-3).
 BG_PIDS=()
 BG_TMPDIR=
+# The worker's update of step 5 while steps 6 to 11 go on (update_worker, join_worker): apart from BG_PIDS, which each
+# wave empties.
+WORKER_PID=
+WORKER_DIR=
+WORKER_FAILED=false
 kill_tree() {
   local parent=$1 child
   if command -v pgrep >/dev/null 2>&1; then
@@ -69,9 +74,29 @@ stop_bg_jobs() {
     done
     BG_PIDS=()
   fi
+  if [ -n "$WORKER_PID" ]; then
+    [ -e "$WORKER_DIR/rc" ] || kill_tree "$WORKER_PID"
+    wait "$WORKER_PID" 2>/dev/null || true
+    WORKER_PID=
+    cat "$WORKER_DIR/out" 2>/dev/null || true
+    cat "$WORKER_DIR/err" >&2 2>/dev/null || true
+    case "$(cat "$WORKER_DIR/rc" 2>/dev/null || true)" in
+      0) echo "deploy: the worker's update had ended well" ;;
+      "") if grep -q "^Waiting for stack create/update to complete" "$WORKER_DIR/out" 2>/dev/null; then
+            echo "deploy: the worker's update goes on in CloudFormation (stack vega-v2-worker): the next Deploy awaits its end before any change"
+          else
+            echo "deploy: the worker's update was stopped before CloudFormation was seen to take it (stack vega-v2-worker)"
+          fi ;;
+      *) echo "deploy: the worker's update had failed too (above)" >&2 ;;
+    esac
+  fi
   if [ -n "$BG_TMPDIR" ]; then
     rm -rf "$BG_TMPDIR"
     BG_TMPDIR=
+  fi
+  if [ -n "$WORKER_DIR" ]; then
+    rm -rf "$WORKER_DIR"
+    WORKER_DIR=
   fi
 }
 # A call whose error matters (GH157): its output in AWS_OUT; failed, the error's code (the CLI's « An error occurred
@@ -88,63 +113,13 @@ call() {
 }
 sha256() { openssl dgst -sha256 -r "$@" | cut -d' ' -f1; }
 # Read SSM parameter metadata (Version + LastModifiedDate, never WithDecryption) for a list of names in argument order
-# (DEP-W2-1): single-session boto3 get_parameter() fast-path (single-parameter API only, matching DeployRole's
-# ssm:GetParameter grant) with seamless fallback to parallel CLI get-parameter subshells when FAKE_STATE is set,
-# boto3 is absent, or workstation credentials use `aws login`. Real SSM/IAM errors fail loudly.
+# (DEP-W2-1): parallel get-parameter calls (never get-parameters: DeployRole holds ssm:GetParameter only). An SSM or IAM
+# error fails loudly.
 SSM_VERSIONS=
 ssm_versions() {
   SSM_VERSIONS=
   [ $# -gt 0 ] || return 0
-  local out code ssm_dir idx=0 name names=() pids=() i rc val err_code
-  if [ -z "${FAKE_STATE:-}" ] && command -v python3 >/dev/null 2>&1; then
-    code=0
-    out=$(python3 - "$@" <<'PY'
-import os, sys
-
-try:
-    import boto3
-except ImportError:
-    sys.exit(42)
-
-try:
-    session = boto3.Session()
-    if session.get_credentials() is None:
-        sys.exit(42)
-    client = session.client("ssm", region_name=os.environ.get("AWS_REGION") or None)
-except Exception as err:
-    if any(k in type(err).__name__ for k in ("Cred", "SSO", "Token")):
-        sys.exit(42)
-    print(f"deploy: could not initialize SSM client ({type(err).__name__}): {err}", file=sys.stderr)
-    sys.exit(1)
-
-lines = []
-for param_name in sys.argv[1:]:
-    try:
-        resp = client.get_parameter(Name=param_name)
-    except Exception as err:
-        resp_err = getattr(err, "response", None)
-        if isinstance(resp_err, dict) and isinstance(resp_err.get("Error"), dict):
-            err_code = resp_err["Error"].get("Code") or "Unknown"
-            print(f"deploy: the version of {param_name} could not be read ({err_code})", file=sys.stderr)
-            sys.exit(1)
-        if any(k in type(err).__name__ for k in ("Cred", "SSO", "Token")):
-            sys.exit(42)
-        print(f"deploy: the version of {param_name} could not be read ({type(err).__name__})", file=sys.stderr)
-        sys.exit(1)
-    p = resp["Parameter"]
-    ts = p["LastModifiedDate"].astimezone().isoformat()
-    lines.append(f"{param_name} {p['Version']}\t{ts}")
-
-sys.stdout.write("\n".join(lines) + "\n")
-PY
-    ) || code=$?
-    if [ "$code" = 0 ]; then
-      SSM_VERSIONS="$out"$'\n'
-      return 0
-    elif [ "$code" != 42 ]; then
-      exit 1
-    fi
-  fi
+  local ssm_dir idx=0 name names=() pids=() i rc val
   ssm_dir=$(mktemp -d)
   BG_TMPDIR=$ssm_dir
   BG_PIDS=()
@@ -285,6 +260,7 @@ LIVE_POLL_INTERVAL 10 300
 LIVE_MAX_RPM 1 550
 LIVE_DAILY_BUDGET 0 15000
 LIVE_QUOTA_RESERVE 500 12000
+LIVE_SPARE_SHARE 0 50
 LIVE_BOUNDS
 # VI-135: what this run deploys: all (the default), api, worker, alerts or auto. A partial run refuses what it would
 # not do rather than leave it undone in silence.
@@ -321,7 +297,48 @@ if [ "$COMPONENTS" = all ]; then load_pitchapi_key; fi
 # the function packages: nothing of the stack reads another bucket.
 [ -z "$ARCHIVES" ] && ARCHIVES=$RELEASES
 output() { aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue" --output text 2>/dev/null || true; }
-stack() { aws cloudformation deploy ${role[@]+"${role[@]}"} --no-fail-on-empty-changeset --stack-name "$1" --template-file "infra/aws/$2" "${@:3}"; }
+# A stack's operation, awaited to its end: read every STACK_PAUSE seconds (5; `aws cloudformation wait` and `deploy` look
+# every 30, 22 to 101 s lost in a full Deploy: docs/audits/2026-12-25/FAILURE_MODES_MIGRATION_WAITS.md). 0 once it is
+# created or updated; 1 once it has rolled back or failed, after an hour, or when five reads in a row fail.
+wait_stack() {
+  local name=$1 failed=0 end=$(( $(date +%s) + 3600 )) AWS_OUT= AWS_CODE= AWS_ERROR=
+  shift
+  while true; do
+    if call cloudformation describe-stacks --stack-name "$name" "$@" --query 'Stacks[0].StackStatus' --output text; then
+      failed=0
+      case "$AWS_OUT" in
+        CREATE_COMPLETE|UPDATE_COMPLETE) return 0 ;;
+        *_IN_PROGRESS) ;;
+        *) echo "deploy: the stack $name could not be created or updated: it is $AWS_OUT (aws cloudformation describe-stack-events --stack-name $name $*)" >&2; return 1 ;;
+      esac
+    else
+      failed=$((failed + 1))
+      [ "$failed" -lt 5 ] || { echo "deploy: the status of the stack $name could not be read ($AWS_CODE): $AWS_ERROR" >&2; return 1; }
+    fi
+    [ "$(date +%s)" -lt "$end" ] || { echo "deploy: the stack $name is still ${AWS_OUT:-not read} after an hour" >&2; return 1; }
+    sleep "${STACK_PAUSE:-5}"
+  done
+}
+# One stack's change: the CLI makes the change set, which is executed and awaited here.
+stack() {
+  local name=$1 template=$2 out change region=() given
+  shift 2
+  for given in "$@"; do
+    if [ "${region[*]-}" = --region ]; then region+=("$given"); elif [ "$given" = --region ]; then region=(--region); fi
+  done
+  out=$(aws cloudformation deploy ${role[@]+"${role[@]}"} --no-fail-on-empty-changeset --no-execute-changeset --stack-name "$name" --template-file "infra/aws/$template" "$@") || return 1
+  change=$(grep -oE 'arn:[a-z-]+:cloudformation:[^[:space:]]+:changeSet/[^[:space:]]+' <<<"$out" | head -n 1) || true
+  if [ -z "$change" ]; then
+    case "$out" in *"No changes to deploy"*) echo "No changes to deploy. Stack $name is up to date"; return 0 ;; esac
+    echo "deploy: the CLI's answer for the stack $name names no change set: nothing is executed ($(tr '\n' ' ' <<<"$out" | cut -c1-300))" >&2
+    return 1
+  fi
+  # The CLI's own request: the role's right is given by stack, and an update that fails rolls back.
+  aws cloudformation execute-change-set --stack-name "$name" --change-set-name "$change" --no-disable-rollback ${region[@]+"${region[@]}"} || return 1
+  echo "Waiting for stack create/update to complete - $name"
+  wait_stack "$name" ${region[@]+"${region[@]}"} || return 1
+  echo "Successfully created/updated stack - $name"
+}
 run_task() {
   local family=$1 sg task
   shift
@@ -396,13 +413,14 @@ account_preflight() {
 /vega/v2/resend-api-key re_[A-Za-z0-9_]+ optional SecureString
 PREREQUISITES
     # Payments: all four or none. Half of them would take a payment and never open the plan, or never send its e-mails.
+    # Resend's two may stand alone: they send the sign-in e-mails (backend/account/FAILURE_MODES.md, S14).
     payments=()
     for name in stripe-secret-key stripe-webhook-secret resend-api-key mail-from; do
       [ -n "$(ssm_value "/vega/v2/$name" "$([ "$name" = mail-from ] || echo decrypt)")" ] && payments+=("$name")
     done
-    case "${#payments[@]}" in
-      0|4) ;;
-      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none (backend/account/DEPLOYMENT.md, section 7)") ;;
+    case "${payments[*]-}" in
+      ""|"resend-api-key mail-from"|"stripe-secret-key stripe-webhook-secret resend-api-key mail-from") ;;
+      *) problems+=("payments: only ${payments[*]} of stripe-secret-key, stripe-webhook-secret, resend-api-key and mail-from exist under /vega/v2/: all four or none, or the last two alone (backend/account/DEPLOYMENT.md, section 7)") ;;
     esac
     value=$(ssm_value /vega/v2/mail-from); pattern='^[^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>$'
     [ -z "$value" ] || [[ $value =~ $pattern ]] || problems+=("/vega/v2/mail-from: malformed (SSM String, a name and an address: Agonetic Sport <hello@agonetic.com>)")
@@ -410,8 +428,8 @@ PREREQUISITES
     status=$(aws cloudformation describe-stacks --stack-name vega-v2-account --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
     case "$status" in
       ""|CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE|IMPORT_ROLLBACK_COMPLETE) ;;
-      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile statarena --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
-      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile statarena --region us-east-2 --stack-name vega-v2-account)") ;;
+      ROLLBACK_COMPLETE) problems+=("stack vega-v2-account is ROLLBACK_COMPLETE (its first creation failed): the owner deletes it from the Mac (aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account) and the next Deploy creates it again") ;;
+      UPDATE_ROLLBACK_FAILED) problems+=("stack vega-v2-account is UPDATE_ROLLBACK_FAILED: the owner recovers it from the Mac (aws cloudformation continue-update-rollback --profile agonetic --region us-east-2 --stack-name vega-v2-account)") ;;
       *) problems+=("stack vega-v2-account is $status: CloudFormation cannot update it now (backend/account/DEPLOYMENT.md, section 3)") ;;
     esac
   fi
@@ -796,26 +814,29 @@ reconcile() {
 }
 # --- Migrate tasks (GH157.3): an intent durable before RunTask, an outcome known or the run stopped, never two at once.
 MIGRATE_ATTEMPTS=3
-# Waits for a task (its ARN, and when that ARN was first answered) until ECS says STOPPED: TASK_STATUS (STOPPED;
-# MISSING when ECS no longer knows it; else its last status) and TASK_EXIT (its exit code, None without one); 1 unless
-# STOPPED within MIGRATE_ROUNDS rounds of the waiter. ECS keeps a stopped task an hour at least, and a task stops after
+# Waits for a task (its ARN, and when that ARN was first answered) until its container has ended with an exit code, or
+# ECS says STOPPED: TASK_STATUS (its last status; MISSING when ECS no longer knows it) and TASK_EXIT (its exit code, None
+# without one); 1 unless it ended within MIGRATE_ROUNDS rounds of ten minutes. Between the two ECS removes the task's
+# network, some 20 s in which nothing of the task runs. ECS keeps a stopped task an hour at least, and a task stops after
 # its ARN is answered: MISSING within MIGRATE_RETENTION seconds of that answer is a task not visible yet (DescribeTasks
 # lagging behind RunTask, GH157-ae), waited for as a running one; only later is it a task ECS has forgotten.
 wait_task() {
-  local round failure seen=${2:-0}
+  local round end failure container pause seen=${2:-0}
   TASK_STATUS= TASK_EXIT=
   for round in $(seq 1 "$MIGRATE_ROUNDS"); do
-    aws ecs wait tasks-stopped --cluster vega-v2 --tasks "$1" 2>/dev/null || true
-    read -r TASK_STATUS TASK_EXIT failure < <(aws ecs describe-tasks --cluster vega-v2 --tasks "$1" --query '[tasks[0].lastStatus,tasks[0].containers[0].exitCode,failures[0].reason]' --output text 2>/dev/null)
-    if [ "$failure" = MISSING ]; then
-      if [ $(( $(date +%s) - seen )) -lt "${MIGRATE_RETENTION:-3600}" ]; then
-        TASK_STATUS=PENDING
-        sleep "${MIGRATE_REPLAY_PAUSE:-5}"
-        continue
+    end=$(( $(date +%s) + ${MIGRATE_ROUND_SECONDS:-600} ))
+    while true; do
+      read -r TASK_STATUS TASK_EXIT failure container < <(aws ecs describe-tasks --cluster vega-v2 --tasks "$1" --query '[tasks[0].lastStatus,tasks[0].containers[0].exitCode,failures[0].reason,tasks[0].containers[0].lastStatus]' --output text 2>/dev/null)
+      pause=${MIGRATE_POLL:-3}
+      if [ "$failure" = MISSING ]; then
+        [ $(( $(date +%s) - seen )) -lt "${MIGRATE_RETENTION:-3600}" ] || { TASK_STATUS=MISSING; return 1; }
+        TASK_STATUS=PENDING pause=${MIGRATE_REPLAY_PAUSE:-5}
       fi
-      TASK_STATUS=MISSING; return 1
-    fi
-    [ "$TASK_STATUS" = STOPPED ] && return 0
+      [ "$TASK_STATUS" = STOPPED ] && return 0
+      [ "$container" = STOPPED ] && [[ $TASK_EXIT =~ ^[0-9]+$ ]] && return 0
+      [ "$(date +%s)" -lt "$end" ] || break
+      sleep "$pause"
+    done
   done
   return 1
 }
@@ -932,7 +953,7 @@ previous_template() {
     if [ -n "$given" ]; then params+=("ParameterKey=$key,ParameterValue=$given"); else params+=("ParameterKey=$key,UsePreviousValue=true"); fi
   done
   if call cloudformation update-stack ${role[@]+"${role[@]}"} --stack-name vega-v2-worker --use-previous-template --capabilities CAPABILITY_IAM --parameters "${params[@]}"; then
-    aws cloudformation wait stack-update-complete --stack-name vega-v2-worker
+    wait_stack vega-v2-worker
   elif [ "$AWS_CODE" = ValidationError ] && [[ $AWS_ERROR == *"No updates are to be performed"* ]]; then
     return 0
   else
@@ -1098,7 +1119,7 @@ if [ "$COMPONENTS" = auto ]; then
       --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
       --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
       --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}" \
+      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}" \
       --deploy-grants "$DEPLOY_GRANTS" ${auto_flags[@]+"${auto_flags[@]}"})
     eval "$auto_out"
     if [ "$AUTO_COMPONENT" = none ]; then
@@ -1133,19 +1154,19 @@ fi
 # (including GitHub Actions clearing V2_LIVE_PROVIDER='') and differ from deployed.live_sha.
 # Workstation partial runs that leave all LIVE_* unset preserve deployed stack flags (VI-135-j).
 if [ "$COMPONENTS" != all ]; then
-  if [ -n "${LIVE_PROVIDER+x}" ] || [ -n "${LIVE_EXPOSURE+x}" ] || [ -n "${LIVE_POLL_INTERVAL+x}" ] || [ -n "${LIVE_MAX_RPM+x}" ] || [ -n "${LIVE_DAILY_BUDGET+x}" ] || [ -n "${LIVE_QUOTA_RESERVE+x}" ] || [ -n "${LIVE_STREAM+x}" ]; then
+  if [ -n "${LIVE_PROVIDER+x}" ] || [ -n "${LIVE_EXPOSURE+x}" ] || [ -n "${LIVE_POLL_INTERVAL+x}" ] || [ -n "${LIVE_MAX_RPM+x}" ] || [ -n "${LIVE_DAILY_BUDGET+x}" ] || [ -n "${LIVE_QUOTA_RESERVE+x}" ] || [ -n "${LIVE_STREAM+x}" ] || [ -n "${LIVE_SPARE_SHARE+x}" ]; then
     cand_live_sha=$(python3 infra/aws/deploy_components.py live-digest \
       --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
       --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
       --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}")
+      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}")
     if [ "$STATE_DEPLOYED_LIVE_SHA" = dirty ]; then
       echo "deploy: $COMPONENTS only: a previous live configuration deploy did not finish: run the Deploy with components all; nothing is changed" >&2
       exit 1
     elif [ -n "$STATE_DEPLOYED_LIVE_SHA" ] && [ "$cand_live_sha" != "$STATE_DEPLOYED_LIVE_SHA" ]; then
       echo "deploy: $COMPONENTS only: live configuration differs from deployed.live_sha: run the Deploy with components all; nothing is changed" >&2
       exit 1
-    elif [ -z "$STATE_DEPLOYED_LIVE_SHA" ] && { [ -n "${LIVE_PROVIDER:-}" ] || [ "${LIVE_EXPOSURE:-off}" != off ] || [ -n "${LIVE_POLL_INTERVAL:-}" ] || [ -n "${LIVE_MAX_RPM:-}" ] || [ -n "${LIVE_DAILY_BUDGET:-}" ] || [ -n "${LIVE_QUOTA_RESERVE:-}" ] || [ "${LIVE_STREAM:-auto}" != auto ]; }; then
+    elif [ -z "$STATE_DEPLOYED_LIVE_SHA" ] && { [ -n "${LIVE_PROVIDER:-}" ] || [ "${LIVE_EXPOSURE:-off}" != off ] || [ -n "${LIVE_POLL_INTERVAL:-}" ] || [ -n "${LIVE_MAX_RPM:-}" ] || [ -n "${LIVE_DAILY_BUDGET:-}" ] || [ -n "${LIVE_QUOTA_RESERVE:-}" ] || [ "${LIVE_STREAM:-auto}" != auto ] || [ "${LIVE_SPARE_SHARE:-0}" != 0 ]; }; then
       echo "deploy: $COMPONENTS only: live configuration parameters require a full Deploy (components all); nothing is changed" >&2
       exit 1
     fi
@@ -1541,7 +1562,7 @@ elif [ "$FRESH" = false ] && [ "$STATE_PHASE" != stopped ] && [ "$can_online_tem
     --git-dir "${VEGA_V2_DEPLOY_GIT_DIR:-}" --deployed-all "$PRIOR_DEPLOYED_ALL" --target "$TAG" \
     --prior-sql-sha "$PRIOR_SQL_SHA" --vector "${V2_VECTOR:-}") && eval "$mp_out"
   if [ "$MIGRATE_PLAN" = offline ]; then
-    echo "a pending migration is not marked '-- vega:online' ($MIGRATE_PLAN_REASON): the worker and the backfill stop for it"
+    echo "a pending migration cannot apply while the worker runs ($MIGRATE_PLAN_REASON): the worker and the backfill stop for it"
   else
     # Keep the deployed template, TemplateDigest, and services untouched until online migrations succeed (GH157-g / DEP-8):
     # only TaskImageTag (and already-present Account/Panna switches) change via --use-previous-template. If migrate --online
@@ -1552,7 +1573,7 @@ elif [ "$FRESH" = false ] && [ "$STATE_PHASE" != stopped ] && [ "$can_online_tem
     migrate_task --online
     case "$MIGRATE_CODE" in
       0) STOP=false; echo "migrations applied while the worker and the backfill run" ;;
-      3) echo "a pending migration is not marked '-- vega:online': the worker and the backfill stop for it" ;;
+      3) echo "a pending migration cannot apply while the worker runs (the migrate task's log says which and why): the worker and the backfill stop for it" ;;
       4) echo "deploy: the base holds a migration this image does not know (an older commit than the base): nothing is stopped, nothing applied" >&2; exit 1 ;;
       *) echo "deploy: the online migrations failed (exit $MIGRATE_CODE): the worker and the backfill were never stopped; a migration marked online keeps their code working" >&2; exit 1 ;;
     esac
@@ -1843,7 +1864,7 @@ disable_live_stack() {
     fi
   done
   if call cloudformation update-stack ${role[@]+"${role[@]}"} --stack-name vega-v2-live --use-previous-template --capabilities CAPABILITY_IAM --parameters "${params[@]}"; then
-    aws cloudformation wait stack-update-complete --stack-name vega-v2-live
+    wait_stack vega-v2-live
   elif [ "$AWS_CODE" = ValidationError ] && [[ $AWS_ERROR == *"No updates are to be performed"* ]]; then
     return 0
   else
@@ -1882,10 +1903,47 @@ if [ "$STOP" = true ]; then
 fi
 echo "== 5. Worker: $COUNT task(s); backfill: $BACKFILL task(s); panna schedule: $PANNA_SCHEDULE, on image $IMAGE"
 hold_state
-stack vega-v2-worker worker.yaml --capabilities CAPABILITY_IAM \
-  --parameter-overrides ImageTag="$IMAGE" TaskImageTag="$IMAGE" DesiredCount="$COUNT" BackfillDesiredCount="$BACKFILL" ${panna_sched_target[@]+"${panna_sched_target[@]}"} "${worker[@]}"
-set_state phase=running before= changed=false unsafe=false
+update_worker() {
+  stack vega-v2-worker worker.yaml --capabilities CAPABILITY_IAM \
+    --parameter-overrides ImageTag="$IMAGE" TaskImageTag="$IMAGE" DesiredCount="$COUNT" BackfillDesiredCount="$BACKFILL" ${panna_sched_target[@]+"${panna_sched_target[@]}"} "${worker[@]}"
+}
+# ECS takes some 2 minutes and a half to call the worker replaced, and nothing of steps 6 to 11 reads its stack: they go on
+# meanwhile (docs/audits/2026-12-26/FAILURE_MODES_WORKER_STEP.md). One after the other when the services were stopped, when
+# an earlier run left a change unsettled, on a first install, and for the archive import, whose task this update defines;
+# also when its template changes (another stack may import what it exports) or a count or the schedule does (the alarms of
+# step 10 follow them: they must be true first).
+if [ "$STOP" = false ] && [ "$FRESH" = false ] && [ "$STATE_PHASE" != stopped ] && [ "$STATE_CHANGED" = false ] \
+   && [ "$STATE_UNSAFE" = false ] && [ "${IMPORT_ARCHIVES:-false}" != true ] && [ "$CUR_DIGEST" = "$DIGEST" ] \
+   && [ "$COUNT" = "$CUR_COUNT" ] && [ "$BACKFILL" = "$CUR_BACKFILL" ] \
+   && [ "${PANNA_SCHEDULE:-DISABLED}" = "${CUR_PANNA_SCHEDULE:-DISABLED}" ]; then
+  WORKER_DIR=$(mktemp -d)
+  (
+    trap - EXIT INT TERM HUP
+    rc=0
+    update_worker || rc=$?
+    echo "$rc" >"$WORKER_DIR/rc"
+    exit "$rc"
+  ) >"$WORKER_DIR/out" 2>"$WORKER_DIR/err" &
+  WORKER_PID=$!
+  echo "the worker is replaced in the background: steps 6 to 11 go on"
+else
+  update_worker
+  set_state phase=running before= changed=false unsafe=false
 fi
+fi
+# The end of the worker's update started at step 5, before anything is checked. Failed, the read API and the other stacks
+# are in service all the same: their checks run as after an `api` Deploy, then the run fails.
+join_worker() {
+  local rc=0
+  [ -n "$WORKER_PID" ] || return 0
+  wait "$WORKER_PID" || rc=$?
+  WORKER_PID=
+  cat "$WORKER_DIR/out"
+  cat "$WORKER_DIR/err" >&2
+  rm -rf "$WORKER_DIR"
+  WORKER_DIR=
+  if [ "$rc" = 0 ]; then set_state phase=running before= changed=false unsafe=false; else WORKER_FAILED=true; fi
+}
 deploy_live_stack() {
   local live_zip live_key now_epoch live_expires expires live_image existing_live_image
   local prev_live_provider prev_live_td live_running new_live_td rollover_at pass1_rollover_at
@@ -1964,6 +2022,7 @@ sys.exit(0 if dt >= datetime.now(timezone.utc) + timedelta(seconds=60) else 1)
         "LiveMaxRpm=${LIVE_MAX_RPM:-50}" \
         "LiveDailyBudget=${LIVE_DAILY_BUDGET:-4000}" \
         "LiveQuotaReserve=${LIVE_QUOTA_RESERVE:-3000}" \
+        "LiveSpareShare=${LIVE_SPARE_SHARE:-0}" \
         "LiveStream=${LIVE_STREAM:-auto}"; do
         _k=${_pair%%=*}
         _want=${_pair#*=}
@@ -2025,7 +2084,7 @@ for t in data.get("tasks") or []:
     LiveProvider="${LIVE_PROVIDER:-}" LiveExposure="${LIVE_EXPOSURE:-off}" \
     LivePollInterval="${LIVE_POLL_INTERVAL:-10}" LiveMaxRpm="${LIVE_MAX_RPM:-50}" \
     LiveDailyBudget="${LIVE_DAILY_BUDGET:-4000}" LiveQuotaReserve="${LIVE_QUOTA_RESERVE:-3000}" \
-    LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$pass1_rollover_at"
+    LiveSpareShare="${LIVE_SPARE_SHARE:-0}" LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$pass1_rollover_at"
   if [ -z "${LIVE_PROVIDER:-}" ]; then
     wait_live_ingestor_stopped
   elif [ -n "$prev_live_provider" ]; then
@@ -2293,7 +2352,7 @@ sys.exit(0 if (cur_max > (old_stopped + 65.0) or (now_ep - cur_min) >= 120.0) el
           LiveProvider="${LIVE_PROVIDER:-}" LiveExposure="${LIVE_EXPOSURE:-off}" \
           LivePollInterval="${LIVE_POLL_INTERVAL:-10}" LiveMaxRpm="${LIVE_MAX_RPM:-50}" \
           LiveDailyBudget="${LIVE_DAILY_BUDGET:-4000}" LiveQuotaReserve="${LIVE_QUOTA_RESERVE:-3000}" \
-          LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$rollover_at"
+          LiveSpareShare="${LIVE_SPARE_SHARE:-0}" LiveStream="${LIVE_STREAM:-auto}" LiveRolloverAt="$rollover_at"
         post_pass2_td=$(live_output IngestorTaskDefinition) || { echo "deploy: vega-v2-live output IngestorTaskDefinition could not be read after Pass 2 rollover update" >&2; exit 1; }
         if [ -z "$post_pass2_td" ]; then
           echo "deploy: vega-v2-live output IngestorTaskDefinition is empty after Pass 2 rollover update" >&2
@@ -2304,7 +2363,7 @@ sys.exit(0 if (cur_max > (old_stopped + 65.0) or (now_ep - cur_min) >= 120.0) el
   fi
 }
 deploy_api_pkg_and_waf() {
-  local out_dir=$1 zip local_key waf_mode waf_probes local_acl
+  local out_dir=$1 zip local_key waf_mode waf_probes site_origin local_acl
   echo "== 7. Read API package"
   if zip=$(prebuilt_package api); then
     echo "read API package $(basename "$zip"): reused from CI artifact"
@@ -2327,7 +2386,8 @@ deploy_api_pkg_and_waf() {
     echo "== 7b. Web ACL of the distribution (us-east-1, mode ${WAF_MODE:-kept}, probes ${WAF_PROBES:-kept})"
     waf_mode=(); [ -n "${WAF_MODE:-}" ] && waf_mode=(Mode="$WAF_MODE")
     waf_probes=(); [ -n "${WAF_PROBES:-}" ] && waf_probes=(ProbeRules="$WAF_PROBES")
-    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
+    site_origin=$(ssm_value /vega/v2/site-origins); site_origin=${site_origin%%,*}
+    stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey="$edge" ${site_origin:+SiteOrigin="$site_origin"} ${waf_mode[@]+"${waf_mode[@]}"} ${waf_probes[@]+"${waf_probes[@]}"}
     local_acl=$(aws cloudformation describe-stacks --region us-east-1 --stack-name vega-v2-waf \
       --query "Stacks[0].Outputs[?OutputKey=='WebAclArn'].OutputValue" --output text)
   fi
@@ -2510,8 +2570,14 @@ if [ "$COMPONENTS" = all ] && [ "$ACCOUNT" = on ]; then
   stripe_key=$(ssm_value /vega/v2/stripe-secret-key decrypt)
   stripe_hook=$(ssm_value /vega/v2/stripe-webhook-secret decrypt)
   resend_key=$(ssm_value /vega/v2/resend-api-key decrypt)
+  if [ -n "$resend_key" ]; then
+    [ -n "${GITHUB_ACTIONS:-}" ] && echo "::add-mask::$resend_key"
+    echo "account: sign-in e-mails ready (POST /account/auth-mail)"
+  else
+    echo "account: no SSM parameter /vega/v2/resend-api-key: POST /account/auth-mail answers 503 MAIL_UNAVAILABLE"
+  fi
   if [ -n "$stripe_key" ]; then
-    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook" "$resend_key"
+    [ -n "${GITHUB_ACTIONS:-}" ] && printf '::add-mask::%s\n' "$stripe_key" "$stripe_hook"
     case "$stripe_key" in ?k_test_*) echo "account: payments open in Stripe's test mode" ;; *) echo "account: payments open" ;; esac
   else
     echo "account: no SSM parameter /vega/v2/stripe-secret-key: payments answer 503 PAYMENTS_UNAVAILABLE"
@@ -2582,9 +2648,12 @@ fi
 # Once 11b has seen the release and the services in service, the state records them as deployed, their checks not passed:
 # what is in service stays known whatever 11c and 12 say, and only the three together mark the checks as passed.
 # Tracked in BG_PIDS/BG_TMPDIR so stop_bg_jobs() drains them before lock release on SIGTERM/SIGHUP.
+join_worker
+CHECKED=$COMPONENTS
+if [ "$WORKER_FAILED" = true ]; then CHECKED=api; fi
 release=${key#releases/v2-api/}; release=${release%.zip}
 services_arg=
-if [ "$COMPONENTS" != api ]; then
+if [ "$CHECKED" != api ]; then
   services_arg="vega-v2-worker=$COUNT@$(output vega-v2-worker WorkerTaskDefinition),vega-v2-backfill=$BACKFILL@$(output vega-v2-worker BackfillTaskDefinition)"
 fi
 smoke_dir=$(mktemp -d)
@@ -2592,7 +2661,7 @@ BG_TMPDIR=$smoke_dir
 BG_PIDS=()
 (
   trap - EXIT INT TERM HUP
-  if [ "$COMPONENTS" = api ]; then
+  if [ "$CHECKED" = api ]; then
     node infra/aws/verify-deploy.mjs "$media" --release "$release"
   else
     node infra/aws/verify-deploy.mjs "$media" --release "$release" --services "$services_arg"
@@ -2616,13 +2685,13 @@ rc_11b=0; wait "$pid_11b" || rc_11b=$?
 BG_PIDS=("$pid_11c" "$pid_12")
 if [ "$rc_11b" = 0 ]; then
   published=(deployed.api="$TAG")
-  if [ "$COMPONENTS" != api ]; then
+  if [ "$CHECKED" != api ]; then
     sql_sha=$(python3 infra/aws/deploy_components.py sql-digest)
     live_sha=$(python3 infra/aws/deploy_components.py live-digest \
       --live-provider "${LIVE_PROVIDER:-}" --live-exposure "${LIVE_EXPOSURE:-}" \
       --live-poll-interval "${LIVE_POLL_INTERVAL:-}" --live-max-rpm "${LIVE_MAX_RPM:-}" \
       --live-daily-budget "${LIVE_DAILY_BUDGET:-}" --live-quota-reserve "${LIVE_QUOTA_RESERVE:-}" \
-      --live-stream "${LIVE_STREAM:-}")
+      --live-stream "${LIVE_STREAM:-}" --live-spare-share "${LIVE_SPARE_SHARE:-}")
     published+=(deployed.all="$TAG" deployed.worker="$TAG" deployed.alerts="$TAG" deployed.sql_sha="$sql_sha" deployed.logins_sha="$LOGINS_SHA" deployed.live_sha="$live_sha")
   fi
   set_state "${published[@]}" checks.commit="$TAG" checks.passed=false
@@ -2630,7 +2699,7 @@ fi
 rc_11c=0; wait "$pid_11c" || rc_11c=$?
 rc_12=0; wait "$pid_12" || rc_12=$?
 BG_PIDS=()
-if [ "$COMPONENTS" = api ]; then
+if [ "$CHECKED" = api ]; then
   echo "== 11b. The deployment as served: the read API's release and /api/health"
 else
   echo "== 11b. The deployment as served: the read API's release, /api/health, the worker and the backfill"
@@ -2649,6 +2718,10 @@ failed_checks=
 [ "$rc_11b" != 0 ] && failed_checks=11b
 [ "$rc_11c" != 0 ] && failed_checks="${failed_checks:+$failed_checks and }11c"
 [ "$rc_12" != 0 ] && failed_checks="${failed_checks:+$failed_checks and }12"
+if [ "$WORKER_FAILED" = true ]; then
+  echo "deploy: FAILED the worker's update of step 5 (above): the read API and the other stacks are at $TAG, the worker is not; deploy again once it is understood" >&2
+  if [ -z "$failed_checks" ]; then set_state checks.passed=true; exit 1; fi
+fi
 if [ "$rc_11b" != 0 ]; then
   echo "deploy: FAILED the checks of step $failed_checks above: the stacks are updated, but the release or the services were not seen in service: nothing is recorded as deployed; the run ends without done" >&2
   exit 1

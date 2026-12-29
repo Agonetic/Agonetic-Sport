@@ -2,7 +2,7 @@
 import React, { useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import { normalizeText } from "../services/format.js";
 import {
   outcomes,
@@ -311,6 +311,13 @@ function Solo({
             ])}
           />
         )}
+        {club.deducted > 0 && (
+          <p className="sb-note">
+            {td(pluralKey("comp.hist.pointsDeducted", club.deducted), {
+              count: club.deducted,
+            })}
+          </p>
+        )}
         {club.modelPoints != null && (
           <p className="sb-note">
             {td("league.modelPoints", {
@@ -531,7 +538,7 @@ function Trajectory({ a, b }) {
   const [index, setIndex] = useState(null);
   const svg = useRef(null);
   const paths = useMemo(() => [a, b].filter(Boolean).map(seasonPath), [a, b]);
-  if (!paths[0].length) return null;
+  if (paths.some((path) => !path.length)) return null;
   const last = Math.max(...paths.map((p) => p.length - 1));
   const peak = Math.max(
     ...paths.flat().flatMap((p) => [p.points, b ? 0 : (p.expected ?? 0)]),

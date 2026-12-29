@@ -18,16 +18,13 @@ const ID = {
 const SEASON = /^\d{4}\/\d{4}$/;
 // A season grade as the site gives it: matches of 20 minutes or more (docs/calculs 08 § 5.7).
 const GRADE_MINUTES = 20;
-const BLOCKS = {
-  finishing: "Finition",
-  creation: "Création",
-  progression: "Progression",
-  defence: "Défense",
-  retention: "Conservation",
-  shot_stopping: "Arrêts",
-  aerial: "Jeu aérien",
-  depth: "Appels en profondeur",
-  distribution: "Relance",
+// The phases of play of a level (vega/level.py), named and ordered as on the player's page.
+const PHASES = {
+  creation: "player.family.creation",
+  progression: "player.family.progression",
+  finishing: "player.family.finishing",
+  retention: "player.family.security",
+  defence: "player.family.defending",
 };
 
 export function reportKind(id) {
@@ -153,6 +150,9 @@ export function buildPlayerReport(
   );
   const last = apps.at(-1);
   const p = power?.player || null;
+  const talents = p?.positions?.find(
+    (row) => row.positionKey === p.positionKey,
+  )?.talents;
   const person = profile?.data || {};
   const history = (values?.data?.history || []).filter(
     (v) => num(v.valueEur) != null && v.date,
@@ -212,17 +212,10 @@ export function buildPlayerReport(
           roleRank: p.roleRank ?? p.positionRank ?? null,
           roleCount: p.roleCount ?? p.positionCount ?? null,
           provisional: Boolean(p.provisional),
-          blocks:
-            p.blocks && typeof p.blocks === "object"
-              ? Object.entries(p.blocks)
-                  .filter(([key]) => BLOCKS[key])
-                  .map(([key, b]) => ({
-                    key,
-                    label: BLOCKS[key],
-                    percentile: num(b.percentile),
-                    contribution: num(b.contribution),
-                  }))
-              : [],
+          // His gap to the average player of the position he is ranked in, in standard deviations; a goalkeeper has none.
+          phases: Object.entries(PHASES)
+            .map(([key, label]) => ({ key, label, value: num(talents?.[key]) }))
+            .filter((phase) => phase.value != null),
         }
       : null,
     seasonStats: {
@@ -264,7 +257,7 @@ export function buildPlayerReport(
 // Club -----------------------------------------------------------------------
 
 export function buildClubReport(
-  { id, season, read, clubs, projection, forecasts = {} },
+  { id, season, read, clubs, projection },
   today = new Date(),
 ) {
   const data = read?.data || {};
@@ -372,10 +365,8 @@ export function buildClubReport(
     .slice(0, 3)
     .map((f) => {
       const home = f.home_team?.id === id,
-        forecast =
-          (Object.hasOwn(f, "forecast")
-            ? f.forecast
-            : forecasts[f.id]?.forecast) || null;
+        // The club read gives each match to come its forecast, null without one (GH139).
+        forecast = f.forecast || null;
       const p = (side) =>
         num(forecast?.[side]) == null ? null : round(forecast[side] * 100, 0);
       return {
@@ -680,14 +671,18 @@ const ENTITY = {
   match: (id) => `/api/matches/${id}`,
 };
 
-const quiet = (promise) => promise.catch(() => null);
-
 /** A report, or null (404) for an id of no kind, a season the site does not publish or an entity the
- * API does not know: the season is checked first, then the entity is read, and only then the rest. */
+ * API does not know: the season is checked first, then the entity is read, and only then the rest.
+ * A part that cannot be read is left out, and `missed` is told. */
 export async function loadReport(
   id,
-  { season = null, get = apiGet, today = new Date() } = {},
+  { season = null, get = apiGet, today = new Date(), missed = () => {} } = {},
 ) {
+  const quiet = (promise) =>
+    promise.catch(() => {
+      missed();
+      return null;
+    });
   const kind = reportKind(id);
   if (!kind) return null;
   let s = currentSeason(today);
@@ -723,6 +718,8 @@ export async function loadReport(
         season: s,
         team: id,
         leagues: "all",
+        // The light form of the players' matches: all the report reads, half the weight.
+        detail: "preview",
         include: "appearances",
         limit: "100",
       }),
@@ -734,41 +731,12 @@ export async function loadReport(
     const league = (read.data?.competitions || []).find(
       (c) => !String(c.country || "").startsWith("INT"),
     );
-    // The club read gives each match to come its forecast (null without one); a read before it gives none (GH139).
-    const unread = (read.data?.fixtures || [])
-      .filter(
-        (f) =>
-          f.status === "not_started" &&
-          (f.home_team?.id === id || f.away_team?.id === id),
-      )
-      .sort((a, b) =>
-        String(a.time_utc || a.date).localeCompare(
-          String(b.time_utc || b.date),
-        ),
-      )
-      .slice(0, 3)
-      .filter((f) => !Object.hasOwn(f, "forecast"));
-    const [projection, ...forecasts] = await Promise.all([
-      league
-        ? quiet(
-            get("/api/forecasts/season", { competition: league.id, season: s }),
-          )
-        : null,
-      ...unread.map((f) => quiet(get("/api/forecasts/match", { match: f.id }))),
-    ]);
-    return buildClubReport(
-      {
-        id,
-        season: s,
-        read,
-        clubs,
-        projection,
-        forecasts: Object.fromEntries(
-          unread.map((f, i) => [f.id, forecasts[i]]).filter(([, f]) => f),
-        ),
-      },
-      today,
-    );
+    const projection = league
+      ? await quiet(
+          get("/api/forecasts/season", { competition: league.id, season: s }),
+        )
+      : null;
+    return buildClubReport({ id, season: s, read, clubs, projection }, today);
   }
   const [stats, grades, live] = await Promise.all([
     quiet(get(`/api/matches/${id}/stats`)),
@@ -782,4 +750,42 @@ export async function loadReport(
     { id, match: entity, stats, grades, live, forecast },
     today,
   );
+}
+
+/** The report as the page and its six images share it: the page always has it made (`fresh`), and it is kept a minute in this
+ * process for the images, where each used to read the whole of it again. Only a whole report is kept: a 404, a failure or a
+ * report without one of its parts is asked again. Whoever was waiting for a read that fails makes their own, unless it
+ * already waited for the API's time-out (FAILURE_MODES_REPORT.md, RS-1 to RS-6). */
+const KEPT_MS = 60_000,
+  KEPT_MOST = 30;
+const kept = new Map();
+export async function sharedReport(
+  id,
+  { season = null, fresh = false, now = Date.now, load = loadReport } = {},
+) {
+  const key = `${id} ${season || ""}`,
+    held = kept.get(key);
+  if (!fresh && held && now() - held.at < KEPT_MS) {
+    try {
+      return await held.report;
+    } catch (error) {
+      if (error?.name === "TimeoutError") throw error;
+      return load(id, { season });
+    }
+  }
+  let whole = true;
+  const missed = () => {
+    whole = false;
+  };
+  const entry = { at: now(), report: load(id, { season, missed }) },
+    forget = () => {
+      if (kept.get(key) === entry) kept.delete(key);
+    };
+  kept.delete(key);
+  if (kept.size >= KEPT_MOST) kept.delete(kept.keys().next().value);
+  kept.set(key, entry);
+  entry.report.then((report) => {
+    if (!report || !whole) forget();
+  }, forget);
+  return entry.report;
 }

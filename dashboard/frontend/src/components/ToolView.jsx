@@ -32,11 +32,23 @@ export const ToolStyles = () => (
   />
 );
 
-export default function ToolView({ name, nav, children }) {
+/** What a tool concludes: the moment it speaks of (`when`), the answer in a few words, then what it rests on. */
+export const Verdict = ({ when, title, tools, children }) => (
+  <div className="tool-verdict" role="status">
+    <div>
+      {when && <small>{when}</small>}
+      <strong>{title}</strong>
+      <p>{children}</p>
+    </div>
+    {tools}
+  </div>
+);
+
+export default function ToolView({ name, nav, teams, children }) {
   const { t } = useI18n();
   const { tl, ready, failed, retry } = useTools();
   return (
-    <Analysis data-tool={name}>
+    <Analysis data-tool={name} teams={teams}>
       <ToolStyles />
       {nav}
       {ready ? (

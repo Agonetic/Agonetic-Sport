@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
 import { context, counting, get, skip } from "./context.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { networkBody } from "../src/match-families.mjs";
@@ -60,12 +59,6 @@ test("the line-ups, each player with his photo", { skip }, async () => {
   assert.ok(lineups.home.starters.some((p) => p.image_url), "a starter has a photo");
   // In the provider's order, the photo last.
   assert.deepEqual(Object.keys(lineups.home.starters[0]).at(-1), "image_url");
-  // A client holding the former body (same match revision, no photos) does not get a 304 for it.
-  const [{ revision }] = await context.reader.read("SELECT revision FROM api.fixtures WHERE match_id=api.internal_id('match',$1)", ["m_08LEIz"]);
-  const former = `W/"match-v1-${createHash("sha256").update(`${BASE}/lineups||${revision}`).digest("hex")}"`;
-  const { response } = await get(BASE + "/lineups", { "if-none-match": former });
-  assert.equal(response.status, 200);
-  assert.notEqual(response.headers.get("etag"), former);
 });
 
 test("team statistics: groups, labels and display strings of every period", { skip }, async () => {
@@ -294,6 +287,9 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
              ($1,$2,5,$4,36,2,45,2,null,20,7,1,'{}'),
              ($1,$2,6,$4,37,2,45,4,null,null,17,1,'{"33":"card"}'),
              ($1,$2,7,$4,38,5,121,4,91,50,16,1,'{}')`, [...key, f.home_internal_id, f.away_internal_id]);
+    // Who did it, by the id his page has (283): two players of a match can bear one name.
+    const { rows: [who] } = await admin.query(`UPDATE core.match_actions SET player_id=(SELECT min(player_id) FROM core.lineup_players WHERE season_id=$1 AND match_id=$2)
+      WHERE season_id=$1 AND match_id=$2 AND ordinal=1 RETURNING api.public_id('player', player_id) AS id`, key);
     const xmin = async () => (await admin.query("SELECT xmin::text FROM core.match_actions WHERE season_id=$1::smallint AND match_id=$2 ORDER BY ordinal", key)).rows;
     const before = await xmin();
     const statements = [];
@@ -305,6 +301,8 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
     assert.equal(res.status, 200);
     const { data } = await res.json();
     assert.deepEqual(data.actions.map(a => [a.kind,a.chain]), [["recovery",1],["pass",1],["shot",1],["shot",1],["intercept",2]]);
+    assert.match(who.id, /^p_/);
+    assert.deepEqual(data.actions.map(a => a.player), [undefined, who.id, undefined, undefined, undefined]);
     assert.equal(data.actions[2].id, "3000000033");
     assert.equal(data.actions[2].onTarget, false);
     assert.equal(data.actions[3].goal, true);

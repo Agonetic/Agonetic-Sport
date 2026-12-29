@@ -382,7 +382,8 @@ def reconcile(state, calendar):
             raise ValueError("ambiguous completed match")
         verified[mid] = m["id"]
     history = [c for c in state["history"] if c["match"]["match_id"] in verified]
-    digest = sha256(encode([verified, sorted(missing)])).hexdigest()
+    # The models only read verified results. A match still missing must not repeat their work.
+    digest = sha256(encode(verified)).hexdigest()
     return dict(
         state,
         history=history,
@@ -408,25 +409,3 @@ def recent(records, team, day):
             )
         )
     return sorted(samples, key=lambda r: (r["day"], r["fixture_id"]), reverse=True)[:5]
-
-
-def trial_due(now, rows, *, live=False):
-    """Use the existing two-minute timer and stop after the final settlement check."""
-    close = datetime.fromisoformat("2026-12-23T09:00:00Z")
-    if (
-        not datetime.fromisoformat("2026-12-15T21:00:00Z")
-        <= now
-        < close + timedelta(minutes=12)
-    ):
-        return False
-    return (
-        live
-        or now >= close
-        or now.minute % 30 < 2
-        or any(
-            -4200
-            <= (now - datetime.fromisoformat(r["kickoff"])).total_seconds()
-            <= 10800
-            for r in rows
-        )
-    )

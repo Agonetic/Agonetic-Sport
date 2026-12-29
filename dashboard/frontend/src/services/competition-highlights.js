@@ -57,7 +57,10 @@ export function competitionHighlights(matches, now = Date.now(), limit = 4) {
   const recent = orderCompetitionMatches(unique, { status: "finished" })
     .filter(hasScore)
     .slice(0, limit);
-  const upcoming = orderCompetitionMatches(unique, { status: "not_started" })
+  const upcoming = orderCompetitionMatches(unique, {
+    status: "not_started",
+    now,
+  })
     .filter((match) => {
       const kickoff = highlightKickoff(match);
       if (kickoff !== null) return kickoff > now;
@@ -67,7 +70,6 @@ export function competitionHighlights(matches, now = Date.now(), limit = 4) {
   return { recent, upcoming };
 }
 
-/** Number of whole result rows that fit beside the standings on wide screens. */
 /** How many result rows fit under the column's other cards beside the table (may be below 2). */
 export function recentResultRoom({
   standingsHeight,
@@ -103,27 +105,9 @@ export function recentResultCapacity({ max = 20, ...sizes }) {
 }
 
 /**
- * The next matches to show beside a short table: one fewer while two results do not fit
- * under them (down to one), one more back when an upcoming row's room is free again.
- */
-export function nextUpcomingLimit({
-  limit,
-  room,
-  upcomingRow,
-  resultRow,
-  most = 4,
-}) {
-  if (room === null || !(upcomingRow > 0) || !(resultRow > 0)) return limit;
-  if (room < 2 && limit > 1) return limit - 1;
-  if (limit < most && room >= 2 + Math.ceil(upcomingRow / resultRow))
-    return limit + 1;
-  return limit;
-}
-
-/**
  * The next matches to show beside the table, from the sizes alone: the most (up to four) that still leave room for
- * two results. Worked out in one go, so the column ends the same way whatever it showed before (the step by step
- * {@link nextUpcomingLimit} could stop at 1 + 3 or 2 + 2 on the same page, 27 Nov 2026). Null without a next row.
+ * two results. Worked out in one go, so the column ends the same way whatever it showed before (one step at a time, it
+ * could stop at 1 + 3 or 2 + 2 on the same page, 27 Nov 2026). Null without a next row.
  */
 export function upcomingLimitFor({
   sizes,

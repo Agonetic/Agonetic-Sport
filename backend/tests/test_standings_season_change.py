@@ -204,7 +204,7 @@ class SeasonChangeBase(unittest.TestCase):
 
 
 class ConferenceTest(SeasonChangeBase):
-    def test_a1_a_new_season_opens_on_its_two_conferences(self):
+    def test_a2_the_figures_are_sportscore_s_and_the_rank_the_conference_s(self):
         self.sprint()
         self.assertEqual(self.read(self.single(), OPENING), (30, 0))
         self.assertConferences(self.stored())
@@ -212,10 +212,6 @@ class ConferenceTest(SeasonChangeBase):
         self.assertEqual({(row[0], row[1]) for row in served}, {("sportscore", "East"), ("sportscore", "West")})
         self.assertEqual([row[2] for row in served if row[1] == "East"], list(range(1, 16)))
         self.assertEqual({row[4] for row in served}, {0})
-
-    def test_a2_the_figures_are_sportscore_s_and_the_rank_the_conference_s(self):
-        self.sprint()
-        self.read(self.single(), OPENING)
         self.play(NEW, KICKOFF + timedelta(days=20))
         body = self.single()
         self.read(body, KICKOFF + timedelta(days=20))
@@ -587,7 +583,7 @@ class MediaLoopTest(unittest.TestCase):
         worker_mod.media_loop(fake, stop=stop, media_every=300, sleep=lambda _s: now.__setitem__(0, now[0] + 400), clock=lambda: now[0])
         self.assertIn("standings", calls)
         self.assertLess(calls.index("standings"), calls.index("highlights"), "the tables do not wait for the videos")
-        bare = worker_mod.Worker(types.SimpleNamespace(conn=None), None, source_get=None)
+        bare = worker_mod.Worker(types.SimpleNamespace(conn=types.SimpleNamespace(execute=lambda sql: types.SimpleNamespace(fetchall=list))), None, source_get=None)
         self.assertEqual(bare.official_standings(), {})
 
 

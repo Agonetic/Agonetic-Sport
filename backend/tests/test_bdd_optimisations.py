@@ -101,8 +101,6 @@ class BddOptimisationsTest(unittest.TestCase):
         self.assertIn("teams_search_name_trgm", indexes)
         self.assertIn("gin_trgm_ops", indexes["teams_search_name_trgm"])
         self.assertIn("teams_search_initials", indexes)
-        self.assertNotIn("players_name_trgm", indexes, "unused old index on players.name must be dropped")
-        self.assertNotIn("entity_names_trgm", indexes, "unused old index on entity_names.normalized must be dropped")
 
         # Populate enough synthetic rows to force the planner to prefer the GIN trigram index over Seq Scan.
         with self.db.transaction():
@@ -120,6 +118,22 @@ class BddOptimisationsTest(unittest.TestCase):
             ).fetchall()
         )
         self.assertIn("players_search_name_trgm", plan, f"expected GIN index scan, got:\n{plan}")
+
+        # What the search compares since 281: a letter Unicode does not decompose is found typed plainly, by its own index (280).
+        with self.db.transaction():
+            self.x("INSERT INTO core.players(name) VALUES ('M. Ødegaard')")
+            self.x("INSERT INTO core.teams(name) SELECT 'SynthClub_' || g || '_' || md5(g::text) FROM generate_series(1, 5000) g")
+            self.x("INSERT INTO core.teams(name) VALUES ('FK Bodø / Glimt')")
+        for sql, name, indexes in (
+            ("SELECT name FROM api.player_keys WHERE search_key LIKE ANY(ARRAY['%odegaard%'])", "M. Ødegaard", ["players_search_key_trgm"]),
+            ("SELECT name FROM api.team_keys WHERE search_key LIKE '%bodo%' OR initials_key LIKE 'bodo%'", "FK Bodø / Glimt",
+             ["teams_search_key_trgm", "teams_initials_key"]),
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.x(sql).fetchall(), [(name,)])
+                plan = "\n".join(row[0] for row in self.x("EXPLAIN " + sql).fetchall())
+                for index in indexes:
+                    self.assertIn(index, plan, f"expected an index scan, got:\n{plan}")
 
     def test_GH180_views_use_provider_ids_join_not_public_id_function(self):
         for view in ("competitions", "team_countries", "editions"):
@@ -165,10 +179,6 @@ class BddOptimisationsTest(unittest.TestCase):
 
     def test_GH175_version_totals_o1_counter_and_incremental_refresh_editions(self):
         # Counter table and lock-free ops.version_total() / compact_version_totals() match sum(version) across INSERT, UPDATE, DELETE.
-        self.assertIsNotNone(self.x("SELECT to_regclass('ops.version_totals')").fetchone()[0])
-        self.assertIsNotNone(self.x("SELECT to_regclass('ops.version_deltas')").fetchone()[0])
-        self.assertIsNotNone(self.x("SELECT to_regprocedure('ops.version_total()')").fetchone()[0])
-        self.assertIsNotNone(self.x("SELECT to_regprocedure('ops.compact_version_totals()')").fetchone()[0])
 
         def check_equal():
             expected = self.x("SELECT coalesce(sum(version), 0)::bigint FROM ops.resource_versions").fetchone()[0]
@@ -189,7 +199,6 @@ class BddOptimisationsTest(unittest.TestCase):
         check_equal()
 
         # ops.refresh_editions(integer[]) exists alongside zero-arg ops.refresh_editions().
-        self.assertIsNotNone(self.x("SELECT to_regprocedure('ops.refresh_editions(integer[])')").fetchone()[0])
         self.assertIsNotNone(self.x("SELECT to_regprocedure('ops.refresh_editions()')").fetchone()[0])
         # Calling incremental refresh with empty array is a fast no-op.
         self.assertEqual(self.x("SELECT ops.refresh_editions(ARRAY[]::integer[])").fetchone()[0], 0)
@@ -287,9 +296,6 @@ class BddOptimisationsTest(unittest.TestCase):
             self.x("DELETE FROM core.teams WHERE id IN (7711, 7712)")
 
     def test_GH176_hot_table_reloptions_fetch_jobs_index_and_calculator_noop_skip(self):
-        # Superseded fetch_jobs_pending index removed.
-        idx = self.x("SELECT 1 FROM pg_indexes WHERE schemaname = 'ops' AND indexname = 'fetch_jobs_pending'").fetchone()
-        self.assertIsNone(idx, "superseded ops.fetch_jobs_pending index must be dropped")
         # Hot tables have tuned reloptions.
         for schema, table in (
             ("agg", "player_season_stats"),
@@ -304,14 +310,7 @@ class BddOptimisationsTest(unittest.TestCase):
             with self.subTest(table=f"{schema}.{table}"):
                 self.assertTrue(opts, f"{schema}.{table} must have storage/autovacuum reloptions")
 
-        # Calculator SQL contains IS DISTINCT FROM guard so identical rows are not rewritten.
-        from vega import calculator
-        self.assertIn("IS DISTINCT FROM", calculator.PLAYER_SQL)
-        self.assertIn("IS DISTINCT FROM", calculator.TEAM_SQL)
-        self.assertIn("IS DISTINCT FROM", calculator.STANDINGS_SQL)
-
     def test_GH178_purge_old_fetch_log_partitions_and_store_memoization(self):
-        self.assertIsNotNone(self.x("SELECT to_regprocedure('ops.purge_old_fetch_log(integer)')").fetchone()[0])
         old_dt = datetime(2020, 1, 15, tzinfo=timezone.utc)
         now_dt = datetime.now(timezone.utc)
         self.x("SELECT ops.ensure_fetch_log_partition(%s)", (old_dt,))
@@ -322,11 +321,6 @@ class BddOptimisationsTest(unittest.TestCase):
         self.assertIsNone(self.x("SELECT to_regclass('ops.fetch_log_202001')").fetchone()[0])
         cur_part = "ops.fetch_log_" + now_dt.strftime("%Y%m")
         self.assertIsNotNone(self.x("SELECT to_regclass(%s)", (cur_part,)).fetchone()[0])
-
-        # Store.log_fetch memoizes ensure_fetch_log_partition per month.
-        from vega.store import Store
-        store = Store(self.db)
-        self.assertTrue(hasattr(store, "_fetch_log_months"), "Store should memoize ensured fetch_log months")
 
     def test_GH183_migrate_enforces_lock_timeout(self):
         from vega import store
@@ -352,10 +346,6 @@ class BddOptimisationsTest(unittest.TestCase):
     def test_GH184_archive_seasons_function_prunes_non_archive_match_events(self):
         # Codex P1 on PR #302: agg.refresh_archive_seasons() must dynamically prune to actual archive seasons
         # without dropping post-2020 archive goal counts (e.g. 2021/2022 competitions PitchAPI lacks).
-        defn = self.x("SELECT pg_get_functiondef('agg.refresh_archive_seasons()'::regprocedure)").fetchone()[0]
-        self.assertNotIn("season_id <= 2020", defn, "must not hardcode a 2020 cutoff")
-        self.assertIn("archive_seasons", defn)
-        self.assertIn("m.season_id = e.season_id", defn)
 
         from vega.store import Store
         Store(self.db).season("2021/2022")

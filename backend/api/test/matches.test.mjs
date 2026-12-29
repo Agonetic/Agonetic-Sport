@@ -2,6 +2,9 @@
 // main) on the seed of test/seed.py.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import net from "node:net";
+import pg from "pg";
+import { createReader } from "../src/db.mjs";
 import { context, get, skip } from "./context.mjs";
 
 const fixtures = "/api/fixtures?league=l_3FJFUl&season=2025/2026";
@@ -73,6 +76,65 @@ test("fixtures: a search by text runs under 3 s; the session keeps its 8 s", { s
   assert.deepEqual(ids((await get(fixtures + "&q=Racing")).body), ["m_aaaaa1", "m_aaaaa4", "m_aaaaa6"]);
 });
 
+// A statement's planner settings travel with it (docs/audits/2026-12-25/FAILURE_MODES_CALENDAR_PLANS.md, CP3 to CP5).
+/** A reader of one connection whose wire can keep the base's answers until the reader has sent `last`. */
+async function wired(t, options) {
+  const { hostname, port } = new URL(process.env.VEGA_V2_API_NODE_TEST_DSN);
+  const wire = { last: null, sockets: [] };
+  const server = net.createServer((client) => {
+    const base = net.connect(Number(port), hostname);
+    const kept = [];
+    client.on("data", (chunk) => {
+      base.write(chunk);
+      if (wire.last && chunk.includes(wire.last)) {
+        wire.last = null;
+        client.write(Buffer.concat(kept.splice(0)));
+      }
+    });
+    base.on("data", (chunk) => (wire.last ? kept.push(chunk) : client.write(chunk)));
+    for (const [a, b] of [[client, base], [base, client]]) a.on("close", () => b.destroy()).on("error", () => {});
+    wire.sockets.push(client);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const dsn = new URL(process.env.VEGA_V2_API_NODE_TEST_DSN);
+  Object.assign(dsn, { hostname: "127.0.0.1", port: String(server.address().port) });
+  const reader = createReader(dsn.toString(), { max: 1, role: "vega_read", ...options });
+  t.after(async () => {
+    for (const socket of wire.sockets) socket.destroy();
+    await reader.end().catch(() => {});
+    server.close();
+  });
+  return { reader, wire };
+}
+const LIMITS = "SELECT current_setting('join_collapse_limit') AS joins, current_setting('statement_timeout') AS timeout, pg_backend_pid() AS pid";
+
+test("CP3: a statement, its settings and its transaction are one round trip to the base", { skip }, async (t) => {
+  const { reader, wire } = await wired(t);
+  const [{ pid, ...before }] = await reader.read(LIMITS);
+  assert.deepEqual(before, { joins: "8", timeout: "8s" });
+  for (const plan of [["writtenJoins"], ["searchTimeout"], ["groupedReads", "sortMemory"]]) {
+    // Nothing comes back until the COMMIT has left: a reader that waits for one answer before the next request never gets any.
+    wire.last = "COMMIT";
+    const late = new Promise((resolve) => setTimeout(resolve, 3000, "waited for an answer before sending the rest").unref());
+    const rows = await Promise.race([reader.read(LIMITS, [], { plan }), late]);
+    assert.deepEqual(rows, [{ joins: plan[0] === "writtenJoins" ? "1" : "8", timeout: plan[0] === "searchTimeout" ? "3s" : "8s", pid }], plan.join());
+  }
+  assert.deepEqual(await reader.read(LIMITS), [{ ...before, pid }], "CP4: gone with their statement");
+});
+
+test("CP5: a refused statement says why, and leaves its connection usable; a lost one is asked again", { skip }, async (t) => {
+  const { reader, wire } = await wired(t, { timeoutMs: 400 });
+  const [{ pid }] = await reader.read(LIMITS);
+  await assert.rejects(reader.read("SELECT 1/$1::int AS n", [0], { plan: ["writtenJoins"] }), { code: "22012" });
+  await assert.rejects(reader.read("SELECT pg_sleep(5)", [], { plan: ["writtenJoins"] }), { code: "57014" });
+  assert.deepEqual(await reader.read(LIMITS), [{ joins: "8", timeout: "400ms", pid }], "the same connection, out of its transaction");
+  const held = reader.read("SELECT pg_sleep(0.3)::text AS nap, pg_backend_pid() AS pid", [], { plan: ["writtenJoins"] });
+  setTimeout(() => wire.sockets[0].destroy(), 100);
+  const [again] = await held;
+  assert.notEqual(again.pid, pid);
+  assert.equal(wire.sockets.length, 2);
+});
+
 test("fixtures: invalid filters", { skip }, async () => {
   for (const bad of ["&status=live", "&order=up", "&from=2025-02-30", "&limit=0", "&limit=101", "&cursor=@@", "&x=1"])
     assert.equal((await get(fixtures + bad)).response.status, 400, bad);
@@ -126,6 +188,47 @@ test("match summary of an upcoming match, and unknown ids", { skip }, async () =
   assert.deepEqual([body.data.match.shots, body.data.match.stats, body.data.match.leadingPlayers], [[], [], []]);
   assert.equal((await get("/api/matches/m_zzzzzz/summary")).response.status, 404);
   assert.equal((await get("/api/matches/m_aaaaa1/summary?x=1")).response.status, 400);
+});
+
+// The end of a match: its result reaches the base before its events and its statistics, each family on its own.
+//  - a summary read in between, kept two minutes and served up to ten more -> 15 s, until the last of the two is there;
+//  - a small league that never has them, asked every 15 s for ever -> six hours after the kick-off, a finished match's times;
+//  - a family's 404 read in between, kept its minute and given to the page that has just been told it is there -> 15 s;
+//  - a match to come without any detail, never kept -> 15 s; the same during the match -> still never kept.
+test("a match just finished is kept 15 s at the edge until its events and its statistics are there", { skip }, async (t) => {
+  const { createHandler } = await import("../src/handler.mjs");
+  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  const covered = (events, stats) => owner.query("UPDATE core.match_coverage SET events=$1, team_stats=$2 WHERE match_id=2", [events, stats]);
+  const [before] = (await owner.query("SELECT events,team_stats FROM core.match_coverage WHERE match_id=2")).rows;
+  t.after(async () => {
+    await covered(before.events, before.team_stats);
+    await owner.query("UPDATE core.matches SET status='not_started' WHERE id=6");
+    await owner.end();
+  });
+  const kickoff = Date.parse("2025-09-02T19:00:00Z");
+  /** s-maxage of the GET, the HEAD and the 304 of a path, `hours` after the match's kick-off: one value, or a list to see. */
+  const kept = async (path, hours) => {
+    const handle = createHandler({ read: context.reader.read, clock: () => kickoff + hours * 3600_000 });
+    const ask = (init) => handle(new Request("https://api.test" + path, init));
+    const got = await ask();
+    const all = [got, await ask({ method: "HEAD" })];
+    if (got.status === 200) all.push(await ask({ headers: { "if-none-match": got.headers.get("etag") } }));
+    const says = [...new Set(all.map((r) => r.headers.get("cache-control").match(/s-maxage=(\d+)|no-store/)))].map((m) => Number(m[1]) || m[0]);
+    return new Set(says).size === 1 ? says[0] : says;
+  };
+  const summary = "/api/matches/m_aaaaa2/summary";
+  for (const [events, stats, soon] of [["pending", "pending", 15], ["ok", "pending", 15], ["pending", "ok", 15], ["ok", "ok", 120]]) {
+    await covered(events, stats);
+    assert.equal(await kept(summary, 2), soon, `events ${events}, statistics ${stats}`);
+    assert.equal(await kept("/api/matches/m_aaaaa2/stats", 2), stats === "ok" ? 120 : 15);
+  }
+  await covered("unavailable", "unavailable");
+  assert.deepEqual([await kept(summary, 5.9), await kept(summary, 6.1), await kept(summary, 49)], [15, 120, 3600]);
+  assert.deepEqual([await kept("/api/matches/m_aaaaa2/events", 5.9), await kept("/api/matches/m_aaaaa2/events", 6.1)], [15, 60]);
+  assert.equal(await kept("/api/matches/m_aaaaa6/summary", 2), 15, "a match to come without any detail");
+  await owner.query("UPDATE core.matches SET status='in_play' WHERE id=6");
+  assert.equal(await kept("/api/matches/m_aaaaa6/summary", 2), "no-store", "the same, during it");
 });
 
 // Every competition's lists show the forecast of each match to come (VI-19, 17 Nov 2026): /api/fixtures gives it,

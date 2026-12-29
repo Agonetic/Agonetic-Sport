@@ -19,11 +19,12 @@
 - **Decisions applied:** no Parquet file is ever downloaded into, stored in or fetched by AWS (no S3, no task storage,
   no byte copy in RDS); every eligible record keeps every column, typed; one as-of date per run; physically identical
   content is stored once and its names kept; nothing of the football schemas changes.
-- **Tests:** `backend/tests/test_panna.py` (the CLI against a loopback upstream, a disposable PostgreSQL 18 and a TCP
-  relay; the migrate task and the rollback in GH278-ah/al), `backend/tests/test_panna_infra.py` (the templates, the
-  image, `secrets.sh` run against a stand-in `aws`), `backend/tests/test_panna_deploy.py` (the real `deploy.sh` with
-  the switch), and for S1 `backend/tests/test_panna_s1.py` (the real Pitch writer, migrate task, CLI and
-  PostgreSQL 18). Real-file controls are evidence runs, not tests.
+- **Tests:** `backend/tests/test_panna_schema.py` (the migrate task, the rollback, the roles' rights and the governed
+  half-time pair: GH278-ah, ai, al, S1-d, S1-p, S1-r), `backend/tests/test_panna_infra.py` (the templates, the image,
+  `secrets.sh` run against a stand-in `aws`) and `backend/tests/test_panna_deploy.py` (the real `deploy.sh` with the
+  switch). Every other case described the loader, which left the repository on 27 December 2026 with
+  `backend/tests/test_panna.py` and `test_panna_s1.py` ([README.md](README.md)); they stay here as the record of how the
+  stored rows were written.
 
 ## 0. Terms
 
@@ -290,9 +291,8 @@ sources are not part of S1.
   the versions once. Otherwise the application is only marked `reverted`. *(review)* What is restored is the cells as
   they were when this selection began, never an earlier selection's capture; nothing changes when they already hold
   it. The request's reviewer is in the command's output line (no column of the approved tables holds it).
-- **Purge and restore.** A scope purge removes a match's selection (by cascade) and its keys, and keeps the
-  observations and the batch. `open_matchday_restore` counts `core.match_score_selections` among a match's
-  dependencies, and has reviewed 185 and 186.
+- **Purge.** A scope purge removes a match's selection (by cascade) and its keys, and keeps the
+  observations and the batch.
 - **Migrations.**
   - `185_core_provider_opta.sql` adds `opta` alone.
   - `186_match_score_observations.sql` adds the three core tables, the three functions and the revocations; both are
@@ -325,7 +325,7 @@ sources are not part of S1.
 | GH278.S1-n | Revert while owner; re-apply; revert of a superseded application; *(review)* a revert in a cycle that began on cells already holding the pair, after an earlier cycle's capture | selection removed, captured cells restored, `revision` + 1, `reverted`, the line names its reviewer; published again; only marked `reverted`; the cells stay as that cycle found them |
 | GH278.S1-o | `Store.save_matches` and an application at once on the same match; an application whose COMMIT answer is lost | no deadlock, both commit, cells 1–1; the retry changes nothing more (one revision) |
 | GH278.S1-p | Privileges (GH278-ai amended) | as GH278-ai |
-| GH278.S1-q | A scope purge of a match holding a selection, as `vega_collect`; the restore's inventory | the match, its selection and keys removed, observations and batch kept; `open_matchday_restore` accepts the inventory and has reviewed 185, 186 |
+| GH278.S1-q | A scope purge of a match holding a selection, as `vega_collect` | the match, its selection and keys removed, observations and batch kept |
 | GH278.S1-r | `ROLLBACK.sql` after an application (GH278-al amended); *(review)* on a base without the schema `core`, the roles existing | as GH278-al; no error |
 | GH278.S1-s | The migrations: without the switch; with it; on a base holding H1 rows; `pilot apply` on a base the login reaches without 004 (added on 28 Nov after the first green run, before its test). *(Amended with section 9, after its code: the loader now needs 005, so the base before 004 holds 001–003 and 005, which does not depend on 004; 004 then applies alone, total 5)* | 185 and 186 applied, the panna files not; then 004 too; H1's rows, segments, manifests and scope unchanged; the pilot refused before any write (`SCHEMA_VERSION` naming `004_panna_canonical.sql`, exit 1), no receipt |
 | GH278.S1-t | Everything `pilot` prints | ids, codes, digests, counts and the pair; no password or credential URL |

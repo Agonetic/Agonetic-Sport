@@ -11,6 +11,7 @@ import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 import useActorRead from "../hooks/useActorRead.js";
 import { useResource } from "../services/resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import {
   actorReadParams,
   currentPlayerSeason,
@@ -195,6 +196,7 @@ export function usePlayerScoutData({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     historyReady,
+    { publication: generation },
   );
   const nation = useMemo(
     () => selection(history.value, td, t, lang, locale),
@@ -248,6 +250,7 @@ export function usePlayerScoutData({
     ({ signal }) =>
       loadPlayerHalfMinutes(f.client, missing, id, timeTeam.id, signal),
     canRecover,
+    { publication: generation },
   );
   const time =
     canRecover && halfMinutes.value?.size
@@ -312,17 +315,35 @@ export function usePlayerScoutData({
       ),
     timeFact,
   ];
+  // The page's HTML knows that he played for a nation, not yet which: his pill and his figure keep their place until the
+  // history says.
+  const ready = useResourceBootstrap()?.entityReady;
+  const nationAwaited = Boolean(
+    ready?.nation && ready.id === id && !history.value && !history.error,
+  );
   const injuries = usePlayerInjuries(id);
   const absent = injuries.value
     ? availability(injuryRows(injuries.value))
     : null;
-  if (nation) facts.splice(Math.min(4, facts.length), 0, nation);
+  if (nation || nationAwaited)
+    facts.splice(
+      Math.min(4, facts.length),
+      0,
+      nation || {
+        termLabel: "Sélection",
+        label: "Sélection",
+        displayLabel: td("player.bio.selection"),
+        value: "—",
+        note: <Skeleton kind="inline" />,
+      },
+    );
   const role = profile?.role;
   const league = mainCompetition(profile, season);
   const positions = heldPositions(profile, td, t);
   return {
     facts,
     nation,
+    nationAwaited,
     role,
     league,
     positions,
@@ -361,7 +382,7 @@ export default function PlayerScoutRail({
   const { t, td, lang } = useI18n();
   // On a phone the head opens on the identity and the actions; the facts fold.
   const more = usePhoneFold();
-  const { facts = [], nation, role, league } = data || {};
+  const { facts = [], nation, nationAwaited, role, league } = data || {};
   const nationLabel = nation
     ? localizeCountry(nationalTeamName(nation.team, nation.season), lang)
     : null;
@@ -405,6 +426,11 @@ export default function PlayerScoutRail({
               </p>
             )}
             <div className={s.chips}>
+              {nationAwaited && (
+                <span className={s.chip} aria-hidden="true">
+                  <span className="skeleton-line" style={{ width: 68 }} />
+                </span>
+              )}
               {nation &&
                 (nation.teamId ? (
                   <Link
@@ -662,7 +688,7 @@ export function PlayerScoutStrip({
     goals != null && {
       termLabel: "Buts · PD",
       label: td("player.rail.goalsAssists"),
-      value: `${formatLocalizedNumber(goals, 0, locale)} · ${formatLocalizedNumber(assists ?? 0, 0, locale)}`,
+      value: `${formatLocalizedNumber(goals, 0, locale)} · ${formatLocalizedNumber(assists, 0, locale)}`,
     },
     vega?.value != null && {
       termLabel: "Score Agonetic",

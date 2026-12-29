@@ -165,8 +165,8 @@ node --test tests/*.test.mjs
 Le site se déploie seul à chaque poussée sur `main`. Le backend se déploie par le workflow **Deploy** (GitHub Actions) ou depuis un poste :
 
 ```sh
-aws login --profile statarena
-AWS_PROFILE=statarena bash infra/aws/deploy.sh
+aws login --profile agonetic
+AWS_PROFILE=agonetic bash infra/aws/deploy.sh
 ```
 
 Le script déploie le commit courant : migrations, worker, rattrapage, API de lecture. La collecte s'interrompt une dizaine de minutes pendant un déploiement.

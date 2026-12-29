@@ -97,11 +97,6 @@ export default function ApiImage({
     let url;
     Promise.resolve()
       .then(() => {
-        const direct = safeResolvedMedia(src);
-        if (direct) {
-          url = direct;
-          return () => {};
-        }
         url = apiUrl(src);
         if (
           new URL(url, "https://statarena.invalid").pathname !== "/api/assets"
@@ -146,7 +141,7 @@ export default function ApiImage({
       ref={ref}
       src={directUrl || undefined}
       loading={priority || visible ? "eager" : loading}
-      fetchPriority={priority ? "high" : undefined}
+      fetchPriority={priority === "low" ? "low" : priority ? "high" : undefined}
       decoding="async"
       onLoad={(event) => settle("onLoad", event)}
       onError={(event) => settle("onError", event)}

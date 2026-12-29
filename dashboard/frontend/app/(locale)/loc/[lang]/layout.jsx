@@ -1,9 +1,11 @@
 import { Suspense } from "react";
 import Providers from "../../../providers.jsx";
 import ShellFallback from "../../../shell-fallback.jsx";
-import { homeBootstrapGuardScript } from "../../../../src/services/home-bootstrap-preferences.js";
 import { apiUrl } from "../../../../src/data-url.js";
+import { codeRetryScript } from "../../../../src/services/code-retry.js";
+import { earlyTapScript } from "../../../../src/services/early-tap.js";
 import { routeSkeletonScript } from "../../../../src/services/route-skeleton.js";
+import { pageShownScript } from "../../../../src/services/route-skeleton.js";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_META,
@@ -119,10 +121,19 @@ export default async function LocaleRootLayout({ params, children }) {
   return (
     <html lang={lang} data-theme="dark" suppressHydrationWarning>
       <head>
+        {/* A file of the page that the connection lost is asked again (services/code-retry.js). */}
         <script
-          id="vega-home-scope"
-          dangerouslySetInnerHTML={{ __html: homeBootstrapGuardScript }}
+          id="vega-code-retry"
+          dangerouslySetInnerHTML={{ __html: codeRetryScript }}
         />
+        {/* A tap made before the code is there is answered once it is (services/early-tap.js). VEGA_EARLY_TAPS=off in
+            the site's settings, at the next build, takes it away. */}
+        {process.env.VEGA_EARLY_TAPS !== "off" && (
+          <script
+            id="vega-early-tap"
+            dangerouslySetInnerHTML={{ __html: earlyTapScript }}
+          />
+        )}
         {/* The reads go to the API's distribution: open both CORS (fetch) and no-CORS (images) connections. */}
         {apiOrigin && (
           <link rel="preconnect" href={apiOrigin} crossOrigin="anonymous" />
@@ -149,6 +160,11 @@ export default async function LocaleRootLayout({ params, children }) {
           id="vega-route"
           dangerouslySetInnerHTML={{ __html: routeSkeletonScript }}
         />
+        {/* The page takes its place when its HTML is read, not 300 ms later. */}
+        <script
+          id="vega-page-shown"
+          dangerouslySetInnerHTML={{ __html: pageShownScript }}
+        />
         <noscript>
           <meta name="theme-color" content={themeColors.dark} />
         </noscript>
@@ -157,20 +173,26 @@ export default async function LocaleRootLayout({ params, children }) {
           dangerouslySetInnerHTML={{ __html: themeScript }}
         />
       </head>
-      <body>
-        <I18nProvider
-          initialLang={lang}
-          initialSource="route"
-          {...(initialMessages ? { initialMessages } : {})}
-        >
-          <ThemeRecovery />
-          <Consent />
-          {paywallMode() === "preview" && <PlanPreview />}
-          <Suspense fallback={<ShellFallback />}>
-            <Providers>{children}</Providers>
-          </Suspense>
-        </I18nProvider>
-      </body>
+      {/* No client component of this layout outside a boundary: they all wait for the layout's files, and there React
+          starts the whole page again and again, without a pause, until the last one is there. Around the body, not in
+          it: only there does React always send the content, never the fallback
+          (docs/audits/2026-12-26/FAILURE_MODES_START_SPIN.md). */}
+      <Suspense fallback={null}>
+        <body>
+          <I18nProvider
+            initialLang={lang}
+            initialSource="route"
+            {...(initialMessages ? { initialMessages } : {})}
+          >
+            <ThemeRecovery />
+            <Consent />
+            {paywallMode() === "preview" && <PlanPreview />}
+            <Suspense fallback={<ShellFallback />}>
+              <Providers>{children}</Providers>
+            </Suspense>
+          </I18nProvider>
+        </body>
+      </Suspense>
     </html>
   );
 }

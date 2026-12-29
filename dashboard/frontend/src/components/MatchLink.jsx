@@ -16,13 +16,16 @@ import {
   formatClock,
   formatShortDate,
   formatLocalizedDate,
+  useVisitorTimeZone,
 } from "../i18n/formatters.js";
 import { localizeCountry } from "../i18n/countries.js";
 import { measuredXg } from "../services/match-gaps.js";
+import { withoutResult } from "../services/fixtures.js";
 const OFF_KEYS = {
   postponed: "calendar.postponed",
   canceled: "calendar.canceled",
   abandoned: "calendar.abandoned",
+  without_result: "calendar.withoutResult",
 };
 
 export function MatchLink({
@@ -34,9 +37,11 @@ export function MatchLink({
   nationalTeams = false,
   liveTick = null,
   liveOdds = null,
+  imagesAfterCode = false,
 }) {
   const f = useFootballData(),
     { t, td, lang, locale } = useI18n(),
+    timeZone = useVisitorTimeZone(),
     m = match.home
       ? {
           ...match,
@@ -50,8 +55,12 @@ export function MatchLink({
   const kickoffValue = match.time_utc || match.timeUtc || m.timeUtc;
   const kickoffTime = kickoffValue ? Date.parse(kickoffValue) : NaN;
   const kickoff = Number.isFinite(kickoffTime)
-    ? formatClock(kickoffTime, locale)
+    ? formatClock(kickoffTime, locale, timeZone)
     : t("calendar.timeTbd");
+  // A date without its time is the same day everywhere.
+  const [dated, dateZone] = Number.isFinite(kickoffTime)
+    ? [kickoffValue, timeZone]
+    : [m.date, "UTC"];
   const hasCoreScore =
     Number.isFinite(m.home?.score) && Number.isFinite(m.away?.score);
   const activeLive = Boolean(liveTick?.tone && m.status !== "finished");
@@ -59,11 +68,10 @@ export function MatchLink({
   const isLiveAbandoned = Boolean(
     activeLive && liveTick.tone === "over" && !isLiveOver,
   );
-  const isUpcomingRow = m.status === "not_started" && !activeLive;
+  const state = withoutResult(m) ? "without_result" : m.status;
+  const isUpcomingRow = state === "not_started" && !activeLive;
   const offLabel =
-    !activeLive && !hasCoreScore && OFF_KEYS[m.status]
-      ? t(OFF_KEYS[m.status])
-      : null;
+    !activeLive && !hasCoreScore && OFF_KEYS[state] ? t(OFF_KEYS[state]) : null;
   const linkable = Boolean(
     m.id &&
     !match.fixtureIdentityUncertain &&
@@ -81,7 +89,11 @@ export function MatchLink({
     nationalTeams && nationalFlagCode(team?.name, m.season) ? (
       <NationalFlag name={team.name} season={m.season} />
     ) : (
-      <Media name={team?.name} url={team?.imageUrl} />
+      <Media
+        name={team?.name}
+        url={team?.imageUrl}
+        afterCode={imagesAfterCode}
+      />
     );
   const livePenSuffix = liveTick?.penalties
     ? ` (${number(liveTick.penalties[0])}–${number(liveTick.penalties[1])} ${t("common.penaltiesShort")})`
@@ -143,14 +155,12 @@ export function MatchLink({
     >
       <span className="match-date">
         {leagueLayout
-          ? formatLocalizedDate(
-              Number.isFinite(kickoffTime) ? kickoffValue : m.date,
-              locale,
-            )
-          : formatShortDate(
-              Number.isFinite(kickoffTime) ? kickoffValue : m.date,
-              locale,
-            )}
+          ? formatLocalizedDate(dated, locale, {
+              day: "numeric",
+              month: "short",
+              timeZone: dateZone,
+            })
+          : formatShortDate(dated, locale, dateZone)}
       </span>
       <span className="match-teams">
         <span className="team-name home-team">

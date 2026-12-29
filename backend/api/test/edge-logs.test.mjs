@@ -70,11 +70,11 @@ const ID = { m: "m_2FVfvL", p: "p_4NUmpH", t: "t_1LpqZD", l: "l_3FJFUl" };
 const PATTERNS = [
   ...["", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
     "/momentum", "/territory", "/advanced", "/advanced/players", "/advanced/network", "/advanced/actions", "/heatmaps", "/h2h"].map((s) => `/api/matches/${ID.m}${s}`),
-  ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
+  ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/passes", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
   ...["", "/absences", "/age-profile", "/depth", "/passing", "/similar", "/squad", "/substitutions"].map((s) => `/api/teams/${ID.t}${s}`),
   `/api/nations/${ID.t}`, "/api/worldcup/matches/wc-2022-final",
-  // The homes the worker keeps ready, by their rank (home-snapshots.mjs).
-  ...[0, 1, 2, 3].map((n) => `/api/ops/home-snapshots/${n}`),
+  // The homes the worker keeps ready, by their rank, then the big clubs' summary (home-snapshots.mjs).
+  ...[0, 1, 2, 3, 4].map((n) => `/api/ops/home-snapshots/${n}`),
 ];
 const LIVE = ["/live/config", "/live/scores", `/live/matches/${ID.m}`];
 

@@ -184,12 +184,6 @@ class TransfermarktReplayTest(WriterReplay):
         self.assertEqual(len(accepted), 2)
         return accepted
 
-    def test_40a_the_same_value_history_twice_changes_nothing(self):
-        accepted = self.accepted_values()
-        self.assertEqual(self.read("values", "342229", self.VALUES_PATH, VALUES), "ok")
-        self.note("40a", first=accepted, second=self.values(), unit=self.unit("values", "342229"))
-        self.assertEqual(self.values(), accepted)
-
     def test_40b_an_empty_value_history_keeps_the_points(self):
         accepted = self.accepted_values()
         outcome = self.read("values", "342229", self.VALUES_PATH, {"history": []})
@@ -247,22 +241,11 @@ class TransfermarktReplayTest(WriterReplay):
     def ids(self):
         return [i for (i,) in self.x("SELECT id FROM core.player_injuries WHERE player_id = 10 ORDER BY start_date").fetchall()]
 
-    def test_40e_the_same_injuries_twice_change_nothing(self):
-        accepted, first = self.accepted_injuries(), self.ids()
-        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, INJURIES), "ok")
-        # The ids are recorded, not asserted: no table references core.player_injuries.id.
-        self.note("40e", first=accepted, second=self.injuries(), ids_first=first, ids_second=self.ids())
-        self.assertEqual(self.injuries(), accepted)
-        self.assertEqual(self.ids(), first)  # 44g: an episode keeps its id
-        self.assertEqual(self.unit("injuries", "342229")["rows_written"], 0)
-
     def test_40f_an_empty_injury_list_keeps_the_episodes(self):
         accepted = self.accepted_injuries()
         outcome = self.read("injuries", "342229", self.INJURIES_PATH, {"injuries": []})
         unit = self.unit("injuries", "342229")
         self.note("40f", outcome=outcome, before=accepted, after=self.injuries(), unit=unit)
-        refused = outcome != "ok" and unit["error_code"] is not None
-        self.assertTrue(refused or self.injuries() == accepted, "the episodes were erased and the read accepted")
         # 44f: kept, refused and traced.
         self.assertEqual((self.injuries(), outcome, unit["error_code"], unit["due_within_a_day"]), (accepted, "failed", "HISTORY_EMPTY", True))
 
@@ -280,6 +263,9 @@ class TransfermarktReplayTest(WriterReplay):
         ids = self.ids()
         self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, INJURIES), "ok")
         self.assertEqual((self.injuries(), self.ids()), (accepted, ids))
+        # Clearing the absence mark was a write. Only the next identical read is a no-op (40e).
+        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, INJURIES), "ok")
+        self.assertEqual((self.injuries(), self.ids(), self.unit("injuries", "342229")["rows_written"]), (accepted, ids, 0))
 
     def test_44h_an_episode_completed_or_relabelled_is_updated_in_place(self):
         ongoing = {"injuries": [injury("2025-03-01", "2025-03-20"), injury("2026-02-01", None, "Knee injury", 0)]}
@@ -316,19 +302,11 @@ class TransfermarktReplayTest(WriterReplay):
         self.assertEqual(len(accepted), 2)
         return accepted
 
-    def test_40i_the_same_squad_twice_changes_nothing(self):
-        accepted = self.accepted_squad()
-        self.assertEqual(self.read("squad", "583:2026", self.SQUAD_PATH, SQUAD), "ok")
-        self.note("40i", first=accepted, second=self.squad())
-        self.assertEqual(self.squad(), accepted)
-
     def test_40j_an_empty_squad_keeps_the_members(self):
         accepted = self.accepted_squad()
         outcome = self.read("squad", "583:2026", self.SQUAD_PATH, {"squad": []})
         unit = self.unit("squad", "583:2026")
         self.note("40j", outcome=outcome, before=accepted, after=self.squad(), unit=unit)
-        refused = outcome != "ok" and unit["error_code"] is not None
-        self.assertTrue(refused or self.squad() == accepted, "the members were erased and the read accepted")
         # 44j: kept, refused and traced.
         self.assertEqual((self.squad(), outcome, unit["error_code"], unit["due_within_a_day"]), (accepted, "failed", "SQUAD_EMPTY", True))
 
@@ -460,17 +438,21 @@ class ServedTransfermarktTest(TransfermarktReplayTest):
         finally:
             self.x("SET ROLE vega_collect")
 
-    def test_46d_a_first_injuries_read_answered_404_stays_unknown(self):
+    def test_46d_to_46f_a_404_preserves_unknown_empty_and_populated_lists(self):
         route = f"/api/players/{self.public()}/injuries"
         self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, self.NOT_FOUND), "missing")
-        served = self.http(route)
-        self.note("46d", unit=self.injury_unit(), served=served)
-        self.assertEqual(served["status"], 404, served["body"])
+        self.assertEqual(self.http(route)["status"], 404)
         self.assertEqual(self.injury_unit(), (None, 0, "NOT_FOUND", 404, True))
 
-    def test_46e_an_accepted_list_stays_served_after_a_404(self):
+        # An accepted empty answer remains distinguishable from an unknown one after a later 404.
+        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, {"injuries": []}), "ok")
+        empty_unit = self.injury_unit()
+        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, self.NOT_FOUND), "missing")
+        empty = self.http(route)
+        self.assertEqual((empty["status"], empty["body"]["data"]["injuries"]), (200, []))
+        self.assertEqual(self.injury_unit()[:2], empty_unit[:2])
+
         self.accepted_injuries()
-        route = f"/api/players/{self.public()}/injuries"
         first, unit = self.http(route), self.injury_unit()
         self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, self.NOT_FOUND), "missing")
         after = self.http(route)
@@ -478,17 +460,6 @@ class ServedTransfermarktTest(TransfermarktReplayTest):
         self.assertEqual((after["status"], after["body"]), (200, first["body"]))
         self.assertEqual(len(after["body"]["data"]["injuries"]), 2)
         self.assertEqual(self.injury_unit(), (*unit[:2], "NOT_FOUND", 404, True))
-
-    def test_46f_an_accepted_empty_list_stays_served_after_a_404(self):
-        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, {"injuries": []}), "ok")
-        route = f"/api/players/{self.public()}/injuries"
-        unit = self.injury_unit()
-        self.assertEqual(self.read("injuries", "342229", self.INJURIES_PATH, self.NOT_FOUND), "missing")
-        served = self.http(route)
-        self.note("46f", served=served, unit=self.injury_unit())
-        self.assertEqual((served["status"], served["body"]["data"]["injuries"]), (200, []))
-        self.assertEqual(self.injury_unit()[:2], unit[:2])
-
 
 
 # The inherited replays run in TransfermarktReplayTest only.
@@ -526,20 +497,17 @@ class RankingReplayTest(WriterReplay):
 
     def test_40m_the_same_uefa_pages_twice_change_nothing(self):
         complete, accepted = self.accepted_uefa()
-        version = self.x("SELECT version FROM ops.resource_versions WHERE resource_kind = 'ranking'").fetchall()
+
+        def versions():
+            return self.x("SELECT resource_id, version FROM ops.resource_versions WHERE resource_kind = 'ranking' ORDER BY 1").fetchall()
+
+        before = versions()
         results = sources.run_due(self.db, self.uefa_get(complete, 2), NOW + timedelta(days=2), names={"uefa"})
         self.assertEqual(results[("uefa", "uefa_clubs:2027")], "ok")
-        self.note("40m", first=accepted, second=self.edition(), ranking_versions_before=version,
-                  ranking_versions_after=self.x("SELECT version FROM ops.resource_versions WHERE resource_kind = 'ranking'").fetchall())
-        self.assertEqual(self.edition(), accepted)
-
-    def test_40x_the_same_uefa_pages_twice_publish_no_new_version(self):
-        complete, _ = self.accepted_uefa()
-        versions = lambda: self.x("SELECT resource_id, version FROM ops.resource_versions WHERE resource_kind = 'ranking' ORDER BY 1").fetchall()
-        before = versions()
-        sources.run_due(self.db, self.uefa_get(complete, 2), NOW + timedelta(days=2), names={"uefa"})
-        self.note("40x", before=before, after=versions())
-        self.assertEqual(versions(), before)
+        edition, after = self.edition(), versions()
+        self.note("40m", first=accepted, second=edition, ranking_versions_before=before, ranking_versions_after=after)
+        self.assertEqual(edition, accepted)
+        self.assertEqual(after, before)
 
     def test_40n_an_empty_uefa_edition_keeps_the_stored_rows(self):
         _, accepted = self.accepted_uefa()
@@ -665,7 +633,12 @@ class WikidataReplayTest(WriterReplay):
 
     def run_with(self, answers, at, players=None):
         def bridge(command, *args):
-            return answers.get((command, *args))
+            if command == "clubs":  # PSG alone is found
+                return [{"team": item["team"], "club": answers.get("club") if item["name"] == "Paris Saint-Germain" else None, "error": False}
+                        for item in json.loads(args[0])]
+            if command == "stadiums":
+                return [answers.get("stadium") if qid == "Q172287" else None for qid in json.loads(args[0])]
+            return None
 
         def get(url, headers=None):
             return {"results": {"bindings": players or []}}
@@ -683,8 +656,7 @@ class WikidataReplayTest(WriterReplay):
                 "venue_names": self.rows("core.entity_names", "entity_type = 'venue'")}
 
     def answers(self, club=None, stadium=None):
-        return {("identity", "Paris Saint-Germain", "FRA"): "Q483020", ("club", "Q483020"): club or self.CLUB,
-                ("stadium", "Q172287"): stadium or self.STADIUM}
+        return {"club": club or self.CLUB, "stadium": stadium or self.STADIUM}
 
     def accepted_club(self):
         self.x("UPDATE core.teams SET wikidata_fetched_at = %s WHERE id = 2", (NOW,))  # only PSG is due
@@ -899,58 +871,6 @@ class FailureOnceTest(WriterReplay):
                     self.assertIn("error_code", condition, f"{name}, edition {edition}")
                     self.assertIn("competition_season_id", condition, f"{name}, edition {edition}")
                     self.assertIn("md5", condition, f"{name}, edition {edition}")
-
-
-@required(DSN and psycopg, "requires a disposable local writer replays DB (VEGA_V2_WRITER_REPLAYS_TEST_DSN) and psycopg")
-class InjuryReadsMigrationTest(unittest.TestCase):
-    """46g: 160 on the units the reader left before it (a 404 set read_at). The migrations up to 156 run as migrate runs
-    them on a new base, the units are written, then 160 runs."""
-
-    UNITS = {  # player: (provider key, error_code, last status, episodes held)
-        10: ("100", "NOT_FOUND", 404, False),  # a first read answered 404
-        11: ("101", "HISTORY_EMPTY", 200, True),  # accepted with episodes, then refused
-        12: ("102", "HTTP_500", 500, False),  # nothing shows an accepted read
-        13: ("103", None, 200, False),  # accepted, empty
-    }
-
-    @classmethod
-    def setUpClass(cls):
-        from vega.store import connect_local
-
-        target = urlparse(DSN)
-        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_writer_replays_test":
-            raise RuntimeError("dedicated local writer replays DB required")
-        cls.db = connect_local(DSN)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.db.execute("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        cls.db.close()
-
-    def test_46g_160_clears_read_at_only_where_no_read_was_accepted(self):
-        x = self.db.execute
-        x("DROP SCHEMA IF EXISTS ml_shadow,api,ops,agg,core CASCADE")
-        files = sorted(p for p in (ROOT / "sql").glob("*.sql") if "vector_optional" not in p.name)
-        for path in [p for p in files if p.name < "160_"]:
-            with self.db.transaction():
-                x(path.read_text(encoding="utf-8"))
-        for player, (key, error, status, held) in self.UNITS.items():
-            x("INSERT INTO core.players(id, name) VALUES (%s, %s)", (player, f"P{player}"))
-            x("INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('player', 'transfermarkt', %s, %s)", (key, player))
-            x("""INSERT INTO ops.transfermarkt_reads(kind, provider_key, priority, next_due_at, read_at, last_http_status, error_code)
-                 VALUES ('injuries', %s, 1, now() + interval '1 day', now() - interval '3 days', %s, %s)""", (key, status, error))
-            if held:
-                x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, source, as_of)
-                     VALUES (%s, 'injury', 'Knee', '2026-01-01', 'transfermarkt', '2026-01-02')""", (player,))
-        with self.db.transaction():
-            x((ROOT / "sql" / "160_reads_keep_omitted_observations.sql").read_text(encoding="utf-8"))
-        known = {p for (p,) in x("SELECT player_key FROM api.player_injury_reads").fetchall()}
-        cleared = {p for (p,) in x("""SELECT i.entity_id FROM ops.transfermarkt_reads r JOIN core.provider_ids i
-                                      ON i.entity_type = 'player' AND i.provider = 'transfermarkt' AND i.provider_key = r.provider_key
-                                      WHERE r.kind = 'injuries' AND r.read_at IS NULL""").fetchall()}
-        self.assertEqual((known, cleared), ({11, 13}, {10, 12}))
-        # Only read_at changes: the attempt's status and code, and the schedule, stay.
-        self.assertEqual(x("SELECT count(*) FROM ops.transfermarkt_reads WHERE error_code = 'NOT_FOUND' AND last_http_status = 404").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

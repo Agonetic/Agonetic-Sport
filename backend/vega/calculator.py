@@ -5,13 +5,17 @@ reflected exactly. A dirty row is cleared only if its revision did not move whil
 scope was being computed; a newer correction therefore always triggers another pass.
 """
 
+import contextlib
+from itertools import groupby
 import re
 import time
+from itertools import batched
 
-from psycopg import pq, sql
+import psycopg
+from psycopg import pq
 
 from .club_indicators import PAIRED, paired_columns
-from . import dated_players, opta_pass_links, preview_insights
+from . import dated_players, opta_pass_links, playoffs, preview_insights
 from .schema_contract import PLAYER_STATS_COLUMNS
 from .store import dirty_scope_order
 from .metric_catalog import (
@@ -28,8 +32,6 @@ from .metric_catalog import (
     metric_columns,
     ratio_columns,
 )
-
-POINTS = {"win": 3, "draw": 1, "loss": 0}
 
 
 def _cast(kind):
@@ -61,30 +63,20 @@ def _metric_aggregates(metric, alias, minutes, *, prefix=""):
     names = [name for name, _ in metric_columns(metric, prefix=prefix, minutes=minutes is not None)]
     kinds = dict(metric_columns(metric, prefix=prefix, minutes=minutes is not None))
     items = []
-    if metric.rule == "rating":
-        rated = f"{filled} AND {minutes} > 0"
+    if metric.rule == "weighted_mean":
+        weight = f"{alias}.{metric.weight}"
+        both = f"{filled} AND {weight} IS NOT NULL"
         items += [
-            f"sum({col}*{minutes}) FILTER (WHERE {rated})",
-            f"sum({minutes}) FILTER (WHERE {rated})",
-            f"count(*) FILTER (WHERE {rated})",
+            f"sum(({col}*{weight})::double precision) FILTER (WHERE {both})",
+            f"sum({weight}) FILTER (WHERE {both})",
         ]
-        if minutes is not None:
-            items.append(f"sum({minutes}) FILTER (WHERE {rated})")
-    else:
-        if metric.rule == "weighted_mean":
-            weight = f"{alias}.{metric.weight}"
-            both = f"{filled} AND {weight} IS NOT NULL"
-            items += [
-                f"sum({col}*{weight}) FILTER (WHERE {both})",
-                f"sum({weight}) FILTER (WHERE {both})",
-            ]
-        elif metric.rule == "max":
-            items.append(f"max({col}) FILTER (WHERE {filled})" if metric.real else f"max({col})")
-        else:  # sum and match_mean keep the plain sum; a mean divides it by _n.
-            items.append(f"sum({col}) FILTER (WHERE {filled})" if metric.real else f"sum({col})")
-        items.append(f"count(*) FILTER (WHERE {filled})" if metric.real else f"count({col})")
-        if minutes is not None:
-            items.append(f"sum({minutes}) FILTER (WHERE {filled})")
+    elif metric.rule == "max":
+        items.append(f"max({col}) FILTER (WHERE {filled})" if metric.real else f"max({col})")
+    else:  # sum and match_mean keep the plain sum; a mean divides it by _n.
+        items.append(f"sum({col}::double precision) FILTER (WHERE {filled})" if metric.real else f"sum({col})")
+    items.append(f"count(*) FILTER (WHERE {filled})" if metric.real else f"count({col})")
+    if minutes is not None:
+        items.append(f"sum({minutes}) FILTER (WHERE {filled})")
     return [f"({expr}){_cast(kinds[name])} AS {name}" for expr, name in zip(items, names)]
 
 
@@ -94,8 +86,8 @@ def _ratio_aggregates(ratio, alias, *, prefix=""):
     den = " ".join(f"{alias}.{t}" if t.isidentifier() else t for t in _tokens(ratio.denominator))
     names = [name for name, _ in ratio_columns(ratio, prefix=prefix)]
     return [
-        f"(sum({num}) FILTER (WHERE {present}))::real AS {names[0]}",
-        f"(sum({den}) FILTER (WHERE {present}))::real AS {names[1]}",
+        f"(sum(({num})::double precision) FILTER (WHERE {present}))::real AS {names[0]}",
+        f"(sum(({den})::double precision) FILTER (WHERE {present}))::real AS {names[1]}",
         f"(count(*) FILTER (WHERE {present}))::integer AS {names[2]}",
     ]
 
@@ -270,7 +262,6 @@ def _team_sql():
     assert [i.rsplit(" AS ", 1)[1] for i in paired] == [c for c, _ in paired_columns()]
     cols = [i.rsplit(" AS ", 1)[1] for i in items]
     fixed = ["matches", "won", "drawn", "lost", "goals_for", "goals_against", "points", "clean_sheets", "xpts", "xpts_matches",
-             "xw_total", "xd_total", "xl_total",
              "has_goals_for", "has_goals_against", "has_xg_for", "has_xg_against",
              "keeper_xgot_against", "keeper_goals_against", "keeper_matches", "placement_sum", "placement_matches"]
     statement = f"""
@@ -318,8 +309,8 @@ picked_action_match_passes AS MATERIALIZED (
 ),
 picked_shots_agg AS MATERIALIZED (
   SELECT sh.match_id, sh.team_id,
-    sum(sh.xg) FILTER (WHERE coalesce(sh.situation::text, 'regular_play') IN ('regular_play', 'fast_break', 'individual_play')) AS shot_xg_open,
-    sum(sh.xg) FILTER (WHERE sh.situation::text IN ('from_corner', 'set_piece', 'free_kick', 'throw_in_set_piece')) AS shot_xg_set,
+    sum(sh.xg::double precision) FILTER (WHERE coalesce(sh.situation::text, 'regular_play') IN ('regular_play', 'fast_break', 'individual_play')) AS shot_xg_open,
+    sum(sh.xg::double precision) FILTER (WHERE sh.situation::text IN ('from_corner', 'set_piece', 'free_kick', 'throw_in_set_piece')) AS shot_xg_set,
     count(*) FILTER (WHERE sh.xg >= 0.30 AND sh.is_own_goal IS NOT TRUE)::smallint AS shot_big_chances
   FROM core.shots sh
   WHERE sh.season_id = %(sid)s
@@ -330,13 +321,15 @@ picked_shots_agg AS MATERIALIZED (
 team_match_stats_enriched AS MATERIALIZED (
   SELECT s.season_id, s.match_id, s.team_id, s.period,
     coalesce(s.possession_pct, CASE WHEN coalesce(pmp.total_passes, 0) > 0 THEN 100.0 * coalesce(pa.passes_ok, 0) / pmp.total_passes END)::real AS possession_pct,
-    coalesce(s.big_chances, coalesce(ss.shot_big_chances, 0::smallint)) AS big_chances,
+    -- A match without a recorded shot is not a match without a big chance, unless its xG says there was none.
+    coalesce(s.big_chances, ss.shot_big_chances, CASE WHEN sm.match_id IS NOT NULL OR s.xg = 0 THEN 0::smallint END) AS big_chances,
     coalesce(s.xg_open_play, ss.shot_xg_open)::real AS xg_open_play,
     coalesce(s.xg_set_play, ss.shot_xg_set)::real AS xg_set_play
   FROM core.team_match_stats s
   LEFT JOIN picked_action_match_passes pmp ON pmp.match_id = s.match_id
   LEFT JOIN picked_action_teams pa ON pa.match_id = s.match_id AND pa.team_id = s.team_id
   LEFT JOIN picked_shots_agg ss ON ss.match_id = s.match_id AND ss.team_id = s.team_id
+  LEFT JOIN (SELECT DISTINCT match_id FROM picked_shots_agg) sm ON sm.match_id = s.match_id
   WHERE s.season_id = %(sid)s
     AND s.match_id = ANY(ARRAY(SELECT match_id FROM picked_matches))
     AND s.period = 'all'
@@ -344,8 +337,7 @@ team_match_stats_enriched AS MATERIALIZED (
 match_zonal_ppda AS MATERIALIZED (
   SELECT zs.season_id, zs.match_id, zs.team_id,
     coalesce(po.passes_def60, 0)::double precision AS opp_passes_def60,
-    coalesce(pt.def_att60, 0)::double precision AS def_actions_att60,
-    coalesce(po.passes_def60, 0)::double precision / nullif(coalesce(pt.def_att60, 0)::double precision, 0) AS zonal_ppda
+    coalesce(pt.def_att60, 0)::double precision AS def_actions_att60
   FROM (
     SELECT season_id, match_id, home_team_id AS team_id, away_team_id AS opp_id
     FROM picked_matches WHERE home_team_id IS NOT NULL AND away_team_id IS NOT NULL
@@ -373,20 +365,17 @@ SELECT side.team_id, %(cs)s, %(sid)s,
   sum(side.gf)::integer, sum(side.ga)::integer,
   (3 * count(*) FILTER (WHERE side.gf > side.ga) + count(*) FILTER (WHERE side.gf = side.ga))::integer,
   count(*) FILTER (WHERE side.ga = 0)::integer,
-  -- Expected points & xW/xD/xL (209, agg.match_xpts_v3: shot-by-shot Poisson-Binomial with rebound collapse + agg.xpts_v3 fallback).
-  (sum(xl.xpts))::real,
+  -- Expected points (209, agg.match_xpts_v3: shot-by-shot Poisson-Binomial with rebound collapse + agg.xpts_v3 fallback).
+  (sum(xl.xpts::double precision))::real,
   count(xl.xpts)::integer,
-  (sum(xl.p_win))::real,
-  (sum(xl.p_draw))::real,
-  (sum(xl.p_loss))::real,
   (sum(side.gf) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer, (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer,
-  (sum(o.xg) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
-  (sum(p.xgot) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,
+  (sum(o.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
+  (sum(p.xgot::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,
   (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::integer,
   count(*) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL)::integer,
   -- Placement (own xGOT − own xG) on the matches that know its two own inputs: the opponent's xG
   -- is no input of it (VI-23 stage 5, FAILURE_MODES §14.3).
-  (sum(o.xgot - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL))::real,
+  (sum(o.xgot::double precision - o.xg) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL))::real,
   count(*) FILTER (WHERE o.xg IS NOT NULL AND o.xgot IS NOT NULL)::integer,
   {", ".join(items)}
 FROM side
@@ -423,8 +412,55 @@ WHERE t.competition_season_id = %(cs)s AND (%(all)s OR t.team_id = ANY(%(teams)s
 PLAYER_SQL, PLAYER_STALE_SQL = _player_sql()
 TEAM_SQL, TEAM_STALE_SQL = _team_sql()
 
-STANDINGS_SQL = """
-WITH played AS (
+# Whether a match counts in its edition's table, one rule for the whole pass, the pass by club and the night's check
+# (docs/audits/2026-12-27/FAILURE_MODES_MATCH_WITHOUT_ROUND.md). Its round says it. A match without a round is told by the
+# week around it: out when the rounds the edition plays then are known and none is a league round. In doubt it counts.
+LEAGUE_ROUND = "r.stage IN ('regular', 'group') AND r.name !~* '(final|bronze|third place|3rd place)'"
+
+
+def weeks(editions):
+    """The CTE COUNTS reads: per edition, the days around which rounds are known and none is a league round."""
+    return f"""weeks AS MATERIALIZED (
+  SELECT d.edition, d.day + n AS day FROM (
+    SELECT DISTINCT m.competition_season_id AS edition, m.match_date AS day, {LEAGUE_ROUND} AS league
+    FROM core.matches m JOIN core.rounds r ON r.id = m.round_id
+    WHERE m.competition_season_id {editions} AND m.match_date IS NOT NULL
+  ) d CROSS JOIN generate_series(-7, 7) n GROUP BY 1, 2 HAVING NOT bool_or(d.league)
+)"""
+
+
+_BY_ROUND = f"""CASE WHEN r.id IS NOT NULL THEN {LEAGUE_ROUND}
+         ELSE coalesce((m.competition_season_id, m.match_date) NOT IN (SELECT w.edition, w.day FROM weeks w), true) END"""
+# `playoffs`: the matches playoffs_in finds, of the editions the statement reads.
+COUNTS = f"({_BY_ROUND}) AND m.id <> ALL(%(playoffs)s::integer[])"
+
+# The matches the tables of finished seasons would count, where one has no round. A season is over when it had no match for 30 days and
+# has none to come (docs/audits/2026-12-28/FAILURE_MODES_PLAYOFFS_WITHOUT_ROUND.md).
+_FINISHED_SEASONS = f"""
+WITH over AS MATERIALIZED (
+  SELECT cs.id FROM core.competition_seasons cs
+  WHERE (cs.id = %(cs)s OR %(cs)s::integer IS NULL AND cs.season_id >= 2021) AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+    AND NOT EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.match_date > current_date - 30 AND m.status <> 'canceled')
+    AND EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id AND m.round_id IS NULL AND m.status IN ('finished', 'awarded'))
+), {weeks("IN (SELECT id FROM over)")}
+SELECT m.competition_season_id, m.id, m.match_date, m.home_team_id, m.away_team_id, r.id IS NOT NULL
+FROM core.matches m LEFT JOIN core.rounds r ON r.id = m.round_id
+WHERE m.competition_season_id IN (SELECT id FROM over) AND m.status IN ('finished', 'awarded') AND m.match_date IS NOT NULL
+  AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND m.home_team_id IS NOT NULL AND m.away_team_id IS NOT NULL AND {_BY_ROUND}
+ORDER BY m.competition_season_id, coalesce(m.kickoff_at, m.match_date::timestamptz), m.id
+"""
+
+
+def playoffs_in(conn, cs=None):
+    """The matches that are the play-offs of this edition, or of every one since 2021: no league match, whatever the base says of them."""
+    found = []
+    for _, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
+        found += playoffs.playoffs(playoffs.Match(*row[1:]) for row in rows)
+    return sorted(found)
+
+
+_TABLE = f"""
+WITH {weeks("= %(cs)s")}, played AS (
   SELECT CASE WHEN r.stage = 'group' THEN 'group' END AS stage, m.group_name, x.team_id, x.gf, x.ga
   FROM core.matches m
   LEFT JOIN core.rounds r ON r.id = m.round_id
@@ -432,7 +468,7 @@ WITH played AS (
                              (m.away_team_id, m.away_score, m.home_score)) AS x(team_id, gf, ga)
   WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
     AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL AND x.team_id IS NOT NULL
-    AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+    AND {COUNTS}
 ), totals AS (
   SELECT stage, group_name, team_id, count(*) AS played,
     count(*) FILTER (WHERE gf > ga) AS won, count(*) FILTER (WHERE gf = ga) AS drawn,
@@ -440,6 +476,9 @@ WITH played AS (
     3 * count(*) FILTER (WHERE gf > ga) + count(*) FILTER (WHERE gf = ga) AS points
   FROM played GROUP BY stage, group_name, team_id
 )
+"""
+
+STANDINGS_SQL = _TABLE + """
 INSERT INTO agg.standings AS target (competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost, goals_for, goals_against, points)
 SELECT %(cs)s, t.stage, t.group_name, t.team_id,
   row_number() OVER (PARTITION BY t.stage, t.group_name
@@ -455,7 +494,8 @@ WHERE (target.position, target.played, target.won, target.drawn, target.lost, ta
       (EXCLUDED.position, EXCLUDED.played, EXCLUDED.won, EXCLUDED.drawn, EXCLUDED.lost, EXCLUDED.goals_for, EXCLUDED.goals_against, EXCLUDED.points)
 """
 
-STANDINGS_STALE_SQL = """
+STANDINGS_STALE_SQL = f"""
+WITH {weeks("= %(cs)s")}
 DELETE FROM agg.standings s
 WHERE s.competition_season_id = %(cs)s
   AND NOT EXISTS (
@@ -464,161 +504,78 @@ WHERE s.competition_season_id = %(cs)s
     LEFT JOIN core.rounds r ON r.id = m.round_id
     WHERE m.competition_season_id = %(cs)s AND m.status IN ('finished', 'awarded')
       AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-      AND coalesce(r.stage, 'regular') IN ('regular', 'group')
+      AND {COUNTS}
       AND (CASE WHEN r.stage = 'group' THEN 'group' END) IS NOT DISTINCT FROM s.stage
       AND m.group_name IS NOT DISTINCT FROM s.group_name
       AND s.team_id IN (m.home_team_id, m.away_team_id)
   )
 """
 
-GAME_STATE_GOALS_SQL = """
-SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score,
-  (m.home_score_et IS NOT NULL OR m.away_score_et IS NOT NULL) AS has_et,
-  e.minute, e.minute_added, e.team_id, e.period::text
-FROM core.matches m
-JOIN core.match_coverage c ON c.season_id = m.season_id AND c.match_id = m.id AND c.events = 'ok'
-LEFT JOIN core.match_events e ON e.season_id = m.season_id AND e.match_id = m.id AND e.event_type = 'goal'
-  AND e.period IS DISTINCT FROM 'penalties'  -- shoot-out kicks are not goals
-WHERE m.competition_season_id = %(cs)s AND m.season_id = %(sid)s AND m.status = 'finished'
-  AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
-  AND (%(all)s OR m.home_team_id = ANY(%(teams)s::integer[]) OR m.away_team_id = ANY(%(teams)s::integer[]))
-ORDER BY m.id,
-  -- An unknown half (Opta without a raw file) stands at its likely place, as in panna/halves.event_rank.
-  CASE WHEN e.period = 'first_half' OR (e.period IS NULL AND e.minute <= 46) THEN 1
-       WHEN e.period = 'extra_time' OR (e.period IS NULL AND e.minute > 90) THEN 3 ELSE 2 END,
-  CASE WHEN e.period = 'extra_time' THEN e.seq END,  -- its two periods share one name: 105+2, then 106
-  e.minute, e.minute_added NULLS FIRST, e.seq
-"""
 
-STATE_COLUMNS = (
-    "matches", "scored_first", "scored_first_won", "scored_first_drawn", "scored_first_lost",
-    "scored_first_points", "conceded_first", "conceded_first_won", "conceded_first_drawn",
-    "conceded_first_lost", "conceded_first_points", "goalless", "points_from_behind",
-    "points_dropped_from_lead", "minutes_leading", "minutes_level", "minutes_trailing",
+def make_table(conn, cs):
+    """The whole table of an edition, from its matches."""
+    args = {"cs": cs, "playoffs": playoffs_in(conn, cs)}
+    conn.execute(STANDINGS_SQL, args)
+    conn.execute(STANDINGS_STALE_SQL, args)
+
+
+# What a pass by club finds wrong in the stored table of an edition of our own where a match of these clubs has just ended:
+# the rows a result moved, and among them those no queued club explains (another club's result, a row left without a match).
+# An older edition's table is never touched here: it can hold clubs whose matches the base no longer has.
+TABLE_BEHIND_SQL = _TABLE + """, live AS (
+  SELECT 1 FROM core.competition_seasons cs
+  WHERE cs.id = %(cs)s AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+    AND EXISTS (SELECT 1 FROM core.matches m WHERE m.competition_season_id = cs.id
+                  AND m.first_finished_at > now() - interval '7 days'
+                  AND (m.home_team_id = ANY(%(teams)s::integer[]) OR m.away_team_id = ANY(%(teams)s::integer[])))
 )
-
-
-def _goal_clock(minute, added, period, extra_time):
-    """Map a goal's (minute, added, period) to a monotonic match timeline minute.
-    First-half stoppage is clamped to 45.0 so second-half starts cleanly at 45.0;
-    second-half stoppage uses real added minutes (90 + added) unless extra time followed."""
-    m = float(minute)
-    a = float(added or 0)
-    if period == "first_half":
-        return min(45.0, m)
-    if period == "second_half":
-        if extra_time:
-            return min(90.0, m)
-        return 90.0 + a + max(0.0, m - 90.0) if m >= 90.0 else m
-    if period == "extra_time":
-        return m + a
-    # Legacy rows without period: clamp 45+x at 45, treat 90+x as real added minutes.
-    if m == 45.0 and a > 0:
-        return 45.0
-    return m + a
-
-
-def _match_states(home, away, final, goals, *, extra_time=False):
-    """Per-team game states of one match, or None when the goal events do not reach `final`.
-    `goals`: [(minute, added, team_id, period)] reconstructed cumulatively from team_id so both
-    Opta (NULL score_home/score_away) and PitchAPI matches are handled identically."""
-    if not goals and final != (0, 0):
-        return None
-    if len(goals) != final[0] + final[1]:
-        return None
-    went_et = bool(extra_time) or any(
-        period == "extra_time" or (period is None and minute > 102)  # 91 to 102 may be stoppage time
-        for minute, _, _, period in goals
-    )
-    timeline = []
-    sh = sa = 0
-    for minute, added, team_id, period in goals:
-        if team_id == home:
-            sh += 1
-        elif team_id == away:
-            sa += 1
-        else:
-            return None
-        timeline.append((_goal_clock(minute, added, period, went_et), sh, sa))
-    if (sh, sa) != final:
-        return None
-    base_end = 120.0 if went_et else 93.0
-    end = max([base_end] + [t + 1.0 for t, _, _ in timeline if t >= base_end] + ([timeline[-1][0]] if timeline else []))
-    out = {}
-    for team, sign in ((home, 1), (away, -1)):
-        diff, last, led, trailed = 0, 0.0, False, False
-        spans = {"lead": 0.0, "level": 0.0, "behind": 0.0}
-        for clock, score_home, score_away in timeline:
-            step = max(0.0, clock - last)
-            spans["lead" if diff > 0 else "behind" if diff < 0 else "level"] += step
-            last = max(last, clock)
-            diff = sign * (score_home - score_away)
-            led |= diff > 0
-            trailed |= diff < 0
-        spans["lead" if diff > 0 else "behind" if diff < 0 else "level"] += max(0.0, end - last)
-        gf, ga = (final[0], final[1]) if sign == 1 else (final[1], final[0])
-        outcome = "win" if gf > ga else "draw" if gf == ga else "loss"
-        first = None
-        if timeline:
-            first = "for" if sign * (timeline[0][1] - timeline[0][2]) > 0 else "against"
-        out[team] = dict(outcome=outcome, first=first, led=led, trailed=trailed, spans=spans)
-    return out
-
-
-def refresh_game_states(conn, cs, sid, teams=None):
-    rows = conn.execute(
-        GAME_STATE_GOALS_SQL, {"cs": cs, "sid": sid, "all": teams is None, "teams": list(teams or [])}
-    ).fetchall()
-    matches = {}
-    for mid, home, away, hs, as_, has_et, minute, added, team_id, period in rows:
-        entry = matches.setdefault(mid, {"home": home, "away": away, "final": (hs, as_), "has_et": bool(has_et), "goals": []})
-        if minute is not None:
-            entry["goals"].append((minute, added or 0, team_id, period))
-    totals = {}
-    for entry in matches.values():
-        states = _match_states(entry["home"], entry["away"], entry["final"], entry["goals"], extra_time=entry["has_et"])
-        if states is None:
-            continue
-        for team, s in states.items():
-            if teams is not None and team not in teams:
-                continue
-            t = totals.setdefault(team, dict.fromkeys(STATE_COLUMNS, 0))
-            points = POINTS[s["outcome"]]
-            t["matches"] += 1
-            if s["first"] is None:
-                t["goalless"] += 1
-            else:
-                bucket = "scored_first" if s["first"] == "for" else "conceded_first"
-                t[bucket] += 1
-                t[bucket + "_points"] += points
-                t[bucket + {"win": "_won", "draw": "_drawn", "loss": "_lost"}[s["outcome"]]] += 1
-            if s["trailed"] and points:
-                t["points_from_behind"] += points
-            if s["led"] and points < 3:
-                t["points_dropped_from_lead"] += 3 - points
-            t["minutes_leading"] += round(s["spans"]["lead"])
-            t["minutes_level"] += round(s["spans"]["level"])
-            t["minutes_trailing"] += round(s["spans"]["behind"])
-    scope_teams = list(teams) if teams is not None else None
-    conn.execute(
-        "DELETE FROM agg.team_game_states WHERE competition_season_id=%s AND (%s OR team_id = ANY(%s::integer[]))",
-        (cs, scope_teams is None, scope_teams or []),
-    )
-    for team, t in sorted(totals.items()):
-        conn.execute(
-            sql.SQL("INSERT INTO agg.team_game_states(team_id,competition_season_id,season_id,{}) VALUES (%s,%s,%s,{})").format(
-                sql.SQL(",").join(map(sql.Identifier, STATE_COLUMNS)),
-                sql.SQL(",").join(sql.Placeholder() for _ in STATE_COLUMNS),
-            ),
-            [team, cs, sid, *[t[c] for c in STATE_COLUMNS]],
-        )
-
+SELECT count(*), count(*) FILTER (WHERE t.team_id IS NULL OR NOT (
+    t.team_id = ANY(%(teams)s::integer[])
+    OR EXISTS (SELECT 1 FROM ops.dirty_scopes d WHERE d.scope_kind = 'team_season' AND d.competition_season_id = %(cs)s
+                 AND d.team_id = t.team_id)))
+FROM totals t
+FULL JOIN (SELECT * FROM agg.standings WHERE competition_season_id = %(cs)s) s
+  ON s.team_id = t.team_id AND coalesce(s.stage, '') = coalesce(t.stage, '') AND coalesce(s.group_name, '') = coalesce(t.group_name, '')
+WHERE EXISTS (SELECT 1 FROM live)
+  AND (t.played, t.won, t.drawn, t.lost, t.goals_for, t.goals_against)
+      IS DISTINCT FROM (s.played, s.won, s.drawn, s.lost, s.goals_for, s.goals_against)
+"""
 
 # Whole-edition rollups (performance_distribution, player_list) are debounced during rapid
 # incremental match updates (PERF-WRK-4): flush once an edition has been quiet for
 # ROLLUP_QUIET_SECONDS or has waited ROLLUP_MAX_AGE_SECONDS since its first dirty pass.
 ROLLUP_QUIET_SECONDS = 30.0
 ROLLUP_MAX_AGE_SECONDS = 120.0
+WHOLE_PASSES_FOR = 60.0  # seconds of one call after which the editions still to take whole wait for the next one
+
+
+def queue_edition(conn, cs):
+    """Ask for the edition's whole pass, after the present one."""
+    conn.execute(
+        """INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id) VALUES ('competition_season', %s)
+           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id)
+           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+        (cs,),
+    )
+
+
+def queue_played_editions(conn, season):
+    """Once a day (models.refresh_daily), the whole pass of each edition of our own where a match ended since the last
+    daily pass: a final whistle recalculates its clubs, its players and the table only (store.save_matches), and whatever
+    that would miss does not outlive the day. Six hours more: the pass asks at its start and is dated at its end."""
+    return conn.execute(
+        """INSERT INTO ops.dirty_scopes(scope_kind, competition_season_id)
+           SELECT 'competition_season', cs.id FROM core.competition_seasons cs
+           WHERE cs.season_id = %(season)s AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+             AND EXISTS (SELECT 1 FROM core.matches m
+                         WHERE m.competition_season_id = cs.id AND m.first_finished_at > coalesce(
+                           (SELECT max(r.started_at) FROM agg.calc_runs r WHERE r.kind = 'levels' AND r.status = 'published'
+                              AND r.cohort_definition = 'season:' || %(season)s), '-infinity') - interval '6 hours')
+           ORDER BY cs.id
+           ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id)
+           DO UPDATE SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
+        {"season": season},
+    ).rowcount
 
 
 def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=None, defer_rollups=False):
@@ -661,10 +618,16 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute(TEAM_SQL, team_args)
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
-        conn.execute(STANDINGS_SQL, {"cs": cs})
-        conn.execute(STANDINGS_STALE_SQL, {"cs": cs})
+        make_table(conn, cs)
+    elif teams:
+        # A final whistle queues its two clubs, not its edition (store.save_matches): the table follows here.
+        table_args = team_args | {"playoffs": playoffs_in(conn, cs)}
+        behind, unexplained = conn.execute(TABLE_BEHIND_SQL, table_args).fetchone()
+        if behind:
+            conn.execute(STANDINGS_SQL, table_args)
+        if unexplained:
+            queue_edition(conn, cs)
     if full or teams:
-        refresh_game_states(conn, cs, sid, None if teams is None else set(teams))
         preview_insights.refresh_competition_season(conn, cs, sid, teams=None if teams is None else set(teams))
     if (full or pairs) and not defer_rollups:
         # The peers of a performance (055): the edition's histogram follows its statistics.
@@ -686,6 +649,15 @@ def refresh_competition_season(conn, cs, *, players=None, teams=None, _locked=Fa
         _refresh_competition_season_locked(conn, cs, sid, players=players, teams=teams, defer_rollups=defer_rollups)
 
 
+@contextlib.contextmanager
+def apart(failures):
+    """A database error in one edition's work leaves its marks and does not hold back what comes after it: kept for the end."""
+    try:
+        yield
+    except psycopg.Error as error:
+        failures.append(error)
+
+
 def flush_deferred_rollups(
     conn,
     deferred_rollups=None,
@@ -704,25 +676,23 @@ def flush_deferred_rollups(
     ts = time.monotonic() if now is None else now
     due = set()
     if deferred_rollups:
-        for cs, stamp in deferred_rollups.items():
-            first_seen, last_seen = stamp if isinstance(stamp, tuple) else (stamp, stamp)
+        for cs, (first_seen, last_seen) in deferred_rollups.items():
             if force or (ts - last_seen) >= quiet_seconds or (ts - first_seen) >= max_age_seconds:
                 due.add(cs)
-    if conn.execute("SELECT to_regclass('ops.deferred_edition_rollups')").fetchone()[0]:
-        for (cs,) in conn.execute(
-            """SELECT competition_season_id FROM ops.deferred_edition_rollups
-               WHERE %s
-                  OR last_queued_at <= now() - make_interval(secs => %s)
-                  OR first_queued_at <= now() - make_interval(secs => %s)
-               ORDER BY competition_season_id""",
-            (bool(force), float(quiet_seconds), float(max_age_seconds)),
-        ).fetchall():
-            due.add(cs)
+    for (cs,) in conn.execute(
+        """SELECT competition_season_id FROM ops.deferred_edition_rollups
+           WHERE %s
+              OR last_queued_at <= now() - make_interval(secs => %s)
+              OR first_queued_at <= now() - make_interval(secs => %s)
+           ORDER BY competition_season_id""",
+        (bool(force), float(quiet_seconds), float(max_age_seconds)),
+    ).fetchall():
+        due.add(cs)
     if not due:
         return 0
-    flushed = 0
+    flushed, failures = 0, []
     for cs in sorted(due):
-        with conn.transaction():
+        with apart(failures), conn.transaction():
             if force:
                 conn.execute("SELECT pg_advisory_xact_lock(92002, %s)", (cs,))
             elif not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
@@ -736,10 +706,22 @@ def flush_deferred_rollups(
                 (cs,),
             )
             conn.execute("DELETE FROM ops.deferred_edition_rollups WHERE competition_season_id = %s", (cs,))
-        if deferred_rollups is not None:
-            deferred_rollups.pop(cs, None)
-        flushed += 1
+            if deferred_rollups is not None:
+                deferred_rollups.pop(cs, None)
+            flushed += 1
+    if failures:
+        raise failures[0]
     return flushed
+
+
+def _write_in_order(conn, query, rows):
+    """Keep the collector's lock order. Wait for replies in bounded groups inside the edition transaction."""
+    for group in batched(rows, 128):
+        # Exiting each pipeline checks all replies before the next group, cohorts or in-memory bookkeeping.
+        pipeline = len(group) > 1 and psycopg.Pipeline.is_supported()
+        with conn.pipeline() if pipeline else contextlib.nullcontext():
+            for params in group:
+                conn.execute(query, params)
 
 
 def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
@@ -773,10 +755,19 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
             work["players"].add((player, team))
         else:
             work["teams"].add(team)
-    processed = 0
-    for cs, work in sorted(by_edition.items()):
+    processed, whole, started, failures = 0, 0, time.monotonic(), []
+    # The clubs of the matches just played first; past WHOLE_PASSES_FOR the editions to take whole stay queued for the
+    # next call, so that a match that ends during the night's round of them (queue_played_editions) does not wait for all,
+    # nor when its own edition is in that round. Then the longest asked for: by number, the last ones could wait for ever.
+    def turn(item):
+        return item[1]["full"], not item[1]["teams"], min(row[0] for row in item[1]["rows"])
+
+    for cs, work in sorted(by_edition.items(), key=turn):
+        # One or two that fail do not take the turn of the next; three, and the database itself is in trouble.
+        if work["full"] and (whole or len(failures) > 2) and time.monotonic() - started > WHOLE_PASSES_FOR:
+            break
         defer = deferred_rollups is not None and not work["full"] and bool(work["players"])
-        with conn.transaction():
+        with apart(failures), conn.transaction():
             if not conn.execute("SELECT pg_try_advisory_xact_lock(92002, %s)", (cs,)).fetchone()[0]:
                 continue
             if work["full"]:
@@ -800,13 +791,12 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
                         (cs,),
                     )
             # In the collector's order of marking (store.dirty_scope_order), never oldest first.
-            for ident, kind, player, team, _, revision in sorted(
-                work["rows"], key=lambda row: dirty_scope_order(row[1], row[2], row[3])
-            ):
-                # Cleared only if no newer correction arrived meanwhile.
-                conn.execute(
-                    "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s", (ident, revision)
-                )
+            work["rows"].sort(key=lambda row: dirty_scope_order(row[1], row[2], row[3]))
+            # Cleared only if no newer correction arrived meanwhile.
+            _write_in_order(
+                conn, "DELETE FROM ops.dirty_scopes WHERE id=%s AND revision=%s",
+                ((ident, revision) for ident, _, _, _, _, revision in work["rows"]),
+            )
             # The edition's cohorts (its league, Europe) are recalculated next, debounced.
             from .models import mark_cohorts
 
@@ -814,25 +804,27 @@ def process_dirty(conn, *, limit=500, deferred_rollups=None, now=None):
             published = {("competition_season", cs)} | {("team", t) for t in work["teams"]} | {
                 ("player", p) for p, _ in work["players"]
             }
-            for kind, ident in sorted(published):
-                conn.execute(
-                    """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
-                       VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
-                       DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
-                    (kind, ident),
-                )
+            _write_in_order(
+                conn,
+                """INSERT INTO ops.resource_versions(resource_kind,resource_id,published_at)
+                   VALUES(%s,%s,now()) ON CONFLICT(resource_kind,resource_id)
+                   DO UPDATE SET version=ops.resource_versions.version+1,published_at=now(),updated_at=now()""",
+                sorted(published),
+            )
             processed += len(work["rows"])
-        if deferred_rollups is not None:
-            if defer:
-                ts = time.monotonic() if now is None else now
-                prev = deferred_rollups.get(cs)
-                first_seen = prev[0] if isinstance(prev, tuple) else (prev if prev is not None else ts)
-                deferred_rollups[cs] = (first_seen, ts)
-            elif work["full"]:
-                deferred_rollups.pop(cs, None)
+            whole += work["full"]
+            if deferred_rollups is not None:
+                if defer:
+                    ts = time.monotonic() if now is None else now
+                    first_seen, _ = deferred_rollups.get(cs, (ts, ts))
+                    deferred_rollups[cs] = (first_seen, ts)
+                elif work["full"]:
+                    deferred_rollups.pop(cs, None)
     # The appearance queue has independent invalidations (e.g. grade
     # corrections). Drain it even without edition work, preserving the
     # existing dirty-scope count consumed by the worker.
     dated_players.drain(conn, limit=min(limit, 64))
     opta_pass_links.drain(conn, limit=min(limit, 32))
+    if failures:
+        raise failures[0]
     return processed

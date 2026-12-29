@@ -6,13 +6,10 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
+import { compileSource } from "./support/compile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
   requireLocal = createRequire(path.join(root, "dashboard/package.json")),
-  babel = requireLocal("next/dist/compiled/babel/core"),
-  commonjs = requireLocal(
-    "next/dist/compiled/babel/plugin-transform-modules-commonjs",
-  ),
   flush = () => new Promise((resolve) => setImmediate(resolve));
 
 // Render and commit are separate so the tests can reproduce a route change
@@ -41,12 +38,7 @@ async function withResourceHook(run, bootstrap = null) {
         root,
         "dashboard/frontend/src/services/resources.js",
       ),
-      code = babel.transformSync(await fs.readFile(filename, "utf8"), {
-        plugins: [commonjs],
-        babelrc: false,
-        configFile: false,
-        filename,
-      }).code,
+      code = compileSource(await fs.readFile(filename, "utf8"), filename, { jsx: false }),
       mod = { exports: {} },
       stubs = {
         react: {
@@ -94,15 +86,14 @@ async function withResourceHook(run, bootstrap = null) {
         "./public-api-fetch.js":
           await import("../dashboard/frontend/src/services/public-api-fetch.js"),
         "./resource-bootstrap.js": { useResourceBootstrap: () => bootstrap },
-        "./media-registry.js": { acceptMediaPayload: () => {} },
-        "./acceptance-bridge.js":
-          await import("../dashboard/frontend/src/services/acceptance-bridge.js"),
         "./resource-cache.js": {
           createResourceCache: (options) =>
             (cache = createResourceCache(options)),
         },
         "./bootstrap-manifest.js":
           await import("../dashboard/frontend/src/services/bootstrap-manifest.js"),
+        "./publication-change.js":
+          await import("../dashboard/frontend/src/services/publication-change.js"),
       };
     vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
       filename,
@@ -209,45 +200,5 @@ test("request bootstrap renders without mutating cache until commit", async () =
     await flush();
     assert.deepEqual(cache.peek("home").value, { marker: "SSR" });
     assert.equal(calls, 0);
-  }, bootstrap);
-});
-
-test("a cached route's older bootstrap cannot replace a newer publication already in memory", async () => {
-  const createdAt = Date.now() - 120000;
-  const bootstrap = {
-    createdAt,
-    resources: {
-      manifest: { publicationVersion: "42" },
-      "compact:home:generation=42": { marker: "old home" },
-    },
-  };
-  await withResourceHook(async ({ cache, render, commit }) => {
-    let loads = 0;
-    cache.seed(
-      "manifest",
-      { publicationVersion: "43" },
-      { updatedAt: createdAt + 60000 },
-    );
-    cache.seed(
-      "compact:home:generation=43",
-      { marker: "new home" },
-      { updatedAt: createdAt + 60000 },
-    );
-    const loader = () => {
-      loads++;
-      throw new Error("Unexpected warm read");
-    };
-    assert.equal(render("manifest", loader).value.publicationVersion, "43");
-    commit();
-    await flush();
-    assert.equal(cache.peek("manifest").value.publicationVersion, "43");
-    assert.equal(
-      render("compact:home:generation=43", loader).value.marker,
-      "new home",
-    );
-    commit();
-    await flush();
-    assert.equal(loads, 0);
-    assert.equal(cache.peek("compact:home:generation=42"), undefined);
   }, bootstrap);
 });

@@ -32,35 +32,6 @@ SITUATIONS = ("from_corner", "set_piece", "fast_break", "free_kick", "throw_in_s
 _OPTA_X_KNOTS = ((0.0, 0.0), (5.8, 5.5), (11.5, 11.0), (17.0, 16.5), (50.0, 52.5), (83.0, 88.5), (88.5, 94.0), (94.2, 99.5), (100.0, 105.0))
 _OPTA_Y_KNOTS = ((0.0, 0.0), (21.1, 13.84), (36.8, 24.84), (45.2, 30.34), (50.0, 34.0), (54.8, 37.66), (63.2, 43.16), (78.9, 54.16), (100.0, 68.0))
 
-# Strictly PRE-SHOT Opta qualifiers allowed in pre-shot xG; post-shot & hindsight-leaked qualifiers are blacklisted.
-# Quarantined Opta hindsight leaks (Agonetic-LEM paired StatsBomb 360° audit):
-#   - "214" (big_chance):         Opta Leak #6 (7.03x outcome-dependent annotator hindsight, p=0.0012)
-#   - "113" (strong):             Subjective post-strike execution descriptor
-#   - "154" (intentional_assist): Retroactive assist asymmetry on shots
-#   - "146"/"147":                Blocked/saved coordinates (0% goals vs 100% saves)
-#   - "230"/"231":                GK coordinates (93.5% goals vs 0.2% saves)
-PRESHOT_QUALIFIER_MAP = {
-    "15": "header",
-    "72": "left_foot",
-    "20": "right_foot",
-    "22": "regular_play",
-    "23": "fast_break",
-    "24": "set_piece",
-    "25": "from_corner",
-    "26": "free_kick",
-    "9": "penalty",
-    "108": "volley",
-    "29": "assisted",
-}
-LEAKED_PRESHOT_QUALIFIER_IDS = frozenset({"214", "113", "154"})
-POSTSHOT_GOALMOUTH_QUALIFIER_MAP = {
-    "102": "goalmouth_y",
-    "103": "goalmouth_z",
-}
-POSTSHOT_QUALIFIER_IDS = frozenset(
-    {"82", "100", "101", "102", "103", "138", "139", "140", "141", "146", "147", "230", "231", "233"}
-) | LEAKED_PRESHOT_QUALIFIER_IDS
-
 
 def _piecewise(val, knots):
     v = max(knots[0][0], min(knots[-1][0], float(val)))
@@ -74,60 +45,6 @@ def _piecewise(val, knots):
 def opta_to_meters(x, y):
     """Map Opta 0..100 pitch coordinates to exact FIFA 105x68 meters using piecewise box landmarks."""
     return _piecewise(x, _OPTA_X_KNOTS), _piecewise(y, _OPTA_Y_KNOTS)
-
-
-def _iter_qualifier_items(raw_qualifiers):
-    """Yield normalized `(qid, raw_val)` pairs from dict or delimited Opta qualifier string."""
-    if not raw_qualifiers:
-        return
-    if isinstance(raw_qualifiers, dict):
-        for k, v in raw_qualifiers.items():
-            yield str(k).strip(), v
-        return
-    for token in str(raw_qualifiers).replace(";", ",").split(","):
-        part = token.strip()
-        if not part:
-            continue
-        if ":" in part:
-            k, v = part.split(":", 1)
-            yield k.strip(), v.strip()
-        else:
-            yield part, ""
-
-
-def extract_preshot_qualifiers(raw_qualifiers):
-    """Parse Opta qualifier strings (`id:val,id:val,...` or JSON/dict) keeping ONLY strictly
-    pre-shot qualifiers. Post-shot qualifiers (goalmouth 102/103, blocked 82, saved 100/101,
-    woodwork 138, blocked/GK coords 146/147/230/231) and hindsight-leaked qualifiers (214, 113,
-    154) are unconditionally discarded to prevent target leakage."""
-    out = {}
-    for qid, val in _iter_qualifier_items(raw_qualifiers):
-        if qid in POSTSHOT_QUALIFIER_IDS:
-            continue
-        name = PRESHOT_QUALIFIER_MAP.get(qid)
-        if name is not None:
-            if isinstance(val, bool):
-                out[name] = val
-            else:
-                out[name] = str(val).strip().lower() not in ("0", "false")
-    return out
-
-
-def extract_postshot_goalmouth_qualifiers(raw_qualifiers):
-    """Extract permitted post-shot goalmouth coordinates (`102` -> `goalmouth_y`, `103` -> `goalmouth_z`)
-    exclusively for post-shot (PSxG) paths. Non-goalmouth and non-numeric values are ignored."""
-    out = {}
-    for qid, val in _iter_qualifier_items(raw_qualifiers):
-        name = POSTSHOT_GOALMOUTH_QUALIFIER_MAP.get(qid)
-        if name is None or val is None or isinstance(val, bool):
-            continue
-        try:
-            fval = float(val)
-        except (TypeError, ValueError):
-            continue
-        if isfinite(fval):
-            out[name] = fval
-    return out
 
 
 # The model's terms, in the order of agg.xg_models' columns (xg-v3 adds monotone log_distance).
@@ -170,8 +87,7 @@ GROUP BY z.situation, z.body, round(z.d::numeric), round((z.th * 20)::numeric)
 PENALTIES = f"SELECT count(*)::integer, (count(*) FILTER (WHERE s.outcome = 'goal'))::integer {_SHOTS} AND s.situation = 'penalty'"
 
 # Every shot of the chosen seasons, scored with the model's coefficients.
-SCORE = f"""
-INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)
+_SCORES = f"""
 SELECT z.season_id, z.match_id, z.shot_no,
   -- The logit bounded at ±30 before the sigmoid, as probability() bounds it.
   CASE WHEN z.penalty THEN %(penalty)s::float8 ELSE 1 / (1 + exp(-greatest(-30::float8, least(30::float8,
@@ -186,6 +102,30 @@ FROM (SELECT s.season_id, s.match_id, s.shot_no, s.situation IS NOT DISTINCT FRO
         coalesce(s.situation::text, 'regular_play') AS situation, coalesce(s.body_part::text, 'right_foot') AS body, {_GEOMETRY}
       {_SHOTS} AND (%(season)s::smallint IS NULL OR s.season_id = %(season)s::smallint)) z
 WHERE NOT z.penalty OR %(penalty)s::float8 IS NOT NULL
+"""
+
+SCORE = "INSERT INTO agg.shot_xg(season_id, match_id, shot_no, xg, model_id)" + _SCORES
+
+# Share a snapshot between the count, stale keys and new scores. Inlining lets
+# PostgreSQL skip the geometry for the first two without storing a season of scores.
+# A separate anti-join keeps the delete scoped to one season even for an empty source.
+# Compare at the stored precision (real) so rounding alone never rewrites a score.
+REFRESH_SEASON = f"""
+WITH scores(season_id, match_id, shot_no, xg, model_id) AS NOT MATERIALIZED ({_SCORES}),
+removed AS (
+  DELETE FROM agg.shot_xg x
+  WHERE x.season_id = %(season)s::smallint
+    AND NOT EXISTS (SELECT 1 FROM scores s WHERE (s.season_id, s.match_id, s.shot_no) = (x.season_id, x.match_id, x.shot_no))
+), published AS (
+  MERGE INTO agg.shot_xg x USING scores s
+  ON (x.season_id, x.match_id, x.shot_no) = (s.season_id, s.match_id, s.shot_no)
+  WHEN MATCHED AND (x.xg, x.model_id) IS DISTINCT FROM (s.xg::real, s.model_id)
+    THEN UPDATE SET xg = s.xg, model_id = s.model_id
+  WHEN NOT MATCHED THEN
+    INSERT (season_id, match_id, shot_no, xg, model_id)
+    VALUES (s.season_id, s.match_id, s.shot_no, s.xg, s.model_id)
+)
+SELECT count(*) FROM scores
 """
 
 
@@ -387,16 +327,6 @@ def fit(bins, *, iterations=200, ridge=1e-6, constrained=True, diagnostics=False
                   "held": [TERMS[i] for i in sorted(held)]}
 
 
-def log_loss(coefficients, bins):
-    """Mean log loss of the model on bins of shots (its judgement on shots not fitted)."""
-    total = shots = 0
-    for situation, body, d, th, n, goals in bins:
-        p = min(1 - 1e-9, max(1e-9, probability(coefficients, features(situation, body, float(d), float(th)))))
-        total -= goals * log(p) + (n - goals) * log(1 - p)
-        shots += n
-    return total / shots if shots else None
-
-
 def _latest(conn):
     return conn.execute(
         f"SELECT id, shots, penalty, {', '.join(TERMS)} FROM agg.xg_models WHERE version = %s ORDER BY fitted_at DESC, id DESC LIMIT 1", (MODEL_VERSION,)
@@ -444,23 +374,13 @@ def refresh(conn, season):
             model = (ident, shots, penalty, *coefficients)
             scope = None  # every season, by the new model
         params = {"model": model[0], "penalty": model[2], "season": scope, **dict(zip(TERMS, model[3:]))}
-        if scope is None:
+        if scope is None:  # A refit changes every model_id.
             conn.execute("DELETE FROM agg.shot_xg")
+            scored_count = conn.execute(SCORE, params).rowcount
         else:
-            conn.execute("DELETE FROM agg.shot_xg WHERE season_id = %s", (scope,))
-        written = conn.execute(SCORE, params).rowcount
-        # P2-5a: Keep single-season refresh strictly season-scoped (avoid 2M-row cross-season anti-join!);
-        # prune cross-season orphans on full refreshes (`scope is None`) or via `prune_orphan_shot_xg()`.
-        if scope is None:
-            conn.execute(
-                """DELETE FROM agg.shot_xg v
-                   WHERE NOT EXISTS (
-                     SELECT 1 FROM core.shots s
-                     WHERE s.season_id = v.season_id AND s.match_id = v.match_id AND s.shot_no = v.shot_no
-                   )"""
-            )
+            scored_count = conn.execute(REFRESH_SEASON, params).fetchone()[0]
         conn.execute("DELETE FROM agg.xg_models m WHERE NOT EXISTS (SELECT 1 FROM agg.shot_xg x WHERE x.model_id = m.id) AND m.id <> %s", (model[0],))
-    return written
+    return scored_count
 
 
 def prune_orphan_shot_xg(conn, *, chunk_size: int = 200) -> int:

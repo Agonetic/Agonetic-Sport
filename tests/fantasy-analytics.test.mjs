@@ -1,19 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildBookmarkletCode,
   buildClubFixtureMatrix,
   buildGameweekPlanner,
+  buildMarketIndex,
   compareRivalSquads,
   computeDeadlineReadiness,
   computeEloFdr,
+  currentClubFixtures,
   estimateLiveFantasyFromVega,
   findTransferUpgrades,
-  fixtureLiveFantasySummary,
   formatDeadlineCountdown,
-  parseImportedRosterParam,
   summarizeFantasyHistory,
 } from "../dashboard/frontend/src/services/fantasy-analytics.js";
+import {
+  buildBookmarkletCode,
+  parseImportedRosterParam,
+} from "../dashboard/frontend/src/services/fantasy-squads.js";
 import {
   clearFantasyCache,
   fetchFantasyHistory,
@@ -63,7 +66,6 @@ test("#1 compareRivalSquads identifies shared template, differentials, captaincy
   assert.equal(cmp.myCaptain.externalId, "10");
   assert.equal(cmp.rivalCaptain.externalId, "40");
   assert.equal(cmp.pointsGap, 20);
-  assert.equal(cmp.gwGap, 6);
   assert.ok(Number.isFinite(cmp.projectedEdge));
 });
 
@@ -78,11 +80,8 @@ test("#2 summarizeFantasyHistory calculates best rank, bench regret, transfer hi
   });
   assert.equal(summary.bestRank, 120000);
   assert.equal(summary.bestRankGw, 3);
-  assert.equal(summary.worstRank, 620000);
   assert.equal(summary.totalBenchPoints, 31);
   assert.equal(summary.totalTransferHits, 4);
-  assert.equal(summary.bestGwPoints, 88);
-  assert.equal(summary.bestGw, 3);
   const wc = summary.chipStates.find((c) => c.id === "wildcard");
   const fh = summary.chipStates.find((c) => c.id === "freehit");
   assert.equal(wc.used, true);
@@ -191,38 +190,53 @@ test("#3 & #4 Agonetic Elo FDR, Gameweek Planner (Captain/Bench/Differentials), 
   assert.equal(readiness.topCaptain.playerId, "p_saka");
 });
 
-test("#5 estimateLiveFantasyFromVega & fixtureLiveFantasySummary score live goals/assists/CS/cards", () => {
+const fixture = (id, round_name, time_utc, home, away, score_home = null, score_away = null) => ({
+  id, round_name, time_utc, date: time_utc.slice(0, 10), score_home, score_away, status: score_home == null ? "not_started" : "finished",
+  home_team: { id: `t_${home}`, name: home }, away_team: { id: `t_${away}`, name: away },
+});
+
+test("#5 estimateLiveFantasyFromVega does not award a clean sheet when the score is unknown", () => {
   const squad = {
     gameweek: 16,
     players: [
-      { externalId: "1", name: "Kylian Mbappé", webName: "Mbappé", position: "F", isCaptain: true, isBench: false, vegaPlayerId: "p_km", vegaTeamId: "t_rma" },
-      { externalId: "2", name: "Bench Def", webName: "Def", position: "D", isCaptain: false, isBench: true, vegaPlayerId: "p_def", vegaTeamId: "t_rma" },
+      { externalId: "2", name: "Bench Def", position: "D", isBench: true, vegaPlayerId: "p_def", vegaTeamId: "t_rma" },
     ],
   };
-  const fixtures = [
-    { id: "m_live1", status: "in_play", home_team: { id: "t_rma", name: "Real Madrid" }, away_team: { id: "t_sev", name: "Sevilla" } },
-  ];
-  const liveScores = {
-    m_live1: {
-      status: "in_play",
-      minute: 68,
-      score: { home: 2, away: 0 },
-      events: [
-        { type: "goal", playerId: "p_km", playerName: "Mbappé", assistPlayerId: "p_def" },
-        { type: "yellow_card", playerId: "p_def" },
-      ],
+  const clubFixtures = new Map([["t_rma", fixture("m_live1", null, "2026-12-20T20:00:00Z", "rma", "sev")]]);
+  const live = estimateLiveFantasyFromVega({
+    providerId: "laliga_fantasy",
+    squad,
+    clubFixtures,
+    liveScores: {
+      m_live1: { status: "in_play", minute: 68, score: { home: null, away: null }, events: [] },
     },
-  };
-  const live = estimateLiveFantasyFromVega({ providerId: "laliga_fantasy", squad, fixtures, liveScores });
-  assert.equal(live.isLive, true);
-  assert.equal(live.playingCount, 1);
-  // Mbappé: 2 (68m) + 4 (F goal) = 6 * 2 (captain) = 12
-  assert.equal(live.liveTotal, 12);
-  // Bench Def: 2 (68m) + 3 (assist) + 4 (CS) - 1 (YC) = 8
-  assert.equal(live.benchTotal, 8);
+  });
+  assert.equal(live.benchTotal, 2, "minutes count, but an unknown score gives no clean sheet");
+  assert.deepEqual([live.liveTotal, live.playingCount], [0, 0], "the bench stays out of the starting total");
+});
 
-  const pill = fixtureLiveFantasySummary(liveScores.m_live1, new Set(["p_km", "p_def"]));
-  assert.deepEqual(pill, { goals: 1, assists: 1, reds: 0, scorers: ["Mbappé"] });
+test("#5 a club's match is the one in play, else its match of the current matchday, else its next one", () => {
+  const season = [
+    fixture("m_1", "1", "2026-12-12T20:00:00Z", "a", "b", 1, 0),
+    fixture("m_2", "1", "2026-12-12T20:00:00Z", "c", "d", 0, 0),
+    fixture("m_3", "1", "2026-12-13T20:00:00Z", "e", "f", 0, 0),
+    fixture("m_4", "3", "2026-12-15T20:00:00Z", "a", "c", 2, 2), // round 3, played early
+    fixture("m_5", "2", "2026-12-19T20:00:00Z", "b", "c", 0, 3),
+    fixture("m_6", null, "2026-12-20T20:00:00Z", "d", "e"),
+    fixture("m_7", null, "2026-12-20T20:00:00Z", "f", "a"),
+    fixture("m_8", null, "2027-01-03T20:00:00Z", "b", "e"),
+    fixture("m_9", null, "2027-01-03T20:00:00Z", "d", "f"),
+  ];
+  const at = (now, liveScores) => {
+    const matches = currentClubFixtures(season, { now: Date.parse(now), liveScores });
+    return ["a", "b", "c", "d", "e", "f"].map((name) => Number(matches.get(`t_${name}`).id.slice(2)));
+  };
+  assert.deepEqual(at("2026-12-01T12:00:00Z"), [1, 1, 2, 2, 3, 3], "before the season: the first match to play");
+  assert.deepEqual(at("2026-12-16T12:00:00Z"), [1, 1, 2, 2, 3, 3], "a match played early is not a matchday");
+  assert.deepEqual(at("2026-12-15T20:30:00Z", { m_4: { status: "in_play" } }), [1, 1, 2, 2, 3, 3], "its result is in the base");
+  assert.deepEqual(at("2026-12-20T12:00:00Z"), [7, 5, 5, 6, 6, 7]);
+  assert.deepEqual(at("2026-12-23T12:00:00Z", { m_6: { status: "finished" } }), [7, 5, 5, 6, 6, 7], "until the next matchday begins");
+  assert.deepEqual(at("2027-01-03T19:58:00Z", { m_9: { status: "in_play" } }), [7, 5, 5, 9, 6, 9], "the first match in play begins its own clubs' matchday");
 });
 
 test("#6 buildBookmarkletCode & parseImportedRosterParam produce safe bounded imports", () => {
@@ -327,6 +341,31 @@ test("server Pulselive rival, history, live, and market endpoints normalize upst
   assert.equal(live.players[0].fixtureScore, "2–1");
 
   assert.equal(market.ok, true);
-  assert.equal(market.nextEvent.id, 16);
   assert.equal(market.players.length, 2);
+});
+
+const inMarket = (market) => (name, club) => buildMarketIndex(market).lookup(name, club)?.name;
+
+test("the market finds a player whose name is written without ł, ı or đ", () => {
+  const found = inMarket([
+    { name: "Lukasz Fabianski", webName: "Lukasz", clubName: "West Ham" },
+    { name: "Altay Bayindir", webName: "Bayindir", clubName: "Man Utd" },
+    { name: "Dorde Petrovic", webName: "Dorde", clubName: "Bournemouth" },
+  ]);
+  assert.equal(found("Łukasz", "West Ham United"), "Lukasz Fabianski");
+  assert.equal(found("Altay Bayındır", "Manchester United"), "Altay Bayindir");
+  assert.equal(found("Đorđe", "AFC Bournemouth"), "Dorde Petrovic");
+});
+
+test("the market tells two namesakes apart between the two Manchester clubs", () => {
+  const found = inMarket([
+    { name: "Bernardo Mota Veiga de Carvalho e Silva", webName: "Silva", clubName: "Man City" },
+    { name: "Thiago Silva", webName: "Silva", clubName: "Man Utd" },
+    { name: "Elliot Anderson", webName: "Anderson", clubName: "Nott'm Forest" },
+    { name: "Mikael Anderson", webName: "Anderson", clubName: "Fulham" },
+  ]);
+  assert.equal(found("B. Silva", "Manchester City FC"), "Bernardo Mota Veiga de Carvalho e Silva");
+  assert.equal(found("T. Silva", "Manchester United FC"), "Thiago Silva");
+  assert.equal(found("E. Anderson", "Nottingham Forest"), "Elliot Anderson");
+  assert.equal(found("M. Anderson", "Fulham"), "Mikael Anderson");
 });

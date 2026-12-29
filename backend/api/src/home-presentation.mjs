@@ -1,6 +1,4 @@
-// The media=1 home representation serves the existing overview cards. Keep
-// the complete SQL/projection model separate: it remains the parity reference
-// and is still returned by the plain home endpoint.
+// What the home's cards show of the complete SQL/projection model.
 //
 // Copy values verbatim, including null and false; an absent field stays absent.
 const pick = (value, keys) =>
@@ -123,27 +121,6 @@ export function compactHomePresentation(data) {
         value.rows = list((row) => pick(row, tableRowFields))(table.rows);
       return value;
     }),
-  );
-
-  // Rank/form is read by the ticker, the featured match and upcoming games.
-  // Other clubs' ranks have no consumer on this page.
-  const rankedTeams = new Set();
-  const remember = (value, sides) => {
-    for (const side of sides) {
-      const id = value?.[side]?.id;
-      if (id != null) rankedTeams.add(id);
-    }
-  };
-  for (const value of [...(data.results || []), data.featured])
-    remember(value, ["home", "away"]);
-  for (const value of [...(data.highlights || []), ...(data.billboard || [])])
-    remember(value?.fixture, ["home_team", "away_team"]);
-  apply("ranks", (ranks) =>
-    ranks == null
-      ? ranks
-      : ranks
-          .filter(([id]) => rankedTeams.has(id))
-          .map(([id, value]) => [id, pick(value, ["rank", "form"])]),
   );
   apply("highlights", list(upcoming));
   apply("streak", (value) =>

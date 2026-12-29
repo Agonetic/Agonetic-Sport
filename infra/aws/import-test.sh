@@ -3,7 +3,7 @@
 # the backfill task, one archive season through the archive task, then the read API's
 # answers for both. Run after deploy.sh, from the repository root:
 #
-#   AWS_PROFILE=statarena bash infra/aws/import-test.sh
+#   AWS_PROFILE=agonetic bash infra/aws/import-test.sh
 #
 # Environment: LEAGUE (l_3FJFUl, Ligue 1), SEASON (2025, i.e. 2025/2026), ARCHIVE_SEASON
 # (2019/2020), ARCHIVE_SOURCES_BUCKET (read only; the stack's release bucket when unset).
@@ -76,9 +76,9 @@ print("season loader, first page:", len(page["data"]["fixtures"]), "fixtures,", 
 print("clubs read:", len(get(f"/api/read/clubs?season={q(label)}&leagues={league}")["data"]["clubs"]), "clubs")
 standings = get(f"/api/standings?competition={league}&season={q(label)}")
 print("standings rows:", sum(len(t["rows"]) for t in standings["tables"]))
-for kind in ("players", "clubs"):
+for kind, path in (("players", "/api/rankings/level?"), ("clubs", "/api/rankings/power?kind=clubs&")):
     try:
-        rows = get(f"/api/rankings/power?kind={kind}&season={q(label)}&limit=5")["rows"]
+        rows = get(f"{path}season={q(label)}&limit=5")["rows"]
         print(f"power ranking {kind}:", [(r["rank"], r["name"], r.get("score", r.get("elo"))) for r in rows])
     except Exception as error:
         print(f"power ranking {kind}: {error} (computed by the worker's daily pass)")

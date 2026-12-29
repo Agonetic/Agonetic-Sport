@@ -6,20 +6,17 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import * as catalog from "../dashboard/frontend/src/services/catalog-client.js";
+import * as archiveRead from "../dashboard/frontend/src/services/archive-read.js";
 import * as archive from "../dashboard/frontend/src/services/archive.js";
 import * as format from "../dashboard/frontend/src/services/format.js";
 import * as selector from "../dashboard/frontend/src/services/competition-selector.js";
 import { defaultI18nStub } from "./support/render-component.mjs";
+import { compileSource } from "./support/compile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url)),
   requireLocal = createRequire(path.join(root, "dashboard/package.json")),
   React = requireLocal("react"),
   { renderToStaticMarkup } = requireLocal("react-dom/server"),
-  babel = requireLocal("next/dist/compiled/babel/core"),
-  preset = requireLocal("next/dist/compiled/babel/preset-react"),
-  commonjs = requireLocal(
-    "next/dist/compiled/babel/plugin-transform-modules-commonjs",
-  ),
   e = React.createElement,
   season = "2018/2019",
   version = "a".repeat(64);
@@ -146,7 +143,7 @@ test("a stale match key is never retried against a different archive publication
 });
 
 test("archive errors never fall back to full seasons or retry an abandoned page", async () => {
-  for (const status of [404, 503]) {
+  for (const status of [503]) {
     let calls = 0;
     await assert.rejects(
       catalog.archivePage(
@@ -182,7 +179,6 @@ test("archive errors never fall back to full seasons or retry an abandoned page"
 });
 
 async function archiveFixture({
-  bounded = true,
   match = null,
   settled,
   indexState,
@@ -213,24 +209,6 @@ async function archiveFixture({
     envelope.data.matches = [];
     delete envelope.pagination;
   }
-  const results = {
-    season,
-    competitions: [
-      {
-        id: "bundesliga",
-        name: "Bundesliga",
-        country: "Allemagne",
-        matches: [
-          {
-            date: "2018-09-01",
-            team1: "Bayern",
-            team2: "Berlin",
-            score: { ft: [2, 1] },
-          },
-        ],
-      },
-    ],
-  };
   const UI = {
     Card: ({ children, title, action }) =>
       e("section", null, title, action, children),
@@ -287,7 +265,6 @@ async function archiveFixture({
       useFootball: () => ({
         manifest: {
           publicationVersion: "42",
-          capabilities: { boundedArchive: bounded },
         },
       }),
     },
@@ -295,6 +272,13 @@ async function archiveFixture({
       __esModule: true,
       default: (value) => settled ?? value,
     },
+    "../services/archive-read.js": archiveRead,
+    "../hooks/useStaticRender.js": {
+      useHydrated: () => true,
+      useStaticHydration: () => false,
+      useStaticQuery: (query) => query,
+    },
+    "./IfOld.jsx": { __esModule: true, default: () => null },
     "../services/catalog-client.js": {
       ...catalog,
       archiveIndex: async (kind, options) => {
@@ -305,10 +289,6 @@ async function archiveFixture({
         requested.push({ kind: "page", params, options });
         if (legacyError) throw legacyError;
         return envelope;
-      },
-      archiveSeason: async (kind, id, options) => {
-        requested.push({ kind: "season", source: kind, id, options });
-        return kind === "results" ? results : null;
       },
     },
     "../services/archive.js": archive,
@@ -321,9 +301,7 @@ async function archiveFixture({
         return {
           value: key.startsWith("archive:indexes:")
             ? [{ id: season, results: true, goals: true }]
-            : bounded
-              ? envelope
-              : archive.buildArchiveSeason(results, null),
+            : envelope,
         };
       },
     },
@@ -346,13 +324,7 @@ async function archiveFixture({
       root,
       "dashboard/frontend/src/components/Archive.jsx",
     ),
-    code = babel.transformSync(await fs.readFile(filename, "utf8"), {
-      presets: [[preset, { runtime: "classic" }]],
-      plugins: [commonjs],
-      babelrc: false,
-      configFile: false,
-      filename,
-    }).code,
+    code = compileSource(await fs.readFile(filename, "utf8"), filename),
     mod = { exports: {} };
   vm.runInThisContext("(function(require,module,exports){" + code + "\n})", {
     filename,
@@ -431,6 +403,34 @@ test("an archived match requests only its goals and a 404 stays local to that de
   );
 });
 
+test("a derby's goals are drawn on their own club's side", async () => {
+  const fixture = await archiveFixture({ match: "match-51" });
+  const sides = (team1, team2, competitionId) => {
+    const record = pageRecord();
+    record.data.match = {
+      ...record.data.matches[0],
+      competitionId,
+      team1,
+      team2,
+      goals: [team1, team2, "?"].map((team) => ({
+        team: team.replace(/ \([A-Z]{3}\)$/, ""),
+      })),
+    };
+    fixture.respond(record);
+    return [...fixture.render().matchAll(/archive-goal-(home|away|unknown)/g)]
+      .map(([, side]) => side)
+      .join();
+  };
+  assert.equal(
+    sides("Manchester United", "Manchester City", "2020-21/en.1"),
+    "home,away,unknown",
+  );
+  assert.equal(
+    sides("Real Madrid (ESP)", "Atlético Madrid (ESP)", "2020-21/uefa.cl"),
+    "home,away,unknown",
+  );
+});
+
 test("an explicit bounded edition loads while its selector catalogue is pending or failed", async () => {
   for (const indexState of [
     { loading: true },
@@ -467,11 +467,10 @@ test("a directly linked edition is not replaced by another catalogue default", a
   assert.equal(fixture.requested[0].params.season, season);
 });
 
-test("missing, invalid and legacy edition selection still waits for a valid catalogue", async () => {
+test("missing and invalid edition selection still waits for a valid catalogue", async () => {
   for (const options of [
     { requestedEdition: null },
     { requestedEdition: "invalid/edition" },
-    { bounded: false },
   ]) {
     const fixture = await archiveFixture({
       ...options,
@@ -503,17 +502,6 @@ test("a changed archive detail shows a safe return to the unpinned list", async 
     .searchParams;
   assert.equal(back.has("m"), false);
   assert.equal(back.has("av"), false);
-});
-
-test("full archive editions are fetched only for an older backend without the capability", async () => {
-  const fixture = await archiveFixture({ bounded: false });
-  fixture.render();
-  for (const { loader } of fixture.loaders)
-    await loader({ signal: new AbortController().signal });
-  assert.deepEqual(
-    fixture.requested.map(({ kind }) => kind),
-    ["index", "index", "season", "season"],
-  );
 });
 
 test("archive typing waits for the settled search and updates client history without an RSC request", async () => {

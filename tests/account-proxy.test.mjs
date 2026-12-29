@@ -33,7 +33,6 @@ function setup({ token = { token: JWT }, answer, features = { auth: true, sync: 
   };
   return { deps, calls, tokens };
 }
-const segmentsOf = (path) => path.replace(/^\/api\/account\/?/, "").split("/").filter((s, i, all) => !(s === "" && all.length === 1));
 function request(method, path, { headers = {}, body } = {}) {
   return new Request(`${SITE}${path}`, { method, headers, body });
 }
@@ -62,8 +61,6 @@ test("the account routes, exactly", () => {
     "keys/revoke": ["POST"],
     "": ["DELETE"],
   });
-  assert.equal(MAX_BODY, 4 * 1024 * 1024);
-  assert.ok(segmentsOf);
 });
 
 test("P1 another path is not relayed", async () => {

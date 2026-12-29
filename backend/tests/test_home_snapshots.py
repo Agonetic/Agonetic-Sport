@@ -81,20 +81,41 @@ class KeeperTest(unittest.TestCase):
         self.assertEqual([s for s, _ in conn.statements], ["INSERT", "DELETE", "UPDATE", "INSERT", "INSERT", "INSERT", "DELETE"])
         self.assertEqual(conn.statements[1][1][0], "f" * 64)
 
-    def test_HR_D1_a_base_with_fewer_scopes(self):
-        asked = []
-        keeper, conn, clock = self.keeper(lambda url, headers, max_bytes: asked.append(url) or answer(1, scopes=2))
-        self.assertEqual([at for at, _ in turns(keeper, conn, clock, 301)], [0, 5, 300])
+    def test_ES_D1_the_big_clubs_summary_is_a_fifth_scope_once_the_api_counts_it(self):
+        asked, scopes = [], [5]
 
-    def test_HR_D2_a_failure_takes_neither_the_other_scopes_nor_the_next_round(self):
         def get(url, headers, max_bytes):
-            if url.endswith("/1"):
-                raise SourceError("HTTP_503")
-            return answer(1)
+            asked.append(int(url[-1]))
+            return answer(1, scopes=scopes[0])
 
         keeper, conn, clock = self.keeper(get)
-        seen = turns(keeper, conn, clock, 311)
-        self.assertEqual(seen, [(0, "written"), (5, "HTTP_503"), (10, "written"), (15, "written"), (300, "written"), (305, "HTTP_503"), (310, "written")])
+        self.assertEqual([at for at, _ in turns(keeper, conn, clock, 600)], [at + 300 * n for n in range(2) for at in (0, 5, 10, 15, 20)])
+        self.assertEqual(asked, [0, 1, 2, 3, 4] * 2)
+        # A base can report fewer scopes too; like an extra scope, this changes the round's fanout only.
+        asked.clear()
+        scopes[0] = 2
+        turns(keeper, conn, clock, 300)
+        self.assertEqual(asked, [0, 1])
+        # The API goes back to the release before, or counts more than this worker knows.
+        for scopes[0], expected in ((4, [0, 1, 2, 3]), (6, [0, 1, 2, 3, 4])):
+            asked.clear()
+            turns(keeper, conn, clock, 300)
+            self.assertEqual(asked, expected)
+
+    def test_ES_D2_with_five_scopes_an_hour_of_failures_stays_far_from_the_alarm(self):
+        down = [False]
+
+        def get(url, headers, max_bytes):
+            if down[0]:
+                raise SourceError("HTTP_503")
+            return answer(1, scopes=5)
+
+        keeper, conn, clock = self.keeper(get)
+        turns(keeper, conn, clock, 300)
+        down[0] = True
+        seen = [at for at, _ in turns(keeper, conn, clock, 8000)]
+        self.assertEqual(max(sum(start <= at < start + 900 for at in seen) for start in range(7100)), 10, "of the 25 of alerts.yaml")
+        self.assertEqual(max(sum(start <= at < start + 900 for at in seen) for start in range(900, 7100)), 5)
 
     def test_HR_D8_a_home_that_keeps_failing_is_asked_less_and_less_often(self):
         # Each 503 is one of the 25 that raise the alarm on the read API over 15 minutes (alerts.yaml).

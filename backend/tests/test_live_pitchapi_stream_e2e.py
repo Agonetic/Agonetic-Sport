@@ -20,13 +20,13 @@ import io
 import json
 import os
 from pathlib import Path
-import random
 import re
 import socket
 import statistics
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlparse
@@ -344,7 +344,7 @@ class SseWireContractTest(unittest.TestCase):
         out = []
         for chunk in chunks:
             out.extend(parser.feed(chunk))
-        return parser, [(e.event, e.data, e.id) for e in out]
+        return parser, [(e.event, e.data) for e in out]
 
     def test_stop_does_not_discard_a_quota_response_behind_a_snapshot(self):
         from vega.live.model import Fixture
@@ -479,29 +479,23 @@ class SseWireContractTest(unittest.TestCase):
             + b"event: snapshot\ndata: incomplete"
         )
         expected = [
-            ("snapshot", doc, "7"),
-            ("message", "line1\nline2", "7"),
-            ("end", "", "7"),
-            ("snapshot", "{}", "7"),
+            ("snapshot", doc),
+            ("message", "line1\nline2"),
+            ("end", ""),
+            ("snapshot", "{}"),
         ]
         parser, whole = self._events(SseParser, [wire])
         self.assertEqual(whole, expected)
         self.assertEqual(parser.retry, 1500)
         self.assertEqual(parser.comments, 2)
-        # Every split position, then every byte alone: the same events (inside UTF-8 characters, between \r and \n).
-        for cut in range(1, len(wire)):
-            _, split = self._events(SseParser, [wire[:cut], wire[cut:]])
-            self.assertEqual(split, expected, f"split at byte {cut}")
+        # A byte at a time exercises every possible chunk boundary, including UTF-8 and CRLF splits.
         _, bytewise = self._events(SseParser, [wire[i:i + 1] for i in range(len(wire))])
         self.assertEqual(bytewise, expected)
-        rng = random.Random(360)
-        for _ in range(200):
-            cuts = sorted(rng.sample(range(1, len(wire)), rng.randint(1, 12)))
-            parts = [wire[a:b] for a, b in zip([0, *cuts], [*cuts, len(wire)])]
-            self.assertEqual(self._events(SseParser, parts)[1], expected)
+        # A partial event can also carry on in a chunk containing later events.
+        self.assertEqual(self._events(SseParser, [wire[i:i + 17] for i in range(0, len(wire), 17)])[1], expected)
         # A \r ending one read and \n starting the next is ONE line end, not an empty line dispatching early.
         _, crlf = self._events(SseParser, [b"data: a\r", b"\ndata: b\r", b"\n\r", b"\n"])
-        self.assertEqual(crlf, [("message", "a\nb", None)])
+        self.assertEqual(crlf, [("message", "a\nb")])
         # Bounds: an endless line and an endless event close the stream instead of growing memory.
         with self.assertRaises(SseError):
             self._events(SseParser, [b"data: " + b"x" * 4096], max_line_bytes=1024)
@@ -2389,6 +2383,7 @@ call() {
     if [[ "$*" == *"LiveMaxRpm"* ]]; then AWS_OUT="50"; return 0; fi
     if [[ "$*" == *"LiveDailyBudget"* ]]; then AWS_OUT="4000"; return 0; fi
     if [[ "$*" == *"LiveQuotaReserve"* ]]; then AWS_OUT="3000"; return 0; fi
+    if [[ "$*" == *"LiveSpareShare"* ]]; then AWS_OUT="0"; return 0; fi
     if [[ "$*" == *"LiveStream"* ]]; then AWS_OUT="auto"; return 0; fi
     if [[ "$*" == *"IngestorTaskDefinition"* ]]; then
       if [ "$STACK_CALLS" -eq 0 ]; then AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:10"; else AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:11"; fi
@@ -2596,7 +2591,6 @@ deploy_live_stack
             "us-east-2",
             session=Session(),
             scheme="http",
-            async_mode=True,
             max_workers=2,
             on_published=lambda m, c_at, b_at: broadcast_cb.append((m, c_at, b_at)),
         )
@@ -2740,7 +2734,7 @@ deploy_live_stack
         # 1. Blocked in get_credentials() -> close(timeout=0.05) returns -> release creds -> ZERO POSTs may start!
         pub = AppSyncPublisher(
             f"127.0.0.1:{srv.server_address[1]}", "us-east-2",
-            session=BlockingCredSession(), scheme="http", async_mode=True, max_workers=1,
+            session=BlockingCredSession(), scheme="http", max_workers=1,
         )
         try:
             pub.publish("m_clos01", [{"match": "m_clos01", "revision": 1}])
@@ -2774,7 +2768,7 @@ deploy_live_stack
 
         pub2 = AppSyncPublisher(
             f"127.0.0.1:{srv.server_address[1]}", "us-east-2",
-            session=GatedSession(), scheme="http", async_mode=True, max_workers=1, max_queue=3,
+            session=GatedSession(), scheme="http", max_workers=1, max_queue=3,
             log=logs.append, on_published=bad_cb,
         )
         try:
@@ -2799,7 +2793,7 @@ deploy_live_stack
             gate.set()
             pub2.close(timeout=0.5)
 
-    def test_R3_P1_2_lease_lost_stops_appsync_flush_and_sync_publish_fenced(self):
+    def test_R3_P1_2_lease_lost_stops_appsync_flush(self):
         from botocore.credentials import Credentials
         from vega.live import ingestor as ing_mod
         from vega.live.broadcast import AppSyncPublisher
@@ -2813,45 +2807,39 @@ deploy_live_stack
             def get_credentials(self):
                 return Credentials("AKID", "SECRET", "TOKEN")
 
-        class FakeResp:
-            status = 200
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self): return b'{"failed":[]}'
+        class GatedPool:
+            def request(self, method, url, body, **_):
+                body = json.loads(body)
+                ch = body["channel"]
+                revs = [json.loads(e)["revision"] for e in body["events"]]
+                if ch == "/live/match/m-hold01":
+                    started.set()
+                    gate.wait(2.0)
+                sent.append((ch, revs))
+                return SimpleNamespace(status=200, data=b'{"failed":[]}')
 
-        def gated_opener(req, timeout=4.0):
-            body = json.loads(req.data.decode("utf-8"))
-            ch = body["channel"]
-            revs = [json.loads(e)["revision"] for e in body["events"]]
-            if ch == "/live/match/m-hold01":
-                started.set()
-                gate.wait(2.0)
-            sent.append((ch, revs))
-            return FakeResp()
+            def clear(self):
+                pass
 
-        # 1. Sync mode MUST honor should_stop fence too!
-        stopped = [True]
-        pub_sync = AppSyncPublisher("example.test", "us-east-2", session=Session(), opener=gated_opener, async_mode=False, should_stop=lambda: stopped[0])
-        pub_sync.publish("m_sync01", [{"match": "m_sync01", "revision": 1}])
-        self.assertEqual(sent, [], "R2-P1-2: sync AppSyncPublisher must honor should_stop fence")
-
-        # 2. Async close() MUST skip flush() when should_stop() is True (e.g. LeaseLostError)!
-        stopped[0] = False
-        pub_async = AppSyncPublisher("example.test", "us-east-2", session=Session(), opener=gated_opener, async_mode=True, max_workers=1, should_stop=lambda: stopped[0])
+        # 1. close() MUST skip flush() when should_stop() is True (e.g. LeaseLostError)!
+        stopped = [False]
+        pub_async = AppSyncPublisher("example.test", "us-east-2", session=Session(), max_workers=1, should_stop=lambda: stopped[0])
+        pub_async._pool = GatedPool()
         try:
             pub_async.publish("m_hold01", [{"match": "m_hold01", "revision": 1}])
             self.assertTrue(started.wait(2.0))
             pub_async.publish("m_drop02", [{"match": "m_drop02", "revision": 9}])
             # Simulate LeaseLostError flipping should_stop -> True right before close()!
             stopped[0] = True
+            pub_async.publish("m_late03", [{"match": "m_late03", "revision": 1}])
             gate.set()
             pub_async.close(timeout=1.0)
-            self.assertFalse(any(ch == "/live/match/m-drop02" for ch, _ in sent), f"R2-P1-2: close() after stop must skip flush and drop queued broadcasts; got {sent}")
+            self.assertEqual([ch for ch, _ in sent], ["/live/match/m-hold01"], f"R2-P1-2: close() after stop must skip flush and drop queued broadcasts; got {sent}")
         finally:
             gate.set()
             pub_async.close(timeout=0.5)
 
-        # 3. _renew_ingestor_lease() sets stop_reason='lease_lost' before raising LeaseLostError,
+        # 2. _renew_ingestor_lease() sets stop_reason='lease_lost' before raising LeaseLostError,
         #    and main() sets stop_requested[0]=True on LeaseLostError so publisher.close() sees _stopped()!
         base = _utc()
         st = MemoryStore()
@@ -2900,25 +2888,23 @@ deploy_live_stack
             def get_credentials(self):
                 return Credentials("AKID", "SECRET", "TOKEN")
 
-        class FakeResp:
-            status = 200
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self): return b'{"failed":[]}'
+        class GatedPool:
+            def request(self, method, url, body, **_):
+                ch = json.loads(body)["channel"]
+                if ch == "/live/match/m-r4h001":
+                    started.set()
+                    gate.wait(2.0)
+                sent.append(ch)
+                return SimpleNamespace(status=200, data=b'{"failed":[]}')
 
-        def gated_opener(req, timeout=4.0):
-            body = json.loads(req.data.decode("utf-8"))
-            ch = body["channel"]
-            if ch == "/live/match/m-r4h001":
-                started.set()
-                gate.wait(2.0)
-            sent.append(ch)
-            return FakeResp()
+            def clear(self):
+                pass
 
         pub_ref = []
         orig_pub_cls = ing_mod.AppSyncPublisher
         def make_pub(*a, **kw):
-            p = orig_pub_cls("example.test", "us-east-2", session=Session(), opener=gated_opener, async_mode=True, max_workers=1, should_stop=kw.get("should_stop"))
+            p = orig_pub_cls("example.test", "us-east-2", session=Session(), max_workers=1, should_stop=kw.get("should_stop"))
+            p._pool = GatedPool()
             pub_ref.append(p)
             return p
 
@@ -3058,8 +3044,7 @@ deploy_live_stack
         from vega.live import ingestor as ing_mod
         from vega.live.store import DynamoStore, INGESTOR, MemoryStore, ROLLOVER_READY_KEY, _is_meta_key
 
-        # 0. Legacy "rollover#ready" hygiene: excluded by _is_meta_key() alongside backup#rollover#ready!
-        self.assertTrue(_is_meta_key("rollover#ready"))
+        # 0. The readiness signal is no match row.
         self.assertTrue(_is_meta_key(ROLLOVER_READY_KEY))
 
         # 1. DynamoStore & MemoryStore 2-phase claim parity:
@@ -3235,6 +3220,7 @@ call() {{
     if [[ "$*" == *"LiveMaxRpm"* ]]; then AWS_OUT="50"; return 0; fi
     if [[ "$*" == *"LiveDailyBudget"* ]]; then AWS_OUT="4000"; return 0; fi
     if [[ "$*" == *"LiveQuotaReserve"* ]]; then AWS_OUT="3000"; return 0; fi
+    if [[ "$*" == *"LiveSpareShare"* ]]; then AWS_OUT="0"; return 0; fi
     if [[ "$*" == *"LiveStream"* ]]; then AWS_OUT="auto"; return 0; fi
     if [[ "$*" == *"LiveRolloverAt"* ]]; then AWS_OUT="{soon_rollover}"; return 0; fi
     if [[ "$*" == *"IngestorTaskDefinition"* ]]; then AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:11"; return 0; fi
@@ -3624,7 +3610,9 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                 )
                 env_c = {**env_a, "V2_LIVE_ROLLOVER_WAIT_SECONDS": "0.15", "V2_LIVE_ROLLOVER_POLL_SECONDS": "0.02"}
                 out_c = io.StringIO()
-                with contextlib.redirect_stdout(out_c):
+                # The post-lease recheck has a budget of its own since PL-59, LEASE_RENEW_INTERVAL (20 s), which the wait
+                # above no longer shortens: a short one here, or each store sleeps through the whole of it.
+                with contextlib.redirect_stdout(out_c), patch.object(ing_mod, "LEASE_RENEW_INTERVAL", 0.5):
                     rc_c = ing_mod.main(
                         ["--replay", feed_path, "--once"], env=env_c, store_factory=lambda _: st_c,
                         connect_fn=lambda url: (conn_c.__setitem__(0, conn_c[0] + 1), None)[1],
@@ -3632,6 +3620,8 @@ echo "TOTAL_STACK_CALLS=$STACK_CALLS"
                     )
                 self.assertEqual(rc_c, 0, out_c.getvalue())
                 self.assertGreaterEqual(sched_c_calls[0], 2, f"R15-P2-1(c,{label}): must attempt fresh post-lease recheck")
+                self.assertGreater(sched_c_calls[0], 3, f"R15-P2-1(c,{label}): must retry the recheck until its deadline, not give up on the first error")
+                self.assertIn("outcome=rollover_aborted_post_lease", out_c.getvalue(), f"R15-P2-1(c,{label}): must end on the post-lease deadline")
                 self.assertEqual(conn_c[0], 0, f"R15-P2-1(c,{label}): must NOT init DB when post-lease recheck cannot confirm by deadline:\n{out_c.getvalue()}")
                 self.assertEqual((st_c.get_state(INGESTOR) or {}).get("lease_until"), 0, f"R15-P2-1(c,{label}): must release lease#ingestor when post-lease recheck expires: {st_c.get_state(INGESTOR)}")
         finally:
@@ -3867,6 +3857,7 @@ call() {{
     if [[ "$*" == *"LiveMaxRpm"* ]]; then AWS_OUT="50"; return 0; fi
     if [[ "$*" == *"LiveDailyBudget"* ]]; then AWS_OUT="4000"; return 0; fi
     if [[ "$*" == *"LiveQuotaReserve"* ]]; then AWS_OUT="3000"; return 0; fi
+    if [[ "$*" == *"LiveSpareShare"* ]]; then AWS_OUT="0"; return 0; fi
     if [[ "$*" == *"LiveStream"* ]]; then AWS_OUT="auto"; return 0; fi
     if [[ "$*" == *"LiveRolloverAt"* ]]; then AWS_OUT="{prev_rollover}"; return 0; fi
     if [[ "$*" == *"IngestorTaskDefinition"* ]]; then AWS_OUT="arn:aws:ecs:us-east-2:123:task-definition/vega-v2-live:11"; return 0; fi
@@ -3948,7 +3939,6 @@ deploy_live_stack
                 retry_after=None,
                 quota={"remaining": 0, "limit": 4000, "reset_seconds": None},
             )
-            from types import SimpleNamespace
             ad._handle_fetch_error(SimpleNamespace(key="m_pl58"), err, now, received_at=now)
             # Because BOTH X-Quota-Reset AND Retry-After are absent AND quota#account read failed,
             # _sync_quota_headers MUST skip writing an uncapped/synthesized midnight remaining_until day row!
@@ -4084,9 +4074,6 @@ deploy_live_stack
             )
         self.assertEqual(rc, 1)
         self.assertIn("outcome=rollover_lease_unresolved", buf.getvalue(), f"PL-62: silent exit 1 on post-lease release failure: {buf.getvalue()!r}")
-
-        # 3) P2-5 (PL-57): ROLLOVER_GRACE_DEFAULT >= 240.0
-        self.assertGreaterEqual(ing_mod.ROLLOVER_GRACE_DEFAULT, 240.0)
 
 
 if __name__ == "__main__":

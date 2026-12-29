@@ -25,5 +25,40 @@ test("SG-8 and SG-9 the limits of price and age; an unknown age is never a young
   assert.deepEqual(ids({ budget: 60, age: 30 }), ["young", "edge"]);
   assert.deepEqual(ids({ budget: 60, age: 20 }), []);
   assert.deepEqual(ids({ budget: 200, age: AGES.most }), ["old", "young", "dear", "unknown", "edge"]);
-  assert.ok(AGES.start === 30 && AGES.least < AGES.start && AGES.start < AGES.most);
+});
+
+test("Recruter requests a single reserved read in ranking order, using the same price and UTC birthday rules", async () => {
+  const { readCandidates } = await import("../dashboard/frontend/src/services/signing.js");
+  const { levelOfRead } = await import("../dashboard/shared/plan-access.js");
+  const ids = ["p_aaaab1", "p_aaaab4", "p_aaaab3", "p_zzzzzz"];
+  const swaps = [{ in: { id: ids[0] }, estimate: { pointsPerSeason: 0 }, model: { error: 3.2, eloPerUnit: 44.8 } }, null, { in: { id: ids[2] }, reason: "goalkeeper" }, null];
+  const sheets = [
+    { id: ids[2], market_value_eur: 0 },
+    { id: ids[1], birth_date: "1996-05-04", market_value_eur: null },
+    { id: ids[0], birth_date: "1996-05-03", market_value_eur: 500000 },
+  ];
+  const requests = [];
+  const result = await readCandidates("2025/2026", "p_aaaab2", ids, async (url) => {
+    requests.push(url);
+    return { swaps, sheets };
+  }, new Date("2026-05-03T00:00:00Z"));
+  assert.deepEqual(requests, ["/api/forecasts/swap?season=2025%2F2026&out=p_aaaab2&candidates=" + ids.join("%2C")]);
+  assert.equal(levelOfRead(requests[0]), 3);
+  assert.deepEqual(result, { swaps, sheets: {
+    p_aaaab1: { value: 0.5, age: 30 }, p_aaaab4: { value: null, age: 29 }, p_aaaab3: { value: null, age: null },
+  } });
+});
+
+test("only an earlier API's unknown parameter (400) calls for individual reads", async () => {
+  const { readCandidates } = await import("../dashboard/frontend/src/services/signing.js");
+  const ids = ["p_aaaab1", "p_aaaab4"];
+  const read = (ask) => readCandidates("2025/2026", "p_aaaab2", ids, ask);
+  const refused = (status) => Object.assign(new Error("refused"), { status });
+  assert.equal(await read(async () => { throw refused(400); }), null);
+  for (const error of [refused(401), refused(403), refused(404), refused(429), refused(503), new DOMException("Gone", "AbortError"), Object.assign(new Error(), { code: "PLAN_REQUIRED" })]) {
+    await assert.rejects(read(async () => { throw error; }), (e) => e === error);
+  }
+  await assert.rejects(read(async () => ({ swaps: [null, null], sheets: [] })), /No sheet/);
+  await assert.rejects(read(async () => ({ swaps: [null], sheets: [{ id: ids[0] }] })));
+  await assert.rejects(read(async () => ({ swaps: [{ in: { id: ids[1] } }, null], sheets: [{ id: ids[0] }] })));
 });

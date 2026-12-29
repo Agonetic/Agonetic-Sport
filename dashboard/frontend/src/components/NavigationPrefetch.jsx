@@ -9,9 +9,66 @@ import {
   prefetchNavigationIntent,
   routePrefetchTarget,
 } from "../services/navigation-prefetch.js";
+import {
+  loadPlayerProfile,
+  readCodeAhead,
+  readOpenedActor,
+  readOpenedMatchCode,
+} from "../services/page-code.js";
+import { publicPathname } from "../services/route-data.js";
 
 const MAX_PREFETCHED_ROUTES = 96;
 const HOVER_DELAY_MS = 100;
+const SCROLL_QUIET_MS = 250;
+/** The lists, and the page opened from them. */
+const LISTS = {
+  "/": "match",
+  "/matchs": "match",
+  "/joueurs": "player",
+  "/classement-joueurs": "player",
+  "/clubs": "club",
+  "/power-ranking": "club",
+};
+const KINDS = { m: "match", p: "player", t: "club" };
+/** So many links of one kind on the screen are a list: a squad, a league's matches. */
+const LIST_LINKS = 6;
+
+/** The kind of page a visitor who looks through this one may open next, or undefined. */
+function nextKind() {
+  const list = LISTS[publicPathname(location.pathname)];
+  if (list && !new URLSearchParams(location.search).has("id")) return list;
+  const seen = {};
+  for (const link of document.querySelectorAll("main a[href*='id=']")) {
+    const [, letter] =
+      /\/(?:joueurs|clubs|matchs)\/?\?(?:.*&)?id=([mpt])_/.exec(
+        link.getAttribute("href"),
+      ) || [];
+    if (!letter) continue;
+    const { width, top, bottom } = link.getBoundingClientRect();
+    if (!width || bottom < 0 || top > window.innerHeight) continue;
+    seen[letter] = (seen[letter] || 0) + 1;
+    if (seen[letter] === LIST_LINKS) return KINDS[letter];
+  }
+}
+
+const linkOf = (event) => {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.defaultPrevented
+  )
+    return null;
+  const link = event.target?.closest?.("a[href]");
+  if (
+    !link ||
+    link.hasAttribute("download") ||
+    (link.target && link.target !== "_self")
+  )
+    return null;
+  return link;
+};
 
 export default function NavigationPrefetch() {
   const football = useFootball();
@@ -20,6 +77,65 @@ export default function NavigationPrefetch() {
   const routerRef = useRef(router);
   footballRef.current = football;
   routerRef.current = router;
+  // The code of a match, a player or a club: with its data once its link is opened, and ahead of it for a visitor who
+  // scrolls through a list of them. Someone who only reads the first screen, saves data or is on a slow network
+  // downloads nothing.
+  useEffect(() => {
+    let quiet,
+      turn = 0,
+      moved,
+      letGo;
+    const read = new Set();
+    // A finger or a key may be opening another page: that page's files come first.
+    const hold = () => {
+      clearTimeout(quiet);
+      turn++;
+    };
+    const onClick = (event) => {
+      hold();
+      const link = linkOf(event);
+      if (!link) return;
+      letGo?.();
+      const { searchParams } = new URL(link.href);
+      const here = [link.href, location.href, footballRef.current];
+      // After the router's own request, which draws the page's skeleton.
+      if (matchIntent(...here)) {
+        const tab = searchParams.get("tab");
+        setTimeout(() => readOpenedMatchCode(tab));
+        return;
+      }
+      const intent = actorIntent(...here);
+      if (!intent) return;
+      const view = searchParams.get(`${intent.kind}View`) || "overview";
+      setTimeout(() => {
+        letGo = readOpenedActor(intent, view === "overview");
+      });
+    };
+    const readAhead = async () => {
+      const { saveData, effectiveType } = navigator.connection || {};
+      if (saveData || /[23]g$/.test(effectiveType || "")) return;
+      const kind = nextKind();
+      if (!kind || read.has(kind)) return;
+      const mine = turn;
+      if (await readCodeAhead(kind, () => turn === mine)) read.add(kind);
+    };
+    const onScroll = () => {
+      hold();
+      // The router brings a page it opens to its top: only the visitor moves one down, and back up.
+      if (window.scrollY > 0) moved = location.href;
+      if (document.readyState === "complete" && moved === location.href)
+        quiet = setTimeout(readAhead, SCROLL_QUIET_MS);
+    };
+    document.addEventListener("pointerdown", hold, true);
+    document.addEventListener("click", onClick, true);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      hold();
+      document.removeEventListener("pointerdown", hold, true);
+      document.removeEventListener("click", onClick, true);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, []);
   useEffect(() => {
     const connection = navigator.connection;
     if (
@@ -45,24 +161,9 @@ export default function NavigationPrefetch() {
       try {
         routerRef.current?.prefetch?.(target);
       } catch {}
-    };
-    const linkOf = (event) => {
-      if (
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        event.defaultPrevented
-      )
-        return null;
-      const link = event.target?.closest?.("a[href]");
-      if (
-        !link ||
-        link.hasAttribute("download") ||
-        (link.target && link.target !== "_self")
-      )
-        return null;
-      return link;
+      // The player's shell leaves his profile to its loader.
+      if (/^\/joueurs\/?\?.*\bid=p_/.test(target))
+        void loadPlayerProfile().catch(() => {});
     };
     const dataIntentOf = (link) =>
       actorIntent(link.href, location.href, footballRef.current) ||
@@ -79,14 +180,22 @@ export default function NavigationPrefetch() {
       const link = linkOf(event);
       if (!link) return;
       clickedLink = link;
-      // Fire both route & entity data prefetch on pointerdown (~80-150ms ahead of click/tap).
-      prefetchRoute(link.href);
+      // Fire both route & entity data prefetch on pointerdown (~80-150ms ahead of click/tap). A finger only its
+      // data: it may be starting a scroll, and the route brings the page's code (up to 210 KB for a player).
+      if (event.pointerType !== "touch") prefetchRoute(link.href);
       const intent = dataIntentOf(link);
       if (intent) scheduler.add(intent, { pressed: true });
     };
     const enter = (event) => {
       const link = linkOf(event);
-      if (!link || link.contains(event.relatedTarget)) return;
+      if (
+        !link ||
+        link.contains(event.relatedTarget) ||
+        event.pointerType === "touch" ||
+        // The focus a tap leaves on its link.
+        (event.type === "focusin" && link === clickedLink)
+      )
+        return;
       const routeTarget = routePrefetchTarget(link.href, location.href);
       const intent = dataIntentOf(link);
       if (!routeTarget && !intent) return;

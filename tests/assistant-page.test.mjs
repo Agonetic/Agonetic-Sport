@@ -134,6 +134,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
     "./src/i18n/config.js": i18nConfig,
     "./src/services/home-bootstrap-preferences.js": homePrefs,
     "./src/services/account-switch.js": accountSwitch,
+    "./src/services/player-matches-page.js": await import("../dashboard/frontend/src/services/player-matches-page.js"),
     "./src/services/view-pages.js": viewPages,
   });
   const ask = (path) => {

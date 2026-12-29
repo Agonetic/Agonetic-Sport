@@ -270,6 +270,9 @@ export function favouritesOf(contract) {
  * - Saves are debounced (`delay`), never concurrent, of the latest state; a change during a save saves again after
  *   it. Nothing is saved when the state is what was last saved or applied. A failed save is retried on the next
  *   change. Nothing here throws to the caller.
+ * - leaving(): the page goes away (closed, reloaded, hidden): the save that waits for its delay is sent at once.
+ * - The adapter's optional keep() hears every change at once, and its optional rebase(contract) gives the contract just
+ *   loaded with the changes it kept: written in its place, then saved.
  * - The first-sign-in merge (local data vs the account's) is not here: VI-38's adapter owns it.
  *
  * The adapter's contract (VI-38):
@@ -280,7 +283,8 @@ export function favouritesOf(contract) {
  *   A returned contract is validated and written exactly as after load, and becomes the saved state, so writing it
  *   saves nothing again. Rule for a local change made while that save was in flight: per top-level key, a key whose
  *   local value differs from the value sent keeps the local value, every other key takes the returned contract's;
- *   that is written, and saved next (debounced, once the stores hold it), on top of the returned contract.
+ *   that is written, and saved next (debounced, once the stores hold it), on top of the returned contract. An adapter
+ *   with a `merge(sent, local, returned)` settles it instead: VI-38's joins the lists star by star.
  * - An invalid or other-version contract, from load or from save, is never written and goes to `report(error)`:
  *   the option given here, and the adapter's own optional `report` (setPreferencesSync({ load, save, report }), so
  *   the account screen can say that sync has stopped). Either may be absent; neither may throw into the sync.
@@ -337,6 +341,10 @@ export function createPreferencesSync({
             }
             last = JSON.stringify(contract);
             try {
+              contract = current.rebase?.(contract) ?? contract;
+            } catch {}
+            if (JSON.stringify(contract) !== last) pending = true;
+            try {
               write(contract);
             } catch {}
           }
@@ -361,8 +369,10 @@ export function createPreferencesSync({
     try {
       local = read();
     } catch {}
-    const next = { ...contract };
-    if (local)
+    let next = { ...contract };
+    // Key by key, `lists` is one value: a second star in that second erased what another device had added.
+    if (local && current.merge) next = current.merge(sent, local, contract);
+    else if (local)
       for (const key of Object.keys(next))
         if (JSON.stringify(local[key]) !== JSON.stringify(sent[key]))
           next[key] = local[key];
@@ -425,9 +435,16 @@ export function createPreferencesSync({
     },
     changed() {
       if (!adapter || phase === "stopped") return;
+      safely(() => adapter.keep?.());
       if (phase === "idle") ((pending = true), load());
       else if (phase === "loading") pending = true;
       else schedule();
+    },
+    /** The page is being left: a save that waits goes now. */
+    leaving() {
+      if (timer === null) return;
+      cancel();
+      flush();
     },
   };
 }
@@ -444,6 +461,13 @@ let bridge = null,
 const site = createPreferencesSync({
   read: () => (bridge ? bridge.read() : null),
   write: (contract) => (bridge ? bridge.write(contract) : (waiting = contract)),
+});
+
+// A favourite chosen in the second before the page is closed was lost: the account's older list replaced it at the next
+// visit. A phone may end a hidden page without another word, hence both events.
+globalThis.window?.addEventListener?.("pagehide", () => site.leaving());
+globalThis.document?.addEventListener?.("visibilitychange", () => {
+  if (document.visibilityState === "hidden") site.leaving();
 });
 
 /**

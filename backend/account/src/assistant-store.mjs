@@ -2,7 +2,7 @@
  * The store's commands for the assistant and the MCP server (sql/006): the questions an account may still ask, its
  * personal keys, its calls. The quotas are dashboard/shared/assistant-plans.js; this file is the only one that counts.
  * Counting and allowing are one transaction under the account's lock, so two questions sent together never both take
- * the last one. Failure modes: FAILURE_MODES.md, section 15.
+ * the last one. Failure modes: FAILURE_MODES.md, section 17.
  */
 import { timingSafeEqual } from "node:crypto";
 import { ASSISTANT_PLANS, KEY_NAME_MAX, MCP_KEYS_MAX, MCP_LEVEL, MCP_PLANS, REFUNDS_PER_DAY, TRIALS_PER_DAY } from "../../../dashboard/shared/assistant-plans.js";

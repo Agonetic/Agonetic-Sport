@@ -11,7 +11,9 @@ import {
 } from "../hooks/useStaticRender.js";
 import React, {
   lazy,
+  memo,
   Suspense,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -24,6 +26,8 @@ import useFavourites from "../hooks/useFavourites.js";
 import useFantasySquads from "../hooks/useFantasySquads.js";
 import { FixtureFantasyBadges } from "./FantasyBadge.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
+import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
+import { FINAL_SPAN_MS } from "../services/live-first.js";
 import { recordPreselectionChange } from "../hooks/usePreselect.js";
 import { liveTickState } from "../services/match-live.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
@@ -65,6 +69,7 @@ import CalendarCentre, {
   CalendarBadge,
   ForecastTrack,
 } from "./CalendarCentre.jsx";
+import SamePageLink from "./SamePageLink.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import { CompetitionPicker, EUROPE_SCOPE } from "./CompetitionPicker.jsx";
 import { ResearchLists } from "./ResearchUI.jsx";
@@ -77,6 +82,8 @@ import { localizeCountry } from "../i18n/countries.js";
 const DayAnalysis = lazy(() => import("./DayAnalysis.jsx"));
 const ForecastRecord = lazy(() => import("./tools/ForecastRecord.jsx"));
 const LIVE_LEAD_MS = 30 * 60_000;
+// The states whose score the page's inline script may write before its code (LiveFirst.jsx).
+const AWAITS_SCORE = new Set(["upcoming", "live", "stale"]);
 const MAX_TIMEOUT_MS = 2_147_483_647;
 function nextParisMidnightMs(now) {
   const cur = parisDay(now);
@@ -353,8 +360,64 @@ function ProbabilityBar({ view, id }) {
   );
 }
 
-function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
+/**
+ * The places of a score written before the page's code (LiveFirst.jsx), above what the row says meanwhile: the page is
+ * kept, and since it was drawn the match may have started (`mayStart`) or ended. They stay until the row has the score.
+ */
+function EarlyScore({ id, mayStart }) {
   const { t } = useI18n();
+  const goals = (side) => (
+    <LiveFirstPlace
+      id={id}
+      side={side}
+      when="final provisional"
+      data-side={side}
+    />
+  );
+  return (
+    <>
+      {mayStart && (
+        <LiveFirstPlace
+          className="calendar-mid calendar-live"
+          id={id}
+          data-tone="live"
+        >
+          <i aria-hidden="true" />
+          <LiveFirstPlace className="calendar-live-score" id={id} side="both" />
+          <span className="calendar-live-clock">{t("common.live")}</span>
+        </LiveFirstPlace>
+      )}
+      <LiveFirstPlace
+        className="calendar-mid calendar-scoreline"
+        id={id}
+        when="final provisional"
+      >
+        <strong>
+          {goals("home")} – {goals("away")}
+        </strong>
+        <span>{t("calendar.ft")}</span>
+      </LiveFirstPlace>
+    </>
+  );
+}
+
+/** Its props are all that a row reads from the list: a live message changes `live` for one match, and only that row is
+ * drawn again. `now` turns every 30 s. */
+const Row = memo(function Row({
+  entry,
+  now,
+  timeZone,
+  live,
+  selected,
+  onSelect,
+  deferImages,
+  favourite,
+  badgesForFixture,
+  playerIds,
+}) {
+  const f = useFootball();
+  const { locale, t } = useI18n();
+  const view = fixtureView(entry, now, live, f, t, locale, timeZone);
   const {
     fixture,
     home,
@@ -370,6 +433,7 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
     scores,
     shares,
   } = view;
+  const [drawnAs] = useState(rowState);
   const id = useId();
   const team = (info, side) => (
     <span className="calendar-team" title={info.name}>
@@ -403,7 +467,7 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
         onKeyDown={(event) => {
           if (event.key === " ") {
             event.preventDefault();
-            if (!event.repeat) onSelect(fixture.id);
+            if (!event.repeat) onSelect(fixture.id, selected);
           }
         }}
         href={href}
@@ -418,7 +482,7 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
           )
             return;
           event.preventDefault();
-          onSelect(fixture.id);
+          onSelect(fixture.id, selected);
         }}
       >
         {kickoff === null ? (
@@ -430,6 +494,9 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
       <span className="calendar-pair">
         {team(home, "home")}
         <span className="calendar-outcome" id={`${id}-outcome`}>
+          {!scores && kickoff !== null && AWAITS_SCORE.has(rowState) && (
+            <EarlyScore id={fixture.id} mayStart={drawnAs !== "live"} />
+          )}
           {rowState === "live" ? (
             <strong
               className="calendar-mid calendar-live"
@@ -437,10 +504,16 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
               data-tone={tick?.tone}
             >
               {tick?.showDot && <i aria-hidden="true" />}
-              {scores && (
+              {scores ? (
                 <span className="calendar-live-score">
                   {scores.join(" – ")}
                 </span>
+              ) : (
+                <LiveFirstPlace
+                  className="calendar-live-score"
+                  id={fixture.id}
+                  side="both"
+                />
               )}
               <span className="calendar-live-clock">{status}</span>
             </strong>
@@ -467,13 +540,13 @@ function Row({ view, selected, onSelect, deferImages, favourite, fantasy }) {
       </span>
       <Icon className="calendar-open" name={selected ? "close" : "right"} />
       <FixtureFantasyBadges
-        badges={fantasy.badgesForFixture(home.id, away.id)}
+        badges={badgesForFixture(home.id, away.id)}
         liveData={liveData}
-        playerIds={fantasy.playerIds}
+        playerIds={playerIds}
       />
     </div>
   );
-}
+});
 
 // A competition stays collapsed across dates and screen sizes in this tab.
 const FOLDED_KEY = "vega:calendar-folded";
@@ -510,7 +583,14 @@ function toggleFolded(id) {
   foldListeners.forEach((listener) => listener());
 }
 
-function DayCard({ entries, now, day, liveScores = null, isEntryLive = null }) {
+function DayCard({
+  entries,
+  now,
+  day,
+  fantasy,
+  liveScores = null,
+  isEntryLive = null,
+}) {
   const f = useFootball(),
     { lang, locale, t } = useI18n(),
     timeZone = useVisitorTimeZone(),
@@ -525,7 +605,6 @@ function DayCard({ entries, now, day, liveScores = null, isEntryLive = null }) {
     () => competitionIndex(f.competitions, f.data?.competitions, f.catalog),
     [f.competitions, f.data?.competitions, f.catalog],
   );
-  const fantasy = useFantasySquads();
   const followed = useMemo(
     () => new Set(f.preferences?.favoriteLeagueIds || []),
     [f.preferences?.favoriteLeagueIds],
@@ -554,17 +633,17 @@ function DayCard({ entries, now, day, liveScores = null, isEntryLive = null }) {
   );
   const [picked, setPicked] = useState(null);
   const listRef = useRef(null);
-  const close = () => {
+  const close = useCallback(() => {
     const row = listRef.current?.querySelector(
       '.calendar-row[aria-current="true"] .calendar-match-action',
     );
     setPicked(null);
     row?.focus({ preventScroll: true });
-  };
-  const select = (id) => {
-    if (picked === id) return close();
-    setPicked(id);
-  };
+  }, []);
+  const select = useCallback(
+    (id, open) => (open ? close() : setPicked(id)),
+    [close],
+  );
   // Clear a filtered-out selection so removing a filter cannot reopen it.
   useEffect(() => {
     if (picked && !entries.some((entry) => entry.fixture.id === picked))
@@ -576,21 +655,10 @@ function DayCard({ entries, now, day, liveScores = null, isEntryLive = null }) {
   })
     .formatToParts(new Date(day + "T12:00:00Z"))
     .find((part) => part.type === "timeZoneName")?.value;
-  const views = new Map(
-    entries.map((entry) => [
-      entry.fixture.id,
-      fixtureView(
-        entry,
-        now,
-        liveScores?.[entry.fixture.id],
-        f,
-        t,
-        locale,
-        timeZone,
-      ),
-    ]),
-  );
-  const selected = views.get(picked);
+  const open = entries.find(({ fixture }) => fixture.id === picked);
+  const selected =
+    open &&
+    fixtureView(open, now, liveScores?.[picked], f, t, locale, timeZone);
   let firstRow = 0;
   return (
     <>
@@ -675,15 +743,19 @@ function DayCard({ entries, now, day, liveScores = null, isEntryLive = null }) {
                 )}
               </header>
               <div className="calendar-rows" id={rowsId} hidden={isFolded}>
-                {list.map(({ fixture }, index) => (
+                {list.map((entry, index) => (
                   <Row
-                    key={fixture.id}
-                    view={views.get(fixture.id)}
-                    selected={fixture.id === selected?.fixture.id}
+                    key={entry.fixture.id}
+                    entry={entry}
+                    now={now}
+                    timeZone={timeZone}
+                    live={liveScores?.[entry.fixture.id]}
+                    selected={entry === open}
                     onSelect={select}
                     deferImages={start + index >= 10}
-                    favourite={favourite(fixture)}
-                    fantasy={fantasy}
+                    favourite={favourite(entry.fixture)}
+                    badgesForFixture={fantasy.badgesForFixture}
+                    playerIds={fantasy.playerIds}
                   />
                 ))}
               </div>
@@ -871,8 +943,29 @@ export default function CalendarPage({ saved = false, record = false }) {
             now - e.kickoff <= PROVISIONAL_SPAN_MS
           );
         })
+        // The day shown, then the last to kick off: too many of them, and useLiveScores follows the first ones.
+        .sort(
+          (a, b) =>
+            (b.day === day) - (a.day === day) ||
+            (b.kickoff ?? 0) - (a.kickoff ?? 0),
+        )
         .map((e) => e.fixture.id),
-    [weekEntries, now],
+    [weekEntries, now, day],
+  );
+  // Their events say what the players of the visitor's squads did: read for those matches of the day shown only.
+  const fantasy = useFantasySquads(),
+    { badgesForFixture } = fantasy;
+  const squadLiveIds = useMemo(
+    () =>
+      (entries || [])
+        .map((e) => e.fixture)
+        .filter(
+          (fixture) =>
+            liveCandidateIds.includes(fixture.id) &&
+            badgesForFixture(fixture.home_team?.id, fixture.away_team?.id),
+        )
+        .map((fixture) => fixture.id),
+    [entries, liveCandidateIds, badgesForFixture],
   );
   // Not while a static page hydrates: that render still draws the served day, whose live work would be
   // started for nothing when the address asks for another one (GH #439).
@@ -880,6 +973,7 @@ export default function CalendarPage({ saved = false, record = false }) {
   const liveScores = useLiveScores(
     liveCandidateIds,
     !staticHydration && !aside && liveCandidateIds.length > 0,
+    squadLiveIds,
   );
   const { hasLiveWindow, nextWakeAt } = useMemo(() => {
     let earliestWake = nextParisMidnightMs(now);
@@ -1041,18 +1135,15 @@ export default function CalendarPage({ saved = false, record = false }) {
         }
       >
         {target ? (
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-pill is-filled"
             href={dayHref(target)}
-            scroll={false}
           >
             {dayTitle(target, today, lang, todayLabel)}
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         ) : weekEmpty ? (
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-pill is-filled"
             href={href({
               week: shiftDay(
@@ -1060,13 +1151,12 @@ export default function CalendarPage({ saved = false, record = false }) {
                 bounds && week.start >= bounds.end ? -7 : 7,
               ),
             })}
-            scroll={false}
           >
             {bounds && week.start >= bounds.end
               ? t("calendar.prevWeek")
               : t("calendar.nextWeek")}
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         ) : null}
       </Empty>
     );
@@ -1098,10 +1188,23 @@ export default function CalendarPage({ saved = false, record = false }) {
             entries={displayedEntries}
             now={now}
             day={day}
+            fantasy={fantasy}
             liveScores={liveScores}
             isEntryLive={isEntryLive}
           />
         )}
+        {/* The static page's HTML is this day's whatever the address asks. */}
+        <LiveFirstScript
+          kickoffs={entries
+            .filter(
+              (e) =>
+                e.kickoff !== null &&
+                AWAITS_SCORE.has(fixtureState(e.fixture, e.kickoff, now)),
+            )
+            .map((e) => e.kickoff)}
+          drawn={{ season: f.season, focus: f.focus, day }}
+          finalSpan={FINAL_SPAN_MS}
+        />
       </>
     );
   }
@@ -1124,15 +1227,13 @@ export default function CalendarPage({ saved = false, record = false }) {
           role="group"
           aria-label={t("calendar.weekOfAria", { week: weekTitle(week, lang) })}
         >
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.prevWeek")}
             href={href({ week: shiftDay(week.start, -7) })}
-            scroll={false}
           >
             <Icon name="left" />
-          </Link>
+          </SamePageLink>
           <div ref={strip} className="calendar-days">
             {weekDays.map((d) => {
               const dayFallbackKnown =
@@ -1155,47 +1256,41 @@ export default function CalendarPage({ saved = false, record = false }) {
               const hasLive = d === day ? live > 0 : dayList.some(isEntryLive);
               const count = !known ? "" : n ? matchCount(n) : "—";
               return (
-                <Link
-                  prefetch={false}
+                <SamePageLink
                   key={d}
                   className={`calendar-day${d === today ? " is-today" : ""}${known && !n ? " is-empty" : ""}${hasLive ? " has-live" : ""}`}
                   aria-current={!aside && d === day ? "date" : undefined}
                   aria-label={`${dayTitle(d, today, lang, todayLabel)}${count && count !== "—" ? `, ${count}` : ""}${hasLive ? `, ${t("common.live")}` : ""}`}
                   title={`${dayTitle(d, today, lang, todayLabel)}${count ? ` · ${count}` : ""}`}
                   href={dayHref(d)}
-                  scroll={false}
                 >
                   {dateLabel(d)}
                   {hasLive && (
                     <span className="calendar-day-live" aria-hidden="true" />
                   )}
-                </Link>
+                </SamePageLink>
               );
             })}
           </div>
-          <Link
-            prefetch={false}
+          <SamePageLink
             className="calendar-arrow"
             aria-label={t("calendar.nextWeek")}
             href={href({ week: shiftDay(week.start, 7) })}
-            scroll={false}
           >
             <Icon name="right" />
-          </Link>
+          </SamePageLink>
         </div>
         <div className="calendar-actions">
           {currentWeek === false && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className="calendar-pill calendar-today"
               href={dayHref(today)}
-              scroll={false}
               aria-label={todayLabel}
               title={todayLabel}
             >
               <Icon name="reset" />
               <span>{todayLabel}</span>
-            </Link>
+            </SamePageLink>
           )}
           {live > 0 && !aside && (
             <button
@@ -1212,24 +1307,21 @@ export default function CalendarPage({ saved = false, record = false }) {
             </button>
           )}
           {!aside && day && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className={`calendar-pill calendar-analysis${analysis ? " is-filled" : ""}`}
               title={t("calendar.analysis")}
               aria-label={t("calendar.analysis")}
               aria-current={analysis ? "true" : undefined}
               href={href({ day, dayView: analysis ? "" : "analysis" })}
-              scroll={false}
             >
               <Icon name="activity" />
               <span className="calendar-live-title">
                 {t("calendar.analysis")}
               </span>
-            </Link>
+            </SamePageLink>
           )}
           {!saved && (
-            <Link
-              prefetch={false}
+            <SamePageLink
               className={`calendar-pill calendar-record${record ? " is-filled" : ""}`}
               title={t("calendar.record")}
               aria-label={t("calendar.record")}
@@ -1239,16 +1331,14 @@ export default function CalendarPage({ saved = false, record = false }) {
                   ? dayHref(day || week.start)
                   : href({ tab: "record", dayView: "" })
               }
-              scroll={false}
             >
               <Icon name="target" />
               <span className="calendar-live-title">
                 {t("calendar.record")}
               </span>
-            </Link>
+            </SamePageLink>
           )}
-          <Link
-            prefetch={false}
+          <SamePageLink
             className={`calendar-pill calendar-saved${saved ? " is-filled" : ""}`}
             title={t("calendar.myMatches")}
             aria-label={t("calendar.myMatches")}
@@ -1258,10 +1348,9 @@ export default function CalendarPage({ saved = false, record = false }) {
                 ? dayHref(day || week.start)
                 : href({ tab: "saved", day: day || "" })
             }
-            scroll={false}
           >
             <Icon name="bookmark" />
-          </Link>
+          </SamePageLink>
 
           {!aside && entries && (
             <span className="calendar-day-summary">

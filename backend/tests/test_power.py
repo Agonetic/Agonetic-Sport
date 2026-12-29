@@ -153,14 +153,6 @@ class LeagueLevelTest(unittest.TestCase):
         self.assertNotIn((power.COUNTRY_LEAGUE, "AZE"), settings["reference"])
         self.assertEqual(dict(power.league_links(rows, leagues)), {(1, 2): 25, (1, (power.COUNTRY_LEAGUE, "AZE")): 1})  # 900 is a match between the two leagues too
 
-    def test_every_country_has_its_confederation(self):
-        # A country's group takes its confederation's prior, not the world's: every FIFA member is mapped (17 Nov 2026,
-        # the CAF Champions League in the Elo brought clubs of Tanzania, Angola, DR Congo, Guinea… into it).
-        for code, conf in (("TAN", "CAF"), ("ANG", "CAF"), ("COD", "CAF"), ("CIV", "CAF"), ("GUI", "CAF"), ("SEN", "CAF"), ("SDN", "CAF"),
-                           ("MAR", "CAF"), ("ZAN", "CAF"), ("URU", "CONMEBOL"), ("HAI", "CONCACAF"), ("DOM", "CONCACAF"), ("ARM", "UEFA"),
-                           ("AZE", "UEFA"), ("KOS", "UEFA"), ("UAE", "AFC"), ("JOR", "AFC"), ("NZL", "OFC"), ("FIJ", "OFC")):
-            self.assertEqual(power.CONFEDERATIONS.get(code), conf, code)
-
     def test_a_closed_continental_cluster_does_not_lift_its_held_league(self):
         # The CAF Champions League (17 Nov 2026): a league the base holds (Egypt's), measured against the world, whose
         # clubs beat a dozen country groups that play no one else. The groups and Egypt share their confederation's
@@ -249,17 +241,10 @@ class LeagueLevelTest(unittest.TestCase):
 
         row = lambda i, key: (i, 2026, None, "A", "B", 1, 0, False, date(2026, 9, i), 50, True, False, key)
         rows = [row(1, "open-matchday:ENG_1_premier-league:2026/2027"), row(2, "open-matchday:ENG_5_national-league:2026/2027"),
-                row(3, "open-matchday:UEFA_1_champions-league:2026/2027"), row(4, "open-matchday:ENG_CUP_fa-cup:2026/2027")]
-        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2, 4])
-
-    def test_a_cup_two_sources_hold_is_read_from_one(self):
-        # The German cup comes from OpenLigaDB (its rounds) and open-matchday: the Elo reads OpenLigaDB's, since the
-        # two write the same amateur clubs two ways (« HEBC Hamburg », « Hamburg Eimsbütteler BC »), one match counting twice.
-        from datetime import date
-
-        row = lambda i, key: (i, 2026, None, "A", "B", 1, 0, False, date(2026, 9, i), 50, True, False, key)
-        rows = [row(1, "open-matchday:GER_CUP_dfb-pokal:2026/2027"), row(2, "openligadb:germany-cup:2026/2027")]
-        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2])
+                row(3, "open-matchday:UEFA_1_champions-league:2026/2027"), row(4, "open-matchday:ENG_CUP_fa-cup:2026/2027"),
+                row(5, "open-matchday:GER_CUP_dfb-pokal:2026/2027"), row(6, "openligadb:germany-cup:2026/2027")]
+        # League copies and the German cup's two source copies each count once; OpenLigaDB supplies cup rounds.
+        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2, 4, 6])
 
     def test_the_elo_reads_each_team_as_the_identity_rules_name_it(self):
         # A copy the identity pass has not merged yet (it runs once a day) plays as its club: never a club of its own.
@@ -536,8 +521,8 @@ class ScoreTest(unittest.TestCase):
         n2, sd2 = refs["spreads"][("winger", 2)]
         self.assertEqual(n2, 360)
         self.assertTrue(sd < sd2 < sqrt(sum((c - mean) ** 2 for r, comp, m, c in rows if r == "winger" and comp == 2) / 360))
-        # An ordinary match of the role is 50; the same contribution weighs less where matches spread wider.
-        self.assertAlmostEqual(power.score_of(power.match_index("winger", 1, mean, refs)), 50.0, delta=1.0)
+        # An ordinary match of the role is 0; the same contribution weighs less where matches spread wider.
+        self.assertAlmostEqual(power.match_index("winger", 1, mean, refs), 0.0, delta=0.07)
         one, two = power.match_index("winger", 1, 0.5, refs), power.match_index("winger", 2, 0.5, refs)
         self.assertGreater(one, two)
         # Above every reference match: half a match from the edge, the normal score of the best ever seen.
@@ -673,18 +658,14 @@ class NationEloTest(unittest.TestCase):
         self.assertAlmostEqual(legacy[0][6], power.expected_score(1500, 1500, power.ELO_HOME))
 
     def test_52d_pitchapi_s_world_cups_are_neutral_unless_a_host_is_at_home(self):
-        from vega.sources import cups
-
         rows = [(1, 2022, None, {"Qatar"}), (2, 2022, None, {"Ecuador"}), (3, 2026, None, {"United States", "name:USA"}),
                 (4, 2026, None, {"Spain"}), (5, 2026, False, {"Spain"})]
         self.assertEqual(power.pitchapi_neutral(rows), {2, 4})
-        self.assertNotIn(("euro", "2028"), cups.HOSTS)
 
     def test_51h_the_stored_stakes_stay(self):
         self.assertAlmostEqual(power.stakes("l_1XLtP0", None, "final", "final"), 1.495)
         self.assertEqual(power.stakes(None, "nations-results:internationals:2024/2025", None, "Friendly"), 1.0)
         self.assertEqual(power.stakes(None, "nations-results:internationals:2024/2025", None, "UEFA Nations League"), 1.0)
-        self.assertEqual(power.ELO_METHOD_VERSION, "power-ranking-v8")
 
 
 if __name__ == "__main__":

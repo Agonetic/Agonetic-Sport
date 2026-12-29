@@ -7,7 +7,9 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import BackLink from "./BackLink.jsx";
@@ -28,7 +30,9 @@ import {
   PERFORMANCE_KEYS,
   PHASES,
   clubEarly,
+  clubFirstDossiers,
   europeReferential,
+  isWomensClub,
   rebase,
   useClubDossier,
   useClubStart,
@@ -54,7 +58,11 @@ import {
   ordinal,
 } from "./ClubScoutUI.jsx";
 import { RankingDialog, RankingProvider } from "./RankingDialog.jsx";
-import ClubSkeleton from "./ClubSkeleton.jsx";
+import ClubSkeleton, {
+  ClubCardsSkeleton,
+  TeamSkeletonTabs,
+} from "./ClubSkeleton.jsx";
+import IfOld from "./IfOld.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { ToolLink } from "./ToolLink.jsx";
@@ -67,6 +75,7 @@ import {
   ClubDetails,
   ClubHero,
   ClubHeroWho,
+  EarlyFigures,
   Matches,
   Overview,
   Squad,
@@ -100,6 +109,9 @@ import {
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 import { useDrawnView } from "../hooks/useDrawnView.js";
+import { useHydrated } from "../hooks/useStaticRender.js";
+import { clubFirstKey } from "../services/club-resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 
 const ClubAnalysis = lazy(() => import("./ClubAnalysis.jsx"));
 
@@ -121,10 +133,17 @@ const MAPPED = new Set(EUROPE_FOCUS.slice(0, 5).map((l) => l.id));
 /** The views of « Analyse » beside its first one. */
 const ANALYSES = ["evolution", "signing"];
 
+/** The widths of the tabs' places while they are read. */
+const SKELETON_TABS = [128, 104, 118, 104, 156, 78, 112, 128];
+
+/** Says, in the page's HTML, that its address asks for another tab than the first (IfOld.jsx). */
+const ASKS_TAB = "/[?&]clubView=/.test(location.search)";
+
 /** Tab mirrored in `?clubView=` without a navigation, as before: `[chosen, drawn, change]` (useDrawnView.js). */
 function useClubTab() {
   const { chosen, drawn, choose, place } = useDrawnView("overview");
-  useEffect(() => {
+  // Before the first paint: the page's HTML keeps the place of another tab in grey.
+  useLayoutEffect(() => {
     const requested = new URL(window.location.href).searchParams.get(
       "clubView",
     );
@@ -161,9 +180,19 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
     read && !read.allRows.length && club?.name
       ? { ...read, name: club.name, imageUrl: read.imageUrl || club.imageUrl }
       : read;
+  // What the page brought is drawn by the profile itself, which keeps it when the dossier comes: nothing is drawn twice.
+  // Once read, it is older than what was shown: a publication that comes later draws nothing of it again.
+  const first = useClubFirst(clubId);
+  const seen = useRef({});
+  if (dossier) seen.current.club = true;
+  const early =
+    dossier || seen.current.club || (first?.old && state.status === "error")
+      ? null
+      : first;
+  const shown = dossier && !dossier.coverage.empty ? dossier : early?.base;
   // No rail while reading, after an error or for an empty season: the link stays above.
   const backAbove =
-    backHref && (state.status === "error" || dossier?.coverage.empty);
+    backHref && !shown && (state.status === "error" || dossier?.coverage.empty);
   return (
     <div className={`${chartTokens} ${c.shell}`}>
       {backAbove && (
@@ -173,29 +202,58 @@ export default function ClubScoutProfile({ clubId, backHref, club }) {
           label={td("club.backAllClubs")}
         />
       )}
-      {!dossier && state.status !== "error" ? (
+      {shown ? (
+        <Profile
+          key={shown.id}
+          dossier={shown}
+          first={first}
+          seen={seen}
+          state={state}
+          backHref={backHref}
+        />
+      ) : !dossier && state.status !== "error" ? (
         <ClubEarly clubId={clubId} state={state} backHref={backHref} />
       ) : !dossier ? (
         <ClubLoading state={state}>
           {club?.name && <strong>{club.name}</strong>}
           <ClubSeasonSelect />
         </ClubLoading>
-      ) : dossier.coverage.empty ? (
+      ) : (
         <ClubEmptySeason dossier={dossier} played={dossier.coverage.played}>
           <ClubSeasonSelect season={dossier.season} />
         </ClubEmptySeason>
-      ) : (
-        <Profile key={dossier.id} dossier={dossier} backHref={backHref} />
       )}
     </div>
   );
 }
 
 /**
+ * The first view the page brought (server/club-first.js), for the season shown. `old`: the page was kept past the time
+ * its ranks may be shown. Null without one: the page starts as ClubEarly draws it.
+ */
+function useClubFirst(clubId) {
+  const f = useFootballData();
+  const bootstrap = useResourceBootstrap();
+  const hydrated = useHydrated();
+  const key = clubFirstKey(f.season, clubId);
+  const sent = bootstrap?.resources?.[key];
+  const first = useMemo(
+    () => clubFirstDossiers(sent, f.data, clubId, f.season, bootstrap?.now),
+    [sent, f.data, clubId, f.season, bootstrap?.now],
+  );
+  return (
+    first && {
+      ...first,
+      old: hydrated && Date.now() > bootstrap.resourceUntil?.[key],
+    }
+  );
+}
+
+/**
  * While the dossier is read (the club's shots and appearances, its league's matches): the
- * identity column's head and the last matches from the page's read of the club, already in
- * memory, the rest in grey. The page is revealed then; nothing ranked is shown before the
- * league's cohort. Without that read (another club's, or none), the whole skeleton.
+ * head with the club's own figures and the last matches from the page's read of the club,
+ * already in memory, the rest in grey. The page is revealed then; nothing ranked is shown
+ * before the league's cohort. Without that read (another club's, or none), the whole skeleton.
  */
 function ClubEarly({ clubId, state, backHref }) {
   const f = useFootballData();
@@ -211,18 +269,32 @@ function ClubEarly({ clubId, state, backHref }) {
       live
       label={label}
       head={<ClubHeroWho club={club} />}
-      after={
-        <Card
-          title={td("club.lastMatches.title")}
-          term="Derniers matchs"
-          text={td("club.lastMatches.text")}
-        >
-          <MatchRows rows={club.allRows} limit={6} />
-        </Card>
-      }
+      figures={club.self && <EarlyFigures club={club} />}
+      after={<EarlyMatches club={club} />}
     />
   );
 }
+
+function EarlyMatches({ club }) {
+  const { td } = useI18n();
+  return (
+    <Card
+      title={td("club.lastMatches.title")}
+      term="Derniers matchs"
+      text={td("club.lastMatches.text")}
+    >
+      <MatchRows rows={club.allRows} limit={6} />
+    </Card>
+  );
+}
+
+/** The first tab while its figures are read, or too old to be shown: the same as ClubEarly under the head. */
+const EarlyPanel = ({ club }) => (
+  <div className="club-skeleton team-skeleton">
+    <ClubCardsSkeleton />
+    <EarlyMatches club={club} />
+  </div>
+);
 
 /** The club's season, chosen where the club is shown: the page reads the club in it. */
 function ClubSeasonSelect({ season, bare = false }) {
@@ -243,7 +315,11 @@ function ClubSeasonSelect({ season, bare = false }) {
 const countryOf = (code, lang) =>
   (code && (localizeCountry(code, lang) || countryLabel(code))) || "";
 
-function Profile({ dossier: baseDossier, backHref }) {
+/**
+ * `first`: what the page brought (useClubFirst), `dossier` its own until the reads give one; `seen`: what they have given
+ * since the page was opened; `state`: of these reads.
+ */
+function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
   const { td, lang } = useI18n();
   // The bar answers the click at once; the panel, long to draw, follows (RD-1). All below is of the panel drawn.
   const [chosenView, tabView, setTab] = useClubTab();
@@ -275,11 +351,18 @@ function Profile({ dossier: baseDossier, backHref }) {
       ]),
     [td],
   );
-  const cmp = useComparison(dossier);
-  const view = cmp.view;
-  const referentialTab = REFERENTIAL_TABS.has(tab);
   // Ranking dialog behind any indicator of the referential tabs.
   const [ranking, setRanking] = useState(null);
+  // Asked for before the reads end, it opens with them: not over another tab, chosen meanwhile.
+  useEffect(() => setRanking(null), [chosenView]);
+  const cmp = useComparison(dossier, tab === "overview" ? first : null, seen);
+  const view = cmp.view;
+  // The first view's dossiers hold the first tab's figures alone.
+  const whole = view.first ? dossier : view;
+  const open = dossier.first ? null : tab;
+  const overview = tab === "overview" && !(view.first && !view.self.centiles);
+  const ranked = ranking && (ranking.base ? dossier : view);
+  const referentialTab = REFERENTIAL_TABS.has(tab);
   // The comparison opens on the closest club of the league, as the API ranks it (the same
   // numbers as « Clubs similaires » narrowed to the league) until the visitor picks one.
   const [chosen, setRival] = useState(null);
@@ -299,6 +382,7 @@ function Profile({ dossier: baseDossier, backHref }) {
       <div className="team-layout">
         <ClubHero
           dossier={dossier}
+          ranked={first?.old === false}
           segments={
             <>
               <ClubSeasonSelect season={dossier.season} bare />
@@ -308,6 +392,11 @@ function Profile({ dossier: baseDossier, backHref }) {
             </>
           }
         />
+        {first && (
+          <IfOld name="tabs" asks={ASKS_TAB} over>
+            <TeamSkeletonTabs widths={SKELETON_TABS} />
+          </IfOld>
+        )}
         <ResearchTabs
           animated
           secondaryNav
@@ -323,10 +412,31 @@ function Profile({ dossier: baseDossier, backHref }) {
           aria-label={tabs.find(([key]) => key === tab)?.[1]}
           className={s.panel}
         >
-          {tab === "overview" && (
-            <Overview dossier={view} base={dossier} onTab={setTab} />
+          {first && overview && (
+            <IfOld
+              resource={clubFirstKey(dossier.season, dossier.id)}
+              name="profile"
+              asks={`location.hash[1]||${ASKS_TAB}`}
+            >
+              <EarlyPanel club={dossier} />
+            </IfOld>
           )}
-          {tab === "analysis" && (
+          {overview && (
+            <Overview
+              dossier={view}
+              base={dossier}
+              onTab={setTab}
+              levels={first?.levels}
+            />
+          )}
+          {dossier.first &&
+            !overview &&
+            (tab === "overview" ? (
+              <EarlyPanel club={dossier} />
+            ) : (
+              <ClubLoading state={state} compact />
+            ))}
+          {open === "analysis" && (
             <Suspense
               fallback={<Skeleton label={td("club.tabsAria")} lines={8} />}
             >
@@ -338,19 +448,19 @@ function Profile({ dossier: baseDossier, backHref }) {
               />
             </Suspense>
           )}
-          {tab === "stats" && <Statistics dossier={view} base={dossier} />}
-          {tab === "info" && <ClubDetails dossier={dossier} />}
-          {tab === "advanced" && (
+          {open === "stats" && <Statistics dossier={whole} base={dossier} />}
+          {open === "info" && <ClubDetails dossier={dossier} />}
+          {open === "advanced" && (
             <AdvancedStats
-              dossier={view}
+              dossier={whole}
               view={advancedView}
               onView={setAdvancedView}
               detailState={detailState}
             />
           )}
-          {tab === "style" && (
+          {open === "style" && (
             <>
-              <Style dossier={view} detailState={detailState} />
+              <Style dossier={whole} detailState={detailState} />
               {MAPPED.has(dossier.league?.id) && (
                 <ToolLink
                   to="/clubs/"
@@ -361,16 +471,16 @@ function Profile({ dossier: baseDossier, backHref }) {
               )}
             </>
           )}
-          {tab === "matches" && (
+          {open === "matches" && (
             <Matches dossier={dossier} detailState={detailState} />
           )}
-          {tab === "squad" && (
+          {open === "squad" && (
             <Squad dossier={dossier} detailState={detailState} />
           )}
-          {tab === "compare" && (
+          {open === "compare" && (
             <Comparison dossier={dossier} rival={rival} onRival={setRival} />
           )}
-          {tab === "similar" && (
+          {open === "similar" && (
             <PlanGate
               feature="similar"
               title={td("club.tab.similar")}
@@ -382,9 +492,9 @@ function Profile({ dossier: baseDossier, backHref }) {
           )}
         </div>
       </div>
-      {ranking && (
+      {ranked && !ranked.first && (
         <ClubRankingDialog
-          dossier={ranking.base ? dossier : view}
+          dossier={ranked}
           target={ranking}
           onClose={() => setRanking(null)}
         />
@@ -400,25 +510,53 @@ const REFERENTIAL_TABS = new Set(["overview", "stats", "advanced", "style"]);
 /**
  * Which clubs every centile, rank and median is computed against: Europe
  * (every club of the Top 7 leagues, or only those of a comparable level),
- * the club's league, or any competition the user picks.
+ * the club's league, or any competition the user picks. `first`: what the page
+ * brought of the reference it opens on, kept until Europe has been read once;
+ * null on another tab than the first, whose figures it does not hold.
  */
-function useComparison(dossier) {
-  const [scope, setScope] = useState("europe");
+function useComparison(dossier, first, seen) {
+  const [chosen, setScope] = useState("europe");
   const [level, setLevel] = useState(true);
   const [competition, setCompetition] = useState(null);
-  const pool = useEuropePool(scope === "europe");
+  const pool = useEuropePool(chosen === "europe");
+  // Without the dossier, nothing can be ranked but what the page brought.
+  const waiting =
+    dossier.first || (pool.status !== "ready" && pool.status !== "error");
+  if (!waiting) seen.current.europe = true;
+  const brought =
+    chosen === "europe" && level && !first?.old && !seen.current.europe
+      ? first
+      : null;
+  // Europe's pool is men's clubs: a women's club is read against its own league.
+  const apart = isWomensClub(pool.value, dossier.id) || Boolean(brought?.apart);
+  const scope = apart && chosen === "europe" ? "league" : chosen;
   const refState = useReferential(
     scope === "competition" ? competition?.leagues || null : null,
   );
   const view = useMemo(() => {
+    // In its league, the dossier says it all once it is read.
+    if (brought && (dossier.first || !apart)) return brought.view;
+    if (dossier.first) return dossier;
     if (scope === "europe" && pool.status === "ready")
       return europeReferential(dossier, pool.value, { level });
     if (scope === "competition" && competition && refState.status === "ready")
       return rebase(dossier, refState.value, competition.name);
     return dossier;
-  }, [dossier, scope, level, competition, pool, refState]);
+  }, [
+    dossier,
+    scope,
+    level,
+    competition,
+    pool.status,
+    pool.value,
+    refState.status,
+    refState.value,
+    brought,
+    apart,
+  ]);
+  // Said as read where no other figure is shown: those the page brought are Europe's, and before the dossier all is grey.
   const state =
-    scope === "europe"
+    scope === "europe" && !brought && !dossier.first
       ? pool
       : scope === "competition"
         ? refState
@@ -427,6 +565,7 @@ function useComparison(dossier) {
     scope,
     level,
     competition,
+    apart,
     view,
     state,
     setScope,
@@ -510,11 +649,15 @@ function ComparisonPicker({ dossier, cmp }) {
           scope={scope}
           level={level}
           current={scope === "competition" ? cmp.competition?.id : null}
-          onEurope={(comparable) => {
-            cmp.setScope("europe");
-            cmp.setLevel(comparable);
-            close();
-          }}
+          onEurope={
+            cmp.apart
+              ? null
+              : (comparable) => {
+                  cmp.setScope("europe");
+                  cmp.setLevel(comparable);
+                  close();
+                }
+          }
           onLeague={() => {
             cmp.pick(own);
             close();
@@ -564,20 +707,24 @@ function ComparisonPane({
           role="group"
           aria-label={td("club.ref.comparedClubsAria")}
         >
-          <button
-            type="button"
-            aria-pressed={scope === "europe" && level}
-            onClick={() => onEurope(true)}
-          >
-            {td("club.ref.europe")} · {td("club.ref.comparableLevel")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={scope === "europe" && !level}
-            onClick={() => onEurope(false)}
-          >
-            {td("club.ref.europe")} · {td("club.ref.allClubs")}
-          </button>
+          {onEurope && (
+            <>
+              <button
+                type="button"
+                aria-pressed={scope === "europe" && level}
+                onClick={() => onEurope(true)}
+              >
+                {td("club.ref.europe")} · {td("club.ref.comparableLevel")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={scope === "europe" && !level}
+                onClick={() => onEurope(false)}
+              >
+                {td("club.ref.europe")} · {td("club.ref.allClubs")}
+              </button>
+            </>
+          )}
           <button
             type="button"
             aria-pressed={scope === "league"}
@@ -1022,6 +1169,11 @@ function Comparison({ dossier, rival, onRival }) {
                       const a = self.values[key],
                         b = other.self.values[key],
                         better = METRICS[key].better;
+                      const name = localizeClubMetricLabel(
+                        key,
+                        td,
+                        METRICS[key].label,
+                      );
                       const best =
                         better && a != null && b != null && a !== b
                           ? a > b === better > 0
@@ -1031,11 +1183,7 @@ function Comparison({ dossier, rival, onRival }) {
                       return (
                         <tr key={key}>
                           <th scope="row">
-                            {localizeClubMetricLabel(
-                              key,
-                              td,
-                              METRICS[key].label,
-                            )}
+                            {name}
                             <Info
                               text={localizeClubMetricInfo(
                                 key,
@@ -1043,6 +1191,7 @@ function Comparison({ dossier, rival, onRival }) {
                                 METRICS[key].info,
                               )}
                               label={METRICS[key].label}
+                              name={name}
                             />
                           </th>
                           {[self, other.self].map((club, i) => (

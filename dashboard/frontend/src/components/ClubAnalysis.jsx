@@ -14,7 +14,6 @@ import {
   stakeOf,
 } from "../services/analysis-models.js";
 import { usePlayerPower } from "../services/ballon-dor.js";
-import { outcomeChances } from "../services/club-scout.js";
 import { useSeasonProjection } from "../services/forecasts.js";
 import { projectionZones } from "../services/standings-zones.js";
 import { clubLabel } from "./HomeCommon.jsx";
@@ -51,9 +50,8 @@ const NEXT = 8;
 
 /** The league matches with both xG, in order: what each gave and what it deserved. */
 export function deservedMatches(rows) {
-  return rows.flatMap((row) => {
-    const chances = outcomeChances(row.own?.xg, row.opp?.xg);
-    return chances
+  return rows.flatMap((row) =>
+    row.chances
       ? [
           {
             id: row.match.id,
@@ -65,12 +63,12 @@ export function deservedMatches(rows) {
             xgf: row.own.xg,
             xga: row.opp.xg,
             points: row.points,
-            gap: row.points - chances.xpts,
-            ...chances,
+            gap: row.points - row.xpts,
+            ...row.chances,
           },
         ]
-      : [];
-  });
+      : [],
+  );
 }
 
 /** Points won and deserved, one column per match, the gap of each under the lines. */
@@ -419,26 +417,31 @@ function Stakes({ dossier }) {
         goal,
         rows: next
           .filter((m) => odds.has(m.id))
-          .map((m) => {
-            const home = m.home.id === dossier.id,
-              team = home ? m.away : m.home;
-            return {
-              id: m.id,
-              team,
-              label: clubLabel(team.name),
-              venue: td(home ? "match.homeShort" : "match.awayShort"),
-              odds: anchored(odds.get(m.id).get(dossier.id), goal.share),
-              href: f.href("/matchs/", {
-                id: m.id,
-                competition: league,
-                sourceSeason: dossier.season,
-              }),
-            };
-          }),
+          .map((m) => ({
+            match: m,
+            odds: anchored(odds.get(m.id).get(dossier.id), goal.share),
+          })),
       }
     );
-  }, [projection, season.matches, dossier.id, dossier.season, league, td, f]);
+  }, [projection, season.matches, dossier.id, league]);
   if (!projection || (!season.loading && !read?.rows.length)) return null;
+  // Navigation and language can change without replaying the season.
+  const rows = read?.rows.map(({ match, odds }) => {
+    const home = match.home.id === dossier.id,
+      team = home ? match.away : match.home;
+    return {
+      id: match.id,
+      team,
+      label: clubLabel(team.name),
+      venue: td(home ? "match.homeShort" : "match.awayShort"),
+      odds,
+      href: f.href("/matchs/", {
+        id: match.id,
+        competition: league,
+        sourceSeason: dossier.season,
+      }),
+    };
+  });
   return (
     <Block
       id="club-stakes"
@@ -449,7 +452,7 @@ function Stakes({ dossier }) {
       }
     >
       {read ? (
-        <StakesBoard rows={read.rows} now={read.goal.share} />
+        <StakesBoard rows={rows} now={read.goal.share} />
       ) : (
         <Skeleton label={t("ui.loading")} lines={7} />
       )}

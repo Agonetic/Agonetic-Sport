@@ -1,15 +1,17 @@
 """Planner: turns the calendar and the watch table into typed jobs.
 
-Idempotent and cheap: the worker runs it every minute. Every rule below is the
-validated schedule (doc "Collecte et opérations"):
+Idempotent. The worker runs it every minute, the last three rules below every 15 minutes
+only (plan's `slow`). Every rule is the validated schedule (doc "Collecte et opérations"):
 
 - /date/{d}?status=all once a UTC day for each date from J-1 to J+7 (score lane);
 - /matches/{id} at kickoff +105 min, then the cadence of jobs.next_score_check,
   then once more at +24 h for provider corrections;
 - forecast, announced and kickoff lineups; h2h once before the match;
+- what a finished match still lacks, 2 then 10 hours later (_missing);
 - a finished match nobody collected: its summary, then the usual path (_missed);
 - the league catalogue, each active competition and its calendar once a week;
-- team and player profiles at first sight, then monthly (profiles.enqueue_due).
+- team and player profiles monthly (profiles.enqueue_due). The first one does not wait
+  for a round: it is queued with the row that names them (profiles.queue_first_seen).
 """
 
 from collections import Counter
@@ -47,6 +49,7 @@ MISSED_RETRY = WEEK  # after a refusal
 MISSED_A_ROUND = 5
 MISSED_A_DAY = 100
 MISSED_YIELDS = 50  # detail jobs due: nothing is added
+MISSING_A_ROUND = 400  # requests for what matches lack (docs/FAILURE_MODES_MISSING_DATA.md)
 # Codes a retry cannot fix: the job stays failed and shows in ops.v_backlog.
 PERMANENT_CODES = (
     "RESOURCE_NOT_FOUND",
@@ -67,16 +70,21 @@ PRIORITY = {
     "calendar": 10,
     "lineups_kickoff": 9,
     "lineups_announced": 9,
-    "details": 8,
+    "details": 8,  # jobs.FIRST_FAMILIES, of every match that has just ended
+    "details_rest": 7,  # then the others, match by match
     "lineups_forecast": 5,
     "missed": 2,  # this rule's alone: _missed counts its day by it
     "h2h": 1,
+    "missing": 0,  # after every other detail
     "reference": 0,
 }
 
 
-def plan(conn, now=None, *, profile_limit=200):
-    """Enqueue every job that is due; returns counts per rule. One planner at a time."""
+def plan(conn, now=None, *, profile_limit=1000, slow=True):
+    """Enqueue every job that is due; returns counts per rule. One planner at a time.
+
+    `slow=False` leaves out the three rules whose work can wait a quarter of an hour (a week, a
+    month or matches two days old) and which read the most to find, nearly every time, nothing."""
     instant = _aware(now) if now is not None else datetime.now(timezone.utc)
     counts = Counter()
     with conn.transaction():
@@ -88,13 +96,16 @@ def plan(conn, now=None, *, profile_limit=200):
         counts["calendar"] = _calendar(conn, instant)
         counts["summary"] = _scores(conn, instant)
         counts["overdue"] = _overdue(conn, instant)
-        counts["missed"] = _missed(conn, instant)
+        if slow:
+            counts["missed"] = _missed(conn, instant)
+        counts["missing"] = _missing(conn, instant)
         counts["lineups"] = _lineups(conn, instant)
         counts["h2h"] = _h2h(conn, instant)
-        counts["reference"] = _weekly(conn, instant)
-        counts["profiles"] = len(
-            profiles.enqueue_due(conn, now=instant, limit=profile_limit)
-        )
+        if slow:
+            counts["reference"] = _weekly(conn, instant)
+            counts["profiles"] = len(
+                profiles.enqueue_due(conn, now=instant, limit=profile_limit)
+            )
         counts["pruned"] = _prune(conn, instant)
     return +counts
 
@@ -167,6 +178,9 @@ def _lineups(conn, now):
              AND w.kickoff_at > %(now)s - %(first)s AND w.kickoff_at <= %(now)s + %(forecast)s
              AND NOT EXISTS (SELECT FROM ops.family_provenance p WHERE p.match_id=w.match_id
                              AND p.family='lineups' AND p.provider='opta')
+             -- A failed lineup still needs enqueue_or_revive at the next due slot.
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family='lineups'
+               AND j.entity_type='match' AND j.entity_id=w.match_id AND j.state<>'done' AND j.state<>'failed')
              AND (f.last_attempt_at IS NULL OR f.last_attempt_at <
                   CASE WHEN w.kickoff_at <= %(now)s THEN w.kickoff_at
                        WHEN w.kickoff_at - %(last)s <= %(now)s AND (
@@ -205,6 +219,8 @@ def _h2h(conn, now):
         """SELECT w.match_id FROM ops.match_watch w
            WHERE w.state = 'scheduled' AND w.kickoff_at > %s AND w.kickoff_at <= %s
              AND NOT EXISTS (SELECT 1 FROM ops.family_state f WHERE f.match_id = w.match_id AND f.family = 'h2h')
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family='h2h'
+               AND j.entity_type='match' AND j.entity_id=w.match_id AND j.state<>'done')
            ORDER BY w.kickoff_at, w.match_id""",
         (now, now + H2H_HORIZON),
     ).fetchall()
@@ -339,6 +355,36 @@ def _missed(conn, now):
     )
 
 
+def _missing(conn, now):
+    """What finished matches still lack and is due again (Store._note_missing gives the dates), the most recent match first."""
+    waiting = conn.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM ops.fetch_jobs WHERE lane='details' AND state='pending' AND run_after <= %s LIMIT %s) q",
+        (now, MISSED_YIELDS),
+    ).fetchone()[0]
+    if waiting >= MISSED_YIELDS:
+        return 0
+    # Opta has given the family since: the match lacks it no more.
+    conn.execute(
+        """DELETE FROM ops.missing_match_data d USING ops.family_provenance o
+           WHERE d.next_request_at <= %s AND o.match_id = d.match_id AND o.family = d.family AND o.provider = 'opta'""",
+        (now,),
+    )
+    rows = conn.execute(
+        """SELECT d.match_id, d.family::text FROM ops.missing_match_data d JOIN core.matches m ON m.id = d.match_id
+           WHERE d.next_request_at <= %s AND m.status = 'finished'
+             AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type = 'match' AND p.provider = 'pitchapi'
+                         AND p.entity_id = m.id AND p.is_current)
+             AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.family = d.family AND j.entity_type = 'match'
+                             AND j.entity_id = d.match_id AND j.state <> 'done')
+           ORDER BY m.kickoff_at DESC, d.match_id, d.family LIMIT %s""",
+        (now, MISSING_A_ROUND),
+    ).fetchall()
+    return sum(
+        enqueue(conn, "details", family, entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["missing"]) is not None
+        for match_id, family in rows
+    )
+
+
 def observe(conn, match_id, *, kickoff_at, status, now):
     """Calendar sighting of a match: create or move its watch. Caller owns the transaction."""
     instant = _aware(now)
@@ -397,7 +443,7 @@ def after_summary(conn, match_id, *, kickoff_at, status, now, summary_changed=Fa
     Returns the new watch state. Caller owns the transaction (the same one as the ack,
     so the next summary job is not blocked by the active-target uniqueness).
     """
-    from .jobs import DETAIL_FAMILIES, after_finished, h2h_already_collected
+    from .jobs import DETAIL_FAMILIES, FIRST_FAMILIES, after_finished, h2h_already_collected
 
     instant = _aware(now)
     row = conn.execute(
@@ -421,7 +467,7 @@ def after_summary(conn, match_id, *, kickoff_at, status, now, summary_changed=Fa
                         entity_type="match",
                         entity_id=match_id,
                         run_after=instant,
-                        priority=PRIORITY["details"],
+                        priority=PRIORITY["details" if family in FIRST_FAMILIES else "details_rest"],
                     )
         elif state == "corrected":
             new_state = state
@@ -432,6 +478,7 @@ def after_summary(conn, match_id, *, kickoff_at, status, now, summary_changed=Fa
                 match_id,
                 instant,
                 detail_priority=PRIORITY["details"],
+                rest_priority=PRIORITY["details_rest"],
                 correction_priority=PRIORITY["summary"],
             )
     elif status in TERMINAL:
@@ -504,17 +551,19 @@ def plan_backfill(conn, now=None, *, first_season=2021, last_season=None, compet
             "SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_backfill_planner',0))"
         ).fetchone()[0]:
             return counts
-        scope = """FROM core.competition_seasons cs
-                   JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi' AND p.entity_id=cs.competition_id AND p.is_current
-                   WHERE cs.season_id BETWEEN %(first)s AND %(last)s AND (%(competitions)s::text[] IS NULL OR p.provider_key = ANY(%(competitions)s))"""
-        params = {"first": first_season, "last": last, "competitions": competitions, "limit": limit,
-                  "families": list(BACKFILL_FAMILIES)}
-        editions = [r[0] for r in conn.execute(f"SELECT cs.id {scope} ORDER BY cs.season_id DESC, cs.id", params)]
-        for edition in editions:
-            done = conn.execute(
-                "SELECT 1 FROM ops.collection_progress WHERE source='pitchapi' AND competition_season_id=%s AND family='league_matches' AND last_success_at IS NOT NULL",
-                (edition,),
-            ).fetchone()
+        calendars = conn.execute(
+            """SELECT cs.id, c.last_success_at IS NOT NULL FROM core.competition_seasons cs
+               JOIN core.provider_ids p ON p.entity_type='competition' AND p.provider='pitchapi'
+                 AND p.entity_id=cs.competition_id AND p.is_current
+               LEFT JOIN ops.collection_progress c ON c.source='pitchapi' AND c.competition_season_id=cs.id
+                 AND c.family='league_matches'
+               WHERE cs.season_id BETWEEN %(first)s AND %(last)s
+                 AND (%(competitions)s::text[] IS NULL OR p.provider_key = ANY(%(competitions)s))
+               ORDER BY cs.season_id DESC, cs.id""",
+            {"first": first_season, "last": last, "competitions": competitions},
+        ).fetchall()
+        editions = [edition for edition, _ in calendars]
+        for edition, done in calendars:
             if not done and enqueue(conn, "backfill", "league_matches", competition_season_id=edition, run_after=instant):
                 counts["league_matches"] += 1
         # The lane already holds a full batch: nothing to add this round. Without this
@@ -525,38 +574,77 @@ def plan_backfill(conn, now=None, *, first_season=2021, last_season=None, compet
             "SELECT count(*) FROM (SELECT 1 FROM ops.fetch_jobs WHERE lane='backfill' AND state='pending' LIMIT %s) q",
             (limit,),
         ).fetchone()[0]
-        missing = [] if queued >= limit else conn.execute(
-            """SELECT m.id, f.family FROM core.matches m
-               CROSS JOIN unnest(%(families)s::text[]) AS f(family)
-               WHERE m.status = 'finished' AND m.competition_season_id = ANY(%(editions)s)
-                 AND NOT EXISTS (SELECT 1 FROM ops.family_state s WHERE s.match_id = m.id AND s.family::text = f.family
-                                 AND s.status IN ('ok', 'unavailable'))
-                 AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.entity_type = 'match' AND j.entity_id = m.id
-                                 AND j.family::text = f.family AND j.state <> 'done')
+        full = queued >= limit
+        if not editions:
+            return counts
+        # Check the few states of each match together. Only expand incomplete matches
+        # into targets, in the same kickoff, match and family-name order as the queue.
+        # OFFSET 0 keeps the active-job lookup on that target even with stale queue statistics.
+        missing = [] if full else conn.execute(
+            """SELECT m.id, f.family
+               FROM (SELECT id, kickoff_at FROM core.matches
+                     WHERE status='finished' AND competition_season_id=ANY(%(editions)s)
+                     ORDER BY kickoff_at DESC NULLS LAST, id) m
+               CROSS JOIN LATERAL (
+                 SELECT array_agg(s.family) AS covered FROM ops.family_state s
+                 WHERE s.match_id=m.id AND s.status IN ('ok','unavailable')
+                   AND s.family=ANY(%(families)s::ops.fetch_family[])
+                 HAVING count(*) < cardinality(%(families)s::ops.fetch_family[])
+               ) coverage
+               CROSS JOIN unnest(%(families)s::text[]) f(family)
+               WHERE f.family::ops.fetch_family <> ALL(coalesce(coverage.covered,'{}'))
+                 AND NOT EXISTS (SELECT 1 FROM ops.fetch_jobs j WHERE j.entity_type='match' AND j.entity_id=m.id
+                                 AND j.family=f.family::ops.fetch_family AND j.state<>'done' OFFSET 0)
                ORDER BY m.kickoff_at DESC NULLS LAST, m.id, f.family LIMIT %(limit)s""",
-            {**params, "editions": editions},
+            {"editions": editions, "families": list(BACKFILL_FAMILIES), "limit": limit},
         ).fetchall()
-        for mid, family in missing:
-            if enqueue(conn, "backfill", family, entity_type="match", entity_id=mid, run_after=instant):
-                counts[family] += 1
+        if missing:
+            # Keep enqueue's positive local ids and insertion order. Another lane can
+            # claim a target after the selection, so count only the rows inserted.
+            ids = [mid for mid, _ in missing]
+            if min(ids) <= 0:
+                raise ValueError("invalid entity id")
+            inserted = conn.execute(
+                """INSERT INTO ops.fetch_jobs(lane, family, entity_type, entity_id, run_after, priority)
+                   SELECT 'backfill', family, 'match', id, %s, 0
+                   FROM unnest(%s::int[], %s::ops.fetch_family[]) WITH ORDINALITY AS job(id, family, ord)
+                   ORDER BY ord ON CONFLICT DO NOTHING RETURNING family::text""",
+                (instant, ids, [family for _, family in missing]),
+            )
+            counts.update(family for family, in inserted)
         _progress(conn, editions)
     return +counts
 
 
 def _progress(conn, editions):
-    """Expected, done, empty and failed match families per edition (13 per finished match)."""
+    """Count recorded states per family. All families expect the same number of finished matches.
+
+    Refresh after scheduling to include newly arrived results. The operations page
+    orders editions by this round's timestamp even when their counts are unchanged.
+    """
     conn.execute(
-        """INSERT INTO ops.collection_progress(source, competition_season_id, family, expected, done, empty, failed, last_success_at, updated_at)
-           SELECT 'pitchapi', m.competition_season_id, f.family::ops.fetch_family, count(*),
-             count(*) FILTER (WHERE s.status = 'ok'), count(*) FILTER (WHERE s.status = 'unavailable'),
-             count(*) FILTER (WHERE s.status = 'error'), max(s.last_success_at), now()
-           FROM core.matches m
-           CROSS JOIN unnest(%s::text[]) AS f(family)
-           LEFT JOIN ops.family_state s ON s.match_id = m.id AND s.family::text = f.family
-           WHERE m.status = 'finished' AND m.competition_season_id = ANY(%s)
-           GROUP BY m.competition_season_id, f.family
+        """INSERT INTO ops.collection_progress AS p
+             (source, competition_season_id, family, expected, done, empty, failed, last_success_at, updated_at)
+           WITH finished AS NOT MATERIALIZED (
+             SELECT id, competition_season_id FROM core.matches
+             WHERE status='finished' AND competition_season_id=ANY(%s)
+           ), totals AS (
+             SELECT competition_season_id, count(*) AS expected FROM finished GROUP BY competition_season_id
+           ), seen AS (
+             SELECT m.competition_season_id, s.family, count(*) FILTER (WHERE s.status='ok') AS done,
+               count(*) FILTER (WHERE s.status='unavailable') AS empty, count(*) FILTER (WHERE s.status='error') AS failed,
+               max(s.last_success_at) AS last_success_at
+             FROM finished m JOIN ops.family_state s ON s.match_id=m.id
+             GROUP BY m.competition_season_id, s.family
+           )
+           SELECT 'pitchapi', t.competition_season_id, f.family, t.expected, coalesce(s.done,0), coalesce(s.empty,0),
+             coalesce(s.failed,0), s.last_success_at, now()
+           FROM totals t CROSS JOIN unnest(%s::ops.fetch_family[]) f(family)
+           LEFT JOIN seen s ON s.competition_season_id=t.competition_season_id AND s.family=f.family
            ON CONFLICT (source, competition_season_id, family) DO UPDATE SET expected = EXCLUDED.expected,
              done = EXCLUDED.done, empty = EXCLUDED.empty, failed = EXCLUDED.failed,
-             last_success_at = EXCLUDED.last_success_at, updated_at = now()""",
-        (list(BACKFILL_FAMILIES), editions),
+             last_success_at = EXCLUDED.last_success_at, updated_at = EXCLUDED.updated_at
+           WHERE (p.expected, p.done, p.empty, p.failed, p.last_success_at, p.updated_at) IS DISTINCT FROM
+             (EXCLUDED.expected, EXCLUDED.done, EXCLUDED.empty, EXCLUDED.failed, EXCLUDED.last_success_at, EXCLUDED.updated_at)""",
+        (editions, list(BACKFILL_FAMILIES)),
     )

@@ -18,29 +18,30 @@ import React, {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useStaticQuery } from "../hooks/useStaticRender.js";
-import { useFootballData } from "../hooks/FootballContext.jsx";
+import { useFootballData, useFootballUI } from "../hooks/FootballContext.jsx";
 import useActorRead from "../hooks/useActorRead.js";
 import useVisibleIntent from "../hooks/useVisibleIntent.js";
 import { actorReadParams } from "../services/actor-reads.js";
 import { compactGeneration, readCompact } from "../services/compact-reads.js";
-import { useResearch } from "../hooks/ResearchContext.jsx";
 import {
   aggregateSeason,
   aggregateSeasonPlayers,
   MIN_SEASON_MINUTES,
 } from "../services/season-player.js";
 import { buildCohorts } from "../services/scouting.js";
-import { Segments, Skeleton } from "./UI.jsx";
+import { Missing, Segments, Skeleton } from "./UI.jsx";
 import {
   BookmarkButton,
   ComparePlayerButton,
-  MetricInfo,
   ResearchTabs,
 } from "./ResearchUI.jsx";
 import Icon from "./Icon.jsx";
+import Apart from "./Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
+import { ToolLink } from "./ToolLink.jsx";
 import PlayerHonours, { usePlayerHonours } from "./PlayerHonours.jsx";
 import PlayerOverviewRadar from "./PlayerOverviewRadar.jsx";
-import PlayerProfileFilters, { FilterGroup } from "./PlayerProfileFilters.jsx";
+import PlayerProfileFilters from "./PlayerProfileFilters.jsx";
 import PlayerScoutRail, {
   PlayerScoutExtras,
   PlayerScoutExtrasHonours,
@@ -50,14 +51,11 @@ import PlayerScoutRail, {
   usePlayerScoutData,
 } from "./PlayerScoutRail.jsx";
 import BackLink from "./BackLink.jsx";
-const PlayerAdvancedStats = lazy(() => import("./PlayerAdvancedStats.jsx"));
 import PlayerScoutOverview, {
   PlayerGames,
   PlayerScoutCompare,
   PlayerScoutStats,
 } from "./PlayerScoutOverview.jsx";
-const PlayerScoutCareer = lazy(() => import("./PlayerScoutCareer.jsx"));
-const PlayerPhysical = lazy(() => import("./PlayerPhysical.jsx"));
 import SettingsPicker from "./SettingsPicker.jsx";
 import PlayerPresenceCard from "./PlayerPresenceCard.jsx";
 const PlayerContextCompare = lazy(() => import("./PlayerContextCompare.jsx"));
@@ -73,7 +71,11 @@ import { chartTokens } from "./PlayerScoutCharts.jsx";
 import scout from "./PlayerScout.module.css";
 import { nationalFlagCode } from "../services/national-flags.js";
 import MessiGoats from "./MessiGoats.jsx";
-import { levelPeerClubs, useEuropeLevels } from "../services/club-scout.js";
+import {
+  isWomensClub,
+  levelPeerClubs,
+  useEuropeLevels,
+} from "../services/club-scout.js";
 import { RankingProvider } from "./RankingDialog.jsx";
 import {
   PlayerLevelGroup,
@@ -102,9 +104,23 @@ import {
 import PlanGate, { LockMark } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 
-const Similarity = lazy(() => import("./PlayerSimilarity.jsx"));
-const Projection = lazy(() => import("./PlayerProjection.jsx"));
-const PlayerAnalysis = lazy(() => import("./PlayerAnalysis.jsx"));
+/** The code of the tabs that are not drawn with the page. */
+const TAB_CODE = {
+  analysis: codeOf(() => import("./PlayerAnalysis.jsx")),
+  scouting: codeOf(() => import("./PlayerScouting.jsx")),
+  advanced: codeOf(() => import("./PlayerAdvancedStats.jsx")),
+  similar: codeOf(() => import("./PlayerSimilarity.jsx")),
+  evolution: codeOf(() => import("./PlayerScoutCareer.jsx")),
+  physical: codeOf(() => import("./PlayerPhysical.jsx")),
+  projection: codeOf(() => import("./PlayerProjection.jsx")),
+};
+const PlayerAnalysis = part(TAB_CODE.analysis);
+const PlayerScouting = part(TAB_CODE.scouting);
+const PlayerAdvancedStats = part(TAB_CODE.advanced);
+const Similarity = part(TAB_CODE.similar);
+const PlayerScoutCareer = part(TAB_CODE.evolution);
+const PlayerPhysical = part(TAB_CODE.physical);
+const Projection = part(TAB_CODE.projection);
 const SeasonShots = lazy(() => import("./SeasonShots.jsx"));
 const SeasonStats = lazy(() => import("./PlayerSeasonStats.jsx"));
 const CareerStats = lazy(() => import("./PlayerCareerStats.jsx"));
@@ -119,6 +135,7 @@ const TAB_KEYS = [
   ["analysis", "analysis.tab"],
   ["games", "player.tab.games"],
   ["stats", "player.tab.stats"],
+  ["scouting", "player.tab.scouting"],
   ["advanced", "player.tab.advanced"],
   ["physical", "player.tab.physical"],
   ["compare", "player.tab.compare"],
@@ -237,17 +254,11 @@ function ProfileLayout({
         </div>
         <div className="player-rail-wrap" ref={railRef}>
           <PlayerScoutRail
-            id={id}
             data={data}
             identity={identity}
             fallbackUrl={fallbackUrl}
             showIdentity={showIdentity}
-            profile={profile}
-            record={record}
-            season={season}
             team={team}
-            playingTime={playingTime}
-            vega={vega}
             actions={actions}
           />
         </div>
@@ -259,6 +270,12 @@ function ProfileLayout({
   );
 }
 
+/** The chosen season is being read, or could not be: a new read of the publication asks for it again. */
+function SeasonOnItsWay({ children }) {
+  const { refreshError, refreshManifest } = useFootballUI();
+  if (!refreshError) return children;
+  return <Missing read={{ error: refreshError, retry: refreshManifest }} />;
+}
 export default function PlayerSeasonProfile({
   id,
   backHref,
@@ -274,7 +291,7 @@ export default function PlayerSeasonProfile({
   const f = useFootballData(),
     { t, td, locale } = useI18n(),
     params = useStaticQuery(useSearchParams());
-  const tabs = useMemo(
+  const allTabs = useMemo(
     () =>
       TAB_KEYS.map(([key, msgKey]) => [
         key,
@@ -284,8 +301,8 @@ export default function PlayerSeasonProfile({
     [td],
   );
   const historyTabs = useMemo(
-    () => tabs.filter(([key]) => key === "overview" || key === "stats"),
-    [tabs],
+    () => allTabs.filter(([key]) => key === "overview" || key === "stats"),
+    [allTabs],
   );
   const statModes = useMemo(
     () =>
@@ -305,6 +322,12 @@ export default function PlayerSeasonProfile({
   );
   // The season's figures: the caller's finished-only summary (PlayersPage), else these rows.
   const profile = summaryProfile ?? logProfile;
+  // Scouting reads a player's shots, chances and passes: a goalkeeper has none.
+  const isKeeper = profile?.role?.group === "G";
+  const tabs = useMemo(
+    () => (isKeeper ? allTabs.filter(([key]) => key !== "scouting") : allTabs),
+    [allTabs, isKeeper],
+  );
   const knownIdentity = useMemo(
     () => resolvePlayerIdentity(id, profile, f.data?.appearances),
     [id, profile, f.data?.appearances],
@@ -355,7 +378,7 @@ export default function PlayerSeasonProfile({
       }),
     [id, profile, f.data?.appearances, record, storedIdentity, summaryIdentity],
   );
-  const honours = usePlayerHonours(id, identity.name);
+  const honours = usePlayerHonours(id);
   // The club of the finished matches; without one, of the observed ones.
   const team = useMemo(
     () =>
@@ -378,7 +401,7 @@ export default function PlayerSeasonProfile({
   const reliability = requestedView === "reliability";
   const view = reliability
     ? "analysis"
-    : TAB_KEYS.some(([key]) => key === requestedView)
+    : tabs.some(([key]) => key === requestedView)
       ? requestedView
       : "overview";
   const [overviewScope, setOverviewScope] = useState(null);
@@ -443,6 +466,7 @@ export default function PlayerSeasonProfile({
         : null,
     [level, europe, team],
   );
+  const apart = isWomensClub(europe.value, team?.id);
   // GH #394 SP-7: narrow server cohort query to the active minTotalMinutes & levelPeers clubs
   // on COHORT_VIEWS only (Projection needs every Top 7 club, not just levelPeers).
   const cohortTeamIds = useMemo(
@@ -465,6 +489,7 @@ export default function PlayerSeasonProfile({
       key: hintsKey,
       minTotalMinutes: reqMinTotalMinutes,
       teams: cohortTeamIds,
+      apart,
       waitingLevel,
     });
   }, [
@@ -472,6 +497,7 @@ export default function PlayerSeasonProfile({
     hintsKey,
     reqMinTotalMinutes,
     cohortTeamIds,
+    apart,
     waitingLevel,
   ]);
   const scopedProfiles = useMemo(
@@ -516,7 +542,6 @@ export default function PlayerSeasonProfile({
       const of = rank ? (power.roleCount ?? power.positionCount ?? null) : null;
       return {
         value: Math.round(power.score),
-        label: power.position,
         rank,
         of,
         parts: localizeVegaParts(power, td, locale),
@@ -561,7 +586,9 @@ export default function PlayerSeasonProfile({
     {
       enabled:
         deferredShots &&
-        (view === "analysis" || (showCurrentShots && shotsVisible)),
+        (view === "analysis" ||
+          view === "scouting" ||
+          (showCurrentShots && shotsVisible)),
       refreshManifest: f.refreshManifest,
     },
   );
@@ -634,7 +661,10 @@ export default function PlayerSeasonProfile({
   );
   // A player observed this season keeps the tabs and his match log, even without a finished match.
   if (!logProfile.matches) {
-    const historyView = view === "stats" ? "stats" : "overview";
+    // The season before, kept while the chosen one is read: neither an empty season nor its figures.
+    const readSeason = f.data?.meta?.currentSeason;
+    const held = Boolean(readSeason && readSeason !== f.season);
+    const historyView = held ? view : view === "stats" ? "stats" : "overview";
     return (
       <article
         className={`research-player-profile player-profile-flat ${chartTokens}`}
@@ -658,7 +688,7 @@ export default function PlayerSeasonProfile({
             secondaryNav
             label={td("player.analysisAria")}
             value={historyView}
-            items={historyTabs}
+            items={held ? tabs : historyTabs}
             onChange={change}
             panelId="player-profile-panel"
           />
@@ -671,7 +701,9 @@ export default function PlayerSeasonProfile({
                 : td("player.tab.overview")
             }
           >
-            {historyView === "stats" ? (
+            {held ? (
+              <SeasonOnItsWay>{historyLoading}</SeasonOnItsWay>
+            ) : historyView === "stats" ? (
               <>
                 <Suspense fallback={historyLoading}>
                   <PerformanceStats id={id} />
@@ -743,25 +775,25 @@ export default function PlayerSeasonProfile({
   const profileBar = (
     <PlayerProfileFilters
       period={view !== "evolution"}
+      levels={level && cohortView}
       after={
         (canSplit && competitions.length > 1) || cohortView ? (
           <>
             {canSplit && competitions.length > 1 && (
-              <FilterGroup>
-                <CompetitionPicker
-                  bare
-                  value={competition}
-                  onChange={(value) =>
-                    setOverviewScope({ key: scopeKey, competition: value })
-                  }
-                  competitions={competitions.map((name) => ({
-                    id: name,
-                    name,
-                  }))}
-                />
-              </FilterGroup>
+              <CompetitionPicker
+                bare
+                value={competition}
+                onChange={(value) =>
+                  setOverviewScope({ key: scopeKey, competition: value })
+                }
+                competitions={competitions.map((name) => ({
+                  id: name,
+                  name,
+                }))}
+              />
             )}
-            {cohortView && (
+            {/* « Every club » is the men's leagues: a women's club player has her comparable level alone. */}
+            {cohortView && !apart && (
               <PlayerLevelGroup
                 level={level}
                 onLevel={setLevel}
@@ -891,7 +923,8 @@ export default function PlayerSeasonProfile({
             aria-label={tabs.find(([key]) => key === view)[1]}
           >
             {view === "similar" && !similarLocked && sample}
-            <Suspense
+            <Apart
+              code={TAB_CODE[view]}
               fallback={
                 <Skeleton
                   data-page-loading=""
@@ -914,6 +947,22 @@ export default function PlayerSeasonProfile({
                   shotsPending={
                     deferredShots && !shotDetails.value && !shotDetails.error
                   }
+                />
+              )}
+              {view === "scouting" && (
+                <PlayerScouting
+                  key={`${id}:${f.season}`}
+                  id={id}
+                  profile={profile}
+                  cohorts={cohorts}
+                  ready={comparisonsReady}
+                  matches={shotMatches}
+                  pending={
+                    deferredShots && !shotDetails.value && !shotDetails.error
+                  }
+                  zones={(row) => (
+                    <PlayerPresenceCard id={id} rows={row ? [row] : rows} />
+                  )}
                 />
               )}
               {view === "advanced" && (
@@ -1060,7 +1109,19 @@ export default function PlayerSeasonProfile({
                   art="orbit"
                 >
                   {comparisonsReady ? (
-                    <Similarity profile={profile} cohorts={cohorts} />
+                    <>
+                      <Similarity profile={profile} cohorts={cohorts} />
+                      <p style={{ margin: "14px 0 0" }}>
+                        <ToolLink
+                          to="/joueurs/"
+                          text="link.replace"
+                          id=""
+                          playerView=""
+                          playersView="replace"
+                          replace={id}
+                        />
+                      </p>
+                    </>
                   ) : (
                     <Skeleton label={td("player.loadingPeers")} lines={2} />
                   )}
@@ -1109,7 +1170,7 @@ export default function PlayerSeasonProfile({
                   ready={comparisonsReady}
                 />
               )}
-            </Suspense>
+            </Apart>
           </div>
         </ProfileLayout>
         {rankingKey && (
@@ -1127,6 +1188,7 @@ export default function PlayerSeasonProfile({
 /** The tabs the visitor's plan may not open (dashboard/shared/plan-access.js). */
 const TAB_FEATURES = { physical: "playerDepth", similar: "similar" };
 const COHORT_VIEWS = new Set([
+  "scouting",
   "overview",
   "advanced",
   "stats",

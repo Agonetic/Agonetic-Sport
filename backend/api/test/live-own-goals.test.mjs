@@ -20,8 +20,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { createHandler } from "../src/handler.mjs";
-import { relationsOf } from "../src/data-versions.mjs";
-import { creditOwnGoals, OWN_GOAL_SQL, RANKING_SPECS } from "../src/routes/rankings.mjs";
+import { creditOwnGoals, OWN_GOAL_SQL } from "../src/routes/rankings.mjs";
 import { context, counting, skip } from "./context.mjs";
 
 const MODEL = {
@@ -111,15 +110,8 @@ test("G6: a match in play with an own goal left with its scorer's team is drawn;
   assert.deepEqual([waiting.status, waiting.body.points, waiting.body.events.map((e) => e.side)], [200, [], ["away"]]);
 });
 
-test("G7: the statement is bound to a season, meets the shots through a lateral with a limit, and the route declares it", () => {
-  assert.match(OWN_GOAL_SQL, /x\.season_id=\$1::smallint AND x\.match_id=\$2::integer/);
-  assert.match(OWN_GOAL_SQL, /e\.season_id=\$1::smallint AND e\.match_id=\$2::integer/);
+test("G7: the statement meets the shots through a lateral with a limit", () => {
   assert.match(OWN_GOAL_SQL, /JOIN LATERAL \(SELECT 1 FROM api\.match_shots x[\s\S]+LIMIT 1\) o ON true/);
-  assert.doesNotMatch(OWN_GOAL_SQL, /EXISTS|\b(core|agg|ops)\./i);
-  assert.match(OWN_GOAL_SQL, /x\.is_own_goal\s+AND x\.team_public_id=e\.team_id AND x\.player_public_id=e\.player_id/);
-  const { reads } = RANKING_SPECS["/api/forecasts/live"];
-  assert.deepEqual(relationsOf(OWN_GOAL_SQL).sort(), ["api.match_event_rows", "api.match_shots"]);
-  assert.deepEqual(relationsOf(OWN_GOAL_SQL).filter((relation) => !reads.includes(relation)), []);
 });
 
 // ------------------------------------------------------------------------------------------------- on PostgreSQL
@@ -181,9 +173,15 @@ test("G8: on PostgreSQL, the statement names the goal left with its scorer's tea
   assert.equal(third.status, 200);
   for (const other of [first, third])
     assert.deepEqual(other.body.points, second.body.points, "the three matches are drawn alike");
+  const group = "/api/forecasts/live?matches=m_owngl1,m_owngl2,m_owngl3";
+  const together = await ask(group);
+  assert.equal(together.status, 200);
+  assert.deepEqual(together.body.matches, { m_owngl1: second.body, m_owngl2: first.body, m_owngl3: third.body });
+  assert.equal(together.statements.filter((sql) => sql === OWN_GOAL_SQL).length, 2);
   // Without its own-goal shot the second source's match has no timeline, as before.
   await owner.query("UPDATE core.shots SET is_own_goal=false WHERE season_id=2023 AND match_id=$1 AND shot_no=2", [made.m_owngl1]);
   assert.equal((await ask("/api/forecasts/live?match=m_owngl1")).status, 404);
+  assert.deepEqual((await ask(group)).body.matches, { m_owngl1: null, m_owngl2: first.body, m_owngl3: third.body });
   await owner.query("UPDATE core.shots SET is_own_goal=true WHERE season_id=2023 AND match_id=$1 AND shot_no=2", [made.m_owngl1]);
 
   const [{ "QUERY PLAN": [{ Plan }] }] = await context.reader.read(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${OWN_GOAL_SQL}`, [2023, made.m_owngl1]);

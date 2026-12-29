@@ -205,17 +205,18 @@ export function mergeSeason(manifest, selected, parts) {
   };
 }
 
-/** Cursor traversal always returns a complete single generation or throws. */
+/** Cursor traversal always returns a complete single generation or throws. `unavailable`: the API has just failed to give
+ *  the same rows (503): the small pages at once, as after a first page it could not give. */
 export async function readPages(
   path,
   filters,
   fetcher = fetch,
-  { expectedGeneration, signal } = {},
+  { expectedGeneration, signal, unavailable = false } = {},
 ) {
   // Keep cold RDS reads bounded while several competitions load together.
-  let limit = 50,
+  let limit = unavailable ? 25 : 50,
     restarted = false,
-    reducedAfterUnavailable = false;
+    reducedAfterUnavailable = unavailable;
   for (;;) {
     const pages = [],
       seen = new Set();
@@ -401,11 +402,6 @@ export async function loadSeason(
   );
   const parts = await Promise.all(
     chunks.map((chunk) => {
-      const version =
-        manifest.storage === "aws-relational" &&
-        manifest.capabilities?.versionedPartitions
-          ? chunk.sourceDigest
-          : null;
       const load = (partSignal) =>
         scheduled(
           async () =>
@@ -416,28 +412,18 @@ export async function loadSeason(
                   season: selected,
                   league: chunk.leagueId,
                   format: "columns",
-                  ...(version ? { v: version } : {}),
+                  // The partition of this very digest: readPages refuses any other.
+                  ...(chunk.sourceDigest ? { v: chunk.sourceDigest } : {}),
                 },
                 fetcher,
-                {
-                  expectedGeneration:
-                    manifest.storage === "aws-relational"
-                      ? chunk.sourceDigest
-                      : undefined,
-                  signal: partSignal,
-                },
+                { signal: partSignal },
               ),
             ),
           partSignal,
         );
       return chunk.sourceDigest
         ? cachedPart(
-            JSON.stringify([
-              selected,
-              chunk.leagueId,
-              chunk.sourceDigest,
-              version,
-            ]),
+            JSON.stringify([selected, chunk.leagueId, chunk.sourceDigest]),
             fetcher,
             load,
             signal,

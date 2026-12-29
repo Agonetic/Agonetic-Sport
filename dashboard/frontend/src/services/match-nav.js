@@ -4,6 +4,7 @@
  * (`round_name`, null without one): /api/matchdays, built from the same fixtures, names no round it lacks, and is not
  * asked. A row without the field (the football client's snapshot, an older server's pages) takes its round from
  * /api/matchdays as before (FAILURE_MODES_OPTIMISATIONS.md GH129-e, GH129-n). */
+import { normalizeText } from "../model.js";
 import { readPages } from "../season_data.js";
 import { completeFixtures, normalizeFixtureSeason } from "./fixture-pages.js";
 import { measuredXg } from "./match-gaps.js";
@@ -47,6 +48,7 @@ export function navMatch(row) {
         : null,
     home: side(home, row.score_home, homeXg),
     away: side(away, row.score_away, awayXg),
+    ...(row.outcome && { outcome: row.outcome }),
     ...(row.forecast && { forecast: row.forecast }),
     ...(row.rates && { rates: row.rates }),
   };
@@ -416,16 +418,31 @@ export function inferRounds(groups) {
   return remaining.length ? [...out, { ...unknown, matches: remaining }] : out;
 }
 
-const midnight = (m) => /T00:00(:00(\.0+)?)?Z$/.test(m.timeUtc || "");
+const kickoffUtc = (m) => m.timeUtc || m.time_utc || "";
+const midnight = (m) => /T00:00(:00(\.0+)?)?Z$/.test(kickoffUtc(m));
 /** The provider's matches whose time is not set yet carry midnight UTC (« 02:00 » in Paris): a midnight kick-off shared
  * by five matches or more is a date without its time, shown « à venir » (§ 73). One real kick-off at midnight UTC (an
  * evening match in the Americas) keeps its time. */
+const UNSET_SHARED = 5;
 export function withoutUnsetTimes(matches) {
   const count = new Map();
   for (const m of matches)
-    if (midnight(m)) count.set(m.timeUtc, (count.get(m.timeUtc) || 0) + 1);
+    if (midnight(m))
+      count.set(kickoffUtc(m), (count.get(kickoffUtc(m)) || 0) + 1);
   return matches.map((m) =>
-    midnight(m) && count.get(m.timeUtc) >= 5 ? { ...m, timeUtc: null } : m,
+    midnight(m) && count.get(kickoffUtc(m)) >= UNSET_SHARED
+      ? { ...m, timeUtc: null, time_utc: null }
+      : m,
+  );
+}
+
+/** The same rule for one match, among its season's (`matches`, undefined while they are read): true when its time is
+ * not set, null while that is not known. */
+export function unsetTime(match, matches) {
+  if (!midnight(match)) return false;
+  if (!matches) return null;
+  return (
+    matches.filter((m) => m.timeUtc === match.timeUtc).length >= UNSET_SHARED
   );
 }
 
@@ -452,20 +469,14 @@ export function navPosition(groups, id) {
   };
 }
 
-const fold = (text) =>
-  String(text || "")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
-
 /** The season's matches of a club whose name holds the query (accents and case ignored). */
 export function navSearch(groups, query) {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = normalizeText(query).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   return groups.flatMap((group) =>
     group.matches
       .filter((match) => {
-        const names = fold(`${match.home.name} ${match.away.name}`);
+        const names = normalizeText(`${match.home.name} ${match.away.name}`);
         return words.every((word) => names.includes(word));
       })
       .map((match) => ({ match, group })),

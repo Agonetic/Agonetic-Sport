@@ -11,18 +11,35 @@ import {
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
-import { clubPowerKey } from "../services/club-resources.js";
-import { clubSeason } from "../services/club-season.js";
+import {
+  clubFiguresKey,
+  clubFirstKey,
+  clubPowerKey,
+} from "../services/club-resources.js";
+import {
+  clubSeason,
+  mayPlayAhead,
+  playsAhead,
+} from "../services/club-season.js";
 import { matchResourceKey } from "../services/match-resources.js";
 import { finishedAppearances } from "../services/season-player.js";
+import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
-import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import {
+  KEPT_GRACE_MS,
+  madeBefore,
+  pageReader,
+  pageReads,
+} from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
+import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1800;
+/** What is left of it to end the page with, once it has stopped waiting for what it can go without. */
+const MARGIN_MS = 200;
 const ENTITY_ID = {
   player: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   club: /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/,
@@ -65,12 +82,11 @@ const roundInt = (v) => (v == null ? null : Math.round(v));
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 const quiet = (promise) => promise.catch(() => null);
 
-function httpActorQuery(actorParams, media) {
+function httpActorQuery(actorParams) {
   const { versioned, ...rest } = actorParams;
   return compactQuery({
     ...rest,
     ...(versioned ? { generation: undefined } : {}),
-    ...media,
   });
 }
 
@@ -321,13 +337,16 @@ function summarizeMatch(match) {
  * Prepare SSR bootstrap data for `/joueurs?id=...`, `/clubs?id=...`, or `/matchs?id=...`.
  * Returns `null` (0 fetches) on directory URLs without a valid `id` or when `?v=` is explicit,
  * and falls back gracefully to `null` if the Read API is unreachable or exceeds the 2 s budget.
+ * `clubFirstReader`: server/club-first.js's, for a club's first view; given by the route, it ranks leagues with the
+ * page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
+ * it (page-read.js, madeBefore).
  */
 export async function prepareEntityBootstrap(
   kind,
   search,
   fetchJson = serverJson,
   now = Date.now(),
-  { timeoutMs } = {},
+  { timeoutMs, clubFirstReader, page } = {},
 ) {
   const id = resolveEntityId(kind, search?.get?.("id"));
   if (!id || search?.get?.("v")) return null;
@@ -342,6 +361,7 @@ export async function prepareEntityBootstrap(
     : null;
   const optimisticSeason = requestedSeason || currentSeason(new Date(now));
   const { read: readJson, madeAt } = pageReads(fetchJson, now);
+  const started = performance.now();
   try {
     const made = await runWithDeadline(
       async (budget) => {
@@ -387,11 +407,10 @@ export async function prepareEntityBootstrap(
               season: seo.season || season || null,
               seo,
             },
-            media: summary?.media || null,
           };
         }
 
-        // 1-RTT parallel fetch for player & club: omit `media=1` to match production's `resolvedMedia: false`
+        // 1-RTT parallel fetch for player & club: written as the exact one is,
         // so the optimistic request is reused directly on the happy path without a second sequential round-trip.
         const optimisticQuery = compactQuery({
           season: optimisticSeason,
@@ -404,6 +423,9 @@ export async function prepareEntityBootstrap(
           revalidate: 60,
           signal: budget,
         });
+        const readFirst =
+          kind === "club" && clubFirstReader?.(fetchJson, optimisticSeason);
+        const again = readFirst && madeBefore(page);
         const optimisticReadPromise = quiet(
           readJson(`/api/read/${kind}?${optimisticQuery}`, {
             revalidate: 60,
@@ -438,6 +460,13 @@ export async function prepareEntityBootstrap(
                   `/api/players/${encodeURIComponent(id)}`,
                 ),
                 readLevel(optimisticSeason),
+                // His seasons and their competitions: whether his nation's pill is to come (PlayerScoutRail).
+                quiet(
+                  readJson(
+                    `/api/scouting/routes?${compactQuery({ player: id })}`,
+                    { revalidate: 300, signal: budget },
+                  ),
+                ),
               ]
             : [
                 quiet(
@@ -454,7 +483,7 @@ export async function prepareEntityBootstrap(
           ...extraPromises,
         ]);
         if (!manifest || manifest.storage !== "aws-relational") return null;
-        const season = [
+        let season = [
           requestedSeason,
           kind === "club"
             ? clubSeason(manifest, id, manifest.defaultSeason)
@@ -465,22 +494,44 @@ export async function prepareEntityBootstrap(
         if (!season || !supportsCompactRead(manifest, kind)) return null;
 
         const generation = compactGeneration(manifest);
-        const media = manifest.capabilities?.resolvedMedia ? { media: 1 } : {};
-        const actorParams = actorReadParams(manifest, kind, {
-          id,
-          season,
-          leagues: "all",
-          include: "",
-        });
-        const exactQuery = httpActorQuery(actorParams, media);
-        const read =
-          exactQuery === optimisticQuery && optimisticRead?.data
-            ? optimisticRead
-            : await readJson(`/api/read/${kind}?${exactQuery}`, {
-                revalidate: 60,
-                signal: budget,
-              });
+        const readSeason = async (season) => {
+          const params = actorReadParams(manifest, kind, {
+            id,
+            season,
+            leagues: "all",
+            include: "",
+          });
+          const query = httpActorQuery(params);
+          const read =
+            query === optimisticQuery && optimisticRead?.data
+              ? optimisticRead
+              : await readJson(`/api/read/${kind}?${query}`, {
+                  revalidate: 60,
+                  signal: budget,
+                });
+          return [params, query, read];
+        };
+        let [actorParams, exactQuery, read] = await readSeason(season);
         if (!read?.data) return null;
+        // A player whose club is on the season after the site's opens there, once he has played in it (services/club-season.js).
+        const findsSeason =
+          kind === "player" &&
+          manifest.clubsAhead &&
+          season === manifest.defaultSeason &&
+          season !== requestedSeason;
+        if (findsSeason && mayPlayAhead(manifest, read.data.appearances, now)) {
+          const next = await quiet(readSeason(manifest.clubsAhead.season));
+          if (
+            playsAhead(
+              manifest,
+              read.data.appearances,
+              next?.[2]?.data?.appearances,
+            )
+          ) {
+            season = manifest.clubsAhead.season;
+            [actorParams, exactQuery, read] = next;
+          }
+        }
 
         const versioned = actorParams.versioned === 1;
         const meta =
@@ -489,7 +540,6 @@ export async function prepareEntityBootstrap(
             : read.meta || {};
         const totalPages = Math.max(1, Number(read.pagination?.pages ?? 1));
         let pages = [read.data];
-        let mergedMedia = read.media ? { ...read.media } : null;
         let complete = totalPages === 1 && !read.meta?.hasMore;
 
         if (totalPages > 1 && totalPages <= 4) {
@@ -509,19 +559,13 @@ export async function prepareEntityBootstrap(
           );
           if (rest.every((item) => item?.data)) {
             pages = [read.data, ...rest.map((item) => item.data)];
-            for (const item of rest) {
-              if (item.media)
-                mergedMedia = { ...(mergedMedia || {}), ...item.media };
-            }
             complete = true;
           }
         }
 
         const resources = {
-          manifest: slimBootstrapManifest(manifest, {
-            activeSeason: season,
-            keepClubCountries: kind === "club",
-          }),
+          // Without the clubs' countries: the clubs' directory alone reads them.
+          manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
         };
         let summarySource = read.data;
         if (complete) {
@@ -532,7 +576,7 @@ export async function prepareEntityBootstrap(
         }
 
         if (kind === "player") {
-          const [profile, optimisticPower] = extras;
+          const [profile, optimisticPower, seasons] = extras;
           const power =
             season === optimisticSeason
               ? optimisticPower
@@ -561,10 +605,22 @@ export async function prepareEntityBootstrap(
           return {
             resources,
             resourceTimes,
-            state: { page: ENTITY_PAGE.player, season },
+            // Whose season it is: the browser does not look for it again.
+            state: {
+              page: ENTITY_PAGE.player,
+              season,
+              ...(findsSeason && { player: id }),
+            },
             now,
-            entityReady: { kind: "player", id, season, seo },
-            media: mergedMedia,
+            entityReady: {
+              kind: "player",
+              id,
+              season,
+              seo,
+              ...(Object.values(seasons?.routes?.[id] || {})
+                .flat()
+                .some(isNationalTeamCompetition) && { nation: true }),
+            },
           };
         }
 
@@ -596,12 +652,35 @@ export async function prepareEntityBootstrap(
           partial: !complete,
         });
         if (!seo) return null;
+        const first =
+          complete && readFirst
+            ? await readFirst({
+                id,
+                season,
+                manifest,
+                data: summarySource,
+                now,
+                again: await again,
+                // The page is given up at its deadline: it is made before, without this.
+                ...(effectiveTimeout > 0 && {
+                  leftMs:
+                    effectiveTimeout -
+                    MARGIN_MS -
+                    (performance.now() - started),
+                }),
+              })
+            : null;
+        const firstKey = clubFirstKey(season, id);
+        if (first) resources[firstKey] = first.value;
         return {
           resources,
+          resourceUntil: {
+            [clubFiguresKey(id)]: shownUntil(summarySource.fixtures, now),
+            ...(first && { [firstKey]: first.until }),
+          },
           state: { page: ENTITY_PAGE.club, season },
           now,
           entityReady: { kind: "club", id, season, seo },
-          media: mergedMedia,
         };
       },
       effectiveTimeout,

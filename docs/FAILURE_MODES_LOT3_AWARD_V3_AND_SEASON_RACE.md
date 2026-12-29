@@ -2,6 +2,8 @@
 
 References: `docs/calculs/08-modeles-agonetic/02-ballon-dor.md` (§1–§5) and `03-joueur-de-la-saison.md` (§1–§3).
 
+Moved to Agonetic-Research, never wired: the isolated `v11` season race (L3-5).
+
 ## Failure Modes
 
 | ID | Failure Mode | Edge Case / Trigger | Expected Contract |

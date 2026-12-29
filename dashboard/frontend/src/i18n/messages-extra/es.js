@@ -80,15 +80,14 @@ export default {
   "follow.win": "Victoria",
   "follow.draw": "Empate",
   "follow.loss": "Derrota",
-  "follow.winShort": "V",
+  "follow.winShort": "G",
   "follow.drawShort": "E",
-  "follow.lossShort": "D",
+  "follow.lossShort": "P",
   "onboarding.pillar1Title": "Partidos y probabilidades",
-  "onboarding.pillar1Text":
-    "xG tiro a tiro, alineaciones, redes de pases y pronósticos en más de 77 competiciones.",
+  "onboarding.pillar1Text": "xG tiro a tiro, alineaciones y pronósticos.",
   "onboarding.pillar2Title": "Jugadores y Score Agonetic",
   "onboarding.pillar2Text":
-    "Percentiles por rol, carrera por el Balón de Oro, comparaciones y perfiles similares.",
+    "Percentiles por rol, carrera por el Balón de Oro y comparaciones.",
   "onboarding.pillar3Title": "Un sitio adaptado a tus favoritos",
   "onboarding.pillar3Text":
     "Tus clubes, jugadores y ligas destacan automáticamente en todo el sitio, sincronizados con tu cuenta.",
@@ -122,10 +121,8 @@ export default {
     "Este enlace no es válido o ha caducado. Solicita uno nuevo.",
   "account.save": "Guardar",
   "account.exportFailed": "La exportación falló. Inténtalo de nuevo.",
-  "account.deleteConfirmPrompt":
-    "Escribe {word} para eliminar la cuenta y sus preferencias",
+  "account.deleteConfirmPrompt": "Escribe {word} para confirmar",
   "account.deletePermanent": "Eliminar definitivamente",
-  "account.erased": "Tu cuenta se ha eliminado.",
   "account.showMore_one": "Mostrar 1 más",
   "account.showMore_other": "Mostrar los otros {count}",
   "account.sync.failed": "Error de sincronización",
@@ -244,11 +241,11 @@ export default {
     "Conservas el acceso hasta el {date} y después no se cobrará nada más.",
   "account.billing.banner.canceling.copy":
     "Conservas el acceso hasta el final del periodo pagado.",
-  "account.billing.banner.past_due.title": "Pago rechazado",
+  "account.billing.banner.past_due.title": "Pago pendiente",
   "account.billing.banner.past_due.copy":
-    "Actualiza tu tarjeta en «Gestionar mi suscripción» para conservar tu plan.",
+    "Si tu banco pide confirmación, sigue las instrucciones del correo de Stripe. En caso contrario, revisa tu tarjeta en «Gestionar mi suscripción».",
   "account.billing.banner.past_due.copyWithDate":
-    "Actualiza tu tarjeta en «Gestionar mi suscripción» para conservar tu plan.",
+    "Si tu banco pide confirmación, sigue las instrucciones del correo de Stripe. En caso contrario, revisa tu tarjeta en «Gestionar mi suscripción».",
   "account.billing.ended": "Tu suscripción terminó el {date}.",
   "account.billing.status.free": "Gratis",
   "account.billing.status.active": "Activa",
@@ -270,7 +267,7 @@ export default {
   "account.notif.receiveMatchNoTeams":
     "Nada. Sigue a un club para activar estas alertas.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "El push está activo pero desactivado en este dispositivo. Activa el push arriba o activa el correo.",
+    "El push está activo pero desactivado en este dispositivo. Activa el push aquí o activa el correo.",
   "account.ai.comingSoon": "Próximamente",
   "account.ai.connectAction": "Conectar",
   "account.fantasy.syncedSummary":
@@ -395,9 +392,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Media XI / jornada",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "Gol (P +10 · D +6 · M +5 · F +4)",
+  "fantasyClub.criteria.laligaGoal": "Gol (P/D +6 · M +5 · F +4)",
   "fantasyClub.criteria.assist": "Asistencia (+3)",
   "fantasyClub.criteria.saves3": "3 paradas (+1)",
-  "fantasyClub.criteria.gradeBonus": "Bonus nota (+1 a +3)",
+  "fantasyClub.criteria.gradeBonus": "Bonus nota ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitán ×2",
   "fantasyClub.criteria.mpgGrade": "Nota /10 (umbral 5.0 · gol MPG ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Gol real = +1 gol MPG",

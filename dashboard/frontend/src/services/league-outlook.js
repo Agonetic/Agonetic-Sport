@@ -28,16 +28,13 @@ function recentRows(matches, venue, last) {
   });
 }
 
-// Discard only floating-point accumulation noise when comparing equal records.
-const rankKey = (n) => Math.round(n * 1e9);
-
 export function outlookRows(matches, official = [], venue = "all", last = 0) {
   const current =
     last > 0
       ? recentRows(matches, venue, last)
       : leagueReview(matches, official, venue);
-  const rows = current.map((row, i) => {
-    const { played, points, log } = row;
+  return current.map((row, i) => {
+    const { played, points, log, deducted = 0 } = row;
     const complete = played > 0 && log.length === played;
     const covered = complete && log.every((game) => finite(game.xpts));
     // When the fixture feed lags the table, do not divide partial game
@@ -47,24 +44,14 @@ export function outlookRows(matches, official = [], venue = "all", last = 0) {
     return {
       ...row,
       xpts,
-      gap: xpts != null && finite(points) ? points - xpts : null,
+      deducted,
+      earned: finite(points) ? points + deducted : null,
+      gap: xpts != null && finite(points) ? points + deducted - xpts : null,
       xg: covered ? sum(log, "xg") / played : null,
       xga: covered ? sum(log, "xga") / played : null,
-      surprises: covered
-        ? log.filter((m) => (m.gf - m.ga) * (m.xg - m.xga) < 0).length
-        : null,
       ppg: rate(points, played),
       gf: rate(totals?.goalsFor, played),
       ga: rate(totals?.goalsAgainst, played),
-      winRate: rate(totals?.wins, played),
     };
   });
-  const scores = rows
-    .filter((r) => finite(r.xpts))
-    .map((r) => rankKey(r.xpts))
-    .sort((a, b) => b - a);
-  return rows.map((row) => ({
-    ...row,
-    xrank: finite(row.xpts) ? scores.indexOf(rankKey(row.xpts)) + 1 : null,
-  }));
 }

@@ -73,7 +73,7 @@ function RecentMatch({ row: r }) {
       )}
       <div className={tip.bubbleLine}>
         <span>{t("common.matchGrade")}</span>
-        <b>{number(r.grade, 0)}</b>
+        <b>{number(matchGrade10(r.grade), 1)}</b>
       </div>
       {facts.length > 0 && (
         <p className={tip.bubbleNote}>{facts.join(" · ")}</p>
@@ -154,7 +154,13 @@ export function PlayerOfTheWeek({
         <strong>{p.name}</strong>
         <small>
           {club?.imageUrl && (
-            <Media kind="club" size={16} name={club.name} url={club.imageUrl} />
+            <Media
+              kind="club"
+              size={16}
+              name={club.name}
+              url={club.imageUrl}
+              afterCode="phone"
+            />
           )}
           {p.team}
         </small>
@@ -178,6 +184,7 @@ export function PlayerOfTheWeek({
               url={competition.imageUrl}
               kind="club"
               size={16}
+              afterCode="phone"
             />
           )}
           {(competition?.name || match?.league) && (
@@ -301,7 +308,7 @@ export function PlayerOfTheWeek({
                     : null;
               const body = (
                 <>
-                  <b>{number(r.grade, 0)}</b>
+                  <b>{number(matchGrade10(r.grade), 1)}</b>
                   <i
                     className={r.id === p.id ? "is-current" : ""}
                     style={{
@@ -315,6 +322,7 @@ export function PlayerOfTheWeek({
                         size={16}
                         name={opponent.name}
                         url={opponent.imageUrl}
+                        afterCode="phone"
                       />
                     )}
                     {day ? formDate.format(new Date(day + "T12:00:00Z")) : "—"}
@@ -378,6 +386,7 @@ export function PlayerOfTheWeek({
             url={match.home.imageUrl}
             kind="club"
             size={20}
+            afterCode="phone"
           />
           <span>{clubLabel(match.home.name)}</span>
           <b>
@@ -389,6 +398,7 @@ export function PlayerOfTheWeek({
             url={match.away.imageUrl}
             kind="club"
             size={20}
+            afterCode="phone"
           />
           <Icon name="arrow" />
         </Link>

@@ -10,8 +10,32 @@ const line = (width, height) => (
   />
 );
 
+/** The head's six figures, in grey. */
+export const TeamFiguresSkeleton = () => (
+  <div className="team-hero-figs">
+    {Array.from({ length: 6 }, (_, i) => (
+      <div key={i} className="team-fig">
+        <span className="skeleton-line" style={{ width: 70 }} />
+        <span
+          className="skeleton-line"
+          style={{
+            width: i < 2 ? 64 : 52,
+            height: i < 2 ? 30 : 22,
+            marginTop: 6,
+          }}
+        />
+        <span className="skeleton-line" style={{ width: 90, marginTop: 6 }} />
+      </div>
+    ))}
+  </div>
+);
+
 /** The head's shape while the page is read: the crest, two lines, the bar and six figures in grey. */
-export function TeamHeroSkeleton({ live = false, head = null }) {
+export function TeamHeroSkeleton({
+  live = false,
+  head = null,
+  figures = null,
+}) {
   return (
     <div
       className="team-hero team-hero-skeleton"
@@ -38,31 +62,16 @@ export function TeamHeroSkeleton({ live = false, head = null }) {
             className="skeleton-line skeleton-pill"
             style={{ width: 300, height: 40 }}
           />
-          <span
-            className="skeleton-line skeleton-pill"
-            style={{ width: 84, height: 32 }}
-          />
+          {/* « Favoris » and « Rapport »: on a phone they are in the top bar, and take no row here. */}
+          <span className="team-hero-actions">
+            <span
+              className="skeleton-line skeleton-pill"
+              style={{ width: 84, height: 32 }}
+            />
+          </span>
         </div>
       </div>
-      <div className="team-hero-figs">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="team-fig">
-            <span className="skeleton-line" style={{ width: 70 }} />
-            <span
-              className="skeleton-line"
-              style={{
-                width: i < 2 ? 64 : 52,
-                height: i < 2 ? 30 : 22,
-                marginTop: 6,
-              }}
-            />
-            <span
-              className="skeleton-line"
-              style={{ width: 90, marginTop: 6 }}
-            />
-          </div>
-        ))}
-      </div>
+      {figures || <TeamFiguresSkeleton />}
     </div>
   );
 }
@@ -82,16 +91,50 @@ export const TeamSkeletonTabs = ({ widths }) => (
   </div>
 );
 
+/** The key figures' card and the profile's, in grey. */
+export const ClubCardsSkeleton = () => (
+  <div className="club-skeleton-shapes team-skeleton-cards" aria-hidden="true">
+    <div className="team-skeleton-card team-skeleton-kpis">
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i}>
+          {line("56%")}
+          {line("44%", "1.8em")}
+          {line("36%")}
+        </div>
+      ))}
+    </div>
+    <div className="team-skeleton-card team-skeleton-chart">
+      {line("22%", "1.2em")}
+      <div>
+        <span className="skeleton-line club-skeleton-disc" />
+        <div>
+          {Array.from({ length: 6 }, (_, i) => (
+            <React.Fragment key={i}>
+              {line(`${88 - (i % 3) * 9}%`)}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
 /**
  * A club page while it loads, in the page's shape (FAILURE_MODES § 86, piste B): the head across the page with its
  * bar and six figures, the tabs' track, the key figures' card and the profile's card, in grey. Light on purpose: the
  * site shell shows it before the page's code and data arrive.
  *
- * Once the club's own read is in memory the page shows what it knows: `head` takes the head's crest and name, and
- * `after` follows the grey cards (the last matches). The page is then revealed (`live`: no data-page-loading), the
- * rest still grey.
+ * Once the club's own read is in memory the page shows what it knows: `head` takes the head's crest and name,
+ * `figures` its figures, and `after` follows the grey cards (the last matches). The page is then revealed (`live`: no
+ * data-page-loading), the rest still grey.
  */
-export default function ClubSkeleton({ label, head, after, live = false }) {
+export default function ClubSkeleton({
+  label,
+  head,
+  figures,
+  after,
+  live = false,
+}) {
   const { t } = useI18n();
   const text = label ?? t("skeleton.club");
   return (
@@ -104,35 +147,9 @@ export default function ClubSkeleton({ label, head, after, live = false }) {
       <span className="sr-only" role={live ? "status" : undefined}>
         {text}
       </span>
-      <TeamHeroSkeleton live={live} head={head} />
+      <TeamHeroSkeleton live={live} head={head} figures={figures} />
       <TeamSkeletonTabs widths={[128, 104, 118, 104, 156, 78, 112, 128]} />
-      <div
-        className="club-skeleton-shapes team-skeleton-cards"
-        aria-hidden="true"
-      >
-        <div className="team-skeleton-card team-skeleton-kpis">
-          {Array.from({ length: 6 }, (_, i) => (
-            <div key={i}>
-              {line("56%")}
-              {line("44%", "1.8em")}
-              {line("36%")}
-            </div>
-          ))}
-        </div>
-        <div className="team-skeleton-card team-skeleton-chart">
-          {line("22%", "1.2em")}
-          <div>
-            <span className="skeleton-line club-skeleton-disc" />
-            <div>
-              {Array.from({ length: 6 }, (_, i) => (
-                <React.Fragment key={i}>
-                  {line(`${88 - (i % 3) * 9}%`)}
-                </React.Fragment>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
+      <ClubCardsSkeleton />
       {after}
     </div>
   );

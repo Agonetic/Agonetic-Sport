@@ -1,7 +1,10 @@
 "use client";
 import "../team-pages.css";
 import { useSearchParams } from "next/navigation";
-import { useStaticQuery } from "../hooks/useStaticRender.js";
+import {
+  useStaticHydration,
+  useStaticQuery,
+} from "../hooks/useStaticRender.js";
 import Link from "next/link";
 import React, {
   useDeferredValue,
@@ -12,6 +15,8 @@ import React, {
   Suspense,
 } from "react";
 import Icon from "../components/Icon.jsx";
+import Apart from "../components/Apart.jsx";
+import { codeOf, part } from "../services/part-code.js";
 import Layout from "../components/Layout.jsx";
 import ClubSkeleton from "../components/ClubSkeleton.jsx";
 import { CompetitionPicker } from "../components/CompetitionPicker.jsx";
@@ -25,10 +30,14 @@ import {
 } from "../hooks/FootballContext.jsx";
 import { Skeleton } from "../components/UI.jsx";
 import ClubDirectoryBoard from "../components/ClubDirectoryBoard.jsx";
-const loadClubProfile = () => import("../components/ClubScoutProfile.jsx");
 const LazyProfile = lazy(loadClubProfile);
-const ClubOpposition = lazy(() => import("../components/ClubOpposition.jsx"));
-const StyleAtlas = lazy(() => import("../components/tools/StyleAtlas.jsx"));
+const loadOpposition = codeOf(() => import("../components/ClubOpposition.jsx"));
+const loadStyles = codeOf(
+  () => import("../components/tools/StyleAtlas.jsx"),
+  "/styles/analysis-tools.css",
+);
+const ClubOpposition = part(loadOpposition);
+const StyleAtlas = part(loadStyles);
 const FantasyClubDashboard = lazy(
   () => import("../components/FantasyClubDashboard.jsx"),
 );
@@ -58,6 +67,7 @@ import {
 } from "../services/competition-selector.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
+import { loadClubProfile } from "../services/page-code.js";
 const EMPTY_FIXTURES = [];
 
 function ClubsViewSwitch({
@@ -108,9 +118,12 @@ function ClubsViewSwitch({
 function DeferredProfile(props) {
   const { t } = useI18n();
   return (
-    <Suspense fallback={<ClubSkeleton label={t("clubs.loadingProfile")} />}>
+    <Apart
+      code={loadClubProfile}
+      fallback={<ClubSkeleton label={t("clubs.loadingProfile")} />}
+    >
       <LazyProfile {...props} />
-    </Suspense>
+    </Apart>
   );
 }
 
@@ -149,6 +162,9 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
     id = params.get("id") || f.entityId || null,
     hasSavedClubs = useHasSaved("clubs"),
     hasFantasy = useFantasySquads().hasFantasyPlayers;
+  // Opened from its HTML, which holds the directory for everyone: the reader's own list takes its place. Shorter than the
+  // screen, it pulled the footer up into it (layout shift 0.46), which stays below instead, as while a page loads.
+  const [fromHtml] = useState(useStaticHydration());
   // The profile's code starts with the club's reads (FootballContext.jsx), not after them.
   useEffect(() => {
     if (id && Profile === DeferredProfile)
@@ -188,8 +204,9 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
     clubSeason = params.get("clubSeason") || "",
     clubTeam = params.get("clubTeam") || "";
   const fromStandings = Boolean(clubLeague && clubSeason && clubTeam);
-  const search = normalizeText(useDeferredValue(query)).trim(),
-    remoteQuery = useDebouncedValue(search),
+  const typed = useDeferredValue(query).trim(),
+    search = normalizeText(typed),
+    remoteQuery = useDebouncedValue(typed),
     fantasyView = params.get("clubsView") === "fantasy",
     stylesView = params.get("clubsView") === "styles",
     savedView =
@@ -409,7 +426,13 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
       path="/clubs/"
       title={t("nav.clubs")}
       hideHeading={Boolean(selected)}
-      className={selected || fantasyView ? "team-page club-page" : ""}
+      className={
+        selected || fantasyView
+          ? "team-page club-page"
+          : savedView && fromHtml && !fromStandings
+            ? "clubs-kept"
+            : ""
+      }
       loader={id ? <ClubSkeleton /> : undefined}
     >
       {selected ? (
@@ -447,7 +470,8 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
             hasFantasy={hasFantasy}
             href={f.href}
           />
-          <Suspense
+          <Apart
+            code={loadOpposition}
             fallback={
               <Skeleton label={t("research.loadingComparison")} lines={6} />
             }
@@ -459,7 +483,7 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
               suggestions={clubs.slice(0, CLUBS_PAGE_SIZE)}
               loading={remoteDirectory && directory.loading}
             />
-          </Suspense>
+          </Apart>
         </>
       ) : stylesView ? (
         <>
@@ -469,9 +493,12 @@ export default function ClubsPage({ Profile = DeferredProfile }) {
             hasFantasy={hasFantasy}
             href={f.href}
           />
-          <Suspense fallback={<Skeleton data-page-loading="" lines={12} />}>
+          <Apart
+            code={loadStyles}
+            fallback={<Skeleton data-page-loading="" lines={12} />}
+          >
             <StyleAtlas />
-          </Suspense>
+          </Apart>
         </>
       ) : fantasyView ? (
         <>

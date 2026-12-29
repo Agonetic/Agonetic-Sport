@@ -23,7 +23,9 @@ LOCK_WAIT = "5s"  # a run writing the same year: the pass fails and the next one
 
 # The matches to grade: finished, of a PitchAPI edition, kicked off in the window, player statistics collected, whose
 # rows changed after their award year's last published run started (it did not read them), that run having kept its
-# contribution references; and not graded by the step since their rows changed, unless a run was published after.
+# contribution references; and not graded by the step since their rows changed, unless a run was published after. Their
+# rows: the statistics, and what else a grade is made from (power.PLAYER_MATCHES), which can come after them: the line-ups
+# (a player's role), the advanced figures, the events (penalties, red cards). `stats_at` is the last of the four.
 # Asked at each planning round (1,356 times a day) and most often empty: `near` finds the window's matches by index,
 # since the coalesce of the exact condition has none (a match without a kick-off time is found by its day), and `runs`
 # looks for each run's references once, not once a player row (282,000 blocks a round before, 24 Dec 2026).
@@ -48,8 +50,12 @@ JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archi
 JOIN core.match_coverage mc ON mc.season_id = m.season_id AND mc.match_id = m.id AND mc.player_stats = 'ok'
 CROSS JOIN LATERAL (SELECT extract(year FROM m.match_date - interval '7 months')::smallint AS award_season) y
 JOIN runs r ON r.award_season = y.award_season
-CROSS JOIN LATERAL (SELECT max(p.updated_at) AS stats_at FROM core.player_match_stats p
-                    WHERE p.season_id = m.season_id AND p.match_id = m.id) s
+CROSS JOIN LATERAL (SELECT greatest(max(p.updated_at),
+                      (SELECT max(o.updated_at) FROM core.lineup_players o WHERE o.season_id = m.season_id AND o.match_id = m.id),
+                      (SELECT max(o.updated_at) FROM core.player_match_advanced o WHERE o.season_id = m.season_id AND o.match_id = m.id),
+                      (SELECT max(o.updated_at) FROM core.match_events o WHERE o.season_id = m.season_id AND o.match_id = m.id)) AS stats_at
+                    FROM core.player_match_stats p WHERE p.season_id = m.season_id AND p.match_id = m.id
+                    HAVING count(*) > 0) s
 LEFT JOIN agg.match_grade_arrivals a ON a.season_id = m.season_id AND a.match_id = m.id
 WHERE coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') > %(now)s - %(window)s
   AND coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') <= %(now)s
@@ -59,12 +65,30 @@ WHERE coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') > %(now
 ORDER BY s.stats_at, m.id
 LIMIT %(limit)s"""
 
-# The ZERO_IN_EDITION statistics an edition's rows of the award year show above zero: restore_zeros' rule on the rows
-# the run reads (its in-match rows).
+# The run's in-match rows for restore_zeros, without joining each player to opponents' ratings and line-ups.
+# Aggregate one match at a time so the edition grouping never sorts an award year's worth of players.
+# For each statistic, any positive value makes its maximum positive. Only positive goals need a penalty check.
 EDITION_ZEROS = f"""
-SELECT q.competition_season_id, {', '.join(f'bool_or(q.{name} > 0)' for name in power.ZERO_IN_EDITION)}
-FROM ({power.PLAYER_MATCHES} AND m.competition_season_id = ANY(%s)) q
-WHERE q.in_match GROUP BY 1"""
+WITH picked_matches AS MATERIALIZED (
+  SELECT m.season_id, m.id, m.competition_season_id, m.home_team_id, m.away_team_id, mc.events
+  FROM core.matches m
+  JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+  LEFT JOIN core.match_coverage mc ON mc.season_id = m.season_id AND mc.match_id = m.id AND mc.season_id = ANY(%(seasons)s)
+  WHERE m.season_id = ANY(%(seasons)s) AND m.competition_season_id = ANY(%(editions)s) AND m.status = 'finished'
+    AND m.match_date >= %(start)s AND m.match_date < %(end)s)
+SELECT m.competition_season_id, {', '.join(f'bool_or(q.{name} > 0)' for name in power.ZERO_IN_EDITION)}
+FROM picked_matches m CROSS JOIN LATERAL (
+  SELECT max(s.assists) AS assists, max(s.big_chances_missed) AS big_chances_missed,
+    max(s.big_chances_created) AS big_chances_created, max(s.errors_led_to_goal) AS errors_led_to_goal,
+    max(CASE WHEN m.events = 'ok' THEN s.goals - (SELECT count(*) FROM core.match_events e
+      WHERE s.goals > 0 AND e.season_id = s.season_id AND e.match_id = s.match_id AND e.player_id = s.player_id
+        AND e.event_type = 'goal' AND e.is_penalty AND e.is_own_goal IS NOT TRUE
+        AND e.period IS DISTINCT FROM 'penalties') END) AS np_goals
+  FROM core.player_match_stats s
+  WHERE s.season_id = ANY(%(seasons)s) AND s.season_id = m.season_id AND s.match_id = m.id
+    AND s.minutes_played > 0 AND s.team_id IN (m.home_team_id, m.away_team_id)
+  HAVING count(*) > 0
+) q GROUP BY 1"""
 
 # The players' rows of the award year, each with its team's highest slot in its match: what assign_roles reads to give
 # a player without a slot his most played slot role. The same rows as the run's read (PLAYER_MATCHES' filters).
@@ -114,11 +138,21 @@ def _references(conn, award, run, started):
     return contribution, grade_refs, ref_season, block_cov
 
 
-def _rows(conn, award, match):
+def _rows(conn, award, matches):
     start, end = power.award_year(award)
-    cur = conn.execute(power.PLAYER_MATCHES + " AND s.match_id = %s", ([award, award + 1], start, end, match))
+    # Keep the single-match plan when there is no batch.
+    if len(matches) == 1:
+        sql, selected = power.PLAYER_MATCHES + " AND s.match_id = %s", matches[0]
+    else:
+        sql, selected = power.PLAYER_MATCHES + " AND s.match_id = ANY(%s)", matches
+    cur = conn.execute(sql, ([award, award + 1], start, end, selected))
     names = [d.name for d in cur.description]
-    return [{k: (power._num(v) if k not in power._KEPT else v) for k, v in zip(names, row)} for row in cur.fetchall()]
+    rows = {match: [] for match in matches}
+    for row in cur:
+        player = {k: (power._num(v) if k not in power._KEPT else v) for k, v in zip(names, row)}
+        if player["in_match"]:
+            rows[player["match_id"]].append(player)
+    return rows
 
 
 def _elo(conn, match, rows):
@@ -157,7 +191,8 @@ def _edition_zeros(conn, award, editions, cache):
         start, end = power.award_year(award)
         for e in missing:
             cache[(award, e)] = set()
-        for edition, *seen in conn.execute(EDITION_ZEROS, ([award, award + 1], start, end, missing)).fetchall():
+        params = {"seasons": [award, award + 1], "start": start, "end": end, "editions": missing}
+        for edition, *seen in conn.execute(EDITION_ZEROS, params).fetchall():
             cache[(award, edition)] = {name for name, yes in zip(power.ZERO_IN_EDITION, seen) if yes}
     return {e: cache[(award, e)] for e in editions}
 
@@ -175,11 +210,12 @@ def _year_minutes(conn, award, rows):
     return minutes
 
 
-def grade_match(conn, award, match, references, cache=None):
+def grade_match(conn, award, match, references, cache=None, *, rows=None):
     """The match's grades with the run's references: [(edition, match, player, team, role, minutes, z)]."""
     contribution, grade_refs, _ = references[:3]
     block_cov = references[3] if len(references) > 3 else None
-    rows = [r for r in _rows(conn, award, match) if r["in_match"]]
+    if rows is None:
+        rows = _rows(conn, award, [match])[match]
     _elo(conn, match, rows)
     for r in rows:
         r["delta"] = 0.0 if r["own_elo"] is None or r["opponent_elo"] is None else (r["opponent_elo"] - r["own_elo"]) / 400
@@ -209,11 +245,18 @@ def refresh(conn, now, *, window=WINDOW, limit=LIMIT):
         if not due:
             return {"matches": 0, "players": 0}
         years, cache, grades, arrivals, matches, graded_matches = {}, {}, [], [], 0, []
+        rows = {}
         for season, match, award, run, started, stats_at in due:
             if (award, run) not in years:
                 years[(award, run)] = _references(conn, award, run, started)
+                if years[(award, run)] is not None:
+                    # Read only this pass's matches together. Grade them in the original queue order, including empty ones.
+                    pending = [m for _, m, a, r, *_ in due if (a, r) == (award, run)]
+                    batch = _rows(conn, award, pending)
+                    _edition_zeros(conn, award, {p["competition_season_id"] for players in batch.values() for p in players}, cache)
+                    rows.update(batch)
             references = years[(award, run)]
-            graded = [] if references is None else grade_match(conn, award, match, references, cache)
+            graded = [] if references is None else grade_match(conn, award, match, references, cache, rows=rows[match])
             if references is not None:
                 matches += 1
                 graded_matches.append((season, match))

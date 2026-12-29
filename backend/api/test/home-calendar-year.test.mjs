@@ -88,10 +88,10 @@ function on(now) {
     read: (sql, values, ...rest) => (statements.push({ sql, values }), context.reader.read(sql, values, ...rest)), mediaBase: "https://media.test/", clock: () => now,
     versions: { strict: true },
   });
-  return async (path, headers = {}) => {
+  return async (path, headers = {}, method = "GET") => {
     statements.length = 0;
-    const response = await handle(new Request("https://api.test" + path, { headers })), text = await response.text();
-    return { status: response.status, etag: response.headers.get("etag"), data: text ? JSON.parse(text).data : null, statements: [...statements], text };
+    const response = await handle(new Request("https://api.test" + path, { headers, method })), text = await response.text();
+    return { status: response.status, cache: response.headers.get("cache-control"), etag: response.headers.get("etag"), data: text ? JSON.parse(text).data : null, statements: [...statements], text };
   };
 }
 const home = (leagues, more = "") => `/api/read/home?season=2025/2026&leagues=${leagues}${more}`;
@@ -176,13 +176,10 @@ test("B4 B5 two statements, one on a 304, and a new version with each result of 
   const changed = await on(FEBRUARY)(path, { "if-none-match": first.etag });
   assert.equal(changed.status, 200);
   assert.notEqual(changed.etag, first.etag);
-});
-
-test("B4 a read that names the publication holds the same matches", { skip }, async () => {
-  const ask = on(FEBRUARY), generation = JSON.parse((await ask(home("l_Brazil"))).text).meta.generation;
-  const { status, data } = await ask(home("l_Brazil", `&generation=${generation}`));
-  assert.equal(status, 200);
-  assert.deepEqual(data.results.map((m) => m.id), ["m_cy9731"]);
+  const generation = JSON.parse(changed.text).meta.generation;
+  const pinned = await on(FEBRUARY)(home("l_Brazil", `&generation=${generation}`));
+  assert.equal(pinned.status, 200);
+  assert.deepEqual(pinned.data.results.map((m) => m.id), ["m_cy9731"]);
 });
 
 test("B6 no temporary block, and the two seasons' partitions only", { skip }, async () => {
@@ -208,9 +205,6 @@ test("B6 no temporary block, and the two seasons' partitions only", { skip }, as
 const REPLACED = ({ pin, ids, inProgress, instant, ahead }) => ({
   last_finished: ["kickoff", `SELECT m.kickoff FROM api.season_finished_matches m WHERE ${pin("m")} AND m.competition_season_id=ANY(${ids}) AND m.kickoff<=${instant}
     ORDER BY m.kickoff DESC,m.match_id LIMIT 1`],
-  grade_leaders: ["player_id", `SELECT e.player_id FROM api.player_grade_editions e WHERE ${pin("e")} AND e.competition_season_id=ANY(${inProgress}) GROUP BY e.player_id
-    HAVING sum(e.grade_minutes)>=(SELECT graded_min FROM grade_minimum) AND EXISTS(SELECT 1 FROM season_stats sp WHERE sp.player_id=e.player_id)
-    ORDER BY (100/(1+power(10,-(sum(e.grade_zm)/sum(e.grade_minutes))/4.0))) DESC,e.player_id LIMIT 10`],
   week_apps: ["season_id,match_id,player_id,league_id,day,kickoff_at,grade_z", `SELECT g.season_id,g.match_id,g.player_id,w.league_id,w.day,w.kickoff_at,g.grade_z
     FROM api.home_weekly_grades g JOIN weekly w ON w.season_id=g.season_id AND w.match_id=g.match_id WHERE ${pin("g")} AND g.match_id=ANY(ARRAY(SELECT match_id FROM weekly))`],
   prev_week_apps: ["season_id,match_id,player_id,league_id,day,kickoff_at,grade_z", `SELECT g.season_id,g.match_id,g.player_id,w.league_id,w.day,w.kickoff_at,g.grade_z
@@ -258,9 +252,7 @@ test("HR-A1 HR-A2 each rewritten list keeps the rows of the text it replaced, ov
   const seen = {};
   await owner.query("BEGIN");
   try {
-    // What the seeds above lack: season grades past the minimum, a week before the last one with graded players, and a Champions League.
-    await owner.query(`INSERT INTO agg.player_grade_editions(season_id,competition_season_id,player_id,grade_minutes,grade_count,zm_sum)
-      VALUES (2025,9711,9801,900,10,1800),(2026,9712,9801,900,10,2100),(2025,9713,9802,900,10,900) ON CONFLICT DO NOTHING`);
+    // What the seeds above lack: a week before the last one with graded players, and a Champions League.
     await owner.query("INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9704,'Ligue des champions (essai)','AUT','cup')");
     await owner.query(`INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_0bfbkO',9704) ON CONFLICT DO NOTHING`);
     await owner.query(`INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (9716,9704,2025,'2025/2026',true)`);
@@ -297,7 +289,7 @@ test("HR-C8 the homes kept ready across the two seasons' window, 1 July and the 
   const seasons = new Set();
   let before = null;
   try {
-    for (const instant of ["2025-12-19T12:00Z", "2025-12-20T12:00Z", "2026-02-11T12:00Z", "2026-06-30T21:59Z", "2026-06-30T22:01Z", "2026-07-31T12:00Z", "2026-08-01T12:00Z", "2026-08-15T19:00Z"]) {
+    for (const instant of ["2025-12-19T12:00Z", "2025-12-20T12:00Z", "2026-06-30T21:59Z", "2026-06-30T22:01Z", "2026-07-31T12:00Z", "2026-08-01T12:00Z", "2026-08-15T19:00Z"]) {
       now = Date.parse(instant);
       const { defaultSeason } = JSON.parse((await ask("/api/dashboard/manifest")).text),
         path = `/api/read/home?season=${defaultSeason}&leagues=all`;
@@ -337,15 +329,28 @@ test("C2 a country without a calendar-year league: the same statement and answer
 
 test("B4 C1 C3 the three homes that name the publication answer as without it; another one is refused before their statement", { skip }, async () => {
   const ask = on(FEBRUARY);
-  for (const path of [home("all"), local("BRA"), "/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_cy9801"]) {
+  for (const path of [
+    home("all"),
+    local("BRA"),
+    "/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_cy9801",
+    "/api/read/home-favourites?season=2025/2026&personalTeams=t_cy9701",
+  ]) {
     const free = await ask(path), { generation } = JSON.parse(free.text).meta;
     const pinned = await ask(`${path}&generation=${generation}`);
     assert.deepEqual([free.status, pinned.status], [200, 200], path);
     assert.deepEqual(pinned.data, free.data, path);
     assert.ok(pinned.statements.at(-1).values.some((value) => String(value) === "2025,2026"), `${path}: two seasons read`);
-    const stale = await ask(`${path}&generation=${BigInt(generation) + 1n}`);
-    assert.equal(stale.status, 409, path);
-    assert.ok(stale.statements.every(({ sql }) => !/\bpublication AS MATERIALIZED\b/.test(sql)), `${path}: the read's statement was sent`);
+    const read = /\bpublication AS MATERIALIZED\b/;
+    assert.equal(pinned.statements.filter(({ sql }) => read.test(sql)).length, 1, path);
+    if (path.startsWith("/api/read/home?")) assert.equal(pinned.statements.length, 2, path);
+    assert.ok(free.statements.every(({ sql }) => !sql.includes("SELECT generation::text AS generation FROM api.publication")), path);
+    for (const [method, headers] of [["GET", {}], ["HEAD", {}], ["GET", { "if-none-match": free.etag }]]) {
+      const stale = await ask(`${path}&generation=${BigInt(generation) + 1n}`, headers, method);
+      const where = `${method} ${path} ${JSON.stringify(headers)}`;
+      assert.deepEqual([stale.status, stale.cache], [409, "no-store"], where);
+      assert.ok(stale.statements.every(({ sql }) => !read.test(sql)), where);
+      assert.match(stale.statements.at(-1).sql, /\bapi\.publication\b/, where);
+    }
   }
 });
 

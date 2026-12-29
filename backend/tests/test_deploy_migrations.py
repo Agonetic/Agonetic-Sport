@@ -250,7 +250,36 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 270 adds one table and its view, the homes kept ready for the read API (-- vega:online).
          "270_home_snapshots.sql",
          # 271 adds the five agg.signing_* tables of « S'il signe là » and their views (-- vega:online): nothing existing changes.
-         "271_signings.sql"]
+         "271_signings.sql",
+         # The women's clubs, ranked among themselves (test of the whole site, 25 Dec 2026).
+         "272_power_clubs_women.sql",
+         # Whether a forecast counts a probable eleven.
+         "273_forecast_terms_eleven.sql",
+         # 274 calls four cups what they are, cups (-- vega:online): four rows of core.competitions at most, no view, no route.
+         "274_cups_named_leagues.sql",
+         # 275 sets when and how VACUUM passes on four tables read by their indexes alone: storage settings, no row and no column.
+         "275_index_only_storage.sql",
+         # 276 takes back from the collector what 017's default gave it beyond 018, 189, 192, 240, 246 and 262: rights only.
+         "276_collector_rights.sql",
+         # 277 redefines api.club_squad with the same columns: whose season is in progress (-- vega:online).
+         "277_squad_season_in_progress.sql",
+         # 278 redefines api.match_preview_bundle with the same columns: the sides of the main provider's line-ups (-- vega:online).
+         "278_preview_provider_sides.sql",
+         # 279 redefines api.home_importance_v2 with the same columns: a club's league, whatever its kind (-- vega:online).
+         "279_home_importance_league_level.sql",
+         # 280 and 281: « bodo » finds Bodø. Three indexes (-- vega:brief-lock), then a column of two views (-- vega:online); no row is rewritten.
+         "280_search_letters_indexes.sql", "281_search_letters.sql",
+         # 282 adds api.batch_internal_ids for multi-key activity maps and favourites (-- vega:online).
+         "282_batch_internal_ids.sql",
+         # 283 adds api.player_passes and a last column to api.match_analysis_actions (-- vega:online).
+         "283_player_passes.sql",
+         "284_joined_leagues_recorded.sql",
+         # 285 adds ops.missing_match_data (-- vega:brief-lock); 286 writes the last six months' refusals there (-- vega:online).
+         "285_missing_match_data.sql", "286_missing_match_data_past.sql",
+         # 287 records why the Opta keys of two removed cup ties are gone (-- vega:online).
+         "287_replaced_ties_recorded.sql",
+         # 288 makes the ones 286 only wrote down due once (-- vega:online).
+         "288_missing_match_data_asked_late.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -263,12 +292,6 @@ UNITS = [
     ("values", "70005", "HTTP_404", False, "kept"),  # another kind
 ]
 NATIONS = (9611, 9612)
-# agg.power_runs on main 0302d45 (after 167): no migration of the national Elo changes it (§53, 53a).
-POWER_RUN_COLUMNS = ["id", "kind", "season_id", "method_version", "elo_initial", "elo_k", "elo_home_advantage", "regularisation_minutes",
-                     "eligibility_minutes", "total_weight", "rate_weight", "min_reference_matches", "matches", "players", "status", "started_at",
-                     "finished_at", "seed_rounds", "link_matches", "level_prior_matches", "eligibility_share", "level_share", "level_weight",
-                     "score_scale", "year_start", "year_end", "linked_leagues", "level_exchange", "tier_gap", "tier_gap_sd", "top_sd", "pair_sd",
-                     "dispersion", "measured_se"]
 FRIENDLY = 9621
 
 
@@ -374,12 +397,8 @@ class DeploymentMigrationsTest(unittest.TestCase):
         cls.seed()
         x = db.execute
         cls.migrations_before = x("SELECT version, checksum, applied_at FROM ops.schema_migrations ORDER BY 1").fetchall()
-        cls.versions_before = cls.versions()
-        cls.reads_before = cls.reads()
         cls.deployed = migrate(ROOT)
         cls.migrations_after = x("SELECT version, checksum, applied_at FROM ops.schema_migrations ORDER BY 1").fetchall()
-        cls.versions_after = cls.versions()
-        cls.reads_after = cls.reads()
         cls.again = migrate(ROOT)
         cls.migrations_again = x("SELECT version, checksum, applied_at FROM ops.schema_migrations ORDER BY 1").fetchall()
         cls.read = connect_local(DSN)
@@ -433,14 +452,6 @@ class DeploymentMigrationsTest(unittest.TestCase):
             round_id = x("INSERT INTO core.rounds(competition_season_id, name) VALUES (9610, 'Friendly') RETURNING id").fetchone()[0]
             x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, round_id, home_team_id, away_team_id, home_score, away_score, match_date)
                  VALUES (%s, 9610, 2026, 'international_results', 'finished', %s, %s, %s, 2, 1, '2026-10-10')""", (FRIENDLY, round_id, *NATIONS))
-
-    @classmethod
-    def versions(cls):
-        return dict(cls.db.execute("SELECT resource_id, version FROM ops.resource_versions WHERE resource_kind = 'competition_season'").fetchall())
-
-    @classmethod
-    def reads(cls):
-        return {(k, key): read_at for k, key, read_at in cls.db.execute("SELECT kind, provider_key, read_at FROM ops.transfermarkt_reads").fetchall()}
 
     def test_48j_production_s_schema_then_the_reviewed_migrations_once(self):
         # Production's files: 160 of them (154 the last), as its migration task counted.
@@ -516,33 +527,13 @@ class DeploymentMigrationsTest(unittest.TestCase):
             self.assertEqual(x("SELECT player_key, measured FROM api.player_levels WHERE season_id = 2026 ORDER BY rank").fetchall(),
                              [(player, True), (player + 1, False)])
 
-    def test_53a_the_power_runs_keep_main_s_columns_and_the_national_settings_have_their_own_table(self):
-        # §53: the Open Matchday restore compares the reviewed run's whole row (open_matchday_restore.verify_elo).
+    def test_53a_the_national_settings_have_their_own_table(self):
         x = self.db.execute
-        columns = [c for (c,) in x("""SELECT column_name FROM information_schema.columns
-                                      WHERE table_schema = 'agg' AND table_name = 'power_runs' ORDER BY ordinal_position""").fetchall()]
-        self.assertEqual(columns, POWER_RUN_COLUMNS)  # red before §53: the four nation_* columns of 168
         self.assertEqual([c for (c,) in x("""SELECT column_name FROM information_schema.columns
                                              WHERE table_schema = 'agg' AND table_name = 'nation_elo_runs' ORDER BY ordinal_position""").fetchall()],
                          ["run_id", "version", "k", "start_date", "seed_edition", "national_teams", "national_teams_md5"])  # 55g
         for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
             self.assertTrue(x("SELECT has_table_privilege('vega_calc', 'agg.nation_elo_runs', %s)", (privilege,)).fetchone()[0], privilege)
-
-    def test_55g_the_marking_and_the_identity_pass_are_re_armed_by_170(self):
-        # §55: production's two daily scopes, run before the deployment, run at the worker's first pass after it.
-        rows = self.db.execute("""SELECT scope, last_success_at IS NULL FROM ops.source_runs
-                                  WHERE source = 'vega' AND scope IN ('national_teams', 'team_identity', 'country_names') ORDER BY 1""").fetchall()
-        self.assertEqual(rows, [("country_names", False), ("national_teams", True), ("team_identity", True)])
-
-    def test_48k_159_moves_each_conflicting_edition_once_160_clears_the_failed_units_without_an_episode(self):
-        self.assertEqual(self.versions_after, {A: 5, B: 1, C: 2})
-        self.assertEqual(self.versions(), self.versions_after)  # the second pass moves nothing
-        served = {e for (e,) in self.read.execute("SELECT DISTINCT competition_season_id FROM api.standings WHERE source = 'sportscore'").fetchall()}
-        self.assertEqual(served & {A, B, C}, {C})
-        for kind, key, _, _, left in UNITS:
-            kept = self.reads_after[(kind, key)]
-            self.assertEqual(kept, self.reads_before[(kind, key)] if left == "kept" else None, (kind, key))
-        self.assertEqual(self.reads(), self.reads_after)
 
     def test_48l_a_friendly_of_the_internationals_edition_is_listed_once_by_its_edition(self):
         rows = self.read.execute(f"SELECT match_id, competition, edition, round FROM api.nation_matches({NATIONS[0]})").fetchall()

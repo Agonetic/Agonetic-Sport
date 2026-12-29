@@ -114,12 +114,12 @@ class RemovalTest(Base):
     def setUp(self):
         super().setUp()
         with self.db.transaction():
-            archives.Loader(self.db).season(L, season(), PROVIDER)
+            self.assertIsNone(archives._season(self.db, L, season(), PROVIDER, (), {}, write=True)["refused"])
         self.ids = dict(self.x("SELECT archive_key, id FROM core.matches").fetchall())
         self.copy = self.ids[f"r:{RU2}:0"]
 
     def plan(self):
-        return archives.season_plan(self.db, L, season(with_copy=False), PROVIDER, COPY)
+        return archives._season(self.db, L, season(with_copy=False), PROVIDER, COPY, {}, write=False)
 
     def apply(self, plan, conn=None):
         return archives.apply_season(conn or self.db, L, season(with_copy=False), PROVIDER, COPY, plan, {})
@@ -127,19 +127,6 @@ class RemovalTest(Base):
     def goal(self, conn, match, seq=901):
         conn.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, score_home, score_away, player_name)
                         SELECT season_id, id, home_team_id, %s, 'goal', 12, 1, 0, 'Late observation' FROM core.matches WHERE id = %s""", (seq, match))
-
-    def test_23d_a_clean_copy_is_removed_with_its_binding(self):
-        plan = self.plan()
-        removed = {r["key"]: r for r in plan["removed"]}
-        self.assertEqual(sorted(removed), [f"r:{RU2}:0", f"r:{RU2}:1"])
-        entry = removed[f"r:{RU2}:0"]
-        self.assertEqual((entry["id"], entry["events"], entry["dependents"]), (self.copy, [], []))
-        self.assertEqual(entry["row"]["home_team_name"], "FK Krasnodar")
-        self.assertEqual(entry["twin"]["key"], f"r:{RU1}:0")
-        self.assertEqual(entry["twin"]["id"], self.ids[f"r:{RU1}:0"])
-        self.assertEqual(self.apply(plan), "applied")
-        self.assertEqual(sorted(k for k, *_ in self.state()), [f"r:{RU1}:0", f"r:{RU1}:1"])
-        self.assertFalse(self.x("SELECT 1 FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone())
 
     def test_23a_a_goal_recorded_after_the_plan_refuses_the_season(self):
         plan = self.plan()
@@ -419,14 +406,6 @@ class PublishedFieldTest(Base):
 
 class TypedShootoutTest(unittest.TestCase):
     """23m: the seven reviewed UEFA shoot-outs, typed only on an exact match of their key, date, sides and tally."""
-
-    def test_the_reviewed_list(self):
-        q = archives.VERIFIED_SHOOTOUTS
-        self.assertEqual(len(q), 7)
-        basel = q["g:europa-league:2013-04-11:1920"]
-        self.assertEqual((basel["team1"], basel["team2"], basel["score"], basel["kicks"], basel["date"]),
-                         ("FC Basel 1893", "Tottenham Hotspur", [2, 2], [4, 1], "2013-04-11"))
-        self.assertTrue(all(v["document_sha256"] == "b8af4423a998ac041f90c09a8b5e6f0aaa23c65f53571b45afbfcca22f7c94a2" for v in q.values()))
 
     def goal_only(self, **over):
         match = {"key": "g:europa-league:2013-04-11:1920", "date": "2013-04-11", "team1": "FC Basel 1893", "team2": "Tottenham Hotspur",

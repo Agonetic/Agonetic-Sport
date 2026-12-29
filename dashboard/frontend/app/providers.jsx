@@ -1,6 +1,10 @@
 "use client";
 import React, { useLayoutEffect, useMemo, useRef } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import {
+  usePathname,
+  useSearchParams,
+  useSelectedLayoutSegments,
+} from "next/navigation";
 import {
   FootballProvider,
   useFootball,
@@ -13,12 +17,11 @@ import { EntityRouteContext } from "../src/hooks/useEntityRoute.js";
 import { ResearchProvider } from "../src/hooks/ResearchContext.jsx";
 import {
   publicPathname,
-  routeEntitySegment,
   routeExists,
   routeNeedsSeason,
 } from "../src/services/route-data.js";
+import { SIGN_IN_PATH } from "../src/services/account-links.js";
 import ResourceBootstrap from "../src/components/ResourceBootstrap.jsx";
-import { MediaProvider } from "../src/components/MediaContext.jsx";
 import PreferencesSync from "../src/components/PreferencesSync.jsx";
 import AccountSync from "../src/components/AccountSync.jsx";
 import AccountOnboarding from "../src/components/AccountOnboarding.jsx";
@@ -26,12 +29,12 @@ import WebVitalsReporter from "../src/components/WebVitalsReporter.jsx";
 import { useBackMemory } from "../src/services/back-navigation.js";
 import { seedBootstrapResources } from "../src/services/resources.js";
 import LoadingPage from "../src/components/LoadingPage.jsx";
+import PageDraw from "../src/components/PageDraw.jsx";
 import DetailsSeed from "../src/components/DetailsSeed.jsx";
 import * as shared from "../src/shared-modules.js";
 
 export const sharedModules = shared;
 
-const ENTITY_BOOTSTRAPPED_PATHS = new Set(["/joueurs", "/clubs", "/matchs"]);
 const DIRECTORY_BOOTSTRAPPED_PATHS = new Set([
   "/power-ranking",
   "/classement-joueurs",
@@ -42,7 +45,8 @@ const DIRECTORY_BOOTSTRAPPED_PATHS = new Set([
   "/joueurs",
 ]);
 
-function routeHasServerBootstrap(rawPathname, params) {
+/** `segments`: the route's own, the same on the server and in the browser whatever the address was rewritten from. */
+function routeHasServerBootstrap(rawPathname, segments) {
   if (
     /^\/loc\/[a-z]{2}\/(?:home-shell|(?:joueurs|clubs|matchs)\/s)(?:\/|$)/.test(
       rawPathname || "",
@@ -53,14 +57,9 @@ function routeHasServerBootstrap(rawPathname, params) {
   const normalized = publicPathname(rawPathname);
   if (normalized === "/") return true;
   if (DIRECTORY_BOOTSTRAPPED_PATHS.has(normalized)) return true;
-  if (normalized === "/matchs") return true;
-  if (
-    ENTITY_BOOTSTRAPPED_PATHS.has(normalized) &&
-    (Boolean(params?.get("id")) || Boolean(routeEntitySegment(rawPathname)?.id))
-  ) {
-    return true;
-  }
-  return false;
+  // A season of a player's matches brings its list; a career, a period or no season (one page for all) does not.
+  if (normalized === "/joueurs/matchs") return segments.includes("e");
+  return normalized === "/matchs";
 }
 
 /**
@@ -181,9 +180,7 @@ function BootstrapSeed({ children, rawPathname, pathname, bootstrap }) {
   }
   if (bootstrap) {
     return (
-      <ResourceBootstrap bootstrap={bootstrap}>
-        <MediaProvider media={bootstrap.media}>{children}</MediaProvider>
-      </ResourceBootstrap>
+      <ResourceBootstrap bootstrap={bootstrap}>{children}</ResourceBootstrap>
     );
   }
   return children;
@@ -197,25 +194,31 @@ function DataProviders({
   persistent = false,
 }) {
   const params = useStaticQuery(useSearchParams());
+  const segments = useSelectedLayoutSegments();
+  // Only the optional club picker needs a season. Check the selected page too:
+  // a changed address alone must not open another page without its data.
+  const signIn =
+    persistent &&
+    pathname === SIGN_IN_PATH &&
+    `/${segments[0]}` === SIGN_IN_PATH;
   const deferToPageBootstrap =
-    persistent && routeHasServerBootstrap(rawPathname || pathname, params);
+    persistent && routeHasServerBootstrap(rawPathname || pathname, segments);
   return (
     <ResourceBootstrap bootstrap={bootstrap}>
-      <MediaProvider media={bootstrap?.media}>
-        <FootballProvider
-          loadData={routeNeedsSeason(pathname, params)}
-          initialState={bootstrap?.state}
-          passthroughWhileBootstrapping={deferToPageBootstrap}
-        >
-          <ResearchProvider initialState={bootstrap?.state}>
-            {persistent && <PreferencesSync />}
-            {persistent && <AccountSync />}
-            {persistent && <AccountOnboarding />}
-            {persistent && <WebVitalsReporter />}
-            {children}
-          </ResearchProvider>
-        </FootballProvider>
-      </MediaProvider>
+      <FootballProvider
+        loadData={routeNeedsSeason(pathname, params)}
+        initialState={bootstrap?.state}
+        allowWithoutManifest={signIn}
+        passthroughWhileBootstrapping={deferToPageBootstrap}
+      >
+        <ResearchProvider initialState={bootstrap?.state}>
+          {persistent && <PreferencesSync />}
+          {persistent && <AccountSync />}
+          {persistent && <AccountOnboarding />}
+          {persistent && <WebVitalsReporter />}
+          {persistent ? <PageDraw>{children}</PageDraw> : children}
+        </ResearchProvider>
+      </FootballProvider>
     </ResourceBootstrap>
   );
 }

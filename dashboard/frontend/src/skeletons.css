@@ -5,6 +5,18 @@
 .skeleton-pill {
   border-radius: 999px;
 }
+/* While a block of the page is on its way, the footer waits below the screen: a wait shorter than what it stands for
+   brought « Mentions légales » into view, then threw it down (layout shift 0.39 on /archives, 0.3 to 0.9 on the tabs of
+   a player). Same rule as the match page's panel (.match-view-panel). */
+.workspace:has([data-page-loading], .skeleton-block, .skeleton-table) {
+  min-height: 100vh;
+}
+/* A wait for a block taller than the screen, with another block under it: « Absents » under the line-ups, a locked card
+   under a player's advanced figures were seen, then thrown off the screen. */
+.skeleton-screen {
+  min-height: 100vh;
+  align-content: start;
+}
 
 /* ------------------------------------------------------------------------------------------------- competition */
 .competition-skeleton {
@@ -677,6 +689,44 @@
   .players-skeleton-table {
     padding-inline: 10px;
   }
+}
+/* The calendar (CalendarSkeleton), here and not with its page: opened from another page, its skeleton is drawn before that
+   page's styles, and moved when they came (docs/audits/2026-12-27/FAILURE_MODES_PAGE_DRAW.md). */
+.calendar-skeleton {
+  display: grid;
+  gap: 14px;
+}
+.calendar-skeleton-card {
+  display: grid;
+  gap: 18px;
+}
+.calendar-skeleton-grouphead,
+.calendar-skeleton-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-height: 44px;
+}
+.calendar-skeleton-head {
+  display: grid;
+  grid-template-columns: 1fr 2fr 1fr;
+  align-items: center;
+  height: 54px;
+  gap: 12px;
+}
+.calendar-skeleton-head > :last-child {
+  justify-self: end;
+}
+.calendar-skeleton-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  min-height: 64px;
+  border-bottom: 1px solid var(--border);
+}
+.calendar-skeleton-mid {
+  width: 52px;
+  height: 15px;
 }
 /* The players' route and /matchs (a match and the calendar, § 88) draw both their shapes before the page's code: the
    head script's flag keeps one. */

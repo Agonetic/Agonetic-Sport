@@ -1,8 +1,8 @@
 """« S'il signe là »: a player's chance of being a regular at another club, and what he would do there.
 
 A regular plays more than half of the club's league minutes from his arrival to the end of its season. The chance is a
-logistic regression on the arrivals the base holds (since July 2022: each reads the twelve months before it), then moved by
-the fee, which says how much the club counts on him. What he would do is read stat by stat, per 90 minutes: his rate
+logistic regression on the arrivals the base holds (since July 2022: each reads the twelve months before it). The fee is
+one of its terms: it says how much the club counts on him. What he would do is read stat by stat, per 90 minutes: his rate
 against his league's players of his line, moved by the two leagues, the two clubs and his age, as it moved for the
 players who changed club before him.
 
@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 from .lineup import year_of
 from .sources.tm_history import LEAGUES
 
-MODEL_VERSION = "signing-v1"
+MODEL_VERSION = "signing-v2"
 FIVE = tuple(sorted(LEAGUES.values()))  # the destinations served: the five big leagues' PitchAPI keys
 REFIT_AFTER = timedelta(days=30)
 FIRST_WINDOW = date(2022, 7, 1)  # the first with twelve months of players before it: the base starts in July 2021
@@ -41,6 +41,7 @@ MIN_AFTER = 600  # measured minutes after the move, for a stat's fit
 MIN_MOVES = 200  # moves of a line below which a stat is not fitted for it
 MIN_FIT = 3000  # arrivals below which nothing is fitted
 MIN_JUDGED = 400  # arrivals in the five leagues forecast forward, below which nothing is published
+IDEAS = 40  # the dearest players elsewhere, kept for the API to choose its nine among; the nine are of nine clubs
 AWAY = 6  # half-years without the club before a player counts as arriving
 GONE = timedelta(days=400)  # the longest silence between his last club and this one
 RIDGE = 1.0  # prior precision of a standardised coefficient
@@ -144,13 +145,11 @@ def chance(model, player, club, winter, fee=0.0, loan=False):
 # Fits -----------------------------------------------------------------------------------------------------------------
 
 
-def logistic(X, y, *, offset=None, mean=None, precision=None, steps=40):
+def logistic(X, y, *, mean, precision, steps=40):
     """Coefficients at the maximum of the posterior: Newton's steps, a normal prior of `mean` and `precision` (a matrix)."""
-    offset = np.zeros(len(y)) if offset is None else offset
-    mean = np.zeros(X.shape[1]) if mean is None else np.asarray(mean, float)
     beta = mean.copy()
     for _ in range(steps):
-        p = sigmoid(offset + X @ beta)
+        p = sigmoid(X @ beta)
         gradient = X.T @ (y - p) - precision @ (beta - mean)
         step = np.linalg.solve((X.T * (p * (1 - p))) @ X + precision, gradient)
         beta += step
@@ -160,18 +159,17 @@ def logistic(X, y, *, offset=None, mean=None, precision=None, steps=40):
 
 
 def fit_chance(arrivals):
-    """{mean, scale, coef, intercept, fee} from arrivals ({x, y, fee, loan})."""
+    """{mean, scale, coef, intercept, fee} from arrivals ({x, y, fee, loan}). The features and the fee are fitted together:
+    a fee added to a fit without it counts twice, as the average chance already holds the arrivals it was paid for."""
     X, y = np.array([a["x"] for a in arrivals]), np.array([a["y"] for a in arrivals], float)
     mean, scale = X.mean(0), X.std(0)
     scale = np.where(scale > 1e-9, scale, 1.0)
-    Z = np.c_[np.ones(len(X)), (X - mean) / scale]
-    beta = logistic(Z, y, precision=np.diag([1e-6] + [RIDGE] * X.shape[1]))
-    priced = [i for i, a in enumerate(arrivals) if a["fee"] is not None]
-    fee = np.array(FEE_PRIOR)
-    if priced:
-        F = np.array([fee_terms(arrivals[i]["fee"], arrivals[i]["loan"]) for i in priced])
-        fee = logistic(F, y[priced], offset=(Z @ beta)[priced], mean=FEE_PRIOR, precision=np.linalg.inv(np.array(FEE_PRIOR_COV)))
-    return {"mean": mean.tolist(), "scale": scale.tolist(), "coef": beta[1:].tolist(), "intercept": float(beta[0]), "fee": fee.tolist()}
+    fees = np.array([(0.0,) * 4 if a["fee"] is None else fee_terms(a["fee"], a["loan"]) for a in arrivals])
+    own = 1 + X.shape[1]
+    precision = np.diag([1e-6] + [RIDGE] * (own - 1) + [0.0] * 4)
+    precision[own:, own:] = np.linalg.inv(np.array(FEE_PRIOR_COV))
+    beta = logistic(np.c_[np.ones(len(X)), (X - mean) / scale, fees], y, mean=np.r_[np.zeros(own), FEE_PRIOR], precision=precision)
+    return {"mean": mean.tolist(), "scale": scale.tolist(), "coef": beta[1:own].tolist(), "intercept": float(beta[0]), "fee": beta[own:].tolist()}
 
 
 def score(model, arrivals):
@@ -588,6 +586,9 @@ def refresh(conn, today):
         return 0
     model, served = built
     with conn.transaction():
+        # The day's dearest players (refresh_today) outlive the model they were kept beside.
+        kept = conn.execute("SELECT payload->'ideas' FROM agg.signing_models ORDER BY id DESC LIMIT 1").fetchone()
+        model["ideas"] = kept[0] if kept else None
         conn.execute("DELETE FROM agg.signing_models")
         number = conn.execute("INSERT INTO agg.signing_models(version, as_of, arrivals, priced, payload) VALUES (%s, %s, %s, %s, %s) RETURNING id",
                               (MODEL_VERSION, today, len(arrivals), sum(a["fee"] is not None for a in arrivals), Jsonb(model))).fetchone()[0]
@@ -610,6 +611,24 @@ WITH editions AS (
 SELECT DISTINCT t.team_id, e.competition_id FROM editions e
 JOIN core.matches m ON m.competition_season_id = e.id AND m.season_id = e.season_id
 CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) t(team_id) WHERE t.team_id IS NOT NULL"""
+
+
+# The last value of each of these players, as api.signing_players reads it (271): none through a link in quarantine.
+VALUES = """
+SELECT DISTINCT ON (v.player_id) v.player_id, v.value_eur FROM core.player_market_values v
+WHERE v.player_id = ANY(%s) AND v.source = 'transfermarkt' AND v.value_eur >= 0
+  AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'player' AND l.provider = 'transfermarkt'
+                  AND l.entity_id = v.player_id AND l.quarantined_at IS NOT NULL)
+ORDER BY v.player_id, v.valued_at DESC"""
+
+
+def dearest(conn, players, clubs):
+    """The IDEAS dearest of the players outside the leagues of `clubs`: the API's example and ideas are among them. Ordered as
+    the route orders them: the value, the club's Elo, the number."""
+    inside = {c["league"] for c in clubs.values()}
+    outside = [p for p, piece in players.items() if piece["league"] not in inside]
+    values = dict(conn.execute(VALUES, (outside,)).fetchall())
+    return sorted(outside, key=lambda p: (-values.get(p, -1), -round(players[p]["elo"], 4), p))[:IDEAS]
 
 
 def _rounded(value):
@@ -638,6 +657,7 @@ def refresh_today(conn, today):
     for p, club, end in zip(newer.player.tolist(), newer.team.tolist(), newer.last):
         last[p] = max(last.get(p, (0, 0)), (end, club))
     players = {p: piece for p, (_, club) in last.items() if (piece := before.player(p, club)) is not None}
+    ideas = {"asOf": today.isoformat(), "players": dearest(conn, players, clubs)}
     with conn.transaction():
         for table, key, rows in (("agg.signing_players", "player_id", players), ("agg.signing_clubs", "team_id", clubs)):
             conn.execute(f"DELETE FROM {table} WHERE NOT {key} = ANY(%s)", (list(rows),))
@@ -646,6 +666,8 @@ def refresh_today(conn, today):
                     f"""INSERT INTO {table}({key}, data) VALUES (%s, %s)
                         ON CONFLICT ({key}) DO UPDATE SET data = EXCLUDED.data WHERE {table}.data IS DISTINCT FROM EXCLUDED.data""",
                     [(k, Jsonb(_rounded(v))) for k, v in sorted(rows.items())])
+        # Beside the model, in the row the API reads: one of the previous Deploy ignores them.
+        conn.execute("UPDATE agg.signing_models SET payload = jsonb_set(payload, '{ideas}', %s)", (Jsonb(ideas),))
         conn.execute("DELETE FROM agg.signing_runs")
         conn.execute("INSERT INTO agg.signing_runs(as_of, players, clubs) VALUES (%s, %s, %s)", (today, len(players), len(clubs)))
     return len(players), len(clubs)

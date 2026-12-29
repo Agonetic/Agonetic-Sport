@@ -5,7 +5,6 @@
 import { routeFamily } from "./route-family.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { errorResponse, reject } from "./http.mjs";
-import { withResolvedMedia } from "./media.mjs";
 import { createSystemRoute } from "./routes/system.mjs";
 import { createOpsRoute } from "./routes/ops.mjs";
 import { createClubReadRoute } from "./routes/clubs.mjs";
@@ -17,7 +16,6 @@ import { createProfileRoute } from "./routes/profiles.mjs";
 import { createPlayerFormRoute } from "./routes/player-form.mjs";
 import { createPartitionRoute } from "./routes/partition.mjs";
 import { createReferenceRoute } from "./routes/reference.mjs";
-import { createDisciplineRoute } from "./routes/discipline.mjs";
 import { createPresenceRoute } from "./routes/presence.mjs";
 import { createPerformanceRoute } from "./routes/performance.mjs";
 import { createActorRoute } from "./routes/actors.mjs";
@@ -32,11 +30,7 @@ import { createCupRoute } from "./routes/cups.mjs";
 import { createNationRoute } from "./routes/nations.mjs";
 import { createLeagueHistoryRoute } from "./routes/league-history.mjs";
 import { createWorldCupRoute } from "./routes/worldcup.mjs";
-import { createArchiveDetailRoute } from "./routes/archive-details.mjs";
-import { compactHomePresentation, presentHome } from "./home-presentation.mjs";
 import { createDataVersions } from "./data-versions.mjs";
-
-export { presentHome };
 
 function pathOf(req) {
   try {
@@ -46,7 +40,7 @@ function pathOf(req) {
   }
 }
 
-/** `mediaBase`: the CloudFront origin of the image copies (https://…/); none, no media map.
+/** `mediaBase`: the CloudFront origin of the image copies (https://…/); none, no copy is served.
  * `clock`: the home page's notion of now (tests pin it).
  * `opsKey`: the key of /api/ops/status (the private status page); none, no such route.
  * `log`: where the line of each request goes; none, no line. The function gives its log
@@ -78,7 +72,7 @@ export function createHandler({ read: query, mediaBase = null, clock = Date.now,
   // and matchdays keep their own one-statement validators (GH137, GH137M), the standings, the cup editions and the
   // transfers their content tags (GH137A-o).
   const versioned = createDataVersions(read, { ...versions, mediaBase });
-  const routes = [createSystemRoute(read, clock), createOpsRoute(read, { key: opsKey, clock }), createClubReadRoute(read, clock), createPlayerReadRoute(read, { clock }), createMatchRoute(read, { clock }), createMatchDetailRoute(read, { versioned, clock }), createProfileRoute(read, { versioned }), createPlayerFormRoute(read, { versioned }), createPartitionRoute(read), createReferenceRoute(read), createDisciplineRoute(read), createPresenceRoute(read), createPerformanceRoute(read), createActorRoute(read, { clock }), createHomeReadRoute(read, clock), createHomeSnapshotRoute(read, { key: opsKey, clock }), createHomeFavouritesRoute(read, clock), createHomeLocalRoute(read, clock), createSearchRoute(read), createArchiveRoute(read, { versioned }), createArchiveDetailRoute(read, { versioned }), createRankingRoute(read, { versioned }), createSigningRoute(read, { versioned }), createSupportRoute(read, { mediaBase, versioned }), createCupRoute(read, { versioned }), createEuropeRoute(read, { clock }), createNationRoute(read, { versioned }), createWorldCupRoute(read, { versioned }), createLeagueHistoryRoute(read)];
+  const routes = [createSystemRoute(read, clock), createOpsRoute(read, { key: opsKey, clock }), createClubReadRoute(read, clock), createPlayerReadRoute(read, { clock }), createMatchRoute(read, { clock }), createMatchDetailRoute(read, { versioned, clock }), createProfileRoute(read, { versioned }), createPlayerFormRoute(read, { versioned }), createPartitionRoute(read), createReferenceRoute(read), createPresenceRoute(read), createPerformanceRoute(read), createActorRoute(read, { clock }), createHomeReadRoute(read, clock), createHomeSnapshotRoute(read, { key: opsKey, clock }), createHomeFavouritesRoute(read, clock), createHomeLocalRoute(read, clock), createSearchRoute(read), createArchiveRoute(read, { versioned }), createRankingRoute(read, { versioned }), createSigningRoute(read, { versioned }), createSupportRoute(read, { mediaBase, versioned }), createCupRoute(read, { versioned }), createEuropeRoute(read, { clock }), createNationRoute(read, { versioned }), createWorldCupRoute(read, { versioned }), createLeagueHistoryRoute(read)];
   async function route(req) {
     const url = new URL(req.url),
       path = url.pathname;
@@ -98,7 +92,7 @@ export function createHandler({ read: query, mediaBase = null, clock = Date.now,
   }
   async function answer(req) {
     try {
-      return (await withResolvedMedia(req, route, read, mediaBase, { present: presentHome })) || (await route(req));
+      return await route(req);
     } catch (error) {
       // The path alone, never the query: it says which read failed without logging what was asked.
       if (!(error.status >= 400 && error.status <= 599)) console.error("read failed", error.code || error.name, pathOf(req));
@@ -127,8 +121,8 @@ export function createHandler({ read: query, mediaBase = null, clock = Date.now,
     // (`conditional`). The path alone, never the query; its route (`other` for a path no
     // route serves), which alerts.yaml's rule counts the 5xx answers by (GH204).
     // GH140 records each connection opened for the request, including openings on retry.
-    // `kept`: the home answered from its kept copy, or, `late`, from the last one because its live read failed, which
-    // alerts.yaml counts as the 5xx it would have been.
+    // `kept`: the home, or the big clubs' summary, answered from its kept copy; `late`: the home from the last one because
+    // its live read failed, which alerts.yaml counts as the 5xx it would have been.
     try {
       const path = pathOf(req),
         kept = response.headers.get(HOME_KEPT_HEADER);

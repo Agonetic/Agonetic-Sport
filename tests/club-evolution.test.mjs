@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   clubEvolution,
   coachSpells,
+  compareEvolutions,
   gapParts,
   leagueLevels,
   MIN_SIDE,
@@ -90,6 +91,49 @@ test("EV-6 the same matches give the same figures", () => {
   for (let k = MIN_SIDE; k <= a.rows.length - MIN_SIDE; k++) assert.equal(a.test.chance(k), b.test.chance(k));
   // The split on screen can only be as rare as the sharpest one, or less.
   for (let k = MIN_SIDE; k <= a.rows.length - MIN_SIDE; k++) assert.ok(a.test.chance(k) >= a.test.chance(a.test.best));
+});
+
+// The map used to run the full individual test, with a sorted histogram for every club.
+function individualChanges(leagues) {
+  return leagues.flatMap(({ clubs }) => {
+    const levels = leagueLevels(clubs);
+    return clubs.flatMap((club) => {
+      const e = clubEvolution(clubs, club.id, levels);
+      if (!e) return [];
+      const k = e.test.best, s = sides(e.rows, k);
+      return [{ club, gap: s.after - s.before, chance: e.test.chance(k), date: e.rows[k].date }];
+    });
+  });
+}
+
+test("EV-6 the map keeps the exact changes in league order without sorting a histogram for every club", (t) => {
+  const full = league({ n: 20 }), other = league({ n: 18, seed: 39 });
+  const mixed = league({ seed: 13, edit: (m) => (m.round % 5 === 2 ? { ...m, xg: [null, 1] } : m) });
+  mixed[0].rows.length = 9;
+  mixed[1].rows.length = 15;
+  const leagues = [full, mixed, other, full.slice(0, 5), []].map((clubs) => ({ clubs }));
+  const expected = individualChanges(leagues), sort = t.mock.method(Float64Array.prototype, "sort");
+  const actual = compareEvolutions(leagues);
+  assert.deepEqual(actual, expected);
+  actual.forEach((point, i) => assert.equal(point.club, expected[i].club));
+  assert.equal(sort.mock.callCount(), 0);
+});
+
+test("EV-6 ties, extreme gaps and late match data give the same split and chance as the club page", () => {
+  const clubs = league({ n: 6 }), leagues = [{ clubs }];
+  for (const gap of [0, 1e-14, 1e140, Number.MAX_VALUE, 1e-10, 0.1]) {
+    for (const club of clubs)
+      club.rows.forEach((row, i) => {
+        row.own.xg = i < 4 ? 1 : 1 + gap;
+        row.opp.xg = 1;
+      });
+    const actual = compareEvolutions(leagues);
+    assert.deepEqual(actual, individualChanges(leagues));
+    if (gap === 0) {
+      assert.equal(actual[0].chance, 1);
+      assert.equal(actual[0].date, clubs[0].rows[MIN_SIDE].match.date);
+    }
+  }
 });
 
 test("EV-7 one coach written two ways is one spell; a coach back from a ban is not new", () => {

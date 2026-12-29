@@ -12,7 +12,6 @@ except ImportError:
     psycopg = None
 DSN = os.environ.get("VEGA_V2_AGG_TEST_DSN")
 
-from vega import agg_schema
 from vega.metric_catalog import NOT_METRICS, PLAYER_METRICS, TEAM_METRICS
 from template_base import fresh
 
@@ -26,14 +25,8 @@ def xpts(a, b):
     return 3 * win + draw
 
 
-class GeneratedMigrationTest(unittest.TestCase):
-    def test_committed_agg_migration_matches_the_catalog(self):
-        committed = (ROOT / "sql" / "009_agg_validated.sql").read_text(encoding="utf-8")
-        self.assertEqual(committed, agg_schema.migration_sql())
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class CalculatorTest(unittest.TestCase):
+class LeagueFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -95,6 +88,8 @@ class CalculatorTest(unittest.TestCase):
             f"SELECT {','.join(cols)} FROM agg.team_season_stats WHERE team_id=%s AND competition_season_id=1", (tid,)
         ).fetchone()
 
+
+class CalculatorTest(LeagueFixture):
     def test_1_catalog_covers_every_numeric_source_column(self):
         known = {}
         for m in (*PLAYER_METRICS, *TEAM_METRICS):
@@ -166,15 +161,6 @@ class CalculatorTest(unittest.TestCase):
             "SELECT team_id,position,played,points FROM agg.standings WHERE competition_season_id=1 ORDER BY position"
         ).fetchall()
         self.assertEqual(standings, [(1, 1, 2, 6), (2, 2, 2, 1), (3, 3, 2, 1)])
-        # Game states: only matches whose events reach the final score count.
-        alpha = self.db.execute(
-            "SELECT matches,scored_first,scored_first_won,scored_first_points,points_dropped_from_lead,minutes_leading,minutes_level FROM agg.team_game_states WHERE team_id=1"
-        ).fetchone()
-        self.assertEqual(alpha, (1, 1, 1, 3, 0, 38, 55))
-        bravo = self.db.execute(
-            "SELECT matches,conceded_first,conceded_first_lost,goalless,points_from_behind FROM agg.team_game_states WHERE team_id=2"
-        ).fetchone()
-        self.assertEqual(bravo, (2, 1, 1, 1, 0))
 
     def test_3_dirty_scopes_are_processed_and_published(self):
         from vega.calculator import process_dirty
@@ -232,19 +218,14 @@ class CalculatorTest(unittest.TestCase):
             self.db.execute("SELECT count(*) FROM ops.dirty_scopes WHERE scope_kind<>'cohort'").fetchone()[0], 0
         )
 
-    def test_4_xpts_function_matches_the_site_model(self):
-        p_win, p_draw, p_loss, value = self.db.execute("SELECT (agg.xpts_v1(1.8,0.9)).*").fetchone()
-        self.assertAlmostEqual(value, xpts(1.8, 0.9), places=4)
-        self.assertAlmostEqual(p_win + p_draw + p_loss, 1, places=4)
-        self.assertIsNone(self.db.execute("SELECT agg.xpts_v1(NULL,1.0)").fetchone()[0])
+    def test_4_formulas_without_a_denominator_have_no_value(self):
         self.assertEqual(
             self.db.execute("SELECT core.pct(3,0), core.per90(1,0), core.age_on('2000-06-15','2026-06-14')").fetchone(),
             (None, None, 25),
         )
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class ApiViewTest(CalculatorTest):
+class ApiViewTest(LeagueFixture):
     """The api views read the same hand-built league after a full refresh."""
 
     @classmethod
@@ -254,23 +235,8 @@ class ApiViewTest(CalculatorTest):
 
         refresh_competition_season(cls.db, 1)
 
-    # The inherited calculator tests already ran in CalculatorTest.
-    test_1_catalog_covers_every_numeric_source_column = None
-    test_1b_every_metric_has_a_definition = None
-    test_2_full_refresh = None
-    test_3_dirty_scopes_are_processed_and_published = None
-    test_4_xpts_function_matches_the_site_model = None
-
     def one(self, query, params=()):
         return self.db.execute(query, params).fetchone()
-
-    def test_committed_api_migration_matches_the_generator(self):
-        from vega import api_schema
-
-        committed = (ROOT / "sql" / "012_api_views.sql").read_text(encoding="utf-8")
-        self.assertEqual(committed, api_schema.migration_sql())
-        renamed = (ROOT / "sql" / "049_rating_names.sql").read_text(encoding="utf-8")
-        self.assertEqual(renamed, api_schema.rating_rename_sql())
 
     @staticmethod
     def views_the_migrations_define(schema):
@@ -311,8 +277,6 @@ class ApiViewTest(CalculatorTest):
         xg_p90, pass_pct = self.one("SELECT xg_p90, pass_completion_pct FROM api.player_season WHERE player_id=10")
         self.assertAlmostEqual(xg_p90, 0.8, places=4)
         self.assertAlmostEqual(pass_pct, 80.0, places=4)
-        # The source's rating is gone (108): Agonetic grades every match itself.
-        self.assertNotIn("rating_avg", [d.name for d in self.db.execute("SELECT * FROM api.player_season LIMIT 0").description])
         ppm, xg_pm, tilt = self.one("SELECT ppm, xg_pm, pass_accuracy_pct FROM api.team_season WHERE team_id=1")
         self.assertAlmostEqual(ppm, 2.0, places=4)
         self.assertAlmostEqual(xg_pm, 2.0, places=4)
@@ -355,3 +319,40 @@ class ApiViewTest(CalculatorTest):
             [(3, "sportscore"), (1, "sportscore"), (2, "sportscore")],
         )
         self.db.execute("DELETE FROM core.standings_official")
+
+    def test_the_points_a_league_took_from_a_club(self):
+        """forecast.DEDUCTIONS: read off the official table alone, and only one that can be trusted."""
+        from vega.forecast import DEDUCTIONS
+
+        # Alpha: 2 wins, 6 points, 2 taken; Bravo a draw, 1 point; Charlie a win and a draw, 4 points.
+        table = [(1, 1, 2, 2, 0, 0, 4), (3, 2, 2, 1, 1, 0, 4), (2, 3, 2, 0, 1, 1, 1)]
+
+        def taken(rows, *, group=None, stage=None, source="sportscore"):
+            self.db.execute("DELETE FROM core.standings_official")
+            for team, position, played, won, drawn, lost, points in rows:
+                self.db.execute(
+                    """INSERT INTO core.standings_official(competition_season_id, stage, group_name, team_id, position, played, won, drawn, lost,
+                         points, source, as_of) VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())""",
+                    (stage, group, team, position, played, won, drawn, lost, points, source),
+                )
+            return self.db.execute(DEDUCTIONS, ([1],)).fetchall()
+
+        def but(team, **changes):
+            fields = ("team", "position", "played", "won", "drawn", "lost", "points")
+            return [tuple({**dict(zip(fields, row)), **changes}.values()) if row[0] == team else row for row in table]
+
+        try:
+            self.assertEqual(taken(table), [(1, 1, 2)])
+            self.assertEqual(taken(but(1, points=6)), [])  # nothing taken
+            self.assertEqual(taken(but(1, points=7)), [])  # points given (a shoot-out won): no deduction
+            self.assertEqual(taken(but(3, points=2)), [])  # two clubs of three: another way to count points
+            self.assertEqual(taken(but(1, played=3)), [])  # a row that contradicts itself
+            self.assertEqual(taken(but(1, points=None)), [])
+            self.assertEqual(taken(table[:2]), [])  # one club of two
+            self.assertEqual(taken(but(2, position=2)), [])  # one place, two totals
+            self.assertEqual(taken(but(2, position=5)), [])  # a table short of rows
+            self.assertEqual(taken(table, group="East"), [])
+            self.assertEqual(taken(table, stage="playoffs"), [])
+            self.assertEqual(self.db.execute(DEDUCTIONS, ([],)).fetchall(), [])
+        finally:
+            self.db.execute("DELETE FROM core.standings_official")

@@ -31,9 +31,11 @@ itself (pressure, chances), of substitutions or of injuries
 """
 
 from collections import defaultdict
+from itertools import batched
 from math import log
 
 from .forecast import poisson, rates, tau
+from .power import cup_competitions
 
 MODEL_VERSION = "inplay-v3"
 QUARTERS = 6  # quarter-hours of the regular time
@@ -47,6 +49,8 @@ MAX_RED = 2  # dismissals a side's factor counts
 STATE_FROM = 60  # the minute from which the score changes the rates
 STATE_MINUTES = (60, 75, 85)  # where a match's result is read to fit AHEAD and BEHIND
 STATE_SAMPLE = 5000  # matches read for that fit
+STATE_BATCH = 1024  # columns at once, 136 KiB per 17-row score matrix
+STATE_SCALAR_MINUTES = 320  # eight states at minute 85 cost about as much as a cold NumPy import
 STATE_MIN_CASES = 500  # match-minutes with a side ahead, below which the two factors stay at 1
 STATE_TILTS = [step / 40 for step in range(17)]  # 0 to 0.4 by 0.025: the tilts tried
 STATE_REFIT = 1.1  # the base holds this many times the matches of the factors' last fit: fit them again
@@ -189,9 +193,14 @@ def _ctmc_propagate(rate_home, rate_away, start_min, end_min, score_diff, reds_h
                 nxt[min(size - 1, idx + 1)] += mass * ph
                 nxt[max(0, idx - 1)] += mass * pa
             p = nxt
-    win = sum(p[idx] for idx in range(d_max + 1, size))
-    draw = p[d_max]
-    loss = sum(p[idx] for idx in range(0, d_max))
+    return _ctmc_result(p)
+
+
+def _ctmc_result(p):
+    """Normalise one distribution at one possible final whistle."""
+    win = sum(p[CTMC_MAX_DIFF + 1:])
+    draw = p[CTMC_MAX_DIFF]
+    loss = sum(p[:CTMC_MAX_DIFF])
     total = win + draw + loss
     return (win / total, draw / total, loss / total) if total > 0.0 else (1 / 3, 1 / 3, 1 / 3)
 
@@ -224,20 +233,6 @@ def ctmc_outcome(rate_home, rate_away, minute, score_home, score_away, reds_home
     return hw, dw, aw
 
 
-def ctmc_timeline(rate_home, rate_away, events, model, last=90):
-    """Minute-by-minute CTMC win/draw/loss timeline from minute 0 to `last`."""
-    points, state, index = [], [0, 0, 0, 0], 0
-    ordered = sorted(events, key=lambda e: (min(int(e[0]), last), e[1] or 0))
-    for minute in range(0, last + 1):
-        while index < len(ordered) and min(int(ordered[index][0]), last) <= minute:
-            _, _, kind, side = ordered[index]
-            state[(0 if kind == "goal" else 2) + (0 if side == "home" else 1)] += 1
-            index += 1
-        h, d, a = ctmc_outcome(rate_home, rate_away, minute, state[0], state[1], state[2], state[3], model, added=0 if minute < 90 else int(ADDED))
-        points.append((minute, h, d, a, state[0], state[1]))
-    return points
-
-
 def timeline(rate_home, rate_away, events, model, rho=0.0, last=90, extra=False):
     """The three probabilities at each minute from 0 to `last`. `events`: goals and reds in
     order, each (minute, added, kind, side) with kind "goal" or "red" and side "home" or
@@ -263,11 +258,58 @@ def timeline(rate_home, rate_away, events, model, rho=0.0, last=90, extra=False)
     return points
 
 
+def _ctmc_fit_outcomes(minute, states, model):
+    """ctmc_outcome for the distinct states of one fitting minute, with no added time played.
+
+    Each column follows one score distribution. The four possible whistles share the
+    same path up to each whistle, so read the probabilities there and keep advancing.
+    """
+    import numpy as np
+
+    limit = CTMC_MAX_DIFF
+    p = np.zeros((2 * limit + 1, len(states)))
+    base_rates = np.empty((2, 1, len(states)))
+    for i, (h, a, diff, rh, ra) in enumerate(states):
+        fh, fa = factors(rh, ra, model["down"], model["up"])
+        base_rates[:, 0, i] = h * fh, a * fa
+        p[max(-limit, min(limit, diff)) + limit, i] = 1.0
+    shifts = [state_factors(d, 0, model["ahead"], model["behind"]) for d in range(-limit, limit + 1)]
+    late_rates = base_rates * np.asarray(shifts).T[:, :, None]
+
+    result = [(0.0, 0.0, 0.0)] * len(states)
+    start = min(90, max(0, int(minute)))
+    for stop, weight in STOPPAGE_MIX:
+        for m in range(start, 90 + stop):
+            ds = _minute_share(model["profile"], m)
+            if ds <= 0.0:
+                continue
+            step = (late_rates if m >= STATE_FROM else base_rates) * (ds / CTMC_SUBSTEPS)
+            ph, pa = np.minimum(0.45, np.fmax(0.0, step))
+            stay = np.maximum(0.0, 1.0 - ph - pa)
+            for _ in range(CTMC_SUBSTEPS):
+                home, away = p * ph, p * pa
+                # Add in _ctmc_propagate's order, folding goals at either limit back onto it.
+                nxt = np.zeros_like(p)
+                nxt[1:] = home[:-1]
+                nxt += p * stay
+                nxt[-1] += home[-1]
+                nxt[0] += away[0]
+                nxt[:-1] += away[1:]
+                p = nxt
+        start = 90 + stop
+        # Keep Python's sum and the scalar normalisation at each whistle, including rounding.
+        for i, column in enumerate(p.T):
+            h, d, a = _ctmc_result(column.tolist())
+            hw, dw, aw = result[i]
+            result[i] = hw + weight * h, dw + weight * d, aw + weight * a
+    return dict(zip(states, result))
+
+
 def fit_state(matches, model, rho=0.0):
     """(AHEAD, BEHIND) = (1 − t, 1 + t) for the tilt t of STATE_TILTS that makes the results
     of `matches` the most likely, read at STATE_MINUTES with the score and the dismissals
     of that minute; (1, 1) when fewer than STATE_MIN_CASES match-minutes have a side ahead.
-    Uses `ctmc_outcome` when `model["version"] == MODEL_VERSION` (with state memoization)."""
+    Batches the current model's CTMC when there are enough distinct states."""
     use_ctmc = isinstance(model, dict) and model.get("version") == MODEL_VERSION
     cases = []
     for rate_home, rate_away, events in matches[::max(1, len(matches) // STATE_SAMPLE)]:
@@ -283,18 +325,33 @@ def fit_state(matches, model, rho=0.0):
     if len(cases) < STATE_MIN_CASES:
         return 1.0, 1.0
 
+    if use_ctmc:
+        states = defaultdict(set)
+        observations = []
+        for rh, ra, minute, _, a, b, c, d, result in cases:
+            key = (round(rh, 2), round(ra, 2), a - b, c, d)
+            states[minute].add(key)
+            observations.append((minute, key, result))
+        # The scalar path advances to each whistle separately, even the less likely ones.
+        minutes = sum((90 + stop - minute) * len(keys) for minute, keys in states.items() for stop, _ in STOPPAGE_MIX)
+        scalar = minutes <= STATE_SCALAR_MINUTES
+
     def loss(ahead, behind):
         trial = {"profile": model["profile"], "down": model["down"], "up": model["up"], "ahead": ahead, "behind": behind}
         if use_ctmc:
-            cache = {}
+            cache = defaultdict(dict)
+            for minute, keys in states.items():
+                if scalar:
+                    for key in keys:
+                        h, a, diff, rh, ra = key
+                        cache[minute][key] = ctmc_outcome(h, a, minute, max(diff, 0), max(-diff, 0), rh, ra, trial)
+                else:
+                    for batch in batched(keys, STATE_BATCH):
+                        cache[minute].update(_ctmc_fit_outcomes(minute, batch, trial))
+            # Keep the original accumulation order, including repeated states with different results.
             total = 0.0
-            for rh, ra, minute, _, a, b, c, d, result in cases:
-                key = (round(rh, 2), round(ra, 2), minute, a - b, c, d)
-                probs = cache.get(key)
-                if probs is None:
-                    probs = ctmc_outcome(key[0], key[1], minute, a, b, c, d, trial)
-                    cache[key] = probs
-                total -= log(max(probs[result], 1e-9))
+            for minute, key, result in observations:
+                total -= log(max(cache[minute][key][result], 1e-9))
             return total
         return -sum(log(max(outcome(rh, ra, share, a, b, c, d, trial, rho)[result], 1e-9)) for rh, ra, _, share, a, b, c, d, result in cases)
 
@@ -358,11 +415,12 @@ def fit(matches, rho=0.0, state=None):
     return model
 
 
-# The finished club matches the forecast is fitted on (forecast.FITTED), with the home club.
+# The finished club matches of the PitchAPI editions (forecast.FITTED's), with the home club and the competition: the
+# fit keeps the leagues', as the forecast's coefficients do (FAILURE_MODES.md §97).
 # Uses 90-minute regulation score when available and deterministic ORDER BY m.id for fit_state sampling.
 MATCHES = """
 SELECT m.id, eh.elo_before, ea.elo_before, coalesce(m.is_neutral, false),
-  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score), m.home_team_id
+  coalesce(m.home_score_90, m.home_score), coalesce(m.away_score_90, m.away_score), m.home_team_id, cs.competition_id
 FROM core.matches m
 JOIN agg.team_elo eh ON eh.match_id = m.id AND eh.team_id = m.home_team_id
 JOIN agg.team_elo ea ON ea.match_id = m.id AND ea.team_id = m.away_team_id
@@ -414,7 +472,7 @@ def match_events(rows, home, home_score, away_score):
 
 
 def refresh(conn):
-    """Fit the in-play model on every finished club match whose goal events give its score,
+    """Fit the in-play model on every finished league match whose goal events give its score,
     with the forecast's present coefficients; one model is kept. Returns the number of
     matches fitted on (0 when there is no forecast model or too few matches).
 
@@ -429,8 +487,10 @@ def refresh(conn):
     by_match = defaultdict(list)
     for match, minute, added, kind, team, player_id, period in conn.execute(EVENTS).fetchall():
         by_match[match].append((minute, added, kind, team, player_id, period))
-    matches = []
-    for match, elo_home, elo_away, neutral, home_score, away_score, home in conn.execute(MATCHES).fetchall():
+    cups, matches = cup_competitions(conn), []
+    for match, elo_home, elo_away, neutral, home_score, away_score, home, competition in conn.execute(MATCHES).fetchall():
+        if competition in cups:
+            continue
         events = match_events(by_match.get(match, []), home, home_score, away_score)
         if events is not None:
             matches.append((*rates(forecast_model, elo_home, elo_away, neutral), events))

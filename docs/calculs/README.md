@@ -9,7 +9,7 @@ Il décrit le code tel qu'il est mis à jour après l'audit complet des calculs 
 | Valeur | Origine |
 | --- | --- |
 | xG, xG hors penalty, xG en jeu / sur CPA, xGOT, xA, buts évités | **Fournies par PitchAPI**. Agonetic lit, additionne et compare ces valeurs ; son propre xG ([Le xG d'Agonetic](02-metriques-attendues/05-xg-agonetic.md)) les double sans les remplacer à l'affichage. |
-| Points attendus (xPts), probabilités victoire / nul / défaite | **Calculés par Agonetic** à partir des xG d'équipe (loi de Poisson). |
+| Points attendus (xPts), probabilités victoire / nul / défaite | **Calculés par Agonetic** à partir des xG d'équipe (loi de Poisson) ; le classement aux xPts d'avant-match, [tir par tir](03-resultats-et-points-attendus/01-points-attendus-xpts.md#deux-calculs). |
 | Écarts « réel − attendu » (finition, gardien, qualité de frappe, points) | **Calculés par Agonetic**. |
 | Totaux, moyennes par match, valeurs par 90 minutes, taux | **Calculés par Agonetic** à partir des observations par match. |
 | Centiles, rangs, indice Agonetic club et joueur, similarités, tags de style | **Calculés par Agonetic**, toujours relativement à un groupe de comparaison. |
@@ -58,6 +58,7 @@ Il décrit le code tel qu'il est mis à jour après l'audit complet des calculs 
 - [Et si un joueur en remplaçait un autre ?](05-joueurs/12-et-si-un-joueur-en-remplacait-un-autre.md) — ce que les compositions de départ changent aux résultats au-delà de l'Elo, et l'estimation en points d'un remplacement.
 - [Blocs du profil lus dans la base](05-joueurs/14-blocs-du-profil.md) — effectif et âge pondéré, physique, profil de jeu (zones, pied, surface), contexte d'équipe et comparaison saison précédente.
 - [S'il signe là](05-joueurs/15-s-il-signe-la.md) — la chance d'être titulaire dans un autre club des cinq grands selon le prix, ce qu'il y ferait, et la vérification sur les transferts passés.
+- [Scouting d'un joueur et tableau d'un match](05-joueurs/16-scouting-et-tableau-du-match.md) — finition face à un finisseur moyen, passes progressives, horloge du tableau et trajet du ballon.
 
 ### 6. Accueil et fiches de match
 - [Accueil](06-accueil-et-matchs/01-accueil.md) — semaine affichée, match de la semaine, joueur de la semaine, séries.
@@ -99,7 +100,7 @@ Il décrit le code tel qu'il est mis à jour après l'audit complet des calculs 
 | Cohortes, indices, similarité joueur | [scouting.js](../../dashboard/frontend/src/services/scouting.js) |
 | Compatibilité par niveau (onglet Projection) | [player-projection.js](../../dashboard/frontend/src/services/player-projection.js) |
 | Profil d'une performance, postes, centile | [shared/player-profile.js](../../dashboard/shared/player-profile.js) |
-| Accueil (semaine, sélections, meneurs) | [home-insights.js](../../dashboard/frontend/src/services/home-insights.js), [home.mjs](../../backend/api/src/routes/home.mjs) |
+| Accueil (semaine, sélections, meneurs) | [home.mjs](../../backend/api/src/routes/home.mjs) |
 | Classements dérivés et zones | [competition-standings.js](../../dashboard/frontend/src/services/competition-standings.js), [standings-zones.js](../../dashboard/frontend/src/services/standings-zones.js), [nations-standings.js](../../dashboard/frontend/src/services/nations-standings.js) |
 | Lecture des données fournisseur | build_dashboard_data.py (ancien backend, supprimé le 10 novembre 2026) |
 | Agrégats saison côté base | 025_player_season_rollups.sql (ancien backend, supprimé le 10 novembre 2026), [performance.mjs](../../backend/api/src/routes/performance.mjs), [calculator.py](../../backend/vega/calculator.py), migrations 128–131 |

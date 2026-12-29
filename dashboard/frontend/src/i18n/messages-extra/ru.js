@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "Н",
   "follow.lossShort": "П",
   "onboarding.pillar1Title": "Матчи и вероятности",
-  "onboarding.pillar1Text":
-    "xG по каждому удару, составы, сети передач и прогнозы более чем в 77 турнирах.",
+  "onboarding.pillar1Text": "xG по каждому удару, составы и прогнозы.",
   "onboarding.pillar2Title": "Игроки и Score Agonetic",
   "onboarding.pillar2Text":
-    "Перцентили по позиции, гонка за Золотой мяч, сравнения и похожие профили.",
+    "Перцентили по позиции, гонка за Золотой мяч и сравнения.",
   "onboarding.pillar3Title": "Настроен под ваше избранное",
   "onboarding.pillar3Text":
     "Ваши клубы, игроки и лиги автоматически поднимаются выше на всём сайте и синхронизируются с аккаунтом.",
@@ -122,11 +121,11 @@ export default {
     "Ссылка недействительна или устарела. Запросите новую.",
   "account.save": "Сохранить",
   "account.exportFailed": "Не удалось экспортировать данные. Попробуйте снова.",
-  "account.deleteConfirmPrompt":
-    "Введите {word}, чтобы удалить аккаунт и его настройки",
+  "account.deleteConfirmPrompt": "Введите {word} для подтверждения",
   "account.deletePermanent": "Удалить навсегда",
-  "account.erased": "Ваш аккаунт удалён.",
-  "account.showMore_one": "Показать ещё 1",
+  "account.showMore_one": "Показать ещё {count}",
+  "account.showMore_few": "Показать ещё {count}",
+  "account.showMore_many": "Показать ещё {count}",
   "account.showMore_other": "Показать ещё {count}",
   "account.sync.failed": "Ошибка синхронизации",
   "account.sync.stopped": "Синхронизация остановлена",
@@ -239,11 +238,11 @@ export default {
     "Доступ сохранится до даты: {date}. После неё списаний не будет.",
   "account.billing.banner.canceling.copy":
     "Доступ сохранится до конца оплаченного периода.",
-  "account.billing.banner.past_due.title": "Платёж отклонён",
+  "account.billing.banner.past_due.title": "Ожидается оплата",
   "account.billing.banner.past_due.copy":
-    "Обновите карту через «Управлять подпиской», чтобы сохранить тариф.",
+    "Если банк просит подтвердить платёж, следуйте инструкциям в письме от Stripe. В противном случае проверьте карту в разделе «Управлять подпиской».",
   "account.billing.banner.past_due.copyWithDate":
-    "Обновите карту через «Управлять подпиской», чтобы сохранить тариф.",
+    "Если банк просит подтвердить платёж, следуйте инструкциям в письме от Stripe. В противном случае проверьте карту в разделе «Управлять подпиской».",
   "account.billing.ended": "Подписка закончилась {date}.",
   "account.billing.status.free": "Бесплатный",
   "account.billing.status.active": "Активна",
@@ -260,18 +259,20 @@ export default {
   "account.notif.colEmail": "Почта",
   "account.notif.matchReportsTitle": "Отчёты о матчах",
   "account.notif.followingClubs_one": "Вы отслеживаете {count} клуб.",
-  "account.notif.followingClubs_other": "Отслеживается клубов: {count}.",
+  "account.notif.followingClubs_few": "Вы отслеживаете {count} клуба.",
+  "account.notif.followingClubs_many": "Вы отслеживаете {count} клубов.",
+  "account.notif.followingClubs_other": "Вы отслеживаете {count} клуба.",
   "account.notif.newsletterTitle": "Еженедельный дайджест",
   "account.notif.receiveMatchNoTeams":
     "Ничего. Подпишитесь на клуб, чтобы включить эти отчёты.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "Push включён, но отключён на этом устройстве. Включите push выше или активируйте почту.",
+    "Push включён, но отключён на этом устройстве. Включите push здесь или активируйте почту.",
   "account.ai.comingSoon": "Скоро",
   "account.ai.connectAction": "Подключить",
   "account.fantasy.syncedSummary":
-    "Состав синхронизирован ({matched}/{total} игроков сопоставлено).",
+    "Состав синхронизирован (сопоставлено игроков: {matched}/{total}).",
   "account.fantasy.squadSavedSummary":
-    "Состав сохранён ({count} игроков добавлено в список наблюдения).",
+    "Состав сохранён (в список наблюдения добавлено игроков: {count}).",
   "account.fantasy.syncFailed":
     "Сейчас не удалось синхронизировать эту команду.",
   "account.fantasy.teamNotFound": "Команда не найдена или лига закрыта.",
@@ -286,7 +287,7 @@ export default {
   "account.fantasy.captainLabel": "Капитан",
   "account.fantasy.benchShort": "Запас",
   "account.fantasy.showLess": "Свернуть",
-  "account.fantasy.playersBadge": "{count} игроков",
+  "account.fantasy.playersBadge": "Игроков: {count}",
   "account.fantasy.squadImportBadge": "Импорт состава",
   "account.fantasy.searchLeaguesPlaceholder":
     "Страна, лига или игра (USA, MPG, LaLiga…)",
@@ -306,7 +307,7 @@ export default {
   "account.fantasy.importAction": "Импортировать и найти",
   "account.fantasy.emptySquadSave":
     "Добавьте хотя бы одного игрока перед сохранением.",
-  "account.fantasy.selectedCount": "Выбрано {count}/{max} игроков",
+  "account.fantasy.selectedCount": "Выбрано игроков: {count}/{max}",
   "account.fantasy.saveSquadAction": "Сохранить состав",
   "account.fantasy.toggleCaptainAria": "Назначить капитаном",
   "account.fantasy.removePlayerAria": "Удалить {name}",
@@ -320,8 +321,8 @@ export default {
   "fantasyClub.connectCta": "Подключить фэнтези-лигу",
   "fantasyClub.teamsAria": "Выбрать фэнтези-команду",
   "fantasyClub.manageAction": "Настроить в /compte",
-  "fantasyClub.evaluatedCount": "Оценено {evaluated}/{total} игроков",
-  "fantasyClub.startersBasis": "Основа: {count} игроков старта",
+  "fantasyClub.evaluatedCount": "Оценено игроков: {evaluated}/{total}",
+  "fantasyClub.startersBasis": "Игроков старта: {count}",
   "fantasyClub.kpiExpected": "Ожидаемо (Agonetic xPts)",
   "fantasyClub.deltaHint":
     "Разница между реальными и ожидаемыми очками (xG + xA)",
@@ -387,9 +388,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Среднее старта / тур",
   "fantasyClub.criteria.appearance": "60+ мин (+2)",
   "fantasyClub.criteria.posGoal": "Гол (В +10 · З +6 · П +5 · Н +4)",
+  "fantasyClub.criteria.laligaGoal": "Гол (В/З +6 · П +5 · Н +4)",
   "fantasyClub.criteria.assist": "Ассист (+3)",
   "fantasyClub.criteria.saves3": "3 сейва (+1)",
-  "fantasyClub.criteria.gradeBonus": "Бонус оценки (+1 до +3)",
+  "fantasyClub.criteria.gradeBonus": "Бонус за оценку ≥ 6,7 (от +0,4 до +2,2)",
   "fantasyClub.criteria.captain2x": "Капитан ×2",
   "fantasyClub.criteria.mpgGrade": "Оценка /10 (порог 5.0 · гол MPG ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Реальный гол = +1 гол MPG",
@@ -445,10 +447,12 @@ export default {
   "account.fantasy.bookmarkletPrivacy":
     "Работает локально в браузере — никогда не запрашивает пароли и токены.",
   "account.fantasy.importBanner":
-    "Состав получен ({count} имён) — сопоставление с игроками Agonetic…",
+    "Состав получен (имён: {count}) — сопоставление с игроками Agonetic…",
   "account.notif.fantasyTitle": "Уведомления о дедлайне Fantasy",
   "account.notif.linkedFantasy_one": "Подключена {count} фэнтези-лига",
-  "account.notif.linkedFantasy_other": "Подключено {count} фэнтези-лиг",
+  "account.notif.linkedFantasy_few": "Подключены {count} фэнтези-лиги",
+  "account.notif.linkedFantasy_many": "Подключено {count} фэнтези-лиг",
+  "account.notif.linkedFantasy_other": "Подключено {count} фэнтези-лиги",
   "account.notif.receiveFantasyNoLeague": "Фэнтези-лиги пока не подключены.",
   "fantasyClub.tabsAria": "Разделы Моё Fantasy",
   "fantasyClub.tab.overview": "Обзор",

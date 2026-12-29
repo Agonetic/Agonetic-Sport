@@ -11,7 +11,6 @@
 //     favourite club (favourites order) whose league is among the tables wins, before the country; a favourite in no
 //     table → the next one, then the country, then the default; the league is the table holding the club, else a
 //     result / fixture of it in a table's league, else its country's table.
-//  E3 Matches: a favourite club's match is lost in its day → first within its day, the days and the rest unchanged.
 //  E4 Competitions: a favourite club does not change the opening → with no saved competition, its league (its
 //     country's first division: the page has no club → league map) opens; a saved one still wins.
 //  E5/E6 Season cards, Ballon d'Or: favourite players not marked → isFavouritePlayer true for them only.
@@ -32,7 +31,6 @@ import {
   clubsCountry,
   countryLeague,
   favouriteClubLeague,
-  favouritesFirstWithinDay,
   favouriteSets,
   liftFavourites,
   matchesLeague,
@@ -40,7 +38,6 @@ import {
   openingCompetition,
   playersLeague,
   powerRankingTarget,
-  preferenceOrder,
   preselect,
   preselectMemory,
   titleRaceOpening,
@@ -90,15 +87,6 @@ test("E1 the ticker: favourites, then the country, then the weight, in both prio
   assert.deepEqual(day.map((m) => m.national || m.id), [true, "fav"]);
 });
 
-test("preferenceOrder: favourite, then the priority's order", () => {
-  const weight = (a, b) => b.w - a.w;
-  const items = [{ id: "a", w: 3 }, { id: "b", w: 1, local: true }, { id: "c", w: 0, fav: true }];
-  const sort = (priority) =>
-    [...items].sort(preferenceOrder({ favourite: (m) => m.fav, local: (m) => m.local, weight, priority })).map((m) => m.id);
-  assert.deepEqual(sort("location"), ["c", "b", "a"]);
-  assert.deepEqual(sort("importance"), ["c", "a", "b"]);
-});
-
 test("E2 the title race: favourite club's league, then the country, then the default", () => {
   const tables = [
     { leagueId: "l_3FJFUl", rows: [{ id: "t_psg" }, { id: "t_om" }] },
@@ -120,15 +108,6 @@ test("E2 the title race: favourite club's league, then the country, then the def
   // …else by its country (manifest clubCountries).
   assert.equal(titleRaceOpening(tables, competitions, { favouriteClubs: ["t_brest"], clubCountries: { t_brest: "FRA" }, country: "ENG" }), "l_3FJFUl");
   assert.equal(favouriteClubLeague([], { tables }), null);
-});
-
-test("E3 matches: favourites first within their day", () => {
-  const items = [
-    { id: "a", day: "d1" }, { id: "b", day: "d1", fav: true }, { id: "c", day: "d2" }, { id: "d", day: "d2" }, { id: "e", day: "d2", fav: true },
-  ];
-  const out = favouritesFirstWithinDay(items, (x) => x.day, (x) => x.fav).map((x) => x.id);
-  assert.deepEqual(out, ["b", "a", "e", "c", "d"]);
-  assert.deepEqual(favouritesFirstWithinDay(items, (x) => x.day, () => false).map((x) => x.id), ["a", "b", "c", "d", "e"]);
 });
 
 const CATALOG = [

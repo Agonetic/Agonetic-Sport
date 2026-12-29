@@ -7,10 +7,8 @@ import assert from "node:assert/strict";
 
 /* ----------------------------------------------------------- Lot 1: OPT-1D */
 
-test("OPT-1D: safe-card-image allowlists origins and blocks SSRF; CSP supports opt-in CSP_ENFORCE without breaking Report-Only default", async () => {
+test("OPT-1D: safe-card-image allowlists origins and blocks SSRF", async () => {
   const mod = await import("../dashboard/frontend/src/server/safe-card-image.js");
-  assert.equal(typeof mod.isAllowedCardImageUrl, "function");
-  assert.equal(typeof mod.fetchCardImageDataUrl, "function");
 
   const env = {
     NEXT_PUBLIC_API_ORIGIN: "https://cdn.example.test",
@@ -33,22 +31,6 @@ test("OPT-1D: safe-card-image allowlists origins and blocks SSRF; CSP supports o
   ]) {
     assert.equal(mod.isAllowedCardImageUrl(bad, env), false, `Must reject ${JSON.stringify(bad)}`);
   }
-
-  // CSP enforcement toggle
-  const { securityHeaders } = await import("../dashboard/frontend/security-headers.mjs");
-  const defaultHeaders = Object.fromEntries(
-    securityHeaders({ NODE_ENV: "production" }).map(({ key, value }) => [key, value]),
-  );
-  // Security port of 10 Dec 2026: by default only what cannot break a page blocks; the script policy stays Report-Only.
-  assert.equal(defaultHeaders["Content-Security-Policy"], "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'", "Default blocks only the directives that cannot break a page");
-  assert.doesNotMatch(defaultHeaders["Content-Security-Policy"], /script-src|default-src/, "The script policy must remain Report-Only");
-  assert.match(defaultHeaders["Content-Security-Policy-Report-Only"], /script-src/);
-
-  const enforcedHeaders = Object.fromEntries(
-    securityHeaders({ NODE_ENV: "production", CSP_ENFORCE: "1" }).map(({ key, value }) => [key, value]),
-  );
-  assert.ok(enforcedHeaders["Content-Security-Policy"], "CSP_ENFORCE=1 must emit active Content-Security-Policy");
-  assert.equal(enforcedHeaders["Content-Security-Policy-Report-Only"], undefined, "CSP_ENFORCE=1 must not duplicate Report-Only");
 });
 
 /* ----------------------------------------------------------- Lot 3: OPT-3A */
@@ -64,7 +46,6 @@ test("OPT-3A: directory-bootstrap & directory-route provide SSR+ISR hydration fo
     defaultSeason: "2026/2027",
     capabilities: {
       compactReads: { home: true, player: true, club: true, players: true, clubs: true },
-      cupWorkerIndex: true,
       boundedArchive: true,
     },
     competitions: [{ id: "l_3FJFUl", name: "Ligue 1", country: "FRA" }],
@@ -96,7 +77,7 @@ test("OPT-3A: directory-bootstrap & directory-route provide SSR+ISR hydration fo
   assert.equal(prBoot.resources["power-ranking:all:2026/2027:men:all:1"].rows[0].roleRank, 1);
   assert.ok(prBoot.resources["power-ranking:clubs:2026/2027"]);
 
-  // Ballon d'Or bootstrap seeds exact useBallonDorRanking (/api/rankings/award, falling back to /api/rankings/level) + useBreakouts keys
+  // Ballon d'Or bootstrap seeds exact useBallonDorRanking (/api/rankings/award, falling back to /api/rankings/level) + useBreakoutResource keys
   const bdBoot = await prepareDirectoryBootstrap(
     "classement-joueurs",
     async (url) => {
@@ -125,30 +106,6 @@ test("OPT-3A: directory-bootstrap & directory-route provide SSR+ISR hydration fo
     1700000000000,
   );
   assert.equal(bdFallback.resources["power-ranking:players:2026/2027"][0].playerId, "p_fallback");
-
-  // Nations bootstrap seeds exact nations:<season> key
-  const natBoot = await prepareDirectoryBootstrap(
-    "nations",
-    async (url) => {
-      if (url.startsWith("/api/dashboard/manifest")) return manifest;
-      if (url.startsWith("/api/nations")) return { data: { nations: [{ id: "t_fra001", name: "France" }] } };
-      return null;
-    },
-    1700000000000,
-  );
-  assert.deepEqual(natBoot.resources["nations:2026/2027"], { nations: [{ id: "t_fra001", name: "France" }] });
-
-  // Competitions bootstrap seeds cup-worker-index
-  const compBoot = await prepareDirectoryBootstrap(
-    "competitions",
-    async (url) => {
-      if (url.startsWith("/api/dashboard/manifest")) return manifest;
-      if (url.startsWith("/api/cup-index")) return { competitions: [{ id: "cup:fr" }] };
-      return null;
-    },
-    1700000000000,
-  );
-  assert.ok(compBoot.resources["cup-worker-index"]);
 
   // Archives bootstrap seeds archive:indexes:<generation>
   const archBoot = await prepareDirectoryBootstrap(

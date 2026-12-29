@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { securityHeaders } from "./security-headers.mjs";
 import { buildFlags, paywallProblem } from "./src/services/account-switch.js";
 import { feedbackConfigured } from "./src/server/feedback.js";
+import { textsVersion } from "./src/server/texts-version.js";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const wrong = paywallProblem();
 if (wrong) throw new Error(wrong);
@@ -10,8 +11,15 @@ if (wrong) throw new Error(wrong);
 const config = {
   distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
   poweredByHeader: false,
-  // Accounts (VI-38), the assistant and the MCP server: flags frozen into the bundle, never a setting's value (account-switch.js).
-  env: { ...buildFlags(), NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "" },
+  // The site never uses next/image: its resizing address, /_next/image, stays shut (each new size asked there is billed).
+  images: { unoptimized: true },
+  // Accounts (VI-38): flags frozen into the bundle, never a setting's value (account-switch.js).
+  env: {
+    ...buildFlags(),
+    NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "",
+    // In the address of each text file (src/i18n/text-file.js).
+    NEXT_PUBLIC_TEXTS_VERSION: textsVersion(path.join(directory, "public/i18n")),
+  },
   // « Données & méthode » was removed (VI-41): old links land on the home page.
   // /calendrier redirects to /matchs at the edge (eliminates dynamic SSR hop).
   // When NEXT_PUBLIC_API_ORIGIN is set, also redirect public read-API routes at the CDN edge
@@ -56,7 +64,6 @@ const config = {
       "/api/cup-snapshot",
       "/api/league-history",
       "/api/club-facts",
-      "/api/club-links",
       "/api/player-market-values",
     ];
     return [
@@ -100,12 +107,10 @@ const config = {
         ],
       },
       {
+        // The site asks for them with their version. Asked without one, a kept copy lacks the texts added since.
         source: "/i18n/:path*",
         headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=86400, stale-while-revalidate=604800",
-          },
+          { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
         ],
       },
       {

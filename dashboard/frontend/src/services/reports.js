@@ -1,11 +1,9 @@
 /**
  * A report of a player, a club or a match (/rapport/?id=…), shared by the page and the
- * server's images (src/server/report-cards.jsx): the six titles, the addresses of the report
- * and of its images, the file names and the text of the thread on X.
+ * server's images (src/server/report-cards.jsx): the titles, the addresses of the report
+ * and of its images, and the file names. The text of the thread on X is
+ * localizeReportThread's (src/i18n/details-client.js).
  */
-import { matchGradeForDisplay } from "./grades.js";
-import { SITE_HOST } from "../brand-config.js";
-
 export const REPORT_TITLES = {
   player: [
     "Le joueur",
@@ -35,6 +33,19 @@ export const REPORT_TITLES = {
 
 export { reportImageUrl, reportUrl } from "./report-urls.js";
 
+/**
+ * The numbers of the images a report can fill: six, but a match to come has only itself and its forecast, and a
+ * goalkeeper or a player without a level has no profile by phase of play. No empty image goes out under a professional's name.
+ */
+export function reportImages(report) {
+  if (report.kind === "match" && report.match.home.score == null)
+    return report.before ? [1, 5] : [1];
+  return [1, 2, 3, 4, 5, 6].filter(
+    (n) =>
+      n !== 3 || report.kind !== "player" || report.power?.phases?.length > 0,
+  );
+}
+
 export function reportSlug(report) {
   const name = (report?.title || "rapport")
     .normalize("NFKD")
@@ -45,50 +56,8 @@ export function reportSlug(report) {
   return `vega-${name || "rapport"}`;
 }
 
-const fr = (value, digits = 0) =>
-  value == null
-    ? "—"
-    : Number(value).toLocaleString("fr-FR", {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      });
-
-/** The text that goes with the six images: a few facts, then the site's address. */
-export function reportThread(report) {
-  if (!report) return "";
-  let text = "";
-  if (report.kind === "player") {
-    const p = report.player,
-      s = report.seasonStats,
-      power = report.power;
-    text =
-      `${p.name}${p.team ? ` (${p.team.name})` : ""} en six images. ` +
-      (power?.score != null
-        ? `Score Agonetic ${fr(power.score)}/100, ${power.rank}e du classement. `
-        : "") +
-      `${fr(s.totals.goals)} but${s.totals.goals > 1 ? "s" : ""} et ${fr(s.totals.assists)} passe${s.totals.assists > 1 ? "s" : ""} décisive${s.totals.assists > 1 ? "s" : ""} en ${s.matches} matchs cette saison.`;
-  } else if (report.kind === "club") {
-    const r = report.record,
-      power = report.power,
-      o = report.outlook;
-    text =
-      `${report.club.name} en six images. ` +
-      (power?.score != null
-        ? `Score Agonetic ${fr(power.score)}/100, ${power.rank}e du Power Ranking. `
-        : "") +
-      `${r.wins} victoires, ${r.draws} nuls, ${r.losses} défaites cette saison.` +
-      (o ? ` ${fr(o.title)} % de chances de titre selon nos simulations.` : "");
-  } else {
-    const m = report.match,
-      best = report.playerOfMatch;
-    text =
-      `${m.home.name} ${m.home.score ?? ""}–${m.away.score ?? ""} ${m.away.name} en six images.` +
-      (report.xg
-        ? ` xG ${fr(report.xg.home, 2)}–${fr(report.xg.away, 2)}.`
-        : "") +
-      (best
-        ? ` Joueur du match : ${best.name}, ${fr(matchGradeForDisplay(best))}/100.`
-        : "");
-  }
-  return `${text}\n${SITE_HOST}`;
-}
+/** « PSG 2–1 Nice », « PSG – Nice » before the match. */
+export const reportMatchTitle = (m) =>
+  m.home.score == null
+    ? `${m.home.name} – ${m.away.name}`
+    : `${m.home.name} ${m.home.score}–${m.away.score ?? ""} ${m.away.name}`;

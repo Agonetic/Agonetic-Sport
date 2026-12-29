@@ -39,10 +39,10 @@ Les rôles sont triés du plus haut au plus bas.
 
 ## Indice Agonetic du joueur (colonne de droite)
 
-`vega` dans [PlayerSeasonProfile.jsx](../../../dashboard/frontend/src/components/PlayerSeasonProfile.jsx) lit le **classement de puissance** de la saison (`/api/rankings/power/player`, voir [Classements joueurs](05-classements-joueurs.md)) :
-1. **Niveau actuel** = score du joueur dans le classement, arrondi (0 à 100) ;
-2. **Rang** = son rang parmi les joueurs classés de son rôle (`roleRank`) ;
-3. **Sur** = nombre de joueurs classés de ce rôle (`roleCount`).
+`vega` dans [PlayerSeasonProfile.jsx](../../../dashboard/frontend/src/components/PlayerSeasonProfile.jsx) lit le **niveau** du joueur sur la saison (`/api/rankings/level/player`) :
+1. **Niveau actuel** = son score, arrondi (0 à 100) ;
+2. **Rang** = son rang parmi les joueurs classés à son poste (`positionRank`) ;
+3. **Sur** = nombre de joueurs classés à ce poste (`positionCount`).
 
 Avec un indice calculé, le joueur reçoit un rang dans son univers et un rang à son poste. Les classements masculin et féminin commencent chacun à 1. Sur la fiche, le rang est provisoire sous le seuil de minutes. Chez les hommes, une sélection seule, un club sans championnat dans la base ou un championnat de niveau provisoire peuvent également le rendre provisoire. [Lecture de la fiche et de l’univers](../../../backend/api/src/routes/rankings.mjs)
 
@@ -55,4 +55,4 @@ Le « Potentiel » affiché à côté est une **donnée fictive** (badge « Donn
 
 ## Version
 
-Les indices et la similarité portent la version `statarena-descriptive-v1` (`SCOUTING_VERSION`) : ce sont des **descriptions** de la saison observée, pas des prédictions.
+Les indices et la similarité portent la version `vega-descriptive-v1` (`SCOUTING_VERSION`) : ce sont des **descriptions** de la saison observée, pas des prédictions.

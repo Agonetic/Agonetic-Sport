@@ -6,6 +6,7 @@ import { beforeEach, test } from "node:test";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { orderCopy, withdrawalCopy } from "../dashboard/frontend/src/i18n/subscription-server.js";
 import { __resetWithdrawalsForTests, handleWithdrawal } from "../dashboard/frontend/src/server/withdrawal.js";
+import { React, compile, renderToStaticMarkup } from "./support/render-component.mjs";
 
 const ENV = { RESEND_API_KEY: "re_x", FEEDBACK_TO_EMAILS: "team@site.example", FEEDBACK_FROM_EMAIL: "Agonetic Sport <hello@site.example>" };
 const STATEMENT = { name: "Jeanne d’Arc-Dupont", account: "jeanne@mail.example", receipt: "jeanne@mail.example", own: true, lang: "fr" };
@@ -53,8 +54,11 @@ test("L1 signed in: stopped at once, the refund said, the receipt sent with its 
   assert.match(body.received, /24 décembre 2026.*18:05:09.*jeanne@mail\.example/);
   const [team, receipt] = mails;
   assert.deepEqual([team.to, receipt.to], [["team@site.example"], ["jeanne@mail.example"]]);
+  assert.equal(receipt.reply_to, "support@agonetic.com", "a customer replying to the receipt reaches subscription support");
+  assert.equal(team.reply_to, STATEMENT.receipt, "the team's reply goes to the person who filed the request");
   assert.match(team.text, /Compte connecté : oui\n/);
-  assert.match(receipt.text, /Je renonce à mon contrat[\s\S]*Jeanne d’Arc-Dupont[\s\S]*24 décembre 2026[\s\S]*5,23/);
+  for (const body of [receipt.text, receipt.html])
+    assert.match(body, /Je renonce à mon contrat[\s\S]*Jeanne d’Arc-Dupont[\s\S]*24 décembre 2026[\s\S]*5,23[\s\S]*merci de ne pas y répondre[\s\S]*support@agonetic\.com/);
 });
 
 test("L2 a typed address stops nothing: without the account's session, a person handles it", async () => {
@@ -157,4 +161,18 @@ test("L8 the terms' page keeps the marks by which the confirmation e-mail reads 
   const view = fs.readFileSync(new URL("../dashboard/frontend/src/views/LegalPage.jsx", import.meta.url), "utf8");
   for (const mark of ['<article className="legal">', 'className="legal-facts"', 'className="legal-sibling"', '<span className="legal-heading">'])
     assert.ok(view.includes(mark), mark);
+});
+
+test("L11 « Confirm » tapped before the page's code is there: the browser sends the form nowhere, and what is typed stays", async (t) => {
+  globalThis.React = React; // The component leaves it to the build.
+  t.after(() => delete globalThis.React);
+  const { default: WithdrawalForm } = await compile("components/WithdrawalForm.jsx", {
+    react: React,
+    "next/link": { __esModule: true, default: "a" },
+    "../services/account-state.js": {},
+  });
+  const [form] = renderToStaticMarkup(React.createElement(WithdrawalForm, { copy: withdrawalCopy("fr") })).match(/<form[^>]*>/);
+  // Without a method, the browser reads this page again with the name and the e-mails in its address.
+  assert.match(form, / method="dialog"/);
+  assert.doesNotMatch(form, / action=/);
 });

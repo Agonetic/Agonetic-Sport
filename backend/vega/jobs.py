@@ -4,21 +4,26 @@ from datetime import datetime, timedelta, timezone
 import re
 import uuid
 
+# What the players' grades of a match are made from (arrival_grades reads the four), asked for first. The statistics come
+# last: they alone make the match due for its grades, which are computed a second time when another of the four comes after.
+FIRST_FAMILIES = ("events", "lineups", "advanced_players", "player_stats")
 DETAIL_FAMILIES = (
+    *FIRST_FAMILIES,
     "shots",
-    "events",
-    "lineups",
     "momentum",
     "team_stats",
-    "player_stats",
     "player_halves",
     "advanced",
-    "advanced_players",
     "network",
     "heatmaps",
     "h2h",
 )
 MATCH_FAMILIES = frozenset(("summary", *DETAIL_FAMILIES))
+# What every finished match should have (docs/FAILURE_MODES_MISSING_DATA.md): all but the head-to-head, since two clubs may
+# never have met. What one lacks is in ops.missing_match_data, asked again after each of these waits, then no more.
+EXPECTED_FAMILIES = frozenset(DETAIL_FAMILIES) - {"h2h"}
+ASK_AGAIN = (timedelta(hours=2), timedelta(hours=10))
+ASK_AGAIN_FOR = timedelta(days=2)  # after the kick-off: what a match lacks later is only written down
 LANES = frozenset(("score", "details", "backfill", "reference"))
 TARGET_COLUMNS = ("entity_type", "entity_id", "target_date", "competition_season_id", "global_key")
 
@@ -169,6 +174,16 @@ def claim(conn, lane, *, now=None, lease_seconds=120, family=None):
     )
     row = cur.fetchone()
     return dict(zip([c.name for c in cur.description], row)) if row else None
+
+
+def renew(conn, job_id, token, *, now=None, lease_seconds=120):
+    """Lease a job again, for `lease_seconds` from now. False when another process has taken it since: the token says whose
+    it is, so a lease that has run out and that nobody took is still ours."""
+    instant = _aware(now) if now is not None else datetime.now(timezone.utc)
+    return conn.execute(
+        "UPDATE ops.fetch_jobs SET lease_until=%s,updated_at=%s WHERE id=%s AND state='leased' AND lease_token=%s RETURNING id",
+        (instant + timedelta(seconds=lease_seconds), instant, job_id, token),
+    ).fetchone() is not None
 
 
 def ack(conn, job_id, token, *, now=None):
@@ -337,8 +352,10 @@ def h2h_already_collected(conn, match_id):
     )
 
 
-def after_finished(conn, match_id, finished_at, *, detail_priority=0, correction_priority=0):
-    """Enqueue match detail families immediately and a correction check at +24h.
+def after_finished(conn, match_id, finished_at, *, detail_priority=0, rest_priority=None, correction_priority=0):
+    """Enqueue match detail families immediately and a correction check at +24h. FIRST_FAMILIES get `detail_priority`,
+    the others `rest_priority` (the same without it): lower, the first ones of every match that has just ended come
+    before the rest of any of them.
 
     Call only after acknowledging the active summary job in the same transaction,
     so its active-target uniqueness does not suppress the correction job.
@@ -353,7 +370,7 @@ def after_finished(conn, match_id, finished_at, *, detail_priority=0, correction
             entity_type="match",
             entity_id=match_id,
             run_after=instant,
-            priority=detail_priority,
+            priority=detail_priority if rest_priority is None or family in FIRST_FAMILIES else rest_priority,
         )
         for family in DETAIL_FAMILIES
         if not (skip_h2h and family == "h2h")

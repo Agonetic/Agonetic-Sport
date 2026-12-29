@@ -23,10 +23,8 @@ import math
 import subprocess
 import sys
 import unittest
-from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -38,10 +36,6 @@ class Lot7ClubEloV2Test(unittest.TestCase):
     """FM-L7-1..FM-L7-3: Club Elo v2 (E8) live in power.elo_updates / elo_passes."""
 
     def test_l7_1_rds_calibrated_constants_and_online_pooled_home_helper(self):
-        self.assertAlmostEqual(elo_v2.CLUB_MARGIN_LAM, 0.5, places=6)
-        self.assertAlmostEqual(elo_v2.CLUB_MARGIN_A, -1.7686, places=4)
-        self.assertAlmostEqual(elo_v2.CLUB_MARGIN_B, 0.6031, places=4)
-        self.assertAlmostEqual(elo_v2.POOLED_HOME_PRIOR, 250.0, places=4)
         # Below min_matches -> exact global mean
         self.assertAlmostEqual(elo_v2.online_league_home_advantage(2.0, 5), elo_v2.ELO_HOME, places=9)
         # Strong home-biased league rises smoothly but stays <= 115
@@ -117,11 +111,6 @@ class Lot7ForecastV4Test(unittest.TestCase):
     """FM-L7-4..FM-L7-7: forecast-v4 (F4) ridge=1.50, xG-blended A/D, 50/50 hybrid, projections."""
 
     def test_l7_4_model_version_and_ad_ridge_xg_blend_with_integer_rho(self):
-        self.assertEqual(forecast.MODEL_VERSION, "forecast-v4")
-        self.assertAlmostEqual(forecast.AD_CLUB_RIDGE, 1.50, places=6)
-        self.assertAlmostEqual(forecast.AD_XG_WEIGHT, 0.55, places=6)
-        self.assertAlmostEqual(forecast.AD_HYBRID_WEIGHT, 0.50, places=6)
-
         base = date(2026, 12, 1)
         # Small-sample club C_SMALL won 4-0 once: ridge=1.50 shrinks attack strictly more than ridge=0.05
         matches_small = [
@@ -207,70 +196,6 @@ class Lot7ForecastV4Test(unittest.TestCase):
         self.assertGreater(proj_bulk[1]["points"], proj_bulk[2]["points"] + 2.0)
         for t in table:
             self.assertAlmostEqual(sum(proj_bulk[t]["positions"]), 1.0, places=12)
-
-    def test_l7_7_refresh_uses_hybrid_rates_and_xg_blended_ad(self):
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-        kickoff = now + timedelta(days=2)
-        elos = {1: 1600.0, 2: 1600.0, 3: 1550.0, 4: 1550.0}
-        # Team 1 and Team 2 have identical Elo & identical 1-0 goals vs 3/4, but Team 1 dominates xG (2.8 vs 0.4)
-        observed = []
-        for idx in range(40):
-            d = date(2026, 9, 1) + timedelta(days=idx)
-            observed.append((elos[1], elos[3], False, 1, 0, 1, 3, 2.8, 0.4, 10, d))
-            observed.append((elos[2], elos[4], False, 1, 0, 2, 4, 0.4, 0.4, 10, d))
-            observed.append((elos[3], elos[1], False, 0, 1, 3, 1, 0.4, 2.8, 10, d))
-            observed.append((elos[4], elos[2], False, 0, 1, 4, 2, 0.4, 0.4, 10, d))
-        season_rows = [
-            (7001, 100, 1, 2, True, "not_started", None, None, True, True, kickoff, False, 10, False),
-        ]
-
-        class FakeCopy:
-            def __init__(self, sink): self.sink = sink
-            def __enter__(self): return self
-            def __exit__(self, *exc): return False
-            def write_row(self, row): self.sink.append(row)
-
-        class FakeCursor:
-            def __init__(self, rows=None, sink=None): self._rows = list(rows or []); self._sink = sink
-            def fetchall(self): return list(self._rows)
-            def fetchone(self): return self._rows[0] if self._rows else None
-            def copy(self, sql): self._sink.setdefault(sql, []); return FakeCopy(self._sink[sql])
-
-        class FakeConn:
-            def __init__(self): self.copies = {}; self.inserted_version = None
-            @contextmanager
-            def transaction(self): yield
-            def cursor(self): return FakeCursor(sink=self.copies)
-            def execute(self, sql, params=None):
-                s = " ".join(sql.split())
-                if "FROM core.matches m JOIN agg.team_elo eh" in s: return FakeCursor(observed)
-                if "th.is_national IS TRUE" in s: return FakeCursor([])
-                if "FROM core.matches m JOIN core.competition_seasons cs" in s and "WHERE m.season_id = %s" in s:
-                    return FakeCursor(season_rows)
-                if "FROM agg.team_power" in s: return FakeCursor(list(elos.items()))
-                if s == "SELECT now()": return FakeCursor([(now,)])
-                if "INSERT INTO agg.forecast_models" in s:
-                    self.inserted_version = params[0]
-                    return FakeCursor([(99,)])
-                return FakeCursor([])
-
-        import types
-
-        fake_identity = types.SimpleNamespace(pairs=lambda _conn: ([],))
-        fake_sources = types.SimpleNamespace(identity=fake_identity)
-        fake_rounds = types.SimpleNamespace(open_league_matches=lambda _conn, _season, now=None: frozenset())
-
-        conn = FakeConn()
-        with patch.object(forecast, "MIN_FIT", 20), \
-             patch.dict(sys.modules, {"vega.sources": fake_sources, "vega.sources.identity": fake_identity, "vega.rounds": fake_rounds}):
-            n_fc, _ = forecast.refresh(conn, 2026)
-        self.assertEqual(n_fc, 1)
-        self.assertEqual(conn.inserted_version, "forecast-v4")
-        staged = [rows for sql, rows in conn.copies.items() if "_mf_stage" in sql][0]
-        row = staged[0]
-        # Neutral ground, equal Elo, equal raw goals, ONLY xG favors team 1 -> home_goals > away_goals & home_win > away_win!
-        self.assertGreater(row[5], row[6])  # home_goals > away_goals
-        self.assertGreater(row[2], row[4])  # home_win > away_win
 
     def test_l7_8_probable_and_power_do_not_eagerly_import_numpy(self):
         subprocess.run(

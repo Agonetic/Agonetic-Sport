@@ -1,4 +1,4 @@
-import { publicApiFetch } from "./public-api-fetch.js";
+import { publicApiFetch, wasPublicApiThrottle } from "./public-api-fetch.js";
 import { apiUrl } from "../data-url.js";
 import {
   useCallback,
@@ -7,15 +7,14 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { isExplicitPublication } from "./publication-change.js";
 import { createResourceCache } from "./resource-cache.js";
 import { useResourceBootstrap } from "./resource-bootstrap.js";
-import { acceptMediaPayload } from "./media-registry.js";
-import { recordAcceptanceCacheRead } from "./acceptance-bridge.js";
 import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "./bootstrap-manifest.js";
-const cache = createResourceCache({ onRead: recordAcceptanceCacheRead });
+const cache = createResourceCache();
 const unavailable = Object.freeze({ loading: true });
 const COMPACT_COHORT_LIMIT = 4;
 /**
@@ -29,31 +28,29 @@ export async function json(url, options) {
   if (!response.ok) {
     const error = new Error(`Données indisponibles (HTTP ${response.status})`);
     error.status = response.status;
+    error.throttled = wasPublicApiThrottle(response);
     throw error;
   }
-  const body = await response.json();
-  acceptMediaPayload(url, body);
-  return body;
+  return response.json();
 }
+/** Whether the page's HTML is too old to stand for this read's answer (`resourceUntil`, server/shown-until.js). */
+const outOfDate = (bootstrap, key) =>
+  Date.now() > (bootstrap?.resourceUntil?.[key] ?? Infinity);
 /** Seeds a request's SSR bootstrap map into the shared client resource cache. */
 export function seedBootstrapResources(bootstrap) {
   if (!bootstrap?.resources) return;
   const updatedAt = bootstrap.createdAt || Date.now();
   for (const [key, value] of Object.entries(bootstrap.resources)) {
-    if (value === undefined) continue;
+    if (value === undefined || outOfDate(bootstrap, key)) continue;
     cache.seed(key, value, {
       updatedAt: bootstrap.resourceTimes?.[key] ?? updatedAt,
     });
-    if (key === "manifest")
-      acceptMediaPayload("/api/dashboard/manifest", value);
   }
   const catKey = compactCatalogueSeedKey(bootstrap.compactCatalogueSeed);
   if (catKey && !Object.hasOwn(bootstrap.resources, catKey)) {
     const derived = resolveBootstrapResource(bootstrap, catKey);
     if (derived !== undefined) cache.seed(catKey, derived, { updatedAt });
   }
-  if (bootstrap.media)
-    acceptMediaPayload("/api/read/home", { media: bootstrap.media });
 }
 /** When a resource's value was made: its answer's time, or the page's own for a value its HTML brought. */
 export function resourceTime(key) {
@@ -96,6 +93,15 @@ export function holdResource(key, loader, { keepError = 0 } = {}) {
   cache.load(key, loader, { keepError }).catch(() => {});
   return release;
 }
+const onScreen = new Set();
+/**
+ * Takes for old the resources whose key passes `test`, however recent: those on screen are read again and keep their value
+ * meanwhile, the others are forgotten.
+ */
+export function rereadResources(test) {
+  for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
+  for (const reread of [...onScreen]) reread(test);
+}
 const answered = Object.freeze({ loading: false });
 /**
  * The state of a shared read that another hook asks for: `loading` until it has a first value or an error.
@@ -117,14 +123,48 @@ export function useResourceState(key) {
   }, [key, fallback]);
   return useSyncExternalStore(subscribe, snapshot, () => fallback);
 }
-export function useResource(key, loader, enabled = true) {
+/**
+ * One key's read, as useResource hands it out. Its loader is the one the last committed render gave for that key: an
+ * old subscription or callback must never store the next route's response under its previous key.
+ *
+ * A class, not functions written in useResource: the functions of one call share all that any of them uses, and a
+ * loader holds the whole render of the component it was written in, its data included. Each `retry` held the render
+ * it was born in, which held the reads before it, and so on: a page left open kept every publication's data
+ * (tests/page-left-open.test.mjs). A helper function would not do: the build writes it back in its caller.
+ */
+class ResourceRead {
+  constructor(key, loader, enabled) {
+    this.key = key;
+    this.loader = loader;
+    this.enabled = enabled;
+    this.revalidate = this.revalidate.bind(this);
+    this.retry = this.retry.bind(this);
+  }
+  load(options) {
+    // Capture the function before the cache schedules its Promise microtask.
+    return cache.load(this.key, this.loader, {
+      ...options,
+      keepError: FAILURE_STANDS_MS,
+    });
+  }
+  revalidate() {
+    if (!this.enabled) return Promise.resolve(undefined);
+    return this.load({ force: true });
+  }
+  retry() {
+    return this.revalidate().catch(() => {});
+  }
+}
+function useRead(key, loader, enabled) {
   const bootstrap = useResourceBootstrap();
-  const loaderRef = useRef({ key, loader });
-  // Only committed renders may replace a key's loader. An old subscription or
-  // callback must never store the next route's response under its previous key.
+  const read = useMemo(
+    () => new ResourceRead(key, loader, enabled),
+    [key, enabled],
+  );
+  // Only committed renders may replace a key's loader.
   useEffect(() => {
-    loaderRef.current = { key, loader };
-  }, [key, loader]);
+    read.loader = loader;
+  }, [read, loader]);
   const store = useMemo(() => {
     const seededValue = resolveBootstrapResource(bootstrap, key);
     const updatedAt = bootstrap?.resourceTimes?.[key] ?? bootstrap?.createdAt;
@@ -137,6 +177,8 @@ export function useResource(key, loader, enabled = true) {
             refreshing: false,
           }
         : null;
+    // Hydrated as its HTML was made, then as if the page had brought nothing.
+    const kept = seeded && !outOfDate(bootstrap, key);
     let committed = false;
     return {
       getSnapshot() {
@@ -145,7 +187,7 @@ export function useResource(key, loader, enabled = true) {
         // cache entry. Once subscribed, the cache owns pending/error states as
         // well as values; a seed must never hide a live refresh or publication.
         if (committed) return cache.peek(key) || unavailable;
-        return seeded
+        return kept
           ? cache.peekSince(key, updatedAt) || seeded
           : cache.peek(key) || unavailable;
       },
@@ -154,21 +196,7 @@ export function useResource(key, loader, enabled = true) {
       getServerSnapshot: () => (enabled ? seeded || unavailable : unavailable),
       subscribe(listener) {
         if (!enabled) return () => {};
-        if (seeded) {
-          cache.seed(key, seeded.value, { updatedAt });
-          acceptMediaPayload(
-            key === "manifest" ? "/api/dashboard/manifest" : "",
-            seeded.value,
-          );
-        }
-        if (key.startsWith("season:") && key.endsWith(":full"))
-          for (const old of cache.keys())
-            if (
-              old.startsWith("season:") &&
-              old.endsWith(":full") &&
-              old !== key
-            )
-              cache.forget(old);
+        if (kept) cache.seed(key, seeded.value, { updatedAt });
         if (key.startsWith("compact-cohort:")) {
           const others = [...cache.keys()].filter(
             (old) => old.startsWith("compact-cohort:") && old !== key,
@@ -190,37 +218,87 @@ export function useResource(key, loader, enabled = true) {
     store.getSnapshot,
     store.getServerSnapshot,
   );
-  const revalidate = useCallback(() => {
-    if (!enabled) return Promise.resolve(undefined);
-    const read =
-      loaderRef.current.key === key ? loaderRef.current.loader : loader;
-    // Capture the function before the cache schedules its Promise microtask.
-    return cache.load(key, read, {
-      force: true,
-      keepError: FAILURE_STANDS_MS,
-    });
-  }, [key, enabled]);
-  const retry = useCallback(() => revalidate().catch(() => {}), [revalidate]);
+  const { retry, revalidate } = read;
   useEffect(() => {
     if (!enabled) return;
-    const refreshIfStale = () => {
+    let reconnect;
+    const refreshIfStale = (event) => {
+      // A hidden tab waits for visibility. Remember only the failed snapshot,
+      // so a later failure cannot use an earlier connection event.
+      if (event?.type === "online") {
+        const state = cache.peek(key);
+        reconnect = state?.error ? state : undefined;
+      }
       if (document.visibilityState === "hidden") return;
-      const read =
-        loaderRef.current.key === key ? loaderRef.current.loader : loader;
-      cache.load(key, read, { keepError: FAILURE_STANDS_MS }).catch(() => {});
+      read.load(reconnect && { reconnect }).catch(() => {});
+      reconnect = undefined;
+    };
+    const reread = (test) => {
+      if (test(key)) void retry();
     };
     refreshIfStale();
+    onScreen.add(reread);
     window.addEventListener("focus", refreshIfStale);
+    // What failed while the browser was offline comes back with the connection, without a tap.
+    window.addEventListener("online", refreshIfStale);
     document.addEventListener("visibilitychange", refreshIfStale);
     return () => {
+      onScreen.delete(reread);
       window.removeEventListener("focus", refreshIfStale);
+      window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled]);
+  }, [key, enabled, retry]);
   return {
     ...result,
     retry,
     revalidate,
+  };
+}
+/** A newer publication's read that failed is asked again after this, as the season's rows (FootballContext.jsx). */
+const AGAIN_MS = 60_000;
+/**
+ * A shared read. `publication`: the one its key names, if it names one. What the publication before gave then stays on
+ * screen until the newer answer is there, as useCompactRead does: one comes every five minutes while matches are collected
+ * and seldom changes what a page shows, whose blocks went grey, then came back the same. Another player, season or
+ * competition is another key once the publication is left out: it starts from nothing. So does a publication the link asks
+ * for (`?v=`): its own answer or none. `whileOff`: what is shown stays too while `enabled` is false, for a block that asks
+ * once it is near the screen. docs/audits/2026-12-27/FAILURE_MODES_PLAYER_KEPT.md
+ */
+export function useResource(
+  key,
+  loader,
+  enabled = true,
+  { publication = "", whileOff = false } = {},
+) {
+  const read = useRead(key, loader, enabled);
+  const subject = publication ? key.split(publication).join("") : null;
+  const shown = useRef(null);
+  const has = enabled && read.value !== undefined;
+  useEffect(() => {
+    if (has && subject) shown.current = { subject, value: read.value };
+  }, [has, read.value, subject]);
+  const kept =
+    Boolean(subject) &&
+    (enabled || whileOff) &&
+    !has &&
+    shown.current?.subject === subject &&
+    !isExplicitPublication(publication);
+  const failed = Boolean(kept && read.error);
+  const { retry } = read;
+  useEffect(() => {
+    if (!failed) return undefined;
+    const timer = setTimeout(retry, AGAIN_MS);
+    return () => clearTimeout(timer);
+  }, [failed, retry]);
+  if (!kept) return read;
+  return {
+    ...read,
+    value: shown.current.value,
+    loading: false,
+    refreshing: enabled && read.loading,
+    refreshError: read.error,
+    error: undefined,
   };
 }
 export function download(name, body, type = "application/json") {

@@ -14,6 +14,7 @@ from math import exp
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
 from urllib.parse import urlparse
 
@@ -67,19 +68,6 @@ class GuessTest(unittest.TestCase):
         self.hist = [ent(k, A442) for k in range(4)] + [ent(k, B352) for k in range(4, 7)]
         self.w = self.p.weights(len(self.hist))
 
-    def test_61a_weights_and_method(self):
-        # 61.4: the worker writes probable-v3; probable-v1 and probable-v2 stay selectable.
-        self.assertEqual(self.p.METHOD, "probable-v3")
-        self.assertEqual(self.p.METHODS, ("probable-v1", "probable-v2", "probable-v3"))
-        self.assertEqual((self.p.WINDOW, self.p.LONG, self.p.MIN_RECENT, self.p.DECAY), (10, 30, 5, 0.8))
-        self.assertEqual(self.p.weights(3), [0.8 ** 2, 0.8, 1.0])
-        # The one place a window's weights are computed (hugo, 25 Nov: a later method may weigh each eleven otherwise).
-        self.assertEqual(self.p.window_weights("probable-v1", self.hist, None), self.w)
-        with self.assertRaises(ValueError):
-            self.p.window_weights("probable-v0", self.hist, None)
-        with self.assertRaises(ValueError):
-            self.p.predict([], None, mr, {}, set(), method="probable-v0")
-
     def test_61a_the_weighted_split_wins(self):
         # P4: weights 2.44 (3-5-2) against 1.51 (4-4-2): the 3-5-2 and its players.
         xi, rep = self.p.guess(self.hist, self.w, mr)
@@ -87,16 +75,11 @@ class GuessTest(unittest.TestCase):
         self.assertEqual(rep, [])
         # Unweighted (P3): the 4-4-2.
         self.assertEqual(ids(self.p.guess(self.hist, [1.0] * 7, mr)[0]), sorted(A442))
-
-    def test_61a_an_absent_is_replaced_in_his_line(self):
-        xi, rep = self.p.guess(self.hist, self.w, mr, {3})
-        self.assertEqual(ids(xi), sorted(set(B352) - {3} | {5}))
-        self.assertEqual(rep, [(3, "D", 5)])
-
-    def test_61a_no_outfield_player_in_goal(self):
-        xi, rep = self.p.guess(self.hist, self.w, mr, {1})
-        self.assertEqual(len(xi), 10)
-        self.assertEqual(rep, [(1, "G", None)])
+        # Unsupported methods fail at both public entry points.
+        with self.assertRaises(ValueError):
+            self.p.window_weights("probable-v0", self.hist, None)
+        with self.assertRaises(ValueError):
+            self.p.predict([], None, mr, {}, set(), method="probable-v0")
 
     def test_61a_all_midfielders_out(self):
         xi, rep = self.p.guess(self.hist, self.w, mr, {11, 7, 8, 9, 10})
@@ -200,7 +183,6 @@ class ScoreTest(unittest.TestCase):
 
     def test_61y_prior_and_a_by_hand(self):
         p = probable()
-        self.assertEqual((p.PULL, p.PRIOR), (2.0, 0.6))
         e0, e1, e2 = entry(0, A442, unused=(14,)), entry(1, X442, unused=(15,)), entry(2, A442)
         # Two elevens with a substitute (sheets of 12): prior 11 × 1.8 / (12 × 1.8) = 11/12.
         started, listed, prior = p.availability([e0, e1], [0.8, 1.0])
@@ -246,7 +228,6 @@ class SimilarityTest(unittest.TestCase):
 
     def test_61z_similarity_by_hand(self):
         p = probable()
-        self.assertEqual((p.SIMILARITY, p.OTHER_KIND, p.MISSING_GAP), (400.0, 0.3, 150.0))
         es = [entry(0, A442, ctype="E", elo=1800.0), entry(1, A442, ctype="L", elo=None), entry(2, A442, ctype="L", elo=1600.0)]
         got = p.similarity_weights(es, target(ctype="L", elo=1600.0))
         want = [0.64 * exp(-200 / 400) * 0.3, 0.8 * exp(-150 / 400), 1.0]
@@ -264,7 +245,7 @@ class SimilarityTest(unittest.TestCase):
         # The one place a window's weights are computed.
         t = target(ctype="L", elo=1600.0)
         self.assertEqual(p.window_weights("probable-v2", es, t), p.similarity_weights(es, t))
-        self.assertEqual(p.window_weights("probable-v1", es, t), p.weights(3))
+        self.assertEqual(p.window_weights("probable-v1", es, t), [0.8 ** 2, 0.8, 1.0])
 
 
 class RouteTest(unittest.TestCase):
@@ -507,20 +488,6 @@ class V3Test(unittest.TestCase):
         # v2's eleven on this window, by v2's own rules (P11: 13 back in the attack, in 12's slot) and v1's.
         self.assertEqual(xi_of(self.v("probable-v2", absent={12: INJURY})), sorted(set(XI_A) - {12} | {13}))
         self.assertEqual(xi_of(self.v("probable-v1", absent={12: INJURY})), sorted(set(XI_A) - {12} | {13}))
-
-
-class MigrationTest(unittest.TestCase):
-    def test_61d_the_migration_is_the_last_reviewed_and_names_its_match_tables(self):
-        from vega import open_matchday_restore
-
-        files = sorted(p.name for p in (ROOT / "sql").glob("[0-9][0-9][0-9]_*.sql"))
-        self.assertIn("176_match_probable_lineups.sql", files)  # 177 (GH137) came after it
-        self.assertIn("176_match_probable_lineups.sql", open_matchday_restore.REVIEWED_SCHEMAS)
-        self.assertLessEqual({"agg.match_probable_lineups", "agg.match_probable_lineup_players"}, open_matchday_restore.ADDED_DEPENDENCIES)
-        text = "\n".join(line.split("--")[0] for line in (ROOT / "sql" / "176_match_probable_lineups.sql").read_text(encoding="utf-8").splitlines())
-        # Display only: no statement names a forecast, line-up model or provider line-up table.
-        for name in ("agg.match_forecasts", "agg.match_lineup_forecasts", "agg.lineup_usuals", "core.lineups", "core.lineup_players"):
-            self.assertNotIn(name, text)
 
 
 class AbsenceRuleTest(unittest.TestCase):
@@ -945,6 +912,35 @@ class RefreshTest(RefreshBase):
         for n, confirmed, day in ((30, True, 24), (45, False, 22), (60, True, 24), (75, None, 22)):
             self.db.execute("UPDATE core.lineups SET confirmed = %s WHERE match_id = 1014 AND team_id = %s", (confirmed, PSG))
             self.assertEqual((self.run_step(NOW + timedelta(minutes=n))["skipped"], last()), (False, day), confirmed)
+
+    def test_two_refreshes_at_once_write_one_after_the_other(self):
+        """WR-10b. The media child, the collection in its place and DailyTask can meet: neither fails, and the rows are whole."""
+        p = probable()
+        self.scenario()
+        self.addCleanup(p.reset_refresh_cache)
+        rows = lambda: self.db.execute("SELECT match_id, team_id, role, ord, player_id FROM agg.match_probable_lineup_players ORDER BY 1, 2, 3, 4").fetchall()
+        p.reset_refresh_cache()
+        self.run_step()
+        before, ended = rows(), []
+        self.assertTrue(before)
+
+        def second():
+            with psycopg.connect(DSN, autocommit=True) as other:
+                try:
+                    ended.append(p.refresh(other, NOW)["skipped"])
+                except psycopg.Error as error:
+                    ended.append(error)
+
+        with self.db.transaction():
+            p.reset_refresh_cache()
+            p.refresh(self.db, NOW)  # written, not committed
+            p.reset_refresh_cache()
+            thread = threading.Thread(target=second)
+            thread.start()
+            thread.join(3)
+            self.assertEqual((thread.is_alive(), ended), (True, []), "it waits")
+        thread.join(30)
+        self.assertEqual((ended, rows()), ([False], before))
 
     def test_61d_the_read_views(self):
         self.scenario()

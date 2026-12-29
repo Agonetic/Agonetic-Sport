@@ -291,6 +291,9 @@ Resources:
             - {Name: V2_SECRETS_REVISION, Value: !Ref SecretsRevision}
             - {Name: VEGA_EMF_METRICS, Value: 'alerts'}
             - {Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}
+            # The bookmakers' odds on a match's card (vega/sources/odds.py). WorkerTask says the same: it launches this task
+            # when a reading is due, and one that this task would not make would launch it again and again.
+            - {Name: V2_ODDS_SHOWN, Value: 'true'}
           Secrets:
             - {Name: V2_DATABASE_URL, ValueFrom: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CollectUrlParameter}'}
             - {Name: V2_CALC_DATABASE_URL, ValueFrom: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CalcUrlParameter}'}
@@ -337,7 +340,18 @@ Resources:
           Essential: true
           # Heavy daily pass dispatches on demand to DailyTask (--side-work ecs); aggregate calculator (#159),
           # media mirror (--side-work media), and Transfermarkt reader run in child processes; probable lineups stay local.
-          Command: [--lanes, 'score,details,reference', --side-work, ecs, --calc-work, process, --transfermarkt, process]
+          # The data of matches is read ahead, one call every 0.125 s at most: 480 a minute, of the 2,400 the provider's plan
+          # allows (600 on its free one), the live feed having an allowance of its own. 0 brings back one call at a time, as
+          # does --read-ahead off without a Deploy (README.md).
+          Command: [--ahead-interval, '0.125', --lanes, 'score,details,reference', --side-work, ecs, --calc-work, process, --transfermarkt, process]
+          # « It has started » (vega/startup.py), so that a Deploy knows it sooner than by waiting: false only while the
+          # process says that it is starting, 170 s at most. Never a judgement on a worker at work, which ECS would stop.
+          HealthCheck:
+            Command: [CMD, grep, -qvx, vega-starting, /proc/1/comm]
+            StartPeriod: 300
+            Interval: 15
+            Timeout: 10
+            Retries: 10
           StopTimeout: 60
           ReadonlyRootFilesystem: true
           Environment:
@@ -345,6 +359,8 @@ Resources:
             - {Name: V2_SECRETS_REVISION, Value: !Ref SecretsRevision}
             - {Name: VEGA_EMF_METRICS, Value: 'alerts'}
             - {Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}
+            # The same value as DailyTask, which makes the reading.
+            - {Name: V2_ODDS_SHOWN, Value: 'true'}
             # Season lists and match reports asked of Transfermarkt in an hour, 0 to stop (panna/FAILURE_MODES.md PN-184, PN-199).
             - {Name: V2_TM_REPORTS_PER_HOUR, Value: '100'}
             - {Name: VEGA_DAILY_CLUSTER, Value: !Ref Cluster}

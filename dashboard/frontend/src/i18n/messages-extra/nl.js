@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "G",
   "follow.lossShort": "V",
   "onboarding.pillar1Title": "Wedstrijden & kansen",
-  "onboarding.pillar1Text":
-    "xG per schot, opstellingen, passnetwerken en prognoses voor 77+ competities.",
+  "onboarding.pillar1Text": "xG per schot, opstellingen en prognoses.",
   "onboarding.pillar2Title": "Spelers & Agonetic Score",
   "onboarding.pillar2Text":
-    "Percentielen per rol, Ballon d’Or-race, vergelijkingen en vergelijkbare profielen.",
+    "Percentielen per rol, Ballon d’Or-race en vergelijkingen.",
   "onboarding.pillar3Title": "Afgestemd op jouw favorieten",
   "onboarding.pillar3Text":
     "Jouw clubs, spelers en competities verschijnen overal automatisch bovenaan, gesynchroniseerd met je account.",
@@ -122,10 +121,8 @@ export default {
     "Deze link is ongeldig of verlopen. Vraag een nieuwe aan.",
   "account.save": "Opslaan",
   "account.exportFailed": "Exporteren mislukt. Probeer het opnieuw.",
-  "account.deleteConfirmPrompt":
-    "Typ {word} om het account en de voorkeuren te verwijderen",
+  "account.deleteConfirmPrompt": "Typ {word} om te bevestigen",
   "account.deletePermanent": "Definitief verwijderen",
-  "account.erased": "Je account is verwijderd.",
   "account.showMore_one": "Toon nog 1",
   "account.showMore_other": "Toon {count} meer",
   "account.sync.failed": "Synchronisatie mislukt",
@@ -243,11 +240,11 @@ export default {
     "Je houdt toegang tot {date}, daarna wordt er niets meer afgeschreven.",
   "account.billing.banner.canceling.copy":
     "Je houdt toegang tot het einde van de betaalde periode.",
-  "account.billing.banner.past_due.title": "Betaling geweigerd",
+  "account.billing.banner.past_due.title": "Betaling in afwachting",
   "account.billing.banner.past_due.copy":
-    "Werk je kaart bij via ‘Mijn abonnement beheren’ om je abonnement te houden.",
+    "Vraagt je bank om bevestiging? Volg dan de instructies in de e-mail van Stripe. Controleer anders je kaart via ‘Mijn abonnement beheren’.",
   "account.billing.banner.past_due.copyWithDate":
-    "Werk je kaart bij via ‘Mijn abonnement beheren’ om je abonnement te houden.",
+    "Vraagt je bank om bevestiging? Volg dan de instructies in de e-mail van Stripe. Controleer anders je kaart via ‘Mijn abonnement beheren’.",
   "account.billing.ended": "Je abonnement is geëindigd op {date}.",
   "account.billing.status.free": "Gratis",
   "account.billing.status.active": "Actief",
@@ -269,7 +266,7 @@ export default {
   "account.notif.receiveMatchNoTeams":
     "Niets. Volg een club om deze meldingen te ontvangen.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "Push staat aan maar is uitgeschakeld op dit apparaat. Zet push hierboven aan of schakel e-mail in.",
+    "Push staat aan maar is uitgeschakeld op dit apparaat. Zet push hier aan of schakel e-mail in.",
   "account.ai.comingSoon": "Binnenkort",
   "account.ai.connectAction": "Koppelen",
   "account.fantasy.syncedSummary":
@@ -392,9 +389,10 @@ export default {
     "Gemiddelde basiself / ronde",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "Goal (K +10 · V +6 · M +5 · A +4)",
+  "fantasyClub.criteria.laligaGoal": "Goal (K/V +6 · M +5 · A +4)",
   "fantasyClub.criteria.assist": "Assist (+3)",
   "fantasyClub.criteria.saves3": "3 reddingen (+1)",
-  "fantasyClub.criteria.gradeBonus": "Cijferbonus (+1 tot +3)",
+  "fantasyClub.criteria.gradeBonus": "Cijferbonus ≥ 6,7 (+0,4 tot +2,2)",
   "fantasyClub.criteria.captain2x": "Aanvoerder ×2",
   "fantasyClub.criteria.mpgGrade": "Cijfer /10 (5.0 basis · MPG-goal ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Echte goal = +1 MPG-goal",

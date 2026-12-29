@@ -9,36 +9,41 @@ import {
   newer,
   peekLiveConfig,
   peekLiveScores,
+  readLive,
   readLiveScores,
   subscribeLive,
 } from "../services/live-client.js";
 
 const REFRESH_MS = 30_000;
-const MAX_WS_SUBS = 40;
+// AppSync takes 200 subscriptions per connection, and the page's other readers share it. Up to 108 matches were in
+// their live window at once on 31 October 2026.
+const MAX_WS_SUBS = 150;
 
 const visible = () =>
   typeof document === "undefined" || document.visibilityState !== "hidden";
+
+const keyOf = (ids) =>
+  [...new Set(ids)]
+    .filter((id) => typeof id === "string" && id)
+    .sort()
+    .join(",");
 
 /**
  * Shared batch live scores for scoreboard/list views (`/matchs`, `MatchNav`):
  * fetches GET /live/scores once every 30 s (NEVER calling GET /live/matches/{id}, so
  * scoreboard pages never falsely stamp detail viewer demand) and multiplexes WebSocket
- * score deltas for active IDs over the single shared AppSync connection.
+ * score deltas for active IDs over the single shared AppSync connection. Past MAX_WS_SUBS, the first of `ids` are
+ * followed by the socket; the others, like a match whose subscription AppSync refuses, by the read every 30 s.
+ *
+ * `eventIds`, some of `ids`: matches whose `events` the caller shows. Those, and only those, are read once by
+ * GET /live/matches/{id} when they begin; the socket keeps them up to date, and a missed revision has them read again.
  */
-export default function useLiveScores(ids, enabled = true) {
-  const key = useMemo(() => {
-    const clean = [];
-    const seen = new Set();
-    for (const id of ids || []) {
-      if (typeof id === "string" && id && !seen.has(id)) {
-        seen.add(id);
-        clean.push(id);
-      }
-    }
-    clean.sort();
-    return clean.join(",");
-  }, [ids]);
+export default function useLiveScores(ids, enabled = true, eventIds = null) {
+  const key = useMemo(() => keyOf(ids), [ids]);
+  const eventKey = useMemo(() => keyOf(eventIds), [eventIds]);
   const idList = useMemo(() => (key ? key.split(",") : []), [key]);
+  const orderRef = useRef(ids);
+  orderRef.current = ids;
   const wanted = Boolean(enabled && idList.length > 0);
   const initialConfig =
     wanted && typeof peekLiveConfig === "function" ? peekLiveConfig() : null;
@@ -121,6 +126,8 @@ export default function useLiveScores(ids, enabled = true) {
     let loadSeq = 0;
     let scoresUnavailable = false;
     const watched = new Set(idList);
+    const withEvents = new Set(eventKey ? eventKey.split(",") : []);
+    const reading = new Set();
     const handoffTargets = new Map();
 
     // P2-1: prune entries for matches no longer in the watched set immediately.
@@ -133,6 +140,14 @@ export default function useLiveScores(ids, enabled = true) {
     if (hadExtra) {
       currentRef.current = pruned;
       setScores(pruned);
+    }
+    // The scores already read in this page (its inline script's, services/live-first.js), until this hook's own read.
+    if (!Object.keys(pruned).length) {
+      const warm = peekLiveScores(idList, { origin: config.origin });
+      if (Object.keys(warm).length) {
+        currentRef.current = warm;
+        setScores(warm);
+      }
     }
 
     const sameEntry = (a, b) =>
@@ -175,6 +190,13 @@ export default function useLiveScores(ids, enabled = true) {
         } else {
           next[id] =
             !prev || generationReset || newer(prev, incoming) ? incoming : prev;
+          // A score has no events: those held stay. `eventsAt`: the revision up to which they are whole.
+          if (withEvents.has(id) && prev?.events && !next[id].events)
+            next[id] = {
+              ...next[id],
+              events: prev.events,
+              eventsAt: prev.eventsAt,
+            };
         }
       }
       const prevKeys = Object.keys(prevMap);
@@ -205,6 +227,33 @@ export default function useLiveScores(ids, enabled = true) {
       }
     };
 
+    const readEvents = () => {
+      for (const id of withEvents) {
+        const held = currentRef.current[id];
+        if (
+          !held ||
+          held.status === "scheduled" ||
+          held.eventsAt === held.revision ||
+          reading.has(id)
+        )
+          continue;
+        reading.add(id);
+        readLive(id, { config, signal: controller?.signal })
+          .then((body) => {
+            const current = currentRef.current[id];
+            // An answer older than the score held (2 s at the edge) is asked again at the next turn.
+            if (!alive || !current || !body || !newer(current, body)) return;
+            currentRef.current = {
+              ...currentRef.current,
+              [id]: { ...body, eventsAt: body.revision },
+            };
+            setScores(currentRef.current);
+          })
+          .catch(() => {})
+          .finally(() => reading.delete(id));
+      }
+    };
+
     const load = (force = false) => {
       const seq = ++loadSeq;
       const signal = controller?.signal;
@@ -217,6 +266,7 @@ export default function useLiveScores(ids, enabled = true) {
           }
           scoresUnavailable = false;
           mergeBatch(batch);
+          readEvents();
         })
         .catch(() => {});
     };
@@ -242,6 +292,8 @@ export default function useLiveScores(ids, enabled = true) {
       }
       const updated = applyLive(prev, message);
       if (updated !== prev) {
+        if (prev.eventsAt === prev.revision)
+          updated.eventsAt = updated.revision;
         const next = { ...currentRef.current, [message.match]: updated };
         currentRef.current = next;
         setScores(next);
@@ -273,7 +325,11 @@ export default function useLiveScores(ids, enabled = true) {
         scoresUnavailable = false;
         load(true);
       }, REFRESH_MS);
-      const subIds = idList.slice(0, MAX_WS_SUBS);
+      const order = (orderRef.current || []).filter((id) => watched.has(id));
+      const subIds = [...new Set([...withEvents, ...order])].slice(
+        0,
+        MAX_WS_SUBS,
+      );
       let reconnectPending = false;
       unsubs = subIds.map((id) =>
         subscribeLive(id, onMessage, {
@@ -319,7 +375,7 @@ export default function useLiveScores(ids, enabled = true) {
       if (typeof document !== "undefined")
         document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [active, config, key, idList]);
+  }, [active, config, key, idList, eventKey]);
 
   return active ? scores : {};
 }

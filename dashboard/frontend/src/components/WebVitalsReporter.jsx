@@ -1,7 +1,7 @@
 "use client";
 // Zero-dependency native Core Web Vitals reporter (OPT-5F).
 // Samples 10% of sessions, observes LCP, CLS, INP, FCP, and TTFB via PerformanceObserver,
-// and flushes one compact same-origin beacon to /api/vitals on page hide (skipped in ?acceptance=1).
+// and flushes one compact same-origin beacon to /api/vitals on page hide.
 import { useEffect } from "react";
 
 export const VITALS_SAMPLE_RATE = 0.1;
@@ -14,9 +14,6 @@ export default function WebVitalsReporter() {
       typeof navigator === "undefined" ||
       typeof navigator.sendBeacon !== "function"
     ) {
-      return undefined;
-    }
-    if (new URLSearchParams(window.location.search).get("acceptance") === "1") {
       return undefined;
     }
     if (Math.random() >= VITALS_SAMPLE_RATE) {

@@ -128,6 +128,27 @@ export function mergeFirstSignIn(
   }
 }
 
+/** `now`'s lists, views and indices added to `before`: nothing of it goes, no other choice changes. */
+export function withAdditions(before, now) {
+  const both = (key, combine) =>
+    unite(before[key], now[key], byId, combine, LIMITS[key]);
+  return validateContract({
+    ...before,
+    lists: both("lists", (was, is) => ({
+      ...was,
+      entries: unite(
+        was.entries,
+        is.entries,
+        entryKey,
+        undefined,
+        LIMITS.entries,
+      ),
+    })),
+    views: both("views"),
+    templates: both("templates"),
+  });
+}
+
 /** The three-way merge of one collection: the remote's order, then this browser's additions. */
 function mergeSet(base, local, remote, keyOf, combine) {
   const b = new Map(base.map((item) => [keyOf(item), item]));

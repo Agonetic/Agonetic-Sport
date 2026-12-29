@@ -1,7 +1,7 @@
 """Stateful stand-ins of the tools infra/aws/deploy.sh calls, for its end-to-end tests (test_deploy_flow.py,
 test_account_deploy.py; FAILURE_MODES_OPTIMISATIONS.md GH157/GH158).
 
-One program, run under the names `aws`, `docker`, `python3`, `node` and `npm` (bin/<name> wrappers made by
+Stand-ins run under the names `aws`, `docker`, `python3`, `node` and `npm` (bin/<name> wrappers made by
 `install`). Everything it knows and changes is one JSON state file (FAKE_STATE); every call is appended to FAKE_LOG.
 
 - aws: CloudFormation stacks (status, parameters and the template's parameter keys, outputs; `deploy` keeps a previous
@@ -23,7 +23,10 @@ every call holds a lock on it; `faults.pause` ({run, call, stack?, when_stack?})
 GITHUB_RUN_ID) at one call, before the call does anything, until <FAKE_STATE>.resume exists, as a stopped process would.
 CloudFormation: `faults.in_progress` ({stack: n}) shows a stack UPDATE_IN_PROGRESS to its next n status reads and refuses
 a change meanwhile; a stack REVIEW_IN_PROGRESS (a creating change set never executed) is created anew by `deploy`;
-`faults.deploy` "applied-lost" applies a change then loses the answer (exit 255, no error code), once. The worker stack
+`faults.deploy` "applied-lost" applies a change then loses the answer (exit 255, no error code), once. `deploy
+--no-execute-changeset` keeps the change set (`changesets`) and prints its ARN; `execute-change-set` applies it, and one
+that fails leaves the stack rolled back (its status); `faults.updating_until` ({stack: other}) shows a stack
+UPDATE_IN_PROGRESS after its execution until the other's change set is made, 3000 reads at most. The worker stack
 registers a task definition revision of vega-v2-migrate for each image its tasks take (`taskdefs`, its output
 MigrationTaskDefinition). ECS one-off tasks: RunTask's answer `[tasks[0].taskArn, failures[0].reason]`; `faults.runtask`
 (consumed in order, one per request): "refused" (no task, a failure), "lost" (the task created, the answer lost),
@@ -34,7 +37,7 @@ logs AWS_MAX_ATTEMPTS when its environment sets it. `faults.fresh_missing` (n): 
 created is not visible to DescribeTasks and ListTasks for its next n reads (MISSING); a task definition by revision runs
 that revision's image; `startedBy` and `clientToken` are kept (a
 request repeated with one token returns its task); `faults.migrate_running` ({"full"|"online": rounds}) keeps a migrate
-task RUNNING for that many rounds of the waiter; `faults.list_lag` (n) answers the next n ListTasks by token empty, as
+task RUNNING for that many looks at it; `faults.deprovisioning` shows an ended task DEPROVISIONING, never STOPPED; `faults.list_lag` (n) answers the next n ListTasks by token empty, as
 an eventually consistent list; a task marked `missing` answers MISSING; `overlaps` records a migrate task started while
 another ran; no worker stack, no cluster. SSM keeps each region's parameters apart (`<region>:<name>` outside the
 default region) and deletes. `faults.build_fail`: the image build fails. `faults.no_machine_identity`: the machine has
@@ -48,7 +51,6 @@ removes it (`containers`). `update-stack` of the worker stack gives its task def
 revisions, as `deploy` does; `faults["update-stack"]` "applied-lost" applies a change then loses the answer, once.
 """
 import atexit
-import fcntl
 import hashlib
 import io
 import json
@@ -66,6 +68,9 @@ import tarfile
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit, urlunsplit
+
+from deploy_programs import PROGRAMS, invoke, load, log
 
 HERE = Path(__file__).resolve()
 NAMES = ("aws", "docker", "python3", "node", "npm", "gh")
@@ -350,9 +355,7 @@ class _DaemonHandler(socketserver.BaseRequestHandler):
                 os.environ.clear()
                 os.environ.update(env)
                 sys.stdout, sys.stderr = out_stream, err_stream
-                with open(os.environ["FAKE_STATE"] + ".lock", "a") as held:
-                    fcntl.flock(held, fcntl.LOCK_EX)
-                    {"aws": aws, "docker": docker, "python3": python3, "node": node, "npm": npm, "gh": gh}[tool](argv)
+                invoke(TOOLS[tool], argv)
             except _Hang as h:
                 hang_for = h.seconds
             except SystemExit as e:
@@ -458,7 +461,7 @@ def install(bin_dir, python=sys.executable):
     _, shim = _ensure_daemon(python)
     for name in NAMES:
         path = bin_dir / name
-        if shim is not None and name not in ("python3", "node"):
+        if shim is not None and name not in PROGRAMS:
             if path.exists():
                 path.unlink()
             try:
@@ -466,9 +469,10 @@ def install(bin_dir, python=sys.executable):
             except OSError:
                 shutil.copy2(shim, path)
         else:
+            module = "deploy_programs" if name in PROGRAMS else "deploy_fakes"
             path.write_text(
                 f"#!{python}\nimport sys\nsys.path.insert(0, {str(HERE.parent)!r})\n"
-                f"import deploy_fakes\ndeploy_fakes.cli({name!r})\n"
+                f"import {module}\n{module}.cli({name!r})\n"
             )
             path.chmod(0o755)
     return bin_dir
@@ -476,20 +480,11 @@ def install(bin_dir, python=sys.executable):
 
 # --- the state --------------------------------------------------------------------------------------------------------
 
-def load():
-    return json.loads(Path(os.environ["FAKE_STATE"]).read_text())
-
-
 def save(state):
     path = Path(os.environ["FAKE_STATE"])
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1))
     tmp.replace(path)
-
-
-def log(tool, argv, **extra):
-    with open(os.environ["FAKE_LOG"], "a") as f:
-        f.write(json.dumps({"tool": tool, "argv": argv, **extra}) + "\n")
 
 
 def fail(code, operation, message, exit_code=254):
@@ -657,6 +652,17 @@ def aws(argv):
             if stack is None:
                 fail("ValidationError", "DescribeStacks", f"Stack with id {name} does not exist")
             if query == "Stacks[0].StackStatus":
+                waits = state.get("updating", {}).get(name)
+                if waits:
+                    waits["reads"] += 1
+                    if waits["reads"] >= 3000 or waits["other"] in state.get("changed_after", []):
+                        del state["updating"][name]
+                    else:
+                        save(state)
+                        log("cfn-status", [name], status="UPDATE_IN_PROGRESS")
+                        print("UPDATE_IN_PROGRESS")
+                        return
+                    save(state)
                 rounds = faults.get("in_progress", {}).get(name, 0)
                 if rounds > 0:
                     # An update the dead run submitted, CloudFormation still running it.
@@ -676,13 +682,41 @@ def aws(argv):
             else:
                 fail("FakeError", "DescribeStacks", "unknown query " + query, 99)
             return
+        executing = op == "execute-change-set"
+        if executing:
+            made = state.get("changesets", {}).pop(value(opts, "change-set-name"), None)
+            if made is None:
+                fail("ChangeSetNotFound", "ExecuteChangeSet", f"ChangeSet [{value(opts, 'change-set-name')}] does not exist")
+            if region != made["region"]:
+                fail("ValidationError", "ExecuteChangeSet", f"the change set is in {made['region']}, not {region}")
+            opts, op, name = made["opts"], "deploy", made["name"]
+            stack = stacks.get(name)
         if op == "deploy":
             refuse(f"cloudformation:Deploy:{name}", "CreateChangeSet")
             template = value(opts, "template-file")
             sha = hashlib.sha256(Path(template).read_bytes()).hexdigest()
             if faults.get("in_progress", {}).get(name, 0) > 0:
                 fail("ValidationError", "CreateChangeSet", f"Stack:{name} is in UPDATE_IN_PROGRESS state and can not be updated.")
+            if "no-execute-changeset" in opts and not executing:
+                made = state.setdefault("changesets", {})
+                state["changeset_count"] = state.get("changeset_count", 0) + 1
+                arn = f"arn:aws:cloudformation:{region}:{state['account']}:changeSet/awscli-cloudformation-package-deploy-{state['changeset_count']}/0aa0a000"
+                made[arn] = {"name": name, "opts": opts, "region": region}
+                if state.get("updating"):
+                    state.setdefault("changed_after", []).append(name)
+                save(state)
+                print("\nWaiting for changeset to be created..\nChangeset created successfully. Run the following command to review changes:\n"
+                      f"aws cloudformation describe-change-set --change-set-name {arn}")
+                return
+            if executing and name in faults.get("updating_until", {}):
+                state.setdefault("updating", {})[name] = {"other": faults["updating_until"].pop(name), "reads": 0}
+                save(state)
             fault = faults.get("deploy", {}).get(name)
+            if executing and (fault == "fail" or (fault == "fail-on-new-template" and stack is not None and stack.get("template_sha") != sha)):
+                # Executed, it fails and rolls back: the stack as it was, its status says so.
+                stacks.setdefault(name, {"outputs": {}, "parameters": {}, "region": region})["status"] = "ROLLBACK_COMPLETE" if stack is None else "UPDATE_ROLLBACK_COMPLETE"
+                save(state)
+                return
             if fault == "fail" or (fault == "fail-on-new-template" and stack is not None and stack.get("template_sha") != sha):
                 # The change set fails and rolls back: the stack as it was.
                 fail("ValidationError", "ExecuteChangeSet", f"Failed to create/update the stack {name} (rolled back)", 255)
@@ -915,18 +949,27 @@ def aws(argv):
             refuse("ecs:DescribeTasks", "DescribeTasks")
             arn = value(opts, "tasks")
             task = tasks.get(arn)
-            if query == "[tasks[0].lastStatus,tasks[0].containers[0].exitCode,failures[0].reason]":
+            if query == "[tasks[0].lastStatus,tasks[0].containers[0].exitCode,failures[0].reason,tasks[0].containers[0].lastStatus]":
                 if task is not None and task.get("missing_rounds", 0) > 0:
                     # Just created, not visible yet.
                     task["missing_rounds"] -= 1
                     save(state)
                     log("ecs-missing-fresh", [arn])
-                    print("None\tNone\tMISSING")
+                    print("None\tNone\tMISSING\tNone")
                 elif task is None or task.get("missing"):
-                    print("None\tNone\tMISSING")
+                    print("None\tNone\tMISSING\tNone")
                 else:
-                    stopped = task.get("lastStatus", "STOPPED") == "STOPPED"
-                    print(f"{task.get('lastStatus', 'STOPPED')}\t{task['exit'] if stopped and task['exit'] is not None else 'None'}\tNone")
+                    if task.get("lastStatus") == "RUNNING":
+                        # One look: the task runs on through it while it has rounds left.
+                        task["rounds"] -= 1
+                        if task["rounds"] <= 0:
+                            task["lastStatus"] = "STOPPED"
+                    # `faults.deprovisioning`: the container has ended, ECS still removes the task's network.
+                    status = "DEPROVISIONING" if faults.get("deprovisioning") and task.get("lastStatus", "STOPPED") == "STOPPED" else task.get("lastStatus", "STOPPED")
+                    save(state)
+                    ended = status != "RUNNING"
+                    log("ecs-wait", [arn], result="stopped" if ended else "running", status=status)
+                    print(f"{status}\t{task['exit'] if ended and task['exit'] is not None else 'None'}\tNone\t{'STOPPED' if ended else 'RUNNING'}")
             elif query == "tasks[0].containers[0].exitCode":
                 print("None" if task is None or task["exit"] is None or task.get("lastStatus") == "RUNNING" else task["exit"])
             elif query == "tasks[0].[lastStatus,containers[0].exitCode]":
@@ -1145,9 +1188,54 @@ def migrate(state, image, command):
         param = state["params"].get(f"/vega/v2/password-{role}")
         if param:
             env[f"V2_{role.upper()}_PASSWORD"] = param["Value"]
+    dsn = state["migrate"]["dsn"]
+    # The first replay of these files from this starting point is kept as a template; a later one starts from its copy.
+    # The real command runs either way: on a copy it checks every recorded checksum, applies nothing and sets the logins.
+    template = migrated_template(tree, dsn, command, env) if state["migrate"].get("memo", True) else None
+    memo = "off" if template is None else "hit" if copy_base(dsn, template, into_template=False) else "miss"
     done = subprocess.run([state["python"], "-m", "vega.migrate", *command], cwd=Path(tree) / "backend", env=env,
                           capture_output=True, text=True, timeout=600)
-    return {"exit": done.returncode, "output": done.stdout + done.stderr}
+    if memo == "miss" and done.returncode == 0:
+        copy_base(dsn, template, into_template=True)
+    return {"exit": done.returncode, "output": done.stdout + done.stderr, "memo": memo}
+
+
+def migrated_template(tree, dsn, command, env):
+    """The name of the template a successful migrate of `tree` leaves, from where the base of `dsn` stands now.
+
+    Its key is all that decides the result: the migrating code and every file it applies, the command, the logins given,
+    and what the base records as applied. It begins as the base's own name does, so that the suite drops it with them."""
+    import psycopg
+
+    seen = hashlib.sha256(json.dumps([command, sorted(k for k in env if k.endswith("_PASSWORD"))]).encode())
+    backend = Path(tree) / "backend"
+    for part in ("vega", "sql", "account/sql", "panna/sql"):
+        for path in sorted((backend / part).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                seen.update(f"{path.relative_to(backend)}\0".encode() + hashlib.sha256(path.read_bytes()).digest())
+    with psycopg.connect(dsn, autocommit=True) as db:
+        for table, what in (("ops.schema_migrations", "version, encode(checksum, 'hex')"), ("account_admin.applied", "name, sha256"),
+                            ("panna_admin.applied", "name, sha256")):
+            held = db.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0]
+            seen.update(json.dumps([table, held and db.execute(f"SELECT {what} FROM {table} ORDER BY 1").fetchall()]).encode())
+    name = urlsplit(dsn).path.lstrip("/")
+    return f"{re.sub(r'_s[0-9]+$', '', name)}_smemo_{seen.hexdigest()[:12]}"
+
+
+def copy_base(dsn, template, into_template):
+    """The base of `dsn` made again from `template` (False when there is none yet), or the template made from it."""
+    import psycopg
+
+    name = urlsplit(dsn).path.lstrip("/")
+    with psycopg.connect(urlunsplit(urlsplit(dsn)._replace(path="/postgres")), autocommit=True) as admin:
+        if into_template:
+            admin.execute(f'CREATE DATABASE "{template}" TEMPLATE "{name}"')
+            return True
+        if not admin.execute("SELECT 1 FROM pg_database WHERE datname = %s", (template,)).fetchone():
+            return False
+        admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)')
+        admin.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+        return True
 
 
 # --- docker, python3, node, npm ---------------------------------------------------------------------------------------
@@ -1260,41 +1348,6 @@ def docker(argv):
     sys.exit(99)
 
 
-def python3(argv):
-    log("python3", argv)
-    if argv[:1] == ["infra/aws/package_api.py"] and argv[1:2] not in (["verify"], ["bundle"]):
-        kind = argv[2] if len(argv) > 2 else "api"
-        os.makedirs(argv[1], exist_ok=True)
-        path = os.path.join(argv[1], hashlib.sha256(kind.encode()).hexdigest() + ".zip")
-        open(path, "w").write(kind)
-        print(path)
-        return
-    if argv == ["infra/aws/run_lock.py", "host"] and load().get("faults", {}).get("no_machine_identity"):
-        # A machine with no identity of its own (GH157-af): the real script, its two sources absent.
-        real = os.environ["FAKE_PYTHON_REAL"]
-        os.execv(real, [real, "-c", "import sys; sys.path.insert(0, 'infra/aws'); from pathlib import Path; import run_lock; "
-                        "run_lock.MACHINE_ID = run_lock.IOREG = Path('/nonexistent/vega-machine-identity'); sys.exit(run_lock.main(['host']))"])
-    if argv[:1] and argv[0].startswith("infra/aws/") and argv[0].endswith(".py"):
-        real = os.environ["FAKE_PYTHON_REAL"]
-        os.execv(real, [real, *argv])
-    sys.exit(99)
-
-
-def node(argv):
-    log("node", argv)
-    script = argv[0] if argv else ""
-    # FAKE_NODE_REAL runs step 12's probe for real (GH220-s), FAKE_NODE_VERIFY_REAL step 11b's checks (GH202);
-    # FAKE_NODE_FAIL names a script that fails (exit 1); any other run passed.
-    if script == os.environ.get("FAKE_NODE_FAIL"):
-        print(f"fake node: {script} failed", file=sys.stderr)
-        sys.exit(1)
-    real = {"infra/aws/smoke-favourites.mjs": os.environ.get("FAKE_NODE_REAL"),
-            "infra/aws/verify-deploy.mjs": os.environ.get("FAKE_NODE_VERIFY_REAL")}.get(script)
-    if real:
-        os.execv(real, [real, *argv])
-    sys.exit(0)
-
-
 def npm(argv):
     log("npm", argv)
 
@@ -1311,6 +1364,9 @@ def gh(argv):
     print(status if "--jq" in argv and argv[argv.index("--jq") + 1:][:1] == [".status"] else json.dumps({"status": status}))
 
 
+TOOLS = {"aws": aws, "docker": docker, "npm": npm, "gh": gh, **PROGRAMS}
+
+
 def cli(tool=None):
     tool = tool or globals().get("TOOL") or os.path.basename(sys.argv[0])
     if tool == "aws":
@@ -1322,9 +1378,7 @@ def cli(tool=None):
     # One call at a time in one world (two Deploys may share it); a tool that hands over to a real program releases it
     # then (the lock's descriptor is not inherited).
     try:
-        with open(os.environ["FAKE_STATE"] + ".lock", "a") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            {"aws": aws, "docker": docker, "python3": python3, "node": node, "npm": npm, "gh": gh}[tool](sys.argv[1:])
+        invoke(TOOLS[tool], sys.argv[1:])
     except _Hang as h:
         time.sleep(h.seconds)
 

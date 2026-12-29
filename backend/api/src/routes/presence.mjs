@@ -33,13 +33,16 @@ export function createPresenceRoute(read) {
     const values = [],
       publication = publicationSql(scope, values),
       requested = bindValue(values, matches),
+      requestedRows = matches.length > 1
+        ? `SELECT public_id AS match_key, id AS match_id FROM api.batch_internal_ids('match',${requested}::text[])`
+        : `SELECT k AS match_key,api.internal_id('match',k) match_id FROM unnest(${requested}::text[]) k`,
       actor = bindValue(values, player),
       appearanceScope = idScopeWhere("a", scope, editions, values),
       fence = params.has("generation") ? `AND (SELECT generation FROM publication)=${bindValue(values, params.get("generation"))}` : "";
     const [snapshot] = await read(
       `WITH publication AS MATERIALIZED (${publication}),
        actor AS MATERIALIZED (SELECT api.internal_id('player',${actor}) id),
-       requested AS MATERIALIZED (SELECT k AS match_key,api.internal_id('match',k) match_id FROM unnest(${requested}::text[]) k),
+       requested AS MATERIALIZED (${requestedRows}),
        eligible AS MATERIALIZED (
          SELECT r.match_key,a.season_id,a.match_id,min(a.team_id) team_id FROM requested r
          JOIN api.player_appearances a ON a.match_id=r.match_id AND a.player_id=(SELECT id FROM actor)

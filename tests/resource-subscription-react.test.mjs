@@ -2,24 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import v8 from "node:v8";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createResourceCache } from "../dashboard/frontend/src/services/resource-cache.js";
+import { createPublicApiTransport } from "../dashboard/frontend/src/services/public-api-fetch.js";
 import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
+import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const local = createRequire(path.join(root, "dashboard/package.json"));
 const React = local("react");
 const { renderToStaticMarkup } = local("react-dom/server");
-const babel = local("next/dist/compiled/babel/core");
-const commonjs = local(
-  "next/dist/compiled/babel/plugin-transform-modules-commonjs",
-);
 const h = React.createElement;
 
 function eventTarget() {
@@ -33,7 +32,8 @@ function eventTarget() {
       listeners.get(name)?.delete(listener);
     },
     emit(name) {
-      for (const listener of [...(listeners.get(name) || [])]) listener();
+      for (const listener of [...(listeners.get(name) || [])])
+        listener(new Event(name));
     },
   };
 }
@@ -86,10 +86,8 @@ async function withHook(run, { strict = false } = {}) {
   const { createRoot } = local("react-dom/client");
   const renderer = createRoot(container);
   const Bootstrap = React.createContext(null);
-  const reads = [],
-    renders = [],
-    commits = [],
-    accepted = [];
+  const renders = [],
+    commits = [];
   let cache,
     clock = 1000,
     mounted = true,
@@ -98,12 +96,7 @@ async function withHook(run, { strict = false } = {}) {
     root,
     "dashboard/frontend/src/services/resources.js",
   );
-  const code = babel.transformSync(await fs.readFile(filename, "utf8"), {
-    plugins: [commonjs],
-    babelrc: false,
-    configFile: false,
-    filename,
-  }).code;
+  const code = compileSource(await fs.readFile(filename, "utf8"), filename, { jsx: false });
   const mod = { exports: {} };
   const stubs = {
     react: React,
@@ -116,16 +109,11 @@ async function withHook(run, { strict = false } = {}) {
     "./resource-bootstrap.js": {
       useResourceBootstrap: () => React.useContext(Bootstrap),
     },
-    "./media-registry.js": {
-      acceptMediaPayload: (...args) => accepted.push(args),
-    },
-    "./acceptance-bridge.js": {
-      recordAcceptanceCacheRead: (kind) => reads.push(kind),
-    },
     "./resource-cache.js": {
       createResourceCache: (options) =>
         (cache = createResourceCache({ ...options, now: () => clock })),
     },
+    "./publication-change.js": { isExplicitPublication: () => false },
     "./bootstrap-manifest.js": {
       compactCatalogueSeedKey,
       resolveBootstrapResource,
@@ -182,10 +170,8 @@ async function withHook(run, { strict = false } = {}) {
   try {
     await run({
       cache,
-      reads,
       renders,
       commits,
-      accepted,
       doc,
       view,
       act,
@@ -199,6 +185,7 @@ async function withHook(run, { strict = false } = {}) {
         return act(() => renderer.render(tree(props, bootstrap, publish)));
       },
       useResource: mod.exports.useResource,
+      rereadResources: mod.exports.rereadResources,
       mount: (component) => act(() => renderer.render(h(component))),
       transition(props) {
         return act(() =>
@@ -237,7 +224,7 @@ async function withHook(run, { strict = false } = {}) {
   }
 }
 
-test("React warm mount commits once while retaining the real fresh cache read", async () => {
+test("React warm mount commits once from the fresh cached value", async () => {
   await withHook(async (f) => {
     const value = { marker: "warm" };
     f.cache.seed("A", value);
@@ -250,7 +237,6 @@ test("React warm mount commits once while retaining the real fresh cache read", 
     assert.equal(f.renders.length, 1);
     assert.equal(f.commits.length, 1);
     assert.equal(f.value.value, value);
-    assert.deepEqual(f.reads, ["fresh"]);
   });
 });
 
@@ -271,7 +257,6 @@ test("React A to B to A reads a newer unsubscribed A without an old-value commit
       ["A1", "B1", "A2"],
     );
     assert.equal(f.renders.length, 3);
-    assert.deepEqual(f.reads, ["fresh", "fresh", "fresh"]);
   });
 });
 
@@ -295,7 +280,6 @@ test("publication between React render and subscription wins the consistency che
     assert.equal(f.commits[0].value.marker, "before");
     assert.equal(f.value.value.marker, "after");
     assert.equal(f.cache.peek("A").value.marker, "after");
-    assert.deepEqual(f.reads, ["fresh"]);
   });
 });
 
@@ -331,30 +315,36 @@ test("React retains refresh, error and retry notifications after a warm subscrip
     });
     assert.equal(f.value.value.marker, "after");
     assert.equal(f.value.refreshError, undefined);
-    assert.deepEqual(f.reads, ["fresh", "loader", "loader"]);
   });
 });
 
 test("React ignores an older bootstrap and accepts a newer committed bootstrap", async () => {
   await withHook(async (f) => {
-    const loader = () => {
-      throw Error("must not load");
+    let loads = 0;
+    const loader = () => { loads++; throw Error("must not load"); };
+    const home = "compact:home:generation=43";
+    const oldHome = "compact:home:generation=42";
+    const older = {
+      createdAt: 800,
+      resources: { manifest: { publicationVersion: "42" }, [oldHome]: { marker: "stale" } },
     };
-    f.cache.seed("A", { marker: "cache" }, { updatedAt: 900 });
-    await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 800, resources: { A: { marker: "older" } } } },
-    );
+    f.cache.seed("manifest", { publicationVersion: "43" }, { updatedAt: 900 });
+    f.cache.seed(home, { marker: "current" }, { updatedAt: 900 });
+    await f.render({ resourceKey: "manifest", loader }, { bootstrap: older });
     assert.equal(f.renders.length, 1);
-    assert.equal(f.value.value.marker, "cache");
+    assert.equal(f.value.value.publicationVersion, "43");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "43");
+    await f.render({ resourceKey: home, loader }, { bootstrap: older });
+    assert.equal(f.value.value.marker, "current");
+    assert.equal(f.cache.peek(oldHome), undefined);
     await f.render(
-      { resourceKey: "A", loader },
-      { bootstrap: { createdAt: 1000, resources: { A: { marker: "newer" } } } },
+      { resourceKey: "manifest", loader },
+      { bootstrap: { createdAt: 1000, resources: { manifest: { publicationVersion: "44" } } } },
     );
-    assert.equal(f.value.value.marker, "newer");
-    assert.equal(f.cache.peek("A").value.marker, "newer");
-    assert.ok(f.renders.every((entry) => entry.value.marker !== "older"));
-    assert.equal(f.accepted.length, 2);
+    assert.equal(f.value.value.publicationVersion, "44");
+    assert.equal(f.cache.peek("manifest").value.publicationVersion, "44");
+    assert.ok(f.renders.every((entry) => entry.value.publicationVersion !== "42" && entry.value.marker !== "stale"));
+    assert.equal(loads, 0);
   });
 });
 
@@ -378,8 +368,6 @@ test("server snapshots stay request-specific and never seed or expose the shared
     assert.equal(absent.value, undefined);
     assert.equal(absent.loading, true);
     assert.equal(f.cache.peek("A").value.marker, "other-request");
-    assert.equal(f.accepted.length, 0);
-    assert.deepEqual(f.reads, []);
   });
 });
 
@@ -403,7 +391,6 @@ test("a bootstrap cannot hide or replace a request already pending at subscripti
     assert.equal(calls, 1);
     assert.equal(f.value.loading, true);
     assert.equal(f.value.value, undefined);
-    assert.deepEqual(f.reads, ["loader", "pending"]);
     await f.act(async () => {
       resolve({ marker: "network" });
       await pending;
@@ -474,7 +461,6 @@ test("disabled resources do not subscribe and visibility/focus still refresh sta
     const loader = () => ({ marker: ++calls });
     await f.render({ resourceKey: "A", loader, enabled: false });
     assert.equal(f.cache.peek("A"), undefined);
-    assert.deepEqual(f.reads, []);
     await f.render({ resourceKey: "A", loader });
     assert.equal(f.value.value.marker, 1);
     f.advance(300001);
@@ -487,6 +473,244 @@ test("disabled resources do not subscribe and visibility/focus still refresh sta
     assert.equal(calls, 2);
     await f.render({ resourceKey: "A", loader, enabled: false });
     assert.equal(f.cache.forget("A"), true);
+  });
+});
+
+test("a read that failed while the browser was offline is asked again with the connection, and one that came is not", async () => {
+  await withHook(async (f) => {
+    let asked = 0;
+    const loader = async () => {
+      asked += 1;
+      if (asked === 1) throw Error("offline");
+      return { version: asked };
+    };
+    await f.render({ resourceKey: "O", loader });
+    assert.equal(f.value.error, "offline");
+    f.advance(3000);
+    await f.act(() => f.view.emit("online"));
+    assert.deepEqual([asked, f.value.value?.version, f.value.error], [2, 2, undefined]);
+    await f.act(() => f.view.emit("online"));
+    assert.equal(asked, 2);
+  });
+});
+
+test("LC-13 a quick reconnect recovers a cut GET or body once for all readers", async () => {
+  for (const body of [false, true]) {
+    await withHook(async (f) => {
+      const transport = createPublicApiTransport({
+        patient: true,
+        sleep: async () => {},
+      });
+      const methods = [];
+      let back = false,
+        finish;
+      const fetcher = async (_url, { method = "GET" }) => {
+        methods.push(method);
+        if (back) return new Promise((resolve) => (finish = resolve));
+        if (!body || method === "HEAD") throw new TypeError("offline");
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              stream.enqueue(new TextEncoder().encode('{"rows":'));
+              stream.error(new TypeError("cut body"));
+            },
+          }),
+        );
+      };
+      const loader = (options) =>
+        transport
+          .read("/api/a", options, fetcher)
+          .then((response) => response.json());
+      function Pair() {
+        f.useResource("A", loader);
+        f.useResource("A", loader);
+        return null;
+      }
+      await f.mount(Pair);
+      assert.deepEqual(methods, [
+        "GET",
+        "HEAD",
+        "HEAD",
+        "HEAD",
+        "HEAD",
+        "HEAD",
+      ]);
+      assert.equal(f.cache.peek("A").error, body ? "cut body" : "offline");
+      f.advance(body ? 1999 : 0);
+      back = true;
+      await f.act(() => f.view.emit("online"));
+      assert.equal(f.cache.peek("A").loading, true);
+      await f.act(() => f.view.emit("online"));
+      await f.act(() => finish(Response.json({ rows: [1, 2] })));
+      await f.act(() => f.view.emit("online"));
+      assert.deepEqual(f.cache.peek("A").value, { rows: [1, 2] });
+      assert.deepEqual(methods.slice(6), ["GET"]);
+    });
+  }
+});
+
+const lostConnection = () =>
+  Object.assign(new TypeError("lost"), { final: true });
+
+test("LC-13 an outage gets one early reconnect, even across remounts, and manual retry still works", async () => {
+  await withHook(async (f) => {
+    let attempts = 0;
+    const props = {
+      resourceKey: "A",
+      loader() {
+        attempts++;
+        throw lostConnection();
+      },
+    };
+    await f.render(props);
+    for (let i = 0; i < 40; i++) {
+      f.advance(25);
+      await f.render({ ...props, enabled: false });
+      await f.render(props);
+      await f.act(() => f.view.emit("focus"));
+      await f.act(() => f.doc.emit("visibilitychange"));
+      assert.equal(attempts, i === 0 ? 1 : 2);
+      await f.act(() => f.view.emit("online"));
+    }
+    assert.equal(attempts, 2);
+    await f.act(() => f.value.retry());
+    assert.equal(attempts, 3);
+    f.advance(2000);
+    await f.act(() => f.view.emit("focus"));
+    assert.equal(attempts, 4);
+  });
+});
+
+test("LC-13 a hidden page uses the reconnect only for the failure it saw", async () => {
+  await withHook(async (f) => {
+    let attempts = 0;
+    const props = {
+      resourceKey: "A",
+      loader() {
+        attempts++;
+        throw lostConnection();
+      },
+    };
+    await f.render(props);
+    f.doc.visibilityState = "hidden";
+    await f.act(() => f.view.emit("online"));
+    assert.equal(attempts, 1);
+    await f.act(() => f.value.retry());
+    f.doc.visibilityState = "visible";
+    await f.act(() => f.doc.emit("visibilitychange"));
+    assert.equal(attempts, 2, "the newer failure did not see a reconnect");
+    f.doc.visibilityState = "hidden";
+    await f.act(() => f.view.emit("online"));
+    await f.act(() => f.view.emit("focus"));
+    assert.equal(attempts, 2);
+    f.doc.visibilityState = "visible";
+    await f.act(() => f.doc.emit("visibilitychange"));
+    assert.equal(attempts, 3);
+    await f.render({ ...props, enabled: false });
+    f.advance(3000);
+    await f.act(() => f.view.emit("online"));
+    assert.equal(attempts, 3);
+  });
+});
+
+test("LC-11 reconnect respects HTTP, parse and application failures and fresh seeds", async () => {
+  await withHook(async (f) => {
+    let attempts = 0;
+    for (const error of [
+      Object.assign(new Error("rate limit"), { status: 429 }),
+      Object.assign(lostConnection(), { status: 503 }),
+      new SyntaxError("invalid JSON"),
+      new TypeError("bad payload"),
+      Object.assign(new Error("declined"), { final: true }),
+    ]) {
+      await f.render({
+        resourceKey: error.message,
+        loader() {
+          attempts++;
+          throw error;
+        },
+      });
+      await f.act(() => f.view.emit("online"));
+      assert.equal(f.value.error, error.message);
+    }
+    await f.render(
+      { resourceKey: "seed", loader: () => ++attempts },
+      { bootstrap: { createdAt: 1000, resources: { seed: "cached" } } },
+    );
+    await f.act(() => f.view.emit("online"));
+    assert.equal(f.value.value, "cached");
+    assert.equal(attempts, 5);
+  });
+});
+
+test("LC-13 a stale seed stays visible through refresh failure and reconnect", async () => {
+  await withHook(async (f) => {
+    let attempts = 0,
+      finish;
+    f.advance(300001);
+    await f.render(
+      {
+        resourceKey: "A",
+        loader() {
+          if (++attempts === 1) throw lostConnection();
+          return new Promise((resolve) => (finish = resolve));
+        },
+      },
+      { bootstrap: { createdAt: 1000, resources: { A: "old" } } },
+    );
+    assert.equal(f.value.refreshError, "lost");
+    assert.equal(f.value.value, "old");
+    await f.act(() => f.view.emit("online"));
+    assert.equal(f.value.refreshing, true);
+    assert.equal(f.value.value, "old");
+    await f.act(() => finish("new"));
+    assert.equal(f.value.value, "new");
+    assert.equal(attempts, 2);
+  });
+});
+
+test("LC-12 a reconnect cannot restart an abandoned read", async () => {
+  await withHook(async (f) => {
+    let attempts = 0,
+      signal;
+    await f.render({
+      resourceKey: "A",
+      loader(options) {
+        signal = options.signal;
+        attempts++;
+        if (attempts === 1) throw lostConnection();
+        return new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
+        );
+      },
+    });
+    await f.act(() => f.view.emit("online"));
+    await f.unmount();
+    assert.equal(signal.aborted, true);
+    await f.act(() => f.view.emit("online"));
+    assert.equal(attempts, 2);
+    assert.equal(f.cache.peek("A").error, undefined);
+  });
+});
+
+test("FW15 what a block asked too early is read again on demand: its value stays meanwhile, another key's is not asked", async () => {
+  await withHook(async (f) => {
+    let asked = 0, answer;
+    const loader = () => {
+      asked += 1;
+      return asked === 1 ? { rows: 0 } : new Promise((done) => (answer = done));
+    };
+    await f.render({ resourceKey: "statistics:m_a", loader });
+    await f.act(() => f.rereadResources((key) => key.includes("m_b")));
+    assert.equal(asked, 1);
+    await f.act(() => f.rereadResources((key) => key.includes("m_a")));
+    assert.deepEqual([asked, f.value.value, f.value.loading], [2, { rows: 0 }, false], "no skeleton over what is shown");
+    await f.act(() => answer({ rows: 9 }));
+    assert.deepEqual(f.value.value, { rows: 9 });
+    await f.unmount();
+    f.rereadResources(() => true);
+    assert.equal(asked, 2, "a block that has left asks nothing");
+    assert.equal(f.cache.peek("statistics:m_a"), undefined, "opened again, it asks");
   });
 });
 
@@ -517,3 +741,32 @@ test("a failed read is not asked again by the block its end mounts (§ 95)", () 
     await act(() => view.emit("focus"));
     assert.equal(asked, 3, "later, the page's return reads again");
   }));
+
+test("a page left open lets go of its past renders: a read's retry holds none of them", async () => {
+  v8.setFlagsFromString("--expose-gc");
+  const collect = vm.runInNewContext("gc");
+  await withHook(async (f) => {
+    const past = [];
+    let step = 0;
+    // As the site's provider (FootballContext): two reads whose keys change in turn, at each publication and each
+    // page, loaders that use the render's data, and a function that uses both reads.
+    const Page = () => {
+      const data = { step };
+      past.push(new WeakRef(data));
+      const season = f.useResource(`season:${step >> 1}`, async () => data.step);
+      const player = f.useResource(`player:${(step + 1) >> 1}`, async () => data.step);
+      React.useEffect(() => {
+        const again = () => Promise.all([season.retry(), player.retry()]);
+        f.view.addEventListener("again", again);
+        return () => f.view.removeEventListener("again", again);
+      });
+      return null;
+    };
+    for (; step < 40; step++) await f.mount(Page);
+    await new Promise((resolve) => setImmediate(resolve));
+    collect();
+    const held = past.filter((ref) => ref.deref()).length;
+    assert.ok(past.length >= 40);
+    assert.ok(held <= 8, `${held} of ${past.length} renders are still held`);
+  });
+});

@@ -10,7 +10,8 @@ import pg from "pg";
 import { API_ORIGIN } from "../../../dashboard/frontend/src/api-origin.js";
 import { createHandler } from "../src/handler.mjs";
 import { createHomeReadRoute, homeScopeKey } from "../src/routes/home.mjs";
-import { createHomeSnapshotRoute, homeSnapshotScopes } from "../src/routes/home-snapshots.mjs";
+import { createHomeSnapshotRoute, homeSnapshotScopes, pastSeasons } from "../src/routes/home-snapshots.mjs";
+import { summaryKey } from "../src/routes/europe.mjs";
 import { parseReadScope } from "../src/publication.mjs";
 import { context, get, skip } from "./context.mjs";
 
@@ -110,7 +111,7 @@ test("HR-B2 behind the status page's key alone, never cached, and nothing is rea
     assert.deepEqual([refused.status, refused.statements.length], [401, 0]);
   }
   assert.equal((await context.handle(new Request("https://api.test/api/ops/home-snapshots/0", { headers: { "x-vega-ops-key": KEY } }))).status, 404, "no key configured, no route");
-  for (const path of ["/api/ops/home-snapshots/4", "/api/ops/home-snapshots", "/api/ops/home-snapshots/0/1"]) assert.equal((await ask(path, { "x-vega-ops-key": KEY })).status, 404, path);
+  for (const path of ["/api/ops/home-snapshots/5", "/api/ops/home-snapshots", "/api/ops/home-snapshots/0/1"]) assert.equal((await ask(path, { "x-vega-ops-key": KEY })).status, 404, path);
   assert.match((await ask("/api/ops/home-snapshots/0", { "x-vega-ops-key": KEY })).cache, /no-store/);
 });
 
@@ -135,8 +136,6 @@ test("HR-B3 HR-B4 a kept home is the live one byte for byte, in two statements, 
     if (n === 0) assert.equal(again.cache, unchanged.cache);
     const head = await ask(pathOf(filters), {}, "HEAD");
     assert.deepEqual([head.status, head.etag, head.live], [200, kept.etag, false]);
-    const media = await ask(`${pathOf(filters)}&media=1`);
-    assert.deepEqual([media.status, media.live, media.source], [200, false, "kept"]);
     const { version } = JSON.parse(kept.text).meta;
     assert.equal((await ask(`${pathOf(filters)}&v=${version}`)).live, false, "the version a page names is the kept one");
     assert.equal((await ops(ask, n)).body, undefined, "still current: only its date is given");
@@ -354,3 +353,250 @@ test("HR-B5 the rights: the read API reads the view alone, the calculator writes
       { role: "vega_collect", t: rows[2].t, w: false, v: rows[2].v, vw: false },
     ]);
   }));
+
+// The big clubs' summary, kept by the same means (docs/audits/2026-12-25/FAILURE_MODES_EUROPE_SUMMARY.md, sections B to D).
+const SUMMARY = "/api/clubs/europe/summary?season=";
+const composed = ({ statements }) => statements.some((sql) => sql.includes(") records"));
+/** Its path for the season the site opens on, and its rank after the homes. */
+async function summaryNow() {
+  const homes = await scopesNow();
+  return { season: homes[0].scope.season, path: SUMMARY + homes[0].scope.season, rank: homes.length };
+}
+
+test("ES-B1 the summary kept is the live one byte for byte, in two statements, one on a 304", { skip }, async () => {
+  await clear();
+  const ask = counted(),
+    { path, rank } = await summaryNow(),
+    live = await ask(path);
+  assert.deepEqual([live.status, composed(live), live.statements.length, live.source, live.line.kept], [200, true, 2, null, undefined]);
+  assert.ok(JSON.parse(live.text).data.clubs.length);
+  const answer = await ops(ask, rank);
+  assert.equal(answer.scopes, rank + 1);
+  assert.deepEqual([keep(answer), (await ops(ask, rank)).body], [[true], undefined]);
+  const { version, generation } = JSON.parse(live.text).meta;
+  const kept = await ask(path);
+  assert.deepEqual([kept.text, kept.etag, kept.cache], [live.text, live.etag, live.cache]);
+  assert.deepEqual([composed(kept), kept.statements.length, kept.source, kept.line.kept], [false, 2, "kept", "kept"]);
+  const again = await ask(path, { "if-none-match": live.etag });
+  assert.deepEqual([again.status, again.statements.length, again.etag, again.cache], [304, 1, live.etag, live.cache]);
+  const head = await ask(path, {}, "HEAD");
+  assert.deepEqual([head.status, head.etag, head.statements.length], [200, live.etag, 1]);
+  const named = await ask(`${path}&v=${version}`);
+  assert.deepEqual([named.status, named.source, JSON.parse(named.text)], [200, "kept", JSON.parse(live.text)]);
+  assert.deepEqual([(await ask(`${path}&v=${"0".repeat(16)}`)).status, (await ask(`${path}&generation=${Number(generation) + 1}`)).status], [409, 409]);
+  // A read that names its publication, and another season: live, as before.
+  for (const other of [`${path}&generation=${generation}`, `${SUMMARY}2024/2025`]) {
+    const { status, source, ...rest } = await ask(other);
+    assert.deepEqual([status, composed(rest), source], [200, true, null], other);
+  }
+});
+
+test("ES-B2 nothing is read for the summary's rank without the key, and there is none after it", { skip }, async () => {
+  const ask = counted(),
+    { rank } = await summaryNow(),
+    refused = await ask(`/api/ops/home-snapshots/${rank}`);
+  assert.deepEqual([refused.status, refused.statements.length], [401, 0]);
+  assert.equal((await ask(`/api/ops/home-snapshots/${rank + 1}`, { "x-vega-ops-key": KEY })).status, 404);
+});
+
+test("ES-C1 a publication: the summary of now at once, read live, and kept again two hours after the last reading", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { season, path, rank } = await summaryNow();
+  const first = await ops(ask, rank);
+  keep(first);
+  const before = await ask(path);
+  await publish(season);
+  now += 5 * MINUTE;
+  const moved = await ask(path);
+  assert.deepEqual([moved.status, composed(moved), moved.source], [200, true, null]);
+  assert.notEqual(moved.etag, before.etag);
+  // The worker asks five minutes later: nothing is composed, and what it writes of the answer changes nothing.
+  const early = await ask(`/api/ops/home-snapshots/${rank}`, { "x-vega-ops-key": KEY });
+  assert.equal(composed(early), false);
+  const { body, version } = JSON.parse(early.text);
+  assert.deepEqual([body, version === first.version], [undefined, false]);
+  assert.deepEqual(keep(JSON.parse(early.text)), [false]);
+  assert.equal((await ask(path)).source, null);
+  now = context.now + 119 * MINUTE;
+  assert.equal((await ops(ask, rank)).body, undefined);
+  now += MINUTE;
+  const live = await ask(path);
+  const second = await ops(ask, rank);
+  assert.ok(second.body);
+  // Two workers cross (a Deploy): the newest stays, by the API's clock.
+  assert.deepEqual(keep(second, first), [true, false]);
+  const settled = await ask(path);
+  assert.deepEqual([settled.source, settled.etag, settled.text], ["kept", live.etag, live.text]);
+});
+
+test("ES-C2 no row, another release's row, or yesterday's: read live", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { path, rank } = await summaryNow(),
+    answer = await ops(ask, rank);
+  assert.ok(composed(await ask(path)), "the worker off: nothing kept");
+  keep({ ...answer, form: "0".repeat(64) });
+  assert.ok(composed(await ask(path)), "a form this release did not write");
+  assert.ok((await ops(ask, rank)).body, "the worker is given this release's summary");
+  keep(answer);
+  assert.equal((await ask(path)).source, "kept");
+  now += 24 * 60 * MINUTE;
+  assert.ok(composed(await ask(path)), "the day is in the version: the worker stopped, it serves a day at most");
+});
+
+test("ES-C3 the summary kept unreadable, or replaced between the two statements: the live one, never an error of its own", { skip }, async () => {
+  await clear();
+  const ask = counted(),
+    { path, rank } = await summaryNow(),
+    live = await ask(path),
+    answer = await ops(ask, rank);
+  keep({ ...answer, body: "{" });
+  const [broken, said] = await muted(() => ask(path));
+  assert.deepEqual([broken.text, composed(broken), broken.source], [live.text, true, null]);
+  assert.deepEqual(said, ["kept summary unreadable SyntaxError"]);
+  await clear();
+  keep(answer);
+  const handle = createHandler({
+    clock: () => context.now, mediaBase: "https://media.test/",
+    read: async (sql, ...rest) => {
+      if (sql.startsWith("SELECT h.version,h.body")) await asOwner((client) => client.query("UPDATE agg.home_snapshots SET version=$1", ["0".repeat(16)]));
+      return context.reader.read(sql, ...rest);
+    },
+  });
+  const crossed = await handle(new Request("https://api.test" + path));
+  assert.deepEqual([crossed.headers.get("x-vega-home"), crossed.headers.get("etag"), await crossed.text()], [null, live.etag, live.text]);
+});
+
+test("ES-C4 a summary past the largest row is refused, not kept, and served live as before", { skip }, async () => {
+  await clear();
+  const { path, rank } = await summaryNow(),
+    big = async (sql, ...rest) => {
+      const rows = await context.reader.read(sql, ...rest);
+      return sql.includes(") records") ? [{ ...rows[0], women: ["x".repeat(1024 * 1024)] }] : rows;
+    };
+  const handle = createHandler({ read: big, clock: () => context.now, opsKey: KEY, mediaBase: "https://media.test/" });
+  assert.equal((await handle(new Request(`https://api.test/api/ops/home-snapshots/${rank}`, { headers: { "x-vega-ops-key": KEY } }))).status, 413);
+  assert.equal((await handle(new Request("https://api.test" + path))).status, 200);
+});
+
+// The seasons before, kept in turn at the same rank (docs/audits/2026-12-27/FAILURE_MODES_EUROPE.md).
+test("EU-A1 the seasons before the one the site opens on, the latest first", () => {
+  const seasons = ["2027/2028", "2026/2027", "2024/2025", "2025/2026", "2025"].map((id) => ({ id, chunks: [] }));
+  assert.deepEqual(pastSeasons({ defaultSeason: "2026/2027", seasons }), ["2025/2026", "2024/2025"]);
+  assert.deepEqual([pastSeasons({ defaultSeason: null, seasons }), pastSeasons({ defaultSeason: "2024/2025", seasons })], [[], []]);
+});
+
+/** Two seasons before the one of the test base, a Ligue 1 match each; then the rank they share, and one round of the worker. */
+async function pastNow(ask) {
+  const script = `
+import sys
+sys.path[:0] = [sys.argv[1]]
+from vega.store import connect_local, Store
+db = connect_local(sys.argv[2])
+x = db.execute
+with db.transaction():
+    for season in (2023, 2024):
+        Store(db).season(f"{season}/{season + 1}")
+        if x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (%s,1,%s,%s) ON CONFLICT DO NOTHING", (9000 + season, season, f"{season}/{season + 1}")).rowcount:
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date,kickoff_at)
+                 VALUES (%s,%s,%s,'pitchapi','finished',1,2,2,1,%s,%s)""", (9000 + season, 9000 + season, season, f"{season}-09-01", f"{season}-09-01T19:00:00Z"))
+            x("INSERT INTO core.match_coverage(season_id,match_id,team_stats) VALUES (%s,%s,'ok')", (season, 9000 + season))
+            for team in (1, 2):
+                x("INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,xg,total_shots) VALUES (%s,%s,%s,'all',%s,9)", (season, 9000 + season, team, team + 0.25))
+    x("SELECT ops.refresh_editions()")
+    x("DELETE FROM ops.dirty_editions")
+`;
+  const done = spawnSync("python3", ["-c", script, BACKEND, process.env.VEGA_V2_API_NODE_TEST_DSN], { encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  const { rank } = await summaryNow(),
+    seasons = pastSeasons((await get("/api/dashboard/manifest")).body);
+  assert.deepEqual(seasons, ["2024/2025", "2023/2024"]);
+  const round = async () => {
+    const answer = await ops(ask, rank);
+    return [seasons.find((season) => summaryKey(season) === answer.key) ?? "now", Boolean(answer.body), keep(answer)[0]];
+  };
+  return { seasons, rank, round };
+}
+
+test("EU-A2 the season in progress first, then each season before it, one a round: the live answer byte for byte", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { seasons, round } = await pastNow(ask),
+    live = new Map();
+  for (const season of seasons) live.set(season, await ask(SUMMARY + season));
+  assert.ok([...live.values()].every(({ text }) => JSON.parse(text).data.clubs.some((club) => club.european.played)));
+  assert.deepEqual(await round(), ["now", true, true]);
+  const written = [];
+  for (let i = 0; i < seasons.length; i++) {
+    now += 5 * MINUTE;
+    written.push(await round());
+  }
+  assert.deepEqual(written.map(([season]) => season).sort(), [...seasons].sort());
+  assert.ok(written.every(([, body, kept]) => body && kept));
+  // All held: nothing is composed, and the answer is the season in progress again.
+  now += 5 * MINUTE;
+  assert.deepEqual(await round(), ["now", false, false]);
+  for (const season of seasons) {
+    const kept = await ask(SUMMARY + season),
+      then = live.get(season);
+    assert.deepEqual([kept.text, kept.etag, kept.cache], [then.text, then.etag, then.cache]);
+    assert.deepEqual([composed(then), then.source, composed(kept), kept.source, kept.statements.length], [true, null, false, "kept", 2]);
+  }
+});
+
+test("EU-B1 a past season corrected: read live at once, kept again two hours after its last reading, the season in progress undisturbed", { skip }, async () => {
+  await clear();
+  let now = context.now;
+  const ask = counted({ now: () => now }),
+    { seasons, round } = await pastNow(ask),
+    [season] = seasons;
+  /** The seasons read in as many rounds as each needs to have its turn, the first one `minutes` after the test's start. */
+  const from = async (minutes) => {
+    const read = [];
+    for (const i of [0, ...seasons].keys()) {
+      now = context.now + (minutes + 5 * i) * MINUTE;
+      const [name, body] = await round();
+      if (body) read.push(name);
+    }
+    return read;
+  };
+  assert.deepEqual((await from(0)).sort(), [...seasons, "now"].sort());
+  assert.equal((await ask(SUMMARY + season)).source, "kept");
+  await publish(season);
+  const moved = await ask(SUMMARY + season);
+  assert.deepEqual([moved.status, moved.source, composed(moved)], [200, null, true]);
+  assert.deepEqual(await from(105), [], "not before two hours");
+  assert.equal((await ask(SUMMARY + season)).source, null);
+  assert.deepEqual(await from(130), [season]);
+  const again = await ask(SUMMARY + season);
+  assert.deepEqual([again.source, again.etag, again.text], ["kept", moved.etag, moved.text]);
+  for (const other of [seasons[1], (await summaryNow()).season]) assert.equal((await ask(SUMMARY + other)).source, "kept");
+});
+
+test("EU-B2 a past season that fails to be read, or is too large, is said once and stops nobody", { skip }, async () => {
+  await clear();
+  const now = context.now,
+    { rank } = await pastNow(counted());
+  keep(await ops(counted(), rank));
+  for (const [spoil, code] of [
+    [() => { throw timedOut(); }, "57014"],
+    [(rows) => [{ ...rows[0], women: ["x".repeat(1024 * 1024)] }], "Error"],
+  ]) {
+    const handle = createHandler({
+      read: async (sql, ...rest) => {
+        const rows = await context.reader.read(sql, ...rest);
+        return sql.includes(") records") ? spoil(rows) : rows;
+      },
+      clock: () => now, opsKey: KEY, mediaBase: "https://media.test/",
+    });
+    const [response, said] = await muted(() => handle(new Request(`https://api.test/api/ops/home-snapshots/${rank}`, { headers: { "x-vega-ops-key": KEY } })));
+    const answer = await response.json();
+    assert.deepEqual([response.status, answer.key, answer.body], [200, summaryKey((await summaryNow()).season), undefined]);
+    assert.equal(said.length, 1);
+    assert.match(said[0], new RegExp(`^read failed ${code} /api/ops/home-snapshots/${rank} \\d{4}/\\d{4}$`));
+  }
+});

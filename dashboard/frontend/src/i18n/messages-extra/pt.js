@@ -84,11 +84,10 @@ export default {
   "follow.drawShort": "E",
   "follow.lossShort": "D",
   "onboarding.pillar1Title": "Jogos e probabilidades",
-  "onboarding.pillar1Text":
-    "xG chute a chute, escalações, redes de passes e previsões em mais de 77 competições.",
+  "onboarding.pillar1Text": "xG chute a chute, escalações e previsões.",
   "onboarding.pillar2Title": "Jogadores e Score Agonetic",
   "onboarding.pillar2Text":
-    "Percentis por função, corrida pela Bola de Ouro, comparações e perfis semelhantes.",
+    "Percentis por função, corrida pela Bola de Ouro e comparações.",
   "onboarding.pillar3Title": "Sob medida para seus favoritos",
   "onboarding.pillar3Text":
     "Seus clubes, jogadores e ligas aparecem automaticamente em destaque, sincronizados com sua conta.",
@@ -121,10 +120,8 @@ export default {
   "signin.resetLinkInvalid": "Este link é inválido ou expirou. Peça um novo.",
   "account.save": "Salvar",
   "account.exportFailed": "Falha na exportação. Tente novamente.",
-  "account.deleteConfirmPrompt":
-    "Digite {word} para excluir a conta e suas preferências",
+  "account.deleteConfirmPrompt": "Digite {word} para confirmar",
   "account.deletePermanent": "Excluir permanentemente",
-  "account.erased": "Sua conta foi excluída.",
   "account.showMore_one": "Mostrar mais 1",
   "account.showMore_other": "Mostrar mais {count}",
   "account.sync.failed": "Falha na sincronização",
@@ -201,7 +198,7 @@ export default {
   "account.danger.activeSubscriptionCopy":
     "Há uma assinatura ativa. Cancele-a primeiro em “Gerenciar minha assinatura”, na parte Plano.",
   "account.danger.endingSubscriptionCopy":
-    "A sua assinatura está cancelada, mas continua aberta até {date}. Excluir a conta agora termina a assinatura, sem reembolso, e apaga as suas preferências e favoritos. Esta ação não pode ser desfeita.",
+    "Sua assinatura está cancelada, mas continua ativa até {date}. Excluir a conta agora encerra a assinatura, sem reembolso, e apaga suas preferências e favoritos. Essa ação não pode ser desfeita.",
   "account.security.passwordTitle": "Senha",
   "account.security.oauthOnlyNote":
     "Você entra com o Google; não há uma senha Agonetic definida nesta conta.",
@@ -237,15 +234,15 @@ export default {
     "O primeiro pagamento é feito no fim do teste.",
   "account.billing.banner.canceling.title": "Assinatura cancelada",
   "account.billing.banner.canceling.copyWithDate":
-    "Mantém o acesso até {date}; depois disso, nada mais será cobrado.",
+    "Você mantém o acesso até {date}; depois disso, nada mais será cobrado.",
   "account.billing.banner.canceling.copy":
-    "Mantém o acesso até ao fim do período pago.",
-  "account.billing.banner.past_due.title": "Pagamento recusado",
+    "Você mantém o acesso até o fim do período pago.",
+  "account.billing.banner.past_due.title": "Pagamento pendente",
   "account.billing.banner.past_due.copy":
-    "Atualize o cartão em “Gerenciar minha assinatura” para manter seu plano.",
+    "Se o banco pedir confirmação, siga as instruções no e-mail da Stripe. Caso contrário, confira seu cartão em “Gerenciar minha assinatura”.",
   "account.billing.banner.past_due.copyWithDate":
-    "Atualize o cartão em “Gerenciar minha assinatura” para manter seu plano.",
-  "account.billing.ended": "A sua assinatura terminou em {date}.",
+    "Se o banco pedir confirmação, siga as instruções no e-mail da Stripe. Caso contrário, confira seu cartão em “Gerenciar minha assinatura”.",
+  "account.billing.ended": "Sua assinatura terminou em {date}.",
   "account.billing.status.free": "Grátis",
   "account.billing.status.active": "Ativa",
   "account.billing.status.trialing": "Teste",
@@ -266,7 +263,7 @@ export default {
   "account.notif.receiveMatchNoTeams":
     "Nada. Siga um clube para ativar estes alertas.",
   "account.notif.receiveMatchPushNeedsDevice":
-    "O push está ativado, mas desligado neste dispositivo. Ative o push acima ou habilite o e-mail.",
+    "O push está ativado, mas desligado neste dispositivo. Ative o push aqui ou habilite o e-mail.",
   "account.ai.comingSoon": "Em breve",
   "account.ai.connectAction": "Conectar",
   "account.fantasy.syncedSummary":
@@ -389,9 +386,10 @@ export default {
   "fantasyClub.ruleset.cartola_scouts.primaryKpi": "Média XI / rodada",
   "fantasyClub.criteria.appearance": "60+ min (+2)",
   "fantasyClub.criteria.posGoal": "Gol (G +10 · D +6 · M +5 · A +4)",
+  "fantasyClub.criteria.laligaGoal": "Gol (G/D +6 · M +5 · A +4)",
   "fantasyClub.criteria.assist": "Assistência (+3)",
   "fantasyClub.criteria.saves3": "3 defesas (+1)",
-  "fantasyClub.criteria.gradeBonus": "Bônus nota (+1 a +3)",
+  "fantasyClub.criteria.gradeBonus": "Bônus nota ≥ 6,7 (+0,4 a +2,2)",
   "fantasyClub.criteria.captain2x": "Capitão ×2",
   "fantasyClub.criteria.mpgGrade": "Nota /10 (base 5.0 · gol MPG ≥ 6.5)",
   "fantasyClub.criteria.mpgRealGoal": "Gol real = +1 gol MPG",

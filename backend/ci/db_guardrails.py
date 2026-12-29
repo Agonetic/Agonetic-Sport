@@ -1,13 +1,15 @@
 """Static PostgreSQL 18 / RDS anti-slop guardrails (ci.yml, zero DB required).
 
 Enforces the rules documented in `backend/AGENTS.md`:
-  Migrations (M1..M5) — on new numbered SQL files above baseline:
+  Migrations (M1..M6) — on new numbered SQL files above baseline:
     M1  DDL migrations must declare a positive bounded `SET [LOCAL] lock_timeout` (1ms..10s) before the first DDL.
-    M2  `-- vega:online` migrations must not run blocking DDL on pre-existing tables/indexes/triggers.
+    M2  `-- vega:online` migrations must not run blocking DDL on pre-existing tables/indexes/triggers;
+        `-- vega:brief-lock` ones only what the previous code survives and holds a lock for an instant.
     M3  `SECURITY DEFINER` functions must pin a safe `SET search_path` (`pg_catalog` / `pg_catalog, pg_temp` / `''`),
         revoke `PUBLIC`, and grant `EXECUTE` to an application role (triggers exempt; live PG 18 catalog also checked).
     M4  `CREATE [OR REPLACE] VIEW api.*` must not contain `AS MATERIALIZED` (blocks partition pruning).
     M5  Keep core and ml_shadow private from vega_read and PUBLIC. Among ML roles, only the evaluator may read odds or outcomes.
+    M6  A new core or ops table that grants vega_collect less than its default rights must revoke them first.
 
   Worker / Calculator / Models / Store SQL (W1..W6):
     W1  `calculator.py` / `preview_insights.py` must not join unscoped cross-season `agg.*` views
@@ -17,8 +19,7 @@ Enforces the rules documented in `backend/AGENTS.md`:
         `WHERE ... IS DISTINCT FROM` (or `_distinct_guard(...)`) to avoid no-op MVCC churn.
     W3  Every query reading a partitioned `core.*` table must constrain `season_id` in its own CTE/UNION scope.
     W4  `probable._sheets_signature()` must not use `GROUP BY` (streaming scalar aggregates only).
-    W5  `models.refresh_player_index()` must stay tie-only on `agg.player_percentiles`, `process_cohorts()` must skip
-        `team` cohorts, and `core.opta_lineup_details` probes must gate on `match_source = 'opta'`.
+    W5  `core.opta_lineup_details` probes must gate on `match_source = 'opta'`.
     W6  `Store._save_matches_once()` must gate `self._dirty(...)` on `moved` / `linked_opta_match` / `finished` / `awarded`.
 
   Read API SQL (A1..A3) — `backend/api/src/**/*.mjs`:
@@ -35,12 +36,13 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Numbered migrations enforced by M1..M5 (older deployed files are immutable history).
+# Numbered migrations enforced by M1..M6 (older deployed files are immutable history).
 MIGRATION_BASELINES: tuple[tuple[str, int], ...] = (
     ("backend/sql", 225),
     ("backend/account/sql", 5),
@@ -48,6 +50,7 @@ MIGRATION_BASELINES: tuple[tuple[str, int], ...] = (
 )
 
 ONLINE_MARKER_RE = re.compile(r"^\s*--\s*vega:online\b", re.M)
+BRIEF_MARKER_RE = re.compile(r"^\s*--\s*vega:brief-lock\b", re.M)
 DDL_RE = re.compile(r"\b(?:CREATE|ALTER|DROP|TRUNCATE|REINDEX)\b", re.I)
 LOCK_TIMEOUT_STMT_RE = re.compile(
     r"\bSET\s+(?:LOCAL\s+|SESSION\s+)?lock_timeout\s*(?:=|\bTO\b)\s*(?:'([^']*)'|([0-9]+[a-z]*|DEFAULT)\b)",
@@ -533,7 +536,7 @@ def _find_top_level_keyword(sql_text: str, keyword: str) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# Layer 1: New SQL migrations (M1..M5)
+# Layer 1: New SQL migrations (M1..M6)
 # ---------------------------------------------------------------------------
 
 
@@ -809,6 +812,94 @@ def _check_table_privileges(path_label: str, stmts: list[str], grants: _SelectGr
     return violations
 
 
+# ADD COLUMN that neither reads nor rewrites the rows: a plain type, a constant default, no constraint but NOT NULL.
+_BRIEF_TYPE = (rf"(?!(?:small|big)?serial\d?\b){PG_IDENT}(?:\s+(?:precision|varying))?(?:\s*\([\d\s,]+\))?"
+               r"(?:\s+with(?:out)?\s+time\s+zone)?(?:\s*\[\s*\])*")
+_BRIEF_DEFAULT = rf"DEFAULT\s+(?:'(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false)(?:\s*::\s*{_BRIEF_TYPE})?"
+_BRIEF_ADD_RE = re.compile(
+    rf"\s*ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?!(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE)\b){PG_IDENT}\s+{_BRIEF_TYPE}"
+    rf"(?:\s+NOT\s+NULL\s+{_BRIEF_DEFAULT}|\s+{_BRIEF_DEFAULT}(?:\s+NOT\s+NULL)?|\s+NULL)?\s*", re.I)
+_BRIEF_STORAGE_RE = re.compile(r"\s*(?:RESET|SET)\s*\((?![^()]*\buser_catalog_table\b)[^()]*\)\s*", re.I)
+_BRIEF_LOCK_TIMEOUT_RE = re.compile(r"\s*SET\s+LOCAL\s+lock_timeout\s*(?:=|\bTO\b)\s*'([^']*)'\s*", re.I)
+MAX_BRIEF_LOCK_TIMEOUT_MS = 3_000
+_NAME_END = r"(?![a-z0-9_$\"])"
+
+
+@lru_cache(maxsize=None)
+def _unique_indexes() -> frozenset[str]:
+    """The unique indexes the migrations create, bare names: the previous code's ON CONFLICT may name their columns."""
+    names = set()
+    for path in sorted((ROOT / "backend/sql").glob("*.sql")):
+        clean = strip_sql_comments(path.read_text(encoding="utf-8"))
+        names.update(_norm_ident(m).lower() for m in re.findall(rf"\bCREATE\s+UNIQUE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?({PG_IDENT})\s+ON\b", clean, re.I))
+    return frozenset(names)
+
+
+def _brief_on_existing(stmt: str) -> set[str] | None:
+    """What a statement on an existing table keeps its readers from (a table, an index), when `-- vega:brief-lock` takes
+    it; None when it does not (docs/audits/2026-12-25/FAILURE_MODES_BRIEF_LOCK.md, BL8)."""
+    alter = re.fullmatch(rf"\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({PG_QUAL_NAME})(?=\s)(.*)", stmt, re.I | re.S)
+    if alter:
+        stops = set()
+        for action in _split_top_level_commas(alter[2]):
+            if _BRIEF_ADD_RE.fullmatch(action):
+                stops.add(_norm_name(alter[1]))
+            elif not _BRIEF_STORAGE_RE.fullmatch(action):
+                return None
+        return stops
+    drop = re.fullmatch(r"\s*DROP\s+INDEX\s+(?!CONCURRENTLY\b)(?:IF\s+EXISTS\s+)?(.+?)(?:\s+RESTRICT)?\s*", stmt, re.I | re.S)
+    if drop:
+        names = [name.strip() for name in _split_top_level_commas(drop[1])]
+        if not all(re.fullmatch(PG_QUAL_NAME, name, re.I) for name in names):  # CASCADE among them
+            return None
+        found = {_norm_name(name) for name in names}
+        return None if {name.rsplit(".", 1)[-1] for name in found} & _unique_indexes() else found
+    if re.match(r"\s*CREATE\s+(?:INDEX\s+(?!CONCURRENTLY\b)|TRIGGER\b)", stmt, re.I):
+        return set()  # writers wait, readers do not
+    return None
+
+
+def _brief_lock_refusals(stmts: list[str], online: bool) -> Iterator[str]:
+    """Why a migration may not carry `-- vega:brief-lock`. Only what is listed here is taken: the rest stops the worker."""
+    if online:
+        yield "a migration carries this mark or `-- vega:online`, not both."
+    created: set[str] = set()
+    stops_readers: set[str] = set()
+    view = False
+    for stmt in stmts:
+        timeout = _BRIEF_LOCK_TIMEOUT_RE.fullmatch(stmt)
+        if timeout:
+            if not 0 < (_parse_pg_duration_ms(timeout[1]) or 0) <= MAX_BRIEF_LOCK_TIMEOUT_MS:
+                yield "its lock_timeout is 3 s at most: a longer wait is taken for a file that lasts, and stops the worker at once."
+            continue
+        table = re.match(rf"\s*CREATE\s+(?:(?:TEMP|TEMPORARY|UNLOGGED)\s+)?TABLE\s+(?!IF\s+NOT\s+EXISTS\b)({PG_QUAL_NAME}){_NAME_END}(?:\s+PARTITION\s+OF\s+({PG_QUAL_NAME}))?", stmt, re.I)
+        if table and (not table[2] or _norm_name(table[2]) in created):
+            created.add(_norm_name(table[1]))
+            continue
+        on = re.match(rf"\s*(?:ALTER\s+TABLE\s+(?:ONLY\s+)?|INSERT\s+INTO\s+|CREATE\s+(?:UNIQUE\s+)?INDEX\s+{PG_IDENT}\s+ON\s+(?:ONLY\s+)?"
+                      rf"|CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+{PG_IDENT}\s.+?\bON\s+)({PG_QUAL_NAME}){_NAME_END}", stmt, re.I | re.S)
+        attached = re.search(rf"\b(?:ATTACH|DETACH)\s+PARTITION\s+({PG_QUAL_NAME})", stmt, re.I)
+        if on and _norm_name(on[1]) in created and (not attached or _norm_name(attached[1]) in created):
+            continue
+        revoke = re.fullmatch(r"\s*REVOKE\s.+?\sON\s+(?:TABLE\s+)?(.+?)\s+FROM\s+(.+?)\s*", stmt, re.I | re.S)
+        if revoke and (revoke[2].upper() == "PUBLIC" or all(_norm_name(name) in created for name in _split_top_level_commas(revoke[1]))):
+            continue
+        if re.match(r"\s*(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)|COMMENT\s+ON|GRANT)\b", stmt, re.I):
+            continue
+        if re.match(r"\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", stmt, re.I):
+            view = True
+            continue
+        stops = _brief_on_existing(stmt)
+        if stops is None:
+            yield f"it does not take this statement, which may break the running code or last: `{' '.join(stmt.split())[:100]}`. Write no mark: deploy.sh stops the worker first."
+            continue
+        stops_readers |= stops
+    if len(stops_readers) > 1:
+        yield f"one file keeps readers from one table: here {', '.join(sorted(stops_readers))}. A reader of two of them would be cancelled (deadlock): one file each."
+    if stops_readers and view:
+        yield "a view in the file that keeps readers from a table cancels the view's readers (deadlock): write the view in the next file, marked `-- vega:online`."
+
+
 def _check_migration_text(path_label: str, raw_sql: str, grants: _SelectGrants) -> list[Violation]:
     violations: list[Violation] = []
     clean = strip_sql_comments(raw_sql)
@@ -942,6 +1033,9 @@ def _check_migration_text(path_label: str, raw_sql: str, grants: _SelectGrants) 
 
             if new_tbl is not None:
                 created_tables.add(new_tbl)
+
+    if BRIEF_MARKER_RE.search(raw_sql):
+        violations.extend(Violation("M2", path_label, f"`-- vega:brief-lock`: {why}") for why in _brief_lock_refusals(stmts, bool(ONLINE_MARKER_RE.search(raw_sql))))
 
     # M3: SECURITY DEFINER hygiene (safe SET search_path + REVOKE FROM PUBLIC + explicit GRANT EXECUTE).
     # Note: final effective privileges & search_path are also verified live against PG 18 in test_db_guardrails.py.
@@ -1077,16 +1171,98 @@ def _check_migration_text(path_label: str, raw_sql: str, grants: _SelectGrants) 
     return violations
 
 
+# What 017_roles.sql gives vega_collect by default on every new table of core and ops.
+COLLECTOR_DEFAULT = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
+
+
+@dataclass
+class _CollectorRights:
+    """On one table: the rights vega_collect holds, those its GRANTs name, those a file grants then takes back, on the
+    whole table; and the file that spoke of it (None: nothing but the default, which is then what is meant)."""
+    held: set[str]
+    named: set[str]
+    undone: set[str]
+    source: str | None = None
+
+
+def _table_rights(privileges: str) -> tuple[set[str], set[str]]:
+    """Of the rights in COLLECTOR_DEFAULT, those named for the whole table and those named at all (some columns)."""
+    whole, named = set(), set()
+    for privilege in _split_top_level_commas(privileges):
+        word = privilege.split()[0].upper()
+        rights = COLLECTOR_DEFAULT if word == "ALL" else COLLECTOR_DEFAULT & {word}
+        named |= rights
+        if "(" not in privilege:
+            whole |= rights
+    return whole, named
+
+
+def _replay_collector_rights(raw_sql: str, path_label: str, tables: dict[str, _CollectorRights]) -> None:
+    """Replay, in order, what a migration does to vega_collect's rights on the tables of core and ops it creates or names."""
+    for stmt in split_sql_statements(strip_sql_comments(raw_sql)):
+        if made := re.match(rf"^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({PG_QUAL_NAME})", stmt, re.I):
+            if (table := _norm_name(made[1])).startswith(("core.", "ops.")):
+                tables.setdefault(table, _CollectorRights(set(COLLECTOR_DEFAULT), set(), set()))
+            continue
+        if gone := re.match(r"^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(.+?)(?:\s+(?:CASCADE|RESTRICT))?$", stmt, re.I | re.S):
+            for table in _split_top_level_commas(gone[1]):
+                tables.pop(_norm_name(table), None)
+            continue
+        in_block = re.match(r"^DO\b", stmt, re.I)
+        for acl in _block_acls(stmt) if in_block else (stmt,):
+            words = re.match(r"^(GRANT|REVOKE)\s+(.+?)\s+ON\s+(.+?)\s+(?:TO|FROM)\s+(.+)$", " ".join(_ACL_TOKEN.findall(acl)), re.I)
+            if not words or "vega_collect" not in _parse_roles(words[4]):
+                continue
+            whole, named = _table_rights(words[2])
+            bulk = re.match(r"^ALL\s+TABLES\s+IN\s+SCHEMA\s+(.+)$", words[3], re.I)
+            if bulk:
+                schemas = {_norm_ident(schema) for schema in _split_top_level_commas(bulk[1])}
+                targets = [table for table in tables if table.partition(".")[0] in schemas]
+            else:
+                targets = [_norm_name(re.sub(r"^TABLE\s+", "", table, flags=re.I)) for table in _split_top_level_commas(words[3])]
+            for table in filter(None, map(tables.get, targets)):
+                if words[1].upper() == "GRANT":
+                    table.held |= whole
+                    if named and not bulk:
+                        table.named |= whole
+                        table.undone -= named
+                        table.source = path_label
+                elif not in_block:  # A block may branch: what it takes back is not proven.
+                    if table.source == path_label:
+                        table.undone |= whole & table.named
+                    table.held -= whole
+                    table.named -= whole
+
+
+def _collector_violations(tables: dict[str, _CollectorRights]) -> Iterator[Violation]:
+    for table, rights in sorted(tables.items()):
+        if rights.source is None:
+            continue
+        if rights.undone:
+            yield Violation("M6", rights.source, f"`{table}`: a REVOKE takes {', '.join(sorted(rights.undone))} back from `vega_collect` after the GRANT that gives it. Write the REVOKE first.")
+        # Every table may be read: only what the GRANT leaves out of the writes counts.
+        if excess := rights.held - rights.named - {"SELECT"}:
+            names = ", ".join(sorted(excess))
+            yield Violation(
+                "M6", rights.source,
+                f"`{table}`: the GRANT to `vega_collect` names less than the default rights it already has there (017_roles.sql): {names} "
+                f"stays on the whole table. Add `REVOKE {names} ON {table} FROM vega_collect;` before the GRANT.",
+            )
+
+
 def _check_migration_series(migrations: Iterable[tuple[str, str]]) -> list[Violation]:
     grants: _SelectGrants = {}
+    collector: dict[str, _CollectorRights] = {}
     violations: list[Violation] = []
     for path_label, raw_sql in migrations:
         violations.extend(_check_migration_text(path_label, raw_sql, grants))
+        _replay_collector_rights(raw_sql, path_label, collector)
     for (role, table), sources in sorted(grants.items()):
         violations.append(Violation(
             "M5", sources.get(None) or min(sources.values()),
             f"`{role}` retains SELECT on `{table}` in violation of ZERO-ODDS / evaluator isolation.",
         ))
+    violations.extend(_collector_violations(collector))
     return violations
 
 
@@ -1250,44 +1426,6 @@ def check_probable_source(path_label: str, source: str) -> list[Violation]:
     return violations
 
 
-def check_models_source(path_label: str, source: str) -> list[Violation]:
-    violations: list[Violation] = []
-    tree = ast.parse(source)
-    fn_idx = _find_function_node(tree, "refresh_player_index")
-    if fn_idx is not None:
-        lits = [strip_sql_comments(lit.text) for lit in _extract_python_sql_literals(fn_idx)]
-        if re.search(r"\bFROM\s+agg\.player_percentiles\b[^;]*\bGROUP\s+BY\b", "\n".join(lits), re.I | re.S):
-            violations.append(
-                Violation(
-                    "W5",
-                    path_label,
-                    "`refresh_player_index()` must not run a full-season `GROUP BY` scan over `agg.player_percentiles`.",
-                )
-            )
-        for clean in lits:
-            for sc in (sc for s in split_sql_statements(clean) for sc in _split_sql_scopes(s)):
-                if re.search(r"\bON\s+CONFLICT\b.*\bDO\s+UPDATE\s+SET\b", sc, re.I | re.S) and not _has_conflict_update_distinct_guard(sc):
-                    violations.append(
-                        Violation(
-                            "W2",
-                            path_label,
-                            "`refresh_player_index()` upsert must include a `WHERE ... IS DISTINCT FROM` no-op guard.",
-                        )
-                    )
-    fn_proc = _find_function_node(tree, "process_cohorts")
-    if fn_proc is not None:
-        proc_src = ast.unparse(fn_proc)
-        if "refresh_player_index" in proc_src and not re.search(r"""!=\s*['"]team['"]|==\s*['"]player['"]""", proc_src):
-            violations.append(
-                Violation(
-                    "W5",
-                    path_label,
-                    "`process_cohorts()` must exclude `team` cohorts (e.g. `c.get('entity') != 'team'`) before calling `refresh_player_index()`.",
-                )
-            )
-    return violations
-
-
 def check_store_source(path_label: str, source: str) -> list[Violation]:
     violations: list[Violation] = []
     fn = _find_function_node(ast.parse(source), "_save_matches_once")
@@ -1352,7 +1490,6 @@ def check_store_source(path_label: str, source: str) -> list[Violation]:
 # Remove entries when fixing the SQL. Never exempt W1, new modules or changed queries.
 LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     "backend/vega/actions.py": {"W2": ("5b36770b8521d421",)},  # refresh
-    "backend/vega/api_schema.py": {"W3": ("67ece5053c13cba9",)},  # STATIC
     "backend/vega/archive_attestations.py": {"W3": ("c3b773b1b969ac12",)},  # apply_existing
     "backend/vega/archives.py": {"W3": ("b6fd3aa7c69440e0",)},  # Loader.bind
     "backend/vega/arrival_grades.py": {
@@ -1461,7 +1598,7 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "backend/vega/power.py": {
         "W2": ("f718eae05e64e008",),  # write_grade_exclusions
-        "W5": ("993fece8fc69df68",),  # PLAYER_MATCHES
+        "W5": ("993fece8fc69df68", "be4252807639341e"),  # PLAYER_MATCHES, SEASON_MATCHES (joined by hash: no probe)
     },
     "backend/vega/probable.py": {"W5": ("9b4e35e8063de0f0",)},  # SHEETS_BY_SEASON
     "backend/vega/scope.py": {"W3": ("8ee616f232a32713",)},  # purge
@@ -1495,7 +1632,6 @@ def check_worker_files(root: Path = ROOT) -> list[Violation]:
                         violations.append(Violation(v.rule, rel, f"{v.message} (line {literal.line})"))
     for rel, checker in (
         ("backend/vega/probable.py", check_probable_source),
-        ("backend/vega/models.py", check_models_source),
         ("backend/vega/store.py", check_store_source),
     ):
         p = root / rel

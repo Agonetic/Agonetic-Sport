@@ -1,23 +1,32 @@
 import { normalizeText } from "../model.js";
-import { activeLocale } from "../i18n/engine.js";
 
 export const FIXTURE_TIME_ZONE = "Europe/Paris";
-const dayFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: FIXTURE_TIME_ZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-export const kickoffFormatter = new Intl.DateTimeFormat("fr-FR", {
-  timeZone: FIXTURE_TIME_ZONE,
-  hour: "2-digit",
-  minute: "2-digit",
-});
-export function parisDay(value) {
+const dayFormatters = new Map();
+/** The day of an instant in a time zone, « 2026-12-25 ». */
+export function zonedDay(value, timeZone) {
+  let formatter = dayFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dayFormatters.set(timeZone, formatter);
+  }
   const parts = Object.fromEntries(
-    dayFormatter.formatToParts(new Date(value)).map((p) => [p.type, p.value]),
+    formatter.formatToParts(new Date(value)).map((p) => [p.type, p.value]),
   );
   return `${parts.year}-${parts.month}-${parts.day}`;
+}
+export const parisDay = (value) => zonedDay(value, FIXTURE_TIME_ZONE);
+const RESULT_DELAY_MS = 2 * 86_400_000;
+/** Still to come in the base two days after its day: nobody gave its result (« Sans résultat »). */
+export function withoutResult(match, now = Date.now()) {
+  if (match?.status !== "not_started") return false;
+  const day =
+    match.date || (match.time_utc || match.timeUtc || "").slice(0, 10);
+  return validDay(day) && day < parisDay(now - RESULT_DELAY_MS);
 }
 export function validDay(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
@@ -37,21 +46,6 @@ export function fixtureWeek(day) {
   const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
   const start = shiftDay(day, -((weekday + 6) % 7));
   return { start, end: shiftDay(start, 6) };
-}
-const dayLabelFormats = new Map();
-export function dayLabel(day, options = {}, locale = activeLocale()) {
-  const key = `${locale}|${JSON.stringify(options)}`;
-  let format = dayLabelFormats.get(key);
-  if (!format) {
-    format = new Intl.DateTimeFormat(locale, {
-      timeZone: "UTC",
-      day: "numeric",
-      month: "long",
-      ...options,
-    });
-    dayLabelFormats.set(key, format);
-  }
-  return format.format(new Date(`${day}T12:00:00Z`));
 }
 // Kickoff and Paris day depend only on the fixture: parsed once, not on every
 // clock tick, week change or search.

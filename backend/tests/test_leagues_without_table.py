@@ -217,8 +217,8 @@ class Copy(CopyBase):
     def test_b9_a_restored_match_never_moves(self):
         self.as_on_24_december()
         protected = self.one("SELECT entity_id FROM core.provider_ids WHERE entity_type = 'match' AND provider = 'opta' AND provider_key LIKE 'opta-%%' AND entity_id IN (SELECT id FROM core.matches WHERE competition_season_id = %s) ORDER BY 1 LIMIT 1", self.copy_id())
-        self.addCleanup(setattr, opta_leagues, "RESTORED", opta_leagues.RESTORED)
-        opta_leagues.RESTORED = (protected,)
+        self.addCleanup(setattr, opta_leagues, "WITHDRAWN_IDS", opta_leagues.WITHDRAWN_IDS)
+        opta_leagues.WITHDRAWN_IDS = (protected,)
         self.read()
         self.assertEqual(self.one("SELECT competition_season_id FROM core.matches WHERE id = %s", protected), self.copy_id())
 
@@ -278,10 +278,14 @@ class Refused(CopyBase):
     def test_02_a_match_opta_moved_is_one_match(self):
         day = str(date.fromisoformat(OPTA[0]) + timedelta(days=1))
         found = self.by_opta(OPTA, day)
-        self.assertEqual(self.read([(day, *g[1:3], (2, 1)) if g == OPTA else g for g in CALENDAR]), [])
+        games = [(day, *g[1:3], (2, 1)) if g == OPTA else g for g in CALENDAR]
+        self.assertEqual(self.read(games), [])
         self.assertEqual(self.row(found), (self.opta, day, "finished", 2, 1, "opta"))
         self.whole({OPTA[:3]: day})
         self.assertEqual(self.one("SELECT count(*) FROM core.matches"), len(CALENDAR) + 12)  # Ludo's twelve, twice
+        first = self.state()
+        self.assertEqual(self.read(games), [])
+        self.assertEqual(self.state(), first)
 
     def test_02_a_match_opta_moved_to_the_spring_and_the_file_not_yet(self):
         day = str(date.fromisoformat(OPTA[0]) + timedelta(days=160))
@@ -369,15 +373,6 @@ class Refused(CopyBase):
             self.by_opta(g)
         self.assertEqual(self.read(), [])
         self.whole()
-
-    def test_07_the_same_file_again_writes_nothing(self):
-        day = str(date.fromisoformat(OPTA[0]) + timedelta(days=1))
-        self.by_opta(OPTA, day)
-        games = [(day, *g[1:3], (2, 1)) if g == OPTA else g for g in self.without(OPTA_PLAYED)]
-        self.read(games)
-        first = self.state()
-        self.assertEqual(self.read(games), [])
-        self.assertEqual(self.state(), first)
 
     def test_08_two_meetings_on_the_same_ground_are_two_matches(self):
         again = (str(date.fromisoformat(OPTA_PLAYED[0]) + timedelta(days=154)), *OPTA_PLAYED[1:3], None)

@@ -1,5 +1,6 @@
 // What a person follows, and what the site knows about it (docs/COMPTES_SITE.md, section 12, F1 to F9).
 // Pure: reads only, never throws.
+import { withoutResult } from "./fixtures.js";
 import { cleanEntry } from "./research-storage.js";
 
 const KINDS = ["clubs", "players", "nations"];
@@ -34,6 +35,26 @@ export const unfollow = (research, kind, id) => ({
       (entry) => !(entry?.kind === kind && entry.id === id),
     ),
   })),
+});
+
+/** « Annuler »: that favourite back at its place in the lists that held it before; what was starred since stays (F1). */
+export const restore = (research, before, kind, id) => ({
+  ...research,
+  lists: list(research?.lists).map((one) => {
+    const is = (entry) => entry?.kind === kind && entry.id === id;
+    const former = list(before.find((old) => old.id === one.id)?.entries),
+      place = former.findIndex(is);
+    return place < 0 || one.entries.some(is)
+      ? one
+      : {
+          ...one,
+          entries: [
+            ...one.entries.slice(0, place),
+            former[place],
+            ...one.entries.slice(place),
+          ],
+        };
+  }),
 });
 
 /** The favourite added to the current list, or the same lists when it is already in one (V4). */
@@ -142,7 +163,7 @@ export function clubFigures(id, { matches, table, projection } = {}) {
         score: `${m.gf}–${m.ga}`,
         opponent: m.opponent?.name || "",
       })),
-    next: own.filter((m) => m.status === "not_started"),
+    next: own.filter((m) => m.status === "not_started" && !withoutResult(m)),
   };
 }
 

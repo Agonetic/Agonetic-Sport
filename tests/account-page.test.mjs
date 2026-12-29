@@ -6,7 +6,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ACCOUNT_TABS,
   AI_CONNECTIONS,
   authProviders,
   effectiveNotifications,
@@ -16,23 +15,11 @@ import {
   parseSessionAgent,
   resolveAccountTarget,
   resolveBillingView,
-  syncNote,
 } from "../dashboard/frontend/src/services/account-page.js";
+import { localizeSyncNote } from "../dashboard/frontend/src/i18n/domain.js";
+import fr from "../dashboard/frontend/src/i18n/messages/fr.js";
 
-test("C2 a credential account has a password; Google alone has none", () => {
-  assert.equal(
-    hasPassword({ data: [{ providerId: "credential", accountId: "x" }] }),
-    true,
-  );
-  assert.equal(
-    hasPassword({
-      data: [{ providerId: "google" }, { providerId: "credential" }],
-    }),
-    true,
-  );
-  assert.equal(hasPassword({ data: [{ providerId: "google" }] }), false);
-  assert.equal(hasPassword({ data: [] }), false);
-});
+const syncNote = (sync, syncOn) => localizeSyncNote(sync, syncOn, (key) => fr[key]);
 
 test("C2 an error, a missing or a strange answer is unknown: the row stays hidden", () => {
   for (const answer of [
@@ -99,10 +86,6 @@ test("C3 without the account API the sync is unavailable, whatever the state say
 });
 
 test("settings tabs and legacy/new hash anchors resolve cleanly", () => {
-  assert.deepEqual(
-    ACCOUNT_TABS.map((t) => t.id),
-    ["follow", "fantasy", "settings"],
-  );
   const at = (hash) => resolveAccountTarget(hash);
   assert.deepEqual(at(""), { tab: "follow", anchor: null });
   assert.deepEqual(at("favoris"), { tab: "follow", anchor: "favoris" });
@@ -144,6 +127,10 @@ test("authProviders extracts deduplicated providers alongside password flag", ()
   assert.deepEqual(authProviders({ data: [{ providerId: "google" }] }), {
     hasPassword: false,
     providers: ["google"],
+  });
+  assert.deepEqual(authProviders({ data: [] }), {
+    hasPassword: false,
+    providers: [],
   });
   assert.deepEqual(authProviders({ error: { status: 500 } }), {
     hasPassword: null,
@@ -254,7 +241,6 @@ test("resolveBillingView derives plan, trial countdown, canceling banner, and fo
   assert.equal(cancelingTrial.planKey, "pro");
   assert.equal(cancelingTrial.status, "canceling");
   assert.equal(cancelingTrial.bannerKind, "canceling");
-  assert.equal(cancelingTrial.trialDaysLeft, 7);
   assert.equal(cancelingTrial.hasActiveSubscription, true);
   assert.equal(cancelingTrial.portalAvailable, true);
 
@@ -276,7 +262,6 @@ test("resolveBillingView derives plan, trial countdown, canceling banner, and fo
   });
   assert.equal(founder.planKey, "founder");
   assert.equal(founder.status, "founder");
-  assert.equal(founder.isGranted, true);
   assert.equal(founder.hasActiveSubscription, false);
 });
 

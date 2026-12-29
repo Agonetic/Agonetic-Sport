@@ -2,6 +2,10 @@
 
 References: `docs/calculs/08-modeles-agonetic/05-elo-clubs-et-selections.md` (§2.B, §3, §4, §5) and `06-elo-championnats.md` (§3, §4).
 
+Removed since, never wired: the club-nation bridge and `match_translation_rho` (L1-5; `league_translation` stays), `womens_curve_elo`, `gauss_hermite_translation` and `inter_confederation_drift` (L1-8).
+
+Moved to Agonetic-Research, never wired: the hybrid result (L1-2), the regression between seasons and the early K (L1-3), attack and defence ratings (L1-4), League Levels `v5` (L1-6), the transfer evidence (L1-7), the evaluation of Elo predictions (L1-8) and the fit of the margin normalizer (L1-1).
+
 ## Failure Modes
 
 | ID | Failure Mode | Edge Case / Trigger | Expected Contract |

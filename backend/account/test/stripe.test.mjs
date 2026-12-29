@@ -2,6 +2,11 @@
 // path, the webhook, the withdrawal, the e-mails. Failure modes: FAILURE_MODES.md, section 14.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFrontFromEnv } from "../src/front.mjs";
 import { CONSENT, LANGUAGES, MAILS } from "../src/billing-texts.mjs";
 import { mailsOwed, TERMS, termsLines, UNREAD, writeMail } from "../src/mails.mjs";
@@ -36,7 +41,7 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
   const stripe = shared ?? createStripeStandIn({ clock }), sent = [], logs = [], signer = makeKey("k1");
   await setUpStripe({ secretKey: key, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
   stripe.calls.length = 0;
-  const mail = { fail: false, noTerms: false }, neon = { ok: true };
+  const mail = { fail: false, noTerms: false }, neon = { ok: true }, base = { isDown: false }, store = localInvoker(createStore({ pool }).handle);
   const fetch = async (url, options) => {
     if (url.startsWith(SITE_URL)) return mail.noTerms ? new Response("no", { status: 404 }) : new Response(termsPage(new URL(url).pathname));
     if (!url.startsWith("https://api.resend.com/")) return stripe.fetch(url, options);
@@ -49,7 +54,7 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
       VEGA_NEON_AUTH_URL: AUTH_URL, VEGA_SITE_ORIGINS: SITE, VEGA_PASS_KEYS: `k1:${Buffer.alloc(32, 7).toString("base64url")}`, VEGA_PASS_KEY_CURRENT: "k1",
       VEGA_ACCOUNT_STORE_FUNCTION: "store", VEGA_STRIPE_SECRET_KEY: key, VEGA_STRIPE_WEBHOOK_SECRET: SECRET, VEGA_RESEND_API_KEY: "re_x", VEGA_MAIL_FROM: "Agonetic Sport <hello@app.example>", VEGA_SITE_URL: SITE_URL, ...env,
     },
-    { invoke: localInvoker(createStore({ pool }).handle), fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch: fetch, neon: { deleteUser: async () => ({ ok: neon.ok, retry: true }) }, log: (line) => logs.push(line) },
+    { invoke: async (payload) => (base.isDown ? Promise.reject(new Error("the base is down")) : store(payload)), fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch: fetch, neon: { deleteUser: async () => ({ ok: neon.ok, retry: true }) }, log: (line) => logs.push(line) },
   );
   const ask = async (method, path, body) => {
     const headers = { "X-Vega-Session": token(signer, { sub: id, email, iat: whole() - 10, exp: whole() + 890 }), "Content-Type": "application/json" };
@@ -59,6 +64,9 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
   const hook = async ({ body, signature }, options = {}) => (await handler(event("POST", "/account/stripe", { headers: { "Stripe-Signature": signature }, body, ...options }))).statusCode;
   const session = () => [...stripe.kept.sessions.values()].at(-1);
   const level = async () => (await ask("POST", "/account/session")).body.level;
+  /** The same at this clock: the base's own is not moved. */
+  const levelNow = async () => (await db.query("SELECT account.level_of($1, to_timestamp($2)) AS level", [id, clock()])).rows[0].level;
+  const isErased = async () => (await db.query("SELECT 1 FROM account.erasures WHERE account_id = $1", [id])).rowCount === 1;
   /** Buys: the payment page, the payment, Stripe's event. */
   const buy = async (more = {}) => {
     assert.equal((await ask("POST", "/account/checkout", { ...order, ...more })).status, 200);
@@ -70,7 +78,31 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
   const change = async (sub, values) => hook(stripe.event("customer.subscription.updated", Object.assign(stripe.kept.subscriptions.get(sub.id), values)));
   const price = (key) => [...stripe.kept.prices.values()].find((one) => one.lookup_key === key);
   const daily = () => handler({ version: "0", source: "aws.events", "detail-type": "Scheduled Event" });
-  return { id, email, at, whole, stripe, sent, mail, neon, logs, handler, ask, hook, session, level, buy, change, price, daily };
+  /** A subscription as Stripe holds it, to be changed there with no event sent. */
+  const held = (sub) => stripe.kept.subscriptions.get(sub.id);
+  const refunds = () => [...stripe.kept.refunds.values()].map(({ amount }) => amount);
+  return { id, email, at, whole, stripe, sent, mail, neon, base, logs, handler, ask, hook, session, level, levelNow, isErased, buy, change, price, daily, held, refunds };
+}
+/** Stripe begins the next period of a subscription, and bills it unless the card is refused. */
+function renew(s, sub, { isPaid = true } = {}) {
+  const [item] = s.held(sub).items.data, start = item.current_period_end, end = start + (item.price.recurring.interval === "year" ? 365 : 30) * DAY;
+  s.at.offset += start - s.whole();
+  Object.assign(item, { current_period_start: start, current_period_end: end });
+  if (isPaid) s.stripe.bill(sub.id, [{ amount: item.price.unit_amount, period: { start, end } }]);
+  else s.held(sub).status = "past_due";
+}
+/** Plays the same story with each request to Stripe in turn failed, then answered to nobody, up to a run without fault. */
+async function eachFault(play) {
+  for (const isLost of [false, true]) for (let moment = 1, steps = 1; moment <= steps + 1; moment++) {
+    const isOne = () => ++steps === moment;
+    await play((stripe) => {
+      steps = 0;
+      if (!isLost) stripe.fail = isOne;
+      else stripe.travel = async (method, path, isDone) => {
+        if (isDone && isOne()) throw new Error("the answer is lost");
+      };
+    }, `request ${moment}${isLost ? ", its answer lost" : ""}`);
+  }
 }
 
 test("K1: the payment page: the right price, the trial, the terms of the region, the box to tick, back to the site", { skip }, async () => {
@@ -143,6 +175,20 @@ test("K17: two orders sent at the same instant are one payment page", { skip }, 
   assert.ok(pages.some(({ body }) => body.url === left[0].url));
 });
 
+test("K4: a page paid while another is asked for, whatever the moment, is one subscription", { skip }, async () => {
+  for (let moment = 1, steps = 1; moment <= steps; moment++) {
+    const s = await open();
+    await s.ask("POST", "/account/checkout", order);
+    const first = s.session();
+    steps = 0;
+    s.stripe.travel = () => void (++steps === moment && first.status === "open" && s.stripe.pay(first.id));
+    await s.ask("POST", "/account/checkout", order);
+    s.stripe.travel = null;
+    for (const page of s.stripe.kept.sessions.values()) if (page.status === "open") s.stripe.pay(page.id);
+    assert.equal(s.stripe.kept.subscriptions.size, 1, `step ${moment}`);
+  }
+});
+
 test("K5: one trial per person, whatever the plan, and under another account of the same address", { skip }, async () => {
   const s = await open();
   const sub = await s.buy();
@@ -153,6 +199,13 @@ test("K5: one trial per person, whatever the plan, and under another account of 
   const again = await open({ email: s.email.toUpperCase(), stripe: s.stripe }), other = await open({ stripe: s.stripe });
   assert.equal((await again.ask("POST", "/account/checkout", order)).body.hasTrial, false);
   assert.equal((await other.ask("POST", "/account/checkout", order)).body.hasTrial, true);
+});
+
+test("K5: a look that fails, at the address or at the other pages once ours is made, does not cost the purchase", { skip }, async () => {
+  const s = await open();
+  s.stripe.fail = (method, path) => method === "GET" && (path === "customers" || (path === "checkout/sessions" && s.session()));
+  const { status, body } = await s.ask("POST", "/account/checkout", order);
+  assert.deepEqual([status, body.hasTrial], [200, true]);
 });
 
 test("K6: Stripe charging another amount than the site's sells nothing", { skip }, async () => {
@@ -197,6 +250,57 @@ test("K9: what else the Stripe account sells is not ours; a plan nobody knows is
   assert.equal(await s.hook(s.stripe.event("invoice.paid", { id: "in_1" })), 200);
 });
 
+test("A paid invoice alone opens the plan, even if it arrives first or twice, and cannot reopen an ended plan", { skip }, async () => {
+  const s = await open();
+  assert.equal((await s.ask("POST", "/account/checkout", { ...order, plan: "pro" })).status, 200);
+  const sub = s.stripe.pay(s.session().id, { email: s.email });
+  const paid = s.stripe.event("invoice.paid", { id: "in_1", parent: { type: "subscription_details", subscription_details: { subscription: sub.id } } });
+  s.base.isDown = true;
+  assert.equal(await s.hook(paid), 503, "ask Stripe to retry while the account store is unavailable");
+  s.base.isDown = false;
+  assert.equal(await s.hook(paid), 200);
+  assert.deepEqual([await s.level(), s.sent.length], [3, 1]);
+  assert.equal(await s.hook(paid), 200);
+  assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 200);
+  assert.equal(s.sent.length, 1);
+  s.held(sub).status = "canceled";
+  assert.equal(await s.hook(paid), 200);
+  assert.equal(await s.level(), 1, "read the current subscription, not the old event");
+});
+
+test("Both kinds of outstanding invoice refresh the account and give one useful reminder, including legacy invoices", { skip }, async () => {
+  for (const type of ["invoice.payment_action_required", "invoice.payment_failed"]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    const invoice = type === "invoice.payment_failed" ? { subscription: sub.id } :
+      { parent: { type: "subscription_details", subscription_details: { subscription: { id: sub.id } } } };
+    const status = async () => (await s.ask("GET", "/account/billing")).body.subscription.status;
+    s.sent.length = 0;
+    s.held(sub).status = "past_due";
+    const event = s.stripe.event(type, invoice);
+    assert.equal(await s.hook(event), 200);
+    assert.equal(await status(), "past_due", type);
+    await s.hook(event);
+    await s.change(sub, {});
+    assert.equal(s.sent.length, 1);
+    assert.match(s.sent[0].text, /banque.*Stripe/);
+    assert.match(s.sent[0].text, /moyen de paiement/);
+    s.held(sub).status = "active";
+    await s.hook(s.stripe.event("invoice.paid", invoice));
+    await s.hook(event);
+    assert.equal(await status(), "active");
+    assert.equal(s.sent.length, 1);
+  }
+});
+
+test("One-off invoices, unlinked invoices and other invoice events leave account access alone", { skip }, async () => {
+  const s = await open();
+  for (const [type, data] of [["invoice.paid", { parent: null }], ["invoice.payment_failed", { parent: { type: "quote_details" } }],
+    ["invoice.created", { subscription: "sub_other" }], ["invoice.paid", { subscription: { id: "in_1" } }]]) {
+    assert.equal(await s.hook(s.stripe.event(type, data)), 200);
+  }
+  assert.deepEqual([s.stripe.calls.length, s.sent.length, await s.level()], [0, 0, 1]);
+});
+
 test("K10: from the test mode to the live one: the customer is made again, what the test bought is gone, and it lasted a day", { skip }, async () => {
   const trial = await open({ key: "sk_test_teststandin" });
   await trial.buy({ interval: "year", plan: "pro" });
@@ -210,6 +314,19 @@ test("K10: from the test mode to the live one: the customer is made again, what 
   await live.buy();
   assert.equal(await live.level(), 2);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM account.subscriptions WHERE account_id = $1", [trial.id])).rows[0].n, 1);
+});
+
+test("K10: what a test card buys lasts a day from the purchase, however often it is read again", { skip }, async () => {
+  const s = await open({ key: "sk_test_teststandin" });
+  await s.buy({ interval: "year", plan: "pro" });
+  const levels = [await s.levelNow()];
+  for (const day of [1, 2, 30]) {
+    s.at.offset = day * DAY + 60;
+    await s.daily();
+    await s.ask("POST", "/account/billing");
+    levels.push(await s.levelNow());
+  }
+  assert.deepEqual(levels, [3, 1, 1, 1]);
 });
 
 test("K11: an account is deleted once nothing is paid any more, whatever the base knows", { skip }, async () => {
@@ -242,6 +359,70 @@ test("K11: an account deleted with a payment page open: the page is closed; what
   assert.deepEqual([...s.stripe.kept.refunds.values()].map(({ amount }) => amount), [1999]);
   assert.match(s.logs.join("\n"), /a deleted account still paid: stopped/);
   assert.equal(s.sent.length, 0);
+});
+
+test("K11: a page paid while the account is deleted, whatever the moment: nothing is erased, or nothing was sold", { skip }, async () => {
+  for (let moment = 1, steps = 1; moment <= steps; moment++) {
+    const s = await open();
+    await s.ask("POST", "/account/checkout", { ...order, plan: "pro" });
+    const page = s.session();
+    steps = 0;
+    s.stripe.travel = () => void (++steps === moment && page.status === "open" && s.stripe.pay(page.id));
+    const { status } = await s.ask("DELETE", "/account"), isSold = page.status === "complete";
+    assert.deepEqual([status === 200, await s.isErased()], [!isSold, !isSold], `step ${moment}`);
+  }
+});
+
+test("K11: cancelled or over at Stripe, and the event is late: the account is deleted at once", { skip }, async () => {
+  for (const values of [{ status: "canceled" }, { cancel_at_period_end: true }]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    Object.assign(s.held(sub), values);
+    assert.equal((await s.ask("DELETE", "/account")).status, 200);
+  }
+  // What the base cannot write (a plan nobody knows), or a customer made in the other mode, does not hold the account.
+  const other = await open(), sold = await other.buy({ plan: "pro" }), test = await open({ key: "sk_test_teststandin" });
+  await other.change(sold, { status: "canceled" });
+  other.held(sold).items.data[0].price = { ...sold.items.data[0].price, metadata: {} };
+  assert.equal((await other.ask("DELETE", "/account")).status, 200);
+  await test.ask("POST", "/account/checkout", order);
+  assert.equal((await (await open({ id: test.id })).ask("DELETE", "/account")).status, 200);
+});
+
+test("K11: a subscription that waits for a payment is stopped by the deletion, cancelled or not, a change planned or not", { skip }, async () => {
+  for (const [values, planned] of [[{}], [{}, "vega_plus_month"], [{ cancel_at_period_end: true }], [{ status: "unpaid" }, "vega_plus_month"], [{ status: "paused" }]]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    if (planned) s.stripe.plan(sub.id, planned);
+    renew(s, sub, { isPaid: false });
+    await s.change(sub, values);
+    assert.deepEqual([(await s.ask("DELETE", "/account")).status, s.held(sub).status, s.refunds()], [200, "canceled", []], JSON.stringify([values, planned]));
+  }
+});
+
+test("K11: whichever request of a deletion fails, or loses its answer, nothing is erased before all is stopped, and the next try ends it", { skip }, async () => {
+  await eachFault(async (begin, name) => {
+    const s = await open(), sub = await s.buy({ plan: "pro" }), page = s.session();
+    s.stripe.plan(sub.id, "vega_plus_month");
+    await s.change(sub, { status: "past_due" });
+    page.status = "open";
+    const isOver = () => s.held(sub).status === "canceled" && page.status === "expired";
+    begin(s.stripe);
+    const { status, code } = await s.ask("DELETE", "/account");
+    s.stripe.fail = s.stripe.travel = null;
+    assert.deepEqual([status, code, await s.isErased()], status === 200 ? [200, undefined, isOver()] : [502, "PAYMENTS_FAILED", false], name);
+    assert.deepEqual([(await s.ask("DELETE", "/account")).status, isOver()], [200, true], `${name}, then again`);
+  });
+});
+
+test("K11: a subscription that goes on after the deletion is stopped; a period just begun is given back, an older one is not", { skip }, async () => {
+  for (const [isRenewed, expected] of [[true, [19900]], [false, []]]) {
+    const s = await open(), sub = await s.buy({ plan: "pro", interval: "year" });
+    s.at.offset = 100 * DAY;
+    await s.change(sub, { cancel_at_period_end: true, canceled_at: s.whole() });
+    assert.equal((await s.ask("DELETE", "/account")).status, 200);
+    if (isRenewed) renew(s, sub);
+    assert.equal(await s.change(sub, { cancel_at_period_end: false, canceled_at: null }), 200);
+    assert.deepEqual([s.held(sub).status, s.refunds()], ["canceled", expected]);
+  }
 });
 
 test("K12: half a configuration closes the payments alone", async () => {
@@ -285,8 +466,16 @@ test("K15: the snapshot says what is paid, how often, and the change to come; re
   const planned = { level: 3, amount: 19900, interval: "year", next: { level: 2, amount: 699, interval: "month" } };
   assert.deepEqual([(await said()).next, await said("POST")], [null, planned]);
   assert.deepEqual((await s.ask("GET", "/account/export")).body.stripe.subscriptions[0].next, planned.next);
+  // The subscription answers and its schedule does not: what is read is written, the change to come stays the last one known.
+  s.stripe.fail = (_, path) => path.startsWith("subscription_schedules");
+  assert.equal(await s.change(sub, { status: "past_due" }), 200);
+  assert.deepEqual(await said("POST"), planned);
+  assert.equal((await s.ask("GET", "/account/export")).body.stripe.subscriptions[0].status, "past_due");
   s.stripe.fail = () => true;
   assert.deepEqual(await said("POST"), planned);
+  s.stripe.fail = null;
+  await s.change(sub, { schedule: null });
+  assert.equal((await said()).next, null, "given up: Stripe says there is none");
 });
 
 test("K16: the portal opens on the change asked for, or on its first page when Stripe does not take it", { skip }, async () => {
@@ -303,6 +492,30 @@ test("K16: the portal opens on the change asked for, or on its first page when S
   s.stripe.plan(sub.id, "vega_pro_month");
   assert.equal((await portal({ plan: "pro", interval: "year" }))[0], false);
   assert.equal((await s.ask("POST", "/account/portal", { plan: "founder", interval: "year" })).code, "INVALID_REQUEST");
+});
+
+test("K18: stopped before its term and the event lost: the daily run closes the plan, and sends the mail that failed", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro", interval: "year" });
+  s.sent.length = 0;
+  s.at.offset = 3 * DAY;
+  Object.assign(s.held(sub), { status: "canceled", canceled_at: s.whole(), ended_at: s.whole(), cancellation_details: { reason: "payment_failed" } });
+  assert.equal(await s.levelNow(), 3);
+  assert.deepEqual([await s.daily(), await s.levelNow(), s.sent.map(({ subject }) => subject)], [{ read: 1, sent: 1 }, 1, ["Fin de votre abonnement Agonetic Sport Pro"]]);
+  assert.equal((await s.daily()).sent, 0);
+  s.at.offset = 366 * DAY;
+  assert.equal((await s.daily()).read, 0, "its period over, it is not read any more");
+});
+
+test("K19: the customer is deleted in Stripe's Dashboard: the plan closes, told by the event or by the daily run; the person buys again, or leaves", { skip }, async () => {
+  for (const isTold of [true, false]) {
+    const s = await open(), sub = await s.buy({ plan: "pro", interval: "year" });
+    s.stripe.deleteCustomer(sub.customer);
+    if (isTold) await s.hook(s.stripe.event("customer.subscription.deleted", s.held(sub)));
+    else await s.daily();
+    assert.equal(await s.level(), 1);
+    assert.equal((await s.ask("POST", "/account/checkout", order)).status, 200);
+    assert.equal((await s.ask("DELETE", "/account")).status, 200);
+  }
 });
 
 test("R1: a withdrawal during the trial stops the plan at once and costs nothing", { skip }, async () => {
@@ -341,18 +554,6 @@ test("R3: after the 14 days nothing is refunded and the plan goes on; three days
   assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
 });
 
-test("R7: two plans bought by accident are both withdrawn from at once", { skip }, async () => {
-  const s = await open();
-  const first = await s.buy({ plan: "pro" });
-  const second = Object.assign(structuredClone(s.stripe.kept.subscriptions.get(first.id)), { id: "sub_twin" });
-  s.stripe.kept.subscriptions.set(second.id, second);
-  s.stripe.bill(second.id, [{ amount: 1999, period: { start: s.whole(), end: s.whole() + 30 * DAY } }]);
-  const { body } = await s.ask("POST", "/account/withdrawal");
-  assert.deepEqual([body.outcome, body.refunded, body.paid], ["done", 3998, 3998]);
-  assert.deepEqual([...s.stripe.kept.subscriptions.values()].map(({ status }) => status), ["canceled", "canceled"]);
-  assert.equal(await s.level(), 1);
-});
-
 test("R4: the unused part counts a change of plan line by line", () => {
   const period = { start: 0, end: 30 * DAY };
   assert.equal(unusedPart({ amount_paid: 699, lines: { data: [{ amount: 699, period }] } }, 15 * DAY), 349.5);
@@ -382,6 +583,177 @@ test("R5: after a change of plan, planned or made, the unused days are given bac
   assert.equal(s.stripe.kept.subscriptions.get(sub.id).status, "canceled");
 });
 
+// Paid annual Plus to monthly Pro on the day of purchase. The portal leaves €49.01 on the
+// customer's next invoice, separate from the initial €69 card payment. A real Stripe test clock
+// gives the ledger entry below, including its type and the zero paid on the change invoice.
+async function annualToMonthly(s) {
+  const sub = await s.buy({ plan: "plus", interval: "year" });
+  const held = s.held(sub), item = held.items.data[0], start = s.whole();
+  const owner = s.stripe.kept.customers.get(sub.customer);
+  const original = [...s.stripe.kept.invoices.values()].at(-1);
+  // The initial trial has ended and the annual invoice has been paid.
+  Object.assign(held, { status: "active", trial_end: start });
+  item.current_period_end = start + 365 * DAY;
+  assert.equal(original.amount_paid, 0);
+  s.stripe.bill(sub.id, [{ amount: 6900, period: { start, end: item.current_period_end } }]);
+  const prorated = (amount, end) => ({ amount, period: { start, end }, parent: { type: "subscription_item_details", subscription_item_details: { proration: true } } });
+  s.stripe.bill(sub.id, [prorated(-6900, item.current_period_end), prorated(1999, start + 30 * DAY)]);
+  const change = [...s.stripe.kept.invoices.values()].at(-1);
+  Object.assign(change, { billing_reason: "subscription_update", amount_paid: 0, customer: sub.customer, currency: "eur", total: -4901, starting_balance: 0, ending_balance: -4901, payments: { data: [] } });
+  s.stripe.balanceTransaction(sub.customer, -4901, { type: "applied_to_invoice", invoice: change.id });
+  Object.assign(item, { price: s.price("vega_pro_month"), current_period_end: start + 30 * DAY });
+  await s.change(sub, {});
+  return { sub, owner, change };
+}
+
+test("Withdrawal returns the unused change credit to the card, preserves other credit and stays final on a repeat", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.balanceTransaction(sub.customer, -500); // unrelated credit from support
+  const result = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([result.body.outcome, result.body.refunded, result.body.paid, owner.balance], ["done", 6900, 6900, -500]);
+  assert.equal(s.held(sub).status, "canceled");
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 6900);
+  assert.deepEqual(s.refunds(), [6900]);
+  assert.equal(owner.balance, -500);
+});
+
+test("The unused days of monthly Pro and only the unspent part of its upgrade credit are returned", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.at.offset += 3 * DAY;
+  s.stripe.balanceTransaction(sub.customer, 700, { type: "applied_to_invoice", invoice: "in_elsewhere" });
+  s.stripe.balanceTransaction(sub.customer, -300); // unrelated, even though it arrived last
+  const result = await s.ask("POST", "/account/withdrawal");
+  // 90% of €19.99 rounded up, plus €42.01 still on the account.
+  assert.deepEqual([result.body.refunded, owner.balance], [6001, -300]);
+});
+
+test("A credit consumed in full cannot be replaced with an unrelated credit", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_other" });
+  s.stripe.balanceTransaction(sub.customer, -5500);
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.refunded, 1999);
+  assert.equal(owner.balance, -5500);
+});
+
+test("A refused card refund never removes the customer's invoice credit", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refuse = (verb, path) => verb === "POST" && path === "refunds" && 400;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.equal(owner.balance, -4901);
+  assert.equal(s.held(sub).status, "canceled");
+});
+
+test("After a lost refund, adjustment or cancellation response, a retry converts the credit once", { skip }, async () => {
+  for (const cut of ["refunds", "balance_transactions", "cancel"]) {
+    const s = await open(), { sub, owner } = await annualToMonthly(s);
+    s.stripe.travel = async (method, path, done) => {
+      if (done && (cut === "cancel" ? method === "DELETE" : method === "POST" && path.endsWith(cut))) throw new Error("lost reply");
+    };
+    await s.ask("POST", "/account/withdrawal");
+    s.stripe.travel = null;
+    s.at.offset += DAY;
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, s.refunds(), owner.balance, s.held(sub).status], ["done", 6900, [6900], 0, "canceled"], cut);
+  }
+});
+
+test("No debit on a changed balance during the refund, and the difference is flagged for review", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.travel = async (method, path, done) => {
+    if (method === "POST" && path === "refunds" && done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_other" });
+  };
+  await s.ask("POST", "/account/withdrawal");
+  assert.equal(owner.balance, 0);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("If the credit is spent during the adjustment itself, undo only this adjustment and flag the difference", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  let spent = false;
+  s.stripe.travel = async (method, path, done) => {
+    if (!spent && method === "POST" && path.endsWith("balance_transactions") && !done) {
+      spent = true;
+      s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
+    }
+  };
+  await s.ask("POST", "/account/withdrawal");
+  assert.equal(spent, true);
+  assert.equal(owner.balance, 0);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
+});
+
+test("Without evidence of a matching credit, leave other credits alone and ask for review", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  [...s.stripe.kept.balanceTransactions.values()][0].invoice = "in_unrelated";
+  const reply = await s.ask("POST", "/account/withdrawal");
+  assert.equal(reply.code, "PAYMENTS_FAILED");
+  assert.deepEqual([s.refunds(), owner.balance], [[], -4901]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("Two concurrent withdrawals of a changed subscription refund and offset its credit only once", { skip }, async () => {
+  const s = await open(), { owner } = await annualToMonthly(s);
+  await Promise.all([s.ask("POST", "/account/withdrawal"), s.ask("POST", "/account/withdrawal")]);
+  const reply = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([reply.body.refunded, s.refunds(), owner.balance], [6900, [6900], 0]);
+});
+
+test("A refund that returns an unsuccessful status does not consume any change credit or claim success", { skip }, async () => {
+  for (const status of ["failed", "canceled", "requires_action"]) {
+    const s = await open(), { sub, owner } = await annualToMonthly(s);
+    s.stripe.refundStatus = status;
+    const reply = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([reply.code, owner.balance, s.held(sub).status], ["PAYMENTS_FAILED", -4901, "canceled"]);
+    assert.match(s.logs.join("\n"), /billing_review.*refund/);
+  }
+});
+
+test("A pending refund is flagged for review before any credit is removed", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refundStatus = "pending";
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([owner.balance, s.held(sub).status, s.refunds()], [-4901, "canceled", [6900]]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("A repeat after Stripe later rejects a withdrawal refund is left to support", { skip }, async () => {
+  for (const status of ["failed", "canceled", "requires_action"]) {
+    const s = await open();
+    await s.buy({ plan: "pro" });
+    const first = await s.ask("POST", "/account/withdrawal");
+    assert.equal(first.body.refunded, 1999);
+    [...s.stripe.kept.refunds.values()][0].status = status;
+    const next = await s.ask("POST", "/account/withdrawal");
+    assert.equal(next.code, "PAYMENTS_FAILED");
+    assert.equal(s.stripe.kept.refunds.size, 1);
+    assert.match(s.logs.join("\n"), /billing_review.*refund/);
+  }
+});
+
+test("A permanent adjustment error after a card refund cannot leave renewal active", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.refuse = (method, path) => method === "POST" && path.endsWith("/balance_transactions") && 403;
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], -4901, "canceled"]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
+test("A lost answer to a concurrent adjustment still unwinds any debit on retry", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.travel = async (method, path, done) => {
+    if (method !== "POST" || !path.endsWith("balance_transactions")) return;
+    if (!done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
+    else throw new Error("reply lost");
+  };
+  await s.ask("POST", "/account/withdrawal");
+  s.stripe.travel = null;
+  await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
+  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+});
+
 test("R6: in the United Kingdom, from 2027, the 14 days run again after a trial and at each yearly renewal", () => {
   const at = Date.UTC(2027, 1, 1) / 1000;
   const sub = (terms, interval, more) => ({ start_date: at, trial_end: null, metadata: { vega_terms: terms }, items: { data: [{ price: { recurring: { interval } }, current_period_start: at + 365 * DAY }] }, ...more });
@@ -392,12 +764,98 @@ test("R6: in the United Kingdom, from 2027, the 14 days run again after a trial 
   assert.equal(canWithdraw(sub("uk", "month", { start_date: at - 60 * DAY, trial_end: at - 53 * DAY }), at - 40 * DAY), false, "not before the law");
 });
 
+test("R7: two subscriptions that run side by side are both left, and one too old is not said to be stopped", { skip }, async () => {
+  for (const [isOld, outcome, statuses] of [[false, "done", ["canceled", "canceled"]], [true, "late", ["active", "canceled"]]]) {
+    const s = await open(), first = await s.buy({ plan: "pro" }), page = s.session();
+    page.status = "open";
+    const second = s.stripe.pay(page.id);
+    if (isOld) s.held(first).start_date -= 40 * DAY;
+    const { body } = await s.ask("POST", "/account/withdrawal"), sum = isOld ? 1999 : 3998;
+    assert.deepEqual([body.outcome, body.refunded, body.paid, [first, second].map((sub) => s.held(sub).status)], [outcome, sum, sum, statuses]);
+    assert.deepEqual([s.refunds(), await s.level()], [isOld ? [1999] : [1999, 1999], isOld ? 3 : 1]);
+  }
+});
+
+test("R8: given back and stopped, then the base or Stripe fails, or an answer is lost on the way: it is said to be done", { skip }, async () => {
+  for (const cut of ["base", "stripe", "answer", "release"]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    s.stripe.plan(sub.id, "vega_plus_month");
+    s.stripe.travel = async (method, path, isDone) => {
+      if (!isDone || !(cut === "release" ? path.endsWith("/release") : method === "DELETE")) return;
+      if (cut === "base") s.base.isDown = true;
+      else if (cut === "stripe") s.stripe.fail = () => true;
+      else throw new Error("the answer is lost");
+    };
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, s.refunds(), s.held(sub).status], ["done", 1999, [1999], "canceled"], cut);
+  }
+});
+
+test("R8: whichever request of a withdrawal fails, or loses its answer: « done » once all is stopped and given back, by the next try at the latest", { skip }, async () => {
+  await eachFault(async (begin, name) => {
+    const s = await open(), subs = [await s.buy({ plan: "pro" })], page = s.session();
+    page.status = "open";
+    subs.push(s.stripe.pay(page.id));
+    s.stripe.plan(subs[0].id, "vega_plus_month");
+    s.at.offset = 10 * DAY;
+    const state = () => [s.refunds(), subs.map((sub) => s.held(sub).status)], over = [[1333, 1333], ["canceled", "canceled"]];
+    begin(s.stripe);
+    const { code, body } = await s.ask("POST", "/account/withdrawal");
+    s.stripe.fail = s.stripe.travel = null;
+    if (body.outcome === "done") assert.deepEqual(state(), over, name);
+    else assert.equal(code, "PAYMENTS_FAILED", name);
+    assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done", `${name}, then again`);
+    assert.deepEqual(state(), over, `${name}, then again`);
+  });
+});
+
+test("R9: a refund that Stripe refuses (a payment disputed at the bank) stops the subscription all the same, and is left to a person each time", { skip }, async () => {
+  const s = await open(), older = await s.buy({ plan: "pro" }), page = s.session();
+  page.status = "open";
+  s.held(older).start_date -= 1;
+  // Of the last one, paid in two times, the second payment is disputed.
+  const sub = s.stripe.pay(page.id), [{ current_period_start: start, current_period_end: end }] = sub.items.data;
+  s.stripe.bill(sub.id, [{ amount: 500, period: { start, end } }]);
+  const [{ payment: disputed }] = [...s.stripe.kept.invoices.values()].at(-1).payments.data;
+  s.stripe.refuse = (method, path, { payment_intent }) => method === "POST" && path === "refunds" && payment_intent === disputed.payment_intent && 400;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.deepEqual([[sub, older].map((one) => s.held(one).status), s.refunds(), await s.level()], [["canceled", "canceled"], [1999], 1], "the other one is given back");
+  assert.match(s.held(sub).cancellation_details.comment, /^refund refused, withdrawal 20/);
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "none", "sent again, it is not said to be done");
+});
+
+test("R9: an answer that only asks for another try is no refusal: nothing stops, and the refund is asked again", { skip }, async () => {
+  for (const status of [409, 424, 429]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    s.stripe.refuse = (method, path) => method === "POST" && path === "refunds" && status;
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    assert.equal(s.held(sub).status, "active");
+    s.stripe.refuse = null;
+    assert.deepEqual([(await s.ask("POST", "/account/withdrawal")).body.refunded, s.held(sub).status], [1999, "canceled"]);
+  }
+});
+
+test("R9: the same on a deleted account: stopped at the first event, with an alert that says so", { skip }, async () => {
+  const s = await open();
+  await s.ask("POST", "/account/checkout", { ...order, plan: "pro" });
+  const page = s.session();
+  await s.ask("DELETE", "/account");
+  page.status = "open";
+  const sub = s.stripe.pay(page.id);
+  s.stripe.refuse = (method, path) => method === "POST" && path === "refunds" && 400;
+  assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 200);
+  assert.equal(s.held(sub).status, "canceled");
+  assert.match(s.logs.join("\n"), /a deleted account still paid: stopped.+"refund":"refused"/);
+});
+
 test("M1: each mail once: the confirmation, the end of the trial, the cancellation", { skip }, async () => {
   const s = await open();
   const sub = await s.buy(), held = s.stripe.kept.subscriptions.get(sub.id);
   await s.hook(s.stripe.event("customer.subscription.updated", held));
   const [mail] = s.sent;
-  assert.deepEqual([s.sent.length, mail.to, mail.from], [1, [s.email], "Agonetic Sport <hello@app.example>"]);
+  // It asks not to reply; a subscriber who does is read all the same.
+  assert.deepEqual([s.sent.length, mail.to, mail.from, mail.reply_to], [1, [s.email], "Agonetic Sport <noreply@app.example>", "hello@app.example"]);
+  for (const body of [mail.text, mail.html]) assert.match(body, /merci de ne pas y répondre/);
   assert.equal(mail.subject, "Votre abonnement Agonetic Sport Plus");
   assert.match(mail.text, /6,99\s€ par mois/);
   for (const url of ["/compte", "/conditions-generales-de-vente", "/retractation"]) assert.ok(mail.text.includes(SITE_URL + url), url);
@@ -416,7 +874,8 @@ test("M2: a mail that fails does not stop the plan from opening, and the daily r
   await s.buy();
   assert.deepEqual([await s.level(), s.sent.length], [2, 0]);
   s.mail.fail = false;
-  assert.deepEqual(await s.daily(), { read: 1, sent: 1 });
+  s.base.isDown = true;
+  assert.deepEqual(await s.daily(), { read: 1, sent: 1 }, "the base down or not");
 });
 
 test("M5: the confirmation carries the terms accepted, word for word; no other mail does", { skip }, async () => {
@@ -477,7 +936,7 @@ test("M7: a change of plan is told, made or planned, and a cancellation taken ba
   assert.deepEqual(subjects(), [], "once");
   held.items.data[0].price = s.price("vega_plus_month");
   await s.change(sub, { schedule: null });
-  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\.\n\nVous payez 6,99\s€ par mois/);
+  assert.match(s.sent[0].text, /est maintenant Agonetic Sport Plus\n\nVous payez 6,99\s€ par mois/);
   assert.deepEqual(subjects(), ["Votre abonnement passe à Agonetic Sport Plus"]);
   await s.change(sub, { cancel_at_period_end: true, canceled_at: s.whole() });
   assert.deepEqual(subjects(), ["Résiliation de votre abonnement Agonetic Sport Plus"]);
@@ -501,13 +960,25 @@ test("M8: a subscription sold before the changes were told is noted in silence; 
   assert.equal((await s.daily()).sent, 1);
 });
 
+test("A renewal reminder in every language covers bank confirmation as well as a card change", { skip }, async () => {
+  for (const locale of LANGUAGES) {
+    const s = await open(), sub = await s.buy({ plan: "pro", locale });
+    await s.change(sub, { status: "past_due" });
+    const reminder = s.sent.at(-1);
+    assert.match(reminder.html, new RegExp(`lang="${locale}"`), locale);
+    assert.match(reminder.text, /Stripe/, locale);
+    assert.ok(reminder.text.includes(SITE_URL + "/compte#abonnement"), locale);
+  }
+});
+
 test("M9: a payment refused is told once a period, and the end that follows; not the one the person chose", { skip }, async () => {
   const s = await open();
   const sub = await s.buy({ plan: "pro" });
   s.sent.length = 0;
   await s.change(sub, { status: "past_due" });
   await s.change(sub, {});
-  assert.deepEqual([s.sent.length, s.sent[0].subject, await s.level()], [1, "Paiement refusé pour votre abonnement Agonetic Sport Pro", 3]);
+  assert.deepEqual([s.sent.length, s.sent[0].subject, await s.level()], [1, "Paiement en attente pour votre abonnement Agonetic Sport Pro", 3]);
+  assert.match(s.sent[0].text, /banque.*Stripe/);
   await s.change(sub, { status: "canceled", canceled_at: s.whole(), ended_at: s.whole(), cancellation_details: { reason: "payment_failed" } });
   assert.deepEqual([s.sent.length, s.sent[1].subject, await s.level()], [2, "Fin de votre abonnement Agonetic Sport Pro", 1]);
   const other = await open(), left = await other.buy({ plan: "pro" });
@@ -548,6 +1019,21 @@ test("M12: the e-mails speak the language chosen on the site since the order", {
   assert.match(s.sent.at(-1).html, /lang="de"/);
 });
 
+test("M13: a deleted account gets no mail, even while its subscription cannot be stopped; the next daily run stops it", { skip }, async () => {
+  const s = await open();
+  await s.ask("POST", "/account/checkout", { ...order, plan: "pro" });
+  const page = s.session();
+  await s.ask("DELETE", "/account");
+  page.status = "open";
+  const sub = s.stripe.pay(page.id);
+  s.stripe.fail = (method) => method === "DELETE";
+  await s.daily();
+  assert.deepEqual([s.sent.length, s.held(sub).status], [0, "active"]);
+  s.stripe.fail = null;
+  await s.daily();
+  assert.deepEqual([s.sent.length, s.held(sub).status, s.refunds()], [0, "canceled", [1999]]);
+});
+
 test("M4: every text in every language, no blank left, under Stripe's limit", () => {
   const sub = { status: "trialing", start_date: 1_800_000_000, metadata: { vega_terms: "us" }, items: { data: [{ price: { unit_amount: 19900, currency: "eur", metadata: { vega_plan: "pro" }, recurring: { interval: "year" } }, current_period_end: 1_800_604_800 }] } };
   assert.equal(LANGUAGES.length, 8);
@@ -559,6 +1045,8 @@ test("M4: every text in every language, no blank left, under Stripe's limit", ()
       const all = mail.subject + mail.text + mail.html;
       assert.doesNotMatch(all, /undefined|\{\w+\}|NaN|Invalid/, `${lang} ${kind}`);
       assert.match(all, /Agonetic Sport Pro/);
+      // The price stands out where one is or will be paid, and nowhere else.
+      assert.equal(/class="rows line"/.test(mail.html), !["cancelled", "ended"].includes(kind), `${lang} ${kind}`);
     }
     assert.deepEqual(Object.keys(MAILS[lang]).sort(), Object.keys(MAILS.fr).sort());
   }
@@ -578,4 +1066,76 @@ test("P1: the setup script: four prices equal to the site's, our portal, the web
   assert.deepEqual([features.subscription_cancel.mode, features.subscription_update.proration_behavior, features.subscription_update.products.map((p) => p.prices.length)], ["at_period_end", "always_invoice", [2, 2]]);
   assert.equal([...stripe.kept.endpoints.values()][0].url, "https://account.example/account/stripe");
   await assert.rejects(setUpStripe({ secretKey: "pk_live_x", accountApi: "https://a.example", fetch: stripe.fetch }), /secret key/);
+});
+
+test("P2: the webhook's secret, given once: the script makes sure it can keep it before it asks Stripe for anything", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "vega-setup-"));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const stub = join(folder, "stripe.mjs"), file = join(folder, "secret.txt"), script = new URL("../scripts/stripe-setup.mjs", import.meta.url);
+  // Stripe replaced in the child, which says how many calls it made; `STANDING`: a webhook made before.
+  writeFileSync(stub, `import { createStripeStandIn } from ${JSON.stringify(new URL("./stripe-stand-in.mjs", import.meta.url).href)};
+    const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+    if (process.env.STANDING) stripe.kept.endpoints.set("we_1", { id: "we_1", url: "https://account.example/account/stripe", enabled_events: ["*"] });
+    globalThis.fetch = stripe.fetch;
+    process.on("exit", () => console.log("calls=" + stripe.calls.length));`);
+  const run = (to, more = {}) => spawnSync(process.execPath, ["--import", pathToFileURL(stub).href, fileURLToPath(script), "https://account.example/", to],
+    { encoding: "utf8", env: { PATH: process.env.PATH, STRIPE_SECRET_KEY: KEY, ...more } });
+
+  writeFileSync(file, "whsec_ofthetestmode");
+  const held = run(file);
+  assert.equal(held.status, 1);
+  assert.match(held.stdout, /calls=0/);
+  assert.match(held.stderr, /secret\.txt already exists/);
+  assert.equal(readFileSync(file, "utf8"), "whsec_ofthetestmode");
+  const nowhere = run(join(folder, "none", "secret.txt"));
+  assert.deepEqual([nowhere.status, /calls=0/.test(nowhere.stdout)], [1, true]);
+
+  rmSync(file);
+  const kept = run(file);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.deepEqual([readFileSync(file, "utf8"), statSync(file).mode & 0o777], ["whsec_madehere", 0o600]);
+  assert.doesNotMatch(kept.stdout + kept.stderr, /whsec|sk_/);
+
+  // No secret to keep, no empty file left for the next run to stumble on.
+  rmSync(file);
+  assert.equal(run(file, { STANDING: "1" }).status, 0);
+  assert.equal(existsSync(file), false);
+  assert.equal(run(file, { STRIPE_SECRET_KEY: "pk_live_x" }).status, 1);
+  assert.equal(existsSync(file), false);
+});
+
+test("Setup upgrades the existing offers in place without touching unrelated products or custom names", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  const run = () => setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
+  const { prices } = await run(), products = [...stripe.kept.products.values()];
+  stripe.kept.products.set("prod_other", { id: "prod_other", active: true, name: "Vega Sport Plus", metadata: {} });
+  for (const product of products) product.name = product.name.replace("Agonetic", "Vega");
+  assert.deepEqual((await run()).prices, prices);
+  assert.deepEqual(products.map(({ name }) => name), ["Agonetic Sport Plus", "Agonetic Sport Pro"]);
+  assert.equal(stripe.kept.products.get("prod_other").name, "Vega Sport Plus");
+  products[1].name = "Custom Pro";
+  stripe.calls.length = 0;
+  await run();
+  assert.equal(stripe.calls.some(({ method, path }) => method === "POST" && path.startsWith("products")), false);
+  assert.deepEqual([stripe.kept.products.size, stripe.kept.prices.size], [3, 4]);
+});
+
+test("Setup keeps the destination, other events and custom descriptions when adding invoice and review events", async () => {
+  const stripe = createStripeStandIn({ clock: () => Date.now() / 1000 });
+  const run = () => setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
+  await run();
+  const [endpoint] = stripe.kept.endpoints.values();
+  const required = ["checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
+    "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed",
+    "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "charge.dispute.created",
+    "radar.early_fraud_warning.created", "refund.created", "refund.failed", "invoice.finalization_failed"];
+  const first = endpoint.enabled_events;
+  Object.assign(endpoint, { enabled_events: ["checkout.session.completed", "invoice.created"], description: "Vega Sport: subscriptions" });
+  assert.equal((await run()).webhookSecret, null);
+  assert.deepEqual([...endpoint.enabled_events].sort(), [...required, "invoice.created"].sort());
+  assert.equal(endpoint.description, "Agonetic Sport: subscriptions");
+  assert.deepEqual([...first].sort(), [...required].sort());
+  Object.assign(endpoint, { enabled_events: ["*"], description: "Operations" });
+  await run();
+  assert.deepEqual([endpoint.enabled_events, endpoint.description, stripe.kept.endpoints.size], [["*"], "Operations", 1]);
 });

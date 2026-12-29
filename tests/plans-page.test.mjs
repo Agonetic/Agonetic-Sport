@@ -5,7 +5,8 @@ import test from "node:test";
 import { FEATURES, LEVELS, PRICES } from "../dashboard/shared/plan-access.js";
 import { SUPPORTED_LANGUAGES } from "../dashboard/frontend/src/i18n/config.js";
 import { loadServerDetails } from "../dashboard/frontend/src/i18n/details-server.js";
-import { PLAN_TABLE, plansCopy } from "../dashboard/frontend/src/i18n/plans-server.js";
+import { loadServerCoreMessages } from "../dashboard/frontend/src/i18n/server-messages.js";
+import { PLAN_PLACES, PLAN_TABLE, plansCopy } from "../dashboard/frontend/src/i18n/plans-server.js";
 
 const SRC = new URL("../dashboard/frontend/src/", import.meta.url);
 const holes = (text) => (text.match(/\{\w+\}/g) || []).sort().join();
@@ -43,7 +44,9 @@ const TITLES = {
   season: "league.finalPlace",
 };
 
-test("O1 the table names every feature of the grid and nothing else, complete in each language", () => {
+const toolsFor = (lang) => JSON.parse(fs.readFileSync(new URL(`../public/i18n/tools/${lang}.json`, SRC), "utf8"));
+
+test("O1 O5 plan rows use the site’s titles and locations in each language, ordered from Free to Pro", async () => {
   const features = new Set(Object.values(ROWS).filter(Boolean));
   assert.deepEqual([...features].sort(), Object.keys(FEATURES).sort());
   const reference = plansCopy("fr");
@@ -58,17 +61,18 @@ test("O1 the table names every feature of the grid and nothing else, complete in
     for (const key of ["trial", "choose"])
       assert.equal(holes(copy[key]), holes(reference[key]), `${lang} ${key}`);
     if (lang !== "fr") assert.notEqual(copy.metaDescription, reference.metaDescription, lang);
-  }
-});
-
-test("O5 a row bears the title its block has on the site, and each page goes from Free to Pro", async () => {
-  for (const lang of SUPPORTED_LANGUAGES) {
     const titles = await loadServerDetails(lang);
     for (const [id, key] of Object.entries(TITLES))
-      assert.equal(plansCopy(lang).rows[id][0], titles[key], `${lang} ${id}`);
-    const tools = JSON.parse(fs.readFileSync(new URL(`../public/i18n/tools/${lang}.json`, SRC), "utf8"));
-    assert.equal(plansCopy(lang).rows.reliability[0], tools["truth.tab"], lang);
+      assert.equal(copy.rows[id][0], titles[key], `${lang} ${id}`);
+    assert.equal(copy.rows.reliability[0], toolsFor(lang)["truth.tab"], lang);
+    assert.equal(copy.rows.ball[0], toolsFor(lang)["board.ballTitle"], lang);
+    assert.equal(copy.rows.passMaps[0], toolsFor(lang)["scout.passTitle"], lang);
+    const names = { ...(await loadServerCoreMessages(lang)), ...titles };
+    for (const [id, keys] of Object.entries(PLAN_PLACES))
+      for (const key of keys) assert.ok(names[key], `${lang} ${id} ${key}`);
   }
+  const paid = Object.keys(ROWS).filter((id) => ROWS[id]);
+  assert.deepEqual(Object.keys(PLAN_PLACES).sort(), paid.sort());
   for (const [group, rows] of Object.entries(PLAN_TABLE)) {
     const levels = Object.values(rows).map((feature) => (feature ? FEATURES[feature].level : LEVELS.free));
     assert.deepEqual(levels, levels.toSorted(), group);
@@ -81,11 +85,19 @@ test("O2 every paid plan has both prices, and the year costs less than twelve mo
     assert.ok(Number.isInteger(month) && Number.isInteger(year) && year < 12 * month);
 });
 
-test("O6 every lock says what is behind it, in the words of its row on /offres", () => {
-  const code = fs
-    .readdirSync(new URL("components/", SRC))
-    .filter((file) => file.endsWith(".jsx") && file !== "PlanGate.jsx")
-    .map((file) => fs.readFileSync(new URL(`components/${file}`, SRC), "utf8"))
+const client = ["components", "components/tools", "hooks", "services"].flatMap((dir) =>
+  fs.readdirSync(new URL(`${dir}/`, SRC))
+    .filter((file) => /\.jsx?$/.test(file))
+    .map((file) => ({ dir, file, code: fs.readFileSync(new URL(`${dir}/${file}`, SRC), "utf8") })),
+);
+
+test("O3 O6 every paid feature has a lock and each lock describes its plan row", () => {
+  const all = client.filter(({ dir }) => dir !== "services").map(({ code }) => code).join("\n");
+  for (const feature of Object.keys(FEATURES))
+    assert.match(all, new RegExp(`(feature=|useAccess\\()"${feature}"`), feature);
+  const code = client
+    .filter(({ dir, file }) => dir === "components" && file.endsWith(".jsx") && file !== "PlanGate.jsx")
+    .map(({ code }) => code)
     .join("\n")
     // ClubGate is the club's PlanGate: its own tag passes its props on.
     .replace(/<PlanGate\s+feature="clubDepth"[^>]*\{\.\.\.gate\}/, "")
@@ -100,25 +112,13 @@ test("O6 every lock says what is behind it, in the words of its row on /offres",
   const rows = [...code.matchAll(/says="(\w+)"/g)].map(([, row]) => row);
   const topics = Object.keys(ROWS).filter((row) => ROWS[row] === "matchAnalysis" && row in TITLES);
   for (const lang of SUPPORTED_LANGUAGES) {
-    const tools = JSON.parse(fs.readFileSync(new URL(`../public/i18n/tools/${lang}.json`, SRC), "utf8"));
+    const tools = toolsFor(lang);
     for (const row of [...rows, ...topics]) assert.equal(tools[`lock.${row}`], plansCopy(lang).rows[row][1], `${lang} ${row}`);
     assert.equal(holes(tools["lock.trial"]), holes("{days} {price}"), lang);
   }
 });
 
-test("O3 every feature of the grid is locked somewhere on the site", () => {
-  const code = ["components", "components/tools", "hooks"]
-    .flatMap((dir) => fs.readdirSync(new URL(`${dir}/`, SRC)).map((file) => `${dir}/${file}`))
-    .filter((file) => /\.jsx?$/.test(file))
-    .map((file) => fs.readFileSync(new URL(file, SRC), "utf8"))
-    .join("\n");
-  for (const feature of Object.keys(FEATURES))
-    assert.match(code, new RegExp(`(feature=|useAccess\\()"${feature}"`), feature);
-});
-
 test("O4 the page's texts stay out of the client's code", () => {
-  for (const dir of ["components", "hooks", "services"])
-    for (const file of fs.readdirSync(new URL(`${dir}/`, SRC)))
-      if (/\.jsx?$/.test(file))
-        assert.doesNotMatch(fs.readFileSync(new URL(`${dir}/${file}`, SRC), "utf8"), /plans-server/, file);
+  for (const { dir, file, code } of client)
+    assert.doesNotMatch(code, /plans-server/, `${dir}/${file}`);
 });

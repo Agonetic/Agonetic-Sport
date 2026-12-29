@@ -2,6 +2,8 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { useEntryState } from "../hooks/useEntryState.js";
+import { dialogOpener } from "../services/dialog-opener.js";
 import { number } from "../services/format.js";
 import { Media } from "./UI.jsx";
 import Icon from "./Icon.jsx";
@@ -73,8 +75,14 @@ export function usePageSize(hasRows, minimum = MIN_ROWS, below) {
 
 // Clubs keep their default profile. Player detail is opt-in. The optional
 // remote window maps the same pager onto server rows using absolute indexes.
-export function useBoard(rows, scope, { size, preferred, players, remote }) {
-  const [choice, choose] = useState(null);
+// `keep` names the board in the tab's history: « back » returns to the page left
+// and its row, never to an opened player detail.
+export function useBoard(
+  rows,
+  scope,
+  { size, preferred, players, remote, keep },
+) {
+  const [choice, choose] = useEntryState(keep, null);
   const detail = useRef(null),
     active = useRef(null);
   const current = choice?.scope === scope ? choice : null;
@@ -101,7 +109,10 @@ export function useBoard(rows, scope, { size, preferred, players, remote }) {
   const select = (item) => {
     const next = offset + rows.indexOf(item);
     remote?.seek(next);
-    choose({ scope, index: next, playerId: item.playerId });
+    choose(
+      { scope, index: next, playerId: item.playerId },
+      { scope, index: next },
+    );
     if (!players && window.matchMedia("(max-width: 930px)").matches)
       requestAnimationFrame(() => focus(detail));
   };
@@ -243,6 +254,7 @@ export function PlayerDetail({
   useLayoutEffect(() => {
     if (!narrow) return;
     const element = dialog.current;
+    dialogOpener();
     element.showModal();
     return () => element.close();
   }, [narrow]);
@@ -431,9 +443,6 @@ export function useBoardLabels() {
       "Attendu",
       "Écart",
       "Profil",
-      "Historique",
-      "Tous",
-      "Par région",
       "Classement",
     ],
     en: [
@@ -449,9 +458,6 @@ export function useBoardLabels() {
       "Expected",
       "Gap",
       "Profile",
-      "History",
-      "All",
-      "By region",
       "Standings",
     ],
     es: [
@@ -467,9 +473,6 @@ export function useBoardLabels() {
       "Esperado",
       "Diferencia",
       "Perfil",
-      "Historial",
-      "Todos",
-      "Por región",
       "Clasificación",
     ],
     de: [
@@ -485,9 +488,6 @@ export function useBoardLabels() {
       "Erwartet",
       "Differenz",
       "Profil",
-      "Verlauf",
-      "Alle",
-      "Nach Region",
       "Rangliste",
     ],
     it: [
@@ -503,9 +503,6 @@ export function useBoardLabels() {
       "Atteso",
       "Scarto",
       "Profilo",
-      "Storico",
-      "Tutti",
-      "Per regione",
       "Classifica",
     ],
     nl: [
@@ -521,16 +518,13 @@ export function useBoardLabels() {
       "Verwacht",
       "Verschil",
       "Profiel",
-      "Historiek",
-      "Alle",
-      "Per regio",
       "Ranglijst",
     ],
     pt: [
       "Pontuações próximas",
       "Posição na função",
       "Individual",
-      "Equipa",
+      "Equipe",
       "Inicial",
       "Mín.",
       "Máx.",
@@ -539,9 +533,6 @@ export function useBoardLabels() {
       "Esperado",
       "Diferença",
       "Perfil",
-      "Histórico",
-      "Todos",
-      "Por região",
       "Classificação",
     ],
     ru: [
@@ -557,9 +548,6 @@ export function useBoardLabels() {
       "Ожид.",
       "Разница",
       "Профиль",
-      "История",
-      "Все",
-      "По регионам",
       "Рейтинг",
     ],
   };
@@ -576,9 +564,6 @@ export function useBoardLabels() {
     expected,
     gap,
     profile,
-    history,
-    all,
-    regions,
     standings,
   ] = rows[lang] || rows.en;
   return {
@@ -594,9 +579,6 @@ export function useBoardLabels() {
     expected,
     gap,
     profile,
-    history,
-    all,
-    regions,
     standings,
   };
 }

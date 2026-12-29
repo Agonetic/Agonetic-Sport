@@ -1,11 +1,13 @@
 // Client-side on-demand detail dictionary loader, interpolator & render-time helpers (#111 / VI-62).
 // Fetches /i18n/details/<lang>.json on language switch (0 bytes in client JS chunks for non-FR locales).
+import { withoutResult } from "../services/fixtures.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeCountry } from "./countries.js";
 import { localizeMetricLabel, localizePositionBucket } from "./domain.js";
-import { matchGradeForDisplay } from "../services/grades.js";
+import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
 import { SITE_HOST } from "../brand-config.js";
+import { reportImages, reportMatchTitle } from "../services/reports.js";
 import detailsFr from "./details-fr.js";
 import {
   loadDetails as loadRegisteredDetails,
@@ -13,8 +15,8 @@ import {
   seedDetails as seedRegisteredDetails,
 } from "./details-registry.js";
 import {
+  DEFAULT_TIME_ZONE,
   normalizeSpaces,
-  getDateFormatter,
   formatNumberCached,
   formatLocalizedNumber,
   formatClock,
@@ -80,6 +82,7 @@ const MATCH_STAT_T_KEYS = Object.freeze({
   "Passes longues réussies": "metrics.src.accurateLongBalls",
   "Centres réussis": "metrics.src.accurateCrosses",
   "Ballons dans la surface adverse": "metrics.src.touchesOppBox",
+  "Touches dans la surface": "metrics.touchesBox",
   Corners: "metrics.src.corners",
   "Duels gagnés": "metrics.duelsWon",
   "Duels au sol gagnés": "metrics.src.groundDuelsWon",
@@ -354,34 +357,50 @@ export function localizeRoundLabel(raw, td, locale = "fr-FR") {
   return localizeSingleStage(s, td, locale);
 }
 
-export function localizeMatchdaySummary(group, td, locale = "fr-FR") {
+export function localizeMatchdaySummary(
+  group,
+  td,
+  locale = "fr-FR",
+  timeZone = DEFAULT_TIME_ZONE,
+) {
   const matches = group?.matches || [];
   if (!matches.length) return "";
-  const times = matches
-    .map((m) => Date.parse(m.time_utc || m.timeUtc || m.date || ""))
-    .filter((time) => Number.isFinite(time));
+  // A date without its time is the same day everywhere.
+  const dated = matches
+    .map((m) => {
+      const kickoff = m.time_utc || m.timeUtc;
+      return {
+        time: Date.parse(kickoff || m.date || ""),
+        zone: kickoff ? timeZone : "UTC",
+      };
+    })
+    .filter(({ time }) => Number.isFinite(time))
+    .sort((a, b) => a.time - b.time);
   let days = "";
-  if (times.length) {
-    const fmt = getDateFormatter(locale, {
-      timeZone: "Europe/Paris",
-      day: "numeric",
-      month: "short",
-    });
-    const first = normalizeSpaces(fmt.format(new Date(Math.min(...times))));
-    const last = normalizeSpaces(fmt.format(new Date(Math.max(...times))));
+  if (dated.length) {
+    const [first, last] = [dated[0], dated.at(-1)].map(({ time, zone }) =>
+      formatLocalizedDate(new Date(time), locale, {
+        day: "numeric",
+        month: "short",
+        timeZone: zone,
+      }),
+    );
     days = first === last ? first : `${first} – ${last}`;
   }
   const n = matches.length;
   const played = matches.filter(
     (m) => m.status === "finished" || m.finished === true,
   ).length;
+  const coming = matches.filter((m) => !withoutResult(m)).length;
   const state =
     played === n
       ? td(pluralKey("match.matchesPlayed", n), { count: n })
       : played
-        ? td("match.playedOf", { played, total: n })
-        : td(pluralKey("match.matchesUpcoming", n), { count: n });
-  return days ? `${days} · ${state}` : state;
+        ? td(pluralKey("match.playedOf", played), { played, total: n })
+        : coming
+          ? td(pluralKey("match.matchesUpcoming", coming), { count: coming })
+          : "";
+  return [days, state].filter(Boolean).join(" · ");
 }
 
 export function localizeLiveStatus(status, t, td) {
@@ -787,7 +806,13 @@ export function formatEuros(value, locale = "fr-FR", td) {
     return td ? td("club.eurBillion", { value: num }) : `${num} Md€`;
   }
   if (value >= 1e6) {
-    const num = fmt(value / 1e6, value >= 1e8 ? 0 : 1);
+    // « 17 M€ », « 17,5 M€ »: never a useless « ,0 ».
+    const num = formatNumberCached(
+      value / 1e6,
+      locale,
+      0,
+      value >= 1e8 ? 0 : 1,
+    );
     return td ? td("club.eurMillion", { value: num }) : `${num} M€`;
   }
   const num = fmt(value / 1e3, 0);
@@ -1365,7 +1390,10 @@ export function localizeBioFact(
 
   if (termLabel === "Âge") {
     const m = /^(\d+)\s+ans$/i.exec(String(item.value || "").trim());
-    if (m) displayValue = td("player.bio.ageYears", { age: m[1] });
+    if (m)
+      displayValue = td(pluralKey("player.bio.ageYears", Number(m[1])), {
+        age: m[1],
+      });
     const iso = parseFrenchDmy(item.note);
     if (iso) displayNote = formatShortIsoDate(iso, locale);
   } else if (termLabel === "Taille") {
@@ -1799,7 +1827,7 @@ export function localizeSwapLine(answer, td, t, locale = "fr-FR") {
   if (!estimate || !league || !Number.isFinite(estimate.pointsPerMatch))
     return null;
   const fmtPts = (val, decimals) =>
-    td(Math.abs(val) < 2 ? "player.swap.pts_one" : "player.swap.pts_other", {
+    td(pluralKey("player.swap.pts", val, decimals), {
       value: formatLocalizedNumber(val, decimals, locale, { signed: true }),
     });
   const season =
@@ -1909,9 +1937,7 @@ export function localizeFacedSummary(
     count: formatLocalizedNumber(answer.goals, 0, locale),
   });
   const preventedPart = td(
-    Math.abs(answer.prevented) < 2
-      ? "player.faced.prevented_one"
-      : "player.faced.prevented_other",
+    pluralKey("player.faced.prevented", answer.prevented, 1),
     {
       value: formatLocalizedNumber(answer.prevented, 1, locale, {
         signed: true,
@@ -1929,7 +1955,7 @@ export function localizeFacedSummary(
   };
 }
 
-/** Localized caption for one of the 6 report slides (/rapport). */
+/** Localized caption for one of the report slides (/rapport). */
 export function localizeReportSlideTitle(kind, index, td, fallback = "") {
   if (!td || !kind) return fallback;
   const key = `report.slide.${kind}.${index}`;
@@ -1937,7 +1963,7 @@ export function localizeReportSlideTitle(kind, index, td, fallback = "") {
   return value && value !== key ? value : fallback;
 }
 
-/** Localized X/social thread companion text matching `services/reports.js` `reportThread`. */
+/** The text that goes with a report's images on X, in the page's language: a few facts, then the site's address. */
 export function localizeReportThread(
   report,
   td,
@@ -1948,12 +1974,15 @@ export function localizeReportThread(
   const fmt = (value, digits = 0) =>
     value == null ? "—" : formatLocalizedNumber(value, digits, locale);
   const parts = [];
+  const count = reportImages(report).length;
+  const inImages = (subject) =>
+    td(pluralKey("report.thread.inImages", count), { subject, count });
   if (report.kind === "player") {
     const p = report.player;
     const s = report.seasonStats;
     const power = report.power;
     const subject = `${p.name}${p.team ? ` (${p.team.name})` : ""}`;
-    parts.push(td("report.thread.inSixImages", { subject }));
+    parts.push(inImages(subject));
     if (power?.score != null) {
       parts.push(
         td("report.thread.playerPower", {
@@ -1979,7 +2008,7 @@ export function localizeReportThread(
     const r = report.record;
     const power = report.power;
     const o = report.outlook;
-    parts.push(td("report.thread.inSixImages", { subject: report.club.name }));
+    parts.push(inImages(report.club.name));
     if (power?.score != null) {
       parts.push(
         td("report.thread.clubPower", {
@@ -2006,15 +2035,14 @@ export function localizeReportThread(
   } else {
     const m = report.match;
     const best = report.playerOfMatch;
-    const subject = `${m.home.name} ${m.home.score ?? ""}–${m.away.score ?? ""} ${m.away.name}`;
-    parts.push(td("report.thread.inSixImages", { subject }));
+    parts.push(inImages(reportMatchTitle(m)));
     if (report.xg)
       parts.push(`xG ${fmt(report.xg.home, 2)}–${fmt(report.xg.away, 2)}.`);
     if (best)
       parts.push(
         td("report.thread.potm", {
           name: best.name,
-          grade: fmt(matchGradeForDisplay(best), 0),
+          grade: fmt(matchGrade10(matchGradeForDisplay(best)), 1),
         }),
       );
   }

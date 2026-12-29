@@ -31,6 +31,13 @@ export function pageIdentity(href) {
   ].join("|");
 }
 
+/** Whether the page `to` is an item of the list page `from`, both as pageIdentity gives them: same path, no item then one. */
+export function opensFromList(from, to) {
+  const [path, ...items] = from.split("|"),
+    [next, ...opened] = to.split("|");
+  return path === next && !items.some(Boolean) && opened.some(Boolean);
+}
+
 function tabHistory() {
   const navigation = typeof window === "undefined" ? null : window.navigation;
   if (!navigation?.currentEntry || typeof navigation.entries !== "function")

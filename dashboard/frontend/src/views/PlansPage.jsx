@@ -9,7 +9,8 @@ import { BRAND_NAME, BRAND_SHARE_IMAGE, SITE_URL } from "../brand-config.js";
 import { DEFAULT_LANGUAGE, LANGUAGE_META } from "../i18n/config.js";
 import { assistantPlansCopy } from "../i18n/assistant-server.js";
 import { translate } from "../i18n/engine.js";
-import { PLAN_TABLE, plansCopy } from "../i18n/plans-server.js";
+import { loadServerDetails } from "../i18n/details-server.js";
+import { PLAN_PLACES, PLAN_TABLE, plansCopy } from "../i18n/plans-server.js";
 import { orderCopy } from "../i18n/subscription-server.js";
 import { loadServerCoreMessages } from "../i18n/server-messages.js";
 import { assistantOn, mcpOn } from "../services/account-switch.js";
@@ -88,9 +89,9 @@ function AssistantRows({ lang, no }) {
   );
 }
 
-function PlanTable({ copy, names, lang }) {
+function PlanTable({ copy, names, lang, place }) {
   return (
-    <table className={s.table} aria-label={copy.table}>
+    <table id="plan-table" className={s.table} aria-label={copy.table}>
       <thead>
         <tr>
           <th scope="col">{copy.table}</th>
@@ -113,6 +114,7 @@ function PlanTable({ copy, names, lang }) {
               <th scope="row">
                 {copy.rows[id][0]}
                 <span>{copy.rows[id][1]}</span>
+                {feature && <small>{place(id)}</small>}
               </th>
               {PLANS.map((plan) => {
                 const open = opens(plan, feature);
@@ -152,7 +154,10 @@ export default async function PlansPage({ lang = DEFAULT_LANGUAGE }) {
     back: _____,
     ...labels
   } = copy;
-  const messages = await loadServerCoreMessages(lang);
+  const [messages, details] = await Promise.all([
+    loadServerCoreMessages(lang),
+    loadServerDetails(lang),
+  ]);
   const each = (value) =>
     Object.fromEntries(PLANS.map((plan) => [plan, value(plan)]));
   return (
@@ -169,6 +174,11 @@ export default async function PlansPage({ lang = DEFAULT_LANGUAGE }) {
           copy={copy}
           lang={lang}
           names={each((plan) => messages[`account.plan.${plan}`])}
+          place={(id) =>
+            PLAN_PLACES[id]
+              .map((key) => details[key] || messages[key])
+              .join(" › ")
+          }
         />
         <p className={s.terms}>
           {copy.note} <a href="#main">{copy.back}</a>

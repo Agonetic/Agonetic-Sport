@@ -8,8 +8,8 @@
  * the API does not publish (squad value, age profile) live in the pages and
  * wear a « Données fictives » badge.
  */
-import { outcomeChances } from "./match-points.js";
-export { outcomeChances };
+import { clubGround } from "./club-season.js";
+import { matchChances } from "../../../shared/match-outcome.js";
 import { gameStates } from "./club-game-states.js";
 import { minuteOf } from "./match-clock.js";
 // By its namespace: the site's server ranks leagues with this file too (src/server/kept-list.js), where React has
@@ -20,7 +20,6 @@ import { activeLocale } from "../i18n/engine.js";
 import {
   compactGeneration,
   compactScope,
-  readCompact,
   readCompactPages,
   supportsCompactRead,
 } from "./compact-reads.js";
@@ -32,6 +31,8 @@ import {
   isExplicitPublication,
 } from "./publication-change.js";
 import { publicApiFetch } from "./public-api-fetch.js";
+import { pointsDeducted } from "./points-deducted.js";
+import { SPORTSCORE_LEAGUES } from "./sportscore-standings.js";
 import {
   clubCompetitions,
   clubMatchIndex,
@@ -137,6 +138,59 @@ async function pool(items, size, task) {
   return out;
 }
 
+// Every key starts with its publication; what follows names the same read under any other.
+const publicationOfKey = (key) => key.slice(0, key.indexOf("|"));
+const subjectOfKey = (key) => key.slice(key.indexOf("|") + 1);
+/**
+ * Keeps the reads of the last two publications: a page left open reads its league again at
+ * each one (about 1 MB a league), and nothing asks for an old one. The one before the last
+ * stays: a part of the page may still show it. So does an older read as long as each newer
+ * one of its subject is under way: it is what the page shows (lastRead).
+ */
+function releaseOldPublications() {
+  const kept = new Set(),
+    waiting = new Set();
+  for (const [key, entry] of [...cache].reverse()) {
+    const subject = subjectOfKey(key),
+      shown = [subject, `${subject}:summary`].filter((of) => waiting.has(of));
+    if (kept.size < 2) kept.add(publicationOfKey(key));
+    if (!kept.has(publicationOfKey(key)) && !(entry.value && shown.length))
+      cache.delete(key);
+    else if (!entry.value) waiting.add(subject);
+    else for (const of of shown) waiting.delete(of);
+  }
+}
+
+/**
+ * What was worked out from the same answers under another publication: one is published every five minutes while matches
+ * are collected, and seldom changes a given league. `versions`: those of the answers, which the API gives to what they
+ * hold (compact-reads.js); a missing one compares with nothing. `make` is called for any other.
+ */
+function fromAnswers(key, versions, make) {
+  if (!versions.every(Boolean)) return make();
+  const version = JSON.stringify(versions),
+    same = lastRead(key, (entry) => entry.version === version);
+  const value = same ? same.value : make();
+  // The value comes with its version: another publication's read may end before this one's promise is told.
+  Object.assign(cache.get(key) || {}, { value, version });
+  return value;
+}
+
+/** The latest read of `key`'s subject that has ended, whatever its publication, but for one a link asked for (?v=). */
+function lastRead(key, accepts = () => true) {
+  const subject = subjectOfKey(key);
+  return [...cache].reverse().find(([other, entry]) => {
+    const its = subjectOfKey(other);
+    return (
+      entry.value &&
+      !entry.pinned &&
+      // A club's dossier with its detail stands for the one without, never the other way.
+      (its === subject || `${its}:summary` === subject) &&
+      accepts(entry)
+    );
+  })?.[1];
+}
+
 /** Cached read shared by every mount: a remount joins it, never restarts it. */
 function cachedLoad(key, loader) {
   let entry = cache.get(key);
@@ -148,14 +202,16 @@ function cachedLoad(key, loader) {
     }).then(
       (value) => {
         entry.value = value;
+        entry.pinned = isExplicitPublication(publicationOfKey(key));
         return value;
       },
       (error) => {
-        cache.delete(key);
+        if (cache.get(key) === entry) cache.delete(key);
         throw error;
       },
     );
     cache.set(key, entry);
+    releaseOldPublications();
   }
   return entry;
 }
@@ -170,19 +226,71 @@ function cachedLoad(key, loader) {
  */
 export function leagueCohort(league, publication) {
   const { generation, season } = publication;
-  return cachedLoad(`${generation}|${season}|league:${league.id}`, (progress) =>
-    readLeagueCohort(league, publication, progress),
-  );
+  const key = `${generation}|${season}|league:${league.id}`;
+  return cachedLoad(key, async (progress) => {
+    const [read, taken] = await Promise.all([
+      readLeague(league, publication, progress),
+      readDeductions(league.id, season),
+    ]);
+    return fromAnswers(
+      key,
+      [...read.versions, JSON.stringify([...taken])],
+      () => officialCohort(buildCohort(read), taken),
+    );
+  });
+}
+
+/** The points the league took from its clubs, off its official table; none where it cannot be read. */
+async function readDeductions(league, season) {
+  if (!SPORTSCORE_LEAGUES[league]) return new Map();
+  try {
+    const response = await publicApiFetch(
+      apiUrl(
+        `/api/standings?${new URLSearchParams({ competition: league, season })}`,
+      ),
+      { signal: AbortSignal.timeout(4000) },
+    );
+    return deductionsOf(response.ok ? await response.json() : null);
+  } catch {
+    return new Map();
+  }
+}
+
+/** The points taken from each club, by the answer of the league's official table (null: none known). */
+export function deductionsOf(body) {
+  const { source, tables } = body || {};
+  return source !== "Vega" && tables?.length === 1
+    ? pointsDeducted(tables[0].rows)
+    : new Map();
+}
+
+/** A league's cohort at its official points: the totals and the places, not what each match gave. */
+export function officialCohort(cohort, taken) {
+  const short = cohort.clubs.filter((club) => taken.has(club.id));
+  if (!short.length) return cohort;
+  for (const club of short) {
+    const deducted = taken.get(club.id);
+    club.record = {
+      ...club.record,
+      points: club.record.points - deducted,
+      deducted,
+    };
+  }
+  return { ...cohort, ...rankCohort(cohort.clubs) };
 }
 
 /** The same, read now. `options`: those of readCompactPages. */
-export async function readLeagueCohort(
+export const readLeagueCohort = async (...asked) =>
+  buildCohort(await readLeague(...asked));
+
+/** What a league's cohort is built from, and the versions of its answers. */
+async function readLeague(
   league,
   { season, generation, whole = false, played = false, versioned = {} },
   progress,
   options = {},
 ) {
-  const [cohort, matches] = await Promise.all([
+  const [cohort, read] = await Promise.all([
     // The league's clubs by name and crest: their analysis is not read here (the
     // cohort is built from the matches), and it was the slowest read of the page.
     readCompactPages(
@@ -212,9 +320,11 @@ export async function readLeagueCohort(
             limit: 100,
           },
           { ...options, parallelPages: true },
-        ).then((read) => merge(read.pages))
+        )
       : null,
   ]);
+  const versions = [cohort.meta?.version, read?.meta?.version];
+  const matches = read && merge(read.pages);
   const cohortClubs = cohort.pages.flatMap((page) => page.clubs || []);
   const summaries = new Map();
   let done = 0;
@@ -232,7 +342,7 @@ export async function readLeagueCohort(
       done: cohortClubs.length,
       total: cohortClubs.length,
     });
-    return buildCohort({ league, cohortClubs, summaries });
+    return { league, cohortClubs, summaries, versions };
   }
   await pool(cohortClubs, 6, async (club) => {
     const read = await readActor({
@@ -251,7 +361,7 @@ export async function readLeagueCohort(
       total: cohortClubs.length,
     });
   });
-  return buildCohort({ league, cohortClubs, summaries });
+  return { league, cohortClubs, summaries, versions };
 }
 
 /**
@@ -404,6 +514,9 @@ function cachedSnapshot(key) {
     : { key, status: "loading", progress: hit?.progress ?? null };
 }
 
+/** A newer read that failed is asked again after this, what is on screen being older: as the season's rows (FootballContext.jsx). */
+const AGAIN_MS = 60_000;
+
 // Unless the loader manages its own retry, try once before offering manual retry.
 // A failed entry has already left the cache (cachedLoad).
 function useCachedState(key, start, autoRetry = true) {
@@ -448,6 +561,23 @@ function useCachedState(key, start, autoRetry = true) {
   }, [key, tries, autoRetry]);
   const { key: _stateKey, ...current } =
     state.key === key ? state : cachedSnapshot(key);
+  // A new publication is read behind what is on screen, which stays: grey for a second or more, it came back the same.
+  const last =
+    key &&
+    current.status !== "ready" &&
+    !isExplicitPublication(publicationOfKey(key))
+      ? lastRead(key)
+      : null;
+  const failed = Boolean(last) && current.status === "error";
+  React.useEffect(() => {
+    if (!failed) return undefined;
+    const timer = setTimeout(
+      () => setAttempt({ key, count: tries + 1 }),
+      AGAIN_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [failed, key, tries]);
+  if (last) return { status: "ready", value: last.value };
   return current.status === "error"
     ? { ...current, retry: () => setAttempt({ key, count: tries + 1 }) }
     : current;
@@ -463,7 +593,6 @@ export const publicationOf = (f) => ({
   played: f?.manifest?.capabilities?.playedLeague === true,
   // The reads the API validates by their own version (no publication in their address).
   versioned: f?.manifest?.capabilities?.versionedReads || {},
-  europePoolSummary: f?.manifest?.capabilities?.europePoolSummary === true,
 });
 const usePublication = () => publicationOf(useFootball());
 
@@ -524,9 +653,33 @@ function useComparisonStart(clubId, key, publication) {
 }
 
 /**
+ * The club's own line (record, points, xPts) by the rules of its league's cohort, from its own read, which holds all
+ * its matches. Null for a part of its season. Its place among the others is not known.
+ */
+function clubLine(data, clubId, season, league) {
+  if (!isClubSummaryFor(data, clubId, season)) return null;
+  const read = (leaguePhaseOnly) =>
+    buildCohort({
+      league,
+      cohortClubs: [{ id: clubId }],
+      summaries: new Map([[clubId, data]]),
+      leaguePhaseOnly,
+    }).clubs[0];
+  // As buildDossier: without a match of the cohort, all those of the competition.
+  const line = read(true) || read(false);
+  return line
+    ? {
+        record: line.record,
+        ...Object.fromEntries(PAIRED_KEYS.map((key) => [key, line[key]])),
+      }
+    : null;
+}
+
+/**
  * What the page's read of the club (its summary, already in memory) shows before the club's
- * dossier: its name, crest, league, coach, stadium and matches. No rank, centile or index:
- * those need the league's cohort. null when `data` is not this club's read.
+ * dossier: its name, crest, league, coach, stadium, matches and own figures (`self`, or null).
+ * No rank, centile or index: those need the league's cohort. null when `data` is not this
+ * club's read.
  */
 export function clubEarly(data, clubId, season) {
   if (!isClubRead(data, clubId)) return null;
@@ -534,16 +687,119 @@ export function clubEarly(data, clubId, season) {
   const summary = clubSummary(data, clubId);
   const allRows = teamRows(data.matches, clubId);
   const lastRow = allRows[allRows.length - 1];
-  const lastHome = [...allRows].reverse().find((row) => row.side === "home");
   return {
     id: clubId,
     season,
     name: summary.name,
     imageUrl: lastRow?.match[lastRow.side]?.imageUrl || summary.imageUrl,
     coach: lastRow?.match[lastRow.side]?.coach || null,
-    stadium: lastHome?.match.stadium || null,
+    stadium: clubGround(allRows, league),
     league,
     allRows,
+    self: clubLine(data, clubId, season, league),
+  };
+}
+
+/* What the profile's first view shows that needs more than the club's own read: its league's clubs, and Europe's. The
+ * server works it out with the page (server/club-first.js) and sends these figures alone, not the 1.4 MB behind them. */
+const FIRST_METRICS = ["values", "ranks"];
+const pick = (from, keys) =>
+  Object.fromEntries(keys.map((key) => [key, from?.[key] ?? null]));
+const PHASE_KEYS = () => PHASES.map(({ key }) => key);
+
+/**
+ * The first view's figures, made by the same functions as the page's own: the club in its league (`cohort`, at its
+ * official points), then among the clubs of its level in Europe (`pool`), or in its league for a women's club, as the
+ * profile opens (ClubScoutProfile, useComparison). Null for a season without any match read.
+ */
+export function clubFirst({ id, season, data, cohort, pool, now }) {
+  const base = buildDossier({
+    id,
+    season,
+    data,
+    ...clubLeagues(data, id),
+    cohort,
+    detailed: false,
+  });
+  if (base.coverage.empty) return null;
+  const apart = isWomensClub(pool, id);
+  const view = apart ? base : europeReferential(base, pool, { level: true });
+  const { self } = base;
+  // A coming opponent outside the league is placed by its Elo among the league's.
+  const inLeague = new Set(base.clubs.map((club) => club.id));
+  const next = upcomingClubMatches(base.summary, now, 6)
+    .map(({ home, away }) => (home.id === id ? away.id : home.id))
+    .filter((opponent) => !inLeague.has(opponent));
+  return {
+    apart,
+    self: pick(self, ["position", "record", ...PAIRED_KEYS]),
+    clubs: base.clubs.map((club) => [
+      club.id,
+      club.position ?? null,
+      club.pairedXgDeltaPerMatch ?? null,
+    ]),
+    label: view.league?.name ?? null,
+    view: {
+      centiles: view.self.centiles,
+      ...Object.fromEntries(
+        FIRST_METRICS.map((name) => [
+          name,
+          pick(view.self[name], PERFORMANCE_KEYS),
+        ]),
+      ),
+      phases: view.self.phases,
+    },
+    phases: view.clubs.map((club) =>
+      PHASE_KEYS().map((key) => club.phases[key] ?? null),
+    ),
+    ...(next.length && {
+      levels: [...inLeague, ...next]
+        .filter((club) => pool.levels.has(club))
+        .map((club) => [club, pool.levels.get(club)]),
+    }),
+  };
+}
+
+/**
+ * The dossiers the first view is drawn from, `sent` being what clubFirst made of them and `data` the page's read of the
+ * club: `base` (its league) and `view` (its referential). `first`: they hold what that view shows and nothing else.
+ */
+export function clubFirstDossiers(sent, data, clubId, season, now) {
+  const club = sent && clubEarly(data, clubId, season);
+  if (!club) return null;
+  const { competitions } = clubLeagues(data, clubId);
+  const base = {
+    ...club,
+    first: true,
+    detailed: false,
+    country: club.league?.country || null,
+    competitions,
+    upcoming: upcomingClubMatches(clubSummary(data, clubId), now, 6),
+    self: {
+      id: clubId,
+      name: club.name,
+      imageUrl: club.imageUrl,
+      ...sent.self,
+    },
+    clubs: sent.clubs.map(([id, position, pairedXgDeltaPerMatch]) => ({
+      id,
+      position,
+      pairedXgDeltaPerMatch,
+    })),
+  };
+  const keys = PHASE_KEYS();
+  return {
+    apart: sent.apart,
+    base,
+    view: {
+      ...base,
+      league: { name: sent.label },
+      self: { ...base.self, ...sent.view },
+      clubs: sent.phases.map((values) => ({
+        phases: Object.fromEntries(keys.map((key, i) => [key, values[i]])),
+      })),
+    },
+    levels: sent.levels ? new Map(sent.levels) : null,
   };
 }
 
@@ -754,9 +1010,9 @@ export function useReferential(leagues) {
  * and UEFA matches with the team statistics ranked here, their five-year UEFA
  * coefficient and their level.
  *
- * It is read from the base: /api/clubs/europe, then /api/clubs/europe/matches
- * for each competition. A club's level is its Elo of the power ranking, fitted
- * on every result, league and European cups alike (docs/calculs/04-clubs/03).
+ * It is read from the base already summed up by club (/api/clubs/europe/summary). A club's
+ * level is its Elo of the power ranking, fitted on every result, league and European cups
+ * alike (docs/calculs/04-clubs/03).
  */
 export const LEVEL_PEERS = 30;
 
@@ -775,44 +1031,7 @@ async function readEurope(path, params) {
     err.status = response.status;
     throw err;
   }
-  return body.data;
-}
-
-/**
- * The pool of the base: its head and the matches of each competition, asked together.
- * The head names the competitions, which are the site's European scope: their matches
- * waited for it (0.3 to 0.9 s on 11 November 2026). A competition the head names and
- * the scope does not is read once the head is there.
- *
- * `versioned.europeMatches`: the API validates a competition's matches by their own
- * version, so their request names no publication and whoever holds them is told they
- * are unchanged (named by the publication, they were read again every five minutes).
- */
-export async function readEuropePool(
-  { season, generation, versioned = {} },
-  { competitions = EUROPE_FOCUS } = {},
-) {
-  const scope = { season, ...(generation ? { generation } : {}) };
-  const matchesOf = (id) => {
-    const read = readEurope("/api/clubs/europe/matches", {
-      ...(versioned.europeMatches ? { season } : scope),
-      league: id,
-    });
-    // Awaited below when the head names the competition; never left unhandled.
-    read.catch(() => {});
-    return read;
-  };
-  const headRead = readEurope("/api/clubs/europe", scope);
-  const started = new Map(competitions.map(({ id }) => [id, matchesOf(id)]));
-  const head = await headRead;
-  const parts = await Promise.all(
-    [...head.leagues, ...head.uefa].map(
-      (league) => started.get(league.id) || matchesOf(league.id),
-    ),
-  );
-  const matches = new Map();
-  for (const part of parts) for (const m of part.matches) matches.set(m.id, m);
-  return { ...head, matches: [...matches.values()] };
+  return body;
 }
 
 function europeKey({ season, generation }) {
@@ -823,77 +1042,17 @@ function europeKey({ season, generation }) {
     : null;
 }
 
-/** Cohorts of the pool; `data` is the read of readEuropePool. */
-export function buildEuropePool(data) {
-  const byClub = new Map();
-  for (const m of data.matches)
-    for (const id of [m.home.id, m.away.id]) {
-      if (!byClub.has(id)) byClub.set(id, []);
-      byClub.get(id).push(m);
-    }
-  const summaries = new Map(
-    [...byClub].map(([id, matches]) => [id, { matches }]),
-  );
-  const uefa = data.uefa.map((c) => c.id);
-  const strength = new Map(),
-    clubs = [];
-  for (const league of data.leagues) {
-    const members = data.clubs
-      .filter((c) => c.leagueId === league.id)
-      .map((c) => ({ ...c, league }));
-    // League matches set the level; league + UEFA matches are ranked.
-    const domestic = buildCohort({ league, cohortClubs: members, summaries });
-    for (const club of domestic.clubs) {
-      const member = members.find((m) => m.id === club.id);
-      strength.set(club.id, {
-        score: member?.level ?? null,
-        coefficient: member?.uefaCoefficient ?? null,
-        position: club.position,
-        xptsPosition: club.xptsPosition,
-        league,
-      });
-    }
-    const european = buildCohort({
-      league,
-      cohortClubs: members,
-      summaries,
-      scope: new Set([league.id, ...uefa]),
-    });
-    for (const club of european.clubs) {
-      club.strength = strength.get(club.id)?.score ?? null;
-      club.leaguePosition = strength.get(club.id)?.position ?? null;
-      club.leagueXptsPosition = strength.get(club.id)?.xptsPosition ?? null;
-      club.coefficient = strength.get(club.id)?.coefficient ?? null;
-    }
-    clubs.push(...european.clubs);
-  }
-  return {
-    season: data.season,
-    builtAt: data.builtAt,
-    clubs,
-    strength,
-    // Elo of every club ranked in the season, the pool's clubs and the others.
-    levels: new Map(Object.entries(data.levels || {})),
-  };
-}
-
 function europeLoad(publication) {
   const key = europeKey(publication);
   return cachedLoad(key, async () => {
-    if (publication.europePoolSummary) {
-      const explicit = isExplicitPublication(publication.generation);
-      try {
-        const summary = await readEurope("/api/clubs/europe/summary", {
-          season: publication.season,
-          ...(explicit ? { generation: publication.generation } : {}),
-        });
-        return buildEuropePoolFromSummary(summary);
-      } catch (err) {
-        // Rolling-deploy / rollback safety: if summary endpoint is temporarily absent (404), fall back.
-        if (err?.status !== 404) throw err;
-      }
-    }
-    return buildEuropePool(await readEuropePool(publication));
+    const explicit = isExplicitPublication(publication.generation);
+    const { data, meta } = await readEurope("/api/clubs/europe/summary", {
+      season: publication.season,
+      ...(explicit ? { generation: publication.generation } : {}),
+    });
+    return fromAnswers(key, [meta?.version], () =>
+      buildEuropePoolFromSummary(data),
+    );
   });
 }
 
@@ -926,6 +1085,7 @@ export function buildEuropeLevels(head) {
     clubs,
     strength,
     levels: new Map(Object.entries(head.levels || {})),
+    women: new Set(head.women || []),
   };
 }
 
@@ -945,7 +1105,7 @@ function levelsLoad(publication) {
       }
     }
     // Alone, the head names no publication: its address stays the same from one to the next, and nothing refuses it.
-    // A publication the link asks for (?v=) is named. The full pool names its own in readEuropePool.
+    // A publication the link asks for (?v=) is named.
     const read = () =>
       readEurope("/api/clubs/europe", {
         season,
@@ -958,8 +1118,14 @@ function levelsLoad(publication) {
       if (error?.status === 409) throw error;
       head = await read();
     }
-    return buildEuropeLevels(head);
+    return buildEuropeLevels(head.data);
   });
+}
+
+/** Starts what useEuropeLevels reads for the season of `f`, before the page asks (player-season-ahead.js). */
+export function startEuropeLevels(f) {
+  const publication = publicationOf(f);
+  if (europeKey(publication)) levelsLoad(publication).promise.catch(() => {});
 }
 
 /** The pool's clubs and levels alone (buildEuropeLevels): one read, or reused from europeLoad. */
@@ -981,9 +1147,15 @@ export function clubStrength(dossier, pool) {
   return poolLevel(pool, dossier.id);
 }
 
-/** The LEVEL_PEERS clubs of the pool closest to a level, one club left out. */
+/** Whether a club is a women's one: no match joins its Elo to the pool's clubs, all men's. */
+export const isWomensClub = (pool, clubId) => Boolean(pool?.women?.has(clubId));
+
+/** The LEVEL_PEERS clubs closest to a level, one club left out: of the pool, or the women's among themselves. */
 function nearestClubs(pool, score, except) {
-  return pool.clubs
+  const clubs = isWomensClub(pool, except)
+    ? [...pool.women].map((id) => ({ id, strength: pool.levels.get(id) }))
+    : pool.clubs;
+  return clubs
     .filter((club) => club.id !== except && club.strength != null)
     .sort((a, b) => Math.abs(a.strength - score) - Math.abs(b.strength - score))
     .slice(0, LEVEL_PEERS);
@@ -1105,6 +1277,12 @@ const STATS = {
   walking: "physical_metrics_walking",
   sprints: "physical_metrics_number_of_sprints",
 };
+const STAT_NAMES = new Map(
+  Object.entries(STATS).map(([name, key]) => [key, name]),
+);
+const EMPTY_STATS = Object.fromEntries(
+  Object.keys(STATS).map((name) => [name, null]),
+);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** One row per finished match: score, both sides' statistics, timeline. */
@@ -1129,17 +1307,21 @@ export function teamRows(matches, clubId, leagueId = null) {
         other = side === "home" ? "away" : "home";
       const reliable =
         m.coverage?.teamStatsReliable !== false && m.stats?.length;
-      const read = (s) =>
-        Object.fromEntries(
-          Object.entries(STATS).map(([name, key]) => {
-            const row = reliable && m.stats.find((stat) => stat.key === key);
-            return [name, row ? num(row[s]) : null];
-          }),
-        );
+      const own = reliable ? { ...EMPTY_STATS } : null,
+        opp = reliable ? { ...EMPTY_STATS } : null;
+      if (reliable) {
+        // Read both sides together, backwards so the first entry wins even when null.
+        for (let i = m.stats.length - 1; i >= 0; i--) {
+          const stat = m.stats[i];
+          const name = STAT_NAMES.get(stat?.key);
+          if (!name) continue;
+          own[name] = num(stat[side]);
+          opp[name] = num(stat[other]);
+        }
+      }
       const gf = m[side].score,
         ga = m[other].score;
-      const own = reliable ? read(side) : null,
-        opp = reliable ? read(other) : null;
+      const chances = matchChances(m, side, own?.xg, opp?.xg);
       return {
         match: m,
         side,
@@ -1150,10 +1332,8 @@ export function teamRows(matches, clubId, leagueId = null) {
         points: gf > ga ? 3 : gf === ga ? 1 : 0,
         own,
         opp,
-        xpts:
-          own?.xg != null && opp?.xg != null
-            ? (outcomeChances(own.xg, opp.xg)?.xpts ?? null)
-            : null,
+        chances,
+        xpts: chances?.xpts ?? null,
       };
     });
 }
@@ -1321,7 +1501,7 @@ export const METRICS = {
     better: 1,
     digits: 2,
     ...meanOf((x) => x.xpts),
-    info: "Points attendus : chaque camp marque selon une loi de Poisson de moyenne égale à ses xG.",
+    info: "Points attendus : chaque tir compte pour sa probabilité d’être un but. On en tire les chances de victoire, de nul et de défaite, puis les points qu’elles valent en moyenne.",
   },
   goalsFor: {
     label: "Buts marqués / match",
@@ -2017,10 +2197,9 @@ function buildCohort({
   league,
   cohortClubs,
   summaries,
-  scope = null,
   leaguePhaseOnly = true,
 }) {
-  const singleLeagueId = !scope ? league?.id : null;
+  const singleLeagueId = league?.id;
   let filterUefa = false;
   if (
     leaguePhaseOnly &&
@@ -2048,9 +2227,7 @@ function buildCohort({
   const clubs = cohortClubs
     .map((club) => {
       const read = summaries.get(club.id);
-      const rows = read
-        ? teamRows(matchesFor(read), club.id, scope || league?.id)
-        : [];
+      const rows = read ? teamRows(matchesFor(read), club.id, league?.id) : [];
       const xpts = rows
         .filter((x) => finite(x.xpts))
         .reduce((t, x) => t + x.xpts, 0);
@@ -2374,7 +2551,6 @@ export function buildDossier({
     ranks: {},
     phases: {},
   };
-  const lastHome = [...allRows].reverse().find((row) => row.side === "home");
   const lastRow = allRows[allRows.length - 1];
   return {
     id,
@@ -2385,7 +2561,7 @@ export function buildDossier({
       self.imageUrl ||
       summary.imageUrl,
     coach: lastRow?.match[lastRow.side]?.coach || null,
-    stadium: lastHome?.match.stadium || null,
+    stadium: clubGround(allRows, league),
     country: league?.country || null,
     league,
     competitions,
@@ -2401,7 +2577,6 @@ export function buildDossier({
     formations: formationRecords(summary),
     upcoming: upcomingClubMatches(summary, Date.now(), 6),
     shotsAll: shotProfile(allRows, id),
-    shotsLeague: shotProfile(leagueRows, id),
     states: gameStates(allRows, id),
     detailed: Boolean(detailed),
     data,
@@ -2409,18 +2584,6 @@ export function buildDossier({
 }
 
 /* -------------------------------------------------------------- helpers */
-
-/** Rolling mean over the last `size` values of a series. */
-export function rolling(values, size = 5) {
-  return values.map((_, i) => {
-    const window = values
-      .slice(Math.max(0, i - size + 1), i + 1)
-      .filter((v) => v != null);
-    return window.length
-      ? window.reduce((a, b) => a + b, 0) / window.length
-      : null;
-  });
-}
 
 /**
  * Opponent strength for the calendar: league centile of its xG difference per match, read on

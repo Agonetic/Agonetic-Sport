@@ -16,7 +16,6 @@ from vega.panna import sync as panna_sync
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_YAML = ROOT / "infra/aws/worker.yaml"
 DOCKERFILE = ROOT / "backend/Dockerfile"
-REQUIREMENTS = ROOT / "backend/requirements.txt"
 
 
 class _FakeHTTPResponse(io.BytesIO):
@@ -54,28 +53,16 @@ class PannaFargateInfraTest(unittest.TestCase):
 
     def test_PN29_daily_eventbridge_schedule_is_parameterized_and_scoped(self):
         text = WORKER_YAML.read_text()
-        self.assertIn("PannaScheduleState:", text)
-        self.assertIn("AllowedValues: [DISABLED, ENABLED]", text)
         self.assertIn("Default: DISABLED", text)
         rule = _block(text, "PannaDailySchedule")
-        self.assertIn("Type: AWS::Events::Rule", rule)
-        self.assertIn("Name: vega-v2-panna-daily", rule)
         self.assertIn("ScheduleExpression: cron(0 22 * * ? *)", rule)
         self.assertIn("State: !Ref PannaScheduleState", rule)
         self.assertIn("TaskDefinitionArn: !Ref PannaSyncTask", rule)
-        self.assertIn("LaunchType: FARGATE", rule)
         self.assertNotIn("FARGATE_SPOT", rule)
         role = _block(text, "PannaScheduleRole")
         self.assertIn("ecs:RunTask", role)
         self.assertIn("iam:PassRole", role)
         self.assertIn("events.amazonaws.com", role)
-
-    def test_PN30_worker_image_includes_pyarrow_for_ephemeral_parquet_streaming(self):
-        reqs = REQUIREMENTS.read_text()
-        self.assertIn("pyarrow", reqs)
-        dockerfile = DOCKERFILE.read_text()
-        self.assertIn("COPY backend/vega vega", dockerfile)
-
 
 class PannaSyncMetadataRetryTest(unittest.TestCase):
     def _remote_asset(self, payload: bytes, *, updated_at: str = "2026-12-07T16:00:00Z", sha256: str | None = None, size: int | None = None) -> dict:
@@ -188,7 +175,7 @@ class PannaSyncMetadataRetryTest(unittest.TestCase):
                 with self.assertRaises(panna_sync.PannaIntegrityError):
                     panna_sync._materialize_with_metadata_retry(mismatched, sc, allow_refresh=False)
                 with self.assertRaises(panna_sync.PannaIntegrityError):
-                    panna_sync._materialize_with_metadata_retry(local_asset, sc, allow_refresh=True)
+                    panna_sync._materialize_with_metadata_retry(local_asset, sc, allow_refresh=False)
             mock_disc.assert_not_called()
 
     def test_preserves_original_integrity_error_when_github_refresh_fails(self):

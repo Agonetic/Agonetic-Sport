@@ -396,7 +396,7 @@ function ComponentDetail({ part, reference, candidate }) {
 
 /** The five profile axes as a pentagon: the replaced player in grey, the candidate in blue.
  *  Hovering, focusing or tapping an axis reads both values; the legend hides either player. */
-function ProfileRadar({ reference, candidate }) {
+export function ProfileRadar({ reference, candidate }) {
   const { td } = useI18n();
   const [active, setActive] = useState(null),
     [hidden, setHidden] = useState({ reference: false, candidate: false });
@@ -488,9 +488,16 @@ function ProfileRadar({ reference, candidate }) {
               aria-pressed={on}
               aria-label={`${label} : ${reference.name} ${value(reference.axes, key)}, ${candidate.name} ${value(candidate.axes, key)}`}
               data-radar-axis={key}
-              onMouseEnter={() => setActive(key)}
-              onMouseLeave={() => setActive(null)}
-              onFocus={() => setActive(key)}
+              // As the « i » (Hint.jsx): a finger's tap would open it before its click, which then closed it.
+              onPointerEnter={(event) =>
+                event.pointerType === "mouse" && setActive(key)
+              }
+              onPointerLeave={(event) =>
+                event.pointerType === "mouse" && setActive(null)
+              }
+              onFocus={(event) =>
+                event.currentTarget.matches(":focus-visible") && setActive(key)
+              }
               onBlur={() => setActive(null)}
               onClick={() => setActive(on ? null : key)}
             >
@@ -670,7 +677,9 @@ function Comparison({ reference, candidate, season, inline = false }) {
           <dd>
             {candidate.age == null
               ? "—"
-              : td("player.bio.ageYears", { age: candidate.age })}
+              : td(pluralKey("player.bio.ageYears", candidate.age), {
+                  age: candidate.age,
+                })}
           </dd>
           {reference.age != null && candidate.age != null && (
             <Delta
@@ -796,7 +805,11 @@ export default function PlayerReplacements({ fallback }) {
             <p className={s.referenceMeta}>
               {subtitle(reference, t) && <span>{subtitle(reference, t)}</span>}
               {reference.age != null && (
-                <span>{td("player.bio.ageYears", { age: reference.age })}</span>
+                <span>
+                  {td(pluralKey("player.bio.ageYears", reference.age), {
+                    age: reference.age,
+                  })}
+                </span>
               )}
               {reference.value_eur != null && (
                 <span>
@@ -928,7 +941,9 @@ export default function PlayerReplacements({ fallback }) {
                     <span className={s.ageCol}>
                       {row.age == null
                         ? "—"
-                        : td("player.bio.ageYears", { age: row.age })}
+                        : td(pluralKey("player.bio.ageYears", row.age), {
+                            age: row.age,
+                          })}
                     </span>
                     <span className={s.value}>
                       {formatMarketAmount(row.value_eur, locale, td)}

@@ -1,5 +1,5 @@
 export * as clock from "./services/match-clock.js";
-export * as points from "./services/match-points.js";
+export * as points from "../../shared/match-outcome.js";
 export * as rounds from "../../shared/tournament-stages.js";
 export * as players from "./services/player-resources.js";
 export { default as SeasonTip } from "./components/SeasonTip.jsx";
@@ -20,3 +20,4 @@ export { default as useBoxWidth } from "./hooks/useBoxWidth.js";
 export * as award from "./services/ballon-dor.js";
 export * as analysis from "./services/reserved-analysis.js";
 export { default as useCompactRead } from "./hooks/useCompactRead.js";
+export * as pageCode from "./services/page-code.js";

@@ -81,7 +81,6 @@ ELO_HOME = 60.0
 LAMBDA = 450.0
 ELIGIBILITY = 900.0
 ELIGIBILITY_SHARE = 0.5  # of the most used player's minutes, while that is less than ELIGIBILITY
-SCORE_SCALE = 4.0  # standard deviations of the index for ten to one, as the Elo's 400 points
 MIN_REFERENCE = 30
 MIN_FIT = 200
 # Stakes: a competition's prestige, by its PitchAPI key, and a complementary cup's, by the
@@ -615,6 +614,18 @@ def is_non_league_competition(name, *, kind=None, cup_key=None, is_international
     return bool(name and _NON_LEAGUE_NAME_RE.search(str(name)))
 
 
+def cup_competitions(conn):
+    """The base's cups and tournaments, told as the Elo tells them (is_non_league_competition): {competition id}.
+    Reads only."""
+    return {
+        competition
+        for competition, name, kind, international, country in conn.execute(
+            "SELECT id, name, kind::text, coalesce(is_international, false), country_code FROM core.competitions"
+        ).fetchall()
+        if is_non_league_competition(name, kind=kind, is_international=international, country_code=country)
+    }
+
+
 def _is_non_league(m):
     """Whether an ELO_MATCHES row belongs to a cup or international competition (PC-1, GH #401, v4.1)."""
     if len(m) > 13 and bool(m[13]):
@@ -650,6 +661,11 @@ COUNTRY_LEAGUE = "country"
 # open-matchday PitchAPI does not hold; ("cup", country), a country's clubs seen only in its cups.
 # Like a country's league, a group is fitted with its prior and holds no reference (league_model).
 COMPLEMENTARY_LEAGUE, CUP_CLUBS = "league", "cup"
+# ("field", competition id): the clubs one competition alone holds, with no league, no country and no cup key that
+# names one: the amateurs of the national cups PannaData brought, a continental cup's clubs of unknown country. Their
+# level is fitted apart, once the leagues' are (field_levels). Until 25 December 2026 they entered at ELO_INITIAL, a
+# good professional club's level, some 390 points above the amateurs of the same cup whose country the base knew.
+FIELD_CLUBS = "field"
 # The country of each national cup of the cup sources (OpenFootball, OpenLigaDB), by its key.
 CUP_COUNTRIES = {
     "france-cup": "FRA", "germany-cup": "GER", "germany-cup-archive": "GER", "fa-cup-archive": "ENG", "efl-cup-archive": "ENG",
@@ -659,6 +675,11 @@ CUP_COUNTRIES = {
 # A reserve league's division (open-matchday's U21 folders): below the second division.
 RESERVE_TIER = 3
 COUNTRY_SUFFIX = re.compile(r"\(([A-Z]{3})\)$")
+
+
+def is_field(group):
+    """Whether a club's group is the clubs of one competition (FIELD_CLUBS): no league, and no evidence on one."""
+    return isinstance(group, tuple) and group[0] == FIELD_CLUBS
 
 
 def _folder(cup_key):
@@ -692,21 +713,24 @@ def _cup_country(cup_key):
 def complementary_leagues(matches, leagues, names=None):
     """`leagues` (home_leagues') with a group for each club no PitchAPI league holds: the open-matchday
     league it played most in its first season there, else, for a club written « Name (XXX) » (a
-    continental cup's), its country's league, else its country's cup clubs. A club with only its
-    country's league keeps it unless it plays a complementary league."""
+    continental cup's), its country's league, else its country's cup clubs, else the clubs of the first
+    competition it plays (FIELD_CLUBS). A club with only its country's league keeps it unless it plays a
+    complementary league. `names`: {club: its name}, the national teams left out."""
     out, names = dict(leagues), names or {}
-    first, cups = {}, {}
+    first, cups, fields = {}, {}, {}
     for m in matches:
         key = m[12] if len(m) > 12 else None
         folder = _folder(key)
         for team in (m[3], m[4]):
+            if team in names:
+                fields.setdefault(team, m[9])
             if folder is not None and "_CUP_" not in folder:
                 season, counts = first.setdefault(team, (m[1], defaultdict(int)))
                 if season == m[1]:
                     counts[folder] += 1
             elif key is not None and team not in cups and _cup_country(key):
                 cups[team] = _cup_country(key)
-    for team in {t for m in matches if not m[11] for t in (m[3], m[4])}:
+    for team in {t for m in matches if not m[11] for t in (m[3], m[4])} | set(fields):
         current = out.get(team)
         if current is not None and not (isinstance(current, tuple) and current[0] == COUNTRY_LEAGUE):
             continue  # a PitchAPI league
@@ -719,6 +743,8 @@ def complementary_leagues(matches, leagues, names=None):
             out[team] = (COUNTRY_LEAGUE, COUNTRY_SUFFIX.search(names[team]).group(1))
         elif team in cups:
             out[team] = (CUP_CLUBS, cups[team])
+        elif team in fields:
+            out[team] = (FIELD_CLUBS, fields[team])
     return out
 
 
@@ -908,6 +934,7 @@ REFERENCE_SE = 25.0  # the leagues the scale is held by: standard error below th
 LEVEL_PRIOR_SD = 400.0  # the gauge of the first fit, with no prior of its own
 TIER_GAP, TIER_GAP_SD, TOP_SD = 160.0, 40.0, 120.0  # the prior's settings when the base has too few leagues to measure them
 NEWTON_ROUNDS, NEWTON_TOLERANCE = 40, 0.25
+FIELD_STEP = 200.0  # the most a field's level moves in one round (field_levels)
 CONFEDERATION_LEAGUES = 3  # informed top divisions a confederation needs to measure the spread of the means
 CONF_SD, CONF_SD_FLOOR = 100.0, 60.0  # σ_c, the confederations' means around the overall one: when unmeasured, and its floor
 MEASURED_SE_KEEP = 52.0  # a measured league stays measured up to this error: no league in and out of the ranking at the bound
@@ -984,7 +1011,6 @@ def _inverse(a):
 def _relative_se(cov, ref):
     """The standard error of each level against the mean of the `ref` indices."""
     n, share = len(cov), 1 / len(ref)
-    refset = set(ref)
     col_ref = [sum(cov[i][r] for r in ref) * share for i in range(n)]
     ref_ref = sum(col_ref[r] for r in ref) * share
     return [sqrt(max(0.0, cov[j][j] - 2 * col_ref[j] + ref_ref)) for j in range(n)]
@@ -1175,6 +1201,34 @@ def league_model(matches, leagues, *, weights=None, moves=None, tiers=None, coun
                             "confederations": {c: v + shift for c, v in confederation_means(ell).items()}}
 
 
+def field_levels(matches, leagues, levels, weights=None, dispersion=1.0):
+    """The level of each field ({(FIELD_CLUBS, competition): level}) from its clubs' matches against the others, the
+    `levels` of the leagues and the `dispersion` of their results (league_model's) held as they are; ELO_INITIAL ±
+    LEVEL_PRIOR_SD before any match."""
+    fields = sorted({l for l in leagues.values() if is_field(l)})
+    index, n = {l: k for k, l in enumerate(fields + sorted(set(leagues.values()) - set(fields), key=str))}, len(fields)
+    ell = [ELO_INITIAL] * n
+    for _ in range(NEWTON_ROUNDS if fields else 0):
+        lam, grad, _ = level_pass(matches, leagues, index, {**levels, **dict(zip(fields, ell))}, weights or {})
+        block = [[lam[i][j] / dispersion + (i == j) / LEVEL_PRIOR_SD ** 2 for j in range(n)] for i in range(n)]
+        step = _solve(block, [grad[i] / dispersion + (ELO_INITIAL - ell[i]) / LEVEL_PRIOR_SD ** 2 for i in range(n)])
+        # Never more than FIELD_STEP at once: from far off, a field that wins (or loses) every match would overshoot.
+        ell = [e + max(-FIELD_STEP, min(FIELD_STEP, s)) for e, s in zip(ell, step)]
+        if max(abs(s) for s in step) < NEWTON_TOLERANCE:
+            break
+    return dict(zip(fields, ell))
+
+
+def every_level(matches, leagues, *, weights=None, **evidence):
+    """league_model's levels, errors and settings, then the fields' levels beside them. A field says nothing of the
+    leagues: with its clubs in the joint fit, the prior of some forty groups of amateurs pulled the leagues of a
+    whole confederation 200 points away from the others'. Their matches are left out of it."""
+    apart = {t for t, l in leagues.items() if is_field(l)}
+    placed = [m for m in matches if m[3] not in apart and m[4] not in apart]
+    levels, errors, settings = league_model(placed, {t: l for t, l in leagues.items() if t not in apart}, weights=weights, **evidence)
+    return {**levels, **field_levels(matches, leagues, levels, weights, settings.get("dispersion", 1.0))}, errors, settings
+
+
 def move_evidence(stints, *, minutes=MOVER_MINUTES, leagues=None):
     """The moves between leagues and what they say: ([(league a, league b, movers, mean change)],
     variance of one move, {"stayers", "moves", "persistence"}).
@@ -1272,7 +1326,7 @@ def league_moves(conn, today, leagues, *, cache=True):
 
 
 def elo_groups(conn, matches):
-    """Each team's league or group and each one's division and country, and the women's leagues:
+    """Each team's league or group and each one's division and country (a field has none), and the women's leagues:
     (leagues, tiers, countries, women). Reads only."""
     teams = {t for m in matches for t in (m[3], m[4])}
     clubs, names = {}, {}
@@ -1287,7 +1341,7 @@ def elo_groups(conn, matches):
              coalesce(c.is_women, false), c.gender
            FROM core.competitions c WHERE c.id = ANY(%s)""", (sorted(l for l in set(leagues.values()) if not isinstance(l, tuple)),)
     ).fetchall()}
-    facts.update({l: (l[1], None, False) for l in set(leagues.values()) if isinstance(l, tuple)})
+    facts.update({l: (l[1], None, False) for l in set(leagues.values()) if isinstance(l, tuple) and not is_field(l)})
     women = {league for league, (_, key, is_w) in facts.items() if key in WOMEN or is_w}
     tiers = {league: TIERS.get(key, 1) for league, (_, key, _) in facts.items()}
     countries = {league: country for league, (country, _, _) in facts.items()}
@@ -1366,8 +1420,8 @@ def refresh_elo(conn):
         if linked:
             was_measured.add(league)
     moves = league_moves(conn, conn.execute("SELECT current_date").fetchone()[0], {l for l in leagues.values() if not isinstance(l, tuple)})
-    seeds, errors, settings = league_model(matches, leagues, weights=weights, moves=moves, tiers=tiers, countries=countries,
-                                           apart=women, previous=previous)
+    seeds, errors, settings = every_level(matches, leagues, weights=weights, moves=moves, tiers=tiers, countries=countries,
+                                          apart=women, previous=previous)
     nations, seed_edition, national_seeds, steps, neutral = nation_inputs(conn, every, merge, weights)
     national_set = conn.execute(NATION_SET).fetchone()
     rows, national_rows, stored = elo_passes(matches, every, nations, seeds=seeds, leagues=leagues, weights=weights,
@@ -1400,16 +1454,18 @@ def refresh_elo(conn):
                  FROM agg.team_elo e
                  ORDER BY e.season_id, e.team_id, e.kickoff_at DESC NULLS LAST, e.match_id DESC)
                INSERT INTO agg.team_power(season_id, team_id, scope, elo, elo_change, matches, rank, last_match_at, run_id,
-                 elo_start, elo_peak, elo_low, wins, draws, losses, result_sum, expected_sum)
+                 elo_start, elo_peak, elo_low, wins, draws, losses, result_sum, expected_sum, women)
                SELECT l.season_id, l.team_id, CASE WHEN n.national THEN 'nations' ELSE 'clubs' END, l.elo_after, l.elo_after - l.start,
-                 l.matches, rank() OVER (PARTITION BY l.season_id, n.national ORDER BY l.elo_after DESC), l.kickoff_at, %s,
-                 l.start, s.peak, s.low, s.wins, s.draws, s.losses, s.result_sum, s.expected_sum
+                 l.matches, rank() OVER (PARTITION BY l.season_id, n.national, w.women ORDER BY l.elo_after DESC), l.kickoff_at, %s,
+                 l.start, s.peak, s.low, s.wins, s.draws, s.losses, s.result_sum, s.expected_sum, w.women
                FROM last l JOIN season s USING (season_id, team_id) JOIN core.teams t ON t.id = l.team_id
                -- A national team of the pass is one, flag or not (a row a pending merge will flag, §55j): the world
                -- ranking below writes its seasons from 2021/22.
                CROSS JOIN LATERAL (SELECT t.is_national IS TRUE OR l.team_id = ANY(%s::int[]) AS national) n
+               -- No match joins the women's clubs' Elo to the men's: they are ranked among themselves (272).
+               CROSS JOIN LATERAL (SELECT NOT n.national AND l.team_id = ANY(%s::int[]) AS women) w
                WHERE NOT n.national OR l.season_id < %s""",
-            (run, sorted(nations), NATION_START_SEASON),
+            (run, sorted(nations), sorted(team for team, league in leagues.items() if league in women), NATION_START_SEASON),
         )
         # The nations' world ranking from 2021/22 (§51).
         with conn.cursor().copy(
@@ -1424,7 +1480,7 @@ def refresh_elo(conn):
         strengths = {}
         for _, team, _, _, _, after, _, _ in rows:
             strengths[team] = after
-        links = links_of(league_links(matches, leagues))
+        links = links_of(league_links(matches, {t: l for t, l in leagues.items() if not is_field(l)}))
         conn.execute("DELETE FROM agg.league_levels")
         # A country's league the base does not hold has no row: its clubs only enter at its level.
         # League Levels v4.1: agg.league_levels.level reflects current domestic members M_j(u), never stale 2021 home_leagues.
@@ -1532,8 +1588,42 @@ LEFT JOIN core.player_match_advanced a ON a.season_id = s.season_id AND a.match_
 LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team_id
 LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
 WHERE s.season_id = ANY(%s) AND s.minutes_played > 0 AND m.match_date >= %s AND m.match_date < %s"""
+# The same rows for a whole season (refresh_players). By key it takes some fifteen lookups a row, and asks each row's events three
+# times: 6.3 million pages for 179,000 rows. Here each table's season is read once and joined by hash, its events counted once
+# (SEASON_PLAN). The joins are made in the written order: the planner expects a hundred rows once the matches are joined, and
+# would then hold the whole season in memory at each join after them. The seasons are named table by table, or the other seasons'
+# partitions are read too. `day` is the match's.
+_EVENT_COUNT = re.compile(r"\(SELECT count\(\*\) FROM core\.match_events e.*?e\.period IS DISTINCT FROM 'penalties'\)", re.S)
+# random_page_cost: at production's 1.1 the planner walks each index, a page at a time; at 4 it reads the tables in groups.
+SEASON_PLAN = {"enable_nestloop": "off", "join_collapse_limit": "1", "random_page_cost": "4", "cursor_tuple_fraction": "1"}
+SEASON_MATCHES = """
+WITH marks AS MATERIALIZED (
+  SELECT e.season_id, e.match_id, e.player_id,
+    count(*) FILTER (WHERE e.event_type = 'goal' AND e.is_penalty AND e.is_own_goal IS NOT TRUE) AS penalties,
+    count(*) FILTER (WHERE e.event_type = 'red_card') AS reds,
+    count(*) FILTER (WHERE e.event_type = 'second_yellow') AS second_yellows
+  FROM core.match_events e
+  WHERE e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL
+    AND e.event_type IN ('goal', 'red_card', 'second_yellow') AND e.period IS DISTINCT FROM 'penalties'
+  GROUP BY 1, 2, 3)""" + _EVENT_COUNT.sub(
+    lambda _, names=iter(("penalties", "reds", "second_yellows")): f"coalesce(marks.{next(names)}, 0)", PLAYER_MATCHES.split("\nFROM core.")[0]) + """,
+  m.match_date AS day
+FROM core.player_match_stats s
+LEFT JOIN core.lineup_players lp ON lp.season_id = ANY(%(seasons)s) AND lp.season_id = s.season_id AND lp.match_id = s.match_id AND lp.player_id = s.player_id
+LEFT JOIN core.opta_lineup_details od ON od.season_id = ANY(%(seasons)s) AND od.season_id = s.season_id AND od.match_id = s.match_id AND od.player_id = s.player_id
+LEFT JOIN core.opta_player_match_extra ox ON ox.season_id = ANY(%(seasons)s) AND ox.season_id = s.season_id AND ox.match_id = s.match_id AND ox.player_id = s.player_id
+LEFT JOIN core.player_match_advanced a ON a.season_id = ANY(%(seasons)s) AND a.season_id = s.season_id AND a.match_id = s.match_id AND a.player_id = s.player_id
+LEFT JOIN marks ON marks.season_id = s.season_id AND marks.match_id = s.match_id AND marks.player_id = s.player_id
+LEFT JOIN core.lineups l ON l.season_id = ANY(%(seasons)s) AND l.season_id = s.season_id AND l.match_id = s.match_id AND l.team_id = s.team_id
+LEFT JOIN core.match_coverage mc ON mc.season_id = ANY(%(seasons)s) AND mc.season_id = s.season_id AND mc.match_id = s.match_id
+LEFT JOIN agg.team_elo own ON own.match_id = s.match_id AND own.team_id = s.team_id
+JOIN core.teams t ON t.id = s.team_id
+JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished'
+JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
+LEFT JOIN agg.team_elo opp ON opp.match_id = s.match_id AND opp.team_id <> s.team_id AND s.team_id IN (m.home_team_id, m.away_team_id)
+WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0 AND m.match_date >= %(start)s AND m.match_date < %(end)s"""
 _KEPT = ("match_id", "player_id", "edition", "team_id", "position_id", "is_starter", "formation", "competition_id", "competition_season_id", "measured", "national",
-         "in_match")
+         "in_match", "day")
 # The statistics the source leaves blank at zero. A match of a few dozen players shows the
 # common ones whenever the source publishes them; the rare ones need the edition.
 # PC-3 (GH #401): include progressive_carries and progressive_passes so Opta matches that omit 0 carries
@@ -1623,6 +1713,9 @@ def award_year(season):
     """The award's year of a season: from 1 August of its first year to 31 July of the next
     (the day after, excluded). The matches are those of the season and of the next one."""
     return date(season, 8, 1), date(season + 1, 8, 1)
+
+
+_FLOATS = (700, 701)  # the types `real` and `double precision` (pg_type.oid)
 
 
 def _num(v):
@@ -1777,10 +1870,96 @@ def fit_poisson(obs, iterations=25):
     return a, b
 
 
-def references(rows):
+class Columns:
+    """The player-matches of one group, a field at a time: a season is computed on whole columns, to the last bit of the
+    row-by-row formulas (fit_poisson, and _block_scores, which a match graded alone still uses). Three rules keep
+    the bits: exp, log and ** are Python's, asked once per distinct value (numpy's differ in the last digit from a
+    processor to the next); a sum built by `+=` is accumulated in the rows' order (_running); a sum() stays sum(),
+    which carries its own correction."""
+
+    def __init__(self, rows):
+        self.rows, self._fields, self._codes = rows, {}, {}
+
+    def field(self, name):
+        """(values, known): a field as floats, and whether each row has it."""
+        import numpy as np
+        if name not in self._fields:
+            values = [r.get(name) for r in self.rows]
+            column = np.array(values, dtype=float)  # None reads nan
+            known = ~np.isnan(column)
+            if len(values) - values.count(None) != int(known.sum()):
+                known = np.array([v is not None for v in values], dtype=bool)  # a nan of the source is a value
+            self._fields[name] = column, known
+        return self._fields[name]
+
+    def nineties(self):
+        """Minutes / 90."""
+        return self.field("minutes_played")[0] / 90
+
+    def codes(self, name):
+        """(distinct values in the order they come, each row's index in them)."""
+        import numpy as np
+        if name not in self._codes:
+            seen = {}
+            at = np.array([seen.setdefault(r.get(name), len(seen)) for r in self.rows], dtype=np.int64)
+            self._codes[name] = list(seen), at
+        return self._codes[name]
+
+    def volume(self, alpha, beta):
+        """expectation("volume", alpha, beta) of every row."""
+        import numpy as np
+        deltas, at = self.codes("delta")
+        return self.nineties() * np.array([exp(alpha + beta * d) for d in deltas], dtype=float)[at]
+
+
+def _running(values, room=None):
+    """The sum of an array as `total += value` makes it, in its order. `room`: an array of its size to work in."""
+    import numpy as np
+    return float(np.add.accumulate(values, out=room)[-1]) + 0.0
+
+
+def _fit_columns(x, w, deltas, at, iterations=25):
+    """fit_poisson on columns: counts, minutes / 90, and Δ as its distinct values and each row's index in them."""
+    import numpy as np
+    sx, sw = sum(x.tolist()), sum(w.tolist())
+    if sx <= 0 or sw <= 0:
+        return None
+    a, b = log(sx / sw), 0.0
+    d = np.array(deltas, dtype=float)[at]
+    if len(x) < MIN_FIT or not d.any():
+        return a, 0.0
+    mu, miss, room = np.empty(len(x)), np.empty(len(x)), np.empty(len(x))  # written again at each round
+    for _ in range(iterations):
+        np.take(np.array([exp(a + b * v) for v in deltas], dtype=float), at, out=mu, mode="clip")
+        np.multiply(w, mu, out=mu)
+        np.subtract(x, mu, out=miss)
+        ga, haa = _running(miss, room), _running(mu, room)
+        gb = _running(np.multiply(miss, d, out=miss), room)
+        hab = _running(np.multiply(mu, d, out=mu), room)
+        hbb = _running(np.multiply(mu, d, out=mu), room)
+        det = haa * hbb - hab * hab
+        if det <= 1e-12:
+            return log(sx / sw), 0.0
+        da = (hbb * ga - hab * gb) / det
+        db = (haa * gb - hab * ga) / det
+        a, b = a + da, max(-3.0, min(3.0, b + db))
+        if abs(da) < 1e-9 and abs(db) < 1e-9:
+            break
+    return a, b
+
+
+def group_columns(rows, key):
+    """{group: Columns of its rows}, the groups in the order they come."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[r[key]].append(r)
+    return {group: Columns(items) for group, items in groups.items()}
+
+
+def references(rows, columns=None):
     """Per role and indicator: how to expect a value, and the dispersion s (§§ 5–6). Each expectation carries its
     parameters (`expect.params`: kind, alpha, beta, rate), what agg.player_contribution_refs keeps (§69)."""
-    return group_references(rows, "role")
+    return group_references(rows, "role", columns)
 
 
 def expectation(kind, alpha=None, beta=None, rate=None, attempts=None):
@@ -1797,43 +1976,44 @@ def expectation(kind, alpha=None, beta=None, rate=None, attempts=None):
     return expect
 
 
-def group_references(rows, key):
+def group_references(rows, key, columns=None, wanted=None):
     """references() for the groups the rows' field `key` names: the roles, or the level's
-    reference groups (level.py), each read with the blocks of its kind."""
-    by_role = defaultdict(list)
-    for r in rows:
-        by_role[r[key]].append(r)
+    reference groups (level.py), each read with the blocks of its kind. `columns`: group_columns(rows, key), when the
+    caller reads them again; `wanted`: the (group, indicator) pairs to fit, all of them when not given."""
     refs = {}
-    for role, items in by_role.items():
+    for role, cols in (columns or group_columns(rows, key)).items():
         for indicators in blocks_of(role).values():
             for spec in indicators:
                 name, kind = spec[0], spec[1]
+                if wanted is not None and (role, name) not in wanted:
+                    continue
+                attempts = spec[3] if kind == "conditional" else None
+                x, known = cols.field(name)
+                if attempts is not None:
+                    known = known & cols.field(attempts)[1]
+                n = int(known.sum())
+                if n < MIN_REFERENCE:
+                    continue
+                x = x[known]
                 if kind == "volume":
-                    obs = [(r[name], r["minutes_played"] / 90, r["delta"]) for r in items if r[name] is not None]
-                    if len(obs) < MIN_REFERENCE:
-                        continue
-                    fit = fit_poisson(obs)
+                    deltas, at = cols.codes("delta")
+                    fit = _fit_columns(x, cols.nineties()[known], deltas, at[known])
                     if fit is None:
                         continue
-                    a, b = fit
-                    params = (kind, a, b, None)
+                    params = (kind, *fit, None)
+                    expected = cols.volume(*fit)[known]
                 elif kind == "conditional":
-                    attempts = spec[3]
-                    obs = [r for r in items if r[name] is not None and r[attempts] is not None]
-                    made, tried = sum(r[name] for r in obs), sum(r[attempts] for r in obs)
-                    if len(obs) < MIN_REFERENCE or tried <= 0:
+                    tries = cols.field(attempts)[0][known]
+                    made, tried = sum(x.tolist()), sum(tries.tolist())
+                    if tried <= 0:
                         continue
                     params = (kind, None, None, made / tried)
+                    expected = tries * (made / tried)
                 else:
-                    obs = [r for r in items if r[name] is not None]
-                    if len(obs) < MIN_REFERENCE:
-                        continue
-                    params = (kind, None, None, None)
-                expect = expectation(*params, attempts=spec[3] if kind == "conditional" else None)
-                values = [r for r in items if r[name] is not None and (kind != "conditional" or r[spec[3]] is not None)]
-                s = sqrt(sum((r[name] - expect(r)) ** 2 for r in values) / len(values))
+                    params, expected = (kind, None, None, None), 0.0
+                s = sqrt(sum([miss ** 2 for miss in (x - expected).tolist()]) / n)
                 if s > 1e-9:
-                    refs[(role, name)] = (expect, s)
+                    refs[(role, name)] = (expectation(*params, attempts=attempts), s)
     return refs
 
 
@@ -1888,24 +2068,75 @@ def _block_scores(r, refs):
             cs.append(direction * (r[name] - expect(r)) / s)
         if cs:
             scores[block] = sum(cs) / len(cs)
-    if role == "goalkeeper" and "shot_stopping" not in scores:
+    return _faced_nothing(r, scores) if role == "goalkeeper" else scores
+
+
+def _faced_nothing(r, scores):
+    """A goalkeeper's block scores, with the neutral 0.0 of one who faced no shot on target."""
+    if "shot_stopping" not in scores:
         sot_faced = r.get("shots_on_target_faced")
         if sot_faced == 0 or (sot_faced is None and r.get("saves") == 0 and r.get("goals_conceded") == 0):
             scores["shot_stopping"] = 0.0
     return scores
 
 
-def block_covariances(rows, refs, *, min_minutes=60, min_pairs=MIN_REFERENCE):
+def season_block_scores(rows, refs, columns=None):
+    """_block_scores of every row of a season, computed on columns (Columns), role by role."""
+    columns = columns or group_columns(rows, "role")
+    by_role = {}
+    for role, cols in columns.items():
+        blocks = []
+        for block, indicators in blocks_of(role).items():
+            parts, whole = [], True
+            for spec in indicators:
+                name, direction = spec[0], spec[2]
+                ref = refs.get((role, name))
+                if ref is None:
+                    continue
+                (kind, alpha, beta, rate), s = ref[0].params, ref[1]
+                x, known = cols.field(name)
+                if kind == "volume":
+                    expected = cols.volume(alpha, beta)
+                elif kind == "conditional":
+                    tries, tried = cols.field(spec[3])
+                    known, expected = known & tried, tries * rate
+                else:
+                    expected = 0.0
+                values = (direction * (x - expected) / s).tolist()
+                if not known.all():
+                    whole = False
+                    values = [v if k else None for v, k in zip(values, known.tolist())]
+                parts.append(values)
+            if not parts:
+                continue
+            if whole:
+                blocks.append((block, [sum(cs) / len(cs) for cs in zip(*parts)]))
+            else:
+                seen = ([v for v in cs if v is not None] for cs in zip(*parts))
+                blocks.append((block, [sum(cs) / len(cs) if cs else None for cs in seen]))
+        by_role[role] = iter(_named_scores(cols.rows, blocks, role))
+    return [next(by_role[r["role"]]) for r in rows]
+
+
+def _named_scores(rows, blocks, role):
+    names = [block for block, _ in blocks]
+    for r, values in zip(rows, zip(*(v for _, v in blocks)) if blocks else ((),) * len(rows)):
+        scores = {name: v for name, v in zip(names, values) if v is not None}
+        yield _faced_nothing(r, scores) if role == "goalkeeper" else scores
+
+
+def block_covariances(rows, refs, *, min_minutes=60, min_pairs=MIN_REFERENCE, scores_of=None):
     """Empirical within-role block covariance matrices Σ_r from full matches (>= min_minutes)
-    for correlation-aware variance normalization (w^T Σ w) on partial-block rows."""
+    for correlation-aware variance normalization (w^T Σ w) on partial-block rows. `scores_of`: season_block_scores of
+    these rows, when the caller has them."""
     by_role = defaultdict(list)
-    for r in rows:
+    for i, r in enumerate(rows):
         if r is None or (r.get("minutes_played") or 0) < min_minutes:
             continue
         role = r.get("role")
         if role not in WEIGHTS:
             continue
-        scores = _block_scores(r, refs)
+        scores = _block_scores(r, refs) if scores_of is None else scores_of[i]
         if scores:
             by_role[role].append(scores)
     out = {}
@@ -1971,12 +2202,14 @@ def _discipline_penalty(r):
     return penalty
 
 
-def match_contribution(r, refs, *, block_cov=None):
-    """Block scores and C of one player-match; None when no block can be measured.
+def match_contribution(r, refs, *, block_cov=None, scores=None):
+    """Block scores and C of one player-match; None when no block can be measured. `scores`: its block scores, when the
+    caller has them (season_block_scores).
     When `block_cov` supplies role covariance Σ_r and only a subset M of blocks is observed,
     normalizes variance by sqrt((w^T Σ w) / (w_M^T Σ_MM w_M)) instead of naive 1 / sum(w_M)."""
     role = r["role"]
-    scores = _block_scores(r, refs)
+    if scores is None:
+        scores = _block_scores(r, refs)
     full_w = WEIGHTS[role]
     weights = {b: w for b, w in full_w.items() if b in scores}
     if not weights:
@@ -1999,12 +2232,6 @@ def eligibility_minutes(minutes, *, eligibility=ELIGIBILITY, share=ELIGIBILITY_S
     """The minutes that make a player eligible: `eligibility` for a full season (§ 8.3),
     `share` of the most used player's minutes while the period is younger than that."""
     return min(eligibility, share * max(minutes, default=0.0))
-
-
-def score_of(index, *, scale=SCORE_SCALE):
-    """The score shown for an index: 50 at the role's mean, ten to one every `scale`
-    standard deviations (the form of the Elo's expected score)."""
-    return 100 / (1 + 10 ** (-index / scale))
 
 
 def role_ranks(players, levels):
@@ -2129,10 +2356,25 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # 1. Read. Through a server-side cursor (it needs a transaction, a short one): the
     # year's rows are held once, as the dicts below, never a second time as the result.
     with conn.transaction():
+        for name, value in SEASON_PLAN.items():
+            conn.execute(f"SET LOCAL {name} = {value}")
         with conn.cursor(name="power_player_matches") as cur:
-            cur.execute(PLAYER_MATCHES, ([season, season + 1], start, end))
+            cur.itersize = 2000  # rows a round trip: psycopg asks 100, 3,700 round trips for a season
+            cur.execute(SEASON_MATCHES, {"seasons": [season, season + 1], "start": start, "end": end})
+            for name in SEASON_PLAN:  # the cursor has its plan: the reads below choose theirs
+                conn.execute(f"SET LOCAL {name} TO DEFAULT")
             names = [d.name for d in cur.description]
-            rows = [{k: (_num(v) if k not in _KEPT else v) for k, v in zip(names, row)} for row in cur]
+            # A statistic is a float; a `real` one already is.
+            counts = [d.name for d in cur.description if d.name not in _KEPT and d.type_code not in _FLOATS]
+            rows = []
+            for row in cur:
+                r = dict(zip(names, row))
+                for name in counts:
+                    if r[name] is not None:
+                        r[name] = float(r[name])
+                rows.append(r)
+        # The sums below add the rows in this order: the last digit no longer depends on the plan the base chose.
+        rows.sort(key=lambda r: (r["edition"], r["day"], r["match_id"], r["player_id"]))
         # The leagues: measured or not, a top division or not (TIERS), a women's league or not.
         leagues = {league: (on_scale, is_top, women) for league, on_scale, is_top, women in conn.execute(
             """SELECT l.competition_id, l.linked, coalesce(l.tier, 1) = 1 AND l.universe = 'men', l.universe = 'women'
@@ -2181,8 +2423,11 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     excluded += [(r["edition"], r["match_id"], r["player_id"], "role_undetermined") for r in rows if not r["role"]]
     rows = [r for r in rows if r["role"]]
     del unmeasured
-    refs = references(rows)  # kept with the ranking (step 3) for the grades of the matches that arrive after it (§69)
-    block_cov = block_covariances(rows, refs)
+    columns = group_columns(rows, "role")
+    refs = references(rows, columns)  # kept with the ranking (step 3) for the grades of the matches that arrive after it (§69)
+    block_scores = season_block_scores(rows, refs, columns)
+    del columns
+    block_cov = block_covariances(rows, refs, scores_of=block_scores)
     count = len(rows)
     linked, top, women, clubs = team_leagues(rows, leagues)
     centre = level_centres(rows)
@@ -2194,7 +2439,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     editions = []  # the edition's season of each player-match: where its grade is kept
     own_elos = []  # frozen pre-match own team Elo for Match Grade v2 metadata
     for i, r in enumerate(rows):
-        scores, c = match_contribution(r, refs, block_cov=block_cov)
+        scores, c = match_contribution(r, refs, block_cov=block_cov, scores=block_scores[i])
         level = None if r["own_elo"] is None else r["minutes_played"] / 90 * (r["own_elo"] - centre[bool(r.get("national"))]) / 400
         weight = weights.get(r["match_id"], 1.0)
         graded.append((r["role"], r.get("competition_id"), r["minutes_played"], c))
@@ -2202,7 +2447,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         own_elos.append(r["own_elo"])
         matches.append((r["match_id"], r["player_id"], r["team_id"], r["role"], int(r["minutes_played"]), r["opponent_elo"],
                         *[scores.get(b) for b in BLOCK_COLUMNS], c, level, weight))
-        rows[i] = None  # the match's row is its tuple from here on: the year is not held twice
+        rows[i] = block_scores[i] = None  # the match's row is its tuple from here on: the year is not held twice
     del rows
     scored, threshold = levels.season_players(
         () if partial else matches, linked=linked, top=top, women=women, clubs=clubs, eligibility=eligibility,
@@ -2243,13 +2488,7 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     if award_failed is None:
         try:
             award_people = {} if partial or not level_rows else award.people_of(
-                award.individual(
-                    reading["award_cells"],
-                    level_refs,
-                    levels.people_of(reading, scored),
-                    award_matches=reading.get("award_matches"),
-                    mode="stationary_v3",
-                ),
+                award.individual(level_refs, levels.people_of(reading, scored), reading["award_matches"]),
                 level_rows, scored)
             award_race_rows = award.compute(award_people, award_inputs, award_spreads)
         except MemoryError:
@@ -2352,8 +2591,8 @@ def _award_failed(season, step, error):
 # (σ² = (n σ²_comp + 300 σ_r²) / (n + 300)): 56 of 493 competition-roles had a spread outside
 # 0.8 to 1.25 times their role's. Then the normal score of z₁ among the role's reference
 # matches, z = Φ⁻¹(p): with plain z, goalkeepers had 0.38 times their share of the best 1 %
-# of matches, their spread swollen by the rare heavy errors. The grade is score_of(z), the
-# season's curve (50 an ordinary match of the role).
+# of matches, their spread swollen by the rare heavy errors. The grade is read from z
+# (z = 0 an ordinary match of the role).
 #
 # The reference year is the last finished award year (a finished year is its own), so the
 # scale is there from a season's first day and does not move with it; the spreads moved by
@@ -2466,6 +2705,9 @@ def write_match_grades(conn, season, grades, ref_season, run):
     Only a grade that moved (or whose match changed) is rewritten, so changed_at and first_z show
     the drift between runs; a player-match no longer graded this year is removed, unless its grade
     changed after the run started: the grade arrival_grades gave a match whose rows came after the run's read (§69)."""
+    from . import dated_players
+
+    alone = dated_players.nothing_marked(conn)
     conn.execute("""CREATE TEMP TABLE grades_now (season_id smallint, match_id integer, player_id integer, team_id integer,
                       role text, minutes smallint, z real, elo_own_pre real, elo_opp_pre real) ON COMMIT DROP""")
     with conn.cursor().copy("COPY grades_now(season_id, match_id, player_id, team_id, role, minutes, z, elo_own_pre, elo_opp_pre) FROM STDIN") as copy:
@@ -2494,6 +2736,8 @@ def write_match_grades(conn, season, grades, ref_season, run):
     # The editions this year reads (its seasons and the next): each player's sums over his
     # matches of GRADE_SEASON_MINUTES or more, from both award years' grades.
     editions = [season, season + 1]
+    if alone:  # the prepared rows take the grades now: no match waits for them
+        dated_players.carry_grades(conn, editions)
     conn.execute("DELETE FROM agg.player_grade_editions WHERE season_id = ANY(%s)", (editions,))
     conn.execute(
         """INSERT INTO agg.player_grade_editions(season_id, competition_season_id, player_id, grade_count, grade_minutes, zm_sum)
@@ -2625,9 +2869,3 @@ def stale_rankings(conn, *, include_award=True):
 
     later = set(level.stale(conn)) | (set(award.stale(conn)) if include_award else set()) | {s for (s,) in conn.execute(NATION_STALE).fetchall()}
     return sorted(stale, reverse=True) + sorted(later - stale)
-
-
-def refresh_power(conn, season):
-    """Both rankings: strengths first (they contextualise the players' matches)."""
-    refresh_elo(conn)
-    return refresh_players(conn, season)

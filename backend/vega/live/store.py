@@ -103,8 +103,6 @@ def _strip_ephemeral(item):
 def _is_meta_key(key):
     return (
         key == INGESTOR
-        or key == ROLLOVER_READY_KEY
-        or key == "rollover#ready"
         or key == QUOTA_ACCOUNT_KEY
         or (
             isinstance(key, str)
@@ -112,8 +110,6 @@ def _is_meta_key(key):
                 key.startswith(QUOTA_PREFIX)
                 or key.startswith(BACKUP_PREFIX)
                 or key.startswith(HANDOFF_AUDIT_PREFIX)
-                or key.startswith(VIEW_PREFIX)
-                or key.startswith("view#")
             )
         )
     )
@@ -911,6 +907,13 @@ class MemoryStore:
         item["expires_at"] = int(now + 48 * 3600)
         return True, dict(item)
 
+    def add_day_calls(self, utc_day, calls, *, now):
+        """Adds to the UTC day's calls, whatever the budget, and returns their number (V2_LIVE_SPARE_SHARE)."""
+        item = self.tables[STATE].setdefault(f"{QUOTA_PREFIX}{utc_day}", {"match": f"{QUOTA_PREFIX}{utc_day}", "live_calls": 0})
+        item["day_calls"] = item.get("day_calls", 0) + int(calls)
+        item["expires_at"] = int(now + 48 * 3600)
+        return item["day_calls"]
+
     def record_provider_quota(self, utc_day, *, remaining, reset_at, limit=None, now, paused_until=None, remaining_until=None):
         # Astra P1-07: durably establish monotonic account-wide embargo FIRST before UTC-day telemetry!
         if paused_until is not None:
@@ -1120,18 +1123,6 @@ class DynamoStore:
         item = self.client.get_item(TableName=self.names[STATE], Key={"match": {"S": match}}, ConsistentRead=True).get("Item")
         return self._plain(item) if item else None
 
-    def states(self):
-        items, start = [], None
-        while True:
-            args = {"TableName": self.names[STATE], "ConsistentRead": True}
-            if start:
-                args["ExclusiveStartKey"] = start
-            page = self.client.scan(**args)
-            items += [self._plain(i) for i in page.get("Items", [])]
-            start = page.get("LastEvaluatedKey")
-            if not start:
-                return [i for i in items if not _is_meta_key(i.get("match"))]
-
     def states_and_views(self, *, now=None):
         now_ts = time.time() if now is None else float(now)
         items, start = [], None
@@ -1157,18 +1148,6 @@ class DynamoStore:
             elif not _is_meta_key(key):
                 states_out.append(item)
         return states_out, views_out
-
-    def touch_detail_view(self, match, *, now=None, ttl_seconds=VIEW_TTL_SECONDS):
-        ts = time.time() if now is None else float(now)
-        key = f"{VIEW_PREFIX}{match}"
-        item = {
-            "match": key,
-            "target": match,
-            "detail_viewed_at": int(ts),
-            "expires_at": int(ts) + int(ttl_seconds),
-        }
-        self.client.put_item(TableName=self.names[STATE], Item=self._item(item))
-        return True
 
     def detail_views(self, *, now=None):
         now_ts = time.time() if now is None else float(now)
@@ -1929,9 +1908,6 @@ class DynamoStore:
                     return
                 raise
 
-    def get_daily_quota(self, utc_day):
-        return self.get_state(f"{QUOTA_PREFIX}{utc_day}")
-
     def get_quota_account(self):
         return self.get_state(QUOTA_ACCOUNT_KEY)
 
@@ -2151,6 +2127,17 @@ class DynamoStore:
             if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 return False, self.get_state(key) or {"match": key, "live_calls": budget}
             raise
+
+    def add_day_calls(self, utc_day, calls, *, now):
+        """Adds to the UTC day's calls, whatever the budget, and returns their number (V2_LIVE_SPARE_SHARE)."""
+        res = self.client.update_item(
+            TableName=self.names[STATE],
+            Key={"match": {"S": f"{QUOTA_PREFIX}{utc_day}"}},
+            UpdateExpression="ADD day_calls :n SET expires_at = :ttl",
+            ExpressionAttributeValues={":n": {"N": str(int(calls))}, ":ttl": {"N": str(int(now + 48 * 3600))}},
+            ReturnValues="UPDATED_NEW",
+        )
+        return int(self._plain(res["Attributes"])["day_calls"])
 
     def record_provider_quota(self, utc_day, *, remaining, reset_at, limit=None, now, paused_until=None, remaining_until=None):
         from botocore.exceptions import ClientError

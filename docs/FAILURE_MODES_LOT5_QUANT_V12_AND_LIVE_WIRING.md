@@ -1,5 +1,7 @@
 # Failure Modes & Acceptance Invariants — Lot 5 (Quantitative Upgrades v12 & Complete Live Wiring)
 
+Moved to Agonetic-Research, never wired: L5-1, L5-3, L5-4, L5-5, L5-6 and the edition metadata of the season race (L5-7).
+
 1. **L5-1 — Possession-Adjusted Defence (PAdj)**:
    - *Failure mode*: Raw defensive counts (`tackles`, `interceptions`, `clearances`) penalize `CB`/`DM` playing in dominant 68% possession teams versus 40% possession teams.
    - *Expected invariant*: `unified_engine.possession_adjusted_defence(count, team_possession)` returns exact `count` at `team_possession == 0.50` or `None`, scales strictly up for `team_possession > 0.50` and strictly down for `team_possession < 0.50`, and clamps extreme possession smoothly inside `[0.25, 0.78]`.
@@ -26,5 +28,5 @@
 
 7. **L5-7 — Complete Live Wiring of Remaining v11/v3 Paper Paths**:
    - *`award.individual(..., mode="stationary_v3")`* wires `stationary_individual_index()` ($J_p$): neutral performance (`V_pr = 0`) produces exact `0.0` regardless of minutes played, and `award.asymmetric_fair_play_score()` bounds clean-record upside in `[0.50, 0.58]` while keeping full red-card penalties.
-   - *`level.py`* wires full 4-block GK (`60%` Fisher ledger + `20%` distribution + `10%` aerial + `10%` depth, neutral `0.0` imputation without re-scaling) inside `_value()`, plus continuous 24-month rolling aggregation `level.mix_continuous_matches()` (`time_weight`, exact $\phi(z)$ per-group asymmetric $\tau_g$, national-cup guard) directly callable by `level.levels(..., continuous_matches=...)`.
+   - *`level.py`* wires full 4-block GK (`60%` Fisher ledger + `20%` distribution + `10%` aerial + `10%` depth, neutral `0.0` imputation without re-scaling) inside `_value()`.
    - *`rounds.py`* wires `season_race_v11()` live into `season_race_enriched(..., edition_meta=...)` / `_race_after_enriched()` when edition metadata (`planned_matches`, `closed_ko_rounds`) is provided, preserving exact `grade == score` scale parity and backward compatibility.

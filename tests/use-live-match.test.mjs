@@ -23,6 +23,12 @@
 //     rotated key as soon as it arrives.
 //  H8 Full integration with real live-client.js: 503 Retry-After: 1 -> 200 OK with early WS delta
 //     buffered during the 503 and replayed after 200, then WS drop -> backoff reconnect -> onReconnect reload.
+//
+// A page that opens with the score its inline script wrote (services/live-first.js, live-first.test.mjs):
+//  F1 That score is known, not drawn alone: the page is drawn once, with the full state, the settings not read again.
+//  F2 A match read older than that score (two copies at the edge) never takes the score back.
+//  F3 A match read that fails or never answers leaves the page with that score, not without one.
+//  F4 A scores answer that comes after the page is ready is taken when it comes.
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -556,7 +562,6 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
     assert.equal(readCalls, 1);
     assert.equal(subs.length, 1);
     assert.equal(subs[0].opts.config.key, "da2-key-1");
-    assert.equal(typeof subs[0].opts.onReconnect, "function");
 
     // WS reconnect triggers immediate load() without waiting 30 s!
     await React.act(async () => {
@@ -952,6 +957,79 @@ test("H8: real useLiveMatch + real live-client.js end-to-end (503 Retry-After ->
   }
 });
 
+async function openedWithScore({ scores, match }, fn) {
+  const prevFetch = globalThis.fetch,
+    prevWS = globalThis.WebSocket,
+    reads = [];
+  globalThis.WebSocket = class {
+    send() {}
+    close() {}
+  };
+  globalThis.fetch = (url) => {
+    reads.push(String(url).replace(/^.*\/live\//, ""));
+    return match();
+  };
+  realLiveClient.forgetLiveConfig();
+  try {
+    await mountHook(realLiveClient, async (hook) => {
+      const { origin, ...config } = CONFIG;
+      hook.view.__vegaLiveFirst = { origin: "", at: Date.now(), config: Promise.resolve(config), scores };
+      await hook.render("m_v12345678", true);
+      await flush();
+      await fn({ ...hook, reads });
+    });
+  } finally {
+    realLiveClient.forgetLiveConfig();
+    globalThis.fetch = prevFetch;
+    globalThis.WebSocket = prevWS;
+  }
+}
+const scoreOnly = (revision, score) => ({ matches: { m_v12345678: { ...snapshot("m_v12345678", revision, score), events: undefined } } });
+const answer = (body) => ({ ok: true, status: 200, json: async () => body });
+
+test("F1: a page that opens with its script's score is drawn once, with the full state", async () => {
+  const read = deferred();
+  await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match: () => read.promise }, async ({ getState, reads }) => {
+    assert.deepEqual(reads, ["matches/m_v12345678"]);
+    assert.equal(getState(), null);
+    await React.act(async () => read.resolve(answer(snapshot("m_v12345678", 6, { home: 1 }))));
+    await flush();
+    assert.equal(getState()?.revision, 6);
+    assert.deepEqual(getState()?.events, []);
+  });
+});
+
+test("F2: a match read older than the script's score never takes the score back", async () => {
+  await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match: async () => answer(snapshot("m_v12345678", 4, { home: 0 })) }, async ({ getState, states }) => {
+    await flush();
+    assert.deepEqual(getState()?.score, { home: 1, away: 0 });
+    assert.ok(states.every((state) => !state || state.score.home === 1));
+  });
+});
+
+test("F3: a match read that fails or never answers leaves the page with the script's score", async () => {
+  for (const [match, wait] of [[async () => ({ ok: false, status: 500 }), 0], [() => new Promise(() => {}), 1_800]]) {
+    await openedWithScore({ scores: Promise.resolve(scoreOnly(5, { home: 1 })), match }, async ({ getState, clock }) => {
+      if (wait) assert.equal(getState(), null);
+      await clock.advanceBy(wait);
+      await flush();
+      assert.deepEqual(getState()?.score, { home: 1, away: 0 });
+    });
+  }
+});
+
+test("F4: a scores answer that comes after the page is ready is taken when it comes", async () => {
+  const scores = deferred();
+  await openedWithScore({ scores: scores.promise, match: () => new Promise(() => {}) }, async ({ getState, clock, reads }) => {
+    await clock.advanceBy(1_800);
+    assert.equal(getState(), null);
+    await React.act(async () => scores.resolve(scoreOnly(5, { home: 1 })));
+    await flush();
+    assert.deepEqual(getState()?.score, { home: 1, away: 0 });
+    assert.deepEqual(reads, ["matches/m_v12345678"]);
+  });
+});
+
 test("L8d: terminal settled match (finished+core or abandoned) stops 30s polling and WS while preserving final state", async () => {
   let reads = 0;
   let subCalls = 0;
@@ -1290,3 +1368,139 @@ for (const [file, watched] of [
       file,
     );
   });
+
+test("hooks/useLiveScores.js: the events of the matches asked for stay from one poll to the next, each read once", async () => {
+  const goal = { seq: 1, revision: 4, type: "goal", minute: 12, period: "first_half", teamId: "t_a", player: "p_a", relatedPlayer: null, cancelled: false };
+  const ids = ["m_live01", "m_live02"], reads = [], subs = new Map();
+  let feed = snapshot("m_live01", 4, { home: 1, events: [goal] });
+  // What GET /live/scores says of a match: everything but its events and its figures.
+  const score = ({ events, stats, ...rest }) => rest;
+  const stub = {
+    ...realLiveClient,
+    peekLiveConfig: () => CONFIG,
+    loadLiveConfig: async () => CONFIG,
+    readLiveScores: async () => ({ matches: { m_live01: score(feed), m_live02: score(snapshot("m_live02", 7)) } }),
+    readLive: async (id) => (reads.push(id), feed),
+    subscribeLive: (id, onMessage) => (subs.set(id, onMessage), () => {}),
+  };
+  await mountHook(
+    stub,
+    async ({ render, getState, states, clock }) => {
+      const held = () => [getState().m_live01.revision, getState().m_live01.events?.map((e) => e.seq)];
+      await render(ids, true);
+      await flush();
+      await clock.advanceBy(60_000);
+      assert.deepEqual([held(), reads], [[4, undefined], []], "a list that shows no event reads none");
+
+      await render(ids, true, ["m_live01"]);
+      await flush();
+      assert.deepEqual([held(), reads], [[4, [1]], ["m_live01"]]);
+      const shown = states.length;
+      feed = { ...feed, revision: 5, events: [goal, { ...goal, seq: 2, revision: 5 }] };
+      await React.act(async () => subs.get("m_live01")(delta("m_live01", 5, { home: 2, events: [{ ...goal, seq: 2 }] })));
+      await clock.advanceBy(90_000);
+      assert.deepEqual([held(), reads.length], [[5, [1, 2]], 1], "the socket's own events need no other read");
+
+      feed = { ...feed, revision: 8, events: [...feed.events, { ...goal, seq: 3, revision: 8 }] };
+      await clock.advanceBy(30_000);
+      await flush();
+      assert.deepEqual([held(), reads.length], [[8, [1, 2, 3]], 2], "revisions the socket missed are read again, once");
+      await clock.advanceBy(60_000);
+      await render([...ids, "m_live03"], true, ["m_live01"]);
+      await flush();
+      assert.equal(reads.length, 2, "another match that begins has nothing read again");
+      assert.ok(states.slice(shown).every((state) => state.m_live01.events.length), "never without its events in between");
+      assert.equal(getState().m_live02.events, undefined);
+    },
+    "hooks/useLiveScores.js",
+  );
+});
+
+test("hooks/useLiveScores.js: a full Saturday is followed match by match, and past the bound the caller's first ones are", async () => {
+  // 108 matches in their live window at once on 31 October 2026; the ids' own order says nothing of which ones matter.
+  const ids = Array.from({ length: 170 }, (_, i) => `m_${String(999_999 - i)}`);
+  let open = [];
+  const stub = {
+    ...realLiveClient,
+    peekLiveConfig: () => CONFIG,
+    loadLiveConfig: async () => CONFIG,
+    readLiveScores: async () => ({ matches: {} }),
+    subscribeLive: (id) => (open.push(id), () => (open = open.filter((other) => other !== id))),
+  };
+  await mountHook(
+    stub,
+    async ({ render }) => {
+      await render(ids.slice(0, 108));
+      await flush();
+      assert.equal(new Set(open).size, 108);
+      const before = open;
+      await render(ids.slice(0, 108).reverse());
+      await flush();
+      assert.equal(open, before, "another order of the same matches subscribes nothing again");
+      await render(ids, true, [ids[169]]);
+      await flush();
+      assert.ok(open.length < 200, "AppSync takes 200 subscriptions per connection");
+      assert.deepEqual(open, [ids[169], ...ids.slice(0, open.length - 1)], "a match whose events are shown, then the caller's order");
+    },
+    "hooks/useLiveScores.js",
+  );
+});
+
+test("hooks/useLiveScores.js: a match whose subscription AppSync refuses follows the 30 s read, the others the socket", async () => {
+  const sockets = [];
+  class Socket {
+    readyState = 1;
+    sent = [];
+    constructor() {
+      sockets.push(this);
+    }
+    send(text) {
+      this.sent.push(JSON.parse(text));
+    }
+    close() {
+      this.readyState = 3;
+    }
+    says(message) {
+      this.onmessage({ data: JSON.stringify(message) });
+    }
+  }
+  const ids = ["m_live01", "m_live02", "m_live03"];
+  const feed = Object.fromEntries(ids.map((id) => [id, snapshot(id, 1)]));
+  let configs = 0;
+  const stub = {
+    ...realLiveClient,
+    peekLiveConfig: () => CONFIG,
+    loadLiveConfig: async () => ((configs += 1), CONFIG),
+    readLiveScores: async () => ({ matches: { ...feed } }),
+    subscribeLive: (id, onMessage, options) =>
+      realLiveClient.subscribeLive(id, onMessage, { ...options, WebSocketImpl: Socket, onlineTarget: null }),
+  };
+  await mountHook(
+    stub,
+    async ({ render, getState, clock }) => {
+      await render(ids);
+      await flush();
+      const [socket] = sockets;
+      socket.onopen();
+      socket.says({ type: "connection_ack" });
+      const sub = (id) => socket.sent.find((m) => m.type === "subscribe" && m.channel.endsWith(id.replace("_", "-"))).id;
+      const goal = (id) => {
+        feed[id] = snapshot(id, 2, { home: 1 });
+        return React.act(async () => socket.says({ type: "data", id: sub(id), event: JSON.stringify(delta(id, 2, { home: 1 })) }));
+      };
+      const errors = [{ errorType: "MaxSubscriptionsReachedError", message: "Max number of 200 subscriptions reached" }];
+      const scores = () => ids.map((id) => getState()[id].score.home);
+
+      await React.act(async () => socket.says({ type: "subscribe_error", id: sub("m_live03"), errors }));
+      await goal("m_live01");
+      assert.deepEqual(scores(), [1, 0, 0], "the others go on");
+      await goal("m_live03");
+      assert.deepEqual(scores(), [1, 0, 0]);
+      await clock.advanceBy(30_000);
+      await flush();
+      assert.deepEqual(scores(), [1, 0, 1], "the refused one at the next read");
+      assert.deepEqual([sockets.length, socket.readyState, configs], [1, 1, 2], "same connection, no more reads of the settings");
+    },
+    "hooks/useLiveScores.js",
+  );
+});

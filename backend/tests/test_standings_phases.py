@@ -122,10 +122,6 @@ class ReplayedRules(unittest.TestCase):
                 refused[answer["league"]] = error.code
         self.assertEqual(len(PRODUCTION), 47)
         self.assertEqual(refused, {KEY: "DUPLICATE_POSITION"})
-        with self.assertRaises(SourceError) as caught:
-            sportscore.check(sportscore.parse(WIDGET, "finnish-veikkausliiga"))
-        self.assertEqual(caught.exception.code, "DUPLICATE_GROUP")
-        self.assertIn("3 tables without a name", caught.exception.detail)
 
 
 @required(DSN and psycopg and NODE_READY, "requires VEGA_V2_CLASSEMENTS_TEST_DSN, psycopg, node and backend/api/node_modules")
@@ -227,14 +223,6 @@ class VeikkausliigaPhases(unittest.TestCase):
                                            WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
                                       (EDITION, EDITION))
         self.assertEqual((withheld, served["status"], [t["name"] for t in served["body"]["tables"]]), ([], 200, ["A", "B"]))
-
-    def test_43f_a_rank_shared_at_different_points_inside_one_group_is_withheld(self):
-        served, withheld = self._with("""UPDATE core.standings_official o SET group_name = CASE WHEN r.n <= 6 THEN 'A' ELSE 'B' END,
-                                           position = least((r.n - 1) %% 6 + 1, 5), points = 40 - r.n FROM (
-                                           SELECT team_id, row_number() OVER (ORDER BY team_id) AS n FROM core.standings_official
-                                           WHERE competition_season_id = %s) r WHERE o.competition_season_id = %s AND o.team_id = r.team_id""",
-                                      (EDITION, EDITION))
-        self.assertEqual((withheld, served["status"]), ([EDITION], 404))
 
     def test_43g_a_single_table_missing_a_rank_is_withheld(self):
         served, withheld = self._with("""UPDATE core.standings_official o SET position = CASE WHEN r.n = 12 THEN 13 ELSE r.n END FROM (

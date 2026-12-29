@@ -22,6 +22,17 @@
 //     between 0 and 1, and keep win ≥ draw ≥ loss.
 // 12. Several matches read in one simulation give each the same answer as on its own.
 // 10. A league with nothing left to play, or a fixture without rates, has no stakes.
+// 14. The replays are the plain ones (support/plain-replays.mjs) made cheaper: a figure that moves, by one replay in
+//     thousands, is a mistake. Checked where a shortcut could slip: rates above 16 goals, more than fifteen goals in a
+//     match, clubs level on points, margin and goals, points taken away, a club that does not play, one match left.
+// 15. Their cost. A calculation of Math.exp for each goal of each replay froze a phone for five seconds on a Sunday of
+//     fourteen leagues: they are counted, since a time would depend on the machine.
+// 16. In steps, a calculation gives the same figures as at once, also when another one advances between two steps.
+// 17. The seasons above are chosen: a shortcut can slip where nobody looked. Seasons of any shape (a cup's few matches, two
+//     legs, matches in play, called off, half points, a table without points, any seed) against the plain replays.
+// 18. A bound a hair off moves one goal in ten thousand, which no place shows: enough replays for one goal to be seen.
+// 19. The draws themselves: the plain replays read the same generator, and would follow it if it changed.
+// 20. Sliding one club's level must reuse the league's draws without moving any of the results.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rates, scoreGrid } from "../dashboard/shared/inplay.js";
@@ -30,17 +41,24 @@ import {
   atLeast,
   fitRates,
   forecastSteps,
+  generator,
   goalsDistribution,
   outcomeOf,
   replayPoints,
   leagueStakes,
+  leagueStakesSteps,
   leaguePhaseMatches,
-  seasonStakes,
+  outlook,
+  outlookScenarios,
   stakeOf,
   shiftRates,
   trend,
 } from "../dashboard/frontend/src/services/analysis-models.js";
+import { plainOutlook, plainStakes } from "./support/plain-replays.mjs";
 
+/** The stakes of one match: Map(club → {now, win, draw, loss}). */
+const seasonStakes = (matches, { match, ...options }) =>
+  leagueStakes(matches, { ...options, targets: [match] })?.get(match) ?? null;
 const near = (a, b, by = 1e-9) =>
   assert.ok(Math.abs(a - b) <= by, `${a} is not within ${by} of ${b}`);
 const total = (list) => list.reduce((a, b) => a + b, 0);
@@ -464,4 +482,304 @@ test("every goal a club can play for has its texts", async () => {
   for (const key of goals)
     for (const name of [`analysis.goal.${key}`, `analysis.stakes.title.${key}`])
       assert.ok(texts[name], name);
+});
+
+/** A season of `n` clubs, everyone twice, `share` of it played. `rate`: a coming match's goals for each side. */
+function seasonOf({
+  n = 6,
+  share = 0.5,
+  seed = 1,
+  rate = (u) => 0.6 + 2 * u,
+  score = (u) => Math.floor(4 * u),
+}) {
+  const random = generator(seed),
+    pairs = [];
+  for (let h = 0; h < n; h++)
+    for (let a = 0; a < n; a++) if (h !== a) pairs.push({ h, a, at: random() });
+  pairs.sort((x, y) => x.at - y.at);
+  return pairs.map(({ h, a }, i) =>
+    i < Math.round(share * pairs.length)
+      ? done(`m_${i}`, h, a, score(random()), score(random()))
+      : {
+          ...next(`n_${i}`, h, a, rate(random()), rate(random())),
+          date: "2027-01-01",
+        },
+  );
+}
+const comingOf = (matches) => matches.filter((m) => m.rates).map((m) => m.id);
+const SEASONS = {
+  "an ordinary league": seasonOf({ n: 10 }),
+  "a season that starts": seasonOf({ n: 8, share: 0, seed: 2 }),
+  "one match left": seasonOf({ n: 6, share: 29 / 30, seed: 3 }),
+  "a table where everyone is level": seasonOf({
+    n: 6,
+    share: 0.8,
+    seed: 4,
+    score: () => 1,
+    rate: () => 0.05,
+  }),
+  "more than fifteen goals in a match": seasonOf({
+    n: 4,
+    seed: 5,
+    rate: (u) => 9 + 6 * u,
+  }),
+  "rates over sixteen goals": seasonOf({
+    n: 4,
+    seed: 6,
+    rate: (u) => 12 + 12 * u,
+  }),
+};
+
+for (const [name, matches] of Object.entries(SEASONS))
+  test(`the replays give the plain ones' figures, digit for digit: ${name}`, () => {
+    const targets = comingOf(matches).slice(0, 5),
+      half = new Set(matches.flatMap((m) => [m.home.id, m.away.id])).size / 2;
+    const asked = {
+      "its two clubs": { targets, reaches: (place) => place < half },
+      "a club that does not play": {
+        targets,
+        clubs: ["t_0", "t_1"],
+        reaches: (place) => place === 0,
+        seed: 5,
+      },
+      "points taken away": {
+        targets,
+        reaches: (place, club) => (club === "t_2" ? place !== 1 : place < 2),
+        official: [
+          { id: "t_0", points: -9 },
+          { id: "t_1", points: 31 },
+          { id: "t_unknown", points: 4 },
+        ],
+      },
+    };
+    for (const [what, options] of Object.entries(asked))
+      assert.deepEqual(
+        leagueStakes(matches, { ...options, runs: 700 }),
+        plainStakes(matches, { ...options, runs: 700 }),
+        what,
+      );
+    const options = { club: "t_1", runs: 700 };
+    const scenarios = outlookScenarios(matches, options);
+    for (const shift of [0, 0.7, -3]) {
+      const expected = plainOutlook(matches, { ...options, shift });
+      assert.deepEqual(outlook(matches, { ...options, shift }), expected);
+      assert.deepEqual(scenarios.at(shift), expected, `scenario ${shift}`);
+      if (!shift) assert.deepEqual(scenarios.today, expected);
+    }
+  });
+
+/** Any season: some clubs met often, others once, in any order, with what a real one holds besides played and coming matches. */
+function anySeason(random) {
+  const int = (from, to) => from + Math.floor(random() * (to - from + 1)),
+    one = (list) => list[int(0, list.length - 1)],
+    n = int(2, 14),
+    top = one([0.02, 0.5, 2.5, 2.5, 6, 19, 40]),
+    share = one([0, 0.3, 0.6, 0.9]);
+  const matches = Array.from({ length: int(1, 5 * n) }, (_, i) => {
+    const h = int(0, n - 1),
+      a = (h + int(1, n - 1)) % n;
+    if (i && random() < share)
+      return done(`m_${i}`, h, a, int(0, one([3, 5, 20])), int(0, 4));
+    if (i && random() < 0.05)
+      return {
+        ...done(`x_${i}`, h, a, null, null),
+        status: one(["canceled", "abandoned"]),
+      };
+    return {
+      ...next(`n_${i}`, h, a, 1e-4 + top * random(), 1e-4 + top * random()),
+      status: one(["not_started", "not_started", "in_play", "suspended"]),
+    };
+  });
+  matches.push(matches.shift());
+  const clubs = [
+      ...new Set(matches.flatMap((m) => [m.home.id, m.away.id])),
+    ].sort(),
+    cut = int(0, clubs.length);
+  return {
+    matches,
+    club: one(clubs),
+    options: {
+      targets: comingOf(matches).filter((_, i) => !i || random() < 0.2),
+      reaches: (place, id) => (id === clubs[0] ? place >= cut : place < cut),
+      official: clubs
+        .filter(() => random() < 0.5)
+        .map((id) => ({ id, points: one([null, int(-9, 60), int(0, 9) / 2]) })),
+      runs: int(1, 200),
+      seed: one([0, -1, 2 ** 31, 2 ** 32 - 1, int(0, 1e9)]),
+      ...(random() < 0.3 && { clubs: [one(clubs)] }),
+    },
+  };
+}
+
+test("any season gives the plain replays' figures, digit for digit", () => {
+  for (let k = 0; k < 150; k++) {
+    const { matches, club, options } = anySeason(generator(k)),
+      { official, runs, seed } = options,
+      future = { club, shift: (k % 7) - 3, official, runs, seed };
+    assert.deepEqual(
+      leagueStakes(matches, options),
+      plainStakes(matches, options),
+      `season ${k}`,
+    );
+    const expected = plainOutlook(matches, future);
+    assert.deepEqual(outlook(matches, future), expected, `season ${k}, outlook`);
+    const scenarios = outlookScenarios(matches, { club, official, runs, seed });
+    for (const shift of new Set([future.shift, -future.shift, 0]))
+      assert.deepEqual(
+        scenarios.at(shift),
+        shift === future.shift ? expected : outlook(matches, { ...future, shift }),
+        `season ${k}, scenario ${shift}`,
+      );
+  }
+});
+
+test("a slider keeps each replay's club levels across all changes", (t) => {
+  const matches = seasonOf({ n: 20, share: 10 / 38 }),
+    options = { club: "t_3", runs: 100 },
+    shifts = [1, 0.4, -0.5, 0, 1],
+    expected = shifts.map((shift) => outlook(matches, { ...options, shift })),
+    cos = t.mock.method(Math, "cos"),
+    scenarios = outlookScenarios(matches, options);
+  assert.equal(cos.mock.callCount(), options.runs * 20);
+  assert.deepEqual(
+    shifts.map((shift) => scenarios.at(shift)),
+    expected,
+  );
+  assert.equal(cos.mock.callCount(), options.runs * 20);
+});
+
+test("the slider takes the same draws across block boundaries in a split league", () => {
+  // Eight clubs and four fixtures consume 32 draws per replay. An extra draw for the
+  // other group would shift this club's home and away games, then all later replays.
+  const matches = [
+      done("m_0", 0, 2, 1, 0),
+      next("n_0", 4, 5, 1.4, 1.1),
+      next("n_1", 1, 0, 1.2, 0.9),
+      next("n_2", 7, 6, 1.2, 1.3),
+      next("n_3", 0, 3, 0.6, 0.8),
+    ],
+    options = {
+      club: "t_0",
+      official: [{ id: "t_0", points: 0 }],
+      runs: 137,
+      seed: -1,
+    };
+  for (const games of [matches, [matches[2]]]) {
+    const scenarios = outlookScenarios(games, options);
+    for (const shift of [0.2, -0.5, 1.3, 0.2])
+      assert.deepEqual(
+        scenarios.at(shift),
+        plainOutlook(games, { ...options, shift }),
+      );
+  }
+});
+
+test("no season scenario without a club, remaining games and every forecast", () => {
+  const game = next("n_0", 0, 1, 1, 1);
+  for (const matches of [
+    null,
+    [],
+    [done("m_0", 0, 1, 1, 2)],
+    [game, { ...game, rates: null }],
+  ])
+    assert.equal(outlookScenarios(matches, { club: "t_0" }), null);
+  assert.equal(outlookScenarios([game], { club: "absent" }), null);
+});
+
+test("unusual tables and shifts keep the single replay's arithmetic", () => {
+  const games = seasonOf({ n: 8, share: 0.5 });
+  for (const points of [2 ** 40, 0.1, -3.5]) {
+    const options = {
+        club: "t_1",
+        runs: 32,
+        official: [{ id: "t_0", points }],
+      },
+      scenarios = outlookScenarios(games, options);
+    for (const shift of [0.7, NaN, -1.4])
+      assert.deepEqual(
+        scenarios.at(shift),
+        outlook(games, { ...options, shift }),
+      );
+  }
+});
+
+test("an oversized scenario falls back to one replay at a time", (t) => {
+  const matches = Array.from({ length: 110 }, (_, i) =>
+      next(`n_${i}`, i % 2, 1 - (i % 2), 1.4, 1.1),
+    ),
+    options = { club: "t_1", runs: 2500 },
+    expected = outlook(matches, { ...options, shift: -0.5 }),
+    cos = t.mock.method(Math, "cos"),
+    scenarios = outlookScenarios(matches, options);
+  assert.deepEqual(scenarios.at(-0.5), expected);
+  assert.equal(cos.mock.callCount(), options.runs * 2 * 2);
+});
+
+test("one goal in a hundred thousand would be seen", () => {
+  // Two clubs, twenty matches: a goal more or less changes a result, so the points.
+  for (const rate of [0.4, 1.3, 3]) {
+    const matches = Array.from({ length: 20 }, (_, i) =>
+      next(`n_${i}`, i % 2, 1 - (i % 2), rate + i / 50, rate + 0.3),
+    );
+    assert.deepEqual(
+      outlook(matches, { club: "t_1", runs: 20000 }),
+      plainOutlook(matches, { club: "t_1", runs: 20000 }),
+      `${rate} goals`,
+    );
+    const asked = { targets: ["n_0"], reaches: title, runs: 20000 };
+    assert.deepEqual(leagueStakes(matches, asked), plainStakes(matches, asked));
+  }
+});
+
+test("the generator's numbers never change", () => {
+  const draw = generator(17);
+  assert.deepEqual(
+    Array.from({ length: 6 }, () => draw() * 2 ** 32),
+    [2908338376, 827455176, 2282276500, 710698180, 377034468, 3267708825],
+  );
+});
+
+test("a replay does not calculate an exponential for each goal", (t) => {
+  const matches = SEASONS["an ordinary league"],
+    runs = 500,
+    goals = 2 * runs * comingOf(matches).length,
+    exp = t.mock.method(Math, "exp");
+  leagueStakes(matches, { targets: ["n_50"], reaches: title, runs });
+  outlook(matches, { club: "t_1", runs });
+  // One for each club's level at each replay, and the draws too close to call.
+  assert.ok(exp.mock.callCount() > 0);
+  assert.ok(
+    exp.mock.callCount() < goals,
+    `${exp.mock.callCount()} for ${2 * goals} goals`,
+  );
+});
+
+test("in steps, the figures are the same", () => {
+  const options = { targets: ["n_50", "n_51"], reaches: title },
+    steps = leagueStakesSteps(SEASONS["an ordinary league"], options);
+  let step,
+    count = 0;
+  while (!(step = steps.next()).done) count++;
+  assert.ok(count >= 100, `${count} moments where the page can answer`);
+  assert.deepEqual(
+    step.value,
+    leagueStakes(SEASONS["an ordinary league"], options),
+  );
+  // Two calculations at once share nothing: each club's page, or a day left for another one.
+  const others = { targets: ["n_1"], reaches: title, seed: 3 },
+    pair = [
+      leagueStakesSteps(SEASONS["an ordinary league"], options),
+      leagueStakesSteps(league, others),
+    ],
+    values = pair.map(() => undefined);
+  while (values.includes(undefined))
+    pair.forEach((one, i) => {
+      const { done, value } = one.next();
+      if (done) values[i] ??= value;
+    });
+  assert.deepEqual(values, [step.value, leagueStakes(league, others)]);
+  assert.deepEqual(
+    leagueStakesSteps(league, { targets: [], reaches: title }).next(),
+    { done: true, value: null },
+  );
 });

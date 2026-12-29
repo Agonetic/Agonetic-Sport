@@ -336,6 +336,10 @@ test("checkout redirects only with the promised trial and keeps a concurrent ref
     reply = Response.json({ url: page, hasTrial: missing });
     assert.deepEqual(await ask(), { ok: false, code: "PAYMENTS_FAILED" });
   }
+  // A later lookup may disagree in either direction, including when a
+  // refused trial is followed by explicit consent to an immediate payment.
+  reply = Response.json({ url: page, hasTrial: true });
+  assert.deepEqual(await openPayment(order, "/offres", { hasTrial: false }), { ok: false, code: "PAYMENTS_FAILED" });
   assert.deepEqual(visits, []);
   reply = Response.json({ url: page, hasTrial: true });
   assert.deepEqual(await ask(), { ok: true });

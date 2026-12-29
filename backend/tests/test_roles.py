@@ -178,6 +178,7 @@ class RolesTest(unittest.TestCase):
             "ops.dirty_editions": ({"SELECT", "DELETE"}, set()),
             "ops.source_runs": (everything - {"DELETE"}, None),
             "ops.rate_bucket": (everything - {"DELETE"}, None),
+            "ops.odds_credits": ({"SELECT", "INSERT"}, {"spent"}),
             "core.market_odds": (everything - {"DELETE"}, None),
             "ops.native_identity_evidence": ({"SELECT", "INSERT"}, set()),
             "ops.opta_source_calendars": ({"SELECT"}, set()),

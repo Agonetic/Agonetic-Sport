@@ -1,19 +1,21 @@
 """Bookmakers' odds of the coming matches (vega/sources/odds.py), against small synthetic
 responses: reading them, naming the match, keeping the latest and the opening prices; and the
 model's private reading (262), which the site must never show."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
+from threading import Barrier
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vega import sources
-from vega.sources import SourceError, odds, snapshot
+from vega import sources, worker
+from vega.sources import SourceError, http, odds, snapshot
 from template_base import fresh
 
 try:
@@ -59,12 +61,6 @@ class PureTest(unittest.TestCase):
             shown = odds.scopes(NOW)
             self.assertEqual(shown, dict.fromkeys([*due, *(f"odds:{sport}" for sport in odds.LEAGUES)], period))
             self.assertFalse(set(odds.LEAGUES) & set(odds.MARKET))
-            # The free plan: a credit per market of each answer, at most sixteen nights of a month.
-            asked = []
-            for scope in shown:
-                odds.prepare(None, lambda url, headers: asked.append(parse_qs(urlparse(url).query)), scope, NOW)
-            credits = sum(len(q["regions"][0].split(",")) * len(q["markets"][0].split(",")) for q in asked)
-            self.assertLessEqual(credits * 16, 500)
 
     def test_the_median_prices_of_a_match(self):
         read = lambda *books: odds.middle_prices(books, "Lens", "Nice")  # noqa: E731
@@ -114,8 +110,7 @@ class PureTest(unittest.TestCase):
         self.assertFalse(odds.same_club("", "Lens"))
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
-class OddsTest(unittest.TestCase):
+class OddsFixture:
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -138,6 +133,9 @@ class OddsTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
+class OddsTest(OddsFixture, unittest.TestCase):
     def test_the_models_reading_is_private(self):
         sent, asked = [
             {"id": "m1", "commence_time": "2026-11-21T16:00:00Z", "home_team": "RC Lens", "away_team": "OGC Nice", "bookmakers": [
@@ -268,6 +266,110 @@ class OddsTest(unittest.TestCase):
         chances = x("SELECT home_chance + draw_chance + away_chance FROM api.match_odds WHERE match_key = 500").fetchall()
         self.assertTrue(chances and all(abs(c - 1) < 1e-9 for (c,) in chances))
         self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider = 'oddsapi'").fetchone(), (0,))
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local sources DB and psycopg")
+class BillingTest(OddsFixture, unittest.TestCase):
+    market = "market:soccer_france_ligue_one"
+    site = "odds:soccer_belgium_first_div"
+
+    def setUp(self):
+        self.db.execute("DELETE FROM ops.source_runs WHERE source='oddsapi'")
+        if self.db.execute("SELECT to_regclass('ops.odds_credits')").fetchone()[0]:
+            self.db.execute("TRUNCATE ops.odds_credits")
+        self.enterContext(patch.dict(os.environ, {"V2_ODDS_API_KEY": "example", "V2_ODDS_SHOWN": "true", "V2_DATABASE_URL": DSN}))
+        self.when = datetime(2031, 12, 1, 1, tzinfo=timezone.utc)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return self.when.astimezone(tz)
+
+        self.enterContext(patch.object(odds, "datetime", Clock))
+        self.enterContext(patch.object(sources, "datetime", Clock))
+        self.attempts = []
+        self.request = http.json_getter(interval=0, sleep=lambda _: None)
+        self.enterContext(patch.object(self.request.pool, "request", side_effect=self.respond))
+        self.enterContext(patch.object(http, "json_getter", return_value=self.request))
+        self.enterContext(patch.object(worker, "connect", side_effect=lambda _: psycopg.connect(DSN, autocommit=True)))
+        self.responses = []
+
+    def respond(self, method, url, **kwargs):
+        query = parse_qs(urlparse(url).query)
+        self.attempts.append(len(query["regions"][0].split(",")) * len(query["markets"][0].split(",")))
+        response = self.responses.pop(0) if self.responses else 200
+        if isinstance(response, Exception):
+            raise response
+        reply = Mock(status=response, headers={"Location": url} if response == 302 else {}, _connection=None)
+        reply.read.return_value = b"[]"
+        return reply
+
+    def nightly(self):
+        self.db.execute("SET ROLE vega_collect")
+        try:
+            return sources.run_due(self.db, self.request, self.when, names={"oddsapi"})
+        finally:
+            self.db.execute("RESET ROLE")
+
+    def force(self, scope):
+        return worker.read_source(["--read-source", "oddsapi:" + scope])["outcomes"][scope]
+
+    def full_month(self):
+        for day in range(1, 32):
+            self.when = self.when.replace(day=day)
+            self.assertEqual(list(self.nightly().values()), ["ok"] * (17 if day % 2 else 0))
+        self.assertEqual(sum(self.attempts), 496)
+
+    def test_nightly_manual_reread_redirect_and_http_retry_share_one_month(self):
+        self.full_month()
+        self.responses = [302, 503, 200]
+        result = self.force(self.market)
+        self.assertEqual(sum(self.attempts), 500)
+        self.assertEqual(result, "ODDS_BUDGET_EXHAUSTED")
+        self.assertEqual(self.force(self.site), "ODDS_BUDGET_EXHAUSTED")
+        self.when = self.when.replace(year=2032, month=1, day=1, hour=0)
+        self.assertEqual(self.force(self.market), "ok")
+        self.assertEqual(sum(self.attempts), 502)
+
+    def test_unmetered_upgrade_waits_for_confirmed_balance_only_this_month(self):
+        sources.record_run(self.db, "oddsapi", self.market, self.when, None, 1, 0)
+        self.assertEqual(self.force(self.site), "ODDS_USAGE_UNKNOWN")
+        self.assertEqual(self.attempts, [])
+        self.db.execute("UPDATE ops.odds_credits SET spent=499 WHERE spent IS NULL")
+        self.assertEqual(self.force(self.site), "ok")
+        self.assertEqual(self.force(self.market), "ODDS_BUDGET_EXHAUSTED")
+        self.assertEqual(self.attempts, [1])
+
+    def test_silent_provider_hourly_retries_stay_bounded(self):
+        self.responses = [TimeoutError()] * 1200
+        for _ in range(25):
+            self.nightly()
+            self.when += timedelta(hours=1)
+        self.assertLessEqual(sum(self.attempts), 500)
+        self.assertEqual(self.force(self.market), "ODDS_BUDGET_EXHAUSTED")
+        self.assertEqual(sum(self.attempts), 500)
+
+    def test_last_credit_cannot_be_spent_twice(self):
+        self.full_month()
+        self.responses = [401]
+        self.assertEqual(self.force(self.market), "HTTP_401")
+        self.assertEqual(self.force(self.site), "ok")
+        self.assertEqual(self.force(self.market), "ODDS_BUDGET_EXHAUSTED")
+        barrier = Barrier(2, timeout=10)
+
+        def compete(scope):
+            with psycopg.connect(DSN, autocommit=True) as db:
+                barrier.wait()
+                return sources.run_due(db, self.request, self.when, names={"oddsapi"}, scopes={scope: timedelta(0)})[("oddsapi", scope)]
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(compete, [self.site, "odds:soccer_saudi_arabia_pro_league"]), ["ok", "ODDS_BUDGET_EXHAUSTED"])
+        self.assertEqual(sum(self.attempts), 500)
+
+    def test_read_cannot_run_in_a_transaction_that_can_refund_the_request(self):
+        with self.db.transaction(force_rollback=True):
+            self.nightly()
+        self.assertEqual(self.attempts, [])
 
 
 if __name__ == "__main__":

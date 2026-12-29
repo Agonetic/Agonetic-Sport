@@ -12,7 +12,8 @@ bookmaker of the answers is ever written there.
 A call costs one credit per market and region, nothing when it lists no match, and the free plan has 500 credits a month.
 So one reading serves both uses in the leagues of MARKET (scopes « market: », region « eu », result and goals: two
 credits), and the leagues the site alone shows (LEAGUES, scopes « odds: », region « fr », result: one credit) come beside
-it, every other night too: 31 credits a night, sixteen nights a month at most, 496.
+it, every other night too: 31 credits a night, sixteen nights a month at most, 496. Every network attempt,
+including immediate retries and redirects, reserves its worst-case cost against a shared monthly cap.
 
 An event is the match of its league that kicks off within six hours of it between the two clubs its two names designate
 (designated, match_of); one that is no match is counted unmatched and not written.
@@ -23,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 import os
 from statistics import median
 from urllib.parse import urlencode
+
+from psycopg.pq import TransactionStatus
 
 from . import SourceError, normalize
 from .sportscore import _closest
@@ -191,6 +194,44 @@ def match_of(matches, kickoff, home, away):
     return found[0] if len(found) == 1 else None
 
 
+def _reserve(conn, cost):
+    """Commit before the send. Even a failed read or a rolled-back write can have cost credits.
+
+    On first use each month, detect earlier unmetered reads. A last attempt or a
+    snapshot proves a read but says nothing about retries. Only the operator can
+    supply that month's verified balance (backend/README.md).
+    """
+    if conn is None or conn.info.transaction_status != TransactionStatus.IDLE:
+        raise SourceError("ODDS_BUDGET_UNAVAILABLE")
+    while True:
+        start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        with conn.transaction():
+            conn.execute("SET LOCAL lock_timeout = '3s'")
+            row = conn.execute(
+                """INSERT INTO ops.odds_credits AS credits(month, spent)
+                   SELECT %(month)s,
+                     CASE WHEN EXISTS (SELECT 1 FROM ops.odds_credits WHERE month = %(month)s) THEN %(cost)s
+                          WHEN EXISTS (SELECT 1 FROM ops.source_runs WHERE source = 'oddsapi'
+                                         AND greatest(last_attempt_at, last_success_at) >= %(start)s)
+                            OR EXISTS (SELECT 1 FROM core.market_odds WHERE fetched_at >= %(start)s)
+                            OR EXISTS (SELECT 1 FROM core.match_odds WHERE fetched_at >= %(start)s) THEN NULL
+                          ELSE %(cost)s END
+                   ON CONFLICT (month) DO UPDATE SET spent = credits.spent + %(cost)s
+                     WHERE credits.spent + %(cost)s <= 500
+                   RETURNING spent""", {"month": start.date(), "start": start, "cost": cost},
+            ).fetchone()
+            if row is None:
+                # The cap was reached, or a previous attempt left usage unknown.
+                if conn.execute("SELECT spent IS NULL FROM ops.odds_credits WHERE month = %s", (start.date(),)).fetchone()[0]:
+                    raise SourceError("ODDS_USAGE_UNKNOWN")
+                raise SourceError("ODDS_BUDGET_EXHAUSTED")
+        if row[0] is None:
+            raise SourceError("ODDS_USAGE_UNKNOWN")
+        if datetime.now(timezone.utc).date().replace(day=1) == start.date():
+            return
+        # A lock wait straddled midnight. Reserve the new month's credits too.
+
+
 def prepare(conn, get, scope, now):
     """A league's answer, read with no transaction open: the base ends a session left idle in one for 60 s, and the nightly
     pass goes on with that session. The key travels in a header: an address may be logged."""
@@ -198,7 +239,16 @@ def prepare(conn, get, scope, now):
     region, markets = ("eu", "h2h,totals") if use == "market" else ("fr", "h2h")
     query = urlencode({"regions": region, "markets": markets, "oddsFormat": "decimal", "dateFormat": "iso",
                        "commenceTimeFrom": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-    return get(f"{BASE}{sport}/odds/?{query}", headers={"x-api-key": os.environ["V2_ODDS_API_KEY"]})
+    url = f"{BASE}{sport}/odds/?{query}"
+    headers = {"x-api-key": os.environ["V2_ODDS_API_KEY"]}
+
+    def reserve():
+        _reserve(conn, len(markets.split(",")) * len(region.split(",")))
+
+    if getattr(get, "counts_attempts", False) is True:
+        return get(url, headers=headers, before_request=reserve)
+    reserve()  # a single-attempt injected transport
+    return get(url, headers=headers)
 
 
 def write_market(conn, match, season, kickoff, prices, now):

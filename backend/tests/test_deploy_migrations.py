@@ -286,7 +286,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "291_report_attempts.sql", "292_honours_retry.sql",
          # Keep disputed values out of the four reads and exclude own goals from shooting.
          "293_undisputed_market_values.sql", "294_half_own_goals.sql",
-         "295_preview_xpts_coverage.sql"]
+         "295_preview_xpts_coverage.sql",
+         "296_odds_credits.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

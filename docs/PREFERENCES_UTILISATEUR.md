@@ -15,7 +15,7 @@ Un seul objet, versionné, décrit tout ce que le visiteur a choisi sur le site.
 | `defaultSeason` | `"AAAA/AAAA"` \| `null` | `null` (aucun écran ne l'écrit) | `defaultSeason` |
 | `onboarded` | `true` \| `false` | `false` | `onboardingComplete` |
 | `competition` | identifiant de compétition \| `null` | `null` : règle du pays | `statarena.preferred-competition.v1` |
-| `lists` | 1 à 50 listes `{ id, name, entries }`, 5000 entrées chacune | une liste « Ma sélection » vide | `statarena.research.v1` |
+| `lists` | 1 à 100 listes `{ id, name, entries }`, 5000 entrées chacune | une liste « Ma sélection » vide | `statarena.research.v1` |
 | `activeList` | l'id d'une des listes | la première | idem |
 | `views` | recherches de joueurs enregistrées, 50 au plus | `[]` | idem |
 | `templates` | indices de recrutement, 50 au plus | `[]` | idem |

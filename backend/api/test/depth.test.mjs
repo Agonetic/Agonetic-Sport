@@ -1,4 +1,4 @@
-// The public half of the reads a plan completes (docs/COMPTES_SITE.md section 15, D1 to D6): without `depth=full` an answer
+// The public half of the reads a plan completes (docs/COMPTES_SITE.md section 16, D1 to D6): without `depth=full` an answer
 // holds the main figures alone, and nothing in it or in its order gives the others away.
 import assert from "node:assert/strict";
 import { before, test } from "node:test";

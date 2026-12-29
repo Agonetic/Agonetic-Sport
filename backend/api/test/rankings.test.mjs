@@ -278,7 +278,7 @@ test("the forecast of a match still to play and a league replayed to its end", {
   assert.equal((await get("/api/forecasts/match?match=12")).response.status, 400);
 });
 
-// docs/COMPTES_SITE.md section 15, F1 and F2: what a plan opens is not in the answer anyone can ask for.
+// docs/COMPTES_SITE.md section 16, F1 and F2: what a plan opens is not in the answer anyone can ask for.
 test("without its depth, a forecast has the three chances and a projection the likeliest place, nothing more", { skip }, async () => {
   const season = "/api/forecasts/season?competition=l_3FJFUl&season=2025/2026", match = "/api/forecasts/match?match=m_aaaaa6";
   const open = (await get(season)).body, full = (await get(`${season}&depth=full`)).body;

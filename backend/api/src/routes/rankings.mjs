@@ -330,7 +330,7 @@ async function leagueLevels(read, params) {
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/, LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
 /**
- * An answer in two depths (docs/COMPTES_SITE.md section 15). Without `depth` it is the public one; `depth=full` adds what
+ * An answer in two depths (docs/COMPTES_SITE.md section 16). Without `depth` it is the public one; `depth=full` adds what
  * a plan opens, and the gate refuses the parameter without that plan (dashboard/shared/plan-access.js, `query`).
  */
 export function fullDepth(params) {

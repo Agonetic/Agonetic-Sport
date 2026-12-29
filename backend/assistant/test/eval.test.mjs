@@ -149,12 +149,13 @@ test("reports separate missing references, wrong statistics and incomplete resul
   const base = ANSWERS["/api/fixtures"](new URLSearchParams("status=played")).data.matches;
   const third = { ...base[0], id: "m_aaaaa4", date: "2026-10-24", home_team: base[0].away_team, away_team: base[1].home_team, score_home: 3, score_away: 2 };
   const api = fakeApi({ instead: (url) => {
-    if (url.pathname === "/api/search") return json({ players: [{ id: "p_aaaaa1", name: "Kylian Mbappé", rank: 0 }], clubs: [] });
+    if (url.pathname === "/api/search") return json({ players: [{ id: "p_aaaaa1", name: url.searchParams.get("q"), rank: 0 }], clubs: [] });
     if (url.pathname === "/api/players/p_aaaaa1") return json({ data: { id: "p_aaaaa1", name: "Kylian Mbappé" } });
     if (url.pathname === "/api/fixtures") return json({ data: { matches: [...base, third] } });
   } });
   const calls = {
     "player-goals": [["rechercher", { texte: "Kylian Mbappé" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]],
+    "player-goals-assists": [["rechercher", { texte: "Erling Haaland" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]],
     "calendar-results": [["calendrier", { competition: "Ligue 1", statut: "joues", limite: 3 }]],
     "table-past": [["classement", { competition: "Bundesliga", saison: "2024/25" }]],
   };
@@ -191,6 +192,8 @@ test("reports separate missing references, wrong statistics and incomplete resul
     ["player-goals", link + " a inscrit 99 buts. Kane a marqué un but en championnat.", "fail"],
     ["player-goals", link + " a marqué un but dans la saison.", "pass"],
     ["player-goals", link + " a marqué **1 but** dans la saison.", "pass"],
+    ["player-goals-assists", "[Haaland](/joueurs/?id=p_aaaaa1) has 0 goals and 1 assist this season.", "fail"],
+    ["player-goals-assists", "[Haaland](/joueurs/?id=p_aaaaa1) has 1 goal and 0 assists this season.", "pass"],
     ["calendar-results", lille + " est un club de la Ligue 1.", "fail"],
     ["calendar-results", lille + " 1-1 Paris, Paris 2-0 Lyon.", "fail"],
     ["calendar-results", lille + " 1-1 Paris, Paris 3-2 Lyon, Lyon 2-0 Lille.", "fail"],

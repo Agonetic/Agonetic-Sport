@@ -253,6 +253,8 @@ for (const reveal of [false, true]) test("Back restores the nations directory af
     await page.render(null);
     await render();
     assert.deepEqual(read(), { query: "", all: false, page: 2 });
+    await page.act(() => capture.input.onQueryChange("Team"));
+    assert.equal(read().page, 0, "a new search must not jump to the revealed nation");
   } finally {
     capture = null;
     if (previous === undefined) delete globalThis.History;

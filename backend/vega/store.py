@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import psycopg
 from psycopg import sql
 
-from . import ml_observations
+from . import joined_details, ml_observations
 from .normalize import NormalizedFamily, number
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
@@ -2298,6 +2298,7 @@ class Store:
             )
             if changed:
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
+                details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):
                     self.conn.execute(
                         sql.SQL(
@@ -2307,13 +2308,17 @@ class Store:
                     )
                 for table in tables:
                     grouped = {}
+                    prepared = []
                     for item in batch.rows.get("core." + table, []):
                         row = self._row(item)
                         row.update(season_id=sid, match_id=mid)
                         if set(row) - self.columns[table]:
                             raise StoreError("UNKNOWN_COLUMN")
-                        cols = tuple(row)
-                        grouped.setdefault(cols, []).append([row[c] for c in cols])
+                        prepared.append(row)
+                    if details:
+                        joined_details.enrich(table, details, prepared)
+                    for row in prepared:
+                        grouped.setdefault(tuple(row), []).append(list(row.values()))
                     if grouped:
                         with self.conn.cursor() as cur:
                             for cols, param_rows in grouped.items():

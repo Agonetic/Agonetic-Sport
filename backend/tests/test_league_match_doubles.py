@@ -299,6 +299,88 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT shot_no,period::text FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, ours).fetchall(), [(2, "extra_time")])
         self.assertNothing(self.edition)
 
+    def reloaded(self):
+        ours, theirs = self.final()
+        player = self.players("Test Forward")[0]
+        account = self.one("SELECT provider_key FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", theirs)
+        home = self.key("team", "opta", self.home)
+        person = self.key("player", "opta", player)
+        self.key("player", "pitchapi", player)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, player_id, shot_no, provider_shot_key, period, minute,
+                                        minute_added, outcome, is_inside_box, xgot, goal_crossed_y)
+                  VALUES (%s,%s,%s,%s,1,'s_abc001','first_half',52,7,'saved',true,0.5,31),
+                         (%s,%s,%s,%s,9,'51',NULL,52,NULL,'saved',NULL,NULL,NULL)""",
+               SEASON, ours, self.home, player, SEASON, theirs, self.home, player)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, player_id, seq, period, event_type, minute, minute_added)
+                  VALUES (%s,%s,%s,%s,1,'first_half','yellow_card',52,7),
+                         (%s,%s,%s,%s,9,NULL,'yellow_card',52,NULL)""",
+               SEASON, ours, self.home, player, SEASON, theirs, self.home, player)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertReloaded(ours)
+        return ours, account, home, person, player
+
+    def assertReloaded(self, match):
+        self.assertEqual(self.x("""SELECT period, minute_added, is_inside_box, xgot, goal_crossed_y FROM core.shots
+                                 WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7, True, 0.5, 31)])
+        self.assertEqual(self.x("""SELECT period, minute_added FROM core.match_events
+                                 WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7)])
+
+    def test_imports_keep_unique_details_after_joining_two_sources(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, events_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            shots = shots_file(Path(root) / "shots.parquet", [(account, 51, 52, 6, home, person, SAVED)])
+            events = events_file(Path(root) / "events.parquet", [(account, "yellow_card", 52, 6, home, person, None)])
+            for attempt in range(2):
+                counts = [ingest.load_events(self.db, events)[1], ingest.load_shot_events(self.db, shots)[1]]
+                self.assertReloaded(match)
+                if attempt:
+                    self.assertEqual(counts, [0, 0])
+            # A matching shirt and minute alone cannot place one observation on two new shots.
+            shots = shots_file(Path(root) / "shots.parquet", [(account, n, 52, n, home, person, SAVED) for n in (54, 55)])
+            ingest.load_shot_events(self.db, shots)
+            self.assertEqual(self.x("""SELECT period, xgot, minute_added FROM core.shots WHERE season_id=%s AND match_id=%s""",
+                                    SEASON, match).fetchall(), [(None, None, None)] * 2)
+
+    def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+        match, _, _, _, player = self.reloaded()
+        def key(kind, ident):
+            return self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND entity_id=%s", kind, ident)
+        row = dict(minute=52, team_id=key("team", self.home), player_id=key("player", player))
+        shot, event = NormalizedFamily(), NormalizedFamily()
+        shot.add("shots", dict(row, shot_no=1, provider_shot_key="s_abc001", period="first_half", outcome="saved", xg=0.25))
+        event.add("match_events", dict(row, seq=1, period="first_half", event_type="yellow_card"))
+        store = Store(self.db)
+        for attempt in range(2):
+            self.assertEqual(store.save_family(match, "shots", shot), not attempt)
+            self.assertEqual(store.save_family(match, "events", event), not attempt)
+            self.assertReloaded(match)
+        self.assertEqual(self.one("SELECT xg FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 0.25)
+
+    def test_manual_replay_keeps_the_same_merged_details_as_a_normal_import(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, events_file, SAVED
+        from vega.panna import ownership
+        match, account, home, person, _ = self.reloaded()
+        self.x("UPDATE core.shots SET provider_shot_key='51' WHERE season_id=%s AND match_id=%s", SEASON, match)
+        for family in ("shots", "events"):
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,%s,'opta')
+                      ON CONFLICT (match_id,family) DO UPDATE SET provider='opta'""", match, family)
+        with TemporaryDirectory() as root:
+            shots_file(Path(root) / "opta_shot_events.parquet", [(account, 51, 52, 6, home, person, SAVED)])
+            events_file(Path(root) / "opta_events.parquet", [(account, "yellow_card", 52, 6, home, person, None)])
+            done = ownership._replay_opta_match_facts_from_parquets(
+                self.db, [(SEASON, match, account)], replay_actions=False, replay_events=True,
+                replay_shots=True, allow_remote=False, dry_run=False, scratch_dir=Path(root))
+            self.assertEqual(done["replayed_events_mids"], {match})
+            self.assertEqual(done["replayed_shots_mids"], {match})
+            self.assertReloaded(match)
+
     def test_interrupted_cleanup_is_visible_before_and_after_the_merge(self):
         ours, theirs = self.final()
         def incomplete(conn, calc, summary):

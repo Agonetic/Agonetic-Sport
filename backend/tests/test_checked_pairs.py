@@ -59,6 +59,23 @@ class Players(clubs.Base):
     def merged(self):
         return dict(self.x("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall())
 
+    def test_selected_player_does_not_clean_a_previous_unrelated_merge(self):
+        for edition in (*self.leagues.values(), *self.cups.values()):
+            self.dirty(edition)
+        self.calculate()
+        old, old_kept = self.left["M. Demir"], self.kept["Muhammet Demir"]
+        self.x("UPDATE core.players SET merged_into = %s WHERE id = %s", old_kept, old)
+        before = self.sums(old)
+        self.assertEqual(len(before), 2)
+        pair = {self.left["I. Daf"]: self.kept["Ilan Daf"]}
+        for selected in ({}, {old: self.kept["Ilan Daf"]}, pair):
+            self.repair(dry_run=True, only=selected)
+            self.repair(only=selected)
+            self.assertEqual(self.sums(old), before)
+        self.assertEqual(self.merged(), {old: old_kept, **pair})
+        self.repair(only={old: old_kept})
+        self.assertEqual(self.sums(old), set())
+
     def test_the_search_finds_both(self):
         self.assertEqual(self.repair(dry_run=True)["pairs_found"], 2)
 
@@ -136,6 +153,38 @@ class Competitions(clubs.Base):
 
     def edition(self, country, season):
         return self.one("SELECT id FROM core.competition_seasons WHERE competition_id = %s AND season_id = %s", self.kept[country], season)
+
+    def test_a_past_edition_without_a_peer_keeps_its_publication(self):
+        previous = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2021", self.left["IRL"])
+        absent = self.club("Former club")
+        self.x("""INSERT INTO agg.standings(competition_season_id, team_id, position, played, won, drawn, lost, goals_for, goals_against, points)
+                  VALUES (%s, %s, 8, 9, 1, 1, 7, 5, 20, 4)""", previous, absent)
+        published = self.table(previous)
+        self.assertEqual(len(published), 5)
+        for dry in (True, False, False):
+            self.repair(only={self.left["IRL"]: self.kept["IRL"]}, dry_run=dry)
+            self.assertEqual(self.table(previous if dry else self.edition("IRL", 2021)), published)
+
+    def test_a_partial_or_adjusted_table_cannot_be_joined_into_an_existing_edition(self):
+        previous = self.one("SELECT id FROM core.competition_seasons WHERE competition_id=%s AND season_id=2025", self.left["IRL"])
+        target = self.edition("IRL", 2025)
+        for column in ("points", "goals_for", "played"):
+            self.x(f"UPDATE agg.standings SET {column}={column}+1 WHERE competition_season_id=%s", previous)
+            before = self.table(previous), self.table(target)
+            for dry in (True, False):
+                done = self.repair(only={self.left["IRL"]: self.kept["IRL"]}, dry_run=dry)
+                self.assertEqual((done["competitions_merged"], done["competitions_found"]), (0, 0), done)
+                self.assertEqual((self.table(previous), self.table(target)), before)
+                self.assertIsNone(self.edition("IRL", 2021))
+            self.x(f"UPDATE agg.standings SET {column}={column}-1 WHERE competition_season_id=%s", previous)
+        self.x("UPDATE core.matches SET match_date=NULL WHERE competition_season_id=%s", previous)
+        done = self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual(done["competitions_merged"], 0)
+
+    def test_replacement_is_published_before_the_old_edition_retires(self):
+        self.repair(only={self.left["IRL"]: self.kept["IRL"]})
+        self.assertEqual([r[0] for r in self.x("SELECT played FROM agg.standings WHERE competition_season_id=%s ORDER BY played",
+                                              self.edition("IRL", 2025)).fetchall()], [1, 1, 2, 2])
 
     def test_the_checked_league_takes_its_old_seasons_and_their_tables(self):
         done = self.repair(only={self.left["IRL"]: self.kept["IRL"]})

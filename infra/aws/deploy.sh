@@ -1112,6 +1112,36 @@ if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = worker ]; then
     exit 1
   fi
 fi
+if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = alerts ]; then
+# --- Alerts (alerts.yaml here, alerts-edge.yaml in us-east-1; README, Alerts) ---
+# Read the addresses before any stack changes. Only an absent parameter or an explicit
+# empty list means no subscribers. A transient failure must leave the subscriptions alone.
+if call ssm get-parameter --name /vega/v2/alert-email --with-decryption --query Parameter.Value --output text; then
+  alert_emails=$AWS_OUT
+  AWS_OUT=
+  if [ "$alert_emails" = None ]; then
+    echo "deploy: SSM returned no value for the alert addresses" >&2
+    exit 1
+  fi
+elif [ "$AWS_CODE" = ParameterNotFound ]; then
+  alert_emails=
+else
+  echo "deploy: could not read alert addresses ($AWS_CODE)" >&2
+  exit 1
+fi
+alert_emails=${alert_emails//[[:space:]]/}
+IFS=, read -r alert_email alert_email2 alert_more <<<"$alert_emails" || true
+if [ -n "$alert_email" ]; then
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::add-mask::$alert_email"
+    [ -n "$alert_email2" ] && echo "::add-mask::$alert_email2"
+  fi
+  [ -n "$alert_more" ] && echo "alerts: /vega/v2/alert-email holds more than two addresses: the first two are subscribed (README, Alerts)"
+else
+  alert_email2=
+  echo "alerts: no SSM parameter /vega/v2/alert-email: the alarms notify a topic with no e-mail subscription (README, Alerts)"
+fi
+fi
 # A partial run changes its own stacks alone: their operations in progress are the ones it awaits.
 case "$COMPONENTS" in
   worker) STACKS="vega-v2-worker:$AWS_REGION" ;;
@@ -1124,10 +1154,21 @@ if [ -n "$WORKER_STACK" ]; then
   call cloudformation describe-stacks --stack-name vega-v2-worker --query 'Stacks[0].Parameters[].ParameterKey' --output text ||
     { echo "deploy: the stack vega-v2-worker could not be read ($AWS_CODE): nothing is changed" >&2; exit 1; }
   WORKER_KEYS=$AWS_OUT
-  CUR_IMAGE=$(worker_param ImageTag) CUR_COUNT=$(worker_param DesiredCount) CUR_BACKFILL=$(worker_param BackfillDesiredCount)
-  CUR_SECRETS=$(worker_param SecretsRevision) CUR_DIGEST=$(worker_param TemplateDigest)
+  # Each assignment must fail separately under set -e. A later successful read
+  # would otherwise mask an earlier failure and could restart a paused service.
+  CUR_IMAGE=$(worker_param ImageTag)
+  CUR_COUNT=$(worker_param DesiredCount)
+  CUR_BACKFILL=$(worker_param BackfillDesiredCount)
+  if ! [[ $CUR_COUNT =~ ^[01]$ && $CUR_BACKFILL =~ ^[01]$ ]]; then
+    echo "deploy: could not establish the worker and backfill counts" >&2
+    exit 1
+  fi
+  CUR_SECRETS=$(worker_param SecretsRevision)
+  CUR_DIGEST=$(worker_param TemplateDigest)
   if [ "$COMPONENTS" = all ]; then
-    CUR_TASK_IMAGE=$(worker_param TaskImageTag) CUR_ACCOUNT=$(worker_param Account) CUR_PANNA=$(worker_param Panna)
+    CUR_TASK_IMAGE=$(worker_param TaskImageTag)
+    CUR_ACCOUNT=$(worker_param Account)
+    CUR_PANNA=$(worker_param Panna)
     if worker_has_param PannaScheduleState; then
       CUR_PANNA_SCHEDULE=$(worker_param PannaScheduleState)
     fi
@@ -2381,26 +2422,8 @@ if [ "$COMPONENTS" = all ] && [ "${IMPORT_ARCHIVES:-false}" = true ] && [ -n "$A
 fi
 if [ "$COMPONENTS" = all ] || [ "$COMPONENTS" = alerts ]; then
 if [ "$COMPONENTS" = alerts ]; then set_state deployed.alerts=dirty; fi
-# --- Alerts (alerts.yaml here, alerts-edge.yaml in us-east-1; README, Alerts) ---
-# After the read API stack: the edge stack names its distribution. The addresses are never
-# in the repository: SSM /vega/v2/alert-email, set once by the account owner, one address
-# or two separated by a comma (two people run the service). Without it the topics have no
-# subscription and the deploy goes on.
+# After the read API stack, which supplies the distribution to watch.
 hold_state
-alert_emails=$(aws ssm get-parameter --name /vega/v2/alert-email --with-decryption --query Parameter.Value --output text 2>/dev/null || true)
-[ "$alert_emails" = None ] && alert_emails=
-alert_emails=${alert_emails//[[:space:]]/}
-IFS=, read -r alert_email alert_email2 alert_more <<<"$alert_emails" || true
-if [ -n "$alert_email" ]; then
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    echo "::add-mask::$alert_email"
-    [ -n "$alert_email2" ] && echo "::add-mask::$alert_email2"
-  fi
-  [ -n "$alert_more" ] && echo "alerts: /vega/v2/alert-email holds more than two addresses: the first two are subscribed (README, Alerts)"
-else
-  alert_email2=
-  echo "alerts: no SSM parameter /vega/v2/alert-email: the alarms notify a topic with no e-mail subscription (README, Alerts)"
-fi
 watch_worker=true; [ "$COUNT" = 0 ] && watch_worker=false
 watch_backfill=true; [ "$BACKFILL" = 0 ] && watch_backfill=false
 watch_live=false; [ -n "${LIVE_PROVIDER:-}" ] && watch_live=true

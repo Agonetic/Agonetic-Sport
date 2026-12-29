@@ -1,3 +1,13 @@
+# The legal pages without the former look (29 December 2026, `claude/legal-pages-design`)
+
+- Goal (owner, 29 Dec, listing the terms of sale by region, the terms of use, the privacy page, `/retractation` and the presentation site's legal notice): « leurs design est basé sur vegasport refait les [...] simple epuré et classe ».
+- Decision: the night banner with its pitches, EB Garamond, the asterisk, the icons, the pills, the blue links and the framed tables go. Title, key points and text start on one vertical axis, in Inter; the margin on its left holds the date, the regional versions and the Sommaire; a dot of the logo marks the current one. `/retractation` keeps its sentence (his choice of 24 December) and takes the same head, with square fields and button.
+- The words are the same, compared page by page in French, English and Russian. The links to the other texts moved from the banner to the end of the page. The marks the confirmation e-mail reads (`backend/account/src/mails.mjs`) stay.
+- Same layout on agonetic.com's three static pages, in Geist (`Agonetic-Business`, branch of the same name).
+- Next: the owner's go-ahead on the screenshots, then the two merges. `/offres` and the locks (`PlanGate`) still use EB Garamond.
+
+---
+
 # The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
 
 - Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.

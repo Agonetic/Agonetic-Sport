@@ -3,7 +3,6 @@
 // the European version (src/content/legal-sale.jsx); the mandatory consumer rules of the buyer's country of residence
 // still apply, and where they give more, the buyer gets more. Written in English: the page marks it lang="en".
 import Link from "next/link";
-import { CalendarX2, CreditCard, Globe2, Undo2 } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -39,25 +38,21 @@ export const saleIntl = {
   saleFields: true,
   facts: [
     {
-      icon: Undo2,
       label: "14 days",
       value: "To withdraw after you subscribe, online, for any reason.",
       section: "withdrawal",
     },
     {
-      icon: CalendarX2,
       label: "No commitment",
       value: "Cancel at any time from “My account”.",
       section: "cancelling",
     },
     {
-      icon: Globe2,
       label: "Your local rights",
       value: "The mandatory consumer rules of your country still apply.",
       section: "local-rights",
     },
     {
-      icon: CreditCard,
       label: "Payment",
       value: "By card, through Stripe, at each renewal.",
       section: "payment",

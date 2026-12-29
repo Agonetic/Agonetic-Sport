@@ -9,7 +9,6 @@
 // Inside a body: <p>, <ul>/<li>, <strong>, links, <LegalTable>, <LegalField> and <Ref to="id" />, which writes
 // « section N » with the number of that section.
 import Link from "next/link";
-import { CalendarX2, CreditCard, Gift, Undo2 } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -41,25 +40,21 @@ export const sale = {
   // « En bref »: each fact points to the section it sums up.
   facts: [
     {
-      icon: Gift,
       label: "Essai gratuit",
       value: "Rien n'est débité pendant un essai ; un seul par personne.",
       section: "essai",
     },
     {
-      icon: CalendarX2,
       label: "Sans engagement",
       value: "Résiliable à tout moment depuis « Mon compte ».",
       section: "resiliation",
     },
     {
-      icon: Undo2,
       label: "14 jours",
       value: "Pour vous rétracter en ligne après la souscription, sans motif.",
       section: "retractation",
     },
     {
-      icon: CreditCard,
       label: "Paiement",
       value: "Par carte, avec Stripe, à chaque échéance.",
       section: "paiement",

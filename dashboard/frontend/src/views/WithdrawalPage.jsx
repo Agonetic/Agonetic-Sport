@@ -1,5 +1,5 @@
 // The online withdrawal from a subscription (/retractation): always there, signed in or not, paywall on or off, since
-// a subscription may outlive both (docs/COMPTES_SITE.md section 15). Server component around the form.
+// a subscription may outlive both (docs/COMPTES_SITE.md section 15). Server component around the form, with the legal pages' head (legal.css).
 import LegalShell from "../components/LegalShell.jsx";
 import WithdrawalForm from "../components/WithdrawalForm.jsx";
 import { SITE_URL } from "../brand-config.js";
@@ -24,12 +24,12 @@ export default function WithdrawalPage({ lang = DEFAULT_LANGUAGE }) {
   const { mail: _, meta: __, ...copy } = withdrawalCopy(lang);
   return (
     <LegalShell path={PATH} lang={lang}>
-      <article className={s.page}>
-        <header className={s.head}>
-          <h1>{copy.title}</h1>
-          <p>{copy.intro}</p>
-        </header>
-        <WithdrawalForm copy={copy} />
+      <article className={`legal ${s.page}`}>
+        <div className="legal-head">
+          <h1 className="legal-title">{copy.title}</h1>
+          <p className="legal-intro">{copy.intro}</p>
+          <WithdrawalForm copy={copy} />
+        </div>
       </article>
     </LegalShell>
   );

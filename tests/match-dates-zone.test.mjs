@@ -104,3 +104,11 @@ test("before the match: its day and those of the clubs' last results", async () 
   assert.deepEqual(await days(null), ["Avant le 23 août 2026", "17 août 2026"]);
   assert.deepEqual(await days("America/Mexico_City"), ["Avant le 22 août 2026", "16 août 2026"]);
 });
+
+test("a measured shotless match shows the two zero readings on the league row", async () => {
+  const { MatchLink } = await compile("components/MatchLink.jsx", stubs("UTC"));
+  const rendered = (outcome) => renderToStaticMarkup(e(MatchLink, { leagueLayout: true,
+    match: match("3", EVENING, { status: "finished", score_home: 0, score_away: 0, xg_home: 0, xg_away: 0, outcome }) }));
+  assert.doesNotMatch(rendered(null), /ls-game-xg/);
+  assert.match(rendered([0,1,0]), /ls-game-xg/);
+});

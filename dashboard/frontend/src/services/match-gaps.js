@@ -89,9 +89,20 @@ export function placeStarters(starters, formation) {
 
 /* ------------------------------------------------------------------ xG */
 
-/** Both sides' xG of a match, or nulls: 0–0 is what the source sends when it measured no shot. */
-export function measuredXg(home, away) {
-  if (home === 0 && away === 0) return [null, null];
+/** A pair of zeroes can be a placeholder. The stored model can confirm a shotless draw. */
+export function measuredXg(home, away, outcome) {
+  if (
+    home === 0 &&
+    away === 0 &&
+    !(
+      Array.isArray(outcome) &&
+      outcome.length === 3 &&
+      outcome[0] === 0 &&
+      outcome[1] === 1 &&
+      outcome[2] === 0
+    )
+  )
+    return [null, null];
   return [finite(home) ? home : null, finite(away) ? away : null];
 }
 

@@ -22,7 +22,7 @@ import { checkContract, ContractError } from "./contract.mjs";
 import { createSessionVerifier } from "./session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "./store-client.mjs";
 import { neonFromEnv } from "./neon.mjs";
-import { stripeFromEnv } from "./stripe.mjs";
+import { BillingError, stripeFromEnv } from "./stripe.mjs";
 import { LANGUAGES } from "./billing-texts.mjs";
 import { mailerFromEnv, siteOf, TERMS } from "./mails.mjs";
 import { createAuthMails } from "./auth-mails.mjs";
@@ -76,6 +76,7 @@ const CODES = {
   ACCOUNT_ERASED: [410, false, "Ce compte a été supprimé."],
   SUBSCRIPTION_ACTIVE: [409, false, "Un abonnement est en cours : résiliez-le avant de supprimer le compte."],
   PAYMENTS_UNAVAILABLE: [503, false, "Les paiements ne sont pas encore ouverts."],
+  CHECKOUT_SUPERSEDED: [409, true, "Une autre commande a remplacé celle-ci. Vérifiez votre choix."],
   ALREADY_SUBSCRIBED: [409, false, "Un abonnement est déjà en cours."],
   SIGNATURE_INVALID: [400, false, "Signature invalide."],
   NO_CUSTOMER: [409, false, "Aucun abonnement à gérer."],
@@ -91,6 +92,19 @@ const CODES = {
 const SESSION_CODES = { missing: "SESSION_REQUIRED", expired: "SESSION_EXPIRED", unavailable: "AUTH_UNAVAILABLE" };
 const RETRY_AFTER = new Set(["AUTH_UNAVAILABLE", "STORE_UNAVAILABLE"]);
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// The operator can distinguish a refusal, a limit and an outage. Provider error
+// codes and messages can contain customer data and never go into the request line.
+function paymentReason(error, fallback = "PAYMENTS_FAILED") {
+  if (error instanceof StoreUnavailable) return "STORE_UNAVAILABLE";
+  if (error instanceof StoreRefusal) return Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
+  if (error instanceof BillingError) {
+    if (error.status === 429) return "PAYMENTS_RATE_LIMITED";
+    if (error.status >= 500) return "PAYMENTS_PROVIDER_ERROR";
+    if (error.status >= 400) return "PAYMENTS_REJECTED";
+  }
+  return fallback;
+}
 
 function reply(status, body, headers = {}) {
   return {
@@ -115,14 +129,16 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
   const allowed = new Set(origins);
 
   /** The provider's page, or a refusal that says nothing of its error (B5). */
-  async function paymentPage(ask) {
+  async function paymentPage(ask, note) {
     let url, hasTrial;
     try {
       const page = await ask();
       ({ hasTrial } = page);
       url = new URL(page.url);
     } catch (error) {
-      return failure(error?.code === "ALREADY_SUBSCRIBED" ? error.code : "PAYMENTS_FAILED");
+      if (["ALREADY_SUBSCRIBED", "CHECKOUT_SUPERSEDED"].includes(error?.code)) return failure(error.code);
+      note.reason = paymentReason(error);
+      return failure("PAYMENTS_FAILED");
     }
     return url.protocol === "https:" ? reply(200, { url: url.href, ...(typeof hasTrial === "boolean" && { hasTrial }) }) : failure("PAYMENTS_FAILED");
   }
@@ -140,33 +156,35 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       return reply(200, { ...held, portalAvailable: Boolean(billing) && held.hasStripeCustomer, checkoutAvailable: Boolean(billing) });
     },
     /** The snapshot, after Stripe was asked again: its news may be late. Stripe silent, the base's word stands. */
-    async syncBilling(accountId) {
+    async syncBilling(accountId, _input, _session, note) {
       try {
         await billing?.sync({ accountId });
       } catch (error) {
         if (error instanceof StoreUnavailable || error instanceof StoreRefusal) throw error;
+        note.reason = paymentReason(error, "BILLING_SYNC_FAILED");
       }
       return work.getBilling(accountId);
     },
-    async checkout(accountId, order, { email }) {
+    async checkout(accountId, order, { email }, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       const { hasActiveSubscription } = await store.call("getBilling", { accountId });
       if (hasActiveSubscription) return failure("ALREADY_SUBSCRIBED");
-      return paymentPage(() => billing.checkout({ accountId, email, ...order }));
+      return paymentPage(() => billing.checkout({ accountId, email, ...order }), note);
     },
-    async portal(accountId, order) {
+    async portal(accountId, order, _session, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       const { hasStripeCustomer } = await store.call("getBilling", { accountId });
       if (!hasStripeCustomer) return failure("NO_CUSTOMER");
-      return paymentPage(() => billing.portal({ accountId, ...(order && { order }) }));
+      return paymentPage(() => billing.portal({ accountId, ...(order && { order }) }), note);
     },
     // With the address of the session: the site tells our team by it whether the statement comes from the subscriber.
-    async withdraw(accountId, _, { email }) {
+    async withdraw(accountId, _, { email }, note) {
       if (!billing) return failure("PAYMENTS_UNAVAILABLE");
       try {
         return reply(200, { ...(await billing.withdraw({ accountId })), email });
       } catch (error) {
         if (error instanceof StoreUnavailable || error instanceof StoreRefusal) throw error;
+        note.reason = paymentReason(error);
         return failure("PAYMENTS_FAILED");
       }
     },
@@ -185,7 +203,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     },
     // Then AWS (one transaction), and Neon last: the other order would leave rows no one can erase
     // once the person can no longer sign in (X4).
-    async erase(accountId) {
+    async erase(accountId, _input, _session, note) {
       if (!neon) return failure("DELETION_UNAVAILABLE");
       // Stripe first: the base may not know yet of a subscription that would go on being paid.
       if (billing) {
@@ -194,7 +212,10 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
         } catch (error) {
           if (error instanceof StoreUnavailable) throw error;
           // Erased by an earlier try whose second half failed: on to that half.
-          if (!(error instanceof StoreRefusal)) return failure("PAYMENTS_FAILED");
+          if (!(error instanceof StoreRefusal)) {
+            note.reason = paymentReason(error);
+            return failure("PAYMENTS_FAILED");
+          }
           if (error.code !== "ACCOUNT_ERASED") throw error;
         }
       }
@@ -221,7 +242,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       const { ok } = await billing.webhook({ raw, signature: headers["stripe-signature"] });
       return ok ? reply(200, { received: true }) : failure("SIGNATURE_INVALID");
     } catch (error) {
-      note.reason = error instanceof StoreUnavailable ? "store" : (error?.code ?? "exception");
+      note.reason = paymentReason(error, "WEBHOOK_FAILED");
       return failure(error instanceof StoreUnavailable ? "STORE_UNAVAILABLE" : "INTERNAL");
     }
   }
@@ -309,19 +330,19 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     }
 
     try {
-      const out = await work[command](session.accountId, input, session);
+      const out = await work[command](session.accountId, input, session, note);
       out.headers = { ...out.headers, ...cors };
       return out;
     } catch (error) {
       if (error instanceof StoreUnavailable) return failure("STORE_UNAVAILABLE", cors);
       if (error instanceof StoreRefusal) {
-        note.reason = error.code;
+        note.reason = Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
         if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE"].includes(error.code)) return failure(error.code, cors);
         if (error.code === "STALE") return failure("STALE", cors, { extra: { revision: error.details.revision ?? null } });
         if (error.code.startsWith("CONTRACT_") && CODES[error.code]) return failure(error.code, cors, { message: error.message });
         return failure("INTERNAL", cors);
       }
-      note.reason = "exception";
+      note.reason = "INTERNAL";
       return failure("INTERNAL", cors);
     }
   }
@@ -332,6 +353,9 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     if (event?.source === "aws.events" && !event.requestContext) return billing ? billing.daily() : null;
     const note = { route: "unmatched" };
     const out = await serve(event, note);
+    // Only failure() constructs error responses. Its public code is safe when
+    // the provider did not supply a more precise category.
+    if (out.statusCode >= 400) note.reason ??= JSON.parse(out.body).error.code;
     // Never the token, the account id, an address or a body (H14).
     log(JSON.stringify({ method: typeof event?.requestContext?.http?.method === "string" ? event.requestContext.http.method.slice(0, 10) : "?", route: note.route, ...(note.command && { command: note.command }), status: out.statusCode, ms: Date.now() - started, ...(note.reason && { reason: note.reason }) }));
     return out;

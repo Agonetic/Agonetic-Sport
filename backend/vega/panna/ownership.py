@@ -4181,7 +4181,7 @@ def _apply_joint_opta_parquet_tx(
                     seen_new_skeys.add(ev_id)
                 vtid = opta_teams.get(otid) if otid else None
                 vpid = _resolve_pid(op_pid)
-                period = kept_sh.shot(j_mid, ev_id, minute)
+                period = kept_sh.shot(j_mid, ev_id, Row("shot", minute, None, vtid, vpid, goal=outcome == "goal"))
                 resolved_shots.append((
                     m_ord, sec, ev_id, vtid, period, minute, vpid, x, y, xg, xgot,
                     is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og,

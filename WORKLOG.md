@@ -1,3 +1,15 @@
+# League results, match previews and the periods of shots (29 December 2026)
+
+## Decisions
+- The calendar needs a match sheet. A gap in a table alone proves neither the opponent nor the date. On a standings read, apply a reviewed result only when the edition, identities and both teams' complete outstanding records still match. Leave a moved or disputed fixture alone.
+- Restore the openings in Armenia and Bulgaria. Count Gandzasar–Syunik once. Keep the existing Tenerife–Andorra link and the 2–2 result confirmed by the federation. AS Marsa–Étoile is awaiting a replay. Do not count the annulled 1–0. The evidence links travel with each decision in `reviewed_league_results.json`.
+- Previews use the competition's published table, including deductions. Compare expected points on a single basis across the league while older calculations catch up.
+- A late shot file may lack the period even when the action is on file. A clock by itself cannot separate second-half stoppage time from extra time. Look for an unambiguous action in the same match.
+
+## Verification
+- Replay each affected table twice and compare every club, match and public link. Exact tie orders are valid only for the published records that support them. Retain the current relative order where sources disagree.
+- Start the worker with `--mode repair-missing-shot-periods --provider-key <Opta match> --dry-run`. Compare the proposed counts by period with the source actions. Replace `--dry-run` with `--at-most <confirmed count>` to apply. A second preview should find no remaining supported changes. Omitting the key on a dry run checks all seasons.
+
 # Two match sections that say what they mean (29 December 2026, `claude/marche-et-banc`)
 
 ## Goal

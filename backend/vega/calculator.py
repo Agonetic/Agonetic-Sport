@@ -648,7 +648,19 @@ def _refresh_competition_season_locked(conn, cs, sid, *, players=None, teams=Non
         conn.execute(PLAYER_SQL, player_args)
         conn.execute(PLAYER_STALE_SQL, player_args)
     if full or teams:
-        conn.execute(TEAM_SQL, team_args)
+        # On the first club pass after upgrading, fill the published odds for
+        # measured peers too. Leave stale-row deletion and dirty scopes alone.
+        refresh_args = team_args
+        if not full:
+            missing = conn.execute(
+                """SELECT team_id FROM agg.team_season_stats
+                   WHERE competition_season_id = %(cs)s AND season_id = %(sid)s
+                     AND xpts_matches > 0 AND (xw_total IS NULL OR xd_total IS NULL)""",
+                team_args,
+            ).fetchall()
+            if missing:
+                refresh_args = team_args | {"teams": sorted(set(teams) | {t for t, in missing})}
+        conn.execute(TEAM_SQL, refresh_args)
         conn.execute(TEAM_STALE_SQL, team_args)
     if full:
         make_table(conn, cs)

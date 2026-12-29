@@ -36,6 +36,7 @@ from .extra_time import repair_opta_extra_time
 from .shoot_outs import repair_shoot_outs
 from .goal_figures import refresh_goal_figures
 from .halves import repair_opta_halves
+from .missing_shot_periods import repair_missing_shot_periods
 from .ingest import repair_opta_events, repair_shot_coords, repair_shot_situations
 from .own_goals import repair_opta_own_goals
 from .ownership import (
@@ -270,7 +271,7 @@ def main(argv=None) -> int:
             "repair-duplicate-players", "repair-player-ownership", "repair-entities",
             "repair-incompatible-merges", "unmerge-false-positives",
             "repair-shot-coords", "repair-shot-situations", "repair-opta-events", "repair-opta-halves", "repair-opta-own-goals", "repair-opta-extra-time",
-            "load-opta-goal-figures", "repair-shoot-outs", "settle-match-reports", "settle-namesakes",
+            "load-opta-goal-figures", "repair-shoot-outs", "repair-missing-shot-periods", "settle-match-reports", "settle-namesakes",
             "repair-phase3-cleanup",
             "merge-reep-zero-fact-stubs", "purge-phantom-pms", "repair-stranded-pfo",
             "repair-false-dob-merges", "repair-pitchapi-dup-players",
@@ -316,7 +317,7 @@ def main(argv=None) -> int:
     # Operator review buffer & entity-alias management flags (PN-104..PN-105)
     parser.add_argument("--entity-type", choices=("team", "player", "match", "competition"), default=None, help="Entity type filter/target for review, resolve-item, or entity-alias")
     parser.add_argument("--provider", default=None, help="Provider filter/target for review or resolve-item")
-    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item natural-key lookup")
+    parser.add_argument("--provider-key", default=None, help="Provider key for resolve-item, or one current Opta match for repair-missing-shot-periods")
     parser.add_argument("--reason", default=None, help="Reason filter for review (supports trailing '*' prefix)")
     parser.add_argument("--review-status", choices=("pending", "linked", "created", "ignored", "all"), default="pending", help="Status filter for --mode review")
     parser.add_argument("--limit", type=int, default=200, help="Max rows returned by --mode review (1..1000)")
@@ -342,7 +343,7 @@ def main(argv=None) -> int:
     parser.add_argument("--canon-name", default=None, help="Optional restored display name for --canon-id in --mode unhijack-team or --mode rotate-team-key")
     parser.add_argument("--detached-name", default=None, help="Optional display name for the isolated amateur team in --mode unhijack-team")
     parser.add_argument("--pair", action="append", default=None, help="Explicit '<leaves>:<stays>' pair (repeatable): matches for --mode repair-match-pairs; for --mode repair-duplicate-players and repair-entities, only these players or competitions are joined")
-    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120); above, it writes nothing")
+    parser.add_argument("--at-most", type=int, default=None, help="Rows --mode repair-fixture-doubles may take out (default 120), clubs --mode repair-club-doubles may join (10), players --mode repair-player-doubles may join (120), or shots repair-missing-shot-periods may update (1..1000, required without --provider-key, otherwise 128). Above, it writes nothing")
     parser.add_argument("--allow-same-provider", action="store_true", help="Allow merging non-cross-provider pairs in --mode repair-match-pairs")
     parser.add_argument("--allow-loser-forecasts", action="store_true", help="Transfer/deduplicate retained loser forecast logs before merging in --mode repair-match-pairs or --mode rotate-team-key")
     parser.add_argument("--keep-canon-key", action="store_true", help="Keep --canon-id's current provider key instead of promoting --dup-id's key in --mode rotate-team-key")
@@ -783,6 +784,21 @@ def main(argv=None) -> int:
             )
             print(json.dumps(summary, indent=2, default=str))
             return 0 if summary.get("status", "ok") == "ok" else 1
+
+        if args.mode == "repair-missing-shot-periods":
+            # Never mistake filters from a different mode for a request to repair every season.
+            allowed = {"--mode", "--database-url", "--calc-database-url", "--scratch", "--provider-key", "--dry-run", "--at-most"}
+            options = sys.argv[1:] if argv is None else argv
+            if any(arg.startswith("--") and arg.partition("=")[0] not in allowed for arg in options):
+                print(json.dumps({"status": "invalid_scope", "error": "Use --provider-key and --at-most for this repair"}))
+                return 1
+            calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")
+            with _LazyCalcConn(calc_url) if calc_url else nullcontext() as calc_conn:
+                summary = repair_missing_shot_periods(
+                    conn, calc_conn=calc_conn, provider_key=args.provider_key, at_most=args.at_most, dry_run=args.dry_run,
+                )
+            print(json.dumps(summary, indent=2))
+            return 0 if summary["status"] == "ok" else 1
 
         if args.mode == "repair-opta-halves":
             calc_url = args.calc_database_url or os.environ.get("V2_CALC_DATABASE_URL")

@@ -1,6 +1,11 @@
 import { pages } from "../../../shared/pages.js";
 import { accountsOn } from "./account-switch.js";
 
+// The ranking page and its navigation warm-up must agree, even on a role-only link.
+export const rankingTabs = ["clubs", "players", "nations"];
+export const defaultRankingTab = (params) =>
+  params.get("role") ? "players" : "clubs";
+
 /** Strips internal `/loc/<lang>` proxy rewrite prefixes back to the canonical public pathname. */
 export function publicPathname(pathname) {
   let clean = (pathname || "/").replace(/\/+$/, "") || "/";

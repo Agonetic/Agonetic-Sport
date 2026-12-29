@@ -10,7 +10,7 @@ The owner did not understand « Agonetic et le marché » nor « Banc de touche 
 - « Banc de touche » becomes « Attaquer ou défendre »: the advice first, then each choice compared, then the settings. « Fermer » is now « Défendre ».
 
 ## Next
-The owner's word on the captures, then merge. Site only, no Deploy.
+Merge: the owner said yes to the captures on 29 December. Site only, no Deploy. The odds themselves come with their own Deploy.
 
 # The e-mails get the brand's look (29 December 2026, `claude/email-design`)
 

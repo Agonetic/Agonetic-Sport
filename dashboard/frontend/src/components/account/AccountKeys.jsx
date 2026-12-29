@@ -1,35 +1,29 @@
 "use client";
-// The personal keys of the MCP server (« Paramètres », Assistants), shown when it is on: its address, the keys of the
-// account, and a new one, which is readable once. The store keeps a key's print alone (backend/account).
+// The MCP server in « Paramètres », Assistants, shown when it is on: how to add Agonetic Sport to Claude, ChatGPT or Gemini
+// (/plugins), then the personal keys of the account, for an application that cannot sign in, and a new one, which is
+// readable once. The store keeps a key's print alone (backend/account).
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { KEY_NAME_MAX } from "../../../../shared/assistant-plans.js";
-import { localizePlanLabel } from "../../i18n/domain.js";
+import { PLUGINS } from "../../../../shared/plugins.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
 import { createAccountApi } from "../../services/account-sync.js";
-import { PLANS_PATH, paywallMode } from "../../services/plan-access.js";
+import CopyButton from "../CopyButton.jsx";
 import { Skeleton } from "../UI.jsx";
 
-const PRO = 3;
+const NAMES = PLUGINS.flatMap(({ name }) => name ?? []).join(", ");
 const api = createAccountApi();
 const QUIET = "account-btn-outline";
 
 function Copy({ text, tl }) {
-  const [copied, setCopied] = useState(false);
   return (
-    <button
-      type="button"
+    <CopyButton
       className={QUIET}
-      onClick={() =>
-        navigator.clipboard?.writeText(text).then(
-          () => setCopied(true),
-          () => {},
-        )
-      }
-    >
-      <span role="status">{tl(copied ? "mcp.copied" : "mcp.copy")}</span>
-    </button>
+      text={text}
+      label={tl("mcp.copy")}
+      done={tl("mcp.copied")}
+    />
   );
 }
 
@@ -94,25 +88,17 @@ export default function AccountKeys() {
         </button>
       </Line>
     );
-  if (held.level < PRO)
-    return (
-      <Line
-        title={tl("mcp.title")}
-        note={t("account.plan.only", { plan: localizePlanLabel(PRO, t) })}
-      >
-        {paywallMode() && (
-          <Link prefetch={false} className={QUIET} href={PLANS_PATH}>
-            {t("account.plan.see")}
-          </Link>
-        )}
-      </Line>
-    );
   const address = `${location.origin}/mcp`;
   const command =
     made &&
     `claude mcp add --transport http agonetic ${address} --header "Authorization: Bearer ${made.key}"`;
   return (
     <>
+      <Line title={tl("mcp.title")} note={NAMES}>
+        <Link prefetch={false} className={QUIET} href="/plugins">
+          {tl("mcp.add")}
+        </Link>
+      </Line>
       <Line title={tl("mcp.address")} code={address}>
         <Copy text={address} tl={tl} />
       </Line>

@@ -374,6 +374,12 @@ export const privacy = {
                   "Jusqu'à la révocation de la clé ou la suppression du compte",
                 ],
                 [
+                  "Applications que vous avez autorisées (Claude, ChatGPT, Gemini) : leur nom, la date et votre accord",
+                  "Leur ouvrir les données de votre offre, avec votre compte",
+                  "Neon",
+                  "Jusqu'à la suppression du compte",
+                ],
+                [
                   "Nombre d'appels par heure",
                   "Appliquer les limites de votre offre",
                   "AWS",
@@ -384,9 +390,12 @@ export const privacy = {
           />
           {mcpOn() && (
             <p>
-              Avec une clé, c'est l'application que vous avez choisie qui
-              interroge Agonetic Sport : ce que vous lui écrivez relève de ses
-              propres règles.
+              Quand vous ajoutez Agonetic Sport à Claude, ChatGPT, Gemini ou une
+              autre application, c'est elle qui interroge le site, avec votre
+              accord ou avec votre clé. Agonetic Sport reçoit ce qu'elle cherche
+              (un joueur, un club, un match), jamais votre conversation, et n'en
+              garde que le nombre d'appels. Ce que vous écrivez à cette
+              application relève de ses propres règles.
             </p>
           )}
         </>
@@ -696,6 +705,12 @@ export const privacy = {
                 "Stockage de session",
                 "Conversation avec l'assistant",
                 "Déconnexion ou fermeture de l'onglet",
+              ]),
+              ...when(mcpOn(), [
+                <code>vega.authorize</code>,
+                "Stockage de session",
+                "Demande d'une application, le temps de vous connecter",
+                "Connexion faite ou fermeture de l'onglet",
               ]),
               [
                 <code>vega.signin-step</code>,

@@ -519,5 +519,6 @@
   "lock.bench": "La scelta migliore a ogni minuto, a seconda del punteggio",
   "lock.matchModels": "I nostri pronostici prima della partita rispetto a ciò che è successo",
   "lock.free": "{count} schede gratuite",
-  "lock.preStyle": "Prima della partita: dove attacca ogni squadra, e cosa concede l’altra"
+  "lock.preStyle": "Prima della partita: dove attacca ogni squadra, e cosa concede l’altra",
+  "mcp.add": "Come aggiungerlo"
 }

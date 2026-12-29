@@ -519,5 +519,6 @@
   "lock.bench": "Die bessere Wahl in jeder Minute, je nach Spielstand",
   "lock.matchModels": "Unsere Prognosen vor dem Spiel im Vergleich zum Verlauf",
   "lock.free": "{count} Tabs kostenlos",
-  "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt"
+  "lock.preStyle": "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
+  "mcp.add": "So fügen Sie es hinzu"
 }

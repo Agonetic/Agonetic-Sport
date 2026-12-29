@@ -122,7 +122,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
     if (metadataPaths.includes(path)) {
       note.route = METADATA;
       if (request.method !== "GET" && request.method !== "HEAD") return refuse(405, "METHOD_NOT_ALLOWED", "Méthode non permise.", { allow: "GET, HEAD" });
-      const metadata = { resource: address, authorization_servers: [tokens.issuer], bearer_methods_supported: ["header"], resource_name: "Agonetic Sport", resource_documentation: `${siteOrigin}/offres` };
+      const metadata = { resource: address, authorization_servers: [tokens.issuer], bearer_methods_supported: ["header"], resource_name: "Agonetic Sport", resource_documentation: `${siteOrigin}/plugins` };
       return Response.json(metadata, { headers: { "access-control-allow-origin": "*" } });
     }
     if (path !== served) return refuse(404, "NOT_FOUND", "Adresse inconnue.");

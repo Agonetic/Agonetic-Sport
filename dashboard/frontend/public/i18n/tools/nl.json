@@ -519,5 +519,6 @@
   "lock.bench": "De beste keuze op elke minuut, afhankelijk van de stand",
   "lock.matchModels": "Onze voorspellingen vooraf naast wat er gebeurde",
   "lock.free": "{count} gratis tabs",
-  "lock.preStyle": "Voor de wedstrijd: waar elk team aanvalt, en wat het andere weggeeft"
+  "lock.preStyle": "Voor de wedstrijd: waar elk team aanvalt, en wat het andere weggeeft",
+  "mcp.add": "Zo voeg je het toe"
 }

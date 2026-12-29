@@ -1,3 +1,17 @@
+# Two match sections that say what they mean (29 December 2026, `claude/marche-et-banc`)
+
+## Goal
+The owner did not understand « Agonetic et le marché » nor « Banc de touche » on a match page. Each opens with its answer in one sentence.
+
+## Decisions
+- No match has odds in production, so « Agonetic et le marché » compared our forecast with dashes. On a finished match it becomes « Prévu et réel »: the forecast beside what happened, and what each goal changed.
+- Before a match the block without odds is gone: it said again the forecast shown above it. The owner chose the free odds the same day (read every other night): where they exist, « Agonetic face aux bookmakers » says in one sentence whom we rate higher, with both chances side by side, then the prices and the date they were read.
+- Typing odds by hand is gone, and so is our « cote juste »: a chance in per cent says the same thing and is understood.
+- « Banc de touche » becomes « Attaquer ou défendre »: the advice first, then each choice compared, then the settings. « Fermer » is now « Défendre ».
+
+## Next
+Merge: the owner said yes to the captures on 29 December. Site only, no Deploy. The odds themselves come with their own Deploy.
+
 # The e-mails get the brand's look (29 December 2026, `claude/email-design`)
 
 ## Goal
@@ -296,6 +310,13 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - `/offres`: « remove this line », the one under the table's titles. The titles that stay in view while scrolling have no line either.
 - `/compte`, « Supprimer mon compte » opened: « c'est degeulasse comme design », the prompt stuck to its field in a red frame. No frame, no label: the field says what to type, the two answers are beside it (under it on a phone), and the red comes once the word is typed.
 - « wtf is this page remove it and automatialy redirect to home page »: the page « Votre compte est supprimé. » is gone, a deleted account lands on the home page.
+
+# The bookmakers' odds are read for the site (29 December 2026, `claude/free-odds-on-site`)
+
+- hugo: « pq on a pas de cote ». Nothing had ever set `V2_ODDS_SHOWN`, and the key was not in SSM: no reading was ever made, the private trial's neither. He chose the free plan over $30 a month.
+- 500 free credits do not pay for the trial (448) and a daily reading for the site (420). The trial's answer already has Betclic, Winamax, Unibet and PMU: one reading now serves both, every other night, and three competitions are read beside it for the site alone. 31 credits a night, 496 a month at most, so the key must serve nothing else.
+- MLS and Brazil are no longer read: no room for them. League One, League Two, LaLiga2, Serie B and the 2. Bundesliga come with the trial.
+- The site's reading matched clubs by one name inside the other and lost 21 matches of 108, Lens – PSG among them. It now uses the trial's `designated`: 254 of 254 on the provider's list and the site's public names, 29 December.
 
 # The old name leaves AWS (29 December 2026, `claude/statarena-aws`)
 

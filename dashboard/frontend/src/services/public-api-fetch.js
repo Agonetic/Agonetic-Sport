@@ -1,5 +1,5 @@
 import { readWithPlan } from "./plan-access.js";
-import { fetchAhead } from "./reads-ahead.js";
+import { apiThrottled, fetchAhead } from "./reads-ahead.js";
 
 /**
  * How many reads one page sends at once. Four was for the previous backend's capacity;
@@ -241,14 +241,7 @@ export function createPublicApiTransport({
           aborted(signal);
         }
         const after = retryAfter(response, now());
-        const awsType = response.headers?.get?.("x-amzn-errortype") || "";
-        const throttle =
-          response.status === 429 ||
-          (response.status === 503 &&
-            (after !== null ||
-              /^(?:TooManyRequestsException|ThrottlingException)(?::|$)/i.test(
-                awsType,
-              )));
+        const throttle = apiThrottled(response, after !== null);
         if (throttle) throttledResponses.add(response);
         if (!safe || !throttle || attempt >= 2) return response;
         const wait = Math.max(

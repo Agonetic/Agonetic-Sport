@@ -115,6 +115,11 @@ export async function comparisonSamples(
           from: entry.scope.from,
           to: entry.scope.to,
         },
+        cohortScope = JSON.stringify([
+          entry.season,
+          [...selectedIds].sort(),
+          context,
+        ]),
         empty = {
           ...entry,
           profile: { ...aggregateSeason([], entry.id), name: entry.name },
@@ -179,6 +184,7 @@ export async function comparisonSamples(
           ...entry,
           profile: profile || empty.profile,
           profiles,
+          cohortScope,
           available,
           // In one order whoever is read: the names are shown where they differ from the other player's.
           competitionNames: [
@@ -237,11 +243,7 @@ export async function comparisonSamples(
           profiles.find((profile) => profile.id === entry.id) || empty.profile,
         profiles,
         available,
-        cohortScope: JSON.stringify([
-          entry.season,
-          [...selectedIds].sort(),
-          context,
-        ]),
+        cohortScope,
         gameRows: aggregateSeason(rows, entry.id).rows.map((row) => ({
           ...row,
           ...matchContext(row, matchIndex.get(row.matchId)),

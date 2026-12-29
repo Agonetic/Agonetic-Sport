@@ -15,7 +15,11 @@ import {
   readOpenedActor,
   readOpenedMatchCode,
 } from "../services/page-code.js";
-import { publicPathname } from "../services/route-data.js";
+import {
+  publicPathname,
+  rankingTabs,
+  defaultRankingTab,
+} from "../services/route-data.js";
 
 const MAX_PREFETCHED_ROUTES = 96;
 const HOVER_DELAY_MS = 100;
@@ -27,7 +31,6 @@ const LISTS = {
   "/joueurs": "player",
   "/classement-joueurs": "player",
   "/clubs": "club",
-  "/power-ranking": "club",
 };
 const KINDS = { m: "match", p: "player", t: "club" };
 /** So many links of one kind on the screen are a list: a squad, a league's matches. */
@@ -35,8 +38,15 @@ const LIST_LINKS = 6;
 
 /** The kind of page a visitor who looks through this one may open next, or undefined. */
 function nextKind() {
-  const list = LISTS[publicPathname(location.pathname)];
-  if (list && !new URLSearchParams(location.search).has("id")) return list;
+  const path = publicPathname(location.pathname);
+  const params = new URLSearchParams(location.search);
+  if (path === "/power-ranking") {
+    const value = params.get("tab");
+    const tab = rankingTabs.includes(value) ? value : defaultRankingTab(params);
+    if (tab === "nations") return;
+    return tab === "players" ? "player" : "club";
+  }
+  if (LISTS[path] && !params.has("id")) return LISTS[path];
   const seen = {};
   for (const link of document.querySelectorAll("main a[href*='id=']")) {
     const [, letter] =

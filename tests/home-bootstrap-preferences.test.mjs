@@ -224,6 +224,7 @@ test("RH-1 a returning visitor who chose no season sees the server's home, in a 
   const state = { preferences: { onboardingComplete: true, favoriteLeagueIds: leagues(1, 2) }, season: SITE, personalTeams: [id("t", 0)] };
   for (const cookie of [cookieOf(state), olderCookieOf(state)])
     assert.equal(guard({ cookie, preferences: JSON.stringify(state.preferences), research: list(stars(1, 0)) }), undefined);
+  assert.equal(guard({ preferences: JSON.stringify({ homePriority: "location" }) }), undefined);
 });
 
 test("RH-2 a home made for another choice is masked from the first byte", () => {
@@ -250,47 +251,51 @@ test("RH-3 an older page is compared with what it was made for, not with the coo
 });
 
 test("RH-4 the guard answers what the page answers once started", () => {
-  const states = [
-    {},
-    { season: SITE },
-    { season: "2024/2025" },
+  const choices = [
     { preferences: { favoriteLeagueIds: leagues(1, 2) } },
     { preferences: { homeCountry: "none", homePriority: "location" } },
     { preferences: { homePriority: "importance", onboardingComplete: true } },
     { preferences: { focus: "all", onboardingComplete: true }, personalTeams: [id("t", 0)] },
     { personalTeams: [id("t", 0)], personalPlayers: [id("p", 0)] },
   ];
-  let masked = 0;
+  const current = { season: SITE };
+  const past = { season: "2024/2025" };
+  const explicit = "?season=2024%2F2025";
+  // Compare each choice to itself and to the default on each side. A season in the URL
+  // overrides a stale season, but must never override a preference or a star.
+  const cases = [
+    [{}, current, "", true],
+    [current, past, "", false],
+    [past, current, explicit, true],
+    [current, past, explicit, true],
+    [choices[3], choices[4], explicit, false],
+  ];
+  for (const choice of choices)
+    cases.push([choice, choice, "", true], [{}, choice, "", false], [choice, {}, explicit, false]);
   try {
-    for (const server of states)
-      for (const browser of states)
-        for (const search of ["", "?season=2024%2F2025"]) {
-          const made = served(cookieOf(server), search);
-          const stored = {
-            preferences: JSON.stringify(browser.preferences || {}),
-            research: list([
-              ...(browser.personalTeams || []).map((entry) => ({ kind: "clubs", id: entry })),
-              ...(browser.personalPlayers || []).map((entry) => ({ kind: "players", id: entry })),
-            ]),
-            pages: JSON.stringify(browser.season ? { "/": browser.season } : {}),
-          };
-          globalThis.window = { location: { search } };
-          globalThis.localStorage = { getItem: (key) => (key === "orion.preferences.v1" ? stored.preferences : stored.research) };
-          globalThis.sessionStorage = { getItem: () => stored.pages };
-          const started = browserHomeBootstrapMatches(made.state, made.resources.manifest);
-          assert.equal(guard({ ...stored, search, made }), started ? undefined : "true", JSON.stringify([server, browser, search]));
-          if (!started) masked++;
-        }
+    for (const [server, browser, search, expected] of cases) {
+      const made = served(cookieOf(server), search);
+      const stored = {
+        preferences: JSON.stringify(browser.preferences || {}),
+        research: list([
+          ...(browser.personalTeams || []).map((entry) => ({ kind: "clubs", id: entry })),
+          ...(browser.personalPlayers || []).map((entry) => ({ kind: "players", id: entry })),
+        ]),
+        pages: JSON.stringify(browser.season ? { "/": browser.season } : {}),
+      };
+      globalThis.window = { location: { search } };
+      globalThis.localStorage = { getItem: (key) => (key === "orion.preferences.v1" ? stored.preferences : stored.research) };
+      globalThis.sessionStorage = { getItem: () => stored.pages };
+      const started = browserHomeBootstrapMatches(made.state, made.resources.manifest);
+      const label = JSON.stringify([server, browser, search]);
+      assert.equal(started, expected, label);
+      assert.equal(guard({ ...stored, search, made }), expected ? undefined : "true", label);
+    }
   } finally {
     delete globalThis.window;
     delete globalThis.localStorage;
     delete globalThis.sessionStorage;
   }
-  assert.ok(masked > 40 && masked < 120, `${masked} of 128 masked`);
-});
-
-test("RH-5 « location » chosen or not is the same home", () => {
-  assert.equal(guard({ preferences: JSON.stringify({ homePriority: "location" }) }), undefined);
 });
 
 test("RH-9 the competitions named by the address decide, as on the page", () => {

@@ -133,6 +133,8 @@ test("a goal match dated a few days from its result is that result", () => {
   assert.ok(derby[0].key.startsWith("r:"));
   assert.equal(derby[0].date, "2001-05-11");
   assert.equal(derby[0].goals.length, 1);
+  assert.deepEqual(season.absorbed, [{ goal: "g:lg:2001-05-11:1", result: "r:x/2000/l.1:1", date: "2001-05-11" }]);
+  assert.deepEqual(season.twinsHeld, []);
 });
 
 test("a goal match with one club written otherwise is that result, the same day", () => {
@@ -187,15 +189,6 @@ test("goalTwins pairs stored archive rows the same way", () => {
 // pass runs on the final rows, reports what it merged (`absorbed`) and what it left (`twinsHeld`, with the reason).
 // Failure modes: a held unit merged back by the twin pass (its published rows were to stay); a quarantined or attested
 // key merged without its review; a merge the importer cannot see.
-test("the edition lists each pair it merged", () => {
-  const season = twinSeason(
-    [anchor, { date: "2001-05-13", team1: "Inter", team2: "AC Milan", score: { ft: [0, 6] } }],
-    [anchorGoal, goal("2001-05-11", "Internazionale", "Milan", "0:6", "Milan")],
-  );
-  assert.deepEqual(season.absorbed, [{ goal: "g:lg:2001-05-11:1", result: "r:x/2000/l.1:1", date: "2001-05-11" }]);
-  assert.deepEqual(season.twinsHeld, []);
-});
-
 test("a held unit is never merged by the twin pass; the pair is listed with its reason", () => {
   // The goal label laid out on two lines: the published reading cannot read it, the corrected one attaches it to the
   // result (an absorption), so the unit keeps its published rows. A twin pass over them would pair them again.

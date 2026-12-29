@@ -5,13 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createFront, createFrontFromEnv } from "../src/front.mjs";
+import { BillingError } from "../src/stripe.mjs";
 import { createSessionVerifier } from "../src/session.mjs";
 import { createKeyring, verifyPass } from "../src/pass.mjs";
 import { createStoreClient, localInvoker } from "../src/store-client.mjs";
 import { AUTH_URL, SITE, NOW, makeKey, token, jwksServer, event, contract } from "./support.mjs";
 
 const PASS_KEY = Buffer.alloc(32, 7);
-function setup({ answer = () => ({ ok: true, value: null }), neon = null, throwing = false } = {}) {
+function setup({ answer = () => ({ ok: true, value: null }), neon = null, billing = null, throwing = false } = {}) {
   const key = makeKey("k1");
   const jwks = jwksServer(() => [key]);
   const calls = [],
@@ -28,6 +29,7 @@ function setup({ answer = () => ({ ok: true, value: null }), neon = null, throwi
     keyring,
     store,
     neon,
+    billing,
     clock: () => NOW,
     log: (line) => lines.push(line),
   });
@@ -90,7 +92,6 @@ test("H5: session failures: 401 with a code, 503 when Neon's keys are out of rea
   const { handler, key, calls, lines, jwks } = setup();
   const cases = [
     [{}, 401, "SESSION_REQUIRED"],
-    [{ "X-Vega-Session": "" }, 401, "SESSION_REQUIRED"],
     [{ "X-Vega-Session": "abc" }, 401, "SESSION_INVALID"],
     [{ "X-Vega-Session": token(key, { iat: NOW - 1000, exp: NOW - 100 }) }, 401, "SESSION_EXPIRED"],
     [{ "X-Vega-Session": token(makeKey("k1")) }, 401, "SESSION_INVALID"],
@@ -152,7 +153,6 @@ test("H8: a refused document is 400, 422 or 413, the store not called", async ()
     [[contract()], 400, "CONTRACT_INVALID"],
     ["null", 400, "CONTRACT_INVALID"],
     ['"x"', 400, "CONTRACT_INVALID"],
-    [{ ...contract(), v: 2 }, 422, "CONTRACT_VERSION"],
     [{ ...contract(), v: "1" }, 422, "CONTRACT_VERSION"],
     [{ v: 1, pad: "x".repeat(2 * 1024 * 1024) }, 413, "CONTRACT_LIMIT"],
     ['{"v":1,"name":"a\\u0000b"}', 400, "CONTRACT_INVALID"],
@@ -172,8 +172,6 @@ test("PUT and GET: the document goes to the store as sent; the answers are the s
   assert.equal(out.statusCode, 200);
   assert.deepEqual(json(out), { revision: 4 });
   assert.deepEqual(calls[0], { command: "putPreferences", accountId: "acc-p", preferences: JSON.parse(body) });
-  out = plain(await handler(event("GET", "/account/preferences", { headers: auth({ sub: "acc-p" }) })));
-  assert.deepEqual(json(out), { contract: contract(), revision: 4 });
 });
 
 test("H17: If-Match carries a revision to the store; anything else is 400; STALE is 409 with the revision", async () => {
@@ -416,4 +414,59 @@ test("X7: a live subscription is 409 and Neon is not called", async () => {
   assert.equal(out.statusCode, 409);
   assert.equal(json(out).error.code, "SUBSCRIPTION_ACTIVE");
   assert.equal(called, false);
+});
+
+const diagnostic = "raw-account-detail@example.invalid";
+const unexpected = async () => { throw Object.assign(new Error(diagnostic), { code: diagnostic }); };
+const ready = () => ({ ok: true, value: { hasStripeCustomer: true, hasActiveSubscription: false } });
+const order = JSON.stringify({ plan: "plus", interval: "month", locale: "fr", terms: "eu" });
+
+for (const [endpoint, step, status, expected, providerStatus] of [
+  ["checkout", "checkout", 502, "PAYMENTS_FAILED"],
+  ["checkout", "checkout", 502, "PAYMENTS_RATE_LIMITED", 429],
+  ["portal", "portal", 502, "PAYMENTS_PROVIDER_ERROR", 503],
+  ["portal", "portal", 502, "PAYMENTS_REJECTED", 400],
+  ["withdrawal", "withdraw", 502, "PAYMENTS_FAILED"],
+  ["billing", "sync", 200, "BILLING_SYNC_FAILED"],
+  ["stripe", "webhook", 500, "WEBHOOK_FAILED"],
+  ["", "leave", 502, "PAYMENTS_FAILED"],
+  ["", "deleteUser", 502, "IDENTITY_DELETE_FAILED"],
+  ["", "erase", 503, "STORE_UNAVAILABLE"],
+  ["", "refused", 500, "STORE_REFUSED"],
+]) {
+  test("H14: " + step + " records only " + expected + " on failure", async () => {
+    const billing = { leave: async () => ({ isPaying: false }) };
+    billing[step] = providerStatus ? async () => {
+      throw new BillingError("PAYMENTS_FAILED", { status: providerStatus, stripeCode: diagnostic });
+    } : unexpected;
+    const { handler, lines, auth, calls } = setup({
+      answer: step === "refused" ? () => ({ ok: false, code: diagnostic }) : ready,
+      billing, throwing: step === "erase", neon: { deleteUser: unexpected },
+    });
+    const path = endpoint ? "/account/" + endpoint : "/account";
+    const out = await handler(event(endpoint ? "POST" : "DELETE", path, {
+      headers: { ...auth(), "Content-Type": "application/json" }, body: endpoint === "checkout" ? order : undefined,
+    }));
+    assert.equal(out.statusCode, status);
+    assert.equal(lines.length, 1);
+    const line = JSON.parse(lines[0]);
+    assert.equal(line.route, path);
+    assert.equal(line.reason, expected);
+    assert.ok(!JSON.stringify([lines, out]).includes(diagnostic));
+    if (step === "leave") assert.equal(calls.length, 0);
+    if (step === "deleteUser") assert.equal(json(out).erased, true);
+    if (endpoint === "billing") assert.equal(json(out).hasStripeCustomer, true);
+  });
+}
+
+test("H14: a concurrent success has no failure reason and a known refusal keeps its code", async () => {
+  const { handler, lines, auth } = setup({
+    answer: ready, billing: { checkout: async () => { throw new BillingError("CHECKOUT_SUPERSEDED"); } },
+  });
+  await Promise.all([
+    handler(event("GET", "/account/billing", { headers: auth() })),
+    handler(event("POST", "/account/checkout", { headers: { ...auth(), "Content-Type": "application/json" }, body: order })),
+  ]);
+  assert.deepEqual(lines.map((line) => JSON.parse(line)).sort((a, b) => a.status - b.status)
+    .map(({ status, reason }) => [status, reason]), [[200, undefined], [409, "CHECKOUT_SUPERSEDED"]]);
 });

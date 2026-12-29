@@ -23,17 +23,21 @@ two repairs do what they did.
 | CP-6 | the past tables of a league that leaves are lost | they are made again under the league that stays, where the base has all the matches of the table (`filter_safe_rebuild_editions`) |
 | CP-7 | joining a league also joins the clubs and matches that the next stages find | with `--pair` the repair ends after the leagues |
 | CP-8 | the command is run twice | the second run joins nothing and asks for no sum |
+| CP-9 | the next Opta import stops: a league that leaves is deleted, and its Opta key is found on another league with nothing to say why | the repair records the key's new owner (`ops.identity_corrections`); a later move of that key without a command still stops the import |
 
-CP-4 and CP-6 hold without `--pair` too.
+CP-4, CP-6 and CP-9 hold without `--pair` too.
 
 Five league matches are held by the record that leaves alone: one in Iceland in 2024 and three in 2025, one in Ireland in 2025. Their tables
 miss them today (six Icelandic clubs show 26 matches of 27 in 2025); they count once the leagues are joined.
+
+CP-9 was seen on 28 December 2026 at 14:50 UTC: the three leagues had been joined at 00:47, and the first import after that wrote nothing
+(`opta_keys_lost: 3`). The night's import would have stopped too. Migration 284 records the three.
 
 ## What it does not do
 
 - The old address of a league that leaves answers 404: a league has no redirect. A player's old address leads to the player who stays.
 - Iceland and Ireland have no match after July in 2021, 2022 and 2023: their tables of those years stay incomplete.
-- A new cup round brings new doubles. Nothing joins players at night, as `club_doubles` does for clubs.
+- A new cup round brings new doubles. `player_doubles` joins at night those that the shirt number proves (FAILURE_MODES_PLAYER_TWO_RECORDS.md).
 
 ## The order
 

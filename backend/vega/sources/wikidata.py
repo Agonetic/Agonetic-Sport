@@ -83,22 +83,57 @@ def _coach(conn, name, photo):
     return coach
 
 
-def save_club(conn, team, club, now):
+def _claim_verified_id(conn, kind, ident, qid, *, expected=None):
+    """A unique external identity can return to this owner. Never take another owner's key."""
+    table = {"team": "core.teams", "player": "core.players"}[kind]
+    if not conn.execute(f"SELECT id FROM {table} WHERE id=%s FOR UPDATE", (ident,)).fetchone():
+        return False
+    current = dict(conn.execute(
+        """SELECT provider::text, provider_key FROM core.provider_ids
+           WHERE entity_type=%s AND entity_id=%s AND provider IN ('wikidata','uefa') AND is_current FOR UPDATE""",
+        (kind, ident),
+    ).fetchall())
+    if expected is not None and (current.get("uefa"), current.get("wikidata")) != expected:
+        return False  # the response predates a correction
+    if current.get("wikidata") == qid:
+        return True
+    owner = conn.execute(
+        """SELECT entity_id FROM core.provider_ids WHERE entity_type=%s AND provider='wikidata'
+           AND provider_key=%s FOR UPDATE""", (kind, qid)
+    ).fetchone()
+    if owner and owner[0] != ident:
+        return False
+    # A name alone cannot reverse a correction. For a club the independent
+    # evidence is the unique Wikidata answer to its current UEFA key.
+    if kind == "team" and (owner or current.get("wikidata")) and not (expected and expected[0]):
+        return False
+    conn.execute(
+        """UPDATE core.provider_ids SET is_current=false, updated_at=now() WHERE entity_type=%s
+           AND entity_id=%s AND provider='wikidata' AND is_current""", (kind, ident)
+    )
+    if owner:
+        conn.execute(
+            """UPDATE core.provider_ids SET is_current=true, updated_at=now()
+               WHERE entity_type=%s AND entity_id=%s AND provider='wikidata' AND provider_key=%s""",
+            (kind, ident, qid),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES (%s,'wikidata',%s,%s)",
+            (kind, qid, ident),
+        )
+    return True
+
+
+def save_club(conn, team, club, now, *, expected=None):
     """Write one club's facts; returns True when the club is linked to Wikidata."""
     qid = QID.match(str((club or {}).get("sourceUrl") or ""))
     if not qid:
         conn.execute("UPDATE core.teams SET wikidata_fetched_at=%s WHERE id=%s", (now, team))
         return False
     qid = qid.group(1)
-    owner = _entity(conn, "team", qid)
-    if owner not in (None, team):  # this Wikidata club is already another team: not linked twice
-        conn.execute("UPDATE core.teams SET wikidata_fetched_at=%s WHERE id=%s", (now, team))
+    if not _claim_verified_id(conn, "team", team, qid, expected=expected):
         return False
-    if owner is None:
-        conn.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='team' AND entity_id=%s AND provider='wikidata'", (team,))
-        conn.execute(
-            "INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','wikidata',%s,%s)", (qid, team)
-        )
     founded = club.get("founded")
     venue = None
     if club.get("stadiumId") and club.get("stadium"):
@@ -213,7 +248,8 @@ def _prepare_clubs(conn, now):
                 failed += 1
             else:
                 items.append((entry["team"], entry.get("club")))
-    return {"total": len(rows), "items": items, "failed": failed}
+    return {"total": len(rows), "items": items, "failed": failed,
+            "references": {team: (uefa, qid) for team, _, _, uefa, qid in rows}}
 
 
 def _clubs(conn, now, prepared=None):
@@ -221,7 +257,7 @@ def _clubs(conn, now, prepared=None):
     written = unmatched = 0
     for team, club in data["items"]:
         with conn.transaction():
-            linked = save_club(conn, team, club, now)
+            linked = save_club(conn, team, club, now, expected=data.get("references", {}).get(team))
         written += linked
         unmatched += not linked
     if data["failed"] and data["failed"] == data["total"]:
@@ -248,7 +284,15 @@ def _prepare_stadiums(conn, now):
         except SourceError:
             failed += len(chunk)
             continue
-        items.extend((venue, stadium) for (venue, _), stadium in zip(chunk, answers))
+        for index, (venue, qid) in enumerate(chunk):
+            if not isinstance(answers, list) or index >= len(answers):
+                failed += 1
+                continue
+            stadium = answers[index]
+            if stadium is not None and (not isinstance(stadium, dict) or stadium.get("error") or stadium.get("id") != qid):
+                failed += 1
+                continue
+            items.append((venue, stadium))
     if failed and failed == len(rows):
         raise SourceError("BRIDGE_FAILED")
     return items

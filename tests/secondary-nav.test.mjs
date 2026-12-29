@@ -44,9 +44,7 @@ test("secondary-nav: smooth scroll down sticks under topbar then triggers takeov
   assert.deepEqual({ stuck: beforeHandoff.stuck, takeover: beforeHandoff.takeover }, { stuck: true, takeover: false });
   assert.deepEqual({ stuck: handoff.stuck, takeover: handoff.takeover }, { stuck: true, takeover: true });
   assert.deepEqual({ stuck: deep.stuck, takeover: deep.takeover }, { stuck: true, takeover: true });
-});
-
-test("secondary-nav: fast wheel flick down engages takeover immediately", () => {
+  // A fast wheel flick skips the gradual handoff and engages takeover at once.
   const [, jumped] = runSteps(320, [0, 520]);
   assert.equal(jumped.takeover, true);
   assert.equal(jumped.stuck, true);
@@ -67,6 +65,24 @@ test("secondary-nav: micro upward jitter does not flicker; deliberate scroll up 
   assert.equal(seq[3].stuck, true);
   assert.equal(seq[4].takeover, false);
   assert.equal(seq[5].takeover, true);
+});
+
+test("secondary-nav: a page moved up by a tab is not a reader going up", () => {
+  const [, deep, jumped, after, up] = runSteps(320, [
+    0,
+    900, // takeover true
+    { scrollY: 312, jumped: true }, // the new tab opens at its start: naturalTop = 8, the topbar stays away
+    312,
+    312 - (DIRECTION_THRESHOLD + 4), // the reader goes up: topbar reappears
+  ]);
+  assert.equal(deep.takeover, true);
+  assert.deepEqual({ stuck: jumped.stuck, takeover: jumped.takeover }, { stuck: true, takeover: true });
+  assert.equal(after.takeover, true);
+  assert.equal(up.takeover, false);
+  // The figures above the bar push the page down while the topbar is shown: it stays shown.
+  const [, , shown, pushed] = runSteps(320, [0, 900, 860, { scrollY: 912, jumped: true }]);
+  assert.equal(shown.takeover, false);
+  assert.equal(pushed.takeover, false);
 });
 
 test("secondary-nav: slowly scrolling back above anchor always restores topbar and unsticks", () => {

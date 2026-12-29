@@ -223,7 +223,7 @@ def mirror(conn, get, put, now, *, limit=200):
                     """INSERT INTO ops.asset_mirror(asset_id, attempts, next_attempt_at, error_code, updated_at)
                        VALUES (%s, 1, %s, %s, now())
                        ON CONFLICT (asset_id) DO UPDATE SET attempts = least(ops.asset_mirror.attempts + 1, 32000),
-                         next_attempt_at = %s + least(interval '30 days', interval '1 hour' * power(2, ops.asset_mirror.attempts)),
+                         next_attempt_at = %s + least(interval '30 days', interval '1 hour' * power(2, least(10, ops.asset_mirror.attempts))),
                          error_code = EXCLUDED.error_code, updated_at = now()""",
                     (asset_id, now + timedelta(hours=1), code, now),
                 )

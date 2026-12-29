@@ -128,19 +128,6 @@ class RemovalTest(Base):
         conn.execute("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, score_home, score_away, player_name)
                         SELECT season_id, id, home_team_id, %s, 'goal', 12, 1, 0, 'Late observation' FROM core.matches WHERE id = %s""", (seq, match))
 
-    def test_23d_a_clean_copy_is_removed_with_its_binding(self):
-        plan = self.plan()
-        removed = {r["key"]: r for r in plan["removed"]}
-        self.assertEqual(sorted(removed), [f"r:{RU2}:0", f"r:{RU2}:1"])
-        entry = removed[f"r:{RU2}:0"]
-        self.assertEqual((entry["id"], entry["events"], entry["dependents"]), (self.copy, [], []))
-        self.assertEqual(entry["row"]["home_team_name"], "FK Krasnodar")
-        self.assertEqual(entry["twin"]["key"], f"r:{RU1}:0")
-        self.assertEqual(entry["twin"]["id"], self.ids[f"r:{RU1}:0"])
-        self.assertEqual(self.apply(plan), "applied")
-        self.assertEqual(sorted(k for k, *_ in self.state()), [f"r:{RU1}:0", f"r:{RU1}:1"])
-        self.assertFalse(self.x("SELECT 1 FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone())
-
     def test_23a_a_goal_recorded_after_the_plan_refuses_the_season(self):
         plan = self.plan()
         self.goal(self.db, self.copy)

@@ -152,7 +152,7 @@ export default function FantasyLivePane({
             p.fixtureState === "live" && p.effectivePoints > 0 ? "" : undefined
           }
         >
-          {p.isBench ? p.livePoints : p.effectivePoints}
+          {(p.isBench ? p.livePoints : p.effectivePoints) ?? "—"}
         </b>
       </li>
     );
@@ -202,7 +202,7 @@ export default function FantasyLivePane({
         <div className="fc-stats">
           <div className="fc-stat">
             <span className="fc-label">{t("fantasyClub.live.kpiTotal")}</span>
-            <b>{liveData.liveTotal}</b>
+            <b>{liveData.liveTotal ?? "—"}</b>
             <small>pts</small>
           </div>
           <div className="fc-stat">
@@ -227,12 +227,12 @@ export default function FantasyLivePane({
           </div>
           <div className="fc-stat">
             <span className="fc-label">{t("fantasyClub.live.kpiBench")}</span>
-            <b>{liveData.benchTotal}</b>
+            <b>{liveData.benchTotal ?? "—"}</b>
             <small>pts</small>
           </div>
           <div className="fc-stat">
             <span className="fc-label">{t("fantasyClub.live.kpiCaptain")}</span>
-            <b>{liveData.captainPoints}</b>
+            <b>{liveData.captainPoints ?? "—"}</b>
             <small>pts</small>
           </div>
         </div>

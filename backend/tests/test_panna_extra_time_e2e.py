@@ -65,21 +65,18 @@ class ExtraTimeTest(CupFilesCase):
         self.assertEqual([(m, p) for _t, m, p, _w in self.events(mid)], [(20, "first_half"), (80, "second_half"), (105, "extra_time"), (118, "extra_time")])
         self.assertGreater(self.state(mid)[2], before)
         self.assertEqual({t for t, in self.db.execute("SELECT team_id FROM ops.dirty_scopes WHERE scope_kind = 'team_season'")}, set(self.team.values()))
-
-    def test_the_next_nights_change_nothing(self):
-        """PN-153: the fixture file says 1-1 every night."""
-        mid = self.match("om", score=(1, 1))
-        files = {"fixtures": [self.file_row("om", (1, 1))], "events": self.EVENTS, "shots": [shot("om", 1, 20, H, "h1"), shot("om", 2, 80, A, "a1"), shot("om", 3, 105, H, "h2")]}
-        self.sync(**files)
-        self.assertEqual(self.scores(mid), self.WON)
+        # A full next-night import must preserve both the inferred periods and the settled score.
+        files = {"fixtures": [self.file_row("om", (1, 1))], "events": self.EVENTS,
+                 "shots": [shot("om", 1, 20, H, "h1"), shot("om", 2, 80, A, "a1"), shot("om", 3, 105, H, "h2")]}
+        # Adding the shots is a real change. Only compare revisions once those shots are in.
         first = self.events(mid)
-        self.sync(fixtures=files["fixtures"])
-        revision = self.state(mid)[2]
-        self.sync(fixtures=files["fixtures"])
-        self.assertEqual((self.scores(mid), self.state(mid)[2]), (self.WON, revision))
         self.sync(**files)
-        self.sync(events=files["events"])
         self.assertEqual((self.scores(mid), self.events(mid)), (self.WON, first))
+        held = (self.WON, first, self.state(mid)[2])
+        for replay in ({"fixtures": files["fixtures"]}, {"fixtures": files["fixtures"]}, files, {"events": files["events"]}):
+            with self.subTest(files=list(replay)):
+                self.sync(**replay)
+                self.assertEqual((self.scores(mid), self.events(mid), self.state(mid)[2]), held)
 
     def test_a_correction_of_the_source_is_followed(self):
         """PN-153: the file's score changes; then the goal of extra time disappears."""

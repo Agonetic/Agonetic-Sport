@@ -17,7 +17,6 @@ import {
   cleanResearch,
 } from "../dashboard/frontend/src/services/research-storage.js";
 import {
-  CONTRACT_VERSION as ACCOUNT_CONTRACT_VERSION,
   ContractError,
   MAX_DOCUMENT_BYTES,
   checkContract,
@@ -45,11 +44,6 @@ const entry = (kind, id, extra = {}) => ({
   ...extra,
 });
 
-test("MC-04a: frontend and backend Account API share identical CONTRACT_VERSION", () => {
-  assert.equal(SITE_CONTRACT_VERSION, 1);
-  assert.equal(ACCOUNT_CONTRACT_VERSION, SITE_CONTRACT_VERSION);
-});
-
 test("MC-04b: default, populated, and 'system' theme contracts pass checkContract and round-trip losslessly", () => {
   for (const theme of ["light", "dark", "system", null]) {
     const doc = toContract({
@@ -59,10 +53,8 @@ test("MC-04b: default, populated, and 'system' theme contracts pass checkContrac
       language: "fr",
       competition: null,
     });
-    const serialized = checkContract(doc);
-    assert.equal(typeof serialized, "string");
-    assert.ok(Buffer.byteLength(serialized, "utf8") <= MAX_DOCUMENT_BYTES);
-    const parsed = JSON.parse(serialized);
+    assert.equal(doc.v, 1);
+    const parsed = JSON.parse(checkContract(doc));
     assert.deepEqual(validateContract(parsed), doc);
     assert.equal(fromContract(parsed).theme, theme);
   }

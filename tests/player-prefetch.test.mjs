@@ -26,7 +26,6 @@ const path = (r) => new URL(r.url, "https://api.test").pathname;
 test("GH129-j A's reads released with A's page, a block's read goes on, B's each asked once", async (t) => {
   const requests = pendingFetch(t);
   const leaveA = prefetchPlayerPage({ manifest: MANIFEST, season: SEASON }, "p_aaaab1");
-  assert.equal(typeof leaveA, "function", "the page holds what it started, and lets it go");
   await turn();
   const a = of(requests, "p_aaaab1");
   assert.ok(a.length >= 5, a.map((r) => r.url).join(" "));

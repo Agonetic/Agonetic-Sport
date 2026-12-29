@@ -96,7 +96,11 @@ const CURRENT = Object.freeze(Object.assign(new Error("the held tag is current: 
 export function createDataVersions(read, { strict = false, warn = (line) => console.error(line), observe = null, mediaBase = null } = {}) {
   async function versionOf(spec) {
     try {
-      const [row] = await read(VERSION_SQL, [spec.reads, spec.clock ?? null]);
+      // Some resources expire between two writes. Check that boundary in the
+      // version statement itself so a held response expires at the same instant.
+      const { sql, values } = spec.versionGuard ?? {};
+      if (sql && undeclared(spec, sql).length) throw new Error("undeclared version guard");
+      const [row] = await read(sql ? VERSION_SQL + " WHERE " + sql : VERSION_SQL, [spec.reads, spec.clock ?? null, ...(values ?? [])]);
       return row?.version ?? null;
     } catch (error) {
       if (versionsMissing(error)) return null;

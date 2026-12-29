@@ -46,18 +46,32 @@ export function finishAfterPage(read) {
   }
 }
 
+/** What `work` gives, or null when it fails or takes more than `ms`: it then ends behind the page, for its next making. */
+export async function within(work, ms) {
+  const quiet = work.catch(() => null);
+  let timer;
+  const late = new Promise((resolve) => {
+    // A timer takes no longer delay, and fires at once instead.
+    timer = setTimeout(resolve, Math.min(Math.max(0, ms), 60_000), null);
+  });
+  const value = await Promise.race([quiet, late]);
+  clearTimeout(timer);
+  if (value === null) finishAfterPage(quiet);
+  return value;
+}
+
 /**
  * Reads `path` with `fetchJson` (pageReader) beside the page's own reads, `budgetMs` long at most. The page waits for it
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),
  * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
  * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
- * answer is kept for the next making of the page. `revalidate`: as pageReader. `onBare`: called when nothing is kept, before
- * the page waits for the API. `now`, given to the function returned: what is kept is used without waiting for the API.
+ * answer is kept for the next making of the page. `revalidate`: as pageReader. `now`, given to the function returned:
+ * what is kept is used without waiting for the API.
  */
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate, onBare },
+  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate },
 ) {
   let answer, readAt;
   const read = fetchJson(path, {
@@ -80,10 +94,7 @@ export function readBeside(
     if (!now) await Promise.race([read, late]);
     if (answer !== undefined) return answer;
     const last = await kept;
-    if (last === undefined) {
-      onBare?.();
-      await Promise.race([read, tooLate]);
-    }
+    if (last === undefined) await Promise.race([read, tooLate]);
     if (answer !== undefined) return answer;
     finishAfterPage(read);
     return last;
@@ -117,7 +128,7 @@ export async function madeBefore(
  * A page's reader: `(path, { revalidate, signal, onHeaders, onKept })` gives the answer's body, or null on a 404.
  * Another refusal, or a failure with nothing kept, throws.
  *
- * `onHeaders`: the answer's `date` and `age`, as sent then. `onKept(at)`: the answer is older than `revalidate`, it was
+ * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
  * read at `at`; the page must not pass it off as new.
  *
  * `kept(path, maxAge)`: the body of the last answer, `maxAge` seconds old at most, without asking the API; undefined
@@ -157,6 +168,7 @@ export function pageReader({
           answer[name] == null ? [] : [[name, answer[name]]],
         ),
       ),
+      answer.at,
     );
     return answer.body;
   }
@@ -177,14 +189,35 @@ export function pageReader({
 /**
  * The same reader for one page made at `now`, and that page's own time: `now`, or when the oldest kept answer it was
  * given was read. The browser counts the age of what it was sent from there, and reads it again at once.
+ * A resource with its own deadline can also take the oldest timestamp via onReadAt.
+ * Count an upstream cache's Age from the original fetch, even on a hit in Next.
  */
 export function pageReads(fetchJson, now) {
   let madeAt = now;
-  const onKept = (at) => {
-    madeAt = Math.min(madeAt, at);
-  };
   return {
-    read: (path, options) => fetchJson(path, { ...options, onKept }),
+    read(path, { onReadAt, onHeaders, ...options } = {}) {
+      return fetchJson(path, {
+        ...options,
+        onKept(at) {
+          madeAt = Math.min(madeAt, at);
+          onReadAt?.(at);
+        },
+        onHeaders: !onReadAt
+          ? onHeaders
+          : (headers, at = now) => {
+              const date = Date.parse(headers.get("date"));
+              const age = Number(headers.get("age")) * 1000;
+              onReadAt(
+                Math.min(
+                  now,
+                  Number.isFinite(date) ? date : at,
+                  at - (Number.isFinite(age) && age > 0 ? age : 0),
+                ),
+              );
+              onHeaders?.(headers, at);
+            },
+      });
+    },
     madeAt: () => madeAt,
   };
 }

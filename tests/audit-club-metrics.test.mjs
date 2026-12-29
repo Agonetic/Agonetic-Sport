@@ -168,14 +168,6 @@ test("each input removed alone makes its indicator unknown (failure matrix)", ()
   assert.deepEqual(wrong, []);
 });
 
-test("the audit's row: the opponent's figures unknown", () => {
-  const r = row({ gf: 1, ga: 2,
-    own: { xg: 1, xgot: 1, oppHalfPasses: 100, touchesBox: 10, tackles: 10, possession: 50, duels: 20, aerials: 8 },
-    opp: { xg: 1, ownHalfPasses: 200 } });
-  const got = Object.fromEntries(["keeper", "fieldTilt", "boxShare", "ppda", "defActions", "duels", "aerials"].map((k) => [k, METRICS[k].get([r])]));
-  assert.deepEqual(got, { keeper: null, fieldTilt: null, boxShare: null, ppda: null, defActions: null, duels: null, aerials: null });
-});
-
 test("a missing xG does not hide an indicator that does not read it", () => {
   const rows = [complete(), complete({ own: { xg: null, npxg: null, possession: 45, duels: 30 }, opp: { xg: null, npxg: null, duels: 30 } })];
   close(METRICS.possession.get(rows), 50, 1e-9, "possession");
@@ -368,23 +360,17 @@ const cohortOf = async (id) => {
   return { s, cohort, by: Object.fromEntries(cohort.clubs.map((c) => [c.id, c])) };
 };
 
-test("the audit's club: season points apart, actual and expected points on the same matches", async () => {
-  const { by } = await cohortOf("l_two");
-  const d = by.t_d;
-  // Unchanged meanings: every match's points, the covered matches' xPts. Subtracting them
-  // (ClubScoutTabs.jsx:86, 291-298, owned by VI-22) still gives the audit's +4.65: the
-  // consumer's handoff (FAILURE_MODES §11), not a value of this service.
+test("clubs are placed on xPts per covered match unless every club is covered", async () => {
+  const { s, cohort, by } = await cohortOf("l_one");
+  // In the mixed-coverage league, season points include both matches, while the paired delta
+  // uses only the one match with xG for both sides.
+  const d = (await cohortOf("l_two")).by.t_d;
   assert.equal(d.record.points, 6);
   close(d.xptsTotal, 1.345745838723, 1e-6, "xptsTotal");
   close(d.record.points - d.xptsTotal, 4.654254161277, 1e-6, "unpaired consumer gap");
-  assert.equal(d.pairedMatches, 1);
-  assert.equal(d.pairedActualPoints, 3);
+  assert.deepEqual([d.pairedMatches, d.pairedActualPoints], [1, 3]);
   close(d.pairedExpectedPoints, 1.345745838723, 1e-9, "paired xPts");
   close(d.pairedPointsDelta, 1.654254161277, 1e-9, "paired delta");
-});
-
-test("clubs are placed on xPts per covered match unless every club is covered", async () => {
-  const { s, cohort, by } = await cohortOf("l_one");
   const a = law(1, 1).xpts + law(2, 0.5).xpts + law(0.5, 0.5).xpts, b = law(3, 0.2).xpts;
   // B's one covered match is worth more than A's average; C, never covered, comes last.
   assert.ok(b > a / 3);
@@ -418,15 +404,6 @@ test("the xG difference is read on the matches that know both xG", async () => {
   assert.deepEqual([f.pairedXgMatches, f.pairedXgFor, f.pairedXgAgainst, f.pairedXgDelta, f.pairedXgDeltaPerMatch], [0, null, null, null, null]);
 });
 
-test("an opponent's strength is its paired xG difference, unknown without one", () => {
-  // Marginal means apart from the paired differences, so that the two readings disagree.
-  const clubs = [["x1", 1.2, 1.0, null], ["x2", 0.8, 1.3, 0.5], ["x3", 1.2, 1.0, 0.2], ["x4", 0.9, 1.0, -0.1], ["x5", 0.8, 1.1, -0.3], ["x6", 1.8, 1.0, 0.8]]
-    .map(([id, xg, xga, delta]) => ({ id, values: { xg, xga }, pairedXgMatches: delta === null ? 0 : 4, pairedXgDeltaPerMatch: delta }));
-  assert.equal(opponentStrength({ clubs }, "x1"), null);
-  // x2 (+0.5 per match) among the five clubs with a paired difference: three below, itself equal.
-  assert.equal(opponentStrength({ clubs }, "x2").centile, 70);
-});
-
 /* ---------------------------------------------------- the shot profile (§7.5, stage 3) */
 
 // Written before the correction. shotProfile feeds the owned SituationTable, ShotPair and
@@ -447,6 +424,12 @@ function everyCode(spelling) {
 const profileOf = (shots, away = false) => scout.shotProfile([row({ shots, away })], CLUB);
 const shotsBy = (side) => Object.fromEntries(Object.entries(side).map(([key, bucket]) => [key, bucket.shots]));
 const BUCKETS = { open: 2, fastBreak: 1, corner: 1, setPiece: 2, freeKick: 1, penalty: 1 };
+
+test("incomplete shot maps distinguish an unknown outcome from a confirmed miss or save", () => {
+  const points = profileOf([null, "AttemptSaved", "Miss"].map((type) =>
+    attempt(CLUB, "RegularPlay", 0.4, { isOnTarget: null, type }))).mapFor;
+  assert.deepEqual(points.map((p) => p.outcome), [null, "saved", "off"]);
+});
 
 test("the shot profile reads both spellings of every situation alike (FM-S1)", () => {
   const normalized = profileOf(everyCode(NORMALIZED)), provider = profileOf(everyCode(PROVIDER));

@@ -150,6 +150,153 @@ class ReadAheadTest(unittest.TestCase):
     def asked(self):
         return [path for _, path, _ in self.api.asked]
 
+    def _controlled_worker(self, transport, ahead=True):
+        from vega.worker import Worker
+
+        self.client._transport = transport
+        self.client._pacer.acquire = lambda interval: 0
+        self.client._jitter = lambda base: 0
+        self.seconds = 0
+
+        def advance(duration):
+            self.seconds += duration
+
+        self.client._sleep = advance
+        self.client._clock = lambda: self.seconds
+        start = datetime.now(timezone.utc)
+        self.worker = Worker(self.worker.store, self.client, lanes=("score", "details"), ahead_interval=0.05 if ahead else 0)
+        self.worker.clock = lambda: start + timedelta(seconds=self.seconds)
+        return start
+
+    def test_overlapping_refusals_keep_the_longest_deadline_in_either_order(self):
+        for code, seconds in (("RATE_LIMIT_EXCEEDED", 25), ("DAILY_QUOTA_EXCEEDED", 3600), ("RATE_LIMIT_EXCEEDED", 3600)):
+            for longer in (0, 1):
+                for completes_first in (0, 1):
+                    with self.subTest(code=code, longer=longer, first=completes_first), self.db.transaction(force_rollback=True):
+                        self.queue("summary", keys=self.keys[:2], lane="score")
+                        sent, meeting, finished = [], threading.Barrier(2, timeout=5), threading.Event()
+
+                        def transport(req, timeout):
+                            path = urlparse(req.full_url).path.removeprefix("/v1")
+                            sent.append(path)
+                            if len(sent) > 2:
+                                return 200, {}, json.dumps({"data": self.api.routes[path]}).encode()
+                            slot = self.keys.index(path.rsplit("/", 1)[1])
+                            meeting.wait()
+                            if slot == completes_first:
+                                finished.set()
+                            elif not finished.wait(5):
+                                raise AssertionError("parallel answer did not finish")
+                            reason = code if slot == longer else "RATE_LIMIT_EXCEEDED"
+                            return 429, {"Retry-After": str(seconds if slot == longer else 1)}, json.dumps({"error": {"code": reason}}).encode()
+
+                        now = self._controlled_worker(transport)
+                        for _ in range(2):
+                            self.assertTrue(self.quiet(self.worker.step))
+                        self.seconds = 2
+                        self.assertFalse(self.quiet(self.worker.step))
+                        self.assertEqual(len(sent), 2)
+                        self.assertEqual(self.worker._provider_paused_until, now + timedelta(seconds=seconds))
+
+    def test_earlier_parallel_answers_cannot_speed_up_the_first_round_after_a_failure(self):
+        from vega.worker import ALONE_FOR
+
+        self.queue("events", "lineups", "player_stats", keys=self.keys[:2])
+        batch = threading.Barrier(6, timeout=10)
+        sent = []
+
+        def transport(req, timeout):
+            path = urlparse(req.full_url).path.removeprefix("/v1")
+            sent.append(path)
+            if len(sent) <= 6:
+                batch.wait()
+                if path == f"/matches/{self.keys[0]}/events":
+                    return 200, {}, b'{"data":'
+            return 200, {}, json.dumps({"data": self.api.routes[path]}).encode()
+
+        start = self._controlled_worker(transport)
+        self.worker._step = 2
+        for _ in range(6):
+            self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(len(sent), 6)
+        self.assertEqual(self.worker._alone_until, start + timedelta(seconds=ALONE_FOR))
+        self.assertEqual((self.worker._step, self.worker._good), (0, 0))
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(sent[-1], f"/matches/{self.keys[0]}/events")
+        self.assertEqual(self.states(), {"done": 6})
+        self.seconds = ALONE_FOR
+        self.queue("shots", "momentum")
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(self.worker._ahead_pace(), (2, self.client.interval))
+        self.assertEqual(len(self.worker._held), 1)
+        self.drain()
+        self.assertEqual(self.worker._step, 1)
+
+    def test_a_serial_refusal_preserves_the_provider_deadline_for_other_queued_matches(self):
+        self.queue("summary", keys=self.keys[:2], lane="score")
+        sent = []
+
+        def refused(req, timeout):
+            sent.append(req.full_url)
+            return 429, {"Retry-After": "25"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+
+        self._controlled_worker(refused, ahead=False)
+        self.client.retries = 0
+        self.quiet(self.worker.step)
+        self.seconds = 2
+        self.quiet(self.worker.step)
+        self.assertEqual(len(sent), 1)
+        self.seconds = 25
+        self.quiet(self.worker.step)
+        self.assertEqual(len(sent), 2)
+
+    def test_retry_after_on_an_unavailable_summary_also_applies_to_the_queue(self):
+        for ahead in (False, True):
+            with self.subTest(ahead=ahead), self.db.transaction(force_rollback=True):
+                sent = []
+                self.queue("summary", keys=self.keys[:1], lane="score")
+
+                def transport(req, timeout):
+                    sent.append(self.seconds)
+                    if len(sent) == 1:
+                        return 503, {"Retry-After": "5"}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+                    return 200, {}, json.dumps({"data": self.matches[self.keys[0]]}).encode()
+
+                self._controlled_worker(transport, ahead)
+                self.quiet(self.worker.step)
+                if ahead:
+                    self.seconds = 4.999
+                    self.quiet(self.worker.step)
+                    self.assertEqual(sent, [0])
+                    self.seconds = 5
+                    self.quiet(self.worker.step)
+                self.assertEqual(sent, [0, 5])
+
+    def test_a_late_summary_gets_one_ten_second_attempt_and_other_matches_continue(self):
+        for ahead in (False, True):
+            with self.subTest(ahead=ahead), self.db.transaction(force_rollback=True):
+                self.queue("summary", keys=self.keys[:1], lane="score")
+                self.db.execute("UPDATE ops.fetch_jobs SET attempts=5,last_error_code='HTTP_SERVER_ERROR'")
+                # A successful summary also schedules a later check. Only the two original jobs are charged.
+                self.queue("summary", keys=self.keys[1:2], lane="score")
+                sent = []
+
+                def transport(req, timeout):
+                    key = req.full_url.rsplit("/", 1)[1]
+                    sent.append((key, timeout))
+                    if key == self.keys[0]:
+                        return 503, {}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+                    return 200, {}, json.dumps({"data": self.matches[key]}).encode()
+
+                self._controlled_worker(transport, ahead)
+                for _ in range(3):
+                    self.quiet(self.worker.step)
+                self.assertEqual([t for key, t in sent if key == self.keys[0]], [10])
+                self.assertIn((self.keys[1], 30), sent)
+                self.assertEqual(self.db.execute("""SELECT attempts,state::text FROM ops.fetch_jobs
+                                      WHERE family='summary' ORDER BY id LIMIT 2""").fetchall(), [(6, "pending"), (1, "done")])
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE family='summary'").fetchone()[0], 2)
+
     def test_asked_for_together_once_each_and_written_in_order(self):
         from vega.pitchapi import Ahead
 
@@ -211,12 +358,15 @@ class ReadAheadTest(unittest.TestCase):
         from vega.store import Store
         from vega.worker import Worker
 
-        self.queue("events", "lineups")
-        bad = f"/matches/{self.keys[0]}/events"
+        self.queue("events", "lineups", "player_stats")
+        bad = f"/matches/{self.keys[0]}/lineups"
         self.api.wrong = {bad: [lambda: (429, {"Retry-After": "1"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}')]}
         self.drain()
         self.assertEqual(self.pace(), [("8", "1200", "start"), ("1", "300", "RATE_LIMIT_EXCEEDED")])
         self.assertIn("RATE_LIMIT_EXCEEDED for_s=21600\n", self.log.getvalue())
+        self.assertRetryAlone(bad, gap=0.9, seconds=600)
+        first, retry = (at for at, path, _ in self.api.asked if path == bad)
+        self.assertGreaterEqual(retry - first, 1, "Retry-After")
         self.assertAlmostEqual(self.db.execute("SELECT extract(epoch FROM slowed_until - now())::float FROM ops.rate_bucket WHERE bucket = 'pitchapi-ahead'").fetchone()[0], 6 * 3600, delta=60)
         # A pace that was not the usual one was refused: the usual one is back after a minute, not ten, for the backfill too.
         self.assertFalse(self.client.slowed)
@@ -227,7 +377,7 @@ class ReadAheadTest(unittest.TestCase):
                              lanes=("score", "details"), ahead_interval=0.05)
         self.queue("momentum", "team_stats")
         self.drain()
-        self.assertEqual((self.api.most, self.pace(), self.states()), (1, [("1", "300", "switched_off")], {"done": 12}))
+        self.assertEqual((self.api.most, self.pace(), self.states()), (1, [("1", "300", "switched_off")], {"done": 15}))
         self.db.execute("UPDATE ops.rate_bucket SET slowed_until = now() - interval '1 second' WHERE bucket = 'pitchapi-ahead'")
         self.worker._looked, self.api.latency = float("-inf"), 0.3
         self.queue("shots", "heatmaps")
@@ -244,11 +394,11 @@ class ReadAheadTest(unittest.TestCase):
 
         self.assertIn("read ahead: off", switch("off"))
         with unittest.mock.patch.object(worker_mod, "AHEAD_LOOK", 0), unittest.mock.patch.object(self.client, "ahead", side_effect=AssertionError):
-            self.queue("events", "lineups", "player_stats")
+            self.queue("events", "lineups", keys=self.keys[:2])
             leases = []
             with unittest.mock.patch.object(self.worker, "details", side_effect=lambda job, run=self.worker.details: (leases.append(self.leases()), run(job))):
                 self.drain()
-        self.assertEqual((self.api.most, self.states()), (1, {"done": 9}))
+        self.assertEqual((self.api.most, self.states()), (1, {"done": 4}))
         self.assertEqual({len(held) for held in leases}, {1})  # one job taken at a time, for five minutes, as without --ahead-interval
         self.assertGreater(min(left for held in leases for left in held.values()), 290)
         self.assertIn("read ahead: on", switch("on"))
@@ -256,7 +406,7 @@ class ReadAheadTest(unittest.TestCase):
         with unittest.mock.patch.object(worker_mod, "AHEAD_LOOK", 0):
             self.drain()
         self.assertGreater(self.api.most, 1)
-        self.assertEqual(self.states(), {"done": 18})
+        self.assertEqual(self.states(), {"done": 13})
 
     def test_switched_off_while_jobs_are_held_it_writes_them_and_takes_no_other(self):
         from vega import worker as worker_mod
@@ -274,16 +424,15 @@ class ReadAheadTest(unittest.TestCase):
         self.assertEqual((self.states(), len(self.asked()), len(set(self.asked()))), ({"done": 15}, 15, 15))
 
     def test_whatever_goes_wrong_in_asking_ahead_the_job_runs_alone(self):
-        self.queue("events", "lineups", "player_stats")
+        self.queue("events", "lineups", keys=self.keys[:2])
         with unittest.mock.patch.object(self.client, "ahead", side_effect=ValueError("a bug")):
             self.drain()
-        self.assertEqual((self.api.most, self.states(), len(self.asked())), (1, {"done": 9}, 9))
+        self.assertEqual((self.api.most, self.states(), len(self.asked())), (1, {"done": 4}, 4))
 
     def test_an_answer_that_goes_wrong_brings_back_one_call_at_a_time(self):
         from vega.worker import ALONE_FOR
 
         wrong = {
-            "429": lambda: (429, {"Retry-After": "1"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'),
             "500": lambda: (500, {}, b"<html>"),
             "garbage": lambda: (200, {}, b'{"data":'),
             "cut": cut,
@@ -298,22 +447,23 @@ class ReadAheadTest(unittest.TestCase):
                 bad = f"/matches/{self.keys[0]}/lineups"
                 self.api.wrong = {bad: [answer]}
                 self.drain()
-                self.assertEqual(self.states(), {"done": 9})
-                # Nothing is counted against the job, and every other answer is used: that one alone is asked for again.
-                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_jobs WHERE lane = 'details' AND (attempts <> 1 OR last_error_code IS NOT NULL)").fetchone()[0], 0)
-                self.assertEqual(Counter(self.asked()) - Counter(set(self.asked())), Counter({bad: 1}))
-                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE error_code IS NOT NULL").fetchone()[0], 1)
-                again = max(n for n, path in enumerate(self.asked()) if path == bad)
-                alone = self.api.asked[again:]
-                self.assertGreater(len(alone), 1)
-                self.assertEqual({now for _, _, now in alone}, {1})
-                gaps = [b[0] - a[0] for a, b in zip(alone, alone[1:])]
-                self.assertGreaterEqual(min(gaps), 0.9 if name == "429" else 0.18)  # the usual pace, or the one after a 429
-                if name == "429":
-                    self.assertGreaterEqual(alone[0][0] - self.api.asked[1][0], 1)  # Retry-After, for every call
-                left = (self.worker._alone_until - datetime.now(timezone.utc)).total_seconds()
-                self.assertGreater(left, (600 if name == "429" else ALONE_FOR) - 30)
-                self.assertEqual((self.worker._step, self.pace()[-1][0]), (0, "1"))
+                self.assertRetryAlone(bad, gap=0.18, seconds=ALONE_FOR)
+
+    def assertRetryAlone(self, bad, *, gap, seconds):
+        self.assertEqual(self.states(), {"done": 9})
+        # Nothing is counted against the job, and every other answer is used: that one alone is asked for again.
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_jobs WHERE lane = 'details' AND (attempts <> 1 OR last_error_code IS NOT NULL)").fetchone()[0], 0)
+        self.assertEqual(Counter(self.asked()) - Counter(set(self.asked())), Counter({bad: 1}))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE error_code IS NOT NULL").fetchone()[0], 1)
+        again = max(n for n, path in enumerate(self.asked()) if path == bad)
+        alone = self.api.asked[again:]
+        self.assertGreater(len(alone), 1)
+        self.assertEqual({now for _, _, now in alone}, {1})
+        gaps = [b[0] - a[0] for a, b in zip(alone, alone[1:])]
+        self.assertGreaterEqual(min(gaps), gap)
+        left = (self.worker._alone_until - datetime.now(timezone.utc)).total_seconds()
+        self.assertGreater(left, seconds - 30)
+        self.assertEqual((self.worker._step, self.pace()[-1][0]), (0, "1"))
 
     def test_a_slow_provider_is_asked_one_thing_at_a_time_then_together_again(self):
         from vega import worker as worker_mod

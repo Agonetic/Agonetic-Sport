@@ -628,25 +628,41 @@ test("I18N-15: win, draw and loss have the same letters everywhere in a language
   }
 });
 
-test("I18N-16: the forecasts' second table heads a draw as the odds do, « N » in French and « X » elsewhere", async () => {
-  const { compile, React, renderToStaticMarkup, defaultI18nContext } = await import("./support/render-component.mjs");
-  const { translateDetailFrom } = await import("../dashboard/frontend/src/i18n/details-registry.js");
-  const { loadServerDetails } = await import("../dashboard/frontend/src/i18n/details-server.js");
-  const heads = async (lang) => {
-    const pack = await loadServerDetails(lang);
-    const td = (key, vars) => translateDetailFrom(pack, key, vars);
-    const { ModelPanel } = await compile("components/MatchModels.jsx", {
-      "../i18n/I18nProvider.jsx": { useI18n: () => ({ ...defaultI18nContext, lang, locale: localeOf(lang), td }) },
-      "../services/format.js": { number: (n, digits) => n.toFixed(digits) },
-      "../../../shared/inplay.js": { scoreGrid: () => null },
-      "../services/forecasts.js": { isUpcomingForOdds: () => false, useMatchOdds: () => null },
-      "./HomeCommon.jsx": { clubLabel: (name) => name },
-      "./match-lens-styles.js": { lensStyles: "" },
+test("I18N-16: the table of odds heads a draw « N » in French and « X » elsewhere, in the language's figures, under one sentence on the gap", async () => {
+  const { compile, React, renderToStaticMarkup, defaultI18nContext, src } = await import("./support/render-component.mjs");
+  const { setActiveLocale } = await import("../dashboard/frontend/src/i18n/engine.js");
+  const three = (home, draw, away) => ({ home, draw, away });
+  const odds = { bookmakers: [{ key: "a", name: "A", ...three(2.1, 3.456, 4), opening: three(2.25, 3.4, null), readAt: "2026-12-29T01:06:00+00:00" }], best: three(2.1, 3.456, 4), market: three(0.45, 0.3, 0.25), vega: three(0.55, 0.25, 0.2) };
+  const market = await src("services/market.js"), { fmt, percent } = await src("services/format.js");
+  const render = async (lang, more = {}) => {
+    const texts = JSON.parse(readFileSync(new URL(`../dashboard/frontend/public/i18n/tools/${lang}.json`, import.meta.url), "utf8"));
+    const tl = (key, vars = {}) => texts[key].replace(/\{(\w+)\}/g, (_, name) => vars[name]);
+    const pass = ({ children, title }) => React.createElement(React.Fragment, null, title && React.createElement("strong", null, title), children);
+    const { default: Market } = await compile("components/tools/Market.jsx", {
+      "../../i18n/I18nProvider.jsx": { useI18n: () => ({ ...defaultI18nContext, t: () => "draw", locale: localeOf(lang) }) },
+      "../../i18n/tools.js": { useTools: () => ({ tl }) },
+      "../../services/market.js": market,
+      "../HomeCommon.jsx": { clubLabel: (name) => name },
+      "../ToolView.jsx": { __esModule: true, default: pass, Verdict: pass },
+      "../analysis-kit.jsx": { Block: pass, fmt, percent },
     });
-    const past = { points: [{ minute: 0, score: [0, 0], home: 0.5, draw: 0.3, away: 0.2 }] };
-    const html = renderToStaticMarkup(React.createElement(ModelPanel, { match: { id: 1, home: { name: "A" }, away: { name: "B" } }, past }));
-    return [...html.matchAll(/<th>([^<]*)<\/th>/g)].slice(-3).map((m) => m[1]).join(" ");
+    setActiveLocale(lang);
+    try {
+      return renderToStaticMarkup(React.createElement(Market, { match: { id: "m_1", home: { name: "Verl" }, away: { name: "Havelse" } }, odds: { ...odds, ...more } }));
+    } finally {
+      setActiveLocale("fr");
+    }
   };
-  assert.equal(await heads("fr"), "1 N 2");
-  assert.equal(await heads("en"), "1 X 2");
+  const cells = (html, tag) => [...html.matchAll(new RegExp(`<${tag}[^>]*>(?:<\\w+>)?([^<]*)`, "g"))].map((m) => m[1]);
+  assert.deepEqual(cells(await render("fr"), 'th scope="col"').slice(-3), ["1", "N", "2"]);
+  assert.deepEqual(cells(await render("en"), 'th scope="col"').slice(-3), ["1", "X", "2"]);
+  assert.deepEqual(cells(await render("fr"), "td"), ["2,10", "3,46", "4,00"]);
+  assert.deepEqual(cells(await render("en"), "td"), ["2.10", "3.46", "4.00"]);
+  assert.match(await render("fr"), /<strong>Agonetic voit Verl plus fort que les bookmakers<\/strong>55 % de chances selon nous, 45 % selon leurs cotes/);
+  assert.match(await render("fr", { vega: three(0.46, 0.3, 0.24) }), /<strong>Agonetic et les bookmakers sont d’accord<\/strong>/);
+  // Without a forecast of ours the prices stay, and nothing is compared.
+  const alone = await render("fr", { vega: null });
+  assert.match(alone, /pas encore de pronostic/);
+  assert.match(alone, /09 74 75 13 13/);
+  assert.match(alone, /29 décembre/);
 });

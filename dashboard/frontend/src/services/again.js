@@ -1,3 +1,5 @@
+import { textFile } from "../i18n/text-file.js";
+
 // Reads that a dropped connection cut, asked again (docs/FAILURE_MODES_TOOLS.md § 12).
 const PAUSES = [500, 1500];
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -38,7 +40,7 @@ export const siteFile = (url, { fetcher = fetch, limit = 8000, sleep } = {}) =>
 
 /** The tools' texts in a language; in English for a language that has no file, not for a cut connection. */
 export const toolTexts = (lang, options) =>
-  siteFile(`/i18n/tools/${lang}.json`, options).catch((error) =>
+  siteFile(textFile("tools", lang), options).catch((error) =>
     error?.status && lang !== "en"
       ? toolTexts("en", options)
       : Promise.reject(error),

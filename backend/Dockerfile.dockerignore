@@ -40,5 +40,6 @@
 !dashboard/shared/fold-letters.js
 !dashboard/shared/player-aliases.js
 !dashboard/shared/league-rules.json
+!dashboard/shared/club-projections.json
 !dashboard/shared/cup-logos.json
 **/__pycache__

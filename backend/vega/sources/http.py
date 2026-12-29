@@ -46,12 +46,14 @@ def json_getter(*, interval=0.5, retries=3, timeout=30, sleep=time.sleep, clock=
     pool = urllib3.PoolManager(num_pools=16, maxsize=8, retries=False)
     last = [None]
 
-    def _fetch_pool(url, hdrs, max_bytes):
+    def _fetch_pool(url, hdrs, max_bytes, before_request):
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             resp = None
             fully_read = False
             try:
+                if before_request is not None:
+                    before_request()  # every network attempt, including redirects and retries
                 resp = pool.request(
                     "GET", current, headers=hdrs, timeout=timeout, redirect=False, preload_content=False
                 )
@@ -80,7 +82,7 @@ def json_getter(*, interval=0.5, retries=3, timeout=30, sleep=time.sleep, clock=
                     resp.release_conn()
         raise SourceError("TOO_MANY_REDIRECTS")
 
-    def get(url, *, as_text=False, as_bytes=False, headers=None, max_bytes=MAX_BYTES):
+    def get(url, *, as_text=False, as_bytes=False, headers=None, max_bytes=MAX_BYTES, before_request=None):
         if urlparse(url).scheme != "https":
             raise SourceError("HTTPS_REQUIRED")
         for attempt in range(retries + 1):
@@ -92,13 +94,16 @@ def json_getter(*, interval=0.5, retries=3, timeout=30, sleep=time.sleep, clock=
             try:
                 accept = "text/csv" if as_bytes else "text/html" if as_text else "application/json"
                 hdrs = {"Accept": accept, "User-Agent": "VegaSport-V2/1.0", **(headers or {})}
-                body = _fetch_pool(url, hdrs, max_bytes)
+                body = _fetch_pool(url, hdrs, max_bytes, before_request)
                 if len(body) > max_bytes:
                     raise SourceError("TOO_LARGE")
                 if as_bytes:
                     return body
                 return body.decode("utf-8") if as_text else json.loads(body)
             except HTTPError as error:
+                # HTTPError owns a separate file wrapper, even with no body.
+                # Release it before either waiting for a retry or returning.
+                error.close()
                 if (error.code == 429 or error.code >= 500) and attempt < retries:
                     ra = _retry_after(error.headers.get("Retry-After") if error.headers else None)
                     sleep(max(_jitter(0.5 * 2**attempt), ra))
@@ -113,5 +118,6 @@ def json_getter(*, interval=0.5, retries=3, timeout=30, sleep=time.sleep, clock=
                 raise SourceError("INVALID_JSON") from None
         raise SourceError("TRANSPORT_ERROR")
 
+    get.counts_attempts = True
     get.pool = pool
     return get

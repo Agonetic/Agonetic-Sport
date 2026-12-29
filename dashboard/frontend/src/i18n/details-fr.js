@@ -1,5 +1,6 @@
 // Static French detail dictionary (synchronous fallback; 7 other locales live in public/i18n/details/<lang>.json).
 const detailsFr = {
+  "match.tab.board": "Tableau",
   "match.tab.summary": "Résumé",
   "match.tab.stats": "Statistiques",
   "match.tab.lineups": "Compositions",
@@ -100,7 +101,7 @@ const detailsFr = {
   "opposition.defence.cross.low.move":
     "Orienter l’ailier vers la ligne. Le milieu proche ferme le demi-espace pendant que le latéral temporise.",
   "match.vx.momentum": "Temps forts",
-  "match.vx.models": "Modèles & marché",
+  "match.vx.models": "Prévu et réel",
   "match.vx.shots": "Tirs par zone",
   "match.vx.raw": "Par tir",
   "match.vx.possessions": "Par possession",
@@ -181,21 +182,7 @@ const detailsFr = {
     "Attaques sans tir avec passage dans la surface ou au moins 0,03 xT gagné. Classement par menace créée.",
   "match.vx.window": "Période",
   "match.vx.red": "Expulsion",
-  "match.vx.market": "Agonetic et le marché",
-  "match.vx.opening": "Ouverture",
-  "match.vx.latest": "Dernier relevé",
-  "match.vx.outcome": "Issue",
-  "match.vx.over": "Plus de 2,5",
-  "match.vx.under": "Moins de 2,5",
-  "match.vx.both": "Les deux marquent",
-  "match.vx.notBoth": "Au moins un sans but",
-  "match.vx.manual": "Saisir les cotes",
-  "match.vx.fair": "Cote juste",
-  "match.vx.net": "Marché hors marge",
-  "match.vx.deMargin":
-    "Cotes décimales saisies. Marge retirée sur chaque marché complet.",
   "match.vx.noOdds": "Aucune cote horodatée disponible",
-  "match.vx.trend": "Évolution",
   "match.vx.thin": "Échantillon insuffisant",
   "match.vx.recalc": "Recalcul Agonetic",
   "match.vx.rewind": "Rejouer le match",
@@ -407,17 +394,6 @@ const detailsFr = {
   "match.live.cards": "Cartons",
   "match.live.formations": "Dispositifs",
   "match.live.ptsDelta": "{delta} pts",
-  "match.oddsTitle": "Cotes",
-  "match.oddsNote": "Résultat final · bookmakers agréés en France.",
-  "match.oddsOperator": "Opérateur",
-  "match.oddsDrawShort": "N",
-  "match.oddsOpening": "À l’ouverture : {value}",
-  "match.oddsVegaFair": "Agonetic (cote juste)",
-  "match.oddsCompareTitle": "Agonetic {vega} · marché {market}",
-  "match.oddsMarketNote":
-    "Probabilités du marché, marge des opérateurs retirée : {home} · {draw} · {away}. En gras, la meilleure cote de chaque issue.",
-  "match.oddsWarning":
-    "Jouer comporte des risques : endettement, isolement, dépendance. Pour être aidé, appelez le 09 74 75 13 13 (appel non surtaxé). Interdit aux moins de 18 ans.",
   "match.missingCompSeason":
     "La compétition ou la saison de ce match n’est pas renseignée.",
   "match.contextTitle": "Contexte",
@@ -624,6 +600,10 @@ const detailsFr = {
   "match.actionsInZone_other": "{count} actions dans cette zone",
   "match.loadingAnalyses": "Chargement des analyses…",
   "match.noAnalysesAvailable": "Aucune analyse disponible pour ce match.",
+  "match.figuresAbsent":
+    "Certaines données avancées ne sont pas disponibles pour ce match.",
+  "match.figuresAwaited":
+    "Ces chiffres arrivent dans les heures qui suivent le match. Ils ne sont pas encore là.",
   "match.wcm.onPenalty": "sur penalty",
   "match.wcm.ownGoal": "contre son camp",
   "match.wcm.secondYellow": "second avertissement",
@@ -1906,6 +1886,7 @@ const detailsFr = {
   "player.tab.compare": "Comparaison",
   "player.tab.similar": "Profils similaires",
   "player.tab.evolution": "Carrière et marché",
+  "player.tab.scouting": "Scouting",
   "player.tab.projection": "Projection",
   "player.tab.games": "Matchs",
   "player.analysisAria": "Analyse du joueur",
@@ -3425,7 +3406,7 @@ const detailsFr = {
     "xG concédés par match : {count} premiers matchs, puis {count} derniers",
   "analysis.evo.tab": "Évolution",
   "analysis.signing.tab": "Recruter",
-  "match.bench": "Banc de touche",
+  "match.bench": "Attaquer ou défendre",
   "analysis.evo.deserved": "Points mérités",
   "analysis.evo.few": "Il faut au moins 10 matchs de championnat avec xG",
   "analysis.evo.findLevel": "xG par match depuis le {date}, à adversaire égal",

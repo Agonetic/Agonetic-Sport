@@ -99,13 +99,25 @@ const reader = (options = {}) =>
 const DOWN = () =>
   new Response('{"error":"DATA_UNAVAILABLE"}', { status: 503 });
 
-test("KP-1: an outage gives back the last answer, and the API's return a new one", async () => {
+test("KP-1, KP-2, KP-7: cache only the answer, reuse it through an outage and refresh it on recovery", async () => {
   const next = site(),
-    read = reader();
+    key = "secret-".repeat(6),
+    read = reader({ headers: () => ({ "X-Vega-Edge-Key": key }) });
   const page = (answer) =>
     withApi(answer, () => next.make(() => read("/api/x")));
-  assert.deepEqual(await page(() => Response.json({ n: 1 })), { n: 1 });
-  next.later(61_000);
+  await withApi(
+    () => Response.json({ n: 1 }),
+    async (asked) => {
+      assert.deepEqual(await next.make(() => read("/api/x")), { n: 1 });
+      assert.equal(asked[0].init.headers["X-Vega-Edge-Key"], key);
+      assert.equal(next.store.size, 1);
+      assert.ok(!JSON.stringify([...next.store]).includes(key));
+      next.later(59_000);
+      assert.deepEqual(await next.make(() => read("/api/x")), { n: 1 });
+      assert.equal(asked.length, 1);
+    },
+  );
+  next.later(2_000);
   for (const failure of [
     DOWN,
     () => new Response("", { status: 500 }),
@@ -118,20 +130,6 @@ test("KP-1: an outage gives back the last answer, and the API's return a new one
   ])
     assert.deepEqual(await page(failure), { n: 1 });
   assert.deepEqual(await page(() => Response.json({ n: 2 })), { n: 2 });
-});
-
-test("KP-2: while an answer is recent, the API is not asked", async () => {
-  const next = site(),
-    read = reader();
-  await withApi(
-    () => Response.json({ n: 1 }),
-    async (asked) => {
-      await next.make(() => read("/api/x"));
-      next.later(59_000);
-      await next.make(() => read("/api/x"));
-      assert.equal(asked.length, 1);
-    },
-  );
 });
 
 test("KP-3: nothing kept, the failure stays a failure (a first visit, a build without the API)", async () => {
@@ -210,21 +208,6 @@ test("KP-6: the answer's own dates are kept with it", async () => {
   assert.deepEqual(first, [date, "12"]);
   next.later(61_000);
   assert.deepEqual(await page(DOWN), first);
-});
-
-test("KP-7: the server's key to the API is sent, never kept", async () => {
-  const next = site(),
-    key = "secret-".repeat(6),
-    read = reader({ headers: () => ({ "X-Vega-Edge-Key": key }) });
-  await withApi(
-    () => Response.json({ n: 1 }),
-    async (asked) => {
-      await next.make(() => read("/api/x"));
-      assert.equal(asked[0].init.headers["X-Vega-Edge-Key"], key);
-    },
-  );
-  assert.equal(next.store.size, 1);
-  assert.ok(!JSON.stringify([...next.store]).includes(key));
 });
 
 test("KP-8: a slow API: the page is made with what was kept, within its budget and the grace", async () => {
@@ -401,4 +384,24 @@ test("KP-12: the key names the address and the format, never the code, whose let
     [...next.store.keys()],
     [`page-read-page-1,${ORIGIN}/api/x-[]`],
   );
+});
+
+test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
+  const next = site(), then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
+  const read = reader({
+    keep: (ask, key, options) => unstable_cache(async () => ({ ...await ask(), at: then }), key, options),
+  });
+  const marked = async (response) => withApi(response, () => next.make(async () => {
+    const seen = [];
+    const page = pageReads(read, Date.now());
+    for (const suffix of ["age", "date", "neither"])
+      await page.read("/api/" + suffix, { onReadAt: (at) => seen.push(at) });
+    return seen;
+  }));
+  const first = await marked((url) => Response.json({ n: 1 }, { headers: url.endsWith("/age")
+    ? { age: "3600" } : url.endsWith("/date") ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" } : {} }));
+  assert.deepEqual(first, [then - 3600_000, then - 86_400_000, then]);
+  assert.deepEqual(await marked(DOWN), first);
+  next.later(61_000);
+  assert.deepEqual(await marked(DOWN), first);
 });

@@ -5,7 +5,7 @@ const identity = (value) => normalizeText(value).trim().replace(/\s+/g, " ");
 const options = () => ({
   headers: {
     "User-Agent":
-      "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)",
+      "Agonetic/1.0 (https://github.com/Agonetic/Vega-Sport)",
   },
   signal: AbortSignal.timeout(10000),
 });

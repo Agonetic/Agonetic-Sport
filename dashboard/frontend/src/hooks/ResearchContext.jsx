@@ -6,6 +6,7 @@ import React, {
   Suspense,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,8 @@ import {
   cleanSettings,
   comparisonKey,
   EMPTY_RESEARCH,
+  FAVORITE_LIMITS,
+  onFavoriteLimit,
   RESEARCH_KEY,
 } from "../services/research-storage.js";
 import {
@@ -67,12 +70,54 @@ export function ResearchProvider({ children, initialState }) {
   const [message, setMessage] = useState("");
   const [comparing, setComparing] = useState(false);
   const [comparisonKind, setComparisonKind] = useState("players");
+  const explainLimit = useCallback((kind) => {
+    setMessage(
+      tRef.current(
+        kind === "lists" ? "research.listsFull" : "research.listFull",
+      ),
+    );
+  }, []);
+  useEffect(() => onFavoriteLimit(explainLimit), [explainLimit]);
   const update = useCallback(
     (action) => {
-      if (!setData(action))
-        setMessage(tRef.current("research.storageUnavailable"));
+      let rejected,
+        madeListRoom = false,
+        madeEntryRoom = false;
+      const saved = setData((before) => {
+        const next = typeof action === "function" ? action(before) : action;
+        // Check the fresh browser state, including edits made in another tab,
+        // before normalization would silently truncate the attempted addition.
+        if (next.lists.length > FAVORITE_LIMITS.lists) rejected = "lists";
+        else if (
+          next.lists.some(
+            (list) => list.entries.length > FAVORITE_LIMITS.entries,
+          )
+        )
+          rejected = "entries";
+        if (rejected) return before;
+        // A merge can change the active list just as it reports a star or
+        // list that did not fit. Clear a notice only when its limit eased.
+        madeListRoom =
+          before.lists.length === FAVORITE_LIMITS.lists &&
+          next.lists.length < FAVORITE_LIMITS.lists;
+        const active = (state) =>
+          state.lists.find((list) => list.id === state.activeList);
+        madeEntryRoom =
+          active(before)?.entries.length === FAVORITE_LIMITS.entries &&
+          active(next)?.entries.length < FAVORITE_LIMITS.entries;
+        return next;
+      });
+      if (rejected) explainLimit(rejected);
+      else if (!saved) setMessage(tRef.current("research.storageUnavailable"));
+      else if (madeListRoom || madeEntryRoom)
+        setMessage((previous) =>
+          (madeEntryRoom && previous === tRef.current("research.listFull")) ||
+          (madeListRoom && previous === tRef.current("research.listsFull"))
+            ? ""
+            : previous,
+        );
     },
-    [setData],
+    [setData, explainLimit],
   );
   const currentList = useMemo(
     () =>

@@ -29,6 +29,7 @@ export function normalizeShots(payload) {
       bodyPart: s.shot_type,
       situation: s.situation,
       isBlocked: s.is_blocked,
+      insideBox: s.is_inside_box,
       type: s.is_own_goal ? "OwnGoal" : s.event_type,
       isGoal:
         typeof s.is_goal === "boolean"

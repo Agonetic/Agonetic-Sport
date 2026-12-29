@@ -365,25 +365,34 @@ test("S9 a score is never read from the browser's own cache", async () => {
   assert.equal(modes["matches/m_live01"], "no-store");
 });
 
-test("C4 a read of the script that hangs or fails holds nothing", async () => {
+test("C4 a read of the script that hangs or fails holds nothing", async (t) => {
   const hang = () => new Promise(() => {});
-  const slowly = (fetcher) => async (url) => { await tick(); return fetcher(url); };
   // Asked 3 s ago or more: the page does not wait at all.
   await client({ at: Date.now() - 3_000, config: hang(), scores: hang() }, async ({ reads, fetcher }) => {
     const config = await live.loadLiveConfig({ fetcher });
     assert.equal(live.liveConfigured(config), true);
-    const cards = await Promise.all([1, 2, 3].map(() => live.readLiveScores({ config, fetcher: slowly(fetcher) })));
+    // The first card leaves. Even an immediate answer must serve all the others in one read.
+    const leaving = new AbortController();
+    const gone = live.readLiveScores({ config, fetcher, signal: leaving.signal });
+    const waiting = [1, 2, 3].map(() => live.readLiveScores({ config, fetcher }));
+    leaving.abort();
+    await assert.rejects(gone, { name: "AbortError" });
+    const cards = await Promise.all(waiting);
     assert.deepEqual(cards.map((body) => body.matches.m_live01.revision), [9, 9, 9]);
     assert.deepEqual(reads, ["/live/config", "/live/scores"]);
   });
   // Asked just before: it waits the rest of the 3 s, no more.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
   await client({ at: Date.now() - 2_900, config: hang(), scores: hang() }, async ({ reads, fetcher }) => {
     const asked = live.loadLiveConfig({ fetcher });
+    t.mock.timers.tick(99);
     await settle();
     assert.deepEqual(reads, []);
+    t.mock.timers.tick(1);
     assert.equal(live.liveConfigured(await asked), true);
     assert.deepEqual(reads, ["/live/config"]);
   });
+  t.mock.timers.reset();
   // It fails while the cards wait for it: asked again at once, not at the next refresh, 30 s later.
   let fail;
   await client({ at: Date.now(), config: Promise.resolve(ON), scores: new Promise((resolve) => { fail = resolve; }) }, async ({ reads, fetcher }) => {
@@ -456,8 +465,15 @@ async function matchHeader(match, now) {
     "../services/match-grades.js": { ...stubs["../services/match-grades.js"], useMatchGrades: () => null },
     "../services/resources.js": { ...stubs["../services/resources.js"], useResource: () => ({ data: null }), useResourceState: () => ({ data: null }) },
   });
-  const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
-  return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+  // The page's clock too: two days after a match without a score, the page says « Sans résultat ».
+  const clock = Date.now;
+  Date.now = () => now;
+  try {
+    const html = renderToStaticMarkup(React.createElement(MatchDetail, { match }));
+    return html.slice(html.indexOf('class="scoreboard-center"'), html.indexOf("scoreboard-away"));
+  } finally {
+    Date.now = clock;
+  }
 }
 
 test("M1 the match page has its places from the kick-off, also while the base says « not started »", async () => {

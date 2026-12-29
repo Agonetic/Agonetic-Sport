@@ -287,6 +287,9 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
              ($1,$2,5,$4,36,2,45,2,null,20,7,1,'{}'),
              ($1,$2,6,$4,37,2,45,4,null,null,17,1,'{"33":"card"}'),
              ($1,$2,7,$4,38,5,121,4,91,50,16,1,'{}')`, [...key, f.home_internal_id, f.away_internal_id]);
+    // Who did it, by the id his page has (283): two players of a match can bear one name.
+    const { rows: [who] } = await admin.query(`UPDATE core.match_actions SET player_id=(SELECT min(player_id) FROM core.lineup_players WHERE season_id=$1 AND match_id=$2)
+      WHERE season_id=$1 AND match_id=$2 AND ordinal=1 RETURNING api.public_id('player', player_id) AS id`, key);
     const xmin = async () => (await admin.query("SELECT xmin::text FROM core.match_actions WHERE season_id=$1::smallint AND match_id=$2 ORDER BY ordinal", key)).rows;
     const before = await xmin();
     const statements = [];
@@ -298,6 +301,8 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
     assert.equal(res.status, 200);
     const { data } = await res.json();
     assert.deepEqual(data.actions.map(a => [a.kind,a.chain]), [["recovery",1],["pass",1],["shot",1],["shot",1],["intercept",2]]);
+    assert.match(who.id, /^p_/);
+    assert.deepEqual(data.actions.map(a => a.player), [undefined, who.id, undefined, undefined, undefined]);
     assert.equal(data.actions[2].id, "3000000033");
     assert.equal(data.actions[2].onTarget, false);
     assert.equal(data.actions[3].goal, true);

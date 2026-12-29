@@ -612,7 +612,7 @@ Le niveau des adversaires ne dit rien du club lui-même : deux clubs au même ca
 
 ## Les cotes des bookmakers
 
-Pour un match à venir, la fiche montre les cotes « résultat final » des bookmakers agréés en France (1, N, 2), lues une fois par jour ([odds.py](../../../backend/vega/sources/odds.py)). Cette lecture dort tant que la tâche n'a pas à la fois la clé de The Odds API et `V2_ODDS_SHOWN=true` : la clé seule n'allume que l'essai privé (plus bas), et la fiche ne montre rien.
+Pour un match à venir, la fiche montre les cotes « résultat final » des bookmakers agréés en France (1, N, 2), lues une nuit sur deux ([odds.py](../../../backend/vega/sources/odds.py)). Dix-sept compétitions en ont : les quatorze championnats de l'essai privé (plus bas), dont la même réponse sert aux deux, et la Ligue des champions, la première division belge et la Saudi Pro League. Cette lecture dort tant que la tâche n'a pas à la fois la clé de The Odds API et `V2_ODDS_SHOWN=true`. La fiche de tout autre match ne montre pas de cotes, ni celle d'un match commencé.
 
 - **Chances implicites d'un bookmaker** : $p_i = \dfrac{1/c_i}{\sum_j 1/c_j}$ pour chaque issue $i$ de cote $c_i$. La somme $\sum_j 1/c_j - 1$ est sa **marge** ; la diviser l'enlève.
 - **Chances du marché** : la moyenne de ces chances sur les bookmakers.
@@ -631,7 +631,7 @@ Le pronostic publié ne lit aucune cote. L'essai mesure ce qu'il gagnerait à li
 - Une nuit sur deux, les matchs à venir de quatorze championnats : les deux premières divisions d'Angleterre, d'Espagne, d'Italie, d'Allemagne et de France, les troisième et quatrième divisions anglaises, l'Eredivisie et la Liga Portugal.
 - Pour chaque match, la **médiane** des cotes des bookmakers européens sur le résultat et, quand il y en a, sur le nombre de buts (la ligne à demi-but que le plus de bookmakers cotent). La médiane, parce que les bourses de paris de cette région affichent des cotes absurdes tant que personne n'y joue.
 - Une ligne par match : la dernière lecture avant son coup d'envoi. Un match commencé est refusé, par le lecteur et par la table : sa cote connaîtrait le score.
-- Au plus 448 des 500 crédits gratuits du mois.
+- Au plus 448 des 500 crédits gratuits du mois ; les trois compétitions lues pour la fiche seule en prennent 48 de plus.
 
 ### La correction
 

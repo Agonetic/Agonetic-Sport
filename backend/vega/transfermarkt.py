@@ -38,7 +38,9 @@ Links (core.provider_ids, how each was made in ops.provider_links):
   sides in the club, listed by the provider in a season he played for us there (or the year
   before), the provider's birth date, when it gives one, making him 15 to 45 at his matches
   for us (the rule of the Wikidata reader). A link whose provider's birth date differs from
-  ours is quarantined: none of its data is shown.
+  ours is quarantined: none of its data is shown;
+- before that, a player of ours holding a namesake's birth date gets his own back, by that same
+  rule of the name and the season (docs/audits/2026-12-28/FAILURE_MODES_NAMESAKE_BIRTH_DATES.md).
 
 Politeness: one request at a time, INTERVAL seconds apart and a jitter. A refusal (a WAF
 challenge, 403, 429) pauses the reader one hour, doubling to a day; a week of refusals, or
@@ -56,6 +58,7 @@ read daily and first (FOCUS_*).
 
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 import random
@@ -69,6 +72,7 @@ from psycopg.errors import DataError, IntegrityError
 
 from . import match_reports, planner
 from .sources import normalize
+from .sources.player_facts import career_dates, plausible, two_people
 from .sources.tm_history import LEAGUES as TM_LEAGUES
 
 WRITE_REFUSED = (DataError, IntegrityError)  # 59aq: what the base refuses of a unit's write, never a dead reader
@@ -81,6 +85,17 @@ JITTER = 0.5
 # The most season lists and match reports asked for in an hour (panna/FAILURE_MODES.md PN-184). 0: none is queued nor read.
 REPORTS_PER_HOUR = int(os.environ.get("V2_TM_REPORTS_PER_HOUR") or 0)
 REPORT_KINDS = ("fixtures", "report")
+# The queue only remembers the most recent accepted page for each key. Use
+# that lower bound once on upgrade, then keep one timestamp per dispatch.
+REPORT_WINDOW = """
+    SELECT ARRAY(
+        SELECT stamp FROM unnest(coalesce(s.report_attempts, ARRAY(
+            SELECT read_at FROM ops.transfermarkt_reads
+            WHERE kind = ANY(%s) AND read_at > statement_timestamp() - interval '1 hour'
+        ))) AS attempts(stamp)
+        WHERE stamp > statement_timestamp() - interval '1 hour'
+    ) FROM ops.transfermarkt_state s WHERE s.id = 1
+"""
 BATCH = 100
 PAUSE_FIRST, PAUSE_MAX = timedelta(hours=1), timedelta(hours=24)
 GIVE_UP_AFTER, GIVE_UP_BLOCKS = timedelta(days=7), 8
@@ -126,7 +141,7 @@ NOT_FOUND_AGAIN = timedelta(days=90)
 # match of 1895 gave « 350:1894 ») is never queued, and one queued before fails without a request (59am): the base's
 # refusal had killed the reader eleven times on 24 Nov 2026.
 SQUAD_YEARS = (1900, 2100)
-SUSPENSION_DAYS_MAX = 32767  # core.player_suspensions.days is a smallint (59ap)
+ABSENCE_DAYS_MAX = 32767  # both injury and suspension days are smallints (59ap)
 # A search whose chosen club has no record yet: again within a day, its record read by then (FAILURE_MODES.md §45).
 SEARCH_UNNAMED_AGAIN = timedelta(days=1)
 # The kinds whose 404 is a refusal, not an answer: their reads views (api.player_injury_reads, 160;
@@ -157,6 +172,10 @@ class Blocked(Exception):
         self.reason, self.status, self.retry_after = reason, status, retry_after
 
 
+class ReportBudgetSpent(Exception):
+    """Leave the due item alone when another reader took the last place."""
+
+
 class Missing(Exception):
     """The provider does not know the entity (404)."""
 
@@ -172,25 +191,44 @@ class Failed(Exception):
 # Transport ----------------------------------------------------------------
 
 
+def _report_path(path):
+    return path.startswith("/game/") or path.endswith("/fixtures")
+
+
 class _SameHost(HTTPRedirectHandler):
+    def __init__(self, dispatch=None):
+        self.dispatch = dispatch
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if urlparse(newurl).hostname != urlparse(req.full_url).hostname:
             return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        following = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if following is not None and self.dispatch is not None:
+            # Charge redirects to the original request, even if its path changes.
+            following.is_report = getattr(req, "is_report", _report_path(urlparse(req.full_url).path))
+            try:
+                self.dispatch(following.is_report)
+            except ReportBudgetSpent:
+                fp.close()
+                raise
+        return following
 
 
-def fetcher(timeout=20):
+def fetcher(timeout=20, *, dispatch=None):
     """fetch(path, params) -> (status, headers, body): one GET, never retried here."""
-    opener = build_opener(_SameHost())
+    opener = build_opener(_SameHost(dispatch))
 
     def fetch(path, params=()):
         url = BASE + path + ("?" + urlencode(list(params)) if params else "")
         try:
-            with opener.open(Request(url, headers={"Accept": "application/json", "User-Agent": AGENT}), timeout=timeout) as r:
+            try:
+                response = opener.open(Request(url, headers={"Accept": "application/json", "User-Agent": AGENT}), timeout=timeout)
+            except HTTPError as error:
+                with error:
+                    return error.code, error.headers, (error.read(MAX_BYTES + 1) if error.fp else b"")
+            with response as r:
                 return r.status, r.headers, r.read(MAX_BYTES + 1)
-        except HTTPError as error:
-            return error.code, error.headers, (error.read(MAX_BYTES + 1) if error.fp else b"")
-        except (URLError, OSError, TimeoutError):
+        except (URLError, OSError, HTTPException):
             raise Failed("TRANSPORT_ERROR") from None
 
     return fetch
@@ -451,8 +489,11 @@ def parse_injuries(data):
         if start is None:
             continue
         days = (end - start).days + 1 if end else None
-        if days is None and isinstance((entry.get("durationDetails") or {}).get("days"), int):
-            days = entry["durationDetails"]["days"] + 1
+        duration = _obj(entry.get("durationDetails")).get("days")
+        if days is None and type(duration) is int:
+            days = duration + 1
+        if days is not None and not 1 <= days <= ABSENCE_DAYS_MAX:
+            days = None  # The episode still exists, but its duration is unknown.
         label = entry.get("name") if isinstance(entry.get("name"), str) else None
         season = entry.get("seasonId")
         out.append({"label": label, "kind": injury_kind(label), "start": start, "end": end, "days": days,
@@ -486,7 +527,7 @@ def parse_suspensions(data):
             continue
         duration = _obj(entry.get("durationDetails")).get("days")
         days = (end - start).days + 1 if end else (duration + 1 if _count(duration) is not None else None)
-        if days is not None and not 0 <= days <= SUSPENSION_DAYS_MAX:
+        if days is not None and not 0 <= days <= ABSENCE_DAYS_MAX:
             days = None  # 59ap: an end before the start or some 90 years after it gives no duration
         code, season = entry.get("competitionId"), entry.get("seasonId")
         out.append({"label": entry["name"], "start": start, "end": end, "days": days,
@@ -614,7 +655,7 @@ def pick_search(ours, candidates):
 
 class Reader:
     def __init__(self, conn, fetch=None, *, interval=INTERVAL, jitter=JITTER, sleep=time.sleep, clock=None, monotonic=time.monotonic, log=print):
-        self.conn, self.fetch = conn, fetch or fetcher()
+        self.conn, self.fetch = conn, fetch or fetcher(dispatch=self._dispatch)
         self.interval, self.jitter, self.sleep, self.clock, self.monotonic, self.log = interval, jitter, sleep, clock, monotonic, log
         self._last = None
         self._schema_errors = 0
@@ -629,12 +670,28 @@ class Reader:
 
     # Requests -------------------------------------------------------------
 
-    def get(self, path, params=()):
+    def _dispatch(self, report):
         if self._last is not None:
             self.sleep(max(0.0, self.interval + random.uniform(0, self.jitter) - (self.monotonic() - self._last)))
+        if report:
+            # Commit the reservation before any network I/O. A timeout, a
+            # refusal and a crash after dispatch all consume an attempt.
+            with self.conn.transaction():
+                attempts, = self.conn.execute(REPORT_WINDOW + " FOR UPDATE", (list(REPORT_KINDS),)).fetchone()
+                if len(attempts) >= REPORTS_PER_HOUR:
+                    raise ReportBudgetSpent()
+                self.conn.execute("""
+                    UPDATE ops.transfermarkt_state
+                    SET last_request_at = clock_timestamp(), requests = requests + 1,
+                        report_attempts = array_append(%s::timestamptz[], clock_timestamp())
+                    WHERE id = 1""", (attempts,))
+        else:
+            self.conn.execute("UPDATE ops.transfermarkt_state SET last_request_at = now(), requests = requests + 1 WHERE id = 1")
         self._last = self.monotonic()
         self.counts["requests"] += 1
-        self.conn.execute("UPDATE ops.transfermarkt_state SET last_request_at = now(), requests = requests + 1 WHERE id = 1")
+
+    def get(self, path, params=()):
+        self._dispatch(_report_path(path))
         try:
             status, headers, body = self.fetch(path, params)
         except Failed as error:
@@ -691,6 +748,7 @@ class Reader:
             self.seed_snapshot()
             if link:
                 self.link_clubs()
+                self.settle_namesakes()
                 self.link_players()
             self.quarantine()
             queued = self.enqueue(now)
@@ -834,20 +892,25 @@ class Reader:
                 AND i.provider_key = t.to_provider_club AND t.source = 'transfermarkt' AND t.to_team_id IS NULL""",
         ))
 
-    def link_players(self):
+    def _clubs_played(self):
+        """The clubs linked (not doubted) and, at each, every player of ours with minutes: his seasons, first and last day there."""
         team_q = self._quarantine_anti_join("team", key_expr="c.provider_key", entity_expr="c.entity_id")
-        player_ent_q = self._quarantine_anti_join("player", entity_expr="p.id")
-        player_key_q = self._quarantine_anti_join("player", key_expr="q.player_key")
-        ours, theirs = defaultdict(list), defaultdict(list)
-        for club, player, name, short, birth, seasons, first, last in self.conn.execute(
-            f"""WITH clubs AS (SELECT c.provider_key AS club, c.entity_id AS team FROM core.provider_ids c
+        return f"""clubs AS (SELECT c.provider_key AS club, c.entity_id AS team FROM core.provider_ids c
                               WHERE c.entity_type = 'team' AND c.provider = 'transfermarkt' AND c.is_current
                                 AND {team_q}),
                     played AS (SELECT c.club, s.player_id, array_agg(DISTINCT s.season_id) AS seasons, min(m.match_date) AS first_day,
                                  max(m.match_date) AS last_day
                                FROM core.player_match_stats s JOIN clubs c ON c.team = s.team_id
                                JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
-                               WHERE s.minutes_played > 0 AND m.match_date IS NOT NULL GROUP BY 1, 2)
+                               WHERE s.minutes_played > 0 AND m.match_date IS NOT NULL GROUP BY 1, 2)"""
+
+    def link_players(self):
+        team_q = self._quarantine_anti_join("team", key_expr="c.provider_key", entity_expr="c.entity_id")
+        player_ent_q = self._quarantine_anti_join("player", entity_expr="p.id")
+        player_key_q = self._quarantine_anti_join("player", key_expr="q.player_key")
+        ours, theirs = defaultdict(list), defaultdict(list)
+        for club, player, name, short, birth, seasons, first, last in self.conn.execute(
+            f"""WITH {self._clubs_played()}
                SELECT u.club, p.id, p.name, p.short_name, p.birth_date, u.seasons, u.first_day, u.last_day
                FROM played u JOIN core.players p ON p.id = u.player_id
                WHERE NOT EXISTS (SELECT 1 FROM core.provider_ids i WHERE i.entity_type = 'player' AND i.provider = 'transfermarkt'
@@ -876,6 +939,102 @@ class Reader:
         # Across clubs, a key claimed for two players, or a player for two keys, links nobody.
         return sum(self._link("player", key, player, rule, 1) for key, (player, rule) in found.items()
                    if len(claims[key]) == 1 and len(claims[("player", player)]) == 1)
+
+    def settle_namesakes(self, *, dry_run=False):
+        """A player of ours holding a namesake's birth date gets his own back.
+
+        Wikidata lists everybody who was ever at a club, often without the years. A squad says who was there each season: when it
+        has one member of our player's name in a season he played, neither side has another, and that member was born over two years
+        apart, our date is a namesake's. A date that a squad of any of his clubs confirms is never touched.
+        Returns the players settled and those `left`: proved too, but linked to somebody else on either side."""
+        names = r"regexp_replace(normalize(lower(pp.name), NFD), U&'[\0300-\036F]', '', 'g')"  # core.players.search_name's own expression
+        found = self.conn.execute(
+            f"""WITH {self._clubs_played()},
+                    members AS MATERIALIZED (
+                      SELECT DISTINCT q.club_key AS club, pp.birth_date, {names} AS name FROM core.provider_squads q
+                      JOIN clubs c ON c.club = q.club_key
+                      JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
+                      WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND pp.birth_date IS NOT NULL),
+                    confirmed AS (SELECT u.player_id FROM played u JOIN core.players p ON p.id = u.player_id
+                                  JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date)
+               SELECT DISTINCT u.club, p.id, p.birth_date FROM played u JOIN core.players p ON p.id = u.player_id
+               JOIN members m ON m.club = u.club AND m.name = p.search_name
+               WHERE p.birth_date IS NOT NULL AND p.id NOT IN (SELECT player_id FROM confirmed)""").fetchall()
+        doubted, clubs = {player: birth for _, player, birth in found}, sorted({club for club, _, _ in found})
+        ours, theirs = defaultdict(list), defaultdict(list)
+        for club, *player in self.conn.execute(
+            f"""WITH {self._clubs_played()}
+               SELECT u.club, p.id, p.name, p.short_name, p.birth_date, u.seasons, u.first_day, u.last_day
+               FROM played u JOIN core.players p ON p.id = u.player_id WHERE u.club = ANY(%s)""", (clubs,)).fetchall():
+            if player[0] in doubted:
+                player[3] = None
+            ours[club].append(player)
+        people = {}
+        for club, key, name, birth, height, foot, seasons in self.conn.execute(
+            """SELECT q.club_key, q.player_key, pp.name, pp.birth_date, pp.height_cm, pp.preferred_foot::text, array_agg(DISTINCT q.season_year)
+               FROM core.provider_squads q JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
+               WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND q.club_key = ANY(%s) GROUP BY 1, 2, 3, 4, 5, 6""", (clubs,)).fetchall():
+            theirs[club].append((key, name, birth, set(seasons)))
+            people[key] = (birth, height, foot)
+        claims = defaultdict(set)
+        for club in clubs:
+            for key, (player, _) in pick_players(ours[club], theirs[club]).items():
+                # A second club can support the stored date with a slight discrepancy. Count
+                # every claim before deciding whether the sole claimant is a namesake.
+                if player in doubted:
+                    claims[player].add(key)
+                    claims[key].add(player)
+        proved = {player: next(iter(claims[player])) for player in sorted(doubted) if len(claims[player]) == 1}
+        proved = {player: key for player, key in proved.items()
+                  if len(claims[key]) == 1 and people[key][0] is not None and two_people(doubted[player], people[key][0])}
+        # A replacement must fit the whole career, including clubs without a linked squad.
+        careers = career_dates(self.conn, proved)
+        proved = {player: key for player, key in proved.items() if player in careers and plausible(people[key][0], *careers[player])}
+        links = self.conn.execute(
+            """SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'transfermarkt'
+               AND (provider_key = ANY(%s) OR (is_current AND entity_id = ANY(%s)))""", (list(proved.values()), list(proved))).fetchall()
+        elsewhere = {player for player, key in proved.items() if any((player == one) != (key == other) for one, other in links)}
+        said = {"settled": [], "left": []}
+        for player, key in proved.items():
+            birth, height, foot = people[key]
+            row = {"player": player, "was": str(doubted[player]), "is": str(birth), "key": key}
+            said["left" if player in elsewhere else "settled"].append(row)
+            if player in elsewhere or dry_run:
+                continue
+            self._settle(player, key, birth, height, foot)
+            self.log("transfermarkt namesake's birth date " + " ".join(f"{k}={v}" for k, v in row.items()), flush=True)
+        if said["left"]:
+            self.log(f"transfermarkt namesakes left for a person: {[row['player'] for row in said['left']]}", flush=True)
+        return said
+
+    def _settle(self, player, key, birth, height, foot):
+        """His own date, height and foot, and what the namesake's date had brought or hidden."""
+        url = f"https://www.transfermarkt.com/-/profil/spieler/{key}"
+        self.conn.execute(
+            """UPDATE core.players p SET birth_date = %(birth)s, birth_date_source_url = %(url)s, height_cm = coalesce(%(height)s, height_cm),
+                 preferred_foot = coalesce(%(foot)s::core.foot, preferred_foot),
+                 preferred_foot_source_url = CASE WHEN %(foot)s::text IS NULL THEN preferred_foot_source_url ELSE %(url)s END,
+                 -- The namesake's country came the same way: the nation he has played for is his own.
+                 country_code = coalesce((SELECT t.country_code FROM core.player_match_stats s JOIN core.teams t ON t.id = s.team_id AND t.is_national
+                                          JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id
+                                          WHERE s.player_id = p.id AND s.minutes_played > 0 ORDER BY m.match_date DESC NULLS LAST LIMIT 1), country_code),
+                 updated_at = now() WHERE id = %(player)s""",
+            {"player": player, "birth": birth, "url": url, "height": height, "foot": foot})
+        # The Wikidata person is the namesake, unless his honours were read there: that reader checks the clubs and their days.
+        self.conn.execute(
+            """DELETE FROM core.provider_ids i USING core.players p WHERE i.entity_type = 'player' AND i.provider = 'wikidata'
+               AND i.entity_id = %s AND p.id = i.entity_id AND p.honours_fetched_at IS NULL""", (player,))
+        self.conn.execute(
+            "DELETE FROM core.player_fact_observations WHERE source = 'transfermarkt_snapshot' AND player_id = %s AND source_player_id <> %s", (player, key))
+        self.conn.execute(
+            """UPDATE ops.provider_links SET quarantined_at = NULL, quarantine_reason = NULL
+               WHERE entity_type = 'player' AND provider = 'transfermarkt' AND provider_key = %s AND entity_id = %s
+                 AND quarantine_reason = 'birth_date_differs'""", (key, player))
+        if self._has_reep_links():
+            self.conn.execute(
+                """UPDATE ops.reep_links SET status = 'active', status_reason = NULL, updated_at = now()
+                   WHERE entity_type = 'player' AND target_provider = 'transfermarkt' AND target_key = %s AND entity_id = %s
+                     AND status = 'quarantined' AND status_reason = 'birth_date_differs'""", (key, player))
 
     def quarantine(self):
         """A link whose provider's birth date differs from ours: doubted, shown nowhere."""
@@ -1145,10 +1304,8 @@ class Reader:
     def _paused_kinds(self):
         """The lists and the reports once their hour's share is spent, always when it is 0 (PN-184)."""
         if REPORTS_PER_HOUR > 0:
-            spent = self.conn.execute(
-                "SELECT count(*) FROM ops.transfermarkt_reads WHERE kind = ANY(%s) AND read_at > now() - interval '1 hour'",
-                (list(REPORT_KINDS),)).fetchone()[0]
-            if spent < REPORTS_PER_HOUR:
+            attempts, = self.conn.execute(REPORT_WINDOW, (list(REPORT_KINDS),)).fetchone()
+            if len(attempts) < REPORTS_PER_HOUR:
                 return []
         return list(REPORT_KINDS)
 
@@ -1293,6 +1450,8 @@ class Reader:
                 if not SQUAD_YEARS[0] <= int(year) <= SQUAD_YEARS[1]:
                     raise Failed("SEASON_OUT_OF_RANGE", None)
                 data = self.get(f"/club/{club}/squad", [("season", year)])
+        except ReportBudgetSpent:
+            return "idle"
         except Blocked as error:
             self.blocked(error)
             return "blocked"
@@ -1350,9 +1509,10 @@ class Reader:
         if not name or season is None:
             return None
         found = self.get("/quick-search", [("term", name), ("page", "1")])
-        if not isinstance(found, dict) or not isinstance((found.get("result") or {}).get("clubIds", []), list):
+        ids = _obj(_obj(found).get("result")).get("clubIds")
+        if not isinstance(ids, list):
             raise Failed("SCHEMA_CHANGED")
-        clubs = [k for k in (_key(i) for i in found["result"].get("clubIds") or []) if k][:SEARCH_CANDIDATES]
+        clubs = [k for k in (_key(i) for i in ids) if k][:SEARCH_CANDIDATES]
         squads = []
         for club in clubs:
             for year in (season, season - 1):

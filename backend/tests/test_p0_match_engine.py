@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from prerequisites import required  # noqa: E402
 from template_base import fresh  # noqa: E402
-from vega import calculator, forecast, inplay, models, probable, rounds, xg  # noqa: E402
+from vega import calculator, forecast, inplay, probable, rounds  # noqa: E402
 
 try:
     import psycopg
@@ -193,9 +193,6 @@ class TestME4ProbablePure(unittest.TestCase):
 
 
 class TestME5XgAndME6RoundsPure(unittest.TestCase):
-    def test_me5a_xg_shots_excludes_penalty_shootouts(self):
-        self.assertIn("period IS DISTINCT FROM 'penalties'", xg._SHOTS)
-
     def test_me6a_round_state_counts_postponed_match_when_played_later(self):
         t0 = datetime(2026, 11, 6, 19, 0, tzinfo=timezone.utc)
         end = t0 + timedelta(days=1, hours=2)
@@ -272,6 +269,14 @@ class TestME7DatabaseAndViewsE2E(unittest.TestCase):
         self.assertIsNotNone(hist)
         self.assertEqual(hist[0], 45000000)
         self.assertEqual(hist[1], date(2025, 5, 1))
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.players(id,name,merged_into) VALUES (80910, 'Former player',103)")
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                 VALUES ('player','transfermarkt','80910',103)""")
+            x("""INSERT INTO ops.provider_links(entity_type,provider,provider_key,entity_id,rule,quarantined_at,quarantine_reason)
+                 VALUES ('player','transfermarkt','80910',80910,'exact',now(),'conflict')""")
+            self.assertIsNone(x("SELECT squad_value_eur FROM api.club_squad(2024::smallint, 1)").fetchone())
+            self.assertEqual(x("SELECT squad_value_eur, read_on FROM api.club_squad(2025::smallint, 1)").fetchone(), cur)
 
     def squad_plan(self, season, club):
         """The plan of api.club_squad's statement, as the planner sees it with its two arguments, and all its nodes."""

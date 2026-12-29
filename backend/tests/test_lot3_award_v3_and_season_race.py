@@ -149,7 +149,7 @@ class Lot3LivePgE2ETest(unittest.TestCase):
                     (p_id,),
                 ).fetchone()
                 self.assertIsNotNone(row_award)
-                self.assertEqual(row_award[0], "vega-award-v3")
+                self.assertEqual(row_award[0], "vega-award-v3.1")
                 self.assertAlmostEqual(float(row_award[1]["individual_center_z"]), 2.25, places=6)
                 self.assertAlmostEqual(float(row_award[1]["individual_scale_z"]), 1.35, places=6)
 

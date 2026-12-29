@@ -12,7 +12,7 @@ import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from
 import { createApi } from "../tools/api.mjs";
 import { runTool } from "../tools/index.mjs";
 import { createCatalogue } from "../tools/scope.mjs";
-import { answerQuestion } from "./loop.mjs";
+import { answerQuestion, LIMITS } from "./loop.mjs";
 import { LANGS, systemOf } from "./prompt.mjs";
 
 export const PATH = "/assistant/ask";
@@ -112,7 +112,8 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
     const beat = setInterval(() => write(": …\n\n"), keepAliveMs);
     let outcome;
     try {
-      const read = api.reader({ accountId, level: asked.level, signal });
+      const deadline = AbortSignal.timeout(limits?.timeMs ?? LIMITS.timeMs);
+      const read = api.reader({ accountId, level: asked.level, signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
       const today = new Date(clock() * 1000).toISOString().slice(0, 10);
       // The current season helps, and its absence stops nothing.
       const season = (await catalogue(read).catch(() => null))?.defaultSeason ?? null;
@@ -126,6 +127,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
         run: (name, input) => runTool(name, input, context),
         emit: send,
         signal,
+        deadline,
         ...(limits && { limits }),
       });
     } catch (error) {

@@ -47,6 +47,7 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
   if (base.origin !== origin || !(base.protocol === "https:" || ["localhost", "127.0.0.1"].includes(base.hostname))) throw new Error("not an exact https origin");
 
   async function once(url, pass, signal) {
+    signal?.throwIfAborted();
     const limit = AbortSignal.timeout(timeoutMs);
     let response, text;
     try {

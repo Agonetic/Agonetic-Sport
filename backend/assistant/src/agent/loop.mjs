@@ -58,9 +58,8 @@ const isOurs = (error) => error instanceof Anthropic.APIError && error.status >=
  * cause. `cutLinks`: how many links to a page no tool gave were left as their words.
  * `stop`: `end`, `length` (cut, some text shown), `refused`, `failed` (nothing shown; `fault` says why), `left`.
  */
-export async function answerQuestion({ client, model, effort, system, messages, run, emit, signal = null, limits: given = {} }) {
+export async function answerQuestion({ client, model, effort, system, messages, run, emit, signal = null, limits: given = {}, deadline = AbortSignal.timeout(given.timeMs ?? LIMITS.timeMs) }) {
   const limits = { ...LIMITS, ...given };
-  const deadline = AbortSignal.timeout(limits.timeMs);
   const over = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const conversation = [...messages];
   const names = new Map();
@@ -118,11 +117,14 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     let spent = null;
     try {
       for await (const event of stream) {
+        // The SDK can still yield events buffered before it received the abort.
+        over.throwIfAborted();
         hasBegun = true;
         if (event.type === "message_start") spent = event.message.usage;
         else if (event.type === "message_delta") spent = { ...spent, ...known(event.usage) };
         else if (event.type === "content_block_delta" && event.delta.type === "text_delta") show(links.push(event.delta.text));
       }
+      over.throwIfAborted();
       show(links.end());
       return await stream.finalMessage();
     } finally {
@@ -131,6 +133,7 @@ export async function answerQuestion({ client, model, effort, system, messages, 
   }
 
   async function read({ id, name, input }) {
+    over.throwIfAborted();
     const result = (value, isOk) => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(value), ...(!isOk && { is_error: true }) });
     calls += 1;
     if (calls > limits.calls) return result({ erreur: "Six lectures déjà faites : répondre avec ce qui est lu." }, false);
@@ -142,7 +145,9 @@ export async function answerQuestion({ client, model, effort, system, messages, 
     }
     let out;
     try {
+      over.throwIfAborted();
       out = await run(name, input);
+      over.throwIfAborted();
     } catch (error) {
       if (over.aborted) throw error;
       faults.push(error?.name ?? "Error");
@@ -164,7 +169,9 @@ export async function answerQuestion({ client, model, effort, system, messages, 
   for (;;) {
     let message;
     try {
+      over.throwIfAborted();
       message = await turn();
+      over.throwIfAborted();
     } catch (error) {
       const why = stopped();
       if (why) return why;

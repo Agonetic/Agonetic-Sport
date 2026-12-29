@@ -79,7 +79,7 @@ test("search: season membership, short queries, validation and 304", { skip }, a
   const first = await search("elie");
   const again = await get("/api/search?season=2025%2F2026&q=elie", { "if-none-match": first.response.headers.get("etag") });
   assert.equal(again.response.status, 304);
-  assert.match(first.response.headers.get("etag"), /^W\/"search-v4-/);
+  assert.match(first.response.headers.get("etag"), /^W\/"search-v5-/);
 });
 
 test("search ranks whole words of a name first, wherever they stand, then a fragment by the share of its word", { skip }, async () => {

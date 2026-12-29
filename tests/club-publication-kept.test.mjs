@@ -28,6 +28,7 @@ const AFTER = [...BEFORE, match("m_3", C, A, 0, 3)];
 
 /** The page's reads: `now` is what the API answers; `asked` the reads made. */
 function site(first) {
+  const league = first?.league || LEAGUE;
   const now = {
       matches: BEFORE,
       version: "v1",
@@ -42,7 +43,7 @@ function site(first) {
     fixtures: [],
     appearances: [],
     teams: [],
-    competitions: [LEAGUE],
+    competitions: [league],
     meta: {
       actor: { kind: "club", id: A },
       currentSeason: SEASON,
@@ -63,11 +64,19 @@ function site(first) {
     "hooks/FootballContext.jsx": { useFootball: () => context },
     "services/publication-change.js": publicationChange,
     "services/public-api-fetch.js": {
-      publicApiFetch: async () => ({
-        ok: false,
-        status: 503,
-        json: async () => null,
-      }),
+      publicApiFetch: async (path) => {
+        if (!String(path).includes("/api/standings?")) return Response.json({}, { status: 503 });
+        asked.push("standings");
+        if (now.standingsDown) return Response.json({}, { status: 503 });
+        return Response.json({
+          source: "SportScore",
+          tables: [{ rows: [
+            { id: A, wins: 1, draws: 0, losses: 0, played: 1, points: 3 - now.deduction },
+            { id: B, wins: 0, draws: 1, losses: 1, played: 2, points: 1 },
+            { id: C, wins: 0, draws: 1, losses: 0, played: 1, points: 1 },
+          ] }],
+        });
+      },
     },
     "services/compact-reads.js": {
       compactGeneration: (manifest) => manifest?.publicationVersion || "",
@@ -226,5 +235,31 @@ test("K8: a publication asked for by the link shows its own figures or none, and
   publish("5");
   await draw();
   assert.ok(!seen.includes(6), String(seen));
+  assert.equal(seen.at(-1), 3);
+});
+
+
+test("a standings outage holds the deducted points until a healthy refresh confirms removal", async (t) => {
+  const league = { id: "l_3FJFUl", name: "Ligue 1", country: "FRA" };
+  const matches = BEFORE.map((m) => ({ ...m, leagueId: league.id, league: league.name }));
+  const { seen, asked, draw, publish, now, act } = await open(t, { league, matches, deduction: 3 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(seen.at(-1), 0);
+  for (const generation of ["2", "3"]) {
+    now.standingsDown = generation === "3";
+    seen.length = 0;
+    publish(generation);
+    await draw();
+    assert.deepEqual([...new Set(seen)], [0]);
+  }
+  now.standingsDown = false;
+  asked.length = 0;
+  await act(() => t.mock.timers.tick(60_000));
+  await draw();
+  assert.ok(asked.includes("standings"));
+  assert.equal(seen.at(-1), 0);
+  now.deduction = 0;
+  publish("4");
+  await draw();
   assert.equal(seen.at(-1), 3);
 });

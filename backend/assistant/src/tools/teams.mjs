@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { nationalTeamLabel } from "../../../../dashboard/frontend/src/services/national-flags.js";
 import { optional } from "./players.mjs";
-import { competitionOf, editionOf, nationOf, seasonOf, ToolRefusal } from "./scope.mjs";
+import { clubSeasonOf, competitionOf, editionOf, nationOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, fixtureOf, nationMatchOf, pages, recordOf, round, ROWS_MAX } from "./shape.mjs";
-import { clubId, competition, season } from "./inputs.mjs";
+import { clubId, competition, edition, season } from "./inputs.mjs";
 
 const isInternational = (c) => /^INT/.test(c.country ?? "");
 const mean = (values, digits = 2) => {
@@ -18,7 +18,7 @@ export const fiche_club = {
   input: z.strictObject({ club: clubId, saison: season }),
   async run({ club, saison }, { read, catalogue }) {
     const known = await catalogue(read);
-    const { label } = seasonOf(known, saison);
+    const { label } = clubSeasonOf(known, club, saison);
     const { data } = await read("/api/read/club", { team: club, season: label, leagues: "all", detail: "summary", page: 1, limit: 100 });
     const name = data.teams.find((t) => t.id === club)?.name ?? data.fixtures.map((f) => [f.home_team, f.away_team].find((t) => t.id === club)?.name)[0];
     if (!name) throw new ToolRefusal(`Aucun match de ce club en ${label} chez Agonetic.`);
@@ -51,7 +51,7 @@ export const fiche_club = {
       derniers_matchs: played.slice(0, 5).map(fixtureOf),
       prochains_matchs: coming.slice(0, 5).map(fixtureOf),
       power_ranking: power && clean({ rang: power.rank, score: power.score, elo: power.elo, evolution_elo: power.eloChange }),
-      page: pages.club(club, saison && label !== known.defaultSeason ? label : null),
+      page: pages.club(club, saison || label !== known.defaultSeason ? label : null),
     });
   },
 };
@@ -94,7 +94,7 @@ export const fiche_selection = {
         ? { competition: data.players.competition, liste: data.players.rows.slice(0, ROWS_MAX).map((p) => clean({ id: p.id, nom: p.name, club: p.club?.name, matchs: p.matches, minutes: p.minutes, buts: p.goals, passes_decisives: p.assists })) }
         : null,
       sources: [...credits],
-      page: pages.nation(data.id),
+      page: pages.nation(data.id, saison && label),
     });
   },
 };
@@ -102,11 +102,12 @@ export const fiche_selection = {
 export const classement = {
   title: "Classement d'une compétition",
   description: "Le classement officiel d'un championnat ou d'une phase de ligue : points, victoires, nuls, défaites, buts. Donne tous les clubs du tableau.",
-  input: z.strictObject({ competition, saison: season }),
+  input: z.strictObject({ competition, saison: edition }),
   async run({ competition: text, saison }, { read, catalogue }) {
     const known = await catalogue(read);
     const chosen = competitionOf(known, text);
-    const edition = editionOf(chosen, seasonOf(known, saison, chosen));
+    const wanted = seasonOf(known, saison, chosen);
+    const edition = editionOf(chosen, wanted);
     const body = await read("/api/standings", { competition: chosen.id, season: edition });
     return clean({
       competition: chosen.name,
@@ -117,11 +118,11 @@ export const classement = {
       tableaux: body.tables.map((t) =>
         clean({
           nom: t.name,
-          // A table is one answer: cut at 20, « who is relegated » would have none.
-          clubs: t.rows.slice(0, 40).map((r) => clean({ rang: r.position, id: r.id, club: r.name, points: r.points, joues: r.played, v: r.wins, n: r.draws, d: r.losses, bp: r.goalsFor, bc: r.goalsAgainst, diff: r.difference })),
+          phase: t.stage,
+          clubs: t.rows.map((r) => clean({ rang: r.position, id: r.id, club: r.name, page: saison && r.id && pages.club(r.id, wanted.label), points: r.points, joues: r.played, v: r.wins, n: r.draws, d: r.losses, bp: r.goalsFor, bc: r.goalsAgainst, diff: r.difference })),
         }),
       ),
-      page: pages.competition(chosen.id, edition),
+      page: pages.competition(chosen.id, wanted.label),
     });
   },
 };

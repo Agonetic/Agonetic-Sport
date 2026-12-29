@@ -2,6 +2,7 @@
  * What a question names, turned into what the read API takes: a season, a competition, a national team.
  * People and models write « Ligue 1 », « 2026 » or « Espagne »; the reads take ids and Agonetic's season labels.
  */
+import { clubSeason } from "../../../../dashboard/frontend/src/services/club-season.js";
 import { sameNationalTeam } from "../../../../dashboard/frontend/src/services/national-flags.js";
 
 /** A question the tool cannot answer as asked, said to the model with what would work. */
@@ -45,8 +46,8 @@ export function createCatalogue({ now = Date.now } = {}) {
   let held = null;
   return async function catalogue(read) {
     if (held && held.until > now()) return held.value;
-    const { defaultSeason, seasons, competitions } = await read("/api/dashboard/manifest");
-    held = { value: { defaultSeason, seasons, competitions }, until: now() + MANIFEST_TTL_MS };
+    const { defaultSeason, seasons, competitions, clubsAhead } = await read("/api/dashboard/manifest");
+    held = { value: { defaultSeason, seasons, competitions, clubsAhead }, until: now() + MANIFEST_TTL_MS };
     return held.value;
   };
 }
@@ -78,32 +79,42 @@ export function competitionOf({ competitions }, text) {
 
 const SEASON = /^(\d{4})(?:[/-](\d{4}|\d{2}))?$/;
 
-/**
- * The season asked for, in Agonetic's label (« 2026/2027 »; a calendar year of a league is the season that starts in
- * it), and its two spellings for the reads that take either. Without one: the current season.
- */
+const yearOfEdition = (name) => /(?:^|\D)(\d{4})(?!\d)/.exec(name)?.[1];
+
+/** The reads use a slash-separated pair. Some tournaments are filed under the season that ends in their year. */
 export function seasonOf({ defaultSeason, seasons }, text, competition = null) {
-  const asked = SEASON.exec(text ?? defaultSeason);
-  if (!asked) throw new ToolRefusal("Saison attendue sous la forme 2026/2027.");
-  const year = Number(asked[1]);
+  const value = text ?? defaultSeason;
+  const asked = SEASON.exec(value);
+  const exact = !asked && competition?.seasons.includes(value) ? value : null;
+  const start = asked?.[1] ?? (exact && yearOfEdition(exact));
+  if (!start) throw new ToolRefusal("Saison attendue sous la forme 2026/2027.");
+  const year = Number(start);
+  const end = asked?.[2];
+  if (end && end !== String(year + 1).slice(-end.length))
+    throw new ToolRefusal("La deuxième année doit suivre la première.");
   let label = `${year}/${year + 1}`;
-  if (competition) {
-    // An edition played in one calendar year may be filed in the season that ends in it (a summer's World Cup).
-    const startsIn = (season) => {
-      const chunk = seasons.find((s) => s.id === season)?.chunks.find((c) => c.leagueId === competition.id);
-      return chunk?.meta?.startDate?.startsWith(String(year));
-    };
+  if (competition && !end) {
+    const startsIn = (season) => seasons.find((s) => s.id === season)?.chunks
+      ?.some((c) => c.leagueId === competition.id && c.meta?.startDate?.startsWith(start));
     const previous = `${year - 1}/${year}`;
-    if (competition.seasons.includes(String(year)) && !startsIn(label) && startsIn(previous)) label = previous;
+    if (!startsIn(label) && startsIn(previous)) label = previous;
   }
-  return { label, year: String(year) };
+  return { label, year: start, exact };
 }
 
-/** The edition of a competition for a season, in that competition's own label, or a refusal naming those Agonetic holds. */
-export function editionOf(competition, season) {
-  const label = competition.seasons.find((s) => s === season.label || s === season.year);
-  if (label) return label;
-  throw new ToolRefusal(`Agonetic n'a pas la saison ${season.label} de cette compétition.`, { competition: competition.name, saisons: competition.seasons });
+/** Keep an explicit season, including the site's default for a club already in its next season. */
+export const clubSeasonOf = (known, club, text, competition) =>
+  seasonOf(known, text ?? (club ? clubSeason(known, club, known.defaultSeason) : undefined), competition);
+
+/** Match aliases without rewriting the native key expected by the standings API. */
+export function editionOf(competition, { label, year, exact }) {
+  if (exact) return exact;
+  const pair = competition.seasons.find((s) => s.replace("-", "/") === label);
+  if (pair) return pair;
+  if (competition.seasons.includes(year)) return year;
+  const named = new Set(competition.seasons.filter((s) => !SEASON.test(s) && yearOfEdition(s) === year));
+  if (named.size === 1) return [...named][0];
+  throw new ToolRefusal(`Préciser une édition de ${competition.name} pour ${label}.`, { competition: competition.name, saisons: competition.seasons });
 }
 
 const TEAM_ID = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;

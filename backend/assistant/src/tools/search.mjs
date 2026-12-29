@@ -60,10 +60,10 @@ export const rechercher = {
     const competitions = known.competitions.filter((c) => wanted.length > 2 && fold(c.name).includes(wanted)).slice(0, 6);
     return clean({
       saison: label,
-      joueurs: found.players.map((p) => clean({ id: p.id, nom: p.name, club: p.meta, page: pages.player(p.id) })),
-      clubs: clubs.slice(0, CLUBS_MAX).map((c) => clean({ id: c.id, nom: c.name, competition: c.meta, page: pages.club(c.id) })),
-      selections: nation ? [{ id: nation.id, nom: nationalTeamLabel(nation.name), page: pages.nation(nation.id) }] : [],
-      competitions: competitions.map((c) => ({ id: c.id, nom: c.name, pays: c.country, page: pages.competition(c.id) })),
+      joueurs: found.players.map((p) => clean({ id: p.id, nom: p.name, club: p.meta, page: pages.player(p.id, saison && label) })),
+      clubs: clubs.slice(0, CLUBS_MAX).map((c) => clean({ id: c.id, nom: c.name, competition: c.meta, page: pages.club(c.id, saison && label) })),
+      selections: nation ? [{ id: nation.id, nom: nationalTeamLabel(nation.name), page: pages.nation(nation.id, saison && label) }] : [],
+      competitions: competitions.map((c) => ({ id: c.id, nom: c.name, pays: c.country, page: pages.competition(c.id, saison && label) })),
       suite: found.playersHasMore ? "D'autres joueurs portent ce nom : préciser le prénom ou le club." : null,
     });
   },

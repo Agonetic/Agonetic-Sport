@@ -27,7 +27,7 @@ export const pages = {
   club: pageOf("/clubs/"),
   match: (id) => pageOf("/matchs/")(id),
   competition: pageOf("/competitions/"),
-  nation: (id) => pageOf("/nations/")(id),
+  nation: pageOf("/nations/"),
 };
 
 const STATUS = { finished: "terminé", not_started: "à venir", in_play: "en cours", suspended: "interrompu", postponed: "reporté", canceled: "annulé", awarded: "gagné sur tapis vert" };

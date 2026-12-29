@@ -37,6 +37,7 @@ export const fiche_club = {
       id: club,
       nom: name,
       saison: label,
+      remarque: data.fixtures.length ? null : `Aucun match de ce club en ${label} chez Agonetic.`,
       entraineur: measured.length ? own([...measured].sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]).coach : null,
       competitions: data.competitions.map((c) => ({ id: c.id, nom: c.name, bilan: recordOf(played.filter((f) => f.league.id === c.id), side) })),
       moyennes_par_match: measured.length
@@ -119,7 +120,7 @@ export const classement = {
       tableaux: body.tables.map((t) =>
         clean({
           nom: t.name,
-          phase: t.stage,
+          stage: t.stage,
           clubs: t.rows.map((r) => clean({ rang: r.position, id: r.id, club: r.name, page: saison && r.id && pages.club(r.id, wanted.label), points: r.points, joues: r.played, v: r.wins, n: r.draws, d: r.losses, bp: r.goalsFor, bc: r.goalsAgainst, diff: r.difference })),
         }),
       ),

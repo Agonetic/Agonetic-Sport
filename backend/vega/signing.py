@@ -587,7 +587,7 @@ def refresh(conn, today):
     model, served = built
     with conn.transaction():
         # The day's dearest players (refresh_today) outlive the model they were kept beside.
-        kept = conn.execute("SELECT payload->'ideas' FROM agg.signing_models ORDER BY id DESC LIMIT 1").fetchone()
+        kept = conn.execute("SELECT payload->'ideas' FROM agg.signing_models ORDER BY id DESC LIMIT 1 FOR UPDATE").fetchone()
         model["ideas"] = kept[0] if kept else None
         conn.execute("DELETE FROM agg.signing_models")
         number = conn.execute("INSERT INTO agg.signing_models(version, as_of, arrivals, priced, payload) VALUES (%s, %s, %s, %s, %s) RETURNING id",
@@ -613,12 +613,10 @@ JOIN core.matches m ON m.competition_season_id = e.id AND m.season_id = e.season
 CROSS JOIN LATERAL (VALUES (m.home_team_id), (m.away_team_id)) t(team_id) WHERE t.team_id IS NOT NULL"""
 
 
-# The last value of each of these players, as api.signing_players reads it (271): none through a link in quarantine.
+# Use the reader's rule even when the quarantined key has changed owner.
 VALUES = """
-SELECT DISTINCT ON (v.player_id) v.player_id, v.value_eur FROM core.player_market_values v
-WHERE v.player_id = ANY(%s) AND v.source = 'transfermarkt' AND v.value_eur >= 0
-  AND NOT EXISTS (SELECT 1 FROM ops.provider_links l WHERE l.entity_type = 'player' AND l.provider = 'transfermarkt'
-                  AND l.entity_id = v.player_id AND l.quarantined_at IS NOT NULL)
+SELECT DISTINCT ON (v.player_id) v.player_id, v.value_eur FROM core.undisputed_market_values v
+WHERE v.player_id = ANY(%s)
 ORDER BY v.player_id, v.valued_at DESC"""
 
 
@@ -639,11 +637,44 @@ def _rounded(value):
     return [_rounded(v) for v in value] if isinstance(value, (list, tuple)) else value
 
 
+def refresh_ideas(conn, *, force=False):
+    """Rebuild only the short list. Leave later commits marked for the next turn.
+
+    Readers always have the exhaustive query during a refresh. Lock the one
+    fitted row before draining so concurrent calculators cannot publish out
+    of order. An interrupted refresh rolls its marks back with its answer.
+    """
+    with conn.transaction():
+        if not force and conn.execute("SELECT 1 FROM ops.signing_idea_changes LIMIT 1").fetchone() is None:
+            return
+        row = conn.execute("""SELECT m.id, r.as_of FROM agg.signing_models m CROSS JOIN agg.signing_runs r
+            WHERE m.version = %s ORDER BY m.id DESC LIMIT 1 FOR UPDATE OF m""", (MODEL_VERSION,)).fetchone()
+        if row is None:
+            return
+        changed = conn.execute("DELETE FROM ops.signing_idea_changes").rowcount
+        if not changed and not force:
+            return
+        clubs = {team: {"league": league} for team, league in conn.execute("""
+            SELECT s.team_id, (s.data->>'league')::integer FROM agg.signing_clubs s
+            JOIN core.teams t ON t.id=s.team_id AND t.merged_into IS NULL
+            JOIN core.competitions c ON c.id=(s.data->>'league')::integer""")}
+        players = {player: {"league": league, "elo": elo} for player, league, elo in conn.execute("""
+            SELECT s.player_id, (s.data->>'league')::integer, (s.data->>'elo')::float8 FROM agg.signing_players s
+            JOIN core.players p ON p.id=s.player_id AND p.merged_into IS NULL
+            JOIN core.teams t ON t.id=(s.data->>'club')::integer""")}
+        ideas = Jsonb({"asOf": row[1].isoformat(), "players": dearest(conn, players, clubs)})
+        conn.execute("""UPDATE agg.signing_models SET payload=jsonb_set(payload, '{ideas}', %s)
+                        WHERE id=%s AND payload->'ideas' IS DISTINCT FROM %s""", (ideas, row[0], ideas))
+
+
 def refresh_today(conn, today):
     """Write the players and the clubs as they stand today, once a day. Returns (players, clubs), or None when it is done
     or there is no model. Only the rows that changed are written."""
     done = conn.execute("SELECT max(as_of) FROM agg.signing_runs").fetchone()[0]
-    if done == today or conn.execute("SELECT 1 FROM agg.signing_models WHERE version = %s", (MODEL_VERSION,)).fetchone() is None:
+    if done == today:
+        refresh_ideas(conn)
+        return None
+    if conn.execute("SELECT 1 FROM agg.signing_models WHERE version = %s", (MODEL_VERSION,)).fetchone() is None:
         return None
     middle = today - timedelta(days=183)
     births = dict(conn.execute("SELECT id, birth_date FROM core.players WHERE birth_date IS NOT NULL").fetchall())
@@ -657,7 +688,6 @@ def refresh_today(conn, today):
     for p, club, end in zip(newer.player.tolist(), newer.team.tolist(), newer.last):
         last[p] = max(last.get(p, (0, 0)), (end, club))
     players = {p: piece for p, (_, club) in last.items() if (piece := before.player(p, club)) is not None}
-    ideas = {"asOf": today.isoformat(), "players": dearest(conn, players, clubs)}
     with conn.transaction():
         for table, key, rows in (("agg.signing_players", "player_id", players), ("agg.signing_clubs", "team_id", clubs)):
             conn.execute(f"DELETE FROM {table} WHERE NOT {key} = ANY(%s)", (list(rows),))
@@ -666,10 +696,9 @@ def refresh_today(conn, today):
                     f"""INSERT INTO {table}({key}, data) VALUES (%s, %s)
                         ON CONFLICT ({key}) DO UPDATE SET data = EXCLUDED.data WHERE {table}.data IS DISTINCT FROM EXCLUDED.data""",
                     [(k, Jsonb(_rounded(v))) for k, v in sorted(rows.items())])
-        # Beside the model, in the row the API reads: one of the previous Deploy ignores them.
-        conn.execute("UPDATE agg.signing_models SET payload = jsonb_set(payload, '{ideas}', %s)", (Jsonb(ideas),))
         conn.execute("DELETE FROM agg.signing_runs")
         conn.execute("INSERT INTO agg.signing_runs(as_of, players, clubs) VALUES (%s, %s, %s)", (today, len(players), len(clubs)))
+        refresh_ideas(conn, force=True)
     return len(players), len(clubs)
 
 

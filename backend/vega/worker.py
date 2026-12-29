@@ -1098,6 +1098,14 @@ class Worker:
             print(f"calculator error={error_code(error)}", flush=True)
             return 0
 
+    def signing_ideas(self):
+        """Catch price and eligibility changes without relaunching the daily model."""
+        try:
+            from .signing import refresh_ideas
+            refresh_ideas(self.calc_conn)
+        except Exception as error:
+            print(f"signing ideas error={error_code(error)}", flush=True)
+
     def home_snapshots(self):
         """The homes everyone opens, kept ready (home_snapshots.py): one scope when it is due. In the calculator's
         process, which writes agg: the collection never waits for it."""
@@ -2824,6 +2832,7 @@ def media_loop(worker, *, stop, media_every=SIDE_MEDIA_EVERY, sleep=time.sleep, 
 def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.monotonic):
     """Dedicated lightweight aggregate & cohort calculator process (#159, PERF-WRK-3/4)."""
     last_calc = float("-inf")
+    last_ideas = float("-inf")
     try:
         while not stop():
             if worker.calc_conn.closed:
@@ -2831,6 +2840,9 @@ def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.mo
             if hasattr(worker, "home_snapshots"):
                 worker.home_snapshots()
             tick = clock()
+            if tick - last_ideas >= 300 and hasattr(worker, "signing_ideas"):
+                worker.signing_ideas()
+                last_ideas = tick
             if tick - last_calc >= every:
                 done = worker.calculate(defer_rollups=True, clock=clock)
                 last_calc = clock()

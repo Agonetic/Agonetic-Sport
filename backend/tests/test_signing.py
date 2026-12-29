@@ -289,10 +289,37 @@ class Database(unittest.TestCase):
         from vega import worker
         self.db.execute("UPDATE ops.provider_links SET quarantined_at=now() WHERE provider='transfermarkt' AND provider_key='x1'")
         turns = []
-        from types import SimpleNamespace
-        runner = SimpleNamespace(calc_conn=self.db, calculate=lambda **kw: turns.append(1))
-        worker.calc_loop(runner, stop=lambda: bool(turns), sleep=lambda _: None)
+        runner = worker.Worker.__new__(worker.Worker)
+        runner.calc_conn = self.db
+        runner.home_snapshots = lambda: None
+        runner.calculate = lambda **kw: turns.append(1)
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_calc")
+            worker.calc_loop(runner, stop=lambda: bool(turns), sleep=lambda _: None)
         self.assertEqual(self.ideas(), self.dearest())
+        # A rewrite of the same price and a touch to last-read time are inert.
+        self.db.execute("UPDATE core.player_market_values SET value_eur=value_eur, as_of=as_of+1 WHERE player_id=%s", (poor,))
+        self.assertEqual(self.one("SELECT count(*) FROM ops.signing_idea_changes"), (0,))
+        # Leave a change committing in the middle of a refresh for the next turn.
+        with psycopg.connect(DSN, autocommit=True) as writer:
+            writer.execute("SET ROLE vega_collect")
+            writer.execute("UPDATE ops.provider_links SET quarantined_at=NULL WHERE provider='transfermarkt' AND provider_key='x1'")
+            with mock.patch.object(signing, "dearest", side_effect=ValueError("interrupted")):
+                with self.assertRaisesRegex(ValueError, "interrupted"):
+                    signing.refresh_ideas(self.db)
+            self.assertEqual(self.ideas(), [])
+            original = signing.dearest
+            def changed_during_read(*args):
+                result = original(*args)
+                writer.execute("UPDATE ops.provider_links SET quarantined_at=now() WHERE provider='transfermarkt' AND provider_key='x1'")
+                return result
+            with mock.patch.object(signing, "dearest", side_effect=changed_during_read):
+                signing.refresh_ideas(self.db)
+            self.assertEqual(self.ideas(), [])
+            self.assertEqual(self.one("SELECT count(*) FROM ops.signing_idea_changes"), (1,))
+            signing.refresh_ideas(self.db)
+            self.assertEqual(self.ideas(), self.dearest())
+            self.assertNotIn(poor, self.ideas())
         # A month later, one model in the place of the other, its arrivals with it.
         kept = self.ideas()
         self.assertEqual(signing.refresh(self.db, TODAY + signing.REFIT_AFTER), fitted)

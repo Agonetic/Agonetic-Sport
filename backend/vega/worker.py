@@ -2995,7 +2995,9 @@ def read_source(argv):
 
     if len(argv) != 2 or argv[0] != "--read-source":
         return {"status": "error"}
-    name, _, scope = argv[1].partition(":")
+    name, separator, scope = argv[1].partition(":")
+    if separator and not scope:
+        return {"status": "error", "code": "UNKNOWN_SOURCE"}
     adapter = sources.adapters().get(name)
     known = adapter.scopes(_now()) if adapter else {}
     asked = [scope] if scope else list(known)

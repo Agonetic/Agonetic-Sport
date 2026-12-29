@@ -374,7 +374,7 @@ class SourceIdentityTest(unittest.TestCase):
         x = self.db.execute
         x("DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
         self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
-        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega", "--migrate"), ("vega", "open_matchday")):
+        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega:",), ("vega", "--migrate"), ("vega", "open_matchday")):
             with self.subTest(args=args):
                 rc, said, getter = run(*args)
                 self.assertEqual((rc, said["status"]), (1, "error"))

@@ -7,8 +7,8 @@ import { compile, defaultI18nStub, React, renderToStaticMarkup } from "./support
 globalThis.React = React;
 const text = (key, vars) => (vars?.count === undefined ? key : `${vars.count} ${key}`);
 
-async function count(features, { level, match = null, weekly = null }) {
-  const { PlanCount } = await compile("components/PlanGate.jsx", {
+async function draw(name, props, { level, match = null, weekly = null, tl = text }) {
+  const parts = await compile("components/PlanGate.jsx", {
     "next/link": { __esModule: true, default: (props) => React.createElement("a", props) },
     "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
     "../hooks/useAccess.js": {
@@ -16,7 +16,7 @@ async function count(features, { level, match = null, weekly = null }) {
       useWeekly: () => (weekly ? { match: weekly } : null), usePlayedPlan: () => null,
     },
     "../i18n/I18nProvider.jsx": defaultI18nStub,
-    "../i18n/tools.js": { useTools: () => ({ ready: true, tl: text }) },
+    "../i18n/tools.js": { useTools: () => ({ ready: tl === text, tl }) },
     "../services/account-links.js": { signInHref: () => "/connexion" },
     "../services/account-state.js": { openWeeklyMatch: () => {}, refreshLevel: () => {} },
     "../services/plan-access.js": plans,
@@ -24,8 +24,9 @@ async function count(features, { level, match = null, weekly = null }) {
     "../services/resources.js": { download: () => {} },
     "./UI.jsx": { Missing: () => null, Skeleton: () => null },
   });
-  return renderToStaticMarkup(React.createElement(PlanCount, { features })).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  return renderToStaticMarkup(React.createElement(parts[name], props)).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 }
+const count = (features, state) => draw("PlanCount", { features }, state);
 
 test("P19 a page says what it gives free and what each plan adds, and stops once all is open", async () => {
   const page = [null, undefined, "playerStats", "playerDepth", "fit"];
@@ -37,4 +38,12 @@ test("P19 a page says what it gives free and what each plan adds, and stops once
   // The page of the match a free account opened this week has nothing locked.
   assert.equal(await count([null, "matchAnalysis"], { level: 1, match: "m_a", weekly: "m_a" }), "");
   assert.notEqual(await count([null, "matchAnalysis"], { level: 1, match: "m_a", weekly: "m_b" }), "");
+});
+
+test("P20 while the locks' sentences are on their way, a page repeats no link and writes no lone separator", async () => {
+  const late = { level: 0, match: "m_a", tl: () => "" };
+  const lock = await draw("PlanLock", { feature: "matchAnalysis", title: "T", says: "turns" }, late);
+  assert.equal(lock.split("Se connecter").length, 2, lock);
+  assert.match(await draw("PlanLock", { feature: "matchAnalysis", title: "T", says: "turns" }, { level: 0, match: "m_a" }), /lock\.weeklyJoin/);
+  assert.match(await count([null, "matchAnalysis"], late), /^\|1 /);
 });

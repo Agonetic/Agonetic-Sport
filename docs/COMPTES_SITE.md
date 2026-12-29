@@ -440,6 +440,7 @@ first, then the API; until the API does, those parts are hidden, not refused.
 | P17 | The pass of a free account reads another match. | Its `mat` claim names one: what is under `/api/matches/{id}/`, below Pro, at the edge as on the site. |
 | P18 | A public read asks for a pass, and splits the cache. | Only the read with `depth` is reserved. |
 | P19 | A page hides that some of it is paid, or tells a subscriber again. | One line under the tabs counts those that are free and those of each plan; nothing once all is open. |
+| P20 | A lock shows before its sentences have come. | One « Se connecter », and no lone separator in the count: a missing sentence keeps its line, empty. |
 | R11, R12 | A list the site keeps (« Pépites », « Styles de jeu ») goes to a lower plan. | 401 or 403 and no row; read with the pass of who asks. Missing: 404. Out of reach: 503. |
 
 **The match of the week.** `POST /account/match` writes the choice (`account.weekly_matches`, one row an account) and gives a pass that names it.

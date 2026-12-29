@@ -187,7 +187,10 @@ export const prevision_match = {
   input: z.strictObject({ match: matchId }),
   async run({ match: id }, { read }) {
     const [{ data: m }, body] = await Promise.all([read(`/api/matches/${id}`), optional(read("/api/forecasts/match", { match: id }))]);
-    const forecast = body?.lineups?.forecast ?? body?.forecast;
+    // A lineup update is one publication, matching matchForecastReading on the site.
+    const update = body?.lineups;
+    const revised = update?.home && update?.away ? update.forecast : null;
+    const forecast = revised ?? body?.forecast;
     const grid = forecast?.grid ?? [];
     const exact = [], groups = [];
     for (const [home, row] of grid.entries()) {
@@ -208,7 +211,7 @@ export const prevision_match = {
       score_le_plus_probable: forecast?.score?.join("-"),
       scores_probables: ordered(exact).slice(0, 5),
       scores_groupes: ordered(groups),
-      compositions_confirmees: body?.lineups?.forecast ? true : null,
+      compositions_confirmees: revised ? true : null,
       remarque: forecast ? (m.status === "finished" ? "Prévision faite avant le match." : null) : "Pas de prévision d'Agonetic pour ce match.",
       modele: body?.model?.version,
       page: pages.match(id),

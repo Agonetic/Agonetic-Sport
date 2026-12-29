@@ -86,9 +86,10 @@ export default function AssistantChat({ copy }) {
   const isRunning = Boolean(turns.at(-1)?.running);
 
   useEffect(() => {
-    // The example chosen before signing in: in the field, asked by whoever reads it (never on its own).
+    // Keep words typed into the server-rendered field. A suggested question only fills an empty field.
     setText(
-      new URLSearchParams(location.search).get("q")?.slice(0, QUESTION_MAX) ??
+      field.current?.value ||
+        new URLSearchParams(location.search).get("q")?.slice(0, QUESTION_MAX) ||
         "",
     );
     refreshSession().then(({ status }) => {

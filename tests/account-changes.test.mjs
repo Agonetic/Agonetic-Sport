@@ -271,9 +271,13 @@ function stores(start) {
 
 // A real mounted bookmark and provider, the browser's preference stores and the account proxy.
 // Only the wire and the passing of the debounce delay are under test control.
-async function bookmarks(t, count) {
+async function bookmarks(t, count, { firstSignIn = false } = {}) {
   const page = await mount(t), start = withPlayers(...players(0, count)), account = accountApi(start);
   const local = window.localStorage = stores(start), wire = browser(account);
+  if (firstSignIn) {
+    local.removeItem(MERGED_KEY);
+    local.setItem(researchStorage.RESEARCH_KEY, JSON.stringify(fromContract(withPlayers(player(9000))).research));
+  }
   let star, research, sync, alarm;
   const empty = { __esModule: true, default: () => null };
   const load = tree({
@@ -431,4 +435,11 @@ test("C13 an upstream throttle without JSON protects even a sign-out flush", asy
   assert.equal((await one.adapter.flush(next)).ok, true);
   assert.deepEqual(one.wire.sent.map((s) => s.type), [CHANGES_TYPE, CHANGES_TYPE]);
   assert.deepEqual(validateContract(account.document), next);
+});
+
+test("C14 a first sign-in cannot silently lose a local star in an already full account", async (t) => {
+  const page = await bookmarks(t, 5000, { firstSignIn: true });
+  assert.equal(page.selected(), false);
+  assert.match(page.message(), /liste.*(pleine|complète)/i);
+  assert.deepEqual(validateContract(page.account.document), page.read());
 });

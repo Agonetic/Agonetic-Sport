@@ -452,6 +452,11 @@ Resources:
           ['api/teams/*/passing', 2],
           ['api/teams/*/similar', 2],
           ['api/teams/*/substitutions', 2],
+          ['api/forecasts/match', 2, ['depth']],
+          ['api/forecasts/season', 2, ['depth']],
+          ['api/read/club', 2, ['depth']],
+          ['api/read/player', 2, ['depth']],
+          ['api/read/players', 2, ['depth']],
           ['api/forecasts/signing', 3],
           ['api/forecasts/swap', 3]
         ];

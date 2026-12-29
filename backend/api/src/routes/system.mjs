@@ -63,6 +63,8 @@ export const CAPABILITIES = {
   playerCohortFilters: true, // /api/read/players: minTotalMinutes, teams (GH #394)
   playerScoreMin: true, // /api/read/players: smin (GH #441)
   liveForecastRates: true, // manifest.inplayModel + fixture/home rates for client-side live win probabilities (GH #399)
+  // depth=full on /api/read/players, /player and /club, /api/forecasts/match and /season: what a plan opens is given with it alone.
+  depth: true,
   boundedArchive: true,
   compactReads: COMPACT_READS,
 };

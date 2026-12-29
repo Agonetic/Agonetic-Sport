@@ -21,17 +21,18 @@
  * of each season.
  *
  * GET /api/forecasts/match?match= — the forecast of a match still to play (vega/forecast.py,
- * from the two Elo strengths): win, draw, loss, expected goals and the likeliest score; and,
- * once both clubs have confirmed their eleven, `lineups`: the same forecast read with them. Each forecast carries
+ * from the two Elo strengths): win, draw and loss; and, once both clubs have confirmed their eleven, `lineups`: the same
+ * forecast read with them. `depth=full` (reserved, fullDepth) adds the expected goals, the likeliest score and
  * `grid`, its 6 × 6 shares of scores (0 to 5+ goals a side) from the fitted model's Dixon-Coles law (FAILURE_MODES § 81.1).
  * GET /api/forecasts/live?match= — a finished or running match minute by minute: win, draw
  * and loss from the forecast (the one that read the line-ups when there is one), the score,
  * the clock and the dismissals (vega/inplay.py). ?matches= takes 2–16 comma-separated ids for a day,
  * returning the same curve under each id in `matches`, null where the individual read would give a 404.
  * GET /api/forecasts/season?competition=&season= — a league replayed to its end: each
- * club's points now and projected, the share of the replays it finishes at each place, and
+ * club's points now and projected, `place`, where it finishes most often, and
  * `next`, its coming league matches (the opponents' mean strength, the points forecast).
- * A UEFA cup of the league-phase format (122) gives each club `stages` too: its share of the
+ * `depth=full` (reserved, fullDepth) adds the share of the replays it finishes at each place (`places`).
+ * A UEFA cup of the league-phase format (122) gives each club `stages` there too: its share of the
  * replays finishing the league phase in the first eight (top8), 9th to 24th (playoff) or below
  * (out), then reaching the round of 16, the quarter-finals, the semi-finals, the final, and
  * winning (r16, qf, sf, final, win); `format` is "league-phase".
@@ -328,9 +329,19 @@ async function leagueLevels(read, params) {
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/, LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
+/**
+ * An answer in two depths (docs/COMPTES_SITE.md section 15). Without `depth` it is the public one; `depth=full` adds what
+ * a plan opens, and the gate refuses the parameter without that plan (dashboard/shared/plan-access.js, `query`).
+ */
+export function fullDepth(params) {
+  const depth = params.get("depth");
+  if (depth !== null && depth !== "full") reject(400, "Paramètre invalide.");
+  return depth === "full";
+}
+
 async function matchForecast(read, params) {
-  validateParams(params, ["match"]);
-  const id = params.get("match");
+  validateParams(params, ["match", "depth"]);
+  const id = params.get("match"), full = fullDepth(params);
   if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
   // The rho the forecast's grid of scores was drawn with (FAILURE_MODES § 81.1): the forecast's own terms (231, § 92.3:
   // a hybrid forecast's is the Attack/Defense fit's, not the model's), else the model the forecast names; no grid
@@ -349,7 +360,9 @@ async function matchForecast(read, params) {
   const rho = Number.isFinite(r.terms_rho) ? r.terms_rho : r.model_rho;
   const grid = (f) => Number.isFinite(rho) && f.home_goals > 0 && f.away_goals > 0
     ? { grid: scoreGrid(f.home_goals, f.away_goals, rho).map((row) => row.map((v) => round(v, 4))) } : {};
-  const shares = (f) => ({ home: round(f.home_win, 4), draw: round(f.draw, 4), away: round(f.away_win, 4),
+  // Public: the three chances. The goals expected, from which the scores follow, go with the scores.
+  const shares = (f) => ({ home: round(f.home_win, 4), draw: round(f.draw, 4), away: round(f.away_win, 4), ...(full ? scores(f) : {}) });
+  const scores = (f) => ({
     homeGoals: round(f.home_goals, 2), awayGoals: round(f.away_goals, 2), score: [f.likely_home, f.likely_away], ...grid(f) });
   const side = (deviation, shift) => ({ deviation: round(deviation, 2), elo: round(shift, 1) });
   return {
@@ -843,8 +856,15 @@ export function cupStages(rows) {
   return out;
 }
 
+/** The place a club ends at most often, 1 for the first; null when none was drawn (a cup). */
+export function likeliestPlace(shares) {
+  const best = Math.max(0, ...shares);
+  return best > 0 ? shares.indexOf(best) + 1 : null;
+}
+
 async function seasonProjection(read, params) {
-  validateParams(params, ["competition", "season"]);
+  validateParams(params, ["competition", "season", "depth"]);
+  const full = fullDepth(params);
   const competition = params.get("competition"), season = params.get("season");
   if (!LEAGUE.test(competition || "") || !/^\d{4}\/\d{4}$/.test(season || "")) reject(400, "Paramètre invalide.");
   // Batched into one SQL snapshot (PERF-API-3: 7-8 serial/parallel queries -> 1).
@@ -910,8 +930,9 @@ async function seasonProjection(read, params) {
     competition, season,
     model: { version: teams[0].model_version, fittedAt: iso(teams[0].fitted_at), replays: teams[0].simulations },
     teams: teams.map((team) => ({ id: team.team_id, name: team.name, imageUrl: team.image_url ?? null, played: team.played, points: team.points,
-      projectedPoints: round(team.projected_points, 1), places: shares.get(team.team_key), next: next.get(team.team_key) ?? null,
-      ...(stages.size ? { stages: stages.get(team.team_key) ?? cupStages([{ team_key: team.team_key }]).get(team.team_key) } : {}),
+      projectedPoints: round(team.projected_points, 1), place: likeliestPlace(shares.get(team.team_key)), next: next.get(team.team_key) ?? null,
+      ...(full ? { places: shares.get(team.team_key) } : {}),
+      ...(full && stages.size ? { stages: stages.get(team.team_key) ?? cupStages([{ team_key: team.team_key }]).get(team.team_key) } : {}),
       ...(format === "knockout" ? { elo: levels.get(team.team_key) ?? null, opponent: opponents.get(team.team_key) ?? null } : {}),
       ...(format === "nations" ? { elo: levels.get(team.team_key) ?? null, group: groups.get(team.team_key) ?? null } : {}) })),
     // A UEFA cup of the league-phase format: its league phase, then its bracket (122); a domestic

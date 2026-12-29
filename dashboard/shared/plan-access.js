@@ -11,7 +11,8 @@
  * `analysis`: worked out on the site's server from public facts and answered to the plan alone
  *   (frontend/src/server/reserved-analyses.js): neither its method nor its result reaches another browser.
  * `exports`: the same server makes the file and refuses it without the plan; the table on screen is free.
- * `query`: the read belongs to the feature only when one of these parameters is present.
+ * `query`: the read belongs to the feature only when one of these parameters is present. `depth`: the same read is public
+ *   without it, on the main figures alone, and the read API gives the rest with `depth=full` (docs/COMPTES_SITE.md section 15).
  */
 export const LEVELS = { free: 1, plus: 2, pro: 3 };
 
@@ -20,6 +21,24 @@ export const FEATURES = {
     level: 2,
     // And what is under it: actions, network, players. The summary's three figures are /territory.
     reads: ["/api/matches/*/advanced"],
+  },
+  // The exact scores and the goals expected of a match to come; its three chances are public.
+  matchScores: {
+    level: 2,
+    reads: ["/api/forecasts/match"],
+    query: ["depth"],
+  },
+  // A club's chances of finishing at each place, or of reaching each round; its likeliest place is public.
+  finalPlaces: {
+    level: 2,
+    reads: ["/api/forecasts/season"],
+    query: ["depth"],
+  },
+  // Every figure of a player, a period and a context; the main ones of his whole season are public (core-stats.js).
+  playerStats: {
+    level: 2,
+    reads: ["/api/read/players", "/api/read/player", "/api/read/club"],
+    query: ["depth"],
   },
   playerDepth: {
     level: 2,

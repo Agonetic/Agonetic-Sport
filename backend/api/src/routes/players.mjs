@@ -25,7 +25,8 @@
 import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { namedPlayers } from "../full-names.mjs";
-import { everyScoreJoinSql, playerScoreJoinSql } from "./rankings.mjs";
+import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
+import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import {
   EDITIONS_SQL,
   bindValue,
@@ -108,12 +109,24 @@ export const WHOLE_PAGE = 3000;
 
 const TEAM_ID = /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/;
 
+/**
+ * Without its depth a list is every player's whole season on the figures of core-stats.js: no period, no context, and no
+ * order that would give away a figure left out.
+ */
+export function refuseReserved(params) {
+  const asked = (name) => params.get(name) || "";
+  if (["from", "to", "stats"].some(asked) || ["role", "venue", "result"].some((name) => (asked(name) || "all") !== "all")
+      || (metricKeys.includes(asked("sort")) && !isCoreStat(asked("sort"))))
+    reject(400, "Filtre réservé.");
+}
+
 export function parsePlayerRead(params) {
   validateParams(params, [
     "season", "league", "leagues", "generation", "q", "minutes", "minTotalMinutes", "teams", "pos", "role", "venue", "result",
     "gmin", "smin", "from", "to", "stats", "match", "basis", "sort", "direction", "ranking", "page", "limit", "whole", "group",
-    "detail", "v",
+    "detail", "v", "depth",
   ]);
+  const full = fullDepth(params);
   const detail = params.get("detail");
   if (detail !== null && detail !== "profile") reject(400, "Détail invalide.");
   // A selection of profiles or a versioned directory read is fenced by its own version (`v`),
@@ -158,6 +171,7 @@ export function parsePlayerRead(params) {
     ...page,
     whole: Boolean(whole),
     profiles: Boolean(detail),
+    full,
     pin,
     q,
     positions,
@@ -1511,6 +1525,13 @@ function playerProfile(row) {
   };
 }
 
+/** A record as anyone reads it: the figures of core-stats.js, and nothing in the place of the others. */
+export function coreRecord(record) {
+  const { stats, ratios } = record.profile;
+  const kept = Object.fromEntries(Object.entries(record).filter(([key]) => !metricKeys.includes(key) || isCoreStat(key)));
+  return { ...kept, profile: { ...record.profile, ratios, stats: Object.fromEntries(Object.entries(stats).filter(([key]) => key === "finishing" || isCoreStat(key))) } };
+}
+
 /** The record of a player of a list: his profile, and his values on the asked basis. */
 export function playerReadRecord(parts) {
   const row = playerRow(parts),
@@ -1550,8 +1571,9 @@ export function playerProfileRecord(parts) {
 // away that nothing reads (`identity` and `latest` whole, December 2026) keep the version: an
 // older copy with them is still right, and a new version would refuse (409) the next pages of
 // a selection being read during a Deploy.
-const PROFILE_SHAPE = "profile-3"; // 2: fouls, fouls suffered and balls lost (116); 3: the finishing gap's own support (128)
-const DIR_SHAPE = "players-dir-4"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG
+// The one exception: figures that a plan opens left the answer anyone reads (coreRecord), so an older copy is no longer right.
+const PROFILE_SHAPE = "profile-4"; // 2: fouls, fouls suffered and balls lost (116); 3: the finishing gap's own support (128); 4: coreRecord
+const DIR_SHAPE = "players-dir-5"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord
 const DAY = 86_400_000;
 
 // A daily power run can change grades without changing edition versions or
@@ -1659,6 +1681,7 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
     if (path !== "/api/read/players") return null;
     if (!["GET", "HEAD"].includes(req.method)) reject(405, "Méthode non autorisée.");
     const filters = parsePlayerRead(params);
+    if (!filters.full) refuseReserved(params);
     const now = clock();
     const ttl = Math.max(filters.profiles ? 300 : 0, seasonTtl(filters.scope.season, now));
     const versioned = versionParam(params);
@@ -1692,7 +1715,8 @@ export function createPlayerReadRoute(read, { clock = Date.now } = {}) {
       if (gate.unchanged) return gate.unchanged;
     }
     const total = Number(snapshot?.total || 0);
-    const players = (snapshot?.players || []).map(filters.profiles ? playerProfileRecord : playerReadRecord);
+    const every = (snapshot?.players || []).map(filters.profiles ? playerProfileRecord : playerReadRecord);
+    const players = filters.full ? every : every.map(coreRecord);
     // Each player's Score Agonetic of the season (api.player_levels first, fallback to api.power_players, PERF-API-3).
     if (!filters.profiles) {
       const power = new Map(

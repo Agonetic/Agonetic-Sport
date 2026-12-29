@@ -37,7 +37,7 @@ COPY backend/sql sql
 # account is on (vega/migrate.py ACCOUNT_SQL, backend/account/DEPLOYMENT.md section 4).
 COPY backend/account/sql account/sql
 # PannaData's tables (backend/panna/sql), applied by the migrate task once SSM /vega/v2/panna-deploy is on
-# (vega/migrate.py PANNA_SQL). Nothing else of the loader: it runs outside AWS (backend/panna/README.md).
+# (vega/migrate.py PANNA_SQL). The loader itself left on 27 December 2026 (backend/panna/README.md).
 COPY backend/panna/sql panna/sql
 # The archive import: its builders, the honours collector and the edition script, with the
 # site's shared/archive.js.

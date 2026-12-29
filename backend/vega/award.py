@@ -20,6 +20,7 @@ whose editions changed after their race; stale() the years whose race is missing
 """
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import date
 from hashlib import sha256
 from math import exp, log, sqrt
@@ -1564,25 +1565,46 @@ def with_shootouts(conn, editions, competitions, rows):
     then (3) the residual REVIEWED_SHOOTOUTS list. Nothing is written to match rows."""
     finals = [(r[13], r[0], r[2], r[3], r[1], r[5], r[6], r[7], r[8]) for r in rows
               if r[4] and (r[9] is None or r[10] is None) and reached_round(None if editions[r[0]][3] else r[11], r[12]) == "final"]
+    failures = []
+
+    def lookup(query, params):
+        # A failed SELECT aborts its transaction. A savepoint leaves the other
+        # independent sources readable, including inside the ranking transaction.
+        try:
+            with conn.transaction() if hasattr(conn, "transaction") else nullcontext():
+                return conn.execute(query, params).fetchall()
+        except (OSError, RuntimeError, getattr(conn, "Error", RuntimeError)) as error:
+            failures.append(error)
+            return []
+
     lent = {}
     if finals:
-        try:
-            for mid, hp, ap in conn.execute(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}).fetchall():
-                if hp is not None and ap is not None and hp != ap:
-                    lent[mid] = (int(hp), int(ap))
-        except Exception:
-            pass
+        for mid, hp, ap in lookup(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}):
+            if hp is not None and ap is not None and hp != ap:
+                lent[mid] = (int(hp), int(ap))
         need_copy = [f for f in finals if f[0] not in lent]
         if need_copy:
-            copies = conn.execute(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
+            copies = lookup(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
                                            "homes": [f[2] for f in need_copy], "aways": [f[3] for f in need_copy],
-                                           "days": [f[4] for f in need_copy]}).fetchall()
+                                           "days": [f[4] for f in need_copy]})
             lent.update(lent_shootouts(need_copy, copies, competitions))
         rest = [f for f in finals if f[0] not in lent]
         if rest and REVIEWED_SHOOTOUTS:
-            keys = {m: (key, h, a) for m, key, h, a in conn.execute(LISTED, {"ids": [f[0] for f in rest], "keys": sorted(REVIEWED_SHOOTOUTS)}).fetchall()}
+            keys = {m: (key, h, a) for m, key, h, a in lookup(LISTED, {"ids": [f[0] for f in rest], "keys": sorted(REVIEWED_SHOOTOUTS)})}
             lent.update(listed_shootouts(rest, keys, competitions))
-    return [(*r[:9], *lent[r[13]], *r[11:13]) if r[13] in lent else tuple(r[:13]) for r in rows]
+    result = [(*r[:9], *lent[r[13]], *r[11:13]) if r[13] in lent else tuple(r[:13]) for r in rows]
+    if failures:
+        # Only a final whose winner still depends on the missing evidence
+        # blocks publication. Use the same rule for a single and a two-leg final.
+        ties = defaultdict(list)
+        unresolved = {(edition, frozenset((home, away))) for mid, edition, home, away, *_ in finals if mid not in lent}
+        for row in result:
+            key = row[0], frozenset(row[2:4])
+            if key in unresolved:
+                ties[key].append(row)
+        if any(reason == "no_winner" for tie in ties.values() for _, reason in _reached(editions, tie).values()):
+            raise RuntimeError("Incomplete shootout evidence") from failures[0]
+    return result
 
 
 def _reached(editions, knockouts):

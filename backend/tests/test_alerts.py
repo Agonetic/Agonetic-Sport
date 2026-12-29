@@ -455,18 +455,22 @@ class AlertsTest(unittest.TestCase):
 
     @required(shutil.which("bash"), "bash")
     def test_the_deploy_gives_each_address_its_parameter(self):
-        fragment = one(r"(\n# --- Alerts \(alerts\.yaml.*?# --- end of alerts ---\n)", DEPLOY, "alerts step of deploy.sh")
+        # Address discovery now happens before the first deployment step.
+        # Run the actual read helper and both alert stacks with only AWS stubbed.
+        helper = one(r"(^call\(\) \{.*?^\}\n)", DEPLOY, "AWS read helper")
+        preflight = one(r"(\n# --- Alerts \(alerts\.yaml.*?\nfi\n)fi\n# A partial run", DEPLOY, "alert preflight")
+        stacks = one(r"(\n# After the read API stack,.*?# --- end of alerts ---\n)", DEPLOY, "alerts step of deploy.sh")
 
-        def run(value, actions=""):
+        def run(value, actions="", missing=False):
             script = (
                 "set -euo pipefail\n"
-                'aws() { printf "%s\\n" "$FAKE_VALUE"; }\n'
+                'aws() { if [ "$MISSING" ]; then echo "An error occurred (ParameterNotFound)" >&2; return 1; fi; printf "%s\\n" "$FAKE_VALUE"; }\n'
                 'stack() { echo "stack $*"; }\n'
                 # Each step writes the Deploy's state again first (GH157); its own tests are test_deploy_flow's.
                 "hold_state() { :; }\n"
                 "output() { echo E2NNDNWK491L8W; }\n"
-                "COUNT=1; BACKFILL=1; media=https://d111111abcdef8.cloudfront.net\n" + fragment)
-            env = {"PATH": "/usr/bin:/bin", "FAKE_VALUE": value}
+                "COUNT=1; BACKFILL=1; media=https://d111111abcdef8.cloudfront.net\n" + helper + preflight + stacks)
+            env = {"PATH": "/usr/bin:/bin", "FAKE_VALUE": value, "MISSING": "1" if missing else ""}
             if actions:
                 env["GITHUB_ACTIONS"] = actions
             done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
@@ -482,7 +486,7 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(overrides(run("a@example.org,b@example.net")), [("a@example.org", "b@example.net")] * 2)
         self.assertEqual(overrides(run(" a@example.org , b@example.net ")), [("a@example.org", "b@example.net")] * 2)
         self.assertEqual(overrides(run("a@example.org,")), [("a@example.org", "")] * 2)
-        out = run("None")
+        out = run("", missing=True)
         self.assertEqual(overrides(out), [("", "")] * 2)
         self.assertIn("no SSM parameter /vega/v2/alert-email", out)
         out = run("a@example.org,b@example.net,c@example.com")

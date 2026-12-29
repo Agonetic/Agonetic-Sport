@@ -114,6 +114,34 @@ class ShotTrajectoryPasses(unittest.TestCase):
         self.assertEqual(self.whole_at(), [])
         self.assertEqual(self.refresh(), (30, 0))  # the model's own values are back
 
+    def test_a_standard_pass_restores_every_shot_after_a_study_then_resumes_incremental_work(self):
+        from vega.postshot_xgot import FROZEN_COEFFICIENTS_V1, MODEL_VERSION
+
+        self.assertEqual(self.refresh(), (30, 0))
+        original = self.db.execute(KEPT).fetchall()
+        study = {**FROZEN_COEFFICIENTS_V1, "intercept": 0.5}
+        self.assertEqual(self.refresh(coefficients=study), (30, 0))
+        self.assertNotEqual(original, self.db.execute(KEPT).fetchall())
+        with self.subTest("study is not labelled as the published model"):
+            self.assertEqual(self.db.execute("SELECT count(*) FROM agg.shot_trajectories WHERE model_version = %s",
+                                             (MODEL_VERSION,)).fetchone()[0], 0)
+        with self.subTest("prior season marker invalidated"):
+            self.assertEqual(self.whole_at(), [])
+        self.assertEqual(self.refresh(), (30, 0))
+        self.assertEqual(original, self.db.execute(KEPT).fetchall())
+        self.turn(1)
+        self.assertEqual(self.refresh(), (0, 0))
+
+    def test_failed_study_keeps_both_the_standard_predictions_and_the_marker(self):
+        import psycopg
+        from vega.postshot_xgot import FROZEN_COEFFICIENTS_V1
+
+        self.refresh()
+        before = self.whole_at(), self.db.execute(KEPT).fetchall()
+        with mock.patch("vega.postshot_xgot.PRUNE_SEASON_ORPHAN_TRAJECTORIES_SQL", "SELECT 1 / 0, %(sid)s::integer"), self.assertRaises(psycopg.Error):
+            self.refresh(coefficients={**FROZEN_COEFFICIENTS_V1, "intercept": 0.5})
+        self.assertEqual((self.whole_at(), self.db.execute(KEPT).fetchall()), before)
+
     def test_ST7_a_pass_that_fails_leaves_no_date(self):
         import psycopg
 

@@ -171,6 +171,87 @@ class ScorePaceTest(unittest.TestCase):
         ad._sync_quota_headers({"remaining": 70000, "limit": 75000, "reset_seconds": 3600}, self.now)
         self.assertFaster(self.round(ad))
 
+    def test_a_restart_one_second_after_the_last_admission_cannot_speed_up_again(self):
+        for close in (True, False):
+            with self.subTest(clean=close):
+                self.now = SATURDAY
+                store = MemoryStore()
+                store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+                active = self.adapter(25, store=store)
+                self.assertFaster(self.round(active))
+                self.assertTrue(active._admit_call("m_000001", self.now))
+                self.assertUsual(self.round(active), "daily_ceiling")
+                if close:
+                    active.close()
+                self.now += timedelta(seconds=1)
+                restarted = self.adapter(25, store=store)
+                self.assertUsual(self.round(restarted), "daily_ceiling")
+                self.assertEqual(store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
+                self.now = (self.now + timedelta(days=1)).replace(hour=0, minute=0, second=2)
+                self.assertFaster(self.round(restarted))
+
+    def test_a_failed_counter_refresh_never_reuses_yesterdays_permission(self):
+        active = self.adapter(25)
+        self.assertFaster(self.round(active))
+        with patch.object(self.store, "add_day_calls", side_effect=ConnectionError("offline")):
+            self.now += timedelta(seconds=61)
+            self.assertUsual(self.round(active), "count_unread")
+            self.now += timedelta(seconds=1)
+            self.assertUsual(self.round(active), "count_unread")
+        self.now += timedelta(seconds=60)
+        self.assertFaster(self.round(active))
+
+    def test_failed_debit_then_restart_does_not_restore_the_last_accelerated_poll(self):
+        self.store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+        requested = []
+
+        def answer(url, *args, **kwargs):
+            requested.append(url)
+            return 500, {}, b"{}"
+
+        client = PitchClient("pk_test_123456", interval=0, retries=0, transport=answer)
+        active = self.adapter(25, client=client)
+        self.assertFaster(self.round(active))
+        with patch.object(self.store, "add_day_calls", side_effect=ConnectionError("offline")):
+            active.poll_batch([unopened()], self.now)
+            self.assertEqual(len(requested), 1)
+            self.assertUsual(self.round(active))
+        # No flush, shutdown or minute boundary before the next task takes over.
+        self.now += timedelta(seconds=1)
+        self.assertUsual(self.round(self.adapter(25)), "daily_ceiling")
+        self.assertEqual(self.store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
+
+    def test_two_tasks_reading_the_same_balance_cannot_both_use_the_last_accelerated_poll(self):
+        self.store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+        first, second = self.adapter(25), self.adapter(25)
+        first.drain_inflight()
+        second.drain_inflight()
+        self.assertFaster(self.round(first))
+        self.assertUsual(self.round(second), "daily_ceiling")
+
+    def test_failed_reservation_keeps_ordinary_reads_and_accounts_for_the_attempt(self):
+        self.store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+        attempted = []
+        client = PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *a, **k: attempted.append(1) or (500, {}, b"{}"))
+        active = self.adapter(25, client=client)
+        active.drain_inflight()  # Successful counter read, but the next reservation will fail.
+        with patch.object(self.store, "add_day_calls", side_effect=ConnectionError("offline")):
+            self.assertUsual(self.round(active), "count_unread")
+            active.poll_batch([unopened()], self.now)
+            self.assertEqual(attempted, [1])
+            self.assertUsual(self.round(active))
+            self.assertTrue(any("spare_count_error" in line for line in self.logs))
+        self.now += timedelta(seconds=61)
+        self.assertUsual(self.round(active), "daily_ceiling")
+        self.assertGreaterEqual(self.store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
+
+    def test_stream_and_poll_debits_are_durable_before_the_next_round(self):
+        active = self.adapter(25)
+        self.assertFaster(self.round(active))
+        for poll in (True, False):
+            self.assertTrue(active._admit_call("m_000001", self.now, poll=poll))
+        self.assertGreaterEqual(self.store.get_state(DAY_ROW)["day_calls"], 2)
+
     def test_past_the_days_calls_the_usual_cadences_until_midnight_whatever_the_task(self):
         self.store.add_day_calls("2026-12-26", adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
         ad = self.adapter(50)

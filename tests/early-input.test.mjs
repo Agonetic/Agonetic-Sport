@@ -22,26 +22,44 @@ const take = (one, told) => {
   one.addEventListener("input", () => { if (one.value !== last) { last = one.value; told.push(one.value); } });
 };
 
-test("EI-1 letters typed before the code: React's own start erases them no more, and it is told of them once", async () => {
-  const p = page([]), told = [], one = field(p);
-  const Search = () => { const [text, setText] = React.useState(""), [, again] = React.useState(0); React.useEffect(() => again(1), []); return h("input", { type: "search", "aria-label": "Search", value: text, onChange: (event) => { told.push(event.target.value); setText(event.target.value); } }); };
-  type(p, one, "m"); type(p, one, "mb");
-  p.pass(1000);
-  const react = await p.start(h(Search));
-  try {
-    assert.deepEqual(react.errors, []);
-    assert.deepEqual([one.value, told], ["mb", []], "React draws its empty field again as it starts");
-    p.pass(60);
-    await new Promise((good) => setTimeout(good, 20));
-    assert.deepEqual([one.value, told, p.waiting()], ["mb", ["mb"], 0]);
-    type(p, one, "mba");
-    await new Promise((good) => setTimeout(good, 20));
-    p.pass(60_000);
-    assert.deepEqual([one.value, told], ["mba", ["mb", "mba"]], "a letter typed on a live field is the field's alone");
-    one.value = "";
-    assert.equal(one.value, "", "what the page writes afterwards is written");
-  } finally { await react.end(); }
-});
+for (const delayed of [false, true]) {
+  test("EI-1 React hears the whole search once when it attaches " + (delayed ? "after the first replay" : "before replay"), { timeout: 5000 }, async () => {
+    const p = page([]), told = [], one = field(p);
+    let release, committed, suspended = delayed;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const ready = new Promise((resolve) => { committed = resolve; });
+    function Search() {
+      if (suspended) throw gate;
+      const [text, setText] = React.useState(""), [drawn, again] = React.useState(false);
+      React.useEffect(() => { if (drawn) committed(); else again(true); }, [drawn]);
+      return h("input", { type: "search", "aria-label": "Search", value: text,
+        onChange: (event) => { told.push(event.target.value); setText(event.target.value); } });
+    }
+    type(p, one, "m"); type(p, one, "mb");
+    p.pass(1000);
+    const react = await p.start(h(Search));
+    try {
+      if (!delayed) await ready;
+      assert.deepEqual([one.value, told], ["mb", []], "React cannot erase typing on its first draw");
+      p.pass(60);
+      if (delayed) {
+        assert.deepEqual([one.value, told, p.waiting()], ["mb", [], 1]);
+        suspended = false;
+        release();
+        await ready;
+      }
+      // React is attached now. Only the fixture clock can fire another pending replay.
+      for (let turn = 0; turn < 3 && p.waiting(); turn++) p.pass(60);
+      assert.deepEqual([one.value, told, p.waiting()], ["mb", ["mb"], 0]);
+      type(p, one, "mba");
+      p.pass(60_000);
+      assert.deepEqual([one.value, told], ["mba", ["mb", "mba"]], "a live field keeps handling new letters");
+      assert.deepEqual(react.errors, []);
+      one.value = "";
+      assert.equal(one.value, "", "the page can still write afterwards");
+    } finally { await react.end(); }
+  });
+}
 
 test("EI-1 nothing is written in the field while a word is being typed: a keyboard may hold it", () => {
   const p = page([]), told = [], one = field(p);

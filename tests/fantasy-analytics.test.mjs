@@ -369,3 +369,35 @@ test("the market tells two namesakes apart between the two Manchester clubs", ()
   assert.equal(found("E. Anderson", "Nottingham Forest"), "Elliot Anderson");
   assert.equal(found("M. Anderson", "Fulham"), "Mikael Anderson");
 });
+
+test("#5 no fixture or missing observations withhold only unverified Fantasy points", () => {
+  const name = "Player", team = "t_a";
+  const player = { name, vegaPlayerId: "p_1", vegaTeamId: team, position: "M", isCaptain: true };
+  const finished = fixture("m_1", "1", "2026-12-20T20:00:00Z", "a", "b", 0, 0);
+  const score = (fx, played, extra) => estimateLiveFantasyFromVega({
+    providerId: "biwenger", squad: { players: [player, ...(extra ? [extra] : [])] },
+    clubFixtures: new Map([[team, fx]]), played: { m_1: played },
+  });
+  const missing = score(null);
+  assert.deepEqual([missing.liveTotal, missing.captainPoints, missing.yetToPlayCount, missing.players[0].fixtureState],
+    [null, null, 0, "unknown"]);
+  for (const observed of [undefined, { events: [], players: new Map([["p_1", { minutes: null, assists: 1 }]]) }]) {
+    const result = score(finished, observed);
+    assert.deepEqual([result.players[0].livePoints, result.players[0].minutes, result.liveTotal], [null, null, null]);
+  }
+  const known = score(finished, { events: [], players: new Map([["p_1", { minutes: 0, assists: 0 }]]) },
+    { ...player, vegaPlayerId: "p_2", isCaptain: false, isBench: true });
+  assert.deepEqual([known.players[0].minutes, known.players[0].livePoints, known.liveTotal, known.benchTotal], [0,0,0,null]);
+});
+
+test("#5 squads spanning leagues keep the current matchday of each", () => {
+  const now = Date.parse("2026-12-20T21:00:00Z");
+  const games = [
+    { ...fixture("m_1", "3", "2026-12-15T20:00:00Z", "a", "b", 1, 0), leagueId: "l_a" },
+    { ...fixture("m_2", "4", "2026-12-24T20:00:00Z", "a", "b"), leagueId: "l_a" },
+    { ...fixture("m_3", "7", "2026-12-20T15:00:00Z", "c", "d", 2, 1), leagueId: "l_c" },
+  ];
+  const selected = currentClubFixtures(games, { now });
+  assert.equal(selected.get("t_a").id, "m_1");
+  assert.equal(selected.get("t_c").id, "m_3");
+});

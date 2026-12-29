@@ -40,7 +40,7 @@ export function readAuthEvent(event, { contact, site }) {
   if (!event || typeof event !== "object" || Array.isArray(event)) return null;
   if ((!isCode && event.event_type !== "send.magic_link") || data?.delivery_preference === "sms") return "ignored";
   const to = event.user?.email;
-  if (!data || !EVENT_ID.test(event.event_id ?? "") || typeof to !== "string" || !EMAIL.test(to)) return null;
+  if (!contact || !data || !EVENT_ID.test(event.event_id ?? "") || typeof to !== "string" || !EMAIL.test(to)) return null;
   if (isCode ? !CODE.test(data.otp_code ?? "") : !isHttps(data.link_url)) return null;
   const type = isCode ? data.otp_type : data.link_type;
   const kind = Object.hasOwn(KINDS, type ?? "") ? KINDS[type] : "other";
@@ -81,12 +81,12 @@ export function createAuthMails({ verifier, mailer, site, clock, log }) {
     try {
       event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
     } catch {}
+    const asked = readAuthEvent(event, { contact: mailer?.contact, site });
+    if (asked === "ignored") return { code: null, reason: "ignored" };
     if (!mailer) {
       lose("unknown", "not_configured");
       return { code: "MAIL_UNAVAILABLE", reason: "not_configured" };
     }
-    const asked = readAuthEvent(event, { contact: mailer.contact, site });
-    if (asked === "ignored") return { code: null, reason: "ignored" };
     if (!asked) {
       lose("unknown", "payload");
       return { code: "MAIL_REFUSED", reason: "payload" };

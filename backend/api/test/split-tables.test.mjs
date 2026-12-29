@@ -100,3 +100,24 @@ test("D5 a calendar with a hole, a season without a result, another league: no t
   assert.equal(splitTables("l_3FJFUl", malta, TODAY), null);
   assert.deepEqual(Object.keys(SPLIT_LEAGUES), [CYPRUS, MALTA, NEW_ZEALAND]);
 });
+
+test("Malta's head-to-head table is independent of the European decider", () => {
+  const games = season("malta-2022-23");
+  const [whole] = splitTables(MALTA, games, TODAY);
+  assert.deepEqual(whole.rows.slice(3, 8).map((r) => [r.name, r.position, r.points]), [
+    ["Paola Hibernians FC", 4, 46], ["Balzan FC", 5, 46], ["Mosta FC", 6, 46],
+    ["Floriana FC", 7, 37], ["Valletta FC", 8, 37],
+  ]);
+  assert.deepEqual(splitTables(MALTA, games.slice(0, -1), TODAY), [whole]);
+});
+
+test("no missing league game can turn into an opening phase or be replaced by Malta's decider", () => {
+  for (const [seasonName, count] of [["malta-2021-22", 162], ["malta-2022-23", 182], ["malta-2023-24", 182]]) {
+    const matches = season(seasonName);
+    const errors = [];
+    for (let i = 0; i < count; i++) {
+      if (splitTables(MALTA, matches.filter((_, n) => n !== i), TODAY)) errors.push(i);
+    }
+    assert.equal(errors.length, 0, seasonName + " holes accepted " + errors.slice(0, 3));
+  }
+});

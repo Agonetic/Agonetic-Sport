@@ -104,3 +104,23 @@ test("before the match: its day and those of the clubs' last results", async () 
   assert.deepEqual(await days(null), ["Avant le 23 août 2026", "17 août 2026"]);
   assert.deepEqual(await days("America/Mexico_City"), ["Avant le 22 août 2026", "16 août 2026"]);
 });
+
+test("a measured shotless match shows the two zero readings on the league row", async () => {
+  const { MatchLink } = await compile("components/MatchLink.jsx", stubs("UTC"));
+  const rendered = (outcome) => renderToStaticMarkup(e(MatchLink, { leagueLayout: true,
+    match: match("3", EVENING, { status: "finished", score_home: 0, score_away: 0, xg_home: 0, xg_away: 0, outcome }) }));
+  assert.doesNotMatch(rendered(null), /ls-game-xg/);
+  assert.match(rendered([0,1,0]), /ls-game-xg/);
+});
+
+test("the round picker links past matches without results to results, and future ones to upcoming", async () => {
+  const matches = [match("1", EVENING), match("2", "2026-10-04T20:00:00Z")].map(shared["../services/match-nav.js"].navMatch);
+  const asked = new Map();
+  const { default: MatchHead } = await compile("components/MatchNav.jsx", {
+    ...stubs(null), react: { ...React, useState: (first) => React.useState(first === false ? true : first) },
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: (_, { id, tab }) => (asked.set(id, tab), "/"), statusKnown: true, client: { normalizedRemote }, manifest: { storage: "aws-relational" } }) },
+    "../services/resources.js": { useResource: () => ({ loading: false, value: { matches, rounds: Object.fromEntries(matches.map((m) => [m.id, { name: "17" }])) } }) },
+  });
+  renderToStaticMarkup(e(MatchHead, { match: { ...matches[0], leagueId: "l_1", season: "2026/2027" } }));
+  assert.equal(asked.get("2"), "results");
+});

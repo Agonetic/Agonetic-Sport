@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -599,6 +600,79 @@ class HonoursReplayTest(WriterReplay):
         accepted = self.titles()
         self.assertEqual(len(accepted["titles"]), 2)
         return accepted
+
+    def test_failed_checks_preserve_titles_and_retry_on_an_hourly_pass(self):
+        accepted = self.accepted()
+        later = NOW + honours.PERIOD + timedelta(hours=2)
+        checked = lambda: self.x("SELECT honours_checked_at FROM core.players WHERE id=10").fetchone()[0]
+        due = lambda instant: [p for p, _, _ in honours.candidates(self.db, instant, 4)]
+        self.assertIn(10, due(later))
+        def collect(name, observations):
+            if name == "Kylian Mbappé":
+                raise OSError("timeout")
+            if name == "Ousmane Dembélé":
+                raise ValueError("unreadable")
+            return None
+        with patch.object(honours, "collect", collect):
+            self.assertEqual(sources.run_due(self.db, None, later, names={"wikimedia"}), {("wikimedia", "players"): "HONOURS_FAILED"})
+        self.assertEqual(self.titles(), accepted)
+        self.assertEqual(checked(), NOW)
+        self.assertEqual(due(later + timedelta(minutes=5)), [])
+        self.assertEqual(sorted(due(later + timedelta(hours=1))), [10, 11])
+        self.assertEqual(self.run_with(self.BODY, later + timedelta(hours=2)), {("wikimedia", "players"): "ok"})
+        self.assertEqual(checked(), later + timedelta(hours=2))
+        self.assertEqual(due(later + timedelta(days=1)), [])
+
+    def test_repeated_outages_do_not_block_the_rotation_or_the_priority_player(self):
+        self.as_collector()
+        self.x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                VALUES ('player', 'pitchapi', %s, 13)""", (honours.MESSI,))
+        with patch.object(honours, "collect", side_effect=OSError("timeout")) as collect:
+            sources.run_due(self.db, None, NOW, names={"wikimedia"})
+            self.assertEqual(collect.call_count, 4)
+            self.assertEqual(sources.run_due(self.db, None, NOW + timedelta(minutes=59), names={"wikimedia"}), {})
+            self.assertEqual(collect.call_count, 4)
+        self.x("INSERT INTO core.players(id, name) VALUES (14, 'New player'), (15, 'New substitute')")
+        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played)
+                VALUES (2026, 500, 1, 14, 30), (2026, 500, 1, 15, 5)""")
+        due = lambda t: [p for p, _, _ in honours.candidates(self.db, t, honours.BATCH)]
+        pending = due(NOW + timedelta(hours=1))
+        self.assertEqual(pending[0], 13)
+        self.assertTrue(set(pending) & {14, 15})
+        self.assertTrue(set(pending) & {10, 11, 12})
+        self.run_with(None, NOW + timedelta(hours=1))
+        self.assertEqual(set(due(NOW + timedelta(hours=2))), set(range(10, 16)) - set(pending))
+
+    def test_unparseable_honours_response_is_not_a_completed_empty_check(self):
+        accepted = self.accepted()
+        later = NOW + honours.PERIOD + timedelta(hours=2)
+        self.run_with(dict(self.BODY, honours=[{"name": "unparsed"}]), later)
+        self.assertEqual(accepted, self.titles())
+        self.assertEqual(self.x("SELECT honours_checked_at FROM core.players WHERE id=10").fetchone()[0], NOW)
+
+    def test_ambiguous_search_and_broken_honours_pages_are_distinct(self):
+        reader = honours._collector()
+        with patch.object(reader, "api", return_value={"search": []}):
+            self.assertIsNone(reader.collect_player("Nobody", []))
+        for broken in [[{}], [{"search": [{"id": "Q1"}]}, {"entities": {}}]]:
+            with self.subTest(broken=broken), patch.object(reader, "api", side_effect=broken), self.assertRaises(ValueError):
+                reader.collect_player("Player", [])
+        with patch.object(reader, "resolve_player", return_value=("Q1", {"sitelinks": {"enwiki": {"title": "Player"}}})):
+            with patch.object(reader, "api", return_value={"parse": {"sections": []}}):
+                self.assertIsNone(reader.collect_player("Player", []))
+            section = {"parse": {"sections": [{"line": "Honours", "index": "2"}]}}
+            for broken in [[{}], [section, {"parse": {}}], [section, {"parse": {"text": {"*": "<h2>Bad gateway</h2>"}}}]]:
+                with self.subTest(broken=broken), patch.object(reader, "api", side_effect=broken), self.assertRaises(ValueError):
+                    reader.collect_player("Player", [])
+
+    def test_returning_wikidata_identity_keeps_prior_keys(self):
+        self.accepted()
+        changed = dict(self.BODY, identitySourceUrl="https://www.wikidata.org/wiki/Q998")
+        self.run_with(changed, NOW + timedelta(days=8))
+        self.run_with(self.BODY, NOW + timedelta(days=16))
+        self.assertEqual(self.x("""SELECT provider_key, is_current FROM core.provider_ids WHERE provider='wikidata'
+                               AND entity_type='player' AND entity_id=10 ORDER BY provider_key""").fetchall(),
+                         [("Q21621995", True), ("Q998", False)])
 
     def test_40p_the_same_honours_twice_change_nothing(self):
         accepted = self.accepted()

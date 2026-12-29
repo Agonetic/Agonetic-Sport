@@ -14,10 +14,16 @@ export function useFieldInSight(form) {
       if (view.scale > 1.01 || !field?.matches?.("input")) return;
       if (!form.current?.contains(field)) return;
       const { top, bottom } = field.getBoundingClientRect();
-      if (top < 0 || bottom > view.height)
+      const start = view.offsetTop || 0;
+      if (top < start || bottom > start + view.height)
         field.scrollIntoView({ block: "center" });
     };
     view.addEventListener("resize", reveal);
-    return () => view.removeEventListener("resize", reveal);
+    // Switching fields need not change the height of the keyboard.
+    document.addEventListener("focusin", reveal);
+    return () => {
+      view.removeEventListener("resize", reveal);
+      document.removeEventListener("focusin", reveal);
+    };
   }, [form]);
 }

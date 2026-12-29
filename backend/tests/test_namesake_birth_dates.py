@@ -151,6 +151,29 @@ class NamesakeBirthDatesTest(unittest.TestCase):
         self.reader.settle_namesakes()
         self.assertEqual(self.birth(), FORMER)
 
+    def test_a_withdrawn_member_cannot_confirm_the_namesakes_date(self):
+        self.player(10)
+        self.member("935230")
+        self.member("33108", FORMER)
+        self.db.execute("UPDATE core.provider_squads SET absent_since = current_date WHERE player_key = '33108'")
+        self.reader.settle_namesakes()
+        self.assertEqual(self.birth(), HIS)
+
+    def test_a_second_clubs_near_match_still_disputes_the_first_clubs_claim(self):
+        self.player(10, matches=((230, 2023, 1), (240, 2024, 2)))
+        self.member("935230")
+        self.member("777", date(1983, 10, 14), club="931", year=2024)
+        self.assertEqual(self.reader.settle_namesakes(), {"settled": [], "left": []})
+        self.assertEqual(self.birth(), FORMER)
+
+    def test_his_age_must_be_possible_at_other_clubs_too(self):
+        self.player(10, matches=((230, 2023, 1), (240, 2024, 2)))
+        # A match for another club, even one whose squad we cannot read, places him on the pitch at 14.
+        self.db.execute("DELETE FROM core.provider_ids WHERE provider_key='418'")
+        self.member("777", date(2009, 3, 24), club="931", year=2024)
+        self.assertEqual(self.reader.settle_namesakes(), {"settled": [], "left": []})
+        self.assertEqual(self.birth(), FORMER)
+
     def test_a_link_to_somebody_else_is_left_for_a_person(self):  # NB-7
         for whose in ("his link", "the member's link"):
             with self.subTest(whose), self.db.transaction(force_rollback=True):
@@ -192,6 +215,22 @@ class NamesakeBirthDatesTest(unittest.TestCase):
                 self.assertEqual(self.db.execute("SELECT birth_date, height_cm FROM core.players").fetchone(), (None if known == "transfermarkt" else HIS, 182))
                 self.assertEqual(self.links("wikidata"), [(10, "Q259002")] if known == "a link kept" else [])
                 self.assertEqual(self.db.execute("SELECT error_code FROM ops.parse_failures").fetchall(), [("BIRTH_DATE_CONFLICT",)])
+
+    def test_the_base_cannot_mask_a_conflicting_linked_date(self):
+        self.player(10, birth=FORMER, key="935230")
+        self.member("935230")
+        self.db.execute("UPDATE core.players SET height_cm = 182")
+        self.wikidata()
+        self.wikidata()
+        self.assertEqual(self.links("wikidata"), [])
+        self.assertEqual(self.db.execute("SELECT height_cm FROM core.players").fetchone(), (182,))
+        self.assertEqual(self.db.execute("SELECT error_code FROM ops.parse_failures").fetchall(), [("BIRTH_DATE_CONFLICT",)])
+
+    def test_a_wikidata_date_at_the_new_club_must_fit_the_earlier_lineups(self):
+        self.player(10, None, matches=((230, 2023, 1), (240, 2024, 2)))
+        found = {"Q259002": ({"gonzalogarcia"}, date(2009, 3, 24), 182)}
+        player_facts.save(self.db, player_facts.squad_of(self.db, 2), found)
+        self.assertEqual((self.birth(), self.links("wikidata")), (None, []))
 
     def test_wikidata_still_dates_a_player_and_corrects_a_close_date(self):  # NB-11
         for held in (None, date(2004, 3, 25), date(2003, 1, 30)):

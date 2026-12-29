@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,31 @@ def player(key, name, birth, *, club=None, joined=None, contract=None, value=Non
 
 
 class PureTest(unittest.TestCase):
+    def test_incomplete_streams_are_transport_failures_even_in_an_http_error(self):
+        from http.client import IncompleteRead
+        from urllib.error import HTTPError
+
+        for status in (200, 503):
+            with self.subTest(status=status), mock.patch.object(tm, "build_opener") as build:
+                stream = mock.MagicMock(status=status, headers={}, closed=False)
+                stream.read.side_effect = IncompleteRead(b"part")
+                opening = build.return_value.open
+                if status == 200:
+                    opening.return_value.__enter__.return_value = stream
+                else:
+                    opening.side_effect = HTTPError(tm.BASE, status, "", {}, stream)
+                with self.assertRaisesRegex(tm.Failed, "TRANSPORT_ERROR"):
+                    tm.fetcher()("/quick-search")
+                self.assertEqual(opening.call_count, 1)
+
+    def test_injury_duration_outside_the_column_is_not_a_fact(self):
+        day = date.today()
+        entries = [{"start": str(day), "end": str(day + timedelta(days=n))} for n in (-2, -1, 0, 32766, 32767, 36524)]
+        entries.extend({"start": str(day), "durationDetails": value}
+                       for value in ({"days": -2}, {"days": True}, {"days": 0}, {"days": 36524}, ["bad"]))
+        rows = tm.parse_injuries({"injuries": entries})
+        self.assertEqual([r["days"] for r in rows], [None, None, 1, 32767, None, None, None, None, 1, None, None])
+
     def test_a_response_says_what_happened(self):
         self.assertEqual(tm.data_of(200, {}, body([1])), [1])
         with self.assertRaises(tm.Blocked) as waf:
@@ -804,6 +830,33 @@ class ReserveSearchTest(unittest.TestCase):
             clock=lambda: self.db.execute("SELECT now()").fetchone()[0],
             log=lambda *a, **k: None,
         )
+
+    def test_malformed_search_backs_off_then_recovers_with_an_empty_list(self):
+        for result in ({}, {"result": None}, {"result": []}, {"result": "text"}, {"result": {}}, {"result": {"clubIds": None}}):
+            with self.subTest(result=result):
+                reader = self.reader(lambda *args: (200, {}, body(result)))
+                self.assertEqual(reader.read("search", [("604", 1)]), "schema")
+                self.assertEqual(self.db.execute("""SELECT error_code, read_at, next_due_at>now() FROM ops.transfermarkt_reads
+                                                    WHERE kind='search'""").fetchone(), ("SCHEMA_CHANGED", None, True))
+        reader = self.reader(lambda *args: (200, {}, body({"result": {"clubIds": []}})))
+        self.assertEqual(reader.read("search", [("604", 1)]), "ok")
+        self.assertEqual(self.links(), [])
+        self.assertEqual(reader.counts["requests"], 1)
+
+    def test_interrupted_search_defers_only_that_unit_and_recovers(self):
+        from http.client import IncompleteRead
+
+        with mock.patch.object(tm, "build_opener") as build:
+            stream = build.return_value.open.return_value.__enter__.return_value
+            stream.status, stream.headers = 200, {}
+            stream.read.side_effect = [IncompleteRead(b"part"), body({"result": {"clubIds": []}})]
+            reader = self.reader(tm.fetcher())
+            self.assertEqual(reader.read("search", [("604", 1)]), "failed")
+            self.assertEqual(self.db.execute("""SELECT attempts, error_code, next_due_at>now() FROM ops.transfermarkt_reads
+                                                WHERE kind='search'""").fetchone(), (1, "TRANSPORT_ERROR", True))
+            self.assertNotEqual(reader.next_units()[0], "search")
+            self.assertEqual(reader.read("search", [("604", 1)]), "ok")
+            self.assertEqual(reader.counts["requests"], 2)
 
     def links(self):
         return self.db.execute("SELECT provider_key, entity_id FROM core.provider_ids WHERE entity_type = 'team' AND provider = 'transfermarkt'").fetchall()

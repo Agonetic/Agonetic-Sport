@@ -27,6 +27,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -680,6 +681,10 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             )
             self.assertEqual(lmap["opta_lok_old_id"], t_lok)
             self.assertEqual(lmap["opta_ancien_hist_01"], t_ren)
+            self.assertEqual(self.db.execute("""SELECT normalized FROM core.entity_names WHERE entity_type='team'
+                                AND entity_id=%s AND name='Ancien Club Historique'""", (t_ren,)).fetchall(),
+                             [("ancienclubhistorique",)])
+
             self.assertEqual(tstats["auto_created"], 0)
         finally:
             self.db.execute("RESET ROLE")
@@ -940,6 +945,126 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
             "SELECT status, resolved_entity_id FROM ops.identity_review WHERE provider_key='opta_sen_bound'"
         ).fetchone()
         self.assertEqual(sen_rev, ("linked", t_sen_existing))
+
+    def _two_clubs_and_an_opponent(self):
+        self._reset()
+        x = self.db.execute
+        x("""INSERT INTO core.teams(name, country_code) VALUES
+          ('Bodø   A.C.', 'FRA'), ('Étoile   SC', 'FRA'), ('Étoile SC', 'FRA')""")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+             VALUES ('team','opta','amateur',1), ('team','opta','professional',2)""")
+        x("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
+             VALUES ('team',1,'Bodo AC','bodoac','source_spelling','vega'),
+                    ('team',1,'Bodo','bodo','alias','vega'),
+                    ('team',2,'Étoile SC','étoile sc','source_spelling','opta'),
+                    ('team',3,'Étoile SC','etoilesc','official','opta')""")
+        x("INSERT INTO core.competitions(name,kind) VALUES ('Test cup', 'cup')")
+        x("INSERT INTO core.competition_seasons(competition_id, season_id) VALUES (1, 2026)")
+        x("""INSERT INTO core.matches(competition_season_id, season_id, match_date, home_team_id, away_team_id,
+                home_score, away_score, status, source) VALUES
+             (1, 2026, '2026-09-10',1,3,1,0,'finished','opta'), (1, 2026, '2026-11-10',2,3,1,2,'finished','opta')""")
+        x("""INSERT INTO agg.power_runs(
+             kind, season_id, method_version, elo_initial, elo_k, elo_home_advantage,
+             regularisation_minutes, eligibility_minutes, total_weight, rate_weight, min_reference_matches, status)
+             VALUES ('elo', 2026, 'name-test', 1500, 20, 60, 450, 900, 0.5, 0.5, 10, 'published')""")
+        x("""INSERT INTO agg.team_elo(match_id,team_id,season_id,elo_before,elo_after,expected,result,run_id)
+             VALUES (1,1,2026,1500,1510,0.5,1,1), (2,2,2026,1500,1490,0.5,0,1), (2,3,2026,1500,1510,0.5,1,1)""")
+
+    def test_unhijack_names_share_the_alias_index_without_cross_club_claims(self):
+        from vega.panna.identity_cli import manage_entity_alias, unhijack_team
+
+        self._two_clubs_and_an_opponent()
+        plan = unhijack_team(self.db, canon_id=1, dup_id=2, detached_name=" Bodø A.C. ", canon_name=" Étoile   SC ")
+        detached = plan["detached_team_id"]
+        actual = lambda: self.db.execute("""SELECT entity_id, normalized FROM core.entity_names
+                       WHERE entity_type='team' ORDER BY entity_id, normalized""").fetchall()
+        expected = [(1, "bodo"), (1, "etoilesc"), (3, "etoilesc"), (detached, "bodoac")]
+        with self.subTest("first recovery"):
+            self.assertEqual(actual(), expected)
+        for club, alias in [(1, " ÉTOILE SC "), (detached, "BODO    AC")]:
+            manage_entity_alias(self.db, entity_type="team", target_id=club, add_names=[alias], name_kind="official")
+        self.assertEqual(actual(), expected)
+
+    def test_followup_pitch_spelling_reuses_the_recovered_team_key(self):
+        from vega.store import Store
+        from vega.panna.identity_cli import unhijack_team
+
+        self._two_clubs_and_an_opponent()
+        self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                VALUES ('team','pitchapi','t_Starxx',1)""")
+        unhijack_team(self.db, canon_id=1, dup_id=2)
+        with self.db.transaction():
+            Store(self.db).entity("team", "t_Starxx", {"name": "Etoile S.C."})
+        self.assertEqual(self.db.execute("""SELECT normalized FROM core.entity_names WHERE entity_type='team'
+                         AND entity_id=1 AND source='pitchapi'""").fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id=1").fetchone(), ("Étoile   SC",))
+
+    def test_grouped_reference_import_also_respects_the_recovered_team_key(self):
+        from types import SimpleNamespace
+        from vega.store import Store
+        from vega.panna.identity_cli import unhijack_team
+
+        self._two_clubs_and_an_opponent()
+        self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                VALUES ('team','pitchapi','t_Starxx',1)""")
+        unhijack_team(self.db, canon_id=1, dup_id=2)
+        ref = SimpleNamespace(entity_type="team", provider_key="t_Starxx", natural_name=None, fields={"name": "Etoile S.C."})
+        with self.db.transaction():
+            Store(self.db).references(SimpleNamespace(references=[ref]))
+        self.assertEqual(self.db.execute("""SELECT normalized FROM core.entity_names WHERE entity_type='team'
+                         AND entity_id=1 AND source='pitchapi'""").fetchall(), [])
+
+    def test_unhijack_excludes_import_in_both_directions_even_during_cleanup(self):
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import unhijack_team
+
+        self._two_clubs_and_an_opponent()
+        apply = lambda **kwargs: unhijack_team(self.db, canon_id=1, dup_id=2, **kwargs)
+        acquire = "SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))"
+        release = "SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))"
+        with psycopg.connect(DSN, autocommit=True) as importer:
+            self.assertTrue(importer.execute(acquire).fetchone()[0])
+            self.assertEqual(apply(dry_run=True)["agg_status"], "dry_run")
+            self.assertEqual(apply()["status"], "locked")
+            self.assertIsNone(self.db.execute("SELECT merged_into FROM core.teams WHERE id=2").fetchone()[0])
+            self.assertTrue(importer.execute(release).fetchone()[0])
+            original = reconcile.purge_merged_team_agg
+            def during_cleanup(*args, **kwargs):
+                self.assertFalse(importer.execute(acquire).fetchone()[0])
+                return original(*args, **kwargs)
+            with patch.object(reconcile, "purge_merged_team_agg", during_cleanup):
+                self.assertEqual(apply()["status"], "ok")
+            self.assertTrue(importer.execute(acquire).fetchone()[0])
+
+    def test_unhijack_recovers_only_the_interrupted_cleanup_with_split_roles(self):
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import unhijack_team
+
+        self._two_clubs_and_an_opponent()
+        with psycopg.connect(DSN, autocommit=True) as collect, psycopg.connect(DSN, autocommit=True) as calc:
+            collect.execute("SET ROLE vega_collect")
+            calc.execute("SET ROLE vega_calc")
+            apply = lambda **kwargs: unhijack_team(collect, canon_id=1, dup_id=2, calc_conn=calc, **kwargs)
+            with patch.object(reconcile, "purge_merged_team_agg", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                apply()
+            teams = self.db.execute("SELECT xmin::text, * FROM core.teams ORDER BY id").fetchall()
+            self.assertEqual(len(teams), 4)
+            self.assertEqual(self.db.execute("SELECT merged_into FROM core.teams WHERE id=2").fetchone()[0], 1)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM agg.team_elo").fetchone()[0], 3)
+            self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes WHERE competition_season_id=1").fetchone())
+            self.assertTrue(self.db.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
+            self.db.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+            with self.assertRaises(ValueError):
+                apply(detached_name="Unrelated")
+            self.assertEqual(apply(dry_run=True)["agg_status"], "dry_run")
+            self.assertEqual(apply()["status"], "ok")
+            self.assertEqual(self.db.execute("SELECT xmin::text, * FROM core.teams ORDER BY id").fetchall(), teams)
+            self.assertEqual(self.db.execute("SELECT match_id, team_id FROM agg.team_elo").fetchall(), [(2, 3)])
+            version = self.db.execute("SELECT revision FROM ops.dirty_scopes WHERE competition_season_id=1").fetchall()
+            self.assertEqual(len(version), 1)
+            with self.assertRaises(ValueError):
+                apply()
+            self.assertEqual(self.db.execute("SELECT revision FROM ops.dirty_scopes WHERE competition_season_id=1").fetchall(), version)
 
     def test_pn108_unhijack_team_cli_isolates_amateur_merges_dup_and_cleans_agg(self):
         """PN-108 (tests-first RED->GREEN): --mode unhijack-team mirrors Amiens SC/AC & FC/SV Schaffhausen under vega_collect + calc_conn."""
@@ -1228,8 +1353,16 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
     def test_repair_false_dob_merges_split_roles_and_idempotent(self):
         """Split-role (vega_collect + vega_calc) E2E test for `--mode repair-false-dob-merges`."""
+        self._false_dob_repair(protected=False)
+
+    def test_legacy_split_cannot_reactivate_a_protected_key_even_with_raw_evidence(self):
+        self._false_dob_repair(protected=True)
+
+    def _false_dob_repair(self, *, protected):
         if pa is None or pq is None:
             self.skipTest("pyarrow required for repair-false-dob-merges parquet fixture")
+        # A sealed baseline and its approval history deliberately survive ordinary resets.
+        type(self).db = fresh(DSN, self.db)
         self._reset()
         self.db.execute(
             "INSERT INTO core.countries(code) VALUES ('SEN'), ('MTN'), ('BRA') ON CONFLICT DO NOTHING"
@@ -1403,6 +1536,11 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
 
             collect_dsn = make_conninfo(DSN, options="-c role=vega_collect")
             calc_dsn = make_conninfo(DSN, options="-c role=vega_calc")
+            if protected:
+                from vega.panna.identity_guard import baseline_report, require_preserved
+                self.db.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                   VALUES ('player','opta','op_adama',%s,false)""", (p_abdoullah,))
+                self.assertTrue(baseline_report(self.db, create=True)["ok"])
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = panna_main([
@@ -1412,6 +1550,18 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
                     "--opta-lineups", str(lu_path),
                     "--opta-players", str(pl_path),
                 ])
+            if protected:
+                self.assertEqual(require_preserved(self.db)["opta_keys_lost"], 0)
+                self.db.execute("RESET vega.native_identity_batch")
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(buf.getvalue())["status"], "identity_approval_required")
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
+                self.assertEqual(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (p_adama,)).fetchone(),
+                                 (p_abdoullah,))
+                self.assertEqual(self.db.execute(
+                    "SELECT player_id FROM agg.player_match_grades WHERE season_id=%s AND match_id=%s", (sid, m_mtn)
+                ).fetchone(), (p_abdoullah,))
+                return
             self.assertEqual(rc, 0, buf.getvalue())
             live = json.loads(buf.getvalue())
             self.assertEqual(live["pairs_unmerged"], 1, live)

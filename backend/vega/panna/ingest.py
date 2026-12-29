@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from .. import joined_details
 from ..sources import normalize
 from .catalog import (
     OPTA_GK_ZERO_COLS,
@@ -186,6 +187,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
     if not rows:
         return 0, set()
+    cols, rows = joined_details.supplement(conn, target_table, cols, rows)
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -350,6 +352,9 @@ def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: 
                RETURNING match_id""",
             (fam, mids),
         ).fetchall())
+        # A late file can fill the gap after the very last scheduled retry.
+        # The planner sees only rows with a due date, so close these here.
+        conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=%s", (mids, fam))
         # PN-83 / P1-11: Clear PitchAPI's stale ops.family_state.fingerprint on Opta takeover so a future
         # PitchAPI rollback/re-ingest always detects the change and rewrites rows cleanly.
         conn.execute(

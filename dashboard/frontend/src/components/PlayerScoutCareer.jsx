@@ -326,7 +326,10 @@ export default function PlayerScoutCareer({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     true,
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id],
+    },
   );
   const seasons = useMemo(
     () =>

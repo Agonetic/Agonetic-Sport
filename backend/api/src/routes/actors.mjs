@@ -52,22 +52,22 @@ const clubScoresFreshness = (season) =>
       ORDER BY r.finished_at DESC NULLS LAST LIMIT 1)
   )`;
 
-/** The club's matches to come in the scope and their forecasts, as one value. forecast.refresh
- * rewrites them without an edition's version or a publication (GH139): the club's validators
- * read them. The rates found with the line-ups (FORECAST_COLUMN prefers them) are written the same way.
- * `season`, `club`, `editions` (null: the season's every edition): bound parameters. */
+/** The worker can replace a forecast between publications, even after kick-off.
+ * Use the same effective odds, scoring rates and fallbacks as the fixtures in
+ * the response. Restrict both index scans to the requested club and scope. */
 const clubForecasts = (season, club, editions) => {
   const scopeFilter = editions ? ` AND x.competition_season_id=ANY(${editions})` : "";
-  return `SELECT coalesce(json_agg(json_build_array(x.match_id,mf.home_win,mf.draw,mf.away_win,mlf.home_goals,mlf.away_goals) ORDER BY x.match_id),'[]'::json)
-   FROM (
-     SELECT x.match_id FROM api.home_match_dates x
-     WHERE x.home_internal_id=${club} AND x.season_id=${season}${scopeFilter} AND x.status='not_started'
-     UNION ALL
-     SELECT x.match_id FROM api.home_match_dates x
-     WHERE x.away_internal_id=${club} AND x.home_internal_id IS DISTINCT FROM ${club} AND x.season_id=${season}${scopeFilter} AND x.status='not_started'
-   ) x
-   JOIN api.match_forecasts mf ON mf.match_key=x.match_id
-   LEFT JOIN api.match_lineup_forecasts mlf ON mlf.match_key=x.match_id`;
+  const eligible = `x.season_id=${season}${scopeFilter} AND x.status IN ('not_started','in_play','suspended')`;
+  return `SELECT coalesce(json_agg(json_build_array(match_id,status,forecast) ORDER BY match_id),'[]'::json)
+    FROM (SELECT f.match_id,f.status,${FORECAST_COLUMN}
+      FROM (
+        SELECT x.match_id,x.status FROM api.home_match_dates x
+        WHERE x.home_internal_id=${club} AND ${eligible}
+        UNION ALL
+        SELECT x.match_id,x.status FROM api.home_match_dates x
+        WHERE x.away_internal_id=${club} AND x.home_internal_id IS DISTINCT FROM ${club} AND ${eligible}
+      ) f
+    ) current_forecasts`;
 };
 
 /** A club's match to come says it has no forecast (null); an answer before GH139 has no such field. */

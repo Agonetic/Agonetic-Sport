@@ -235,8 +235,15 @@ button.nav-button {
   }
   .nav-menu-panel.is-tiles {
     display: grid;
-    grid-template-columns: repeat(var(--tiles, 2), 132px);
+    grid-template-columns: repeat(min(var(--tiles, 2), 6), 132px);
     gap: 6px;
+  }
+  /* Six tiles plus padding and the two window gutters need 866px.
+     Keep each link at its full size when a single row would be clipped. */
+  @media (max-width: 865px) {
+    .nav-menu-panel.is-tiles:has(> :nth-child(5)) {
+      grid-template-columns: repeat(3, 132px);
+    }
   }
   .nav-league-grid {
     display: grid;

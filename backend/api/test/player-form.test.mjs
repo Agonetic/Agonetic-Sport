@@ -36,6 +36,9 @@ async function setup(x) {
   await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9201,'Ligue 2','FRA','league')");
   await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_9ligu2',9201)");
   await x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (9201,9201,2025,'2025/2026',true)");
+  await x("INSERT INTO core.competitions(id,name,country_code,kind) VALUES (9202,'Empty league','FRA','league')");
+  await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('competition','pitchapi','l_qempty',9202)");
+  await x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current) VALUES (9202,9202,2025,'2025/2026',true)");
   const [{ run }] = (await x("SELECT max(id) AS run FROM agg.power_runs")).rows;
   const players = [[201, "p_aaab21", "Monte Vite"], [202, "p_aaab22", "Baisse Fort"], [203, "p_aaab23", "Zéro Écart"],
     [204, "p_aaab24", "Trop Peu"], [205, "p_aaab25", "Petites Minutes"], [206, "p_aaab26", "Ancien Temps"],
@@ -203,4 +206,18 @@ test("every competition's matches are read in groups of pages, chosen ones as us
   };
   assert.deepEqual(await plans(""), [["groupedReads", "sortMemory"], ["groupedReads", "sortMemory"]]);
   assert.deepEqual(await plans("&leagues=l_3FJFUl,l_9ligu2"), [null, null]);
+});
+
+test("an empty edition has no form date, even when only grades are requested", { skip }, async () => {
+  for (const league of ["l_qempty", "l_absent"]) {
+    for (const list of ["", "&list=grades", "&list=minutes"]) {
+      const answer = await form("&leagues=" + league + list);
+      assert.equal(answer.response.status, 200);
+      assert.equal(Object.hasOwn(answer.body.data, "as_of"), false, league + list);
+    }
+  }
+  for (const list of ["grades", "minutes"]) {
+    const { data } = (await form("&leagues=l_3FJFUl&list=" + list)).body;
+    assert.match(data.as_of, /^\d{4}-\d{2}-\d{2}$/);
+  }
 });

@@ -117,6 +117,53 @@ class Base(unittest.TestCase):
         return done
 
 
+class ReplacedTies(Base):
+    """The correction to a domestic cup draw must never withdraw a recorded result."""
+
+    def draw(self):
+        day = date.today() - timedelta(days=30)
+        ed, teams = self.league("Slovenian Cup", 9, kind="cup")
+        comp = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('competition','opta','Slovenian_Cup',%s)""", comp)
+        played = self.match(ed, *teams[:2], day, by="opta")
+        wrong = self.match(ed, teams[0], teams[2], day, "canceled", by="opta")
+        return ed, teams, day, wrong, played
+
+    def test_only_real_replacements_can_retire_empty_ties(self):
+        from vega.panna.replaced_ties import settle_replaced_ties
+        ed, teams, day, wrong, played = self.draw()
+        partial = self.match(ed, teams[0], teams[3], day, "canceled", by="opta", ht=(0, 0))
+        shared = self.match(ed, teams[0], teams[4], day, "not_started", by="both")
+        self.x("UPDATE core.matches SET source='opta' WHERE id=%s", shared)
+        retired = self.match(ed, teams[0], teams[5], day, "not_started", by="opta")
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s", retired)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", retired)
+        self.match(ed, teams[6], teams[7], day, score=(None, None), by="opta")
+        uncertain = self.match(ed, teams[6], teams[8], day, "not_started", by="opta")
+        before = self.ids(ed)
+        dry = settle_replaced_ties(self.db, dry_run=True)
+        self.assertEqual(self.ids(ed), before)
+        self.assertEqual([x['match'] for x in dry['held']], [shared])
+        done = settle_replaced_ties(self.db)
+        self.assertEqual(self.ids(ed), before - {wrong}, (partial, shared, retired, uncertain, done))
+        self.assertTrue(self.one("SELECT 1 FROM ops.family_provenance WHERE match_id=%s", retired))
+        self.assertEqual((dry["matches"], dry["held"]), (done["matches"], done["held"]))
+        self.assertEqual(done["removed"], 1)
+
+    def test_result_arriving_between_discovery_and_snapshot_survives(self):
+        from vega.panna import replaced_ties
+        ed, teams, day, wrong, played = self.draw()
+        read = replaced_ties.snapshot.of_matches
+        def arrived(*args):
+            self.x("UPDATE core.matches SET status='finished', home_score=1, away_score=2 WHERE id=%s", wrong)
+            return read(*args)
+        with patch.object(replaced_ties.snapshot, "of_matches", arrived):
+            result = replaced_ties.settle_replaced_ties(self.db)
+        self.assertEqual(result["removed"], 0)
+        self.assertEqual(self.ids(ed), {wrong, played})
+
+
 class TwoSources(Base):
     """LD-1 to LD-3: one final, from PitchAPI and from Opta."""
 
@@ -148,6 +195,288 @@ class TwoSources(Base):
         ours = self.match(self.edition, self.home, self.away, day, score=(2, 1), round="Apertura - Semi-finals")
         theirs = self.match(self.edition, self.home, self.away, day, score=(2, 1), by="opta", ht=(2, 0))
         return ours, theirs
+
+    def test_disagreeing_status_round_and_combined_scores_are_held(self):
+        day = date(2026, 12, 12)
+        for i, (left, right) in enumerate((
+            ({"round": "17"}, {"round": "19"}),
+            ({"status": "canceled"}, {}), ({}, {"status": "canceled"}),
+            ({"status": "suspended"}, {}), ({}, {"status": "suspended"}),
+            ({"score": (None, None), "ht": (2, 0)}, {}),
+            ({}, {"score": (None, None), "ht": (2, 0)}),
+        )):
+            edition, (a, b) = self.league(f"Conflict {i}", 2)
+            self.match(edition, a, b, day, **left)
+            self.match(edition, a, b, day, by="opta", **right)
+        before = self.state()
+        self.assertEqual((self.settle(dry_run=True)["pairs"], self.settle()["merged"]), ([], 0))
+        self.assertEqual(self.state(), before)
+
+    def test_coverage_checks_are_scoped_and_identical_details_are_not_rewritten(self):
+        from vega.panna import fixture_doubles, reconcile
+
+        ours, theirs = self.final()
+        players = self.players("One", "Two", "Three", "Four")
+        for mid in (ours, theirs):
+            self.told(mid, players, 11)
+            self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, team_id, player_id, minute, type_code)
+                      SELECT %s,%s,n,n,%s,%s,n/20,1 FROM generate_series(1,1400) n""", SEASON, mid, self.home, players[0])
+        self.x("INSERT INTO core.seasons(id,label) VALUES (%s,%s) ON CONFLICT DO NOTHING", SEASON + 1, f"{SEASON+1}/{SEASON+2}")
+        self.x("SELECT core.ensure_season_partitions(%s)", SEASON + 1)
+        self.x("ANALYZE core.match_actions")
+        shots = """SELECT shot_no,player_id,team_id,minute,period,outcome,x,y,xg,xgot
+                   FROM core.shots WHERE season_id=%s AND match_id=%s"""
+        self.x("CREATE TEMP TABLE original AS " + shots, SEASON, ours)
+        original = reconcile._league_coverage_conflict
+        plans = []
+
+        class Inspect:
+            def __init__(self, cur):
+                self.cur = cur
+
+            def execute(self, query, values):
+                text = query if isinstance(query, str) else query.as_string(self.cur)
+                plans.append(self.cur.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + text, values).fetchone()[0][0]["Plan"])
+                return self.cur.execute(query, values)
+
+        def checking(cur, *args, **kwargs):
+            return original(Inspect(cur), *args, **kwargs)
+
+        with patch.object(fixture_doubles, "_league_coverage_conflict", checking), \
+                patch.object(reconcile, "_league_coverage_conflict", checking):
+            self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.count("match_actions", ours), 1400)
+        for query in ("(SELECT * FROM original) EXCEPT ALL (" + shots + ")", "(" + shots + ") EXCEPT ALL (SELECT * FROM original)"):
+            self.assertEqual(self.x(query, SEASON, ours).fetchall(), [])
+        self.assertTrue(any(p["Node Type"] == "LockRows" for p in plans))
+        covered = set()
+        for plan in plans:
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 7000)
+            nodes = [plan]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+                if not node["Actual Loops"] or not node.get("Relation Name"):
+                    continue
+                relation = node["Relation Name"]
+                if relation.startswith(("shots_", "match_actions_", "match_events_", "player_match_stats_")):
+                    self.assertIn(str(SEASON), relation)
+                    covered.add(relation)
+                self.assertLessEqual((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 3000)
+        self.assertGreaterEqual(len(covered), 4, covered)
+        stamps = """SELECT 'match', xmin, updated_at FROM core.matches WHERE id=%s
+                    UNION ALL SELECT 'shot', xmin, updated_at FROM core.shots WHERE season_id=%s AND match_id=%s
+                    ORDER BY 1,3"""
+        before = self.x(stamps, ours, SEASON, ours).fetchall()
+        self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.x(stamps, ours, SEASON, ours).fetchall(), before)
+
+    def test_shared_results_do_not_hide_an_incomplete_lineup_goals_or_shots(self):
+        ours, theirs = self.final()
+        players = self.players("A", "B", "C", "D")
+        self.x("UPDATE core.matches SET away_score_ht=1 WHERE id=%s", theirs)
+        self.told(ours, players[:1], 12, saves=1)
+        self.told(theirs, players, 12, xg=0.4)
+        self.x("UPDATE core.shots SET period = 'first_half', xg = 0.4, is_on_target = true WHERE season_id = %s AND match_id = %s", SEASON, theirs)
+        self.x("UPDATE core.match_events SET period = 'first_half' WHERE season_id = %s AND match_id = %s", SEASON, theirs)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        for _ in range(2):
+            self.assertEqual([self.count(t, ours) for t in ("match_events", "shots", "lineup_players", "player_match_stats")], [3, 3, 4, 4])
+            self.assertEqual(self.x("SELECT period, xg, is_on_target FROM core.shots WHERE season_id = %s AND match_id = %s", SEASON, ours).fetchall(),
+                             [("first_half", 0.4, True)] * 3)
+            self.assertEqual(self.x("SELECT period, minute FROM core.match_events WHERE season_id = %s AND match_id = %s ORDER BY minute", SEASON, ours).fetchall(),
+                             [("first_half", i) for i in (12, 22, 32)])
+            self.assertNothing(self.edition)
+
+    def test_different_shot_numbers_do_not_prevent_unique_enrichment(self):
+        ours, theirs = self.final()
+        for mid, n, period in ((ours, 2, None), (theirs, 9, "extra_time")):
+            self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, period, minute, outcome, x, y)
+                      VALUES (%s, %s, %s, %s, %s, %s, 95, 'saved', 91, 50)""", SEASON, mid, self.home, n, f"{mid}-{n}", period)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertEqual(self.x("SELECT shot_no,period::text FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, ours).fetchall(), [(2, "extra_time")])
+        self.assertNothing(self.edition)
+
+    def reloaded(self):
+        ours, theirs = self.final()
+        player = self.players("Test Forward")[0]
+        account = self.one("SELECT provider_key FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", theirs)
+        home = self.key("team", "opta", self.home)
+        person = self.key("player", "opta", player)
+        self.key("player", "pitchapi", player)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, player_id, shot_no, provider_shot_key, period, minute,
+                                        minute_added, outcome, is_inside_box, xgot, goal_crossed_y)
+                  VALUES (%s,%s,%s,%s,1,'s_abc001','first_half',52,7,'saved',true,0.5,31),
+                         (%s,%s,%s,%s,9,'51',NULL,52,NULL,'saved',NULL,NULL,NULL)""",
+               SEASON, ours, self.home, player, SEASON, theirs, self.home, player)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, player_id, seq, period, event_type, minute, minute_added)
+                  VALUES (%s,%s,%s,%s,1,'first_half','yellow_card',52,7),
+                         (%s,%s,%s,%s,9,NULL,'yellow_card',52,NULL)""",
+               SEASON, ours, self.home, player, SEASON, theirs, self.home, player)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertReloaded(ours)
+        return ours, account, home, person, player
+
+    def assertReloaded(self, match):
+        self.assertEqual(self.x("""SELECT period, minute_added, is_inside_box, xgot, goal_crossed_y FROM core.shots
+                                 WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7, True, 0.5, 31)])
+        self.assertEqual(self.x("""SELECT period, minute_added FROM core.match_events
+                                 WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7)])
+
+    def test_imports_keep_unique_details_after_joining_two_sources(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, events_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            shots = shots_file(Path(root) / "shots.parquet", [(account, 51, 52, 6, home, person, SAVED)])
+            events = events_file(Path(root) / "events.parquet", [(account, "yellow_card", 52, 6, home, person, None)])
+            for attempt in range(2):
+                counts = [ingest.load_events(self.db, events)[1], ingest.load_shot_events(self.db, shots)[1]]
+                self.assertReloaded(match)
+                if attempt:
+                    self.assertEqual(counts, [0, 0])
+            # A matching shirt and minute alone cannot place one observation on two new shots.
+            shots = shots_file(Path(root) / "shots.parquet", [(account, n, 52, n, home, person, SAVED) for n in (54, 55)])
+            ingest.load_shot_events(self.db, shots)
+            self.assertEqual(self.x("""SELECT period, xgot, minute_added FROM core.shots WHERE season_id=%s AND match_id=%s""",
+                                    SEASON, match).fetchall(), [(None, None, None)] * 2)
+
+    def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+        match, _, _, _, player = self.reloaded()
+        def key(kind, ident):
+            return self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND entity_id=%s", kind, ident)
+        row = dict(minute=52, team_id=key("team", self.home), player_id=key("player", player))
+        shot, event = NormalizedFamily(), NormalizedFamily()
+        shot.add("shots", dict(row, shot_no=1, provider_shot_key="s_abc001", period="first_half", outcome="saved", xg=0.25))
+        event.add("match_events", dict(row, seq=1, period="first_half", event_type="yellow_card"))
+        store = Store(self.db)
+        for attempt in range(2):
+            self.assertEqual(store.save_family(match, "shots", shot), not attempt)
+            self.assertEqual(store.save_family(match, "events", event), not attempt)
+            self.assertReloaded(match)
+        self.assertEqual(self.one("SELECT xg FROM core.shots WHERE season_id=%s AND match_id=%s", SEASON, match), 0.25)
+
+    def test_manual_replay_keeps_the_same_merged_details_as_a_normal_import(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, events_file, SAVED
+        from vega.panna import ownership
+        match, account, home, person, _ = self.reloaded()
+        self.x("UPDATE core.shots SET provider_shot_key='51' WHERE season_id=%s AND match_id=%s", SEASON, match)
+        for family in ("shots", "events"):
+            self.x("""INSERT INTO ops.family_provenance(match_id, family, provider) VALUES (%s,%s,'opta')
+                      ON CONFLICT (match_id,family) DO UPDATE SET provider='opta'""", match, family)
+        with TemporaryDirectory() as root:
+            shots_file(Path(root) / "opta_shot_events.parquet", [(account, 51, 52, 6, home, person, SAVED)])
+            events_file(Path(root) / "opta_events.parquet", [(account, "yellow_card", 52, 6, home, person, None)])
+            done = ownership._replay_opta_match_facts_from_parquets(
+                self.db, [(SEASON, match, account)], replay_actions=False, replay_events=True,
+                replay_shots=True, allow_remote=False, dry_run=False, scratch_dir=Path(root))
+            self.assertEqual(done["replayed_events_mids"], {match})
+            self.assertEqual(done["replayed_shots_mids"], {match})
+            self.assertReloaded(match)
+
+    def test_a_merge_closes_fulfilled_requests_and_retains_unanswered_ones(self):
+        ours, theirs = self.final()
+        self.x("""INSERT INTO ops.missing_match_data(match_id, family, reason, requests, next_request_at)
+                  VALUES (%s,'events','empty',3,NULL), (%s,'network','unavailable',1,now()),
+                         (%s,'advanced','empty',2,now()), (%s,'network','unavailable',3,NULL),
+                         (%s,'shots','empty',2,now())""",
+               ours, ours, theirs, theirs, theirs)
+        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, minute, outcome)
+                  VALUES (%s,%s,%s,1,18,'saved')""", SEASON, ours, self.home)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute)
+                  VALUES (%s,%s,%s,1,'yellow_card',24)""", SEASON, theirs, self.home)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertNothing(self.edition)
+        self.assertEqual(self.x("""SELECT match_id, family::text, requests, next_request_at IS NOT NULL
+                                  FROM ops.missing_match_data ORDER BY 2""").fetchall(),
+                         [(ours, "advanced", 2, True), (ours, "network", 1, True)])
+
+    def test_interrupted_cleanup_is_visible_before_and_after_the_merge(self):
+        ours, theirs = self.final()
+        def incomplete(conn, calc, summary):
+            summary["status"] = "incomplete"
+
+        with patch("vega.panna.fixture_doubles._drain_fixture_agg_pending", side_effect=incomplete):
+            done = self.settle()
+        self.assertEqual((done["status"], done["merged"]), ("incomplete", 0))
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+        with patch("vega.panna.reconcile._drain_fixture_agg_pending", side_effect=incomplete):
+            done = self.settle()
+        self.assertEqual((done["status"], done["merged"]), ("incomplete", 1))
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.settle()["status"], "ok")
+        self.assertNothing(self.edition)
+
+    def test_differing_provider_keys_preserve_all_periods_once_in_either_direction(self):
+        full = {"first_half": 16, "second_half": 8, "extra_time": 8, "penalties": 9}
+        regular = dict(list(full.items())[:2])
+        for i, orders in enumerate(((regular, full), (full, regular), (full, full))):
+            edition, (a, b) = self.league(f"Final {i}", 2)
+            ids = []
+            for provider, counts in zip(("pitchapi", "opta"), orders):
+                match = self.match(edition, a, b, date(2026, 12, 12), by=provider, score=(0, 0),
+                                   round="Clausura - Final" if provider == "pitchapi" else None)
+                ids.append(match)
+                number = 0
+                for period, n in counts.items():
+                    for j in range(n):
+                        number += 1
+                        minute = {"first_half": 11, "second_half": 49, "extra_time": 91, "penalties": 121}[period] + j
+                        self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, period, minute, outcome, x, y)
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 91, 50)""", SEASON, match, (a, b)[j % 2],
+                               number, f"{match}-{number}", period, minute, "goal" if period == "penalties" and j < 6 else "saved")
+            self.assertEqual(self.settle()["merged"], 1)
+            self.assertGone(ids[1], ids[0])
+            self.assertNothing(edition)
+            self.assertEqual(dict(self.x("SELECT period, count(*) FROM api.match_shots WHERE season_id = %s AND match_id = %s GROUP BY 1",
+                                         SEASON, ids[0]).fetchall()), full)
+
+    def test_a_conflict_within_one_period_holds_both_preview_and_apply(self):
+        pair = self.final()
+        for match, shots in zip(pair, (6, 8)):
+            self.x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots)
+                      VALUES (%s,%s,%s,'first_half',%s)""", SEASON, match, self.home, shots)
+        before = self.state()
+        for dry in (True, False):
+            result = self.settle(dry_run=dry)
+            self.assertEqual((result["found"], result["merged"]), (0, 0), result)
+            self.assertEqual(self.state(), before)
+            self.assertEqual(self.ids(self.edition), set(pair))
+
+    def test_a_shot_that_changes_while_waiting_for_a_lock_stops_the_plan(self):
+        from vega.panna import fixture_doubles
+        ours, theirs = self.final()
+        players = self.players("One", "Two", "Three")
+        for mid in (ours, theirs):
+            self.told(mid, players, 11)
+        merge = fixture_doubles._merge
+
+        def change_before_lock(*args):
+            self.x("UPDATE core.shots SET xgot=0.83 WHERE season_id=%s AND match_id=%s AND shot_no=1", SEASON, theirs)
+            return merge(*args)
+
+        with patch.object(fixture_doubles, "_merge", change_before_lock):
+            self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+        self.assertEqual(self.count("shots", theirs), 3)
+
+    def test_ambiguous_enrichment_does_not_assign_a_period_by_guessing(self):
+        ours, theirs = self.final()
+        for match, n, period in ((ours, 1, None), (ours, 2, None), (theirs, 1, "extra_time")):
+            self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, period, minute, outcome, x, y)
+                      VALUES (%s, %s, %s, %s, %s, %s, 95, 'saved', 91, 50)""", SEASON, match, self.home, n, f"{match}-{n}", period)
+        before = self.state()
+        preview, done = self.settle(dry_run=True), self.settle()
+        self.assertEqual((len(preview["unsure"]), done["merged"], len(done["unsure"])), (1, 0, 1))
+        self.assertEqual(self.state(), before)
 
     def test_ld1_ld2_ld3_one_final_two_sources(self):
         ours, theirs = self.final()
@@ -181,6 +510,307 @@ class TwoSources(Base):
         self.assertEqual(self.x("SELECT player_id, first_z FROM agg.player_match_grades WHERE match_id IN (%s, %s)", ours, theirs).fetchall(), [(shared[0], 1.5)])
         self.assertEqual(self.x("SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key = 'op_final'").fetchone(), ("linked", ours))
         self.assertNothing(self.edition)
+
+    def test_an_independently_identified_shirt_keeps_both_sources_measurements(self):
+        ours, theirs = self.final()
+        shared = self.players("Keeper A", "Keeper B", "Left", "Kevin Mier")
+        other = self.players("K. Mier")[0]
+        self.told(ours, shared, 12, saves=3)
+        self.told(theirs, [*shared[:3], other], 12, xg=0.4)
+        self.x("UPDATE core.lineup_players SET is_captain=true WHERE match_id=%s AND player_id=%s", theirs, other)
+        self.assertEqual(self.settle()["merged"], 1)
+        for _ in range(2):
+            self.assertEqual(self.x("""SELECT s.player_id, s.xg, s.saves, l.is_captain
+                                      FROM core.player_match_stats s JOIN core.lineup_players l USING (season_id, match_id, player_id)
+                                      WHERE s.season_id=%s AND s.match_id=%s AND s.player_id IN (%s,%s)""",
+                                     SEASON, ours, shared[3], other).fetchall(), [(shared[3], 0.4, 3, True)])
+            self.assertEqual(self.one("SELECT count(*) FROM core.players WHERE id IN (%s,%s) AND merged_into IS NULL", other, shared[3]), 2)
+            self.assertNothing(self.edition)
+
+    def test_conflicting_measurements_on_the_same_shirt_keep_both_games(self):
+        ours, theirs = self.final()
+        shared = self.players("Keeper A", "Keeper B", "Left", "Kevin Mier")
+        other = self.players("K. Mier")[0]
+        self.told(ours, shared, 12, saves=3)
+        self.told(theirs, [*shared[:3], other], 12)
+        self.x("UPDATE core.player_match_stats SET saves=6 WHERE match_id=%s AND player_id=%s", theirs, other)
+        self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.x("""SELECT player_id,saves FROM core.player_match_stats WHERE season_id=%s
+                               AND match_id IN (%s,%s) AND player_id IN (%s,%s) ORDER BY player_id""",
+                                SEASON, ours, theirs, shared[3], other).fetchall(), [(shared[3], 3), (other, 6)])
+
+    def test_match_details_keep_their_players_and_conflicting_actions_stay_separate(self):
+        for label in ("other shirt", "other action", "changed action", "other position", "equivalent action"):
+            with self.subTest(label):
+                self.edition, (self.home, self.away, *_) = self.league(label)
+                ours, theirs = self.final()
+                shared = self.players("Keeper A", "Keeper B", "Left", "Kevin Mier")
+                other = self.players("K. Mier")[0] if label.startswith("other ") and label != "other position" else shared[3]
+                self.told(ours, shared, 12)
+                self.told(theirs, [*shared[:3], other], 12)
+                if label in ("other shirt", "other position"):
+                    table = "opta_lineup_details"
+                    for mid, player, position in [(theirs, other, "Keeper"), (ours, shared[3], "Striker")]:
+                        self.x("""INSERT INTO core.opta_lineup_details(season_id, match_id, team_id, player_id, position)
+                                  VALUES (%s, %s, %s, %s, %s)""", SEASON, mid, self.away, player, position)
+                        if label == "other shirt":
+                            break
+                else:
+                    table = "match_actions"
+                    for mid, player, minute in [(theirs, other, 28), (ours, shared[3], 29 if label == "changed action" else 28)]:
+                        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, team_id, player_id, minute, type_code)
+                                  VALUES (%s, %s, 1, 2001, %s, %s, %s, 1)""", SEASON, mid, self.away, player, minute)
+                        if label == "other action":
+                            break
+                def measurements():
+                    return self.x(f"""SELECT to_jsonb(d), l.shirt_number FROM core.{table} d
+                                      LEFT JOIN core.lineup_players l USING (season_id, match_id, player_id)
+                                      WHERE d.season_id=%s AND d.match_id IN (%s,%s) ORDER BY d.match_id, d.player_id""",
+                                  SEASON, ours, theirs).fetchall()
+                before = measurements()
+                self.settle()
+                if label == "equivalent action":
+                    self.assertGone(theirs, ours)
+                    self.assertEqual(measurements(), [before[0]])
+                else:
+                    self.assertEqual(self.ids(self.edition), {ours, theirs})
+                    self.assertEqual(measurements(), before)
+                self.assertEqual(self.settle()["merged"], 0)
+
+    def test_a_one_sided_family_cannot_contradict_the_fixture(self):
+        day = date(SEASON, 12, 3)
+        for label in ("other side", "other side's figures", "other squad", "more goals", "wrong scorer side",
+                      "scored after the final", "unplayed actions", "unplayed statistics", "other side's shot"):
+            with self.subTest(label):
+                ed, (a, b, outsider, *_) = self.league(label, 4)
+                ours = self.match(ed, a, b, day)
+                theirs = self.match(ed, a, b, day, "not_started" if label.startswith("unplayed") else "finished", by="opta")
+                if label in ("other side's figures", "unplayed statistics"):
+                    self.x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots)
+                              VALUES (%s, %s, %s, 'all', 9)""", SEASON, theirs, a if label.startswith("unplayed") else outsider)
+                elif label == "other squad":
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s,%s,%s,%s,true)""", SEASON, theirs, outsider, self.players(label)[0])
+                elif label == "other side's shot":
+                    self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, minute, outcome)
+                              VALUES (%s,%s,%s,1,25,'saved')""", SEASON, theirs, outsider)
+                elif label == "unplayed actions":
+                    self.x("""INSERT INTO core.match_actions(season_id, match_id, team_id, ordinal, minute, type_code)
+                              VALUES (%s,%s,%s,1,25,1)""", SEASON, theirs, a)
+                else:
+                    for n in range(2 if label == "more goals" else 1):
+                        team = {"other side": outsider, "wrong scorer side": b}.get(label, a)
+                        self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type,score_home,score_away)
+                                  VALUES (%s,%s,%s,%s,%s,'goal',%s,%s)""", SEASON, theirs, team, n, 14 + n * 10,
+                               2 if label == "scored after the final" else None, 0 if label == "scored after the final" else None)
+                before = self.state()
+                preview = self.settle(dry_run=True)
+                self.assertEqual(self.state(), before)
+                results = [self.settle(), self.settle()]
+                self.assertEqual(self.state(), before, results)
+                self.assertEqual(self.ids(ed), {ours, theirs})
+                self.assertEqual([r["found"] for r in (preview, *results)], [0, 0, 0])
+
+    def test_player_and_phase_goals_must_fit_the_same_scoreline(self):
+        day = date(SEASON, 12, 3)
+        for label in ("player total", "two scorers", "own goal", "first half", "second half", "half stats",
+                      "a shootout total", "extra time", "other side's figures", "other side's passes"):
+            with self.subTest(label):
+                ed, (a, b, outsider, *_) = self.league(label, 4)
+                draw = label == "a shootout total"
+                score = (0, 0) if draw else (1, 0)
+                ht = (1, 0) if label == "second half" else (0, 0)
+                ours = self.match(ed, a, b, day, score=score, ht=ht)
+                theirs = self.match(ed, a, b, day, score=score, by="opta")
+                player, other = self.players("One", "Two")
+                if label in ("player total", "two scorers", "own goal"):
+                    for who in ([player, other] if label == "two scorers" else [player]):
+                        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, goals, own_goals)
+                                  VALUES (%s, %s, %s, %s, %s, %s)""", SEASON, theirs, a, who,
+                               {"player total": 2, "two scorers": 1, "own goal": 0}[label], int(label == "own goal"))
+                elif label == "half stats":
+                    self.x("""INSERT INTO core.player_match_half_stats(season_id, match_id, team_id, player_id, period, goals)
+                              VALUES (%s, %s, %s, %s, 'first_half', 1)""", SEASON, theirs, a, player)
+                elif label == "other side's figures":
+                    self.x("""INSERT INTO core.player_match_advanced(season_id, match_id, team_id, player_id, minutes_played)
+                              VALUES (%s, %s, %s, %s, 90)""", SEASON, theirs, outsider, player)
+                elif label == "other side's passes":
+                    self.x("""INSERT INTO core.pass_network_edges(season_id, match_id, team_id, from_player_id, to_player_id, passes)
+                              VALUES (%s, %s, %s, %s, %s, 8)""", SEASON, theirs, outsider, player, other)
+                elif label == "first half":
+                    self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, period, minute)
+                              VALUES (%s,%s,%s,1,'goal','first_half',30)""", SEASON, theirs, a)
+                else:
+                    if draw:
+                        self.x("UPDATE core.matches SET home_penalty_score=1,away_penalty_score=0 WHERE id=%s", ours)
+                    if label == "extra time":
+                        self.x("UPDATE core.matches SET home_score_90=1,away_score_90=0 WHERE id=%s", ours)
+                    period, minute = {"second half": ("second_half", 70), "extra time": ("extra_time", 99),
+                                      "a shootout total": ("penalties", 121)}[label]
+                    self.x("""INSERT INTO core.shots(season_id, match_id, team_id, shot_no, outcome, period, minute)
+                              VALUES (%s,%s,%s,1,'goal',%s,%s)""", SEASON, theirs, b if draw else a, period, minute)
+                before = self.state()
+                results = [self.settle(dry_run=True), self.settle(), self.settle()]
+                self.assertEqual(self.ids(ed), {ours, theirs}, results)
+                self.assertEqual(self.state(), before)
+                self.assertEqual([r["found"] for r in results], [0, 0, 0])
+
+    def test_cannot_join_a_scorer_to_the_wrong_team_or_an_unattributed_goal_to_a_draw(self):
+        day = date(SEASON, 12, 3)
+        for label in ("other side", "missing side", "scoreboard"):
+            with self.subTest(label):
+                ed, (a, b, *_) = self.league(label)
+                score = (0, 0) if label == "missing side" else (1, 0)
+                ours = self.match(ed, a, b, day, score=score, ht=(0, 0))
+                theirs = self.match(ed, a, b, day, score=score, by="opta")
+                if label == "other side":
+                    p = self.players("Player")[0]
+                    self.x("""INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter)
+                              VALUES (%s, %s, %s, %s, true)""", SEASON, ours, b, p)
+                    self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, goals)
+                              VALUES (%s, %s, %s, %s, 1)""", SEASON, theirs, a, p)
+                elif label == "missing side":
+                    self.x("""INSERT INTO core.shots(season_id, match_id, shot_no, minute, outcome)
+                              VALUES (%s, %s, 1, 61, 'goal')""", SEASON, ours)
+                else:
+                    self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type,period,score_home,score_away)
+                              VALUES (%s,%s,%s,1,16,'yellow_card','first_half',1,0)""", SEASON, theirs, a)
+                before = self.state()
+                results = [self.settle(dry_run=True), self.settle(), self.settle()]
+                self.assertEqual(self.ids(ed), {ours, theirs}, results)
+                self.assertEqual(self.state(), before)
+                self.assertEqual([r["found"] for r in results], [0, 0, 0])
+
+    def test_player_own_goals_and_per_half_figures_are_independent_views(self):
+        day = date(SEASON, 12, 3)
+        ours = self.match(self.edition, self.home, self.away, day, ht=(0, 0))
+        theirs = self.match(self.edition, self.home, self.away, day, by="opta")
+        player = self.players("Defender")[0]
+        self.x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, goals, own_goals)
+                  VALUES (%s, %s, %s, %s, 0, 1)""", SEASON, theirs, self.away, player)
+        self.x("""INSERT INTO core.player_match_half_stats(season_id, match_id, team_id, player_id, period, goals, own_goals)
+                  VALUES (%s, %s, %s, %s, 'second_half', 0, 1)""", SEASON, theirs, self.away, player)
+        self.x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, is_own_goal, period, minute)
+                  VALUES (%s,%s,%s,1,'goal',true,'second_half',61)""", SEASON, theirs, self.home)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertEqual([self.count(t, ours) for t in ("match_events", "player_match_stats", "player_match_half_stats")], [1, 1, 1])
+        self.assertNothing(self.edition)
+
+    def test_one_sided_team_stats_and_a_real_shootout_survive(self):
+        ours = self.match(self.edition, self.home, self.away, date(SEASON, 12, 2), score=(0, 0))
+        theirs = self.match(self.edition, self.home, self.away, date(SEASON, 12, 2), score=(0, 0), by="opta")
+        self.x("UPDATE core.matches SET home_penalty_score=4,away_penalty_score=3 WHERE id=%s", theirs)
+        self.x("""INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,total_shots)
+                  VALUES (%s,%s,%s,'all',5)""", SEASON, theirs, self.away)
+        self.x("""INSERT INTO core.match_events(season_id,match_id,team_id,seq,minute,event_type,period)
+                  VALUES (%s,%s,%s,1,121,'goal','penalties')""", SEASON, theirs, self.away)
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(theirs, ours)
+        self.assertEqual(self.one("SELECT total_shots FROM core.team_match_stats WHERE season_id=%s AND match_id=%s", SEASON, ours), 5)
+        self.assertEqual(self.count("match_events", ours), 1)
+        self.assertEqual(self.settle()["merged"], 0)
+
+    def test_incompatible_final_or_status_is_not_a_duplicate(self):
+        day = date(SEASON, 12, 3)
+        for label, ours, theirs, changes in (
+            ("half exceeds final", {}, dict(score=(None, None), ht=(2, 0)), ""),
+            ("round changed", dict(round="18"), dict(round="19"), ""),
+            ("suspended replay", dict(status="suspended"), {}, ""),
+            ("cancelled replay", dict(status="canceled"), {}, ""),
+            ("abandoned copy", {}, dict(status="canceled"), ""),
+            ("different legs", {}, {}, "leg=2"),
+            ("extra time", {}, {}, "home_score_90=2,away_score_90=0"),
+            ("shoot-out", {}, {}, "home_penalty_score=3,away_penalty_score=2"),
+            ("missing away", {}, dict(score=(1, None)), ""),
+        ):
+            with self.subTest(label):
+                ed, (a, b, *_) = self.league(label)
+                first = self.match(ed, a, b, day, **ours)
+                second = self.match(ed, a, b, day, by="opta", **theirs)
+                if label == "different legs":
+                    self.x("UPDATE core.matches SET leg=1 WHERE id=%s", first)
+                if changes:
+                    self.x(f"UPDATE core.matches SET {changes} WHERE id=%s", second)
+                self.assertNothing(ed)
+
+    def test_a_leg_cannot_disappear_or_a_falsely_unplayed_copy_supply_a_phase(self):
+        day = date(SEASON, 12, 3)
+        for label, status, change in (
+            ("leg appears on only one feed", "finished", "leg=2"),
+            ("says not started with a half", "not_started", "home_score_ht=1,away_score_ht=0"),
+            ("says not started after finishing", "not_started", "first_finished_at=now()"),
+        ):
+            with self.subTest(label):
+                ed, (a, b, *_) = self.league(label)
+                first = self.match(ed, a, b, day)
+                second = self.match(ed, a, b, day, status, by="opta")
+                self.x(f"UPDATE core.matches SET {change} WHERE id=%s", second)
+                self.settle()
+                self.assertEqual(self.ids(ed), {first, second})
+        ed, (a, b, *_) = self.league("both feeds identify leg two")
+        first = self.match(ed, a, b, day)
+        second = self.match(ed, a, b, day, by="opta")
+        self.x("UPDATE core.matches SET leg=2 WHERE id IN (%s,%s)", first, second)
+        self.settle()
+        self.assertGone(second, first)
+        self.assertEqual(self.one("SELECT leg FROM core.matches WHERE id=%s", first), 2)
+
+    def test_a_third_candidate_arriving_before_the_edition_lock_stops_a_two_source_merge(self):
+        from vega.panna import fixture_doubles
+        ours, theirs = self.final()
+        merge = fixture_doubles._merge
+
+        def third(*args):
+            self.match(self.edition, self.home, self.away, date(SEASON, 12, 4), score=(2, 1))
+            return merge(*args)
+
+        with patch.object(fixture_doubles, "_merge", third):
+            self.assertEqual(self.settle()["merged"], 0)
+        self.assertTrue({ours, theirs} <= self.ids(self.edition))
+
+    def test_phase_and_round_are_rechecked_after_planning(self):
+        from vega.panna import fixture_doubles
+        ours, theirs = self.final()
+        merge = fixture_doubles._merge
+
+        def change_before_lock(*args):
+            self.x("UPDATE core.matches SET round_id=%s,home_score_ht=3 WHERE id=%s",
+                   self.round(self.edition, "Other"), theirs)
+            return merge(*args)
+
+        with patch.object(fixture_doubles, "_merge", change_before_lock):
+            self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.ids(self.edition), {ours, theirs})
+
+    def test_only_one_copy_has_post_shot_measurements(self):
+        ours, theirs = self.final()
+        players = self.players("One", "Two", "Three")
+        for mid in (ours, theirs):
+            self.told(mid, players, 11)
+        self.x("""INSERT INTO agg.shot_trajectories(season_id, match_id, shot_no, curve_label, agonetic_xgot)
+                  VALUES (%s, %s, 1, 'straight', 0.65)""", SEASON, theirs)
+        before = self.state()
+        for dry in (True, False, False):
+            with self.subTest(dry=dry):
+                done = self.settle(dry_run=dry)
+                self.assertEqual((done["found"], done["merged"]), (0, 0), done)
+                self.assertEqual(self.state(), before)
+                self.assertEqual(self.one("""SELECT curve_label FROM api.match_shots WHERE season_id=%s AND
+                                  match_id=api.internal_id('match',%s) AND shot_no=1""", SEASON, f"m_v{theirs:07d}"), "straight")
+
+    def test_conflicting_published_forecasts_are_not_discarded(self):
+        ours, theirs = self.final()
+        self.forecast(ours)
+        self.forecast(theirs)
+        self.x("UPDATE agg.match_forecast_log SET home_win = 0.30, away_win = 0.45 WHERE match_id = %s", ours)
+        self.assertEqual(self.settle()["merged"], 0)
+        self.assertEqual(self.x("SELECT match_id, home_win FROM agg.match_forecast_log ORDER BY 1").fetchall(), [(ours, 0.30), (theirs, 0.45)])
+
+    def forecast(self, match):
+        self.x("""INSERT INTO agg.match_forecast_log(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, rho, home_elo, away_elo, home_form, away_form,
+                                                     model_version, kickoff_at, first_computed_at, computed_at)
+                  VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2', '2026-12-03T02:00Z', '2026-12-02T12:00Z', '2026-12-03T01:00Z')""", match)
 
     def test_ld2_the_row_that_stays_takes_the_families_it_lacks(self):
         ours, theirs = self.final()
@@ -229,6 +859,24 @@ class Postponed(Base):
         """(the postponed row, the other). The other is written second, as the provider gives it a new key."""
         gone = self.match(self.edition, self.home, self.away, day, "postponed", round=round)
         return gone, self.match(self.edition, self.home, self.away, day + timedelta(days=moved), new, round=new_round or round, **more)
+
+    def test_same_round_postponement_cannot_validate_an_impossible_result(self):
+        for label, status, change in (
+            ("half exceeds final", "finished", "home_score_ht=2,away_score_ht=0"),
+            ("unplayed with score", "not_started", "home_score=1,away_score=1"),
+            ("shoot-out after a win", "finished", "home_penalty_score=4,away_penalty_score=3"),
+        ):
+            with self.subTest(label):
+                self.edition, (self.home, self.away, *_) = self.league(label)
+                gone, stays = self.pair(date(SEASON, 11, 5), 10, "14", new=status)
+                self.x(f"UPDATE core.matches SET {change} WHERE id=%s", stays)
+                self.assertNothing(self.edition)
+
+    def test_a_postponed_leg_is_not_an_ordinary_round_with_a_new_date(self):
+        gone, stays = self.pair(date(SEASON, 11, 5), 10, "14")
+        self.x("UPDATE core.matches SET leg=1 WHERE id=%s", gone)
+        self.settle()
+        self.assertEqual(self.ids(self.edition), {gone, stays})
 
     def test_ld4_the_same_round(self):
         for i, (moved, new) in enumerate(((39, "finished"), (60, "not_started"), (-3, "finished"), (30, "awarded"))):
@@ -353,6 +1001,77 @@ class KnownOnce(Base):
         self.x("DELETE FROM core.provider_ids WHERE entity_type = 'match' AND provider = 'opta' AND entity_id = %s", match)
         return self.beside(edition, match, days, "not_started", by="both")
 
+    def test_old_first_leg_of_a_playoff_and_its_published_forecast_survive(self):
+        self.published(0)
+        firsts = []
+        for age, source in ((6, "pitchapi"), (8, "pitchapi"), (8, "both")):
+            edition, (a, b) = self.league(f"Series {age} {source}", 2)
+            for i, (h, v, day) in enumerate(((a, b, 16), (b, a, 19), (a, b, 23))):
+                match = self.match(edition, h, v, date(2027, 1, day), "not_started",
+                                   by="both" if i else source, round=("Round One", "playoff"))
+                if i == 0:
+                    firsts.append(match)
+                    self.arrived([match], age)
+                    self.x("""INSERT INTO agg.match_forecast_log(match_id, season_id, home_win, draw, away_win, home_goals, away_goals,
+                                 rho, home_elo, away_elo, home_form, away_form, model_version, kickoff_at, first_computed_at, computed_at)
+                              VALUES (%s, 2026, 0.45, 0.25, 0.30, 1.5, 1.2, -0.02, 1550, 1500, 0.1, 0.0, 'v2',
+                                      '2027-01-16T02:00Z', '2027-01-15T12:00Z', '2027-01-16T01:00Z')""", match)
+        before = self.state()
+        preview, done = self.settle(dry_run=True), self.settle()
+        self.assertEqual((preview["pairs"], done["merged"]), ([], 0))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.x("SELECT match_id FROM agg.match_forecast_log ORDER BY 1").fetchall(), [(i,) for i in firsts])
+
+    def test_postponement_cannot_transfer_to_a_different_round_or_fake_opta_key(self):
+        day = date(2026, 11, 12)
+        for i, status in enumerate(("finished", "canceled", "suspended")):
+            ed, (a, b) = self.league(f"Changed round {i}", 2)
+            self.match(ed, a, b, day, "postponed", round="17")
+            self.match(ed, a, b, day + timedelta(days=14), status, by="both", round="19")
+        ed, (a, b) = self.league("PitchAPI only", 2)
+        gone = self.match(ed, a, b, day, "postponed", round="17")
+        kept = self.match(ed, a, b, day + timedelta(days=14), "not_started", round="17")
+        self.match(ed, a, b, day + timedelta(days=18), "postponed", round="19")
+        self.assertEqual(self.settle()["merged"], 1)
+        self.assertGone(gone, kept)
+        self.assertNothing(ed)
+
+    def test_a_published_but_empty_or_one_sided_surrounding_calendar_is_not_proof(self):
+        day = date(SEASON, 12, 3)
+        self.published(0)
+        for label in ("no neighbours", "one club covered"):
+            with self.subTest(label):
+                ed, (a, b, c, *_) = self.league(label)
+                gone = self.match(ed, a, b, day, "not_started")
+                stays = self.match(ed, a, b, day + timedelta(days=7), "not_started", by="both")
+                self.arrived([gone], 8)
+                if label == "one club covered":
+                    self.match(ed, a, c, day - timedelta(days=4), by="both")
+                TwoSources.forecast(self, gone)
+                self.assertNothing(ed)
+                self.assertTrue({gone, stays} <= self.ids(ed))
+                self.assertTrue(self.one("SELECT 1 FROM agg.match_forecast_log WHERE match_id=%s", gone))
+
+    def test_an_intervening_return_leg_published_before_the_edition_lock_preserves_both_games(self):
+        from vega.panna import fixture_doubles
+        edition, _, held = self.league_of()
+        first = list(held.values())[26]
+        last = self.beside(edition, first, 7, "not_started")
+        self.arrived([last], 10)
+        before = self.settle(dry_run=True)
+        self.assertEqual(before["found"], 1, before)
+        merge = fixture_doubles._merge
+
+        def third(*args):
+            home, away, day = self.x("SELECT home_team_id,away_team_id,match_date FROM core.matches WHERE id=%s", first).fetchone()
+            self.match(edition, away, home, day + timedelta(days=3), "not_started", by="both")
+            return merge(*args)
+
+        with patch.object(fixture_doubles, "_merge", third):
+            self.assertEqual(self.settle()["merged"], 0)
+        self.assertTrue({first, last} <= self.ids(edition))
+        self.assertNothing(edition)
+
     def test_ld5_ld6_a_round_given_new_dates(self):
         edition, teams, held = self.league_of()
         matches = list(held.values())
@@ -443,12 +1162,44 @@ class Nightly(Base):
     def run_cli(self, *argv, result=None):
         from vega.panna import __main__ as cli
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(cli, "run_sync", return_value=dict(result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1})) as sync:
+        with patch.object(cli, "run_sync", return_value=dict(result or {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True})) as sync:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, *argv])
         self.synced = sync
         lines = [line for line in out.getvalue().splitlines() if line.startswith("{")]
         return code, out.getvalue(), json.loads(lines[-1]) if lines and lines[-1].endswith("}") else None
+
+    def test_incomplete_or_empty_sync_does_not_run_destructive_repairs(self):
+        before = self.state()
+        for status, errors, assets in (("partial", 1, 0), ("ok", 1, 1), ("ok", 0, 0), ("degraded", 0, 1)):
+            with self.subTest(status=status, errors=errors, assets=assets):
+                _, _, done = self.run_cli("--mode", "sync", result=dict(status=status, errors=errors, assets_processed=assets,
+                                                                        identity_source="disabled"))
+                self.assertEqual(self.state(), before)
+                self.assertFalse({"fixture_doubles", "club_doubles", "replaced_ties", "player_doubles"} & done.keys())
+
+    def test_blocked_native_precheck_leaves_the_calendar_whole(self):
+        from vega.panna import __main__ as cli
+        before = self.state()
+        with patch("vega.panna.sync._native_guard_ok", return_value=False) as guard, \
+                patch("vega.panna.sync.discover_github_assets") as discover, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--database-url", DSN, "--calc-database-url", DSN, "--mode", "sync",
+                             "--native-identity", "--report-identity-separately"])
+        self.assertEqual((guard.call_count, discover.call_count, code), (1, 0, 1))
+        self.assertEqual(self.state(), before)
+
+    def test_an_unproven_calendar_does_not_authorise_cleanup(self):
+        before = self.state()
+        for ready in (False, None, "true", 1, "missing"):
+            with self.subTest(ready=ready):
+                summary = {"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1}
+                if ready != "missing":
+                    summary["calendar_ready"] = ready
+                with patch("vega.panna.fixture_doubles.after_import") as cleanup:
+                    self.run_cli("--mode", "sync", result=summary)
+                    cleanup.assert_not_called()
+                self.assertEqual(self.state(), before)
 
     def test_ld15_after_the_import(self):
         code, _, result = self.run_cli("--mode", "sync")

@@ -136,3 +136,35 @@ test("7. Fantrax: a list of players that cannot be read does not empty the team"
   assert.equal((await IMPORTS.fantrax(world(undefined, { lists: (sport) => sport !== "EPL" }).deps)).code, "UPSTREAM_UNAVAILABLE");
   assert.equal((await IMPORTS.fantrax(world(undefined, { lists: (sport) => sport !== "MLS" }).deps)).matchedCount, 15);
 });
+
+for (const [name, run] of Object.entries(IMPORTS)) {
+  test(name + " preserves the squad when a fast partial outage ends with a healthy club or player", async () => {
+    for (const fail of [
+      (q) => !q.includes("last0") && q !== "arsenal fc",
+      (q) => /last(?:0|4)\b/.test(q),
+    ]) {
+      clearFantasyCache();
+      let broken = true;
+      const { deps } = world((q) => broken && fail(q) ? down() : null);
+      const result = await run(deps);
+      assert.deepEqual([result.ok, result.code, result.status], [false, "UPSTREAM_UNAVAILABLE", 502]);
+      broken = false;
+      assert.equal((await run(deps)).matchedCount, NAMES.length);
+    }
+  });
+
+  test(name + " distinguishes a malformed success from a valid empty result and retries", async () => {
+    for (const body of [{}, { players: [], clubs: null }, { players: [null], clubs: [] }, { players: [{}], clubs: [] }]) {
+      clearFantasyCache();
+      let broken = true;
+      const { deps } = world(() => broken ? reply(body) : null);
+      const result = await run(deps);
+      assert.deepEqual([result.ok, result.code], [false, "UPSTREAM_UNAVAILABLE"]);
+      broken = false;
+      assert.equal((await run(deps)).matchedCount, NAMES.length);
+    }
+    clearFantasyCache();
+    const empty = await run(world(() => reply({ players: [], clubs: [] })).deps);
+    assert.deepEqual([empty.ok, empty.matchedCount], [true, 0]);
+  });
+}

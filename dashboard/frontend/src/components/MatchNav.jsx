@@ -99,7 +99,10 @@ function useMatchHref(league, season) {
   return useCallback(
     (m, { isLive = false } = {}) =>
       f.href("/matchs/", {
-        tab: m.status === "not_started" && !isLive ? "upcoming" : "results",
+        tab:
+          m.status === "not_started" && !isLive && !withoutResult(m)
+            ? "upcoming"
+            : "results",
         id: m.id,
         competition: league,
         sourceSeason: season,

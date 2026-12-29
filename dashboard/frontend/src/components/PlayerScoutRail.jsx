@@ -196,7 +196,7 @@ export function usePlayerScoutData({
         cachedSeason: (value) => currentPlayerSeason(f, id, value),
       }),
     historyReady,
-    { publication: generation },
+    { publication: generation, subject: ["player-history", id, "selection"] },
   );
   const nation = useMemo(
     () => selection(history.value, td, t, lang, locale),
@@ -245,12 +245,16 @@ export function usePlayerScoutData({
     Boolean(f.client && missing.length) &&
     !observed.incompleteCalendar &&
     observed.covered + missing.length === observed.matches;
+  const missingIds = missing.map((game) => game.id);
   const halfMinutes = useResource(
-    `playing-time-halves:${generation}:${id}:${timeTeam?.id}:${missing.map((game) => game.id).join(",")}`,
+    `playing-time-halves:${generation}:${id}:${timeTeam?.id}:${missingIds.join(",")}`,
     ({ signal }) =>
       loadPlayerHalfMinutes(f.client, missing, id, timeTeam.id, signal),
     canRecover,
-    { publication: generation },
+    {
+      publication: generation,
+      subject: ["playing-time-halves", id, timeTeam?.id, missingIds],
+    },
   );
   const time =
     canRecover && halfMinutes.value?.size

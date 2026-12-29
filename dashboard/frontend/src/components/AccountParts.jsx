@@ -456,6 +456,8 @@ export function useAccountPage() {
   const f = useFootballData();
   const sync = accountSyncOn();
   const [leaving, setLeaving] = useState(false);
+  // A tab change remounts the controls, but it does not cancel a request already sent.
+  const [deletionError, setDeletionError] = useState("");
   const [unsaved, setUnsaved] = useState(false);
   const [theme, chooseTheme] = useTheme();
   // The same loaded stores as PreferencesSync. Research already validates each list on read and update.
@@ -551,6 +553,8 @@ export function useAccountPage() {
     leave,
     keep: () => setUnsaved(false),
     setLeaving,
+    deletionError,
+    setDeletionError,
   };
 }
 
@@ -828,27 +832,29 @@ export function DeleteAction({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const {
+    leaving: busy,
+    deletionError: error,
+    setDeletionError: setError,
+  } = page;
 
   async function erase(event) {
     event.preventDefault();
     if (typed.trim().toUpperCase() !== CONFIRM || busy) return;
-    setBusy(true);
     setError("");
     page.setLeaving(true);
     const out = await eraseAccount();
     if (out.ok) return router.replace("/");
     page.setLeaving(false);
-    setBusy(false);
     setError(localizeDeletionError(out.error, t));
   }
 
-  if (!open)
+  if (!open && !error)
     return (
       <div className={`account-action ${className}`.trim()}>
         <button
           className={buttonClassName}
+          disabled={busy}
           type="button"
           onClick={() => {
             router.prefetch("/"); // where the deletion ends
@@ -866,9 +872,11 @@ export function DeleteAction({
     <form
       className={`account-action account-erase ${className}`.trim()}
       onSubmit={erase}
+      aria-busy={busy}
     >
       <input
         name="confirm"
+        disabled={busy}
         aria-label={prompt}
         placeholder={prompt}
         autoComplete="off"
@@ -880,6 +888,7 @@ export function DeleteAction({
       />
       <button
         className="account-btn-outline"
+        disabled={busy}
         type="button"
         onClick={() => {
           setOpen(false);

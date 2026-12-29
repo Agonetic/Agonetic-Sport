@@ -224,6 +224,50 @@ class OptaFilesCase(unittest.TestCase):
             {"m": list(mids)}).fetchone()
 
 
+class InterruptedReplay(OptaFilesCase):
+    def test_incomplete_scans_never_replace_a_family(self):
+        from unittest.mock import patch
+        from vega.panna import ownership, sync
+
+        mid = self.match("om")
+        self.sync(events=[("om", "goal", 10, 0, H, "h1", None), ("om", "goal", 51, 0, A, "a1", None)],
+                  shots=[("om", 1, 10, 0, H, "h1", GOAL), ("om", 2, 51, 0, A, "a1", GOAL)],
+                  raw=[("om", 1, GOAL, 1, 10, 0, H, "h1"), ("om", 2, GOAL, 2, 51, 0, A, "a1")])
+        files = self.dir / "run1"
+        stream = ownership._iter_parquet_filtered_batches
+
+        def interrupted(*args):
+            for _, cols in stream(*args):
+                yield 1, {key: values[:1] for key, values in cols.items()}
+                raise OSError("read interrupted")
+
+        def replay(kind, remote=False, dry=False):
+            return ownership._replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, "om")], replay_actions=kind == "actions", replay_events=kind == "events",
+                replay_shots=kind == "shots", allow_remote=remote, dry_run=dry,
+                scratch_dir=self.dir if remote else files)
+
+        for kind, asset in (("events", "opta_events.parquet"), ("actions", "events_Ligue_1.parquet"),
+                            ("shots", "opta_shot_events.parquet")):
+            for remote in (False, True):
+                with self.subTest(kind=kind, remote=remote):
+                    before = self.state(mid), self.events(mid), self.shots(mid)
+                    visit = [{"name": asset, "release_tag": "opta-latest"}]
+                    with patch.object(ownership, "discover_github_assets", return_value=visit), \
+                            patch.object(sync, "_materialize_ephemeral", return_value=(files / asset, False)) as fetch, \
+                            patch.object(ownership, "_iter_parquet_filtered_batches", side_effect=interrupted) as scan:
+                        preview = replay(kind, remote, dry=True)
+                        done = replay(kind, remote)
+                    self.assertTrue(scan.called)
+                    self.assertEqual(fetch.called, remote)
+                    self.assertEqual((self.state(mid), self.events(mid), self.shots(mid)), before)
+                    for result in (preview, done):
+                        self.assertEqual(result[f"replayed_{kind}_mids"], set())
+        for _ in range(2):
+            self.assertEqual(replay("events")["replayed_events_mids"], {mid})
+            self.assertEqual([event[1] for event in self.events(mid)], [10, 51])
+
+
 class OptaHalvesTest(OptaFilesCase):
     # Modelled on Brentford-Liverpool, 17 October 2026: a red card at 52 in a first half that ran to 55.
     EVENTS = [

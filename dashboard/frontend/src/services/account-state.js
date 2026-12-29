@@ -34,6 +34,7 @@ import {
   onlyMerged,
 } from "./account-sync.js";
 import { paywallMode, providePass } from "./plan-access.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { clearPreferences, setPreferencesSync } from "./user-preferences.js";
 
 const initial = () => ({
@@ -134,6 +135,7 @@ function attach() {
     readLocal: () => (readLocal ? readLocal() : null),
     opened: opened ?? undefined,
     onStatus: (sync) => current?.adapter === adapter && set({ sync }),
+    onFull: (kind) => current?.adapter === adapter && notifyFavoriteLimit(kind),
     onSessionLost: () => refreshSession({ force: true }),
   });
   opened = null;
@@ -291,6 +293,8 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
   try {
     const api = current?.api ?? createAccountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
+    if (order && typeof page.hasTrial !== "boolean")
+      return { ok: false, code: "PAYMENTS_FAILED" };
     if (hasTrial && page.hasTrial === false)
       return { ok: false, code: "TRIAL_USED" };
     const { url } = page;

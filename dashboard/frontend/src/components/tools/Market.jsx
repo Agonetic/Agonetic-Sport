@@ -4,7 +4,7 @@
 import React from "react";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
-import { marketGap, readOn } from "../../services/market.js";
+import { comparableOdds, marketGap, readOn } from "../../services/market.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import ToolView, { Verdict } from "../ToolView.jsx";
 import { Block, fmt, percent } from "../analysis-kit.jsx";
@@ -78,7 +78,7 @@ function Prices({ odds }) {
 function MarketTool({ match, odds }) {
   const { t, locale } = useI18n();
   const { tl } = useTools();
-  const compared = Boolean(odds.vega && odds.market),
+  const compared = comparableOdds(odds.vega, odds.market),
     gap = marketGap(odds.vega, odds.market),
     read = readOn(odds.bookmakers),
     name = (side) =>

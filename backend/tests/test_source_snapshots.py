@@ -693,7 +693,10 @@ class OpenMatchdayGuardTest(SnapshotDatabase):
                                   first_home,first_draw,first_away,fetched_at)
                               SELECT season_id,id,'book','Book',2.5,3,3.5,2.5,3,3.5,now() FROM core.matches WHERE id=%s""",
                            (match,))
-                    query = "SELECT home,draw,away FROM api.match_odds WHERE match_key=%s"
+                    # The foreign key must still protect even a legacy, unverified
+                    # price. It survives in storage but cannot be shown publicly.
+                    self.assertFalse(self.x("SELECT 1 FROM api.match_odds WHERE match_key=%s", (match,)).fetchall())
+                    query = "SELECT home,draw,away FROM core.match_odds WHERE match_id=%s"
                 elif dependent == "goal":
                     self.x("""INSERT INTO core.match_events(season_id,match_id,seq,event_type,team_id)
                               SELECT season_id,id,1,'goal',home_team_id FROM core.matches WHERE id=%s""", (match,))

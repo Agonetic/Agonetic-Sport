@@ -1216,6 +1216,26 @@ class ModelsTest(unittest.TestCase):
         self.assertTrue(all(abs(h["share"] - 1.0) < 1e-9 for h in cup))
         self.assertTrue(all(abs(h["value"] - (award.CUP_VALUE if h["team"] == 1 else award.CUP_VALUE * award.ROUND_VALUE_NATIONAL_CUP["final"])) < 1e-6 for h in cup))
 
+    def test_shootout_query_rollback_allows_fallback_and_preserves_a_published_race(self):
+        from unittest.mock import patch
+        from vega import award
+
+        self.held_cups()
+        self.award_cup(70, "open-cups:fa-cup-archive:2025/2026", [(9701, "Final", 1, 2, "finished", (1, 1), None, (4, 3))])
+        award.reread(self.db, 2025)
+        before = self.award_run(), self.award_rows(), self.honours()
+        self.db.execute("UPDATE core.matches SET home_penalty_score=NULL, away_penalty_score=NULL WHERE id=9701")
+        with patch.object(award, "EVENT_SHOOTOUTS", "SELECT 1 / 0 WHERE %(ids)s::int[] IS NOT NULL"):
+            with self.subTest("no independent evidence"), self.assertRaisesRegex(RuntimeError, "shootout"):
+                with self.db.transaction():
+                    award.reread(self.db, 2025)
+            self.assertEqual((self.award_run(), self.award_rows(), self.honours()), before)
+            with self.subTest("reviewed evidence survives SQL error"), self.db.transaction():
+                with patch.object(award, "listed_shootouts", return_value={9701: (4, 3)}):
+                    self.assertGreater(award.reread(self.db, 2025), 0)
+                self.assertEqual(self.db.execute("SELECT 1").fetchone(), (1,))
+                self.assertEqual(self.honours(), before[2])
+
     def test_60g_quarter_finalists_eliminated_or_still_to_play(self):
         from vega import award
 

@@ -133,6 +133,25 @@ def plausible(birth, first, last):
     return bool(birth and first and last) and years_between(birth, first) >= MIN_AGE and years_between(birth, last) <= MAX_AGE
 
 
+def career_dates(conn, players):
+    """First and last appearance across clubs and nations, only for the proposed identities."""
+    if not players:
+        return {}
+    rows = conn.execute(
+        """SELECT player_id, min(first_day), max(last_day)
+           FROM (SELECT p.player_id, min(m.match_date) AS first_day, max(m.match_date) AS last_day
+                 FROM core.lineup_players p JOIN core.matches m ON m.season_id = p.season_id AND m.id = p.match_id
+                 WHERE p.player_id = ANY(%(players)s) AND m.match_date IS NOT NULL GROUP BY p.player_id
+                 UNION ALL
+                 SELECT s.player_id, min(m.match_date), max(m.match_date)
+                 FROM core.player_match_stats s JOIN core.matches m ON m.season_id = s.season_id AND m.id = s.match_id
+                 WHERE s.player_id = ANY(%(players)s) AND s.minutes_played > 0 AND m.match_date IS NOT NULL GROUP BY s.player_id) appearances
+           GROUP BY player_id ORDER BY player_id""",
+        {"players": list(players)},
+    ).fetchall()
+    return {player: (first, last) for player, first, last in rows}
+
+
 def two_people(birth, other):
     """Two birth dates too far apart to be one man's, as two sources write them: another day of the year, and over two years."""
     return abs((birth - other).days) > 730 and (birth.month, birth.day) != (other.month, other.day)
@@ -174,7 +193,7 @@ def squad_of(conn, team):
 def save(conn, squad, found):
     """Link and write one club's players; returns (players written, players left without a link)."""
     held = {player: (birth, url, dated) for player, birth, url, dated in conn.execute(
-        """SELECT p.id, p.birth_date, p.birth_date_source_url, coalesce(p.birth_date, t.birth_date) FROM core.players p
+        """SELECT p.id, p.birth_date, p.birth_date_source_url, t.birth_date FROM core.players p
            LEFT JOIN core.provider_ids i ON i.entity_type='player' AND i.provider='transfermarkt' AND i.entity_id=p.id AND i.is_current
            LEFT JOIN core.provider_players t ON t.provider=i.provider AND t.provider_key=i.provider_key
            WHERE p.id = ANY(%s)""", (list(squad),)).fetchall()}
@@ -184,14 +203,16 @@ def save(conn, squad, found):
     ).fetchall())
     written = 0
     pairs = pair({player: names for player, (names, _, _) in squad.items()}, found)
+    careers = career_dates(conn, pairs)
     for player, qid in sorted(pairs.items()):
         _, birth, height = found[qid]
-        _, first, last = squad[player]
+        first, last = careers.get(player, squad[player][1:])
         if linked.get(player) not in (None, qid) or not plausible(birth, first, last):
             continue
         stored, url, dated = held.get(player, (None, None, None))
-        if dated is not None and two_people(dated, birth):
-            failure_once(conn, "BIRTH_DATE_CONFLICT", f"player {player}: {dated}; wikidata {qid}: {birth}, a namesake's")
+        conflict = next((day for day in (stored, dated) if day is not None and two_people(day, birth)), None)
+        if conflict is not None:
+            failure_once(conn, "BIRTH_DATE_CONFLICT", f"player {player}: {conflict}; wikidata {qid}: {birth}, a namesake's")
             continue
         if player not in linked:
             owner = conn.execute(

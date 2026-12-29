@@ -51,8 +51,9 @@ def is_panna_module(module):
 # Changes to the CI workflow or its Python scripts run everything; timing refreshes (durations.json) run suites only.
 EVERYTHING = (r"\.github/workflows/ci\.yml$", r"backend/ci/(?!durations\.json$)")
 
-# Curated dashboard/shared/ inputs read by vega.sources.curated / template_base (consumed by panna tests as well).
+# Inputs to vega.forecast and vega.sources.curated / template_base used by the Panna suites.
 PANNA_SHARED_DASHBOARD = frozenset({
+    "dashboard/shared/club-projections.json",
     "dashboard/shared/competition-scope.js",
     "dashboard/shared/cup-logos.json",
     "dashboard/shared/league-rules.json",
@@ -79,7 +80,7 @@ ZONES = {
         r"backend/sql/",
         r"backend/requirements\.txt$",
         r"backend/vega/__init__\.py$",
-        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
+        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|joined_details|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
         r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",
@@ -339,6 +340,47 @@ def shared_dashboard_zones(root=ROOT):
     return {rel: frozenset(z) for rel, z in mapping.items()}
 
 
+@lru_cache(maxsize=None)
+def api_seed_modules(root=ROOT):
+    """The API fixture builder's imports and their module-level dependencies.
+
+    The seed imports inside build_seed itself. In the imported modules, only
+    follow imports made when the module loads, so an unrelated optional job
+    in the worker does not make every one of its tools a fixture dependency.
+    """
+    base = Path(root) / "backend"
+    seed = base / "api/test/seed.py"
+    if not seed.is_file():
+        return frozenset()
+    pending, visited = [seed], set()
+    while pending:
+        source = pending.pop()
+        if source in visited:
+            continue
+        visited.add(source)
+        try:
+            tree = ast.parse(source.read_text())
+        except SyntaxError:
+            continue  # select the API for this file, letting its tests report the error
+        for node in ast.walk(tree) if source == seed else tree.body:
+            if isinstance(node, ast.Import):
+                names = [entry.name for entry in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                relative = source.relative_to(base).parts[:-node.level] if node.level else ()
+                module = ".".join((*relative, node.module or "")).rstrip(".")
+                names = [module, *(f"{module}.{entry.name}" for entry in node.names)]
+            else:
+                continue
+            for name in names:
+                if name.split(".")[0] != "vega":
+                    continue
+                path = base.joinpath(*name.split("."))
+                for candidate in (path.with_suffix(".py"), path / "__init__.py"):
+                    if candidate.is_file() and candidate not in visited:
+                        pending.append(candidate)
+    return frozenset(p.relative_to(root).as_posix() for p in visited)
+
+
 def zones(paths, full=False, root=ROOT):
     """The set of zones the changed paths need."""
     paths = [p.strip() for p in paths if p.strip()]
@@ -348,8 +390,10 @@ def zones(paths, full=False, root=ROOT):
     needed = set()
     for path in paths:
         found = named_by(path, root)
-        if not note(path):
+        if not note(path) and path != ".claude/settings.json":
             found |= {zone for zone, rules in ZONES.items() if any(re.match(rule, path) for rule in rules)}
+            if path.startswith("backend/vega/") and path in api_seed_modules(root):
+                found.add("api")
             if path in shared_dash:
                 found |= shared_dash[path]
             if not found:

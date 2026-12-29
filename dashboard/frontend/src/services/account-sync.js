@@ -18,6 +18,7 @@ import {
   mergeThreeWay,
   withAdditions,
 } from "./account-merge.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { LIMITS, validateContract } from "./user-preferences.js";
 
 export const MERGED_KEY = "vega.account.merged.v1";
@@ -54,11 +55,26 @@ export class AccountApiError extends Error {
   }
 }
 
+// A busy account service can specify either seconds or an HTTP date.
+// Without a usable delay, wait before making one automatic retry.
+function retryAt(header) {
+  const now = Date.now();
+  const raw = header?.trim() || "";
+  const at = /^\d+(?:\.\d+)?$/.test(raw)
+    ? now + Math.ceil(Number(raw) * 1000)
+    : /^[A-Za-z]{3}/.test(raw)
+      ? Date.parse(raw)
+      : NaN;
+  return Number.isSafeInteger(at) ? Math.max(at, now + 1000) : now + 5000;
+}
+
 /** The client of /api/account (same origin; the server adds the Neon session). */
 export function createAccountApi({
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
   base = "/api/account",
 } = {}) {
+  // The sign-out flush and regular saves share this client and the same pause.
+  let blocked;
   async function call(
     method,
     path,
@@ -69,6 +85,8 @@ export function createAccountApi({
       type = "application/json",
     } = {},
   ) {
+    const saving = path === "/preferences" && method === "PUT";
+    if (saving && blocked?.retryAt > Date.now()) throw blocked;
     const headers = { accept: "application/json" };
     if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
@@ -93,9 +111,17 @@ export function createAccountApi({
     try {
       data = await response.json();
     } catch {
-      throw new AccountApiError(response.status || 0, null);
+      if (response.status !== 429)
+        throw new AccountApiError(response.status || 0, null);
     }
-    if (!response.ok) throw new AccountApiError(response.status, data);
+    if (!response.ok) {
+      const error = new AccountApiError(response.status, data);
+      if (saving && response.status === 429) {
+        error.retryAt = retryAt(response.headers?.get?.("retry-after"));
+        blocked = error;
+      }
+      throw error;
+    }
     return data;
   }
   let takesChanges = true;
@@ -113,11 +139,11 @@ export function createAccountApi({
           ifMatch: revision,
         });
       } catch (error) {
-        const { status } = error;
-        // No session, another device's save, an erased account, no clear answer: the same whichever way it is sent.
-        if (status < 400 || status >= 500 || [401, 409, 410].includes(status))
+        // An older route cannot read changes. A different list at this
+        // revision only requires this particular document to go whole.
+        if (error.status === 415) takesChanges = false;
+        else if (error.status !== 422 || error.code !== "CHANGES_REFUSED")
           throw error;
-        takesChanges = false;
       }
     return call("PUT", "/preferences", { content, ifMatch: revision });
   }
@@ -378,7 +404,10 @@ export function createAccountAdapter({
   storage = browserStorage(),
   onStatus = () => {},
   onSessionLost = () => {},
+  onFull = notifyFavoriteLimit,
 }) {
+  const merge = (from, mine, theirs) =>
+    mergeThreeWay(from, mine, theirs, onFull);
   let base = null,
     revision = null,
     loaded = false,
@@ -476,10 +505,16 @@ export function createAccountAdapter({
         return theirs;
       }
       ((left = null), (opened = local));
-      const { contract: merged, error } = mergeFirstSignIn(theirs, local);
+      let rejected;
+      const { contract: merged, error } = mergeFirstSignIn(theirs, local, {
+        onFull: (kind) => {
+          rejected = kind;
+        },
+      });
       if (error) report(error);
       if (JSON.stringify(merged) === JSON.stringify(theirs)) {
         base = theirs;
+        if (rejected) onFull(rejected);
         markMerged(storage, accountId);
         return theirs;
       }
@@ -489,6 +524,7 @@ export function createAccountAdapter({
         if (stale(failure) && round < ROUNDS) continue;
         throw failure;
       }
+      if (rejected) onFull(rejected);
       markMerged(storage, accountId);
       return merged;
     }
@@ -496,6 +532,7 @@ export function createAccountAdapter({
 
   async function saveOnce(contract) {
     if (!loaded) throw new Error("Synchronisation pas encore chargée.");
+    let rejected;
     let sending = contract,
       from = base,
       over = base;
@@ -506,6 +543,8 @@ export function createAccountAdapter({
     for (let round = 0; ; round++) {
       try {
         await put(sending, revision, over);
+        // Only report the merge that actually won the revision race.
+        if (rejected) onFull(rejected);
         const mine =
           sending === contract
             ? unsent.mine
@@ -526,7 +565,10 @@ export function createAccountAdapter({
         );
       over = validateContract(held.contract);
       if (round === 0) from = shared(known, over);
-      sending = mergeThreeWay(from, contract, over);
+      rejected = undefined;
+      sending = mergeThreeWay(from, contract, over, (kind) => {
+        rejected = kind;
+      });
       keep(onItsWay);
     }
   }
@@ -563,7 +605,7 @@ export function createAccountAdapter({
       }),
     report,
     /** For the seam: what changed here while a save was under way, onto the contract that save gave back. */
-    merge: mergeThreeWay,
+    merge,
     /** The browser's contract changed: kept until it is saved. */
     keep() {
       const local = readLocal();
@@ -581,12 +623,12 @@ export function createAccountAdapter({
         mine = local;
       if (left) {
         from = shared(left, theirs);
-        mine = mergeThreeWay(opened, local, left.mine);
+        mine = merge(opened, local, left.mine);
       }
       // No write since: the save of the page that went may still be on its way.
       const { sent, lost } = left?.revision === revision ? left : {};
       left = null;
-      const out = same(mine, from) ? theirs : mergeThreeWay(from, mine, theirs);
+      const out = same(mine, from) ? theirs : merge(from, mine, theirs);
       keep({ base: theirs, revision, mine: out, sent, lost });
       return out;
     },

@@ -170,6 +170,201 @@ class ExpectedPointsLawTest(unittest.TestCase):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
+class PreviewPositionsTest(unittest.TestCase):
+    """Use one attempt for each side so the site and the calculator see the same exact chances."""
+
+    GAMES = [(1, 2, .6, .4), (3, 4, .1, .2), (1, 3, .1, .5), (2, 4, .8, .15),
+             (1, 4, .55, .1), (2, 3, .7, .2), (2, 1, .4, .6), (4, 3, .3, .2)]
+
+    @classmethod
+    def setUpClass(cls):
+        from vega.calculator import refresh_competition_season
+
+        cls.db = _connect()
+        cls.addClassCleanup(_drop, cls.db)
+        x = cls.db.execute
+        x("INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(1,4) i")
+        for match, (home, away, a, b) in enumerate(cls.GAMES, 1):
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status,
+                     home_team_id, away_team_id, home_score, away_score, match_date)
+                 VALUES (%s,1,2025,'pitchapi','finished',%s,%s,0,0,%s)""",
+              (match, home, away, date(2025, 9, 1) + timedelta(days=match)))
+            for n, (team, chance) in enumerate(((home, a), (away, b)), 1):
+                x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, xg)
+                     VALUES (2025,%s,%s,'all',%s)""", (match, team, chance))
+                x("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, outcome, situation, xg, minute)
+                     VALUES (2025,%s,%s,%s,'saved','regular_play',%s,%s)""", (match, n, team, chance, n))
+        refresh_competition_season(cls.db, 1)
+
+    def preview(self):
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_read")
+            bundle = self.db.execute("SELECT api.match_preview_bundle(1)").fetchone()[0]
+            self.db.execute("RESET ROLE")
+        return bundle["xpos"]
+
+    def test_complete_table_matches_previous_read_without_fetching_match_facts(self):
+        def ranking(filename):
+            source = (ROOT / "sql" / filename).read_text()
+            query = source[source.index("WITH league_xpts AS"):source.index("INTO v_xpos;")]
+            for key, value in {"v_cs_id": "1", "v_season_id": "2025::smallint", "v_home_id": "1", "v_away_id": "2"}.items():
+                query = query.replace(key, value)
+            return query
+
+        current = ranking("295_preview_xpts_coverage.sql")
+        previous = ranking("278_preview_provider_sides.sql")
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL work_mem='4MB'")
+            marks = "SELECT team_id,xmin,updated_at FROM agg.team_season_stats WHERE season_id=2025 ORDER BY team_id"
+            initial = x(marks).fetchall()
+            self.assertEqual(len(initial), 4)
+            self.assertEqual(x(current).fetchone()[0], self.preview())
+            for a, b in ((previous, current), (current, previous)):
+                self.assertEqual(x(f"({a}) EXCEPT ALL ({b})").fetchall(), [])
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + current).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 500)
+            nodes = []
+            _walk_plan(plan, nodes)
+            for node in nodes:
+                if node["Actual Loops"] and "Relation Name" in node:
+                    self.assertIn(node["Relation Name"], {"team_season_stats", "standings"})
+                    self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 50)
+            self.assertEqual(x(marks).fetchall(), initial)
+
+    def test_incomplete_coverage_changes_the_league_denominator(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            def places():
+                ranking = self.preview()["by_team"]
+                return [ranking[f"t_v{i:07}"] for i in range(1, 5)]
+
+            self.assertEqual(places(), [2, 1, 3, 4])
+            self.db.execute("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id=3")
+            refresh_competition_season(self.db, 1)
+            sides = self.preview()["sides"]
+            for side, expected, covered in [("home", 5.065, 3), ("away", 6.310, 4)]:
+                self.assertAlmostEqual(sides[side]["xpts"], expected, places=5)
+                self.assertEqual(sides[side]["xpts_matches"], covered)
+            self.assertEqual(places(), [1, 2, 4, 3])
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(places(), [1, 2, 4, 3])
+
+    def test_published_win_draw_loss_totals_match_all_measured_games_and_survive_refresh(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            # Include a known shotless draw, a game without measurements and
+            # one where rounding the season instead of each game changes it.
+            x("UPDATE core.team_match_stats SET xg=0 WHERE season_id=2025 AND match_id=3")
+            x("UPDATE core.shots SET xg=0 WHERE season_id=2025 AND match_id=3")
+            x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id=4")
+            x("UPDATE core.shots SET xg=CASE WHEN team_id=1 THEN .172 ELSE .095 END WHERE season_id=2025 AND match_id=1")
+            expected = """SELECT o.team_id, sum(round(o.p_win::numeric,4))::real,
+                                 sum(round(o.p_draw::numeric,4))::real, sum(round(o.p_loss::numeric,4))::real
+                          FROM api.match_xpts o JOIN core.matches m ON m.season_id=o.season_id AND m.id=o.match_id
+                          WHERE o.season_id=2025 AND m.competition_season_id=1 AND m.status='finished' GROUP BY o.team_id"""
+            saved = """SELECT team_id, xw_total, xd_total, xl_total FROM agg.team_season_stats
+                       WHERE season_id=2025 AND competition_season_id=1"""
+            marks = """SELECT team_id,xmin,updated_at FROM agg.team_season_stats
+                       WHERE season_id=2025 AND competition_season_id=1 ORDER BY team_id"""
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(len(x(expected).fetchall()), 4)
+            for a, b in ((expected, saved), (saved, expected)):
+                self.assertEqual(x(f"({a}) EXCEPT ALL ({b})").fetchall(), [])
+            before = x(marks).fetchall()
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(x(marks).fetchall(), before)
+
+    def test_close_league_ranks_use_the_probabilities_published_for_each_game(self):
+        from vega.calculator import refresh_competition_season
+
+        # Single shots worth .172/.095 and .187/.119 put the second host
+        # just ahead on raw odds. The published odds put the first ahead.
+        for gap in (False, True):
+            with self.subTest(gap=gap), self.db.transaction(force_rollback=True):
+                x = self.db.execute
+                for table in ("team_match_stats", "shots"):
+                    x(f"""UPDATE core.{table} SET xg=CASE
+                            WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
+                            WHEN match_id=2 THEN CASE WHEN team_id=3 THEN .187 ELSE .119 END
+                            ELSE .4 END WHERE season_id=2025""")
+                if gap:
+                    x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id IN (3,4)")
+                refresh_competition_season(self.db, 1)
+                raw = x("""SELECT team_id FROM agg.team_season_stats
+                           WHERE season_id=2025 AND competition_season_id=1 ORDER BY xpts DESC""").fetchall()
+                self.assertEqual(raw, [(3,), (1,), (4,), (2,)])
+                published = x("""SELECT team_id, sum(3*round(p_win::numeric,4)+round(p_draw::numeric,4)) AS shown
+                                 FROM api.match_xpts WHERE season_id=2025 AND p_win IS NOT NULL
+                                 GROUP BY team_id ORDER BY shown DESC""").fetchall()
+                self.assertEqual([r[0] for r in published], [1, 3, 4, 2])
+                self.assertEqual(self.preview()["by_team"], {
+                    f"t_v{team:07}": position for position, (team, _) in enumerate(published, 1)
+                })
+
+    def test_identical_one_and_three_game_averages_compare_equal(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("UPDATE core.team_match_stats SET xg=CASE WHEN match_id NOT IN (4,6,7) THEN .1 END WHERE season_id=2025")
+            x("UPDATE core.shots SET xg=.1 WHERE season_id=2025")
+            refresh_competition_season(self.db, 1)
+            rows = x("""SELECT xpts_matches FROM agg.team_season_stats
+                        WHERE competition_season_id=1 AND season_id=2025 ORDER BY team_id""").fetchall()
+            self.assertEqual(rows, [(3,), (1,), (3,), (3,)])
+            # All have exactly 1.09 per appearance, and zero goal difference.
+            self.assertEqual(self.preview()["by_team"], {f"t_v{i:07}": i for i in range(1, 5)})
+
+    def test_one_and_three_identical_goal_differences_still_tie(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            for table in ("team_match_stats", "shots"):
+                x(f"""UPDATE core.{table} SET xg=CASE WHEN team_id IN (1,3) THEN .2 ELSE 0 END
+                      WHERE season_id=2025""")
+            x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id NOT IN (1,2,6,8)")
+            refresh_competition_season(self.db, 1)
+            rows = x("""SELECT xpts_matches, has_xg_for::numeric, has_xg_against::numeric
+                        FROM agg.team_season_stats WHERE competition_season_id=1 AND season_id=2025 ORDER BY team_id""").fetchall()
+            self.assertEqual([(n, float(f), float(a)) for n, f, a in rows],
+                             [(1, .2, 0), (2, 0, .4), (3, .6, 0), (2, 0, .4)])
+            # A and C both earn 1.4 points with a +0.2 balance per match.
+            # C's accumulated real-valued 0.6 divided by 3 must not edge out A.
+            self.assertEqual(self.preview()["by_team"], {
+                "t_v0000001": 1, "t_v0000003": 2, "t_v0000002": 3, "t_v0000004": 4
+            })
+
+    def test_one_covered_game_is_eligible_and_ties_use_paired_difference_then_public_id(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats
+                SET xpts=CASE WHEN team_id=1 THEN 1.5 ELSE 6 END, xpts_matches=CASE WHEN team_id=1 THEN 1 ELSE 4 END,
+                    xw_total=NULL, xd_total=NULL, xl_total=NULL, -- an older season awaiting refresh
+                    has_xg_for=CASE WHEN team_id=1 THEN 1 WHEN team_id=2 THEN 2 ELSE 0 END, has_xg_against=0
+                WHERE competition_season_id=1 AND season_id=2025""")
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type,entity_id,provider,provider_key)
+                              VALUES('team',3,'pitchapi','t_zzzzzz'),('team',4,'pitchapi','t_aaaaaa')""")
+            self.assertEqual(self.preview()["by_team"], {"t_v0000001": 1, "t_v0000002": 2, "t_aaaaaa": 3, "t_zzzzzz": 4})
+
+    def test_no_expected_position_without_measurements_or_enough_peers(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats SET xpts=NULL, xpts_matches=0
+                               WHERE competition_season_id=1 AND season_id=2025 AND team_id=1""")
+            self.assertEqual(self.preview(), {"sides": {}, "by_team": {}})
+
+    def test_full_coverage_with_games_in_hand_ranks_by_total(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats SET matches=3, drawn=3, points=3, clean_sheets=3, xpts_matches=3
+                               WHERE competition_season_id=1 AND season_id=2025 AND team_id=1""")
+            self.assertEqual(self.preview()["sides"]["away"]["xpos"], 1)
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
 class ServerIndicatorSupportTest(unittest.TestCase):
     """FM-B10.1 to FM-B10.4: the server's club indicators (models._team_values_sql, the
     cohort percentiles VI-22's similarity reads, and api.team_season) on their own supports."""
@@ -753,6 +948,9 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
                 plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + new_select, args).fetchone()[0][0]["Plan"]
                 nodes = []
                 _walk_plan(plan, nodes)
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 10000)
+                self.assertFalse(any("2024" in str(n.get("Relation Name", "")) and n["Actual Loops"] for n in nodes))
                 action_nodes = [n for n in nodes if "match_actions" in str(n.get("Relation Name") or n.get("Index Name") or "")]
                 # Must never scan season 2024 partition!
                 for n in action_nodes:

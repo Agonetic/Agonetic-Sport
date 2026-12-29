@@ -23,14 +23,26 @@ SG=$(output vega-v2-database WorkerSecurityGroup)
 
 # A one-off task with its command replaced; waits for it and prints how it ended.
 run() {
-  local family=$1 container=$2 command=$3 task
+  local family=$1 container=$2 command=$3 task state code
   task=$(aws ecs run-task --cluster vega-v2 --task-definition "$family" --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=ENABLED}" \
     --overrides "{\"containerOverrides\":[{\"name\":\"$container\",\"command\":$command}]}" \
-    --query 'tasks[0].taskArn' --output text)
+    --query 'tasks[0].taskArn' --output text) || { echo "$family: task submission failed" >&2; return 1; }
+  if [[ -z $task || $task == None ]]; then echo "$family: no task started" >&2; return 1; fi
   echo "   task $task (logs: /ecs/vega-v2-worker)"
-  until [ "$(aws ecs describe-tasks --cluster vega-v2 --tasks "$task" --query 'tasks[0].lastStatus' --output text)" = STOPPED ]; do sleep 60; done
-  aws ecs describe-tasks --cluster vega-v2 --tasks "$task" --query 'tasks[0].containers[0].[exitCode,reason]' --output text
+  while :; do
+    state=$(aws ecs describe-tasks --cluster vega-v2 --tasks "$task" --query 'tasks[0].lastStatus' --output text) ||
+      { echo "$family: could not read task status" >&2; return 1; }
+    case "$state" in
+      STOPPED) break ;;
+      PROVISIONING|PENDING|ACTIVATING|RUNNING|DEACTIVATING|STOPPING|DEPROVISIONING) sleep 60 ;;
+      *) echo "$family: unexpected task status '$state'" >&2; return 1 ;;
+    esac
+  done
+  code=$(aws ecs describe-tasks --cluster vega-v2 --tasks "$task" \
+    --query "tasks[0].containers[?name=='$container'].exitCode | [0]" --output text) ||
+    { echo "$family: could not read exit code" >&2; return 1; }
+  if [[ $code != 0 ]]; then echo "$family: $container failed, exit code '${code:-missing}'" >&2; return 1; fi
 }
 get() { curl -fsS --max-time 60 "$API$1"; }
 
@@ -50,7 +62,7 @@ fi
 
 echo "== 4. Read API checks ($API)"
 python3 - "$API" "$LEAGUE" "$LABEL" "$ARCHIVE_SEASON" "${ARCHIVES:+yes}" <<'PY'
-import json, sys, urllib.parse, urllib.request
+import json, sys, urllib.error, urllib.parse, urllib.request
 api, league, label, archive, with_archive = sys.argv[1:6]
 def get(path):
     with urllib.request.urlopen(api + path, timeout=60) as r:
@@ -58,7 +70,9 @@ def get(path):
 q = urllib.parse.quote
 manifest = get("/api/dashboard/manifest")
 chunk = next((c for s in manifest["seasons"] if s["id"] == label for c in s["chunks"] if c["leagueId"] == league), None)
-print("edition:", chunk and chunk["meta"])
+if chunk is None:
+    sys.exit(f"missing edition for {league} {label}")
+print("edition:", chunk["meta"])
 fixtures = get(f"/api/fixtures?league={league}&season={q(label)}&status=played&limit=100")["data"]["matches"]
 print("played matches (first page):", len(fixtures))
 if not fixtures:
@@ -68,9 +82,11 @@ for family in ("", "/lineups", "/events", "/shots", "/stats", "/players", "/play
                "/advanced/players", "/advanced/network", "/heatmaps", "/h2h"):
     try:
         data = get(f"/api/matches/{match}{family}")["data"]
+        if data is None:
+            raise ValueError("missing data")
         print(f"  {match}{family or ' (match)'}: ok, {len(json.dumps(data))} bytes")
     except Exception as error:
-        print(f"  {match}{family}: {error}")
+        sys.exit(f"required match read failed for {match}{family}: {error}")
 page = get(f"/api/seasons/partition?season={q(label)}&league={league}")
 print("season loader, first page:", len(page["data"]["fixtures"]), "fixtures,", len(page["data"]["appearances"]), "appearances")
 print("clubs read:", len(get(f"/api/read/clubs?season={q(label)}&leagues={league}")["data"]["clubs"]), "clubs")
@@ -80,8 +96,10 @@ for kind, path in (("players", "/api/rankings/level?"), ("clubs", "/api/rankings
     try:
         rows = get(f"{path}season={q(label)}&limit=5")["rows"]
         print(f"power ranking {kind}:", [(r["rank"], r["name"], r.get("score", r.get("elo"))) for r in rows])
-    except Exception as error:
-        print(f"power ranking {kind}: {error} (computed by the worker's daily pass)")
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            sys.exit(f"power ranking {kind} failed: {error}")
+        print(f"power ranking {kind}: awaiting the worker's daily pass")
 if with_archive:
     read = get(f"/api/read/archive?season={q(archive)}")
     print("archive", archive, read["data"]["summary"])

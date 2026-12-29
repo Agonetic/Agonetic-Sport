@@ -101,6 +101,17 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.assertEqual(self.published(), published)
                 self.assertEqual(self.queued(), set())
 
+    def test_late_files_clear_missing_families_even_after_the_last_retry(self):
+        for match, family, due in ((self.m1, "events", False), (self.m1, "shots", True),
+                                   (self.m1, "network", False), (self.m2, "shots", True)):
+            self.db.execute("""INSERT INTO ops.missing_match_data(match_id, family, reason, requests, next_request_at)
+                               VALUES (%s, %s, 'unavailable', 3, CASE WHEN %s THEN now()+interval '1 hour' END)""",
+                            (match, family, due))
+        for _ in range(2):
+            self.sync(shots=[s for s in SHOTS if s[0] == "m1"], events=[e for e in EVENTS if e[0] == "m1"])
+            self.assertEqual(self.db.execute("""SELECT match_id, family::text FROM ops.missing_match_data ORDER BY 1, 2""").fetchall(),
+                             [(self.m1, "network"), (self.m2, "shots")])
+
     def test_the_same_fixtures_again_write_and_publish_nothing(self):
         """N1: the fixtures too, and only the one that moved."""
         day = self.db.execute("SELECT match_date::text FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0]
@@ -156,6 +167,46 @@ class UnchangedFilesTest(OptaFilesCase):
             events = changed(EVENTS, ("m1", "yellow_card"), ("m1", "yellow_card", 31, 0, A, "a1", None))
             self.assertEqual(night({**FILES, "events": events}), (False, False, False))  # an old match, as before
             self.assertEqual(night({**FILES, "events": events}, ground={**ground, "attendance": "10013"}), (True, True, True))
+
+    def test_metadata_keeps_the_local_match_day_and_elo_order_at_both_utc_boundaries(self):
+        from vega import calculator, power, worker
+
+        old = date.today() - timedelta(days=440)
+        self.db.execute("UPDATE core.matches SET match_date=%s", (old,))
+        ground = dict(venue_id="v1", venue_name="Ground", referee_id="r1", referee_name="Referee", attendance="10000")
+        initial = [(m, str(old), H, A, (1, 1), (1, 0), "Ligue_1", "Played", ground) for m in TWO]
+        self.settled(fixtures=initial)
+        self.night(fixtures=initial)
+        for offset, clock in ((1, "00:30"), (-1, "23:30"), (0, "20:30")):
+            with self.subTest(offset=offset):
+                self.db.execute("UPDATE core.matches SET kickoff_at = (match_date + time '21:00') AT TIME ZONE 'UTC'")
+                self.db.execute("UPDATE core.matches SET kickoff_at=((match_date+%s::int)+%s::time) AT TIME ZONE 'UTC' WHERE id=%s",
+                                (offset, clock, self.m1))
+                self.db.execute("DELETE FROM ops.dirty_scopes; DELETE FROM agg.calc_runs")
+                self.db.execute("""INSERT INTO agg.calc_runs(kind, model_version, cohort_definition, status, started_at)
+                                   VALUES ('levels','test','season:2026','published',now())""")
+
+                def read():
+                    return self.db.execute("SELECT kickoff_at,updated_at,revision,attendance FROM core.matches WHERE id=%s", (self.m1,)).fetchone()
+
+                before, published = read(), self.published()
+                order = [r[0] for r in self.db.execute(power.ELO_MATCHES)]
+                changed_ground = dict(ground, attendance=str(10012 + offset))
+                self.night(fixtures=[(*initial[0][:-1], changed_ground), initial[1]])
+                after = read()
+                self.assertEqual(after[:2], before[:2])
+                self.assertGreater(after[2], before[2])
+                self.assertEqual(after[3], 10012 + offset)
+                self.assertIn(("competition_season", self.ed), self.published() - published)
+                self.assertEqual([r[0] for r in self.db.execute(power.ELO_MATCHES)], order)
+                self.assertFalse(worker.due_seasons(self.db, datetime.now(timezone.utc) + timedelta(hours=13)))
+                self.assertEqual(calculator.process_dirty(self.db), 0)
+
+        self.night(fixtures=[(initial[0][0], str(old + timedelta(days=10)), *initial[0][2:]), initial[1]])
+        moved = read()
+        self.assertIsNone(moved[0])
+        self.assertGreater(moved[1], after[1])
+        self.assertTrue(worker.due_seasons(self.db, datetime.now(timezone.utc) + timedelta(hours=13)))
 
     def test_only_the_match_that_moved_is_written_and_published(self):
         """N2, N3, N7, R1, R3: a value, a row less, a row more, nothing that becomes zero."""

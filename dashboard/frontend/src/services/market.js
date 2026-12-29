@@ -3,9 +3,12 @@ import { matchForecast } from "./cup-matches.js";
 
 const SIDES = ["home", "draw", "away"];
 
+export const comparableOdds = (vega, market) =>
+  Boolean(matchForecast(vega) && matchForecast(market));
+
 /** The outcome Agonetic rates highest above the bookmakers, or null when they are within three points. */
 export function marketGap(vega, market) {
-  if (!matchForecast(vega) || !matchForecast(market)) return null;
+  if (!comparableOdds(vega, market)) return null;
   const gap = (side) => vega[side] - market[side],
     side = SIDES.reduce((a, b) => (gap(b) > gap(a) ? b : a));
   // Subtracting two rounded shares can leave exactly three points one bit below the threshold.

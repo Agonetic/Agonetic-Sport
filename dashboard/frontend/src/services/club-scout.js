@@ -9,7 +9,10 @@
  * wear a « Données fictives » badge.
  */
 import { clubGround } from "./club-season.js";
-import { matchChances } from "../../../shared/match-outcome.js";
+import {
+  matchChances,
+  rankExpectedPoints,
+} from "../../../shared/match-outcome.js";
 import { gameStates } from "./club-game-states.js";
 import { minuteOf } from "./match-clock.js";
 // By its namespace: the site's server ranks leagues with this file too (src/server/kept-list.js), where React has
@@ -2265,25 +2268,7 @@ function rankCohort(clubs, { perMatch = false } = {}) {
       a.name.localeCompare(b.name, "fr"),
   );
   clubs.forEach((club, i) => (club.position = i + 1));
-  // xPts ranks on totals only in one league whose every club is covered on every match; else on
-  // xPts per covered match (a club covered less is not ranked lower for it). Clubs without xPts
-  // come last (VI-23 B6, N7).
-  const covered =
-    !perMatch &&
-    clubs.every((club) => club.pairedMatches === club.record.matches);
-  const xptsKey = (club) =>
-    club.pairedMatches > 0
-      ? covered
-        ? club.pairedExpectedPoints
-        : club.pairedExpectedPoints / club.pairedMatches
-      : null;
-  [...clubs]
-    .sort((a, b) => {
-      const x = xptsKey(a),
-        y = xptsKey(b);
-      return x === null || y === null ? (x === null) - (y === null) : y - x;
-    })
-    .forEach((club, i) => (club.xptsPosition = i + 1));
+  rankExpectedPoints(clubs, perMatch);
   const distributions = Object.fromEntries(
     Object.keys(METRICS).map((key) => [
       key,

@@ -114,7 +114,10 @@ function outcomeOf(home, away, xgHome, xgAway, shots) {
   const [own, other] = [of(home), of(away)];
   const byShot = own.length + other.length > 0 && (own.length > 0 || xgHome === 0) && (other.length > 0 || xgAway === 0);
   const law = byShot ? chancesOfGoals(goalsOfChances(own), goalsOfChances(other)) : outcomeChances(xgHome, xgAway);
-  return law && [law.win, law.draw, law.loss].map((p) => Math.round(p * 1e4) / 1e4);
+  // Match outcomeColumn exactly. PostgreSQL casts each real probability
+  // to six significant decimal digits before rounding to four places.
+  // Scale before the decimal conversion so .01045 rounds up on both paths.
+  return law && [law.win, law.draw, law.loss].map((p) => Math.round(Number((Math.fround(p) * 1e4).toPrecision(6))) / 1e4);
 }
 
 const strip = (row) => (row ? Object.fromEntries(Object.entries(row).filter(([k]) => k.startsWith("for_")).map(([k, v]) => [k.slice(4), v])) : null);

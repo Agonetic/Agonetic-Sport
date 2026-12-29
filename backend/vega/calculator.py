@@ -262,6 +262,7 @@ def _team_sql():
     assert [i.rsplit(" AS ", 1)[1] for i in paired] == [c for c, _ in paired_columns()]
     cols = [i.rsplit(" AS ", 1)[1] for i in items]
     fixed = ["matches", "won", "drawn", "lost", "goals_for", "goals_against", "points", "clean_sheets", "xpts", "xpts_matches",
+             "xw_total", "xd_total", "xl_total",
              "has_goals_for", "has_goals_against", "has_xg_for", "has_xg_against",
              "keeper_xgot_against", "keeper_goals_against", "keeper_matches", "placement_sum", "placement_matches"]
     statement = f"""
@@ -368,6 +369,11 @@ SELECT side.team_id, %(cs)s, %(sid)s,
   -- Expected points (209, agg.match_xpts_v3: shot-by-shot Poisson-Binomial with rebound collapse + agg.xpts_v3 fallback).
   (sum(xl.xpts::double precision))::real,
   count(xl.xpts)::integer,
+  -- The probabilities a visitor can add up (match-record.mjs, outcomeColumn).
+  -- Keep the model's unrounded xPts above for all analytical consumers.
+  sum(round(xl.p_win::numeric, 4))::real,
+  sum(round(xl.p_draw::numeric, 4))::real,
+  sum(round(xl.p_loss::numeric, 4))::real,
   (sum(side.gf) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer, (sum(side.ga) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::integer,
   (sum(o.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real, (sum(p.xg::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL))::real,
   (sum(p.xgot::double precision) FILTER (WHERE o.xg IS NOT NULL AND p.xg IS NOT NULL AND p.xgot IS NOT NULL))::real,

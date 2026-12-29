@@ -249,7 +249,7 @@ def write(conn, provider, key, values, found, changed=False):
     return found["id"], outcome
 
 
-def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(), own_fields=False, *, redirects=None):
+def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(), own_fields=False, *, redirects=None, dry_run=False):
     """Delete matches whose current keys the snapshot withdrew, including their former aliases. A match something
     else holds refuses the snapshot (SourceError MATCH_HAS_DEPENDENTS or SHARED_MATCH); with `held` (a dict), it stays
     as stored instead and is added to it, {key: (code, detail)}, while the others go (FAILURE_MODES.md §35). `follows`: what names
@@ -262,7 +262,8 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
                 held[key] = ("SHARED_MATCH", f"{provider}: {key} (match {match}) is held by another source")
                 del gone[match]
     if gone:
-        _claim(conn, provider, gone)
+        if not dry_run:
+            _claim(conn, provider, gone)
         holding = _guard_dependents(conn, provider, sorted(gone), stat_columns, follows, own_fields, redirects=redirects)
         if holding and held is None:
             match = min(holding)
@@ -270,7 +271,7 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
         for match, what in sorted(holding.items()):
             held[gone[match][1]] = ("MATCH_HAS_DEPENDENTS", f"{provider}: {gone[match][1]} (match {match}) is held by {what}")
             del gone[match]
-    if gone:
+    if gone and not dry_run:
         # A redirect can itself be an old public link. Wait for the locked dependency
         # check so an address never moves away from a match we end up retaining.
         if redirects:
@@ -280,4 +281,4 @@ def remove(conn, provider, before, keep, stat_columns=None, held=None, follows=(
         conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider=%s AND entity_id = ANY(%s)",
                      (provider, list(gone)))
         conn.execute("DELETE FROM core.matches WHERE id=ANY(%s)", (list(gone),))
-    return len(gone)
+    return 0 if dry_run else len(gone)

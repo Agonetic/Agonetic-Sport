@@ -30,31 +30,44 @@ def replaced(items):
     for item in items:
         if not _is_domestic_cup_comp(item["fx"]["competition"]) or not settled(item["mday"]):
             continue
-        if item["status"] in ("finished", "awarded"):
+        if item["status"] in ("finished", "awarded") and None not in (item["hs"], item["as_"]):
             for club in (item["htid"], item["atid"]):
                 played[item["ed_id"], item["mday"], club].add(frozenset((item["htid"], item["atid"])))
-        elif item["status"] in NEVER_PLAYED:
+        elif item["status"] in NEVER_PLAYED and all(item[k] is None for k in ("hs", "as_", "hs_ht", "as_ht")):
             open_ties.append(item)
     return {i["opta_mid"] for i in open_ties
             if (ties := played[i["ed_id"], i["mday"], i["htid"]] | played[i["ed_id"], i["mday"], i["atid"]]) and frozenset((i["htid"], i["atid"])) not in ties}
 
 
-def _found(conn):
+def _found(conn, *, check=None):
     """[(match, edition, its clubs)] of the ties to remove."""
     cups = [edition for edition, key in conn.execute(
         """SELECT cs.id, p.provider_key FROM core.competition_seasons cs JOIN core.provider_ids p
              ON p.entity_type = 'competition' AND p.provider = 'opta' AND p.is_current AND p.entity_id = cs.competition_id
            WHERE cs.archive_key IS NULL AND cs.cup_key IS NULL AND cs.season_id >= 2021""").fetchall() if _is_domestic_cup_comp(key)]
-    return conn.execute(
-        """SELECT m.id, m.competition_season_id, m.home_team_id, m.away_team_id FROM core.matches m
+    # The second read is bounded by the small list that might leave.
+    # Lock both the candidate and the result proving its replacement.
+    live = " AND m.id=ANY(%s)" if check is not None else ""
+    lock = " FOR SHARE" if check is not None else ""
+    rows = conn.execute(
+        f"""SELECT m.id, m.competition_season_id, m.home_team_id, m.away_team_id FROM core.matches m
            WHERE m.competition_season_id = ANY(%s) AND m.season_id >= 2021 AND m.source = 'opta' AND m.status::text = ANY(%s)
              AND m.match_date <= %s AND m.home_score IS NULL AND m.away_score IS NULL
+             AND m.home_score_ht IS NULL AND m.away_score_ht IS NULL
+             AND m.home_score_90 IS NULL AND m.away_score_90 IS NULL
+             AND m.home_score_et IS NULL AND m.away_score_et IS NULL
+             AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL AND m.first_finished_at IS NULL
+             AND EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type='match' AND k.provider='opta'
+                         AND k.entity_id=m.id AND k.is_current)
+             {live}
              AND EXISTS (SELECT 1 FROM core.matches p WHERE p.competition_season_id = m.competition_season_id AND p.season_id = m.season_id AND p.match_date = m.match_date
-                         AND p.status IN ('finished', 'awarded') AND (p.home_team_id IN (m.home_team_id, m.away_team_id) OR p.away_team_id IN (m.home_team_id, m.away_team_id)))
+                         AND p.status IN ('finished', 'awarded') AND p.home_score IS NOT NULL AND p.away_score IS NOT NULL
+                         AND (p.home_team_id IN (m.home_team_id, m.away_team_id) OR p.away_team_id IN (m.home_team_id, m.away_team_id)){lock})
              AND NOT EXISTS (SELECT 1 FROM core.matches p WHERE p.competition_season_id = m.competition_season_id AND p.season_id = m.season_id AND p.match_date = m.match_date
                              AND p.status IN ('finished', 'awarded') AND p.home_team_id IN (m.home_team_id, m.away_team_id) AND p.away_team_id IN (m.home_team_id, m.away_team_id))
-           ORDER BY m.id""",
-        (cups, list(NEVER_PLAYED), datetime.now(timezone.utc).date() - SETTLED)).fetchall()
+           ORDER BY m.id {"FOR UPDATE" if check is not None else ""}""",
+        (cups, list(NEVER_PLAYED), datetime.now(timezone.utc).date() - SETTLED, *([check] if check is not None else []))).fetchall()
+    return rows
 
 
 def settle_replaced_ties(conn, *, dry_run=False):
@@ -66,16 +79,24 @@ def settle_replaced_ties(conn, *, dry_run=False):
             found = _found(conn)
             done = {"status": "too_many" if len(found) > AT_MOST else "ok", "dry_run": dry_run, "found": len(found), "removed": 0,
                     "matches": [match for match, *_ in found], "held": []}
-            if dry_run or not found or len(found) > AT_MOST:
+            if not found or len(found) > AT_MOST:
                 return done
             # Their keys go with them on purpose. Recorded as an approved correction (251), or every later import stops on a sealed
             # key that is gone (identity_guard.require_preserved).
-            conn.execute("SELECT set_config('vega.identity_correction', 'replaced-ties', true)")
             rows, held = snapshot.of_matches(conn, "opta", done["matches"]), {}
-            done["removed"] = snapshot.remove(conn, "opta", rows, (), held=held, follows=OURS, own_fields=True)
+            if not dry_run:
+                conn.execute("SELECT set_config('vega.identity_correction', 'replaced-ties', true)")
+                live = set(_found(conn, check=done["matches"]))
+                eligible = {row[0] for row in found if row in live}
+                rows = {k: m for k, m in rows.items() if m["id"] in eligible}
+            done["removed"] = snapshot.remove(conn, "opta", rows, (), held=held, follows=OURS, own_fields=True, dry_run=dry_run)
             done["held"] = [{"match": rows[key]["id"], "why": why[0], "by": why[1].rsplit(" is held by ", 1)[-1]} for key, why in sorted(held.items())]
-            kept = {h["match"] for h in done["held"]}
-            gone = [row for row in found if row[0] not in kept]
+            unseen = set(done["matches"]) - {m["id"] for m in rows.values()}
+            done["held"].extend({"match": mid, "why": "MATCH_CHANGED", "by": "calendar"} for mid in sorted(unseen))
+            if dry_run or not done["removed"]:
+                return done
+            removed = {m["id"] for key, m in rows.items() if key not in held}
+            gone = [row for row in found if row[0] in removed]
             conn.execute("DELETE FROM ops.family_provenance WHERE match_id = ANY(%s)", ([row[0] for row in gone],))
             _mark_entities_changed(conn, {row[1] for row in gone}, {club for row in gone for club in row[2:]}, set())
             return done

@@ -58,7 +58,7 @@ import re
 
 import psycopg
 
-from . import alias_seed, fold, normalize
+from . import alias_seed, fold, normalize, team_name_key
 
 CUP_PROVIDERS = ("openfootball", "openligadb", "international_results", "open_matchday")
 # The country of an archive key whose edition is a European cup.
@@ -171,8 +171,8 @@ def spelling_row(conn, team, provider, name):
     if name and name.strip():
         conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               VALUES ('team', %s, %s, lower(%s), 'source_spelling', %s) ON CONFLICT DO NOTHING""",
-            (team, name, name, provider),
+               VALUES ('team', %s, %s, %s, 'source_spelling', %s) ON CONFLICT DO NOTHING""",
+            (team, name, team_name_key(name), provider),
         )
 
 
@@ -435,10 +435,10 @@ def merge_teams(conn, found, columns):
     conn.execute("DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = ANY(%s)", (drops,))
     conn.execute(
         """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-           SELECT 'team', m.kept, m.name, lower(m.name), 'source_spelling', m.provider::core.provider
-           FROM unnest(%s::int[], %s::text[], %s::text[]) m(kept, name, provider) WHERE btrim(m.name) <> ''
+           SELECT 'team', m.kept, m.name, m.key, 'source_spelling', m.provider::core.provider
+           FROM unnest(%s::int[], %s::text[], %s::text[], %s::text[]) m(kept, name, provider, key) WHERE btrim(m.name) <> ''
            ON CONFLICT DO NOTHING""",
-        (keeps, [row[3] or "" for row in found], [row[2] for row in found]),
+        (keeps, [row[3] or "" for row in found], [row[2] for row in found], [team_name_key(row[3]) for row in found]),
     )
     # The team that stays is national when a team merged into it is (FAILURE_MODES.md §55: « Italie » into « Italy »),
     # unless it is a PitchAPI team: a national one already is, and a club is never made a nation by a merge.

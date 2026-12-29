@@ -507,6 +507,20 @@ class SourceIdentityTest(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT id, merged_into FROM core.teams WHERE id BETWEEN 311 AND 313 ORDER BY id").fetchall(),
                              [(311, 301), (312, 302), (313, 303)])
 
+    def test_cup_and_archive_spellings_reuse_one_club_alias(self):
+        from vega.sources import cups
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("INSERT INTO core.teams(id, name) VALUES (321, 'Bodø'), (322, 'Bodo FC')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                VALUES ('team', 'pitchapi', 't_Bod000', 321), ('team', 'vega', 'archive:europe:bodo fc', 322),
+                       ('team', 'openligadb', 'name:Bodo', 321)""")
+            identity.run(self.db, None, "teams", NOW)
+            self.assertEqual(cups._team(self.db, "openligadb", "name:Bodo", "Bodø F.C."), 321)
+            self.assertEqual(x("""SELECT normalized FROM core.entity_names WHERE entity_type='team'
+                                  AND entity_id=321 ORDER BY normalized""").fetchall(), [("bodofc",)])
+
     def test_national_teams_come_from_the_world_cup(self):
         x = self.db.execute
         x("INSERT INTO core.teams(id, name) VALUES (60, 'Atlantis'), (61, 'Lemuria')")

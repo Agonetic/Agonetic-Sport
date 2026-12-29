@@ -21,7 +21,7 @@ from typing import Iterable
 import psycopg
 from psycopg import sql
 
-from ..sources import normalize
+from ..sources import normalize, team_name_key
 from .reconcile import _parse_review_context
 
 _VALID_REVIEW_ENTITY_TYPES = ("team", "player", "match", "competition")
@@ -1357,6 +1357,19 @@ def unhijack_team(
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
+    """Exclude imports across both commits, including recovery after a failed aggregate pass."""
+    if not dry_run:
+        _require_autocommit_core_conn(conn, "unhijack-team")
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+            return {"status": "locked", "dry_run": False, "canon_id": canon_id, "dup_id": dup_id}
+    try:
+        return _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_conn, dry_run)
+    finally:
+        if not dry_run:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+
+
+def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_conn, dry_run):
     """Repair an explicit homonym club hijack (PN-108): isolate amateur Opta matches/keys & merge Opta dup into canon.
 
     Strict lock order inside Beat 1 (`core`):
@@ -1376,6 +1389,7 @@ def unhijack_team(
         _run_agg_tx_with_retry,
     )
     from .reconcile import (
+        _can_delete_agg,
         _rebind_provider_ids,
         _repoint_team_on_matches,
         purge_merged_team_agg,
@@ -1575,20 +1589,20 @@ def unhijack_team(
                     )
 
         # Clean stale hijacker name on canon_id (exact case-insensitive match so shared aliases like 'Amiens' survive!)
-        if old_canon_name and old_canon_name.strip().lower() != restored_name.strip().lower():
+        if old_canon_name and team_name_key(old_canon_name) != team_name_key(restored_name):
             old_low = old_canon_name.strip().lower()
             conn.execute(
                 """DELETE FROM core.entity_names
                    WHERE entity_type = 'team' AND entity_id = %s
-                     AND (lower(trim(name)) = %s OR normalized = %s)""",
-                (c_id, old_low, old_low),
+                     AND (lower(trim(name)) = %s OR normalized IN (%s, %s))""",
+                (c_id, old_low, old_low, team_name_key(old_canon_name)),
             )
         if am_name and am_name.strip():
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta')
+                   VALUES ('team', %s, %s, %s, 'official', 'opta')
                    ON CONFLICT DO NOTHING""",
-                (amateur_tid, am_name, am_name),
+                (amateur_tid, am_name, team_name_key(am_name)),
             )
 
         # 1b) Restore canonical team name/country & collect dup's provider keys before moving
@@ -1613,19 +1627,21 @@ def unhijack_team(
         if restored_name and restored_name.strip():
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta')
+                   VALUES ('team', %s, %s, %s, 'official', 'opta')
                    ON CONFLICT DO NOTHING""",
-                (c_id, restored_name, restored_name),
+                (c_id, restored_name, team_name_key(restored_name)),
             )
 
         _rebind_provider_ids(conn, "team", d_id, c_id)
-        conn.execute(
-            """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT 'team', %s, name, normalized, kind, source
-               FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s
-               ON CONFLICT DO NOTHING""",
-            (c_id, d_id),
-        )
+        for name, kind, source, start, end in conn.execute(
+            """SELECT name, kind, source, valid_from, valid_to FROM core.entity_names
+               WHERE entity_type = 'team' AND entity_id = %s ORDER BY normalized""", (d_id,)
+        ).fetchall():
+            conn.execute(
+                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+                   VALUES ('team', %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                (c_id, name, team_name_key(name), kind, source, start, end),
+            )
         conn.execute(
             "DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s",
             (d_id,),
@@ -1749,16 +1765,57 @@ def unhijack_team(
 
         return plan, isolated_amateur_mids, touched_editions
 
-    if dry_run:
-        plan, _, _ = _run_beat1()
-        return plan
+    agg_target = calc_conn if calc_conn is not None else conn
+    if not dry_run and not _can_delete_agg(agg_target):
+        raise ValueError("A calculator connection is required before changing clubs")
 
+    journal = ("_unhijack_agg_pending", f"{c_id}:{d_id}")
     with conn.transaction():
-        _approve_corrections(conn, "unhijack-team")
-        plan, isolated_amateur_mids, touched_editions = _run_beat1()
+        pending = conn.execute(
+            """SELECT checkpoint FROM ops.panna_sync_state
+               WHERE release_tag=%s AND asset_name=%s AND status='pending'""", journal,
+        ).fetchone()
+        if pending:
+            # Only this exact, committed move may resume. Never infer a repair
+            # from a merged team or a name alone, or repoint its fixtures twice.
+            state = json.loads(pending[0])
+            plan = state["plan"]
+            detached = plan["detached_team_id"]
+            isolated_amateur_mids = [tuple(pair) for pair in state["isolated"]]
+            touched_editions = set(state["editions"])
+            teams = dict(conn.execute(
+                "SELECT id, merged_into FROM core.teams WHERE id=ANY(%s)", ([c_id, d_id, detached],)
+            ).fetchall())
+            if (plan["canon_id"] != c_id or plan["dup_id"] != d_id
+                    or teams != {c_id: None, d_id: c_id, detached: None}
+                    or clean_canon_name and clean_canon_name != plan["restored_canon_name"]
+                    or clean_detached_name and clean_detached_name != plan["detached_amateur_name"]):
+                raise ValueError("Pending club repair no longer matches these teams")
+            if isolated_amateur_mids:
+                current = conn.execute(
+                    """SELECT season_id, id FROM core.matches WHERE id=ANY(%s)
+                       AND %s IN (home_team_id, away_team_id) ORDER BY season_id, id""",
+                    ([mid for _, mid in isolated_amateur_mids], detached),
+                ).fetchall()
+                if current != sorted(isolated_amateur_mids):
+                    raise ValueError("Isolated matches changed during recovery")
+            plan["resumed"] = True
+            if dry_run:
+                return dict(plan, dry_run=True, agg_status="dry_run")
+        elif dry_run:
+            return _run_beat1()[0]
+        else:
+            _approve_corrections(conn, "unhijack-team")
+            plan, isolated_amateur_mids, touched_editions = _run_beat1()
+            # Same durable checkpoint as fixture repairs. It commits with
+            # the club changes and is cleared with the final rebuild request.
+            checkpoint = json.dumps({"plan": plan, "isolated": isolated_amateur_mids, "editions": sorted(touched_editions)})
+            conn.execute(
+                """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint)
+                   VALUES (%s, %s, 'pending', %s)""", (*journal, checkpoint),
+            )
 
     # === BEAT 2 (agg): self-healing PK-ordered purge of merged dup + isolated amateur team_elo ===
-    agg_target = calc_conn if calc_conn is not None else conn
     agg_ok = True
     t_agg_rep = purge_merged_team_agg(
         conn, agg_target, team_ids=[d_id], dry_run=False, rebuild_historical=False,
@@ -1811,8 +1868,11 @@ def unhijack_team(
         plan["status"] = "incomplete"
 
     # Enqueue dirty_scopes strictly AFTER Beat-2 agg purge succeeds (PN-98)
-    if agg_ok and touched_editions:
+    if agg_ok:
         with conn.transaction():
+            conn.execute("DELETE FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s", journal)
+            if not touched_editions:
+                return plan
             conn.execute(
                 """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
                    SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e

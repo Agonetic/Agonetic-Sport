@@ -10910,6 +10910,7 @@ def _replay_opta_match_facts_from_parquets(
     """
     from .ingest import (
         _bump_shots_invalidation_tx,
+        _replace_matches,
         _map_body_part,
         _map_event_type,
         _map_shot_outcome,
@@ -11301,18 +11302,16 @@ def _replay_opta_match_facts_from_parquets(
                                         for p in r if p is not None
                                     }
                                     kept_ev = KeptHalves(cur, [(sid_i, mid_i)], "match_events")
-                                    cur.execute("DELETE FROM core.match_events WHERE season_id = %s AND match_id = %s", (sid_i, mid_i))
                                     timed_ev = list(zip(kept_ev.events(
                                         mid_i, [Row(er[4], er[5], er[6], er[2], er[7], own=er[9]) for er in ins_ev]), ins_ev))
                                     timed_ev.sort(key=lambda t: (kept_ev.rank(mid_i, t[1][4], t[1][5], t[1][7], t[0][0]), t[1][5] or 0, t[1][3]))
-                                    for seq_ev, ((per_ev, team_ev, own_ev), er) in enumerate(timed_ev, 1):
-                                        cur.execute(
-                                            """INSERT INTO core.match_events(
-                                                 season_id, match_id, team_id, seq, event_type, minute, period,
-                                                 player_id, related_player_id, is_own_goal, is_penalty
-                                               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                                            (er[0], er[1], team_ev, seq_ev, er[4], er[5], per_ev, er[7], er[8], own_ev, er[10]),
-                                        )
+                                    _replace_matches(
+                                        conn, "match_events",
+                                        ["season_id", "match_id", "seq", "team_id", "event_type", "minute", "period",
+                                         "player_id", "related_player_id", "is_own_goal", "is_penalty"],
+                                        [(er[0], er[1], seq_ev, team_ev, er[4], er[5], per_ev, er[7], er[8], own_ev, er[10])
+                                         for seq_ev, ((per_ev, team_ev, own_ev), er) in enumerate(timed_ev, 1)],
+                                    )
                                     eds_ev = {int(m_r[0])} if m_r[0] is not None else set()
                                     cur.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = %s", (mid_i,))
                                     _bump_invalidation_tx(
@@ -11458,18 +11457,16 @@ def _replay_opta_match_facts_from_parquets(
                                         for p in r if p is not None
                                     }
                                     kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots")
-                                    cur.execute("DELETE FROM core.shots WHERE season_id = %s AND match_id = %s AND provider_shot_key ~ '^[0-9]+$'", (sid_i, mid_i))
                                     halves_sh = kept_sh.shots(mid_i, [
                                         (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal")) for sr in ins_sh])
-                                    for sr, per_sh in zip(ins_sh, halves_sh):
-                                        cur.execute(
-                                            """INSERT INTO core.shots(
-                                                 season_id, match_id, team_id, shot_no, provider_shot_key, period, minute,
-                                                 player_id, x, y, xg, xgot, is_on_target, goal_crossed_y, goal_crossed_z,
-                                                 outcome, situation, body_part, is_blocked, is_own_goal
-                                               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                                            (*sr[:5], per_sh, *sr[6:]),
-                                        )
+                                    _replace_matches(
+                                        conn, "shots",
+                                        ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
+                                         "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
+                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
+                                        [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, *sr[6:])
+                                         for sr, per_sh in zip(ins_sh, halves_sh)],
+                                    )
                                     # Record shots agg.shot_xg invalidation & bump revision atomically INSIDE the locked tx!
                                     _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")
                                     all_sh_pids = old_sh_pids | sim_pids

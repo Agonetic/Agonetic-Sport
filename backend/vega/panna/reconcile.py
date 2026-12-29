@@ -16,13 +16,13 @@ from psycopg import sql
 
 from .. import match_reports
 from ..seasons import SPRINTS
-from ..sources import alias_seed, normalize
-from .identity_guard import guarded_repair
+from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
-from ..store import dirty_scope_order
+from ..store import FAMILY_TABLES, dirty_scope_order
 from .catalog import COMPETITIONS, competition_meta, parse_date, resolve_season_id, safe_smallint, safe_str
 from .halves import seat_events, uncredit_own_goals
+from .identity_guard import guarded_repair
 
 # Bidirectional normalized alias lookup built from the unified legacy seed (`data/team_aliases_seed.json`).
 # At runtime, `core.entity_names` (including `kind='historical'` and `kind='alias'`) is also loaded from DB
@@ -1370,8 +1370,8 @@ def reconcile_teams(
             if allow_rename and old_name and old_name != canonical_name:
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                       VALUES ('team', %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                    (chosen, old_name, old_name),
+                       VALUES ('team', %s, %s, %s, 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
+                    (chosen, old_name, team_name_key(old_name)),
                 )
                 conn.execute(
                     "UPDATE core.teams SET name=%s, updated_at=now() WHERE id=%s",
@@ -1380,8 +1380,8 @@ def reconcile_teams(
                 vega_teams[chosen]["name"] = canonical_name
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                (chosen, canonical_name, canonical_name),
+                   VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                (chosen, canonical_name, team_name_key(canonical_name)),
             )
 
     # Precompute traits & competition priority for every unlinked Opta team (PN-42)
@@ -1563,8 +1563,8 @@ def reconcile_teams(
                 # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                       VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                    (prop.vega_tid, cname, cname),
+                       VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                    (prop.vega_tid, cname, team_name_key(cname)),
                 )
             elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
                 stats["ambiguous"] += 1
@@ -7877,6 +7877,36 @@ def _find_fk_table_conflict(
     return None
 
 
+def _merge_missing_requests(cur, sid, loser, keeper):
+    """Both matches are locked and all facts have moved. A family marked OK can
+    still have returned an empty answer. Check only the families in the retry list."""
+    missing = cur.execute(
+        """SELECT match_id, family::text FROM ops.missing_match_data
+           WHERE match_id=ANY(%s) ORDER BY match_id, family FOR UPDATE""", ([loser, keeper],)
+    ).fetchall()
+    if not missing:
+        return
+    filled = [
+        family for family in sorted({family for _, family in missing})
+        if any(cur.execute(
+            sql.SQL("SELECT 1 FROM core.{} WHERE season_id=%s AND match_id=%s LIMIT 1").format(sql.Identifier(table)),
+            (sid, keeper),
+        ).fetchone() for table in FAMILY_TABLES.get(family, ()))
+    ]
+    if filled:
+        cur.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=ANY(%s::ops.fetch_family[])",
+                    ([keeper, loser], filled))
+    if any(mid == loser and family not in filled for mid, family in missing):
+        # A surviving request keeps its own attempt count and due date.
+        cur.execute(
+            """INSERT INTO ops.missing_match_data
+                 (match_id, family, reason, requests, first_missing_at, last_request_at, next_request_at)
+               SELECT %s, family, reason, requests, first_missing_at, last_request_at, next_request_at
+               FROM ops.missing_match_data WHERE match_id=%s ON CONFLICT (match_id, family) DO NOTHING""",
+            (keeper, loser),
+        )
+
+
 def _execute_match_merges(
     conn,
     agg_target,
@@ -10445,6 +10475,7 @@ def _execute_match_merges(
                            ON CONFLICT (match_id, family) DO NOTHING""",
                         (c_mid, d_mid, sorted(moved_families)),
                     )
+                _merge_missing_requests(cur, sid, d_mid, c_mid)
                 seat_events(cur, sid, [c_mid], appended=False)  # with the shots, the score and the owner of both
                 cur.execute("DELETE FROM ops.family_provenance WHERE match_id = %s", (d_mid,))
                 cur.execute("DELETE FROM ops.match_watch WHERE match_id = %s", (d_mid,))
@@ -11585,8 +11616,8 @@ def _repair_duplicate_entities_impl(
                     elif old_canon_name and dup_name and old_canon_name != dup_name:
                         cur.execute(
                             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                               VALUES ('team', %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                            (canon_tid, old_canon_name, old_canon_name),
+                               VALUES ('team', %s, %s, %s, 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
+                            (canon_tid, old_canon_name, team_name_key(old_canon_name)),
                         )
 
                     # Restore/promote real Opta name on canon_tid and enrich NULL metadata (preserve crest!)
@@ -11602,8 +11633,8 @@ def _repair_duplicate_entities_impl(
                     if dup_name:
                         cur.execute(
                             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                               VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                            (canon_tid, dup_name, dup_name),
+                               VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                            (canon_tid, dup_name, team_name_key(dup_name)),
                         )
 
                     # Move provider_ids (preserving historical is_current=false keys!) & entity_names

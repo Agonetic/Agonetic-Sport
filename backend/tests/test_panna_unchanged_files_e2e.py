@@ -101,6 +101,17 @@ class UnchangedFilesTest(OptaFilesCase):
                 self.assertEqual(self.published(), published)
                 self.assertEqual(self.queued(), set())
 
+    def test_late_files_clear_missing_families_even_after_the_last_retry(self):
+        for match, family, due in ((self.m1, "events", False), (self.m1, "shots", True),
+                                   (self.m1, "network", False), (self.m2, "shots", True)):
+            self.db.execute("""INSERT INTO ops.missing_match_data(match_id, family, reason, requests, next_request_at)
+                               VALUES (%s, %s, 'unavailable', 3, CASE WHEN %s THEN now()+interval '1 hour' END)""",
+                            (match, family, due))
+        for _ in range(2):
+            self.sync(shots=[s for s in SHOTS if s[0] == "m1"], events=[e for e in EVENTS if e[0] == "m1"])
+            self.assertEqual(self.db.execute("""SELECT match_id, family::text FROM ops.missing_match_data ORDER BY 1, 2""").fetchall(),
+                             [(self.m1, "network"), (self.m2, "shots")])
+
     def test_the_same_fixtures_again_write_and_publish_nothing(self):
         """N1: the fixtures too, and only the one that moved."""
         day = self.db.execute("SELECT match_date::text FROM core.matches WHERE id = %s", (self.m1,)).fetchone()[0]

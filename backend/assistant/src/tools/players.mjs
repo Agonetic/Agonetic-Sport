@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { mayPlayAhead, playsAhead } from "../../../../dashboard/frontend/src/services/club-season.js";
 import { finishedAppearances } from "../../../../dashboard/frontend/src/services/season-player.js";
 import { actorSeason } from "./population.mjs";
 import { ReadRefusal } from "./api.mjs";
 import { clubSeasonOf, competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
-import { clean, pages, round, sum } from "./shape.mjs";
+import { clean, pages, reservedNote, round, sum } from "./shape.mjs";
 import { competition, limit, page, playerId, season } from "./inputs.mjs";
 
 /** An answer that may not exist (a player without a level, a match without grades): null. */
@@ -56,7 +57,8 @@ export const fiche_joueur = {
   async run({ joueur, saison }, { read, catalogue, today }) {
     const known = await catalogue(read);
     let { label } = seasonOf(known, saison);
-    const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season }));
+    const missing = read.missing("/api/read/player");
+    const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season, depth: missing ? null : "full" }));
     const [profile, current] = await Promise.all([read(`/api/players/${joueur}`), seasonData(label)]);
     let data = current;
     // Calendar-year players switch when the club page does, unless the reader explicitly chose a season.
@@ -109,6 +111,7 @@ export const fiche_joueur = {
       derniers_matchs: latest.slice(0, 5).map((a) => line(a)),
       en_cours: live.map((a) => line(a, "en cours")),
       score_agonetic: level && clean({ score: level.score, rang_mondial: level.rank, rang_au_poste: level.positionRank, joueurs_au_poste: level.positionCount, provisoire: reasonOf(level) }),
+      reserve: rows.length ? reservedNote("Récupérations", missing) : null,
       remarque: rows.length || live.length ? null : `Aucun match terminé de ce joueur en ${label} chez Agonetic.`,
       page: pages.player(p.id, saison || label !== known.defaultSeason ? label : null),
     });
@@ -143,6 +146,8 @@ const METRICS = {
   note_agonetic: "grade",
   reussite_devant_le_but: "finishingDelta",
 };
+/** The statistics of the read's public half; the gate refuses the others below the plan that opens them. */
+const isPublic = (key) => isCoreStat(key) || key === "grade" || key === "finishingDelta";
 const BASES = { total: "total", par_match: "perMatch", par_90: "per90" };
 const LINES = { gardien: "G", defenseur: "D", milieu: "M", attaquant: "A" };
 
@@ -189,6 +194,7 @@ export const meilleurs_joueurs = {
       ranking,
       measured: ranking ? null : 1,
       minTotalMinutes: minutes_minimum || null,
+      depth: isPublic(key) ? null : "full",
       page: number,
       limit: limite,
     });

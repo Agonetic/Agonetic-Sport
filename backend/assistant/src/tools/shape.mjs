@@ -4,6 +4,11 @@
  */
 import { nationalTeamLabel } from "../../../../dashboard/frontend/src/services/national-flags.js";
 
+const PLANS = { 1: "gratuite", 2: "Plus", 3: "Pro", 4: "Fondateur" };
+export const planName = (level) => PLANS[level] ?? "supérieure";
+/** What the plan of `level` would add to an answer; null when there is no such level, everything being there (api.mjs, `missing`). */
+export const reservedNote = (what, level) => (level ? `${what} : réservé à l'offre ${planName(level)}.` : null);
+
 /** The most rows any tool gives. */
 export const ROWS_MAX = 20;
 

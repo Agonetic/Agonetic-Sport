@@ -1,6 +1,6 @@
 /**
- * The MCP server: the twelve reading tools for a subscriber's own Claude or other client, without any model on our
- * side. Streamable HTTP without sessions: each request stands alone, whatever copy of the function takes it. The SDK
+ * The MCP server: the twelve reading tools for the reader's own Claude, ChatGPT or other client, without any model on
+ * our side. Streamable HTTP without sessions: each request stands alone, whatever copy of the function takes it. The SDK
  * speaks the protocol, the revision of 2026-07-28 and those of 2025; this file holds what the SDK leaves to its host:
  * who asks (a personal key, or an OAuth token when an issuer is set), what the plan opens, what is counted.
  * Failure modes: FAILURE_MODES.md, section 5.
@@ -30,6 +30,7 @@ const INSTRUCTIONS = [
   "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page) : la citer avec la réponse.",
   "Les prévisions sont des estimations d'un modèle. Ne jamais en tirer un conseil de pari.",
   "Quand un outil ne trouve pas une donnée, le dire au lieu de la compléter de mémoire.",
+  "Chaque compte reçoit ce que son offre ouvre. Quand un résultat dit une donnée réservée à une offre, le dire sans l'estimer.",
 ].join("\n");
 
 const number = new Intl.NumberFormat("fr-FR");
@@ -64,7 +65,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
     const server = new McpServer({ name: "agonetic-sport", title: "Agonetic Sport", version: "1.0.0", websiteUrl: siteOrigin }, { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } });
     const context = { read: api.reader({ accountId, level }), catalogue, today: parisDay.format(clock() * 1000), redistributes: true };
     for (const [name, tool] of Object.entries(TOOLS)) {
-      server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, openWorldHint: false } }, async (input) => {
+      server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (input) => {
         const say = (value, isError) => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError && { isError }) });
         if (refusal) return say({ erreur: spent(refusal) }, true);
         try {
@@ -109,7 +110,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       if (!(error instanceof StoreRefusal)) throw error;
       note.reason = error.code;
       if (error.code === "KEY_INVALID" || error.code === "ACCOUNT_ERASED") return unknown("invalid_token");
-      if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", `Le serveur MCP d'Agonetic Sport demande l'offre Pro : ${siteOrigin}/offres`);
+      if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", `L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport : ${siteOrigin}/offres`);
       // The key is good and the plan opens the server: the model is told, in the call's own answer.
       if (error.code === "QUOTA_REACHED") return { refusal: error.details };
       throw error;

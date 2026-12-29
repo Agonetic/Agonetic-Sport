@@ -5,6 +5,7 @@
  * FAILURE_MODES.md, section 1.
  */
 import { passTimes, signPass } from "../../../account/src/pass.mjs";
+import { levelOfRead } from "../../../../dashboard/shared/plan-access.js";
 
 /** The largest answer read (a nation's page is 157 KB, a club's season 330 KB). */
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -40,7 +41,7 @@ async function bounded(response, limit) {
 
 /**
  * `origin`: the read API's address (CloudFront); `keyring`: the pass keys. `reader({ accountId, level })` gives the
- * `read(path, params)` of one person. `fetch`, `clock` (whole seconds): for tests.
+ * `read(path, params)` of one person, and what their plan leaves out of it. `fetch`, `clock` (whole seconds): for tests.
  */
 export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => Math.floor(Date.now() / 1000), timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES }) {
   const base = new URL(origin);
@@ -70,7 +71,7 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
 
   return {
     reader({ accountId, level, signal = null }) {
-      return async function read(path, params = {}) {
+      async function read(path, params = {}) {
         if (!PATH.test(path)) throw new ReadRefusal("invalid");
         const url = new URL(path, base);
         for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
@@ -83,7 +84,16 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
           if (!(error instanceof ReadRefusal) || error.kind !== "busy") throw error;
           return once(url, pass, signal);
         }
+      }
+      /**
+       * Some reads give everyone their main half, and the rest with `depth=full` (docs/COMPTES_SITE.md section 16). The level
+       * that opens the rest, or null when this reader's does. The gate decides; this only spares a read it would refuse.
+       */
+      read.missing = (path) => {
+        const needed = levelOfRead(`${path}?depth=full`);
+        return level >= needed ? null : needed;
       };
+      return read;
     },
   };
 }

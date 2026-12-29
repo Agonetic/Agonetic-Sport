@@ -55,6 +55,9 @@ const DIRECTORY = [
   listed("t_aaaaa8", "Olympique de Marseille", "Ligue 1", 53),
 ];
 
+/** What a plan completes comes with this parameter alone (docs/COMPTES_SITE.md section 16). */
+const isFull = (q) => q.get("depth") === "full";
+
 /** path -> body, or a function of the query. */
 export const ANSWERS = {
   "/api/dashboard/manifest": MANIFEST,
@@ -77,16 +80,16 @@ export const ANSWERS = {
     },
   },
   "/api/players/p_aaaaa1": { data: { id: "p_aaaaa1", name: "Élie Durand", image_url: image, birth_date: "2001-04-03T00:00:00Z", height_cm: 184, market_value: FORBIDDEN, contract_until: FORBIDDEN, preferred_foot: FORBIDDEN } },
-  "/api/read/player": {
+  "/api/read/player": (q) => ({
     data: {
       fixtures: FIXTURES.slice(0, 2),
-      appearances: [appearance("m_aaaaa1", "2026-11-07"), appearance("m_aaaaa2", "2026-11-14", { goals: 0, xg: null, gradeZ: null, grade: null, minutes: 30, starter: false })],
+      appearances: [appearance("m_aaaaa1", "2026-11-07", isFull(q) && { recoveries: 7 }), appearance("m_aaaaa2", "2026-11-14", { goals: 0, xg: null, gradeZ: null, grade: null, minutes: 30, starter: false })],
       matches: [
         { id: "m_aaaaa1", home: side(PARIS, 2, 1.9), away: side(LYON, 0, 0.4) },
         { id: "m_aaaaa2", home: side(LILLE, 1, 0.8), away: side(PARIS, 1, 1.1) },
       ],
     },
-  },
+  }),
   "/api/rankings/level/player": { player: { position: "Avant-centre", score: 88.4, rank: 12, positionRank: 3, positionCount: 140, provisional: false } },
   "/api/rankings/level": (q) => ({ total: 2, rows: [{ playerId: "p_aaaaa1", name: "Élie Durand", team: "Paris", position: "Avant-centre", score: 88.4, rank: 12, positionRank: q.get("position") ? 3 : null, minutes: 1010, provisional: true, provisionalReason: "league", image }] }),
   "/api/rankings/power": { rows: [{ rank: 1, teamId: PARIS.id, name: "Paris", country: "FRA", score: 96.1, elo: 1903.2, eloChange: 4.1, crest: image }, { rank: 2, teamId: LYON.id, name: "Lyon", country: "FRA", score: 81, elo: 1702, eloChange: -3 }] },
@@ -108,8 +111,8 @@ export const ANSWERS = {
   "/api/matches/m_aaaaa1/stats": { data: { periods: [{ period: "All", groups: [{ items: [{ key: "expected_goals", home: 1.9, away: 0.4 }, { key: "unknown", home: FORBIDDEN, away: 1 }] }] }] } },
   "/api/matches/m_aaaaa1/lineups": { data: { home: { formation: "4-3-3", coach: { name: "Coach Paris" }, starters: [{ name: "Élie Durand", image_url: image }], subs: [] }, away: { formation: "4-4-2", starters: [], subs: [] } } },
   "/api/matches/m_aaaaa3": { data: { ...FIXTURES[2], stadium: "Parc des Princes" } },
-  "/api/forecasts/match": (q) => (q.get("match") === "m_aaaaa3" ? { match: "m_aaaaa3", forecast: { home: 0.6551, draw: 0.2034, away: 0.1416, homeGoals: 2.1, awayGoals: 0.86, score: [1, 0], grid: [[0.05, 0.04, 0.01], [0.11, 0.09, 0.02], [0.09, 0.04, 0.03]] }, bookmakers: FORBIDDEN, model: { version: "forecast-v2" } } : null),
-  "/api/forecasts/season": { season: "2026/2027", format: "league", model: { version: "forecast-v2" }, teams: [{ id: PARIS.id, name: "Paris", crest: image, played: 11, points: 26, projectedPoints: 78.2, places: [0.8, 0.1, 0.05, 0.05] }] },
+  "/api/forecasts/match": (q) => (q.get("match") === "m_aaaaa3" ? { match: "m_aaaaa3", forecast: { home: 0.6551, draw: 0.2034, away: 0.1416, ...(isFull(q) && { homeGoals: 2.1, awayGoals: 0.86, score: [1, 0], grid: [[0.05, 0.04, 0.01], [0.11, 0.09, 0.02], [0.09, 0.04, 0.03]] }) }, bookmakers: FORBIDDEN, model: { version: "forecast-v2" } } : null),
+  "/api/forecasts/season": (q) => ({ season: "2026/2027", format: "league", model: { version: "forecast-v2" }, teams: [{ id: PARIS.id, name: "Paris", crest: image, played: 11, points: 26, projectedPoints: 78.2, place: 1, ...(isFull(q) && { places: [0.8, 0.1, 0.05, 0.05] }) }] }),
 };
 
 export const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

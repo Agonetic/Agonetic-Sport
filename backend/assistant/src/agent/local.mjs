@@ -9,7 +9,7 @@
  * (lambda/assistant-index.mjs is), and it listens to this computer alone.
  */
 import { createServer } from "node:http";
-import { ASSISTANT_PLANS } from "../../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_LEVEL, ASSISTANT_PLANS } from "../../../../dashboard/shared/assistant-plans.js";
 import { StoreRefusal } from "../../../account/src/store-client.mjs";
 import { createLocalApi } from "./local-api.mjs";
 import { clientOf, createAssistant, PATH } from "./handler.mjs";
@@ -31,10 +31,11 @@ function memoryStore() {
         if (isRefunded) used -= 1;
         return { closed: true, refunded: isRefunded };
       }
+      if (!plan) throw new StoreRefusal("LEVEL_REQUIRED", "the plan does not open the assistant", { minimumLevel: ASSISTANT_LEVEL });
       const scope = Object.keys(plan).find((limit) => used >= plan[limit]);
-      if (scope) throw new StoreRefusal("QUOTA_REACHED", "no question left", { scope, limit: plan[scope], level, ...(scope !== "trial" && { resetsOn: day }) });
+      if (scope) throw new StoreRefusal("QUOTA_REACHED", "no question left", { scope, limit: plan[scope], level, resetsOn: day });
       used += 1;
-      return { level, day, isTrial: plan.trial !== undefined, left: leftOf() };
+      return { level, day, left: leftOf() };
     },
   };
 }

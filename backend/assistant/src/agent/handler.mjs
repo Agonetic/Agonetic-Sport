@@ -40,6 +40,7 @@ const CODES = {
   SESSION_INVALID: [401, false, "Session invalide."],
   AUTH_UNAVAILABLE: [503, true, "Connexion momentanément indisponible."],
   QUOTA_REACHED: [429, false, "Nombre de questions atteint."],
+  LEVEL_REQUIRED: [403, false, "L'assistant est compris dans les offres Plus et Pro."],
   ACCOUNT_ERASED: [410, false, "Ce compte a été supprimé."],
   STORE_UNAVAILABLE: [503, true, "Comptes momentanément indisponibles."],
   NOT_CONFIGURED: [503, false, "Assistant non configuré."],
@@ -181,6 +182,7 @@ export function createAssistant({ verifier, store, api, client, model = DEFAULT_
       }
       note.reason = error.code;
       if (error.code === "ACCOUNT_ERASED") return failure("ACCOUNT_ERASED");
+      if (error.code === "LEVEL_REQUIRED") return failure("LEVEL_REQUIRED", { details: { minimumLevel: error.details.minimumLevel } });
       if (error.code !== "QUOTA_REACHED") return failure("INTERNAL");
       const { scope, limit, level, resetsOn } = error.details;
       note.scope = scope;

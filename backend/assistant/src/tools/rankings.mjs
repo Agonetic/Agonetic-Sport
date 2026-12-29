@@ -2,7 +2,7 @@ import { z } from "zod";
 import { nationalTeamLabel } from "../../../../dashboard/frontend/src/services/national-flags.js";
 import { reasonOf } from "./players.mjs";
 import { competitionOf, editionOf, seasonOf, ToolRefusal } from "./scope.mjs";
-import { clean, pages, percent, round, ROWS_MAX } from "./shape.mjs";
+import { clean, pages, percent, reservedNote, round, ROWS_MAX } from "./shape.mjs";
 import { competition, edition, limit, page, season } from "./inputs.mjs";
 
 const POSITIONS = {
@@ -84,7 +84,8 @@ export const prevision_saison = {
     const wanted = seasonOf(known, saison, chosen);
     editionOf(chosen, wanted); // Validate availability, then use the canonical season for the projections route.
     const first = (number - 1) * limite;
-    const body = await read("/api/forecasts/season", { competition: chosen.id, season: wanted.label });
+    const missing = read.missing("/api/forecasts/season");
+    const body = await read("/api/forecasts/season", { competition: chosen.id, season: wanted.label, depth: missing ? null : "full" });
     const cup = body.format === "league-phase" || body.teams.some((t) => t.stages?.win > 0);
     const share = (places, from, to) => percent((places ?? []).slice(from, to).reduce((a, b) => a + b, 0));
     const teams = [...body.teams].sort((a, b) => (cup ? (b.stages?.win ?? 0) - (a.stages?.win ?? 0) : 0) || (b.projectedPoints ?? 0) - (a.projectedPoints ?? 0));
@@ -102,11 +103,13 @@ export const prevision_saison = {
           joues: t.played,
           points: t.points,
           points_projetes: t.projectedPoints,
-          chances_pourcent: cup
+          place_la_plus_probable: t.place,
+          chances_pourcent: missing ? null : cup
             ? Object.fromEntries(Object.entries(STAGES).flatMap(([key, name]) => ((t.stages?.[key] > 0 || (body.format === "league-phase" && ["top8", "playoff", "out"].includes(key) && t.stages?.[key] === 0)) ? [[name, percent(t.stages[key])]] : [])))
             : { champion: share(t.places, 0, 1), podium: share(t.places, 0, 3), cinq_premiers: share(t.places, 0, 5), trois_derniers: share(t.places, -3, undefined) },
         }),
       ),
+      reserve: reservedNote("Chances de titre, de podium, de dernières places ou de passer chaque tour", missing),
       page: pages.competition(chosen.id, wanted.label),
     });
   },

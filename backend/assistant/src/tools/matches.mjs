@@ -4,7 +4,7 @@ import { cardsOf, lineupSides } from "../../../../dashboard/frontend/src/service
 import { optional } from "./players.mjs";
 import { actorSeason, byKickoff, fixtures } from "./population.mjs";
 import { clubSeasonOf, competitionOf, ToolRefusal } from "./scope.mjs";
-import { clean, fixtureOf, pages, percent, recordOf, round, statusOf } from "./shape.mjs";
+import { clean, fixtureOf, pages, percent, recordOf, reservedNote, round, statusOf } from "./shape.mjs";
 import { clubId, competition, day, limit, matchId, season } from "./inputs.mjs";
 
 const STATS = {
@@ -186,7 +186,8 @@ export const prevision_match = {
   description: "Les chances de victoire, de nul et de défaite d'un match à venir selon le modèle d'Agonetic, ses buts attendus et ses scores les plus probables. Ce sont des estimations statistiques, jamais un conseil de pari.",
   input: z.strictObject({ match: matchId }),
   async run({ match: id }, { read }) {
-    const [{ data: m }, body] = await Promise.all([read(`/api/matches/${id}`), optional(read("/api/forecasts/match", { match: id }))]);
+    const missing = read.missing("/api/forecasts/match");
+    const [{ data: m }, body] = await Promise.all([read(`/api/matches/${id}`), optional(read("/api/forecasts/match", { match: id, depth: missing ? null : "full" }))]);
     // A lineup update is one publication, matching matchForecastReading on the site.
     const update = body?.lineups;
     const revised = update?.home && update?.away ? update.forecast : null;
@@ -207,11 +208,12 @@ export const prevision_match = {
       date: m.date,
       statut: statusOf(m.status),
       chances_pourcent: forecast && { domicile: percent(forecast.home), nul: percent(forecast.draw), exterieur: percent(forecast.away) },
-      buts_attendus: forecast && { domicile: round(forecast.homeGoals, 2), exterieur: round(forecast.awayGoals, 2) },
+      buts_attendus: Number.isFinite(forecast?.homeGoals) ? { domicile: round(forecast.homeGoals, 2), exterieur: round(forecast.awayGoals, 2) } : null,
       score_le_plus_probable: forecast?.score?.join("-"),
       scores_probables: ordered(exact).slice(0, 5),
       scores_groupes: ordered(groups),
       compositions_confirmees: revised ? true : null,
+      reserve: forecast && reservedNote("Buts attendus et scores probables", missing),
       remarque: forecast ? (m.status === "finished" ? "Prévision faite avant le match." : null) : "Pas de prévision d'Agonetic pour ce match.",
       modele: body?.model?.version,
       page: pages.match(id),

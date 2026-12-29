@@ -14,6 +14,7 @@ import { classement, fiche_club, fiche_selection } from "./teams.mjs";
 import { calendrier, match, prevision_match } from "./matches.mjs";
 import { ballon_or, classement_agonetic, prevision_saison } from "./rankings.mjs";
 import { ToolRefusal } from "./scope.mjs";
+import { planName } from "./shape.mjs";
 
 // The order is part of the prompt's cached prefix: a new tool goes at the end.
 export const TOOLS = Object.freeze({
@@ -37,12 +38,11 @@ export function inputSchemaOf(tool) {
   return schema;
 }
 
-const PLANS = { 1: "gratuite", 2: "Plus", 3: "Pro", 4: "Fondateur" };
 const REFUSALS = {
   not_found: () => ({ erreur: "Agonetic n'a pas cette donnée." }),
   invalid: () => ({ erreur: "Demande refusée : vérifier les identifiants et les filtres." }),
   busy: () => ({ erreur: "Donnée momentanément indisponible. Réessayer dans un instant." }),
-  reserved: ({ level }) => ({ erreur: `Donnée réservée à l'offre ${PLANS[level] ?? "supérieure"}.`, reserve: true }),
+  reserved: ({ level }) => ({ erreur: `Donnée réservée à l'offre ${planName(level)}.`, reserve: true }),
 };
 
 /**

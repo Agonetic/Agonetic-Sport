@@ -6,6 +6,8 @@
 // Needs `npm ci` in backend/api too, and a python3 with backend/requirements.txt for the seed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ACCESS_RULES } from "../../account/src/access-rules.mjs";
+import { compileRules, decide } from "../../account/src/gate.mjs";
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi } from "../src/tools/api.mjs";
 import { runTool, TOOLS } from "../src/tools/index.mjs";
@@ -16,6 +18,7 @@ const skip = !process.env.VEGA_V2_API_NODE_TEST_DSN && "requires VEGA_V2_API_NOD
 const { context } = skip ? {} : await import("../../api/test/context.mjs");
 const NOW = Date.parse("2025-09-04T12:00:00Z") / 1000;
 const keyring = createKeyring({ current: "k1", keys: { k1: Buffer.alloc(32, 7) } });
+const rules = compileRules(ACCESS_RULES);
 
 function setup(level = 3) {
   const refused = [];
@@ -25,7 +28,9 @@ function setup(level = 3) {
     clock: () => NOW,
     async fetch(url, { headers }) {
       assert.equal(verifyPass(headers["x-vega-pass"], keyring, NOW).level, level);
-      const response = await context.handle(new Request(url, { headers }));
+      const { pathname, searchParams } = new URL(url);
+      const gate = decide({ method: "GET", path: pathname, params: [...searchParams.keys()], headers }, { rules, keyring, now: NOW });
+      const response = gate.action === "respond" ? new Response(gate.body, { status: gate.status }) : await context.handle(new Request(url, { headers }));
       if (!response.ok) refused.push(`${response.status} ${new URL(url).pathname}${new URL(url).search}`);
       return response;
     },
@@ -81,6 +86,24 @@ test("every statistic, base and position the schema offers is one the API ranks"
     // 404: a position the API knows, held by nobody in the seeded base.
     assert.deepEqual(refused.filter((line) => !line.startsWith("404")), [], position);
   }
+});
+
+test("a free account: every tool answers behind the real gate, and what a plan opens stays out", { skip }, async () => {
+  for (const [name, input, holds] of CALLS) {
+    const { refused, context: asked } = setup(1);
+    const { ok, value } = await runTool(name, input, asked);
+    assert.ok(ok && holds(value), `${name}: ${JSON.stringify(value)}`);
+    assert.deepEqual(refused.filter((line) => !line.startsWith("404")), [], name);
+    assert.ok(!/buts_attendus|scores_|chances_pourcent":\{"champion|recuperations/.test(JSON.stringify(value)), JSON.stringify(value));
+  }
+  const refusals = { 1: [], 2: [] };
+  for (const level of [1, 2])
+    for (const statistique of TOOLS.meilleurs_joueurs.input.shape.statistique.options) {
+      const { ok, value } = await runTool("meilleurs_joueurs", { statistique }, setup(level).context);
+      if (!ok) refusals[level].push(statistique);
+      if (!ok) assert.deepEqual(value, { erreur: "Donnée réservée à l'offre Plus.", reserve: true });
+    }
+  assert.deepEqual(refusals, { 1: ["xg_hors_penalty", "grosses_occasions_creees", "ballons_surface", "passes_dernier_tiers", "recuperations", "degagements", "fautes_commises", "fautes_subies"], 2: [] });
 });
 
 // Both interfaces must agree with the site and with the raw, deliberately asymmetric fixture.

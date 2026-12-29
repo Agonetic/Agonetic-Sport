@@ -65,7 +65,6 @@ async function connect(bearer, mode = "legacy") {
 const counted = async () => (await db.query("SELECT coalesce(sum(calls), 0)::int AS n FROM account.mcp_usage WHERE account_id = $1", [PRO])).rows[0].n;
 
 test("M19 a key made in « Mon compte » opens the server, is counted, reaches its limit, and closes when revoked", { skip }, async () => {
-  assert.equal((await account(FREE, "POST", "/account/keys", { name: "Claude" })).status, 403);
   const made = await account(PRO, "POST", "/account/keys", { name: "Claude" });
   assert.equal(made.status, 201);
   for (const mode of ["legacy", "auto"]) {
@@ -86,7 +85,7 @@ test("M19 a key made in « Mon compte » opens the server, is counted, reaches i
   await db.query("UPDATE account.mcp_usage SET calls = $2 WHERE account_id = $1", [PRO, MCP_PLANS[3].hour]);
   const full = await client.callTool({ name: "classement", arguments: { competition: "Ligue 1" } });
   assert.equal(full.isError, true);
-  assert.match(full.content[0].text, /Limite de 60 appels par heure/);
+  assert.match(full.content[0].text, new RegExp(`Limite de ${MCP_PLANS[3].hour} appels par heure`));
   assert.equal(await counted(), MCP_PLANS[3].hour, "a refused call is not counted");
   await db.query("DELETE FROM account.mcp_usage");
 
@@ -96,12 +95,29 @@ test("M19 a key made in « Mon compte » opens the server, is counted, reaches i
   assert.ok(!logs.join().includes(made.body.key) && !logs.join().includes(PRO));
 });
 
-test("M20 an access token opens it for its own account; a plan that ended closes it at once", { skip }, async () => {
+test("M20 an access token opens it for its own account, at its plan of the moment", { skip }, async () => {
+  const forecast = async (client) => {
+    const { isError, content } = await client.callTool({ name: "prevision_match", arguments: { match: "m_aaaaa3" } });
+    assert.ok(!isError, content[0].text);
+    return JSON.parse(content[0].text);
+  };
   const client = await connect(issuer.token({ sub: PRO }), "auto");
-  assert.ok(!(await client.callTool({ name: "ballon_or", arguments: {} })).isError);
-  await assert.rejects(connect(issuer.token({ sub: FREE })), /403|Pro/);
-  await assert.rejects(connect(issuer.token({ sub: "acc-nobody" })));
-  assert.equal((await db.query("SELECT 1 FROM account.accounts WHERE account_id = 'acc-nobody'")).rowCount, 0, "asking creates no account");
+  assert.ok((await forecast(client)).buts_attendus);
+  const free = await forecast(await connect(issuer.token({ sub: FREE })));
+  assert.deepEqual([Boolean(free.chances_pourcent), "buts_attendus" in free, /offre Plus/.test(free.reserve)], [true, false, true]);
+  // The plan ends while the application stays connected: the next call reads the public half.
   await db.query("DELETE FROM account.grants WHERE account_id = $1", [PRO]);
+  assert.ok(!("buts_attendus" in (await forecast(client))));
+});
+
+test("M21 somebody who signed up from the application and never opened the site is counted like the others; an erased account stays closed", { skip }, async () => {
+  const held = async (id) => (await db.query("SELECT 1 FROM account.accounts WHERE account_id = $1", [id])).rowCount;
+  const client = await connect(issuer.token({ sub: "acc-new" }));
+  assert.equal(await held("acc-new"), 0, "connecting writes nothing");
+  assert.ok(!(await client.callTool({ name: "ballon_or", arguments: {} })).isError);
+  assert.equal(await held("acc-new"), 1);
+  await db.query("DELETE FROM account.accounts WHERE account_id = 'acc-new'");
+  await db.query("INSERT INTO account.erasures (account_id) VALUES ('acc-new')");
   await assert.rejects(client.callTool({ name: "ballon_or", arguments: {} }));
+  assert.equal(await held("acc-new"), 0);
 });

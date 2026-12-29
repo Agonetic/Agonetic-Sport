@@ -20,9 +20,7 @@ export function fakeStore({ keys = [], accounts = {}, refusal = null } = {}) {
       if (refusal) throw refusal;
       const known = command === "useMcpKey" ? keys.find((k) => readKey(k.text).keyId === fields.keyId && readKey(k.text).secretHash === fields.secretHash)?.accountId : fields.accountId;
       if (!known) throw new StoreRefusal("KEY_INVALID", "no such key");
-      const level = accounts[known] ?? 1;
-      if (level < 3) throw new StoreRefusal("LEVEL_REQUIRED", "", { minimumLevel: 3 });
-      return { accountId: known, level, left: { hour: 59, month: 1999 } };
+      return { accountId: known, level: accounts[known] ?? 1, left: { hour: 59, month: 1999 } };
     },
   };
 }

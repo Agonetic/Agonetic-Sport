@@ -38,7 +38,7 @@ test("every tool answers, in twenty rows and a few kilobytes at most", async () 
 
 test("what they say is what the reads hold", async () => {
   const player = (await run("fiche_joueur", { joueur: "p_aaaaa1" })).value;
-  assert.deepEqual(player.saison_total, { matchs: 2, titularisations: 1, minutes: 120, buts: 1, passes_decisives: 0, xg: 0.62, xa: 0.2, tirs: 6, note_agonetic: 57.1 });
+  assert.deepEqual(player.saison_total, { matchs: 2, titularisations: 1, minutes: 120, buts: 1, passes_decisives: 0, xg: 0.62, xa: 0.2, tirs: 6, recuperations: 7, note_agonetic: 57.1 });
   assert.deepEqual(player.derniers_matchs[0], { match: "m_aaaaa2", date: "2026-11-14", rencontre: "Lille 1-1 Paris", minutes: 30, buts: 0, passes_decisives: 0, page: "/matchs/?id=m_aaaaa2" });
   const club = (await run("fiche_club", { club: "t_aaaaa1" })).value;
   assert.deepEqual(club.competitions[0].bilan, { joues: 2, victoires: 1, nuls: 1, defaites: 0, buts_pour: 3, buts_contre: 1 });
@@ -123,6 +123,40 @@ test("A1 the pass is signed at the reader's own level, for the account", async (
 test("A2 a read the plan does not open is refused, and says so", async () => {
   const closed = (url) => url.pathname === "/api/rankings/level" && json({ error: { code: "PLAN_REQUIRED", minimumLevel: 2 } }, 403);
   assert.deepEqual(await run("classement_agonetic", { liste: "joueurs" }, { level: 1, instead: closed }), { ok: false, value: { erreur: "Donnée réservée à l'offre Plus.", reserve: true } });
+});
+
+test("A13 a free account gets the public half, is told what a plan adds, and never asks for it", async () => {
+  const [match, season, player] = [["prevision_match", { match: "m_aaaaa3" }], ["prevision_saison", { competition: "Ligue 1" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]];
+  const free = async ([name, input]) => {
+    const { context, asked } = setup({ level: 1 });
+    const { ok, value } = await runTool(name, input, context);
+    assert.ok(ok, JSON.stringify(value));
+    assert.ok(asked.every(({ query }) => !query.has("depth")), name);
+    assert.match(value.reserve, /réservé à l'offre Plus\.$/);
+    return value;
+  };
+  const forecast = await free(match);
+  assert.deepEqual(forecast.chances_pourcent, { domicile: 65.5, nul: 20.3, exterieur: 14.2 });
+  for (const key of ["buts_attendus", "score_le_plus_probable", "scores_probables", "scores_groupes"]) assert.ok(!(key in forecast), key);
+  const [paris] = (await free(season)).clubs;
+  assert.deepEqual([paris.points_projetes, paris.place_la_plus_probable, "chances_pourcent" in paris], [78.2, 1, false]);
+  const totals = (await free(player)).saison_total;
+  assert.deepEqual([totals.buts, "recuperations" in totals], [1, false]);
+  for (const [name, input] of [match, season, player]) {
+    const { context, asked } = setup({ level: 2 });
+    assert.equal((await runTool(name, input, context)).value.reserve, undefined, name);
+    assert.ok(asked.some(({ query }) => query.get("depth") === "full"), name);
+  }
+});
+
+test("A14 a statistic that a plan opens is asked in full, so the gate alone decides", async () => {
+  const depthOf = async (statistique) => {
+    const { context, asked } = setup({ level: 1 });
+    await runTool("meilleurs_joueurs", { statistique }, context);
+    return asked.find((a) => a.path === "/api/read/players").query.get("depth");
+  };
+  for (const statistique of ["buts", "xg", "note_agonetic", "reussite_devant_le_but", "arrets"]) assert.equal(await depthOf(statistique), null, statistique);
+  for (const statistique of ["recuperations", "xg_hors_penalty", "fautes_commises"]) assert.equal(await depthOf(statistique), "full", statistique);
 });
 
 test("A3 a busy base is asked once more, never twice", async () => {
@@ -436,7 +470,7 @@ test("club leaders and a player who already has more games in the new year use t
   const instead = (url) => {
     if (url.pathname === "/api/dashboard/manifest") return json({ ...known, seasons: [{ id: next, chunks: [] }, ...known.seasons], clubsAhead: { clubs: [club], season: next } });
     if (url.pathname !== "/api/read/player") return;
-    const { data } = ANSWERS["/api/read/player"];
+    const { data } = ANSWERS["/api/read/player"](url.searchParams);
     return json({ data: { ...data, appearances: data.appearances.map((a) => ({ ...a, teamId: club, date: url.searchParams.get("season") === next ? "2027-03-10" : a.date })) } });
   };
   for (const saison of [undefined, known.defaultSeason, "2025/2026"]) {

@@ -51,7 +51,7 @@ for (const [mode, version] of [["legacy", "2025-11-25"], [{ pin: "2026-07-28" },
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((t) => t.name), Object.keys(TOOLS));
     for (const tool of tools) {
-      assert.equal(tool.annotations.readOnlyHint, true);
+      assert.deepEqual([tool.annotations.readOnlyHint, tool.annotations.destructiveHint, tool.annotations.openWorldHint], [true, false, false]);
       assert.equal(tool.title, TOOLS[tool.name].title);
       assert.equal(tool.inputSchema.type, "object");
       assert.equal(tool.inputSchema.additionalProperties, false);
@@ -98,12 +98,14 @@ test("M4 a key in the address opens nothing, and is not logged", async () => {
   assert.ok(!JSON.stringify(logs).includes(KEY));
 });
 
-test("M5 a key unknown or revoked: 401; a plan under Pro: 403 naming Pro and its page", async () => {
-  const { post } = await setup({ store: fakeStore({ keys: [{ text: KEY, accountId: "acc-plus" }], accounts: { "acc-plus": 2 } }) });
-  const under = await post(call(1));
+test("M5 a key unknown or revoked: 401; every plan opens the server, and one that would not is told so", async () => {
+  const { post } = await setup({ store: fakeStore({ keys: [{ text: KEY, accountId: "acc-free" }], accounts: { "acc-free": 1 } }) });
+  assert.equal((await post(call(1))).status, 200);
+  const closed = await setup({ store: fakeStore({ refusal: new StoreRefusal("LEVEL_REQUIRED", "", { minimumLevel: 2 }) }) });
+  const under = await closed.post(call(1));
   assert.equal(under.status, 403);
   assert.equal(errorOf(under).data.code, "LEVEL_REQUIRED");
-  assert.match(errorOf(under).message, /Pro : https:\/\/site\.test\/offres$/);
+  assert.match(errorOf(under).message, /https:\/\/site\.test\/offres$/);
   const other = await post(call(1), { authorization: `Bearer ${createKey().text}` });
   assert.equal(other.status, 401);
   assert.match(other.headers.get("www-authenticate"), /error="invalid_token"/);

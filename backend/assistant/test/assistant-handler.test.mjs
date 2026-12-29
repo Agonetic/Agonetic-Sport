@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
-import { QUESTION_MAX } from "../../../dashboard/shared/assistant-plans.js";
+import { ASSISTANT_PLANS, QUESTION_MAX } from "../../../dashboard/shared/assistant-plans.js";
 import { AUTH_URL, DSN, event, freshBase, jwksServer, makeKey, NOW, skipDb, token } from "../../account/test/support.mjs";
 import { createPool, createStore } from "../../account/src/store.mjs";
 import { localInvoker } from "../../account/src/store-client.mjs";
@@ -35,7 +35,7 @@ async function stage({ turns = [say("Deux buts.")], store: answers = {}, env = {
     reads = [],
     logs = [];
   const store = {
-    askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", isTrial: false, left: { day: 9, month: 49 } } }),
+    askQuestion: () => ({ ok: true, value: { attemptId: "4350855c-dced-47a2-8980-99a5edb7e499", level: 2, day: "2026-11-17", left: { day: 9, month: 49 } } }),
     closeQuestion: ({ isRefunded }) => ({ ok: true, value: { closed: true, refunded: isRefunded } }),
     ...answers,
   };
@@ -286,7 +286,7 @@ test("a long silence is filled, so nothing on the way closes the answer (W4)", a
   t.after(model.close);
   const serve = createAssistant({
     verifier: { verify: async () => ({ ok: true, accountId: "a" }) },
-    store: { call: async (command) => (command === "askQuestion" ? { level: 1, day: "2026-11-17", isTrial: true, left: { trial: 2 } } : { closed: true }) },
+    store: { call: async (command) => (command === "askQuestion" ? { level: 2, day: "2026-11-17", left: { day: 9, month: 49 } } : { closed: true }) },
     api: { reader: () => async () => MANIFEST },
     client: new Anthropic({ apiKey: "x", baseURL: model.url }),
     keepAliveMs: 25,
@@ -391,7 +391,13 @@ test("over a real connection: a reader who closes it stops the model (U6, W3)", 
   assert.equal(closed(s)[0].isRefunded, false);
 });
 
-test("with the real base: a question counted, a failed one given back, the last one refused (U1, U2, U4)", { skip: skipDb }, async (t) => {
+/** The account of `request`, on Plus: the assistant is for paid plans. */
+const subscribe = async (db) => {
+  await db.query("INSERT INTO account.accounts (account_id) VALUES ('acc-1')");
+  await db.query("INSERT INTO account.grants (account_id, level, reason) VALUES ('acc-1', 2, 'test')");
+};
+
+test("with the real base: a free account refused, a question counted, a failed one given back, the last one refused (U1, U2, U4, U8)", { skip: skipDb }, async (t) => {
   const db = await freshBase();
   const pool = createPool(DSN, { role: "vega_account", max: 2 });
   const s = await stage({ turns: (_, i) => (i === 1 ? { status: 529, type: "overloaded_error" } : say("Deux buts.")), invoke: localInvoker(createStore({ pool }).handle) });
@@ -400,14 +406,20 @@ test("with the real base: a question counted, a failed one given back, the last 
     await pool.end();
     await db.end();
   });
-  assert.deepEqual((await run(s)).last, ["done", { left: { trial: 2 }, stop: "end" }]);
-  assert.deepEqual((await run(s)).last[1].left, { trial: 2 });
-  await run(s);
-  assert.deepEqual((await run(s)).last[1].left, { trial: 0 });
+  const free = await run(s);
+  assert.deepEqual([free.status, free.error.code, free.error.minimumLevel], [403, "LEVEL_REQUIRED", 2]);
+  assert.equal(s.model.requests.length, 0);
+  await subscribe(db);
+  const { day, month } = ASSISTANT_PLANS[2];
+  const left = (used) => ({ day: day - used, month: month - used });
+  assert.deepEqual((await run(s)).last, ["done", { left: left(1), stop: "end" }]);
+  assert.deepEqual((await run(s)).last[1].left, left(1));
+  assert.deepEqual((await run(s)).last[1].left, left(2));
+  const { rows } = await db.query("SELECT questions, cached_tokens::int AS cached FROM account.assistant_usage WHERE account_id = 'acc-1'");
+  assert.deepEqual(rows, [{ questions: 2, cached: 6000 }]);
+  await db.query("UPDATE account.assistant_usage SET questions = $1", [day]);
   const over = await run(s);
-  assert.deepEqual([over.status, over.error.scope, over.error.level], [429, "trial", 1]);
-  const { rows } = await db.query("SELECT questions, trials, cached_tokens::int AS cached FROM account.assistant_usage WHERE account_id = 'acc-1'");
-  assert.deepEqual(rows, [{ questions: 3, trials: 3, cached: 9000 }]);
+  assert.deepEqual([over.status, over.error.scope, over.error.level], [429, "day", 2]);
 });
 
 for (const timing of ["before", "after"]) {
@@ -428,11 +440,13 @@ for (const timing of ["before", "after"]) {
       },
     });
     t.after(async () => { await s.close(); await pool.end(); await db.end(); });
+    await subscribe(db);
     const answers = [await run(s), await run(s), await run(s)];
-    assert.deepEqual(answers.map((answer) => answer.last[1].left.trial), [2, 2, 1]);
+    const { day } = ASSISTANT_PLANS[2];
+    assert.deepEqual(answers.map((answer) => answer.last[1].left.day), [day - 1, day - 1, day - 2]);
     assert.ok(answers[1].last[1].refunded);
-    const { rows } = await db.query("SELECT questions, trials, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage");
-    assert.deepEqual(rows, [{ questions: 2, trials: 2, i: 680, c: 6000, o: 240 }]);
+    const { rows } = await db.query("SELECT questions, input_tokens::int AS i, cached_tokens::int AS c, output_tokens::int AS o FROM account.assistant_usage");
+    assert.deepEqual(rows, [{ questions: 2, i: 680, c: 6000, o: 240 }]);
     assert.equal(receipts.length, 6);
     assert.equal(new Set(receipts).size, answers.length);
     for (let i = 0; i < receipts.length; i += 2) {

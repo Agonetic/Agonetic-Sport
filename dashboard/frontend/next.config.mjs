@@ -142,10 +142,10 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Let smaller shared modules stay in their own chunks across lazy-loaded pages. With the match and club pages
-    // bringing their profile's code (MatchPage.jsx, ClubPage.jsx), 9,000 made copies that passed CI's JavaScript budget
-    // by 14 KB; 7,000 leaves 15 KB, for seven to nine more small files a page.
-    turbopackChunking: { minChunkSize: 7_000 },
+    // Limit copies of shared modules across lazy views. With the default merge cap, the match
+    // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
+    // for two extra files on matches. Lowering the minimum alone costs four extra files there.
+    turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
   },
   devIndicators: false,
   outputFileTracingRoot: path.resolve(directory, "../.."),

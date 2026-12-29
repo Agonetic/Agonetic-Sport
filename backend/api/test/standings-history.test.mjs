@@ -64,13 +64,29 @@ test("derived MLS rankings are consistent at the API boundary, even before the c
 
 test("head-to-head, away goals and first-stage places apply only to the appropriate phase", async () => {
   for (const [key, stage, positions] of [
-    ["Serbia 2025", "regular", { t_1YGq6m: 11, t_3cFDTA: 12 }],
+    // Both direct games were draws. Art. 22 then uses overall GD (-9 vs -10).
+    // Art. 24 confirms the seeds by pairing 11 vs 16 and 12 vs 15 in round 31.
+    // https://www.superliga.rs/wp-content/uploads/2025/06/SLS-Propozicije-25-26.pdf#page=7
+    ["Serbia 2025", "regular", { t_3cFDTA: 11, t_1YGq6m: 12 }],
     ["Serbia 2025", "playoffs", { t_3cFDTA: 13, t_1YGq6m: 14 }],
     ["Austria 2021", "playoffs", { t_3GNEpw: 9, t_34FD4Z: 10 }],
     ["Belgium 2022", "playoffs", { t_0xsWjs: 7, t_0wF6Y2: 8 }],
   ]) {
     const rows = (await get(edition(key))).tables.filter((t) => t.stage === stage).flatMap((t) => t.rows);
     for (const [id, rank] of Object.entries(positions)) assert.equal(rows.find((r) => r.id === id)?.position, rank, key + " " + id);
+  }
+});
+
+test("the historical group reconstruction never replaces the live standings or substitutes a European decider", async () => {
+  const sample = edition("Austria 2021");
+  assert.equal((await get({ ...sample, records: sample.records.map((r) => ({ ...r, is_current: true })) })).format, undefined);
+  assert.equal((await get(sample)).format, "split");
+  const league = sample.fixtures.slice(0, 192);
+  assert.deepEqual((await get({ ...sample, fixtures: league })).tables, (await get(sample)).tables);
+  for (const game of league.slice(132)) {
+    const fixtures = sample.fixtures.filter((g) => g !== game);
+    const missing = await get({ ...sample, fixtures });
+    assert.ok(!missing.format && missing.tables[0].incomplete, game.id);
   }
 });
 
@@ -111,4 +127,33 @@ test("the read protects stored tables too, including legacy groups beside the fu
   assert.equal(winner.goalsSource, "fixtures");
   const incomplete = await get({ ...sample, fixtures: fixtures.slice(1) });
   assert.deepEqual(incomplete.tables.map((t) => t.name), ["League"]);
+});
+
+test("every supported plain league validates past legs, even a future edition and a four-meeting calendar", async () => {
+  const { SIMPLE_LEAGUES } = await import("../../../dashboard/frontend/src/services/competition-standings.js");
+  const sample = edition("1. Lig 2024");
+  const season = "2032/2033";
+  const fixtures = sample.fixtures.slice(0, 380).map((m) => ({ ...m, season }));
+  const records = sample.records.map((r) => ({ ...r, season }));
+  for (const league of SIMPLE_LEAGUES) {
+    const body = await get({ league, season, fixtures: fixtures.slice(1), records });
+    assert.ok(body.tables[0].incomplete, league);
+  }
+  const four = {
+    league: "l_v0000324", season,
+    fixtures: [...fixtures, ...fixtures.map((m) => ({ ...m, id: "n_" + m.id }))],
+    records: records.map((r) => ({ ...r, played: r.played * 2, wins: r.wins * 2, draws: r.draws * 2, losses: r.losses * 2,
+      goals_for: r.goals_for * 2, goals_against: r.goals_against * 2, difference: r.difference * 2, points: r.points * 2 })),
+  };
+  assert.ok(!(await get(four)).tables[0].incomplete);
+  assert.ok((await get({ ...four, fixtures: four.fixtures.slice(1) })).tables[0].incomplete);
+});
+
+test("ranking never reapplies a recorded sanction, or invents one for the following campaign", async () => {
+  const sample = edition("1. Lig 2025");
+  const id = "t_2BN91f";
+  const points = async (rows) => (await get({ ...sample, records: rows })).tables[0].rows.find((r) => r.id === id).points;
+  assert.equal(await points(sample.records), -57);
+  assert.equal(await points(sample.records.map((r) => r.id === id ? { ...r, points: -57 } : r)), -57);
+  assert.equal(await points(sample.records.map((r) => ({ ...r, season: "2030/2031" }))), 6);
 });

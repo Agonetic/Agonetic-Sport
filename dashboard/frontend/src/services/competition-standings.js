@@ -259,7 +259,10 @@ export function standingsFromFixtures(
 
 // A complete home-and-away schedule can support a clearly labelled table
 // even when the provider offers no standings for this competition.
-export function hasCompleteHomeAwaySchedule(fixtures) {
+export function hasCompleteHomeAwaySchedule(
+  fixtures,
+  { results = false, meetings = 2 } = {},
+) {
   const matches = new Map();
   for (const match of fixtures || []) {
     if (
@@ -274,6 +277,13 @@ export function hasCompleteHomeAwaySchedule(fixtures) {
   const teams = new Set(),
     pairs = new Map();
   for (const match of matches.values()) {
+    if (
+      results &&
+      (!settled(match) ||
+        !validScore(match.score_home) ||
+        !validScore(match.score_away))
+    )
+      return false;
     const home = match.home_team.id,
       away = match.away_team.id;
     teams.add(home);
@@ -285,9 +295,18 @@ export function hasCompleteHomeAwaySchedule(fixtures) {
   if (teams.size < 3 || pairs.size !== (teams.size * (teams.size - 1)) / 2)
     return false;
   return [...pairs.values()].every(
-    (homes) => homes.length === 2 && homes[0] !== homes[1],
+    (homes) =>
+      homes.length === meetings &&
+      homes.filter((id) => id === homes[0]).length === meetings / 2,
   );
 }
+
+const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", "l_v0000324"]);
+export const completeLeagueResults = (league, matches) =>
+  hasCompleteHomeAwaySchedule(matches, {
+    results: true,
+    meetings: FOUR_LEGS.has(league) ? 4 : 2,
+  });
 
 /**
  * The served standings when they are `season`'s, else null. Asked without a season, the API answers with the latest
@@ -321,19 +340,20 @@ export const leaguePhaseTable = (competition, season, tables) =>
   tables[0].rows.length >= 3 &&
   tables[0].rows.every((row) => (row.played || 0) <= LEAGUE_PHASE_MATCHES);
 export const plainLeagueTable = (competition, tables, season) =>
-  SIMPLE_LEAGUES.has(competition.id) ||
-  leaguePhaseTable(competition, season, tables) ||
-  (tables.length === 1 &&
-    tables[0].rows.length >= 3 &&
-    tables[0].rows.every(
-      (row) => row.played === 2 * (tables[0].rows.length - 1),
-    ));
+  !tables.some((table) => table.incomplete) &&
+  (SIMPLE_LEAGUES.has(competition.id) ||
+    leaguePhaseTable(competition, season, tables) ||
+    (tables.length === 1 &&
+      tables[0].rows.length >= 3 &&
+      tables[0].rows.every(
+        (row) => row.played === 2 * (tables[0].rows.length - 1),
+      )));
 
 // Leagues of two conferences or two tournaments a year, whose finished seasons still have one table of all their clubs, and
 // what comes first between two clubs level on points (docs/audits/2026-12-28/FAILURE_MODES_PAST_OVERALL_TABLES.md).
 const WHOLE_SEASON_LEAGUES = {
   l_0eg6C9: "wins",
-  l_3yVUAO: "wins",
+  l_3yVUAO: "conference",
   l_3UiOcj: "difference",
   l_45VZuL: "difference",
 };
@@ -341,12 +361,15 @@ const WHOLE_SEASON_LEAGUES = {
 export function wholeSeasonTable(competition, tables) {
   const first = WHOLE_SEASON_LEAGUES[competition.id];
   const rows = tables?.length === 1 ? tables[0].rows : [];
-  if (!first || rows.length < 3) return null;
+  if (!first || rows.length < 3 || tables[0].incomplete) return null;
   if (rows.some((row) => !row.played || row.played !== rows[0].played))
     return null;
   const ordered = [...rows].sort(
     (a, b) =>
-      b.points - a.points || b[first] - a[first] || a.position - b.position,
+      b.points - a.points ||
+      // Only the API has the conference meetings needed to resolve USL ties.
+      (first === "conference" ? 0 : b[first] - a[first]) ||
+      a.position - b.position,
   );
   return [
     {
@@ -405,7 +428,9 @@ const OVERALL_STAGE_PRIORITY = { clausura: 0, regular: 1, apertura: 2 };
  * in match previews, Home Match of the Week, or club profile fallbacks.
  */
 export function preferredOverallTables(tables) {
-  const list = Array.isArray(tables) ? tables : [];
+  const list = Array.isArray(tables)
+    ? tables.filter((table) => !table?.incomplete)
+    : [];
   if (list.length <= 1) return list;
   const overall = [];
   const playoff = [];

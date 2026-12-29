@@ -464,3 +464,20 @@ test("CP-19: a league read before the club's last match gives no place", async (
   });
   assert.equal(bootstrap.resources[FIRST], undefined);
 });
+
+
+test("the first view requires the same fixtures, scores and sides even with unchanged goal totals", async () => {
+  const verify = async (change) => {
+    const matches = structuredClone(PLAYED);
+    change(matches.filter((m) => m.home.id === CLUB));
+    const first = (await made({ "/api/read/league": page("matches", matches) })).resources[FIRST];
+    assert.equal(first, undefined);
+  };
+  await verify((own) => {
+    own.find((m) => !m.away.score).away.score = 1;
+    own.find((m) => m.away.score === 3).away.score = 2;
+  });
+  await verify(([m]) => { m.id = "m_zzz100"; });
+  await verify(([m, n]) => { [m.away, n.away] = [n.away, m.away]; });
+  assert.equal((await made({ "/api/standings": table(9) })).resources[FIRST].self.record.points, 3);
+});

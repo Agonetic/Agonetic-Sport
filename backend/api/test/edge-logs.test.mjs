@@ -75,6 +75,8 @@ const PATTERNS = [
   `/api/nations/${ID.t}`, "/api/worldcup/matches/wc-2022-final",
   // The homes the worker keeps ready, by their rank, then the big clubs' summary (home-snapshots.mjs).
   ...[0, 1, 2, 3, 4].map((n) => `/api/ops/home-snapshots/${n}`),
+  // The finished match it is about to keep (match-page.mjs).
+  `/api/ops/match-pages/${ID.m}`,
 ];
 const LIVE = ["/live/config", "/live/scores", `/live/matches/${ID.m}`];
 

@@ -17,7 +17,7 @@ function page(answers = {}, status = "finished") {
     if (answers[address]) return answers[address]();
     const data = address.endsWith("/summary") ? { match: { id: ID, status } } : { address };
     return Response.json({ data }, { headers: { "cache-control": "public, max-age=300, s-maxage=3600" } });
-  });
+  }, async () => []);
   return { asked, ask: (headers = {}) => route(new Request("https://api.test" + PATH, { headers }), PATH, new URLSearchParams()) };
 }
 

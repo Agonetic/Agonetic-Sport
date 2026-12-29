@@ -244,6 +244,7 @@ test("the time runs out: what is shown stays, nothing shown is a failure (L15)",
   assert.equal(cut.outcome.stop, "length");
   assert.ok(cut.shown.length > 0 && cut.shown.length < answer.length);
   assert.ok(answer.startsWith(cut.shown));
+  assert.equal(cut.events.filter(([event]) => event === "text").length, 1, "no queued text after expiry");
 
   const beforeText = nextDeadline();
   const nothing = await play(() => {
@@ -261,6 +262,15 @@ test("the time runs out: what is shown stays, nothing shown is a failure (L15)",
   });
   assert.equal(reading.ran.length, 1);
   assert.equal(reading.outcome.fault, "ASSISTANT_TIMEOUT");
+});
+
+test("the reader leaves as the first step is announced: no parallel read starts (L16)", async () => {
+  const gone = new AbortController();
+  const result = await play([use(search("a"), search("b")), say("trop tard")], {
+    signal: gone.signal,
+    onEmit: (event) => event === "step" && gone.abort(),
+  });
+  assert.deepEqual([result.outcome.stop, result.requests.length, result.ran.length, steps(result.events).length], ["left", 1, 0, 1]);
 });
 
 test("the reader leaves: the model is stopped, nothing more is asked (L16)", async () => {

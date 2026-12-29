@@ -239,6 +239,38 @@ test("a reader who leaves: the model is stopped; what was asked of it is counted
   assert.equal(closed(early)[0].isRefunded, true);
 });
 
+for (const expiredAt of ["/api/dashboard/manifest", "/api/search"]) {
+  test(`one deadline covers the initial catalogue and all tool reads: expiry at ${expiredAt} (L15)`, async (t) => {
+    const timer = AbortSignal.timeout;
+    const deadline = new AbortController();
+    const timeMs = 123456;
+    t.mock.method(AbortSignal, "timeout", (ms) => ms === timeMs ? deadline.signal : timer(ms));
+    const requests = [];
+    let cancelled;
+    const s = await stage({
+      limits: { timeMs },
+      turns: [SEARCH, say("trop tard")],
+      fetch: async (url, { signal }) => {
+        const path = new URL(url).pathname;
+        requests.push(path);
+        if (path === expiredAt) {
+          deadline.abort(new DOMException("Question timed out", "TimeoutError"));
+          cancelled = signal.aborted;
+          return new Response("busy", { status: 503 });
+        }
+        return Response.json(MANIFEST);
+      },
+    });
+    t.after(s.close);
+    const answer = await run(s);
+    assert.equal(cancelled, true);
+    assert.deepEqual(requests, expiredAt === "/api/search" ? ["/api/dashboard/manifest", expiredAt] : [expiredAt]);
+    assert.equal(s.model.requests.length, expiredAt === "/api/search" ? 1 : 0);
+    assert.deepEqual([answer.text, answer.last[0], answer.last[1].code], ["", "error", "ASSISTANT_TIMEOUT"]);
+    assert.deepEqual(closed(s).map((c) => c.isRefunded), [true]);
+  });
+}
+
 test("the season cannot be read: the question is answered without it (U7)", async (t) => {
   const s = await stage({ fetch: async () => new Response("busy", { status: 503 }) });
   t.after(s.close);

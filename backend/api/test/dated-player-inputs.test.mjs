@@ -308,23 +308,26 @@ test("dated fractional totals agree exactly across short, whole and corrected re
         assert.equal(p.finishingDelta, stats.finishing.sum);
       }
     }
-    return pages;
+    return whole;
   };
-  const both = async corrected => {
+  const both = async (corrected, dirty) => {
     const profiles = await verify("&detail=profile", corrected);
     const records = await verify("", corrected);
-    assert.deepEqual(profilesAlone(records), profiles);
-    return profiles;
+    assert.deepEqual(profilesAlone(records.data.players), profiles.data.players);
+    // Single-league dated pages always use live rows. Only the whole reads can
+    // switch sources on refresh. They must still equal the paged answers above.
+    await refresh(dirty);
+    for (const [detail, expected] of [["&detail=profile", profiles], ["", records]]) {
+      const after = await read(path + detail + "&whole=1");
+      assert.deepEqual(after.data, expected.data);
+      assert.deepEqual(after.pagination, expected.pagination);
+    }
+    return profiles.data.players;
   };
-  const live = await both(false);
-  await refresh(matches);
-  assert.deepEqual(await both(false), live);
+  const live = await both(false, matches);
   await db.query(`UPDATE core.player_match_stats SET xg=1.5
     WHERE season_id=2025 AND match_id=50009 AND player_id=50180`);
-  const mixed = await both(true);
-  assert.notDeepEqual(mixed, live);
-  await refresh([50009]);
-  assert.deepEqual(await both(true), mixed);
+  assert.notDeepEqual(await both(true, [50009]), live);
 });
 
 test("fractional support and ranking survive the second sum across editions", { skip }, async () => {

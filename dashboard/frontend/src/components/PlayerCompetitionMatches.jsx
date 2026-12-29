@@ -17,6 +17,7 @@ import { Media, Segments } from "./UI.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { playerCompetitionHref } from "../services/player-competition-navigation.js";
 import { matchGrade10 } from "../services/grades.js";
+import { withoutResult } from "../services/fixtures.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeCountry } from "../i18n/countries.js";
 import { localizePositionBucket } from "../i18n/domain.js";
@@ -50,12 +51,13 @@ function Team({ team, national, season }) {
   );
 }
 function Score({ match, f }) {
-  const { td, locale } = useI18n();
+  const { t, td, locale } = useI18n();
   if (!match) return <span>—</span>;
   const home = match.home?.score ?? match.score_home;
   const away = match.away?.score ?? match.score_away;
-  const value =
-    match.status === "not_started" || match.finished === false
+  const value = withoutResult(match)
+    ? t("calendar.withoutResult")
+    : match.status === "not_started" || match.finished === false
       ? td("player.compMatches.upcoming")
       : `${formatLocalizedNumber(home, 0, locale)} – ${formatLocalizedNumber(away, 0, locale)}`;
   const external = matchExternalUrl(match);

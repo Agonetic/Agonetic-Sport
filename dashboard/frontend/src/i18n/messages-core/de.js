@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Abgesagt",
   "calendar.abandoned": "Abgebrochen",
   "calendar.suspended": "Unterbrochen",
+  "calendar.withoutResult": "Ohne Ergebnis",
   "calendar.awarded": "Gewertet",
   "calendar.tbd": "Offen",
   "calendar.timeTbd": "Anstoß offen",
@@ -959,6 +960,10 @@ export default {
   "account.cancel": "Abbrechen",
   "account.signOutAnyway": "Trotzdem abmelden",
   "research.defaultList": "Meine Auswahl",
+  "research.listFull":
+    "Favorit nicht hinzugefügt. Diese Liste ist voll. Wähle eine andere Liste oder entferne einen Favoriten.",
+  "research.listsFull":
+    "Du hast die maximale Anzahl an Listen erreicht. Verwende eine vorhandene Liste oder lösche eine.",
   "research.storageUnavailable":
     "Lokaler Speicher nicht verfügbar. Deine Suchen bleiben in diesem Tab nutzbar.",
   "research.compareMax4":

@@ -4,7 +4,8 @@ Written before the tests and the template, 25 December 2026. Payments have been 
 of `infra/aws/alerts.yaml` watch the read API, the base, the worker and the live relay; none watched the account API
 (`infra/aws/account.yaml`), so a sign-in or a payment that stopped working was known only when somebody wrote to us.
 
-Four alarms, in the account's own stack, on the topic everyone already receives (`vega-v2-alerts`).
+Four alarms, in the account's own stack, on the topic everyone already receives (`vega-v2-alerts`); two more since
+28 December 2026 (F and G), when the sign-in e-mails began to leave from our own sender.
 Tests: `backend/tests/test_account_alarms.py` (the template and what each alarm sends) and
 `backend/account/test/alarm-lines.test.mjs` (the lines the real code writes, against the patterns of the template).
 
@@ -70,6 +71,31 @@ whose event was lost: it is the net under B1 and B2. It ends with one line, `{"d
 | D4 | the alarm is created at 14:00, before any run it can see | nothing: it starts to look after 28 hours (`WarmUpConfiguration`), and a run of 08:00 always falls in them |
 | D5 | payments are not open: the run has nothing to do and writes no line | the alarm is not created |
 
+## F. `vega-v2-account-codes-lost`: a code or a reset link did not leave
+
+Neon Auth answers « sent » to the person whatever happens (`backend/account/FAILURE_MODES.md`, section 15). One is enough:
+each is somebody who cannot sign up or come back.
+
+| | Case | Expected |
+|---|---|---|
+| F1 | Resend fails three times in a row, refuses the key or the domain, or the day's 100 e-mails are used up | one e-mail to us at the first code lost |
+| F2 | the first try fails and Neon's second one goes through | nothing |
+| F3 | Neon's calls no longer pass our check of the signature | the same as F1. A stranger who copies Neon's headers rings it too; one without them does not |
+| F4 | Resend's settings are missing here while Neon counts on us | the same as F1 |
+| F5 | an evening without e-mails, a visitor now and then | one e-mail and its end, six hours after the last code lost |
+| F6 | the limit is reached again the next evening | a new e-mail |
+
+## G. `vega-v2-account-mail-limit`: the day's e-mails are nearly used up
+
+Resend's free plan sends 100 e-mails a day, all kinds together, and says in each answer how many are used.
+
+| | Case | Expected |
+|---|---|---|
+| G1 | 80 are used, by codes or by the e-mails of subscriptions | an e-mail to us, before anybody is refused |
+| G2 | the 100 are used up | F1 as well: two alarms, for one asks to choose and the other says that people are refused |
+| G3 | five busy days in a row | one e-mail and its end |
+| G4 | a paid plan: Resend gives no such figure | nothing, ever |
+
 ## E. The template and its Deploy
 
 | | Case | Expected |
@@ -77,10 +103,10 @@ whose event was lost: it is the net under B1 and B2. It ends with one line, `{"d
 | E1 | the account's stack needs the topic of the alerts' stack | exported since November; `deploy.sh` deploys the alerts (step 10) before the account (step 11), on a first install too |
 | E2 | the log group does not exist when the filter is made | the filters are in the stack that creates it, not in `alerts.yaml`, deployed before |
 | E3 | CloudFormation's role may not create them | it already may: `logs:*` on `/aws/lambda/vega-v2-account*`, alarms named `vega-v2-*`; no change of the roles |
-| E4 | a pattern CloudWatch does not take | only the characters it documents; one expression a pattern (two at most), three patterns on this log group (five at most) |
-| E5 | the cost | four alarms at $0.10 a month; the three figures drawn from the log are sent only in the hours when a line matches, so about $0.01 of the $0.30 a month each would cost |
+| E4 | a pattern CloudWatch does not take | only the characters it documents; one expression a pattern (two at most), five patterns on this log group, the most it takes |
+| E5 | the cost | six alarms at $0.10 a month; the five figures drawn from the log are sent only in the hours when a line matches, so about $0.01 of the $0.30 a month each would cost |
 | E6 | the lint of CI does not know `WarmUpConfiguration` yet (cfn-lint 1.43.0) | its check of the property names is off for this one alarm; the schema AWS publishes for us-east-2 has the property (read on 25 December 2026) |
 
 Not covered: requests turned away because the ten copies are busy (429, given by AWS before our code): that limit
-protects the base on purpose. The dashboard `vega-v2` does not list the four alarms: `alerts.yaml` is 119 bytes from the
+protects the base on purpose. The dashboard `vega-v2` does not list the six alarms: `alerts.yaml` is 119 bytes from the
 largest template a Deploy can send.

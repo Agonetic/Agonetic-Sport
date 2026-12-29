@@ -2,7 +2,6 @@
 // three provider shapes, Agonetic's reference to a reviewed packed image and the exact UEFA club logo.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { acceptedImageSource } from "../dashboard/frontend/src/services/image-source.js";
 import { safeImageUrl } from "../dashboard/frontend/src/services/format.js";
 
 const HASH = "54bb97457ba1934e9c87d71fb5e1cf9a9068f151df4f7d671691f7097fc8a6db";
@@ -35,11 +34,6 @@ const refused = [
   "not a url",
   "",
 ];
-
-test("the image gate accepts the provider shapes, the packed-image reference and the UEFA club logo", () => {
-  for (const url of accepted) assert.equal(acceptedImageSource(url), true, url);
-  for (const url of refused) assert.equal(acceptedImageSource(url), false, url);
-});
 
 test("the site asks the API for an accepted image, and for nothing else", () => {
   for (const url of accepted) assert.equal(safeImageUrl(url).includes("/api/assets?url=" + encodeURIComponent(url)), true, url);

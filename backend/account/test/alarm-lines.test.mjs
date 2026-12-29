@@ -1,9 +1,9 @@
-// The three figures infra/aws/account.yaml draws from the front's log, against the lines the real front writes: one
-// purchase, its event, its e-mails, the daily run, a deletion, and each way they fail. Stripe is the stand-in, the store
-// a map (no base). Failure modes: docs/audits/2026-12-25/FAILURE_MODES_ACCOUNT_ALARMS.md, B to D.
+// The five figures infra/aws/account.yaml draws from the front's log, against the lines the real front writes: one
+// purchase, its event, its e-mails, the daily run, a deletion, a code of Neon's, and each way they fail. Stripe is the
+// stand-in, the store a map (no base). Failure modes: docs/audits/2026-12-25/FAILURE_MODES_ACCOUNT_ALARMS.md, B to D, F, G.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, sign as signEd25519 } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createFrontFromEnv } from "../src/front.mjs";
 import { setUpStripe } from "../scripts/stripe-setup.mjs";
@@ -13,7 +13,7 @@ import { AUTH_URL, SITE, event, jwksServer, makeKey, token } from "./support.mjs
 const template = readFileSync(new URL("../../../infra/aws/account.yaml", import.meta.url), "utf8");
 /** Figure -> the expression that feeds it, given to CloudWatch between two `%`. */
 const patterns = Object.fromEntries([...template.matchAll(/FilterPattern: '%(.+)%'\n\s+MetricTransformations:\n\s+- \{MetricNamespace: Vega\/Account, MetricName: (\w+),/g)].map(([, source, metric]) => [metric, new RegExp(source)]));
-const PAYS = "PaymentFailures", UNDONE = "LeftUndone", RUNS = "DailyRuns";
+const PAYS = "PaymentFailures", UNDONE = "LeftUndone", RUNS = "DailyRuns", LOST = "CodesLost", FULL = "MailsNearLimit";
 /** What CloudWatch reads: the runtime puts console.log's text in the `message` of a JSON line (LoggingConfig, JSON). */
 const asLogged = (line) => JSON.stringify({ timestamp: new Date().toISOString(), level: "INFO", requestId: randomUUID(), message: line });
 
@@ -27,10 +27,12 @@ async function open(env = {}) {
   const clock = () => Date.now() / 1000, whole = () => Math.floor(clock());
   const stripe = createStripeStandIn({ clock });
   await setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
-  const broken = { store: false, writes: false, mail: false, neon: false, erased: false, refused: null };
+  const broken = { store: false, writes: false, mail: false, neon: false, erased: false, refused: null, quota: null };
   const answers = {
     getBilling: () => ({ hasActiveSubscription: false, hasStripeCustomer: customers.has(id) }),
     getCustomer: () => ({ customerId: customers.get(id) ?? null }),
+    beginWithdrawal: ({ ids, at }) => ids.length ? { ids, at } : null,
+    recordWithdrawalAmount: () => ({ matches: true }),
     saveCustomer: ({ customerId }) => customers.set(id, customerId) && {},
     recordSubscription: () => ({ language: "fr" }),
     erase: () => ({}),
@@ -45,13 +47,14 @@ async function open(env = {}) {
   const mails = new Map();
   const resend = async (key) => {
     if (broken.mail) return new Response("{}", { status: 500 });
+    if (broken.quota > 100) return new Response('{"name":"daily_quota_exceeded"}', { status: 429, headers: { "x-resend-daily-quota": "100" } });
     if (mails.get(key) === "leaving") return new Response('{"name":"concurrent_idempotent_requests"}', { status: 409 });
     if (!mails.has(key)) {
       mails.set(key, "leaving");
       await new Promise((resolve) => setTimeout(resolve, 30));
       mails.set(key, "sent");
     }
-    return new Response('{"id":"m"}', { status: 200 });
+    return new Response('{"id":"m"}', { status: 200, headers: broken.quota ? { "x-resend-daily-quota": String(broken.quota) } : {} });
   };
   const stripeFetch = async (url, options) => {
     if (url.startsWith(SITE_URL)) return new Response(TERMS_PAGE);
@@ -65,11 +68,19 @@ async function open(env = {}) {
       VEGA_NEON_AUTH_URL: AUTH_URL, VEGA_SITE_ORIGINS: SITE, VEGA_PASS_KEYS: `k1:${Buffer.alloc(32, 7).toString("base64url")}`, VEGA_PASS_KEY_CURRENT: "k1", VEGA_ACCOUNT_STORE_FUNCTION: "store",
       VEGA_STRIPE_SECRET_KEY: KEY, VEGA_STRIPE_WEBHOOK_SECRET: SECRET, VEGA_RESEND_API_KEY: "re_x", VEGA_MAIL_FROM: "Agonetic Sport <hello@app.example>", VEGA_SITE_URL: SITE_URL, ...env,
     },
-    { invoke, fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch, neon: { deleteUser: async () => ({ ok: !broken.neon, retry: true }) }, log: (line) => logs.push(line) },
+    { invoke, fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch, mailFetch: stripeFetch, neon: { deleteUser: async () => ({ ok: !broken.neon, retry: true }) }, log: (line) => logs.push(line) },
   );
   const ask = async (method, path, body) =>
     (await handler(event(method, path, { headers: { "X-Vega-Session": token(signer, { sub: id, email, iat: whole() - 10, exp: whole() + 890 }), "Content-Type": "application/json" }, ...(body && { body: typeof body === "string" ? body : JSON.stringify(body) }) }))).statusCode;
   const hook = async ({ body, signature }) => (await handler(event("POST", "/account/stripe", { headers: { "Stripe-Signature": signature }, body }))).statusCode;
+  /** Neon asks for a code to be sent, as its documentation signs it. */
+  const code = async ({ attempt = 1, by = signer } = {}) => {
+    const at = String(Math.floor(clock() * 1000)), b64 = (text) => Buffer.from(text).toString("base64url"), head = b64('{"alg":"EdDSA","kid":"k1"}');
+    const body = JSON.stringify({ event_id: randomUUID(), event_type: "send.otp", timestamp: new Date(Number(at)).toISOString(), user: { email }, event_data: { otp_code: "482913", otp_type: "email-verification" } });
+    const signature = signEd25519(null, Buffer.from(`${head}.${b64(`${at}.${b64(body)}`)}`), by.privateKey).toString("base64url");
+    const headers = { "Neon-Better-Auth-Signature": `${head}..${signature}`, "Neon-Better-Auth-Signature-Kid": "k1", "Neon-Better-Auth-Timestamp": at, "Neon-Better-Auth-Delivery-Attempt": String(attempt) };
+    return (await handler(event("POST", "/account/auth-mail", { headers, body }))).statusCode;
+  };
   const daily = () => handler({ version: "0", source: "aws.events", "detail-type": "Scheduled Event" });
   const act = async (work, expected) => {
     logs.length = 0;
@@ -82,7 +93,7 @@ async function open(env = {}) {
     assert.equal(await ask("POST", "/account/checkout", asked), 200);
     return stripe.pay([...stripe.kept.sessions.values()].at(-1).id, { email });
   };
-  return { stripe, broken, logs, mails, ask, hook, daily, act, pay };
+  return { stripe, broken, logs, mails, ask, hook, code, daily, act, pay };
 }
 const count = (metric, lines) => lines.filter((line) => patterns[metric].test(asLogged(line))).length;
 
@@ -116,7 +127,7 @@ test("Only signed billing incidents ask for review, without customer data, dupli
 });
 
 test("the patterns use only what CloudWatch documents for an expression", () => {
-  assert.deepEqual(Object.keys(patterns), [PAYS, UNDONE, RUNS]);
+  assert.deepEqual(Object.keys(patterns), [PAYS, UNDONE, RUNS, LOST, FULL]);
   for (const [metric, pattern] of Object.entries(patterns)) assert.match(pattern.source.replaceAll("\\/", "/"), /^[A-Za-z0-9:_#=@/;,\-^$?[\]{}|\\*+.]+$/, metric);
 });
 
@@ -235,4 +246,29 @@ test("D1, D5: the daily run's last line, and nothing else, says it finished", as
   assert.equal(count(RUNS, await s.act(() => assert.rejects(s.daily()))), 0, "a run Stripe refused did not finish");
   const closed = await open({ VEGA_STRIPE_SECRET_KEY: "", VEGA_STRIPE_WEBHOOK_SECRET: "", VEGA_RESEND_API_KEY: "", VEGA_MAIL_FROM: "" });
   assert.equal(count(RUNS, await closed.act(() => closed.daily())), 0, "without payments there is no run to wait for");
+});
+
+test("F1 to F4: a code that nobody will send again counts once; one that Neon asks again, or a stranger's call, does not", async () => {
+  const s = await open(), figures = (lines) => [PAYS, UNDONE, LOST, FULL].map((metric) => count(metric, lines));
+  assert.deepEqual(figures(await s.act(() => s.code(), 200)), [0, 0, 0, 0]);
+  s.broken.mail = true;
+  assert.deepEqual(figures(await s.act(() => s.code(), 503)), [0, 0, 0, 0]);
+  assert.deepEqual(figures(await s.act(() => s.code({ attempt: 3 }), 503)), [0, 0, 1, 0]);
+  s.broken.mail = false;
+  assert.deepEqual(figures(await s.act(() => s.code({ by: makeKey("k1") }), 400)), [0, 0, 1, 0]);
+  assert.deepEqual(figures(await s.act(() => s.ask("POST", "/account/auth-mail", "{}"), 400)), [0, 0, 0, 0]);
+  const closed = await open({ VEGA_RESEND_API_KEY: "" });
+  assert.deepEqual(figures(await closed.act(() => closed.code(), 503)), [0, 0, 1, 0]);
+});
+
+test("G1, G2: the day's limit is told before it is reached, whichever e-mail reaches it, and its loss apart", async () => {
+  const s = await open(), sub = await s.pay();
+  s.broken.quota = 79;
+  assert.equal(count(FULL, await s.act(() => s.code(), 200)), 0);
+  s.broken.quota = 80;
+  assert.equal(count(FULL, await s.act(() => s.code(), 200)), 1);
+  assert.equal(count(FULL, await s.act(() => s.hook(s.stripe.event("customer.subscription.created", sub)), 200)), 1);
+  s.broken.quota = 101;
+  const refused = await s.act(() => s.code(), 422);
+  assert.deepEqual([count(LOST, refused), count(FULL, refused)], [1, 1]);
 });

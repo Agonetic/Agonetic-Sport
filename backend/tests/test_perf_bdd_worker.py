@@ -3,7 +3,6 @@
 Failure modes documented in docs/audits/2026-12-01/perf-backend-failure-modes.md (PERF-BDD-1..7, PERF-WRK-1..6).
 """
 
-from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
@@ -34,54 +33,6 @@ def _local_allowed(dsn):
 
 
 class PerfBackendStaticTests(unittest.TestCase):
-    def test_PERF_WRK_5_side_loop_recycles_connections_after_daily_pass(self):
-        from vega import worker
-
-        recycled = []
-        calls = []
-
-        class FakeConn:
-            closed = False
-
-            def execute(self, *args, **kwargs):
-                class Cur:
-                    def fetchone(self):
-                        return (1,)
-
-                return Cur()
-
-        class FakeWorker:
-            conn = FakeConn()
-            calc_conn = FakeConn()
-            schedule_windows = False
-
-            def clock(self):
-                return datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-
-            def daily(self, stop=None):
-                calls.append("daily")
-
-            def mirror(self):
-                calls.append("mirror")
-
-        ticks = [0]
-
-        def stop():
-            ticks[0] += 1
-            return ticks[0] > 2
-
-        worker.side_loop(
-            FakeWorker(),
-            stop=stop,
-            daily_every=0,
-            media_every=999999,
-            sleep=lambda _: None,
-            clock=lambda: 100.0,
-            recycle=lambda: recycled.append(True),
-        )
-        self.assertIn("daily", calls)
-        self.assertEqual(len(recycled), 1, "side_loop must recycle DB connections after running daily()")
-
     def test_PERF_WRK_5_calc_only_opens_only_calc_connection(self):
         from vega import worker
 

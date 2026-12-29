@@ -62,6 +62,9 @@ from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
 from functools import cache
 from math import exp, isfinite, log, sqrt
+import json
+import os
+from pathlib import Path
 import random
 
 
@@ -85,7 +88,9 @@ MAX_GOALS = 10  # the score grid: 0..MAX_GOALS for each side
 MIN_FIT = 500  # finished matches below which no model is fitted
 SLOPE_JUMP = 0.10  # a slope this far from the last model's, and what was fitted on that one is fitted again (fit_dependents_again)
 SIMULATIONS = 10_000  # replays of every projection (1 000 before PR #248): a share of 50 % moves by 0.5 point from the replays alone (one standard deviation)
-STRENGTH_SPREAD = 45.0  # how far a club's strength may move over a whole season, in Elo points, backtested (§98; 90 until 25 December 2026)
+# Club simulations in the browser use the same backtested season uncertainty (§98).
+_SHARED = Path(os.environ.get("VEGA_SHARED_DIR", Path(__file__).resolve().parents[2] / "dashboard/shared"))
+STRENGTH_SPREAD = float(json.loads((_SHARED / "club-projections.json").read_text())["eloSpread"])
 NATION_SPREAD = 90.0  # a national team's, over a year: its first value, not measured since
 RHO_GRID = [x / 100 for x in range(-20, 21)]
 

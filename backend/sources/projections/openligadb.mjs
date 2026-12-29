@@ -27,7 +27,7 @@ export async function GET(request) {
       {
         headers: {
           "User-Agent":
-            "STATARENA (+https://github.com/OrionQuantPlatform/STATARENA/issues)",
+            "Agonetic (+https://github.com/Agonetic/Vega-Sport/issues)",
         },
         signal: AbortSignal.timeout(15000),
         next: { revalidate: 900 },

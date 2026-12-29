@@ -41,10 +41,7 @@ test("keeps sparse coordinates and actual coverage with right flank at y=0", () 
     sides: [30, 30, 40],
     thirds: [35, 25, 40],
   });
-});
-
-test("the two boundary columns contribute exact fractions before rounding", () => {
-  const data = duelZones({
+  const boundary = duelZones({
     ...input,
     actions: 4,
     cells: [
@@ -52,9 +49,9 @@ test("the two boundary columns contribute exact fractions before rounding", () =
       [10, 0, 3],
     ],
   });
-  assert.deepEqual(data.sides, [100, 0, 0]);
+  assert.deepEqual(boundary.sides, [100, 0, 0]);
   [100 / 12, 200 / 3, 25].forEach((value, i) =>
-    assert.ok(Math.abs(value - data.thirds[i]) < 1e-10),
+    assert.ok(Math.abs(value - boundary.thirds[i]) < 1e-10),
   );
 });
 

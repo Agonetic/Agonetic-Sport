@@ -38,7 +38,6 @@ import {
   openingCompetition,
   playersLeague,
   powerRankingTarget,
-  preferenceOrder,
   preselect,
   preselectMemory,
   titleRaceOpening,
@@ -86,15 +85,6 @@ test("E1 the ticker: favourites, then the country, then the weight, in both prio
   // The national teams still open the day.
   const day = weekTicker([fav], [{ date: "2026-11-22", home: {}, away: {} }], new Map(), { favourites: new Set(["t_fav"]) })[0].matches;
   assert.deepEqual(day.map((m) => m.national || m.id), [true, "fav"]);
-});
-
-test("preferenceOrder: favourite, then the priority's order", () => {
-  const weight = (a, b) => b.w - a.w;
-  const items = [{ id: "a", w: 3 }, { id: "b", w: 1, local: true }, { id: "c", w: 0, fav: true }];
-  const sort = (priority) =>
-    [...items].sort(preferenceOrder({ favourite: (m) => m.fav, local: (m) => m.local, weight, priority })).map((m) => m.id);
-  assert.deepEqual(sort("location"), ["c", "b", "a"]);
-  assert.deepEqual(sort("importance"), ["c", "a", "b"]);
 });
 
 test("E2 the title race: favourite club's league, then the country, then the default", () => {

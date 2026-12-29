@@ -11,14 +11,14 @@ const kinds = new Map([
 const stops = new Set([4, 5, 6, 30, 32, 74]);
 const control = new Set([1, 2, 3, 11, 49]);
 const coordinate = n => Number.isFinite(n) && n >= 0 && n <= 100;
-function flags(raw) {
+export function flags(raw) {
   if (!raw) return {};
   try { return JSON.parse(raw) ?? {}; } catch { return {}; }
 }
 function onTarget(row) {
   return row.type_code === 16 || (row.type_code === 15 && !Object.hasOwn(flags(row.flags), "82"));
 }
-function timeline(rows, f) {
+function timeline(rows, f, people) {
   const ref = references[f.season.slice(0, 4)];
   const actions = [], markers = [];
   let previous, period, last, owner, chain = 0, active = false;
@@ -61,6 +61,8 @@ function timeline(rows, f) {
     if (code === 1 && Object.hasOwn(q, "6")) kind = "corner";
     if (!active) chain++;
     const step = { kind, at, period, side, name, x, y, chain, ok, restart, seq: actions.length };
+    const player = people.get(r.player_key);
+    if (player) step.player = player;
     if (code === 1 || code === 2) {
       step.complete = ok;
       if (coordinate(ex) && coordinate(ey)) Object.assign(step, { ex, ey });
@@ -122,12 +124,15 @@ export async function serveMatchActions(read, req, id) {
   let data = null;
   if (f.status === "finished" && f.home_internal_id && f.away_internal_id) {
     const rows = await read(`SELECT ordinal, team_id, player_name, shot_id, type_code, period_code,
-        minute, second, x, y, end_x, end_y, outcome_code, flags
+        minute, second, x, y, end_x, end_y, outcome_code, flags, player_key
       FROM api.match_analysis_actions WHERE season_id=$1::smallint AND match_id=$2
       ORDER BY ordinal LIMIT 5001`, [f.season_id, f.match_id]);
     if (rows.length <= 5000) {
       rows.sort((a,b) => a.period_code - b.period_code || a.minute - b.minute || a.second - b.second || a.ordinal - b.ordinal);
-      data = timeline(rows, f);
+      // Two players of a match can bear one name: each action says who by the id of his page.
+      const people = await read("SELECT k AS key, api.public_id('player', k) AS id FROM unnest($1::integer[]) k",
+        [[...new Set(rows.map((r) => r.player_key).filter((k) => k != null))]]);
+      data = timeline(rows, f, new Map(people.map((p) => [p.key, p.id])));
       if (data) data.prior = await shotHistory(read, f);
     }
   }

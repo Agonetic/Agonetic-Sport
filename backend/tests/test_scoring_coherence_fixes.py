@@ -300,16 +300,6 @@ class ScoringMathematicalCoherenceTest(unittest.TestCase):
         self.assertAlmostEqual(res[3]["individual"], 0.0, places=9)
         self.assertAlmostEqual(res[5]["individual"] / res[1]["individual"], ue.league_translation(1521.0), places=6)
 
-    def test_fix6_award_season_binding_checks(self):
-        for name, sql in (
-            ("LEAGUE_CLUB_ELOS", award.LEAGUE_CLUB_ELOS),
-            ("LEAGUE_POINTS_REMAINING", award.LEAGUE_POINTS_REMAINING),
-            ("INTL_TEAM_MATCH_STAKES", award.INTL_TEAM_MATCH_STAKES),
-        ):
-            self.assertIn("ANY(%(seasons)s)", sql, f"{name} must bind season_id array")
-        self.assertIn("m.season_id = tp.season_id", award.LEAGUE_CLUB_ELOS)
-
-
 @required(psycopg is not None and _local_allowed(DSN), "requires local disposable PostgreSQL 18 DSN and psycopg")
 class ScoringCoherencePgE2ETest(unittest.TestCase):
     """Live PG 18 verification of agg.club_elo_runs invalidation, award SQL parity,
@@ -457,6 +447,15 @@ class ScoringCoherencePgE2ETest(unittest.TestCase):
                 {"seasons": seasons, "editions": [cs_lg]},
             ),
         ]
+        # These queries bind the same multi-season request exercised by the parity
+        # cases below; the international stakes query is checked at its SQL boundary.
+        for name, sql in (
+            ("LEAGUE_CLUB_ELOS", award.LEAGUE_CLUB_ELOS),
+            ("LEAGUE_POINTS_REMAINING", award.LEAGUE_POINTS_REMAINING),
+            ("INTL_TEAM_MATCH_STAKES", award.INTL_TEAM_MATCH_STAKES),
+        ):
+            self.assertIn("ANY(%(seasons)s)", sql, f"{name} must bind season_id array")
+        self.assertIn("m.season_id = tp.season_id", award.LEAGUE_CLUB_ELOS)
         for label, new_sql, old_sql, params in pairs:
             diff_ab = self.x(f"({new_sql}) EXCEPT ALL ({old_sql})", params).fetchall()
             diff_ba = self.x(f"({old_sql}) EXCEPT ALL ({new_sql})", params).fetchall()

@@ -22,6 +22,7 @@ export const PLAN_TABLE = {
     momentum: "matchAnalysis",
     impact: "matchAnalysis",
     filters: "matchAnalysis",
+    ball: "matchAnalysis",
     gamePlan: "matchPlan",
     absence: "simulator",
     costs: "simulator",
@@ -46,6 +47,7 @@ export const PLAN_TABLE = {
     replacements: "replacements",
     swap: "simulator",
     transfer: "transfer",
+    passMaps: "passMaps",
   },
   clubs: {
     clubProfile: null,
@@ -86,6 +88,7 @@ export const PLAN_PLACES = {
   momentum: [MATCH, ANALYSES],
   impact: [MATCH, ANALYSES],
   filters: [MATCH, ANALYSES],
+  ball: [MATCH, "match.tab.board"],
   gamePlan: [MATCH, PREVIEW, "match.mx.teamStyle"],
   absence: [MATCH, PREVIEW, "analysis.tab"],
   costs: [MATCH, PREVIEW, "analysis.tab"],
@@ -101,6 +104,7 @@ export const PLAN_PLACES = {
   replacements: ["nav.players", "players.replacementTab"],
   swap: [PLAYER, "analysis.tab"],
   transfer: ["nav.players", "nav.transfer"],
+  passMaps: [PLAYER, "player.tab.scouting"],
   circuits: [CLUB, "club.tab.style"],
   changes: [CLUB, "club.tab.matches"],
   ages: [CLUB, "club.tab.squad"],
@@ -170,8 +174,8 @@ const COPY = {
         "Les chances de chaque équipe selon nos modèles et les cotes",
       ],
       bench: [
-        "Banc de touche",
-        "À quelle minute prendre des risques, selon le score",
+        "Attaquer ou défendre",
+        "Le meilleur choix à chaque minute, selon le score",
       ],
       record: ["Précision", "Nos pronostics comparés aux vrais résultats"],
       network: ["Réseaux de passes", "Qui trouve qui, et où"],
@@ -186,6 +190,10 @@ const COPY = {
       filters: [
         "Filtres et rejeu",
         "Les analyses par période ou selon le score, et le match à rejouer",
+      ],
+      ball: [
+        "Suivre le ballon",
+        "Le match rejoué action par action sur le tableau, et chaque but depuis le premier ballon.",
       ],
       gamePlan: ["Plan de jeu", "Où attaquer cet adversaire et quoi défendre"],
       absence: [
@@ -250,6 +258,10 @@ const COPY = {
       transfer: [
         "S’il signe là",
         "Un joueur, un club, un prix : sa chance d’être titulaire et ce qu’il ferait là-bas.",
+      ],
+      passMaps: [
+        "Passes sur le terrain",
+        "Toutes les passes d’un joueur sur la saison : d’où elles partent, où elles arrivent, lesquelles font avancer le jeu.",
       ],
       clubProfile: [
         "Fiche, effectif et statistiques",
@@ -357,8 +369,8 @@ const COPY = {
         "Each team’s chances, from our models and the bookmakers’ odds",
       ],
       bench: [
-        "The bench",
-        "The minute to start taking risks, depending on the score",
+        "Attack or defend",
+        "The better choice at every minute, depending on the score",
       ],
       record: ["Accuracy", "Our forecasts against the real results"],
       network: ["Pass networks", "Who finds whom, and where"],
@@ -376,6 +388,10 @@ const COPY = {
       filters: [
         "Filters and replay",
         "Analysis by period or by score, and the match to replay",
+      ],
+      ball: [
+        "Follow the ball",
+        "The match played again on the board, action by action, and each goal from the first touch.",
       ],
       gamePlan: [
         "Game plan",
@@ -440,6 +456,10 @@ const COPY = {
       transfer: [
         "If he signs there",
         "A player, a club, a fee: his chance of being a regular and what he would do there.",
+      ],
+      passMaps: [
+        "Passes on the pitch",
+        "Every pass of a player’s season: where they start, where they land, which ones move the play forward.",
       ],
       clubProfile: [
         "Profile, squad and statistics",
@@ -537,7 +557,10 @@ const COPY = {
         "Pronósticos",
         "Las opciones de cada equipo según nuestros modelos y las cuotas",
       ],
-      bench: ["Banquillo", "En qué minuto arriesgar, según el marcador"],
+      bench: [
+        "Atacar o defender",
+        "La mejor opción en cada minuto, según el marcador",
+      ],
       record: [
         "Precisión",
         "Nuestros pronósticos frente a los resultados reales",
@@ -557,6 +580,10 @@ const COPY = {
       filters: [
         "Filtros y repetición",
         "Los análisis por periodo o según el marcador, y el partido para repetir",
+      ],
+      ball: [
+        "Seguir el balón",
+        "El partido reproducido en el tablero, acción a acción, y cada gol desde el primer toque.",
       ],
       gamePlan: ["Plan de juego", "Dónde atacar a este rival y qué defender"],
       absence: [
@@ -621,6 +648,10 @@ const COPY = {
       transfer: [
         "Si ficha ahí",
         "Un jugador, un club, un precio: su probabilidad de ser titular y lo que haría allí.",
+      ],
+      passMaps: [
+        "Pases sobre el campo",
+        "Todos los pases de un jugador en la temporada: de dónde salen, adónde llegan y cuáles hacen avanzar el juego.",
       ],
       clubProfile: [
         "Ficha, plantilla y estadísticas",
@@ -728,8 +759,8 @@ const COPY = {
         "Die Chancen jedes Teams nach unseren Modellen und den Quoten",
       ],
       bench: [
-        "Trainerbank",
-        "Ab welcher Minute man riskieren sollte, je nach Spielstand",
+        "Angriff oder Abwehr",
+        "Die bessere Wahl in jeder Minute, je nach Spielstand",
       ],
       record: [
         "Treffsicherheit",
@@ -753,6 +784,10 @@ const COPY = {
       filters: [
         "Filter und Wiederholung",
         "Analysen nach Abschnitt oder Spielstand, und das Spiel zum Nachspielen",
+      ],
+      ball: [
+        "Dem Ball folgen",
+        "Das Spiel auf der Tafel, Aktion für Aktion, und jedes Tor vom ersten Ballkontakt an.",
       ],
       gamePlan: [
         "Matchplan",
@@ -817,6 +852,10 @@ const COPY = {
       transfer: [
         "Wenn er dort unterschreibt",
         "Ein Spieler, ein Verein, eine Ablöse: seine Chance auf einen Stammplatz und was er dort zeigen würde.",
+      ],
+      passMaps: [
+        "Pässe auf dem Platz",
+        "Alle Pässe eines Spielers in der Saison: wo sie starten, wo sie ankommen und welche das Spiel nach vorn bringen.",
       ],
       clubProfile: [
         "Profil, Kader und Statistiken",
@@ -914,7 +953,10 @@ const COPY = {
         "Pronostici",
         "Le possibilità di ogni squadra secondo i nostri modelli e le quote",
       ],
-      bench: ["Panchina", "In quale minuto rischiare, a seconda del punteggio"],
+      bench: [
+        "Attaccare o difendere",
+        "La scelta migliore a ogni minuto, a seconda del punteggio",
+      ],
       record: [
         "Precisione",
         "I nostri pronostici a confronto con i risultati reali",
@@ -937,6 +979,10 @@ const COPY = {
       filters: [
         "Filtri e replay",
         "Le analisi per periodo o secondo il punteggio, e la partita da rigiocare",
+      ],
+      ball: [
+        "Seguire la palla",
+        "La partita rivista sulla lavagna, azione per azione, e ogni gol dal primo tocco.",
       ],
       gamePlan: [
         "Piano di gioco",
@@ -1001,6 +1047,10 @@ const COPY = {
       transfer: [
         "Se firma lì",
         "Un giocatore, un club, un prezzo: la sua probabilità di essere titolare e che cosa farebbe lì.",
+      ],
+      passMaps: [
+        "Passaggi sul campo",
+        "Tutti i passaggi di un giocatore nella stagione: da dove partono, dove arrivano e quali fanno avanzare il gioco.",
       ],
       clubProfile: [
         "Scheda, rosa e statistiche",
@@ -1108,8 +1158,8 @@ const COPY = {
         "De kansen van elk team volgens onze modellen en de quoteringen",
       ],
       bench: [
-        "De bank",
-        "Vanaf welke minuut je risico neemt, afhankelijk van de stand",
+        "Aanvallen of verdedigen",
+        "De beste keuze op elke minuut, afhankelijk van de stand",
       ],
       record: [
         "Nauwkeurigheid",
@@ -1133,6 +1183,10 @@ const COPY = {
       filters: [
         "Filters en herhaling",
         "Analyses per periode of per stand, en de wedstrijd om na te spelen",
+      ],
+      ball: [
+        "De bal volgen",
+        "De wedstrijd opnieuw op het bord, actie voor actie, en elk doelpunt vanaf het eerste balcontact.",
       ],
       gamePlan: [
         "Wedstrijdplan",
@@ -1200,6 +1254,10 @@ const COPY = {
       transfer: [
         "Als hij daar tekent",
         "Een speler, een club, een bedrag: zijn kans op een basisplaats en wat hij daar zou doen.",
+      ],
+      passMaps: [
+        "Passes op het veld",
+        "Alle passes van een speler in het seizoen: waar ze beginnen, waar ze aankomen en welke het spel vooruitbrengen.",
       ],
       clubProfile: [
         "Profiel, selectie en statistieken",
@@ -1300,7 +1358,10 @@ const COPY = {
         "Prognósticos",
         "As chances de cada equipe segundo nossos modelos e as odds",
       ],
-      bench: ["Banco", "Em que minuto arriscar, conforme o placar"],
+      bench: [
+        "Atacar ou defender",
+        "A melhor escolha a cada minuto, conforme o placar",
+      ],
       record: ["Precisão", "Nossos prognósticos diante dos resultados reais"],
       network: ["Redes de passes", "Quem encontra quem, e onde"],
       threat: ["Ameaça", "Por onde vem o perigo, quem o cria, quem o recebe"],
@@ -1314,6 +1375,10 @@ const COPY = {
       filters: [
         "Filtros e repetição",
         "As análises por período ou conforme o placar, e a partida para repetir",
+      ],
+      ball: [
+        "Seguir a bola",
+        "A partida reproduzida no painel, ação a ação, e cada gol desde o primeiro toque.",
       ],
       gamePlan: [
         "Plano de jogo",
@@ -1378,6 +1443,10 @@ const COPY = {
       transfer: [
         "Se assinar lá",
         "Um jogador, um clube, um preço: sua chance de ser titular e o que ele faria lá.",
+      ],
+      passMaps: [
+        "Passes no campo",
+        "Todos os passes de um jogador na temporada: de onde partem, onde chegam e quais fazem o jogo avançar.",
       ],
       clubProfile: [
         "Ficha, elenco e estatísticas",
@@ -1487,7 +1556,10 @@ const COPY = {
         "Прогнозы",
         "Шансы каждой команды по нашим моделям и коэффициентам",
       ],
-      bench: ["Скамейка", "С какой минуты рисковать при таком счёте"],
+      bench: [
+        "Атака или защита",
+        "Лучший выбор на каждой минуте при любом счёте",
+      ],
       record: [
         "Точность",
         "Наши прогнозы в сравнении с реальными результатами",
@@ -1501,6 +1573,10 @@ const COPY = {
       filters: [
         "Фильтры и повтор",
         "Анализ по отрезкам или по счёту и повтор матча",
+      ],
+      ball: [
+        "Следить за мячом",
+        "Матч на доске, действие за действием, и каждый гол с первого касания.",
       ],
       gamePlan: [
         "План на матч",
@@ -1565,6 +1641,10 @@ const COPY = {
       transfer: [
         "Если он перейдёт",
         "Игрок, клуб, цена: его шанс стать игроком основы и что он там показал бы.",
+      ],
+      passMaps: [
+        "Передачи на поле",
+        "Все передачи игрока за сезон: откуда они идут, куда приходят и какие продвигают игру вперёд.",
       ],
       clubProfile: [
         "Профиль, состав и статистика",

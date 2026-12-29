@@ -327,12 +327,12 @@ def club_countries(conn):
 def reconcile_teams(conn, *, calc_conn=None):
     """A UEFA-only club that a PitchAPI team now names exactly (same country, unique) is
     merged into it: its UEFA id and ranking rows move, the UEFA-only team goes."""
-    from .identity import _existing_mig188_team_tables, _mig188_match_slices_for_teams
+    from .identity import _existing_mig188_team_tables, _mig188_match_slices_for_teams, record_team_merges
 
     club_countries(conn)
     mig188_tables = _existing_mig188_team_tables(conn)
     compact_mig188 = [t for t in mig188_tables if t != "match_actions"]
-    merged = 0
+    merged = []
     dirty_eds: set[int] = set()
     for team, name, country in conn.execute(
         """SELECT t.id, t.name, t.country_code FROM core.teams t
@@ -426,19 +426,6 @@ def reconcile_teams(conn, *, calc_conn=None):
         _rebind_reep = getattr(_reep_mod, "rebind_reep_links_on_merge", None) if _reep_mod is not None else None
         if _rebind_reep is not None:
             _rebind_reep(conn, "team", int(team), int(target), reason="uefa_team_merged")
-        merged += 1
-    # R2-P0-2: Queue ONLY modern rebuild-safe editions so calculator never wipes <2021/archive/partial standings!
-    if dirty_eds and conn.execute("SELECT to_regclass('ops.dirty_scopes') IS NOT NULL").fetchone()[0]:
-        from ..panna.reconcile import filter_safe_rebuild_editions
-
-        safe_dirty_eds = filter_safe_rebuild_editions(conn, dirty_eds, agg_conn=calc_conn)
-        if safe_dirty_eds:
-            conn.execute(
-                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                   FROM unnest(%s::integer[]) AS e
-                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                (sorted(safe_dirty_eds),),
-            )
-    return merged
+        merged.append(team)
+    record_team_merges(conn, merged, dirty_eds)
+    return len(merged)

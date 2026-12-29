@@ -28,6 +28,9 @@ export default function useActorRead(
           throw error;
         }),
     enabled,
-    { publication: params.generation },
+    {
+      publication: params.generation,
+      subject: [actorReadKey(kind, { ...params, generation: undefined })],
+    },
   );
 }

@@ -196,6 +196,50 @@ class SecondaryRefinementsDbTest(unittest.TestCase):
         opta = self.db.execute("SELECT matches, minutes, actions, own_third, middle_third, final_third, right_side, centre, left_side FROM api.player_zones(2025::smallint, 101)").fetchone()
         self.assertEqual(opta, (1, 90, 3, 1, 1, 1, 1, 1, 1))
 
+    def test_opta_own_goals_are_neither_goals_nor_attempts_by_the_defender(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            original = (Path(__file__).parents[1] / "sql/259_halves_not_minutes.sql").read_text()
+            previous = original.split("CREATE OR REPLACE VIEW api.player_half_coverage AS", 1)[1].split("-- 4.", 1)[0]
+            x("CREATE TEMP VIEW previous_halves AS " + previous)
+            x("SELECT core.ensure_season_partitions(2026)")
+            x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, player_id, team_id, type_code, period_code, qualifiers)
+                 VALUES (2025,1,7,102,10,16,1,'{"28":null}'),
+                        (2025,1,8,102,10,16,2,'28;56:0'),
+                        (2025,1,9,102,10,16,2,'{" 28 ": ""}'),
+                        (2025,1,10,102,10,16,2,'{"128": "28"}'),
+                        (2025,1,11,102,10,13,2,'44:28,128')""")
+            x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,period,outcome,is_own_goal,xg)
+                 VALUES (2025,1,1,10,102,'first_half','goal',true,0.9),
+                        (2025,1,2,10,102,'second_half','goal',true,0.7),
+                        (2025,1,3,10,102,'second_half','goal',true,0.5),
+                        (2025,1,4,10,102,'second_half','goal',false,0.3),
+                        (2025,1,5,10,102,'second_half',NULL,false,0.2)""")
+            before = x("SELECT xmin::text,* FROM core.match_actions WHERE season_id=2025 AND match_id=1 ORDER BY ordinal").fetchall()
+            current = "SELECT * FROM api.player_half_coverage WHERE season_id=2025 AND player_key=101"
+            old = current.replace("api.player_half_coverage", "previous_halves")
+            self.assertEqual(x(f"({current} EXCEPT ALL {old}) UNION ALL ({old} EXCEPT ALL {current})").fetchall(), [])
+            query = """SELECT period,goals_sum,shots_sum,xg_sum::float8,touches_sum FROM api.player_half_coverage
+                       WHERE season_id=2025::smallint AND player_key=102 ORDER BY period"""
+            x("SET LOCAL ROLE vega_read")
+            for _ in range(2):
+                answers = x(query).fetchall()
+                with self.subTest("own goals only"):
+                    self.assertEqual(answers[0], ("first_half", 0, 0, 0.0, 3))
+                with self.subTest("normal goal, own goals and missed shot"):
+                    self.assertEqual(answers[1], ("second_half", 1, 2, 0.5, 4))
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes = [plan]
+            for node in nodes:
+                nodes.extend(node.get("Plans", []))
+                if "2026" in node.get("Relation Name", ""):
+                    self.assertEqual(node["Actual Loops"], 0, node)  # runtime pruning in LATERAL
+                if node.get("Relation Name", "").startswith(("match_actions", "shots")):
+                    self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 22)
+            x("RESET ROLE")
+            self.assertEqual(x("SELECT xmin::text,* FROM core.match_actions WHERE season_id=2025 AND match_id=1 ORDER BY ordinal").fetchall(), before)
+
     def test_ref7_opta_pass_partners_edges_and_halves_fallback(self):
         partners = self.db.execute(
             "SELECT partner_key, given, received, matches FROM api.player_pass_partners WHERE season_id=2025 AND player_key=101"

@@ -1,7 +1,10 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {reactFixtures} from './react-runtime.mjs';
 import {playerStats} from '../backend/api/src/match-families.mjs';
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-30T12:00:00Z') });
 const { PitchExplorer, media, normalizeShots, playerMetrics, safeImageUrl, xgTimeline }=await reactFixtures();
 
 const player = {player:{id:'p_000001',name:'Player A'},team_id:'t_000001',stats:[{key:'top_stats',title:'Top stats',stats:{'Accurate passes':{key:'accurate_passes',stat:{value:4,total:4}},'Defensive actions':{key:'defensive_actions',stat:{value:1}},'Was fouled':{key:'was_fouled',stat:{value:null}}}}]};

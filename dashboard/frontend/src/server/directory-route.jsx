@@ -8,6 +8,7 @@ import { withTransferExample } from "./transfer-example.js";
 import { keptUrl } from "../services/finds-list.js";
 import { examplePage, viewQuery } from "../services/view-pages.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
+import { textFile } from "../i18n/text-file.js";
 
 const loadDirectoryBootstrap = cache(async (kind, rows) =>
   prepareDirectoryBootstrap(kind, undefined, undefined, { rows }),
@@ -34,7 +35,7 @@ export async function renderDirectoryRoute(kind, Page, params) {
       list = { finds: "finds", styles: "styles" }[view];
     const code = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
     for (const url of [
-      !bootstrap?.resources[`tool-texts:${code}`] && `/i18n/tools/${code}.json`,
+      !bootstrap?.resources[`tool-texts:${code}`] && textFile("tools", code),
       season && list && keptUrl(list, season, view === "finds" && "O"),
     ])
       if (url) preload(url, { as: "fetch", crossOrigin: "anonymous" });

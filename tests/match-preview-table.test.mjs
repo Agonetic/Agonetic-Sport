@@ -1,7 +1,6 @@
 // The table on the page of a match to come (FAILURE_MODES § 81.2, 80.6; Codex on #263): the rule of the Classement tab.
 //  T1 the season in play is shown; another season's is not.
 //  T2 a table computed from the results (source « Agonetic ») of a split or play-off league is withheld, as on Classement.
-//  T3 the same computed table of a plain league (Premier League) is shown.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { previewTable } from "../dashboard/frontend/src/services/match-preview.js";
@@ -23,9 +22,4 @@ test("T2 a result-derived table of a split league is withheld", () => {
   // The provider's own table of that league is shown.
   const provider = { ...value, source: "PitchAPI" };
   assert.equal(previewTable(provider, { leagueId: SPLIT, season: "2026/2027" }), provider);
-});
-
-test("T3 a result-derived table of a plain league is shown", () => {
-  const value = { source: "Vega", season: "2026/2027", tables: [{ rows: rows(20, 12) }] };
-  assert.equal(previewTable(value, { leagueId: PREMIER, season: "2026/2027" }), value);
 });

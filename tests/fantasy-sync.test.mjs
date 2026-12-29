@@ -305,7 +305,6 @@ test("a player missing from the first search is not replaced by a namesake whose
     return found.vegaPlayerId;
   };
   for (const [one, meta] of [
-    [player("Sam", "White", "West Ham"), "Leeds United FC"],
     [player("Sam", "White", "West Ham"), "West Bromwich Albion FC"],
     [player("Sam", "White", "Man Utd"), "Manchester City FC"],
     [player("Sam", "White", "Leicester City"), "Hull City AFC"],

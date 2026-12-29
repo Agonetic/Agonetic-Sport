@@ -29,6 +29,7 @@ import {
   onlyMerged,
 } from "./account-sync.js";
 import { paywallMode, providePass } from "./plan-access.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { clearPreferences, setPreferencesSync } from "./user-preferences.js";
 
 const initial = () => ({
@@ -129,6 +130,7 @@ function attach() {
     readLocal: () => (readLocal ? readLocal() : null),
     opened: opened ?? undefined,
     onStatus: (sync) => current?.adapter === adapter && set({ sync }),
+    onFull: (kind) => current?.adapter === adapter && notifyFavoriteLimit(kind),
     onSessionLost: () => refreshSession({ force: true }),
   });
   opened = null;
@@ -286,8 +288,19 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
   try {
     const api = current?.api ?? createAccountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
-    if (hasTrial && page.hasTrial === false)
-      return { ok: false, code: "TRIAL_USED" };
+    // Both the price and the first payment date belong to the approved order.
+    // A changed answer, even a new trial after a refusal, needs a fresh review.
+    if (
+      order &&
+      (typeof page.hasTrial !== "boolean" || page.hasTrial !== hasTrial)
+    )
+      return {
+        ok: false,
+        code:
+          hasTrial && page.hasTrial === false
+            ? "TRIAL_USED"
+            : "PAYMENTS_FAILED",
+      };
     const { url } = page;
     if (new URL(url).protocol !== "https:") throw new Error("not https");
     if (!order)

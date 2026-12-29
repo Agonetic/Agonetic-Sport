@@ -1,3 +1,5 @@
+import { withoutResult } from "./fixtures.js";
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the match page's header, line-ups, players and analyses read from the match's
  * families (/api/matches/{id}/{family}): the team statistics by period, the cards, the
@@ -38,46 +40,8 @@ const CARD = { yellowcard: "yellow", secondyellow: "second", redcard: "red" };
 /** The match's cards in order: minute, side, player and kind (yellow, second yellow, red).
  * Companion `redcard` rows emitted alongside a `secondyellow` for the same dismissal are deduplicated. */
 export function cardsOf(events, match) {
-  const raw = (events || []).filter((e) => CARD[e.event_type]);
-  const slotOf = (e) =>
-    `${e.team_id || ""}:${e.period || ""}:${e.minute}:${e.minute_added ?? 0}`;
-  // Track each secondyellow dismissal individually so it consumes at most one companion redcard.
-  const unmatchedByPlayer = new Map();
-  const unmatchedBySlot = new Map();
-  for (const e of raw) {
-    if (CARD[e.event_type] !== "second") continue;
-    const slot = slotOf(e);
-    unmatchedBySlot.set(slot, (unmatchedBySlot.get(slot) || 0) + 1);
-    if (e.player?.id) {
-      const list = unmatchedByPlayer.get(e.player.id) || [];
-      list.push(slot);
-      unmatchedByPlayer.set(e.player.id, list);
-    }
-  }
-  // Pass 1: match identified companion redcards 1-to-1 by player.id and consume their slot budget.
-  const dropIndex = new Set();
-  raw.forEach((e, idx) => {
-    if (CARD[e.event_type] !== "red" || !e.player?.id) return;
-    const slots = unmatchedByPlayer.get(e.player.id);
-    if (!slots?.length) return;
-    const matchedSlot = slots.shift();
-    dropIndex.add(idx);
-    const rem = unmatchedBySlot.get(matchedSlot) || 0;
-    if (rem > 0) unmatchedBySlot.set(matchedSlot, rem - 1);
-  });
-  // Pass 2: match unidentified companion redcards 1-to-1 against remaining unmatched secondyellows at the same slot.
-  raw.forEach((e, idx) => {
-    if (dropIndex.has(idx) || CARD[e.event_type] !== "red" || e.player?.id)
-      return;
-    const slot = slotOf(e);
-    const rem = unmatchedBySlot.get(slot) || 0;
-    if (rem > 0) {
-      dropIndex.add(idx);
-      unmatchedBySlot.set(slot, rem - 1);
-    }
-  });
-  return raw
-    .filter((_, idx) => !dropIndex.has(idx))
+  return withoutCompanionReds(events || [])
+    .filter((e) => CARD[e.event_type])
     .sort(byClock)
     .map((e) => ({
       minute: minuteOf(e),
@@ -206,7 +170,41 @@ export function teamStatsFlagged(match) {
   );
 }
 
+/**
+ * Whether the advanced figures a finished match lacks are still asked for: the collection asks at the final whistle, 2 then
+ * 12 hours after it (ops.missing_match_data). Counted from the kick-off, with two hours to spare.
+ */
+export function figuresDueUntil(match) {
+  return Date.parse(match?.timeUtc || match?.time_utc || "") + 16 * 3600e3;
+}
+export function figuresAwaited(match, now = Date.now()) {
+  const kickoff = Date.parse(match?.timeUtc || match?.time_utc || "");
+  return (
+    match?.status === "finished" &&
+    kickoff <= now &&
+    now < figuresDueUntil(match)
+  );
+}
+
 /* ------------------------------------------------------------- line-ups */
+
+/**
+ * Where a starter stands, in % of the pitch box: his side attacks to the right (or up). The higher on the screen, the
+ * further in front (`layer`): his goals and cards, under his name, are not hidden by the photo of the player below.
+ */
+export function markerSpot(p, side, standing) {
+  const depth = 3 + p.x * 46,
+    across = 8 + p.y * 84,
+    isHome = side === "home";
+  const [left, top] = standing
+    ? isHome
+      ? [across, 100 - depth]
+      : [100 - across, depth]
+    : isHome
+      ? [depth, across]
+      : [100 - depth, 100 - across];
+  return { left, top, layer: Math.round(101 - top) };
+}
 
 /**
  * Each side's line-up with what happened to its players: goals and own goals, cards, the minute
@@ -222,7 +220,7 @@ export function lineupView(payload, events, rows, grades, images) {
     cameOn = new Map();
   const add = (map, id, value) =>
     id && map.set(id, [...(map.get(id) || []), value]);
-  for (const e of events || []) {
+  for (const e of withoutCompanionReds(events || [])) {
     const id = e.player?.id;
     if (e.event_type === "goal") {
       if (placeOf(e) !== "penalties")
@@ -389,7 +387,7 @@ const kickoffOf = (match) => Date.parse(match?.timeUtc || "");
 
 /** Not kicked off yet at `now` (the status first; it may lag behind the clock, then the kick-off and the score). */
 export function lineupsBeforeKickoff(match, now) {
-  if (match?.status === "not_started") return true;
+  if (match?.status === "not_started") return !withoutResult(match, now);
   if (
     [
       "finished",

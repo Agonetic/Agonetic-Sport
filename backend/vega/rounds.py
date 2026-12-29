@@ -465,6 +465,16 @@ def refresh(conn, season, now=None, *, editions=None):
     known = known_rounds(conn, season, edition_set)
     closed_keys = {ek for ek, row in known.items() if row[0] != "open"}
     pending_by_round = pending_round_matches(raw_rows, rounds, closed_keys=closed_keys)
+    # A match to come that its source withdrew is gone from the base (sources/snapshot.py): its line in a round goes here. Left there, a round
+    # still open would never equal its matches, and each pass would write it again.
+    gone = [match for (match,) in conn.execute(
+        """SELECT DISTINCT listed.match_id FROM agg.league_rounds r JOIN agg.league_round_matches listed
+               ON listed.competition_season_id = r.competition_season_id AND listed.round_key = r.round_key
+            WHERE r.season_id = %s AND (%s::int[] IS NULL OR r.competition_season_id = ANY(%s))
+              AND NOT EXISTS (SELECT 1 FROM core.matches c WHERE c.id = listed.match_id)""",
+        (season, *[None if edition_set is None else sorted(edition_set)] * 2)).fetchall()]
+    if gone:
+        conn.execute("DELETE FROM agg.league_round_matches WHERE match_id = ANY(%s)", (gone,))
     known_matches = {
         (e, k): tuple(ids or ())
         for e, k, ids in conn.execute(

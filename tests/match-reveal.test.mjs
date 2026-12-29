@@ -3,46 +3,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { setTimeout as wait } from "node:timers/promises";
+import { drawn, slowList } from "./support/react-draw.mjs";
 import { compile, React, root, src } from "./support/render-component.mjs";
 
-process.env.NODE_ENV = "development";
-const { createRoot } = createRequire(`${root}/dashboard/package.json`)("react-dom/client");
 const h = React.createElement;
 const { codeOf, part } = await src("services/part-code.js");
 const { default: Apart } = await compile("components/Apart.jsx", {});
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** The little of a browser that React needs to draw. */
-function browser() {
-  const deaf = { addEventListener() {}, removeEventListener() {} };
-  const doc = { ...deaf, nodeType: 9, activeElement: null };
-  const element = (name) => ({
-    ...deaf, nodeType: 1, nodeName: name, tagName: name, ownerDocument: doc, namespaceURI: "http://www.w3.org/1999/xhtml",
-    style: { setProperty() {} }, setAttribute() {}, removeAttribute() {}, appendChild() {}, insertBefore() {}, removeChild() {},
-    getRootNode: () => doc,
-  });
-  doc.createElement = element;
-  doc.createTextNode = () => ({ ...element("#text"), nodeType: 3 });
-  doc.documentElement = element("HTML");
-  doc.body = element("BODY");
-  const view = { ...deaf, document: doc, HTMLIFrameElement: class {}, location: new URL("https://site.test/") };
-  doc.defaultView = view;
-  Object.assign(globalThis, { window: view, document: doc });
-  return element("DIV");
-}
-
-/** Draws `element` in that browser, taken down after the test. */
-function drawn(t, element) {
-  const kept = ["window", "document"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-  const errors = [], page = createRoot(browser(), { onUncaughtError: (error) => errors.push(error) });
-  t.after(async () => {
-    page.unmount();
-    await wait(20);
-    for (const [name, own] of kept) own ? Object.defineProperty(globalThis, name, own) : delete globalThis[name];
-  });
-  page.render(element);
-  return { errors, page };
-}
 
 /** A match opened by a tap: its figures come after 40 ms, its code after `code`. When each thing is on screen. */
 async function opened(t, code, ahead) {
@@ -190,20 +157,11 @@ test("MR-7: a part that asks for a stylesheet comes with it, or after 300 ms at 
   assert.ok(late >= 290 && late < 450, `${Math.round(late)} ms`);
 });
 
-test("MR-8: a part long to draw leaves room for a tap", async (t) => {
-  const busy = (ms) => { for (const end = performance.now() + ms; performance.now() < end; ); };
-  const Row = () => (busy(6), h("b"));
-  let there = 0;
-  const Long = () => { React.useEffect(() => { there = performance.now(); }, []); return h("p", null, Array.from({ length: 30 }, (_, i) => h(Row, { key: i }))); };
+test("MR-8: a part long to draw leaves room for a tap", { timeout: 5000 }, async (t) => {
+  const { Long, check } = slowList(t);
   const code = codeOf(async () => (await wait(60), { default: Long }));
   drawn(t, apart(code, h(part(code))));
-  let last = performance.now(), longest = 0;
-  while (!there) {
-    await new Promise((turn) => setImmediate(turn));
-    longest = Math.max(longest, performance.now() - last);
-    last = performance.now();
-  }
-  assert.ok(longest < 90, `nothing else ran for ${Math.round(longest)} ms of the 180 it takes`);
+  await check();
 });
 
 test("MR-9: another tab opened while the code is on its way: only that one is drawn, once", async (t) => {

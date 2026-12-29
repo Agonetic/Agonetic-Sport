@@ -125,7 +125,7 @@ API sees the same `PUT` as before. Failure modes C1 to C8:
 | O5 | Sign-in errors are cryptic. | Plain French: wrong address or password, account already exists, password too short (8), invalid address, too many attempts, service unreachable. Never the address in a URL or a log. |
 | O6 | The header jumps when the state arrives. | The entry has a fixed size from the first paint (an empty slot of the same size while unknown). |
 | O7 | Google sign-in breaks. | `signIn.social({ provider: "google", callbackURL, errorCallbackURL })` with same-origin URLs; an error is shown in plain words (the return: section 9). Against the local stand-in Google is not configured: only the error path is exercised here. |
-| O8 | Export or deletion fails silently. | « Exporter mes données » downloads `agonetic-account-export.json` from `GET /account/export`. « Supprimer mon compte » asks to type « SUPPRIMER »; `503 DELETION_UNAVAILABLE` and `409 SUBSCRIPTION_ACTIVE` are told in plain words, nothing is signed out; after the second the level is read again, so the page shows where to cancel a subscription it did not know; an end nobody knows (no answer, `STORE_UNAVAILABLE`, `INTERNAL`) is never told as « rien n'a été effacé ». Success signs out and empties the stores. |
+| O8 | Export or deletion fails silently. | « Exporter mes données » downloads `agonetic-account-export.json` from `GET /account/export`. « Supprimer mon compte » asks to type « SUPPRIMER »; `503 DELETION_UNAVAILABLE` and `409 SUBSCRIPTION_ACTIVE` are told in plain words, nothing is signed out; after the second the level is read again, so the page shows where to cancel a subscription it did not know; an end nobody knows (no answer, `STORE_UNAVAILABLE`, `INTERNAL`) is never told as « rien n'a été effacé ». Success signs out, empties the stores and goes to the home page. |
 | O9 | An address, a token or an account id ends in analytics, logs, URLs or error reports. | None in a URL (`/compte` takes no parameter, `?next=` only a path), no `console` line carries them, the adapter's errors carry the API's code and message only. Vercel Analytics sees URLs only. |
 | O10 | The CSP blocks the flow. | Everything is same-origin (`/api/auth`, `/api/account`); Google's sign-in is a top-level navigation, which `connect-src` does not govern. No CSP change. |
 | O11 | The site is open in two tabs: signing out in one empties the stores they share, and the other, still signed in, saves them empty over the account (when Neon is slow to end the session, or does not). | The hint that this browser holds a session is removed before the stores are emptied. The other tabs hear it, or read it before their next load or save, their own « Se déconnecter » and the end of the welcome included: signed out there too, nothing written (`tests/account-tabs.test.mjs`). |
@@ -153,6 +153,10 @@ as steps of `/connexion`: « Confirmer l'adresse », « Mot de passe oublié »,
 settings these steps are written for: verification required, by code, a code sent at sign-up, none at sign-in
 (the site asks for it), auto sign-in after verification. The site also works with verification off, as before.
 
+Since 28 December 2026 Neon makes the codes and our account API sends them, from our own sender and in the site's language
+(`backend/account/DEPLOYMENT.md`, section 8). `src/server/auth-language.js` adds the language to the browser's name that
+`/api/auth` forwards, for the requests that send an e-mail (`tests/auth-language.test.mjs`).
+
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
 | R1 | Sign-up with verification required leaves the person on the form, with no session and no word. | A sign-up answer without a session token opens « Confirmer l'adresse »: the address (on the screen only, never in a URL) and the code field. With a token (verification off) the person is signed in as before. |
@@ -167,12 +171,12 @@ settings these steps are written for: verification required, by code, a code sen
 | R10 | After the reset the new password must be typed again. | A successful `emailOtp.resetPassword` is followed by `signIn.email` with the address and the new password, then `?next=`. If that sign-in fails: « Connexion », the address filled, « Mot de passe modifié. Connectez-vous. » |
 | R11 | A step loses the address, or keeps a password longer than needed. | « Retour » gives « Connexion » with the address kept. The password survives only from sign-up or sign-in to the confirmation that follows (R6); codes and passwords are cleared on every other change of step and after success. |
 | R12 | A phone reloads the page on the way back from the e-mail, and the code has nowhere to go. | A step that waits for a code is kept in the tab (`vega.signin-step`: the step and the address, never a password nor a code) and opens again at the same address. Leaving the page, « Retour » or an accepted code forgets it. The other steps live in memory; only `?mode=creer` and `?mode=oubli` open one. |
-| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field; errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
+| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field (« Créer un compte » on a phone, its title: the clubs come first, and a field opened the keyboard over the form); errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
 
 ### Password changes from Security
 
 The settings flow uses a [Neon Auth reset link](https://neon.com/docs/auth/guides/password-reset).
-Neon sends the e-mail and returns the browser to `/api/recuperation`. That handler redirects to
+The account API sends the e-mail, and Neon's link returns the browser to `/api/recuperation`. That handler redirects to
 `/connexion?mode=reinitialisation` and passes the token in the URL fragment. The recovery component removes
 the fragment immediately and keeps the token in memory. It accepts a new password with or without a signed-in
 session and calls `resetPassword` once per submission. Missing, invalid and used links lead back to Security
@@ -285,6 +289,8 @@ club and what its season looks like. The matches are facts of the past, kept in 
 | V5 | A club outside the projected leagues breaks the panel. | Its name and crest, and its next matches when there are any. |
 | V6 | The suggested clubs do not load. | The search and the form still work. |
 | V7 | What is typed, filled in by the browser or refused puts lines or coloured blocks around the fields. | A field is one plain fill: lighter while typed in, red when refused, the same under the browser's own filling. Its name moves up once it holds something. No border, no ring; an outline shows only in the high-contrast modes. |
+| V8 | The match played above the form moves on a phone (hugo on his iPhone, 28 December 2026: « remove the animations its not good »). | Under 820 px no match is played nor read: the logo, then the form. « Créer un compte » keeps its clubs, without the fade. A phone held sideways has the computer's two columns and the finished match, still. |
+| V9 | What stands above the form on a phone looks cut (hugo on his iPhone, 29 December 2026: « ugly »): an empty framed panel under the status bar, a cross that turned blue. | Under 820 px the logo, the cross and the clubs stand on the page itself, with no frame and no large crest behind the chosen club. A tap never colours a link (`a:hover` only with a real pointer). |
 
 To look at these screens without any account server: `node tests/e2e/support/account-preview.mjs <site> <port>` serves
 the site with a made-up person signed in.
@@ -315,6 +321,8 @@ data (`backend/account/src/access-rules.mjs`). `VEGA_PAYWALL` says what the site
 | P10 | A paid block that fails, or has nothing, leaves a hole: the subscriber thinks the plan is not open. | `Missing` (`UI.jsx`): nothing while it loads, « Chargement impossible » with « Réessayer » when the read failed, « Aucune donnée disponible. » when there is none (404). |
 | P11 | A lock sells a block the player cannot have (too few minutes). | `none` on `PlanGate`: the block says there is none, no price. |
 | P12 | The accounts are out of reach when the CSV is asked. | The button says so and reads the plan again on the next click; a refusal (401, 403) reads it again too. |
+| P14 | The lock of the pass maps or of the ball sells a view the player or the match does not have. | The public `/territory` of the match (for a player, of some of his matches) says whether the actions exist; when they do not, the block says there is none, no price. Actions that do not fit the match's shots are not drawn. Tests: `tests/player-passes.test.mjs`, `tests/ball-track.test.mjs`. |
+| P15 | A player's passes are read without Pro, through another address or a page of the site. | `/api/players/{id}/passes` is refused at the edge below level 3 (`edge-gate.test.mjs`); a visitor's or a Plus page never asks for it. |
 | O1, O3 | The table under the plans promises a feature that does not exist, or a language lacks one. | The ticks are read from the grid, the rows name every feature of it and nothing else in each language, and each feature is locked somewhere on the site. |
 | O5 | A row cannot be found on the site, or free and paid rows are mixed up. | A row that stands for one block bears that block's own title in the 8 languages; on each page the rows go from Free to Pro. |
 | O6 | A lock names a block without saying what it holds, or in other words than `/offres`. | Each lock carries the sentence of its row (`says`, `lock.*` of the tools packs), checked in the 8 languages; a visitor also reads the free days before the price. |
@@ -404,6 +412,7 @@ The e-mails of the site (withdrawal) use the variables of the feedback form (`RE
   Better Auth server (Neon Auth is managed Better Auth) with the JWT plugin and the account API's real front and
   store on the local PostgreSQL. To be checked on a Vercel preview: sign-up, sign-in, Google, `iss` / `aud` of
   Neon's JWT against the account front's verifier.
-- Neon's real e-mails (the shared sender, their wording, their delay): the E2E reads the codes from the stand-in's
-  outbox (the same Better Auth Email OTP plugin). To be checked by a person on the public site.
+- The real e-mails (Neon's call, Resend, their delay): the E2E reads the codes from the stand-in's outbox (the same
+  Better Auth Email OTP plugin), and the account API's tests sign Neon's call themselves. To be checked by a person on
+  the public site.
 - A session ended in another tab: this tab keeps its stores until its next save answers 401.

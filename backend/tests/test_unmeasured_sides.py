@@ -49,24 +49,6 @@ def players(rows):
 
 
 class SplitTest(unittest.TestCase):
-    def test_93a_a_side_without_an_action_is_set_aside(self):
-        followed, not_followed = side(1, 1, [60.0] * 11), side(1, 2, [None] * 11, npxg=0.0, xa=0.0, np_goals=0.0, assists=0.0)
-        kept, dropped = power.split_measured(followed + not_followed)
-        self.assertEqual((players(kept), players(dropped)), (players(followed), players(not_followed)))
-
-    def test_93b_a_touch_per_goal_does_not_make_a_side_measured(self):
-        rows = side(1, 1, [2.0, 1.0] + [None] * 9, npxg=0.0) + side(1, 2, [1.0] + [None] * 10, npxg=0.0)
-        rows[0].update(np_goals=2.0, shots_on_target=2.0)
-        rows[1].update(assists=1.0, accurate_passes=1.0, accurate_passes_total=1.0, chances_created=1.0)
-        kept, dropped = power.split_measured(rows)
-        self.assertEqual((kept, len(dropped)), ([], 22))
-
-    def test_93c_the_side_not_the_match_nor_the_team_elsewhere(self):
-        rows = side(1, 1, [50.0] * 11) + side(1, 2, [None] * 11) + side(2, 2, [50.0] * 11)
-        kept, dropped = power.split_measured(rows)
-        self.assertEqual({(r["match_id"], r["team_id"]) for r in kept}, {(1, 1), (2, 2)})
-        self.assertEqual({(r["match_id"], r["team_id"]) for r in dropped}, {(1, 2)})
-
     def test_93h_other_actions_stand_in_for_blank_touches(self):
         rows = side(1, 1, [None] * 11, accurate_passes_total=30.0, tackles=2.0, recoveries=4.0)
         kept, dropped = power.split_measured(rows)

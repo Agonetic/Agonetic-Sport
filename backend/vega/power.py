@@ -2356,13 +2356,20 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # 1. Read. Through a server-side cursor (it needs a transaction, a short one): the
     # year's rows are held once, as the dicts below, never a second time as the result.
     with conn.transaction():
-        for name, value in SEASON_PLAN.items():
-            conn.execute(f"SET LOCAL {name} = {value}")
+        # SET LOCAL can already reflect an enclosing transaction. Preserve those
+        # effective values, including settings different from the server defaults.
+        plan = list(SEASON_PLAN)
+        saved = dict(conn.execute(
+            "SELECT name, current_setting(name) FROM unnest(%s::text[]) AS names(name)", (plan,)
+        ).fetchall())
+        set_plan = "SELECT set_config(name, val, true) FROM unnest(%s::text[], %s::text[]) AS plan(name, val)"
+        conn.execute(set_plan, (plan, list(SEASON_PLAN.values())))
         with conn.cursor(name="power_player_matches") as cur:
             cur.itersize = 2000  # rows a round trip: psycopg asks 100, 3,700 round trips for a season
             cur.execute(SEASON_MATCHES, {"seasons": [season, season + 1], "start": start, "end": end})
-            for name in SEASON_PLAN:  # the cursor has its plan: the reads below choose theirs
-                conn.execute(f"SET LOCAL {name} TO DEFAULT")
+            # The open cursor keeps its plan. A failed open rolls back the
+            # transaction (or nested savepoint) together with its local settings.
+            conn.execute(set_plan, (plan, [saved[name] for name in plan]))
             names = [d.name for d in cur.description]
             # A statistic is a float; a `real` one already is.
             counts = [d.name for d in cur.description if d.name not in _KEPT and d.type_code not in _FLOATS]

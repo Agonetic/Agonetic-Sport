@@ -9,7 +9,11 @@ import { ahead } from "./home-upcoming.js";
 import { LIVE_SPAN_MS } from "./live-client.js";
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { byClock, halfOf, placeOf } from "./match-clock.js";
-import { shotCurveLabel, shotTrajectoryPath } from "./match-shots.js";
+import {
+  shotCurveLabel,
+  shotOnTarget,
+  shotTrajectoryPath,
+} from "./match-shots.js";
 
 const CHAMPIONS_LEAGUE_ID = "l_0bfbkO";
 const EUROPA_LEAGUE_ID = "l_38d9HA";
@@ -387,14 +391,18 @@ const BODY_PARTS = {
 export function shotOutcome(shot, t) {
   if (shot.isOwnGoal) return t ? t("home.shotOwn") : "Contre son camp";
   if (shot.isGoal) return t ? t("common.goal") : "But";
-  if (shot.type === "Post") return t ? t("home.shotPost") : "Sur le poteau";
+  if (shot.type === "Post" || shot.type === "post")
+    return t ? t("home.shotPost") : "Sur le poteau";
   if (
     shot.isBlocked ||
+    shot.type === "BlockedShot" ||
+    shot.type === "Blocked" ||
     (shot.type === "AttemptSaved" && shot.isOnTarget === false)
   )
     return t ? t("home.shotBlocked") : "Contré";
-  if (shot.type === "AttemptSaved" || shot.isOnTarget)
-    return t ? t("home.shotSaved") : "Arrêté";
+  const framed = shotOnTarget(shot);
+  if (framed == null) return "—";
+  if (framed) return t ? t("home.shotSaved") : "Arrêté";
   return t ? t("home.shotOff") : "Non cadré";
 }
 

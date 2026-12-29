@@ -224,6 +224,50 @@ class OptaFilesCase(unittest.TestCase):
             {"m": list(mids)}).fetchone()
 
 
+class InterruptedReplay(OptaFilesCase):
+    def test_incomplete_scans_never_replace_a_family(self):
+        from unittest.mock import patch
+        from vega.panna import ownership, sync
+
+        mid = self.match("om")
+        self.sync(events=[("om", "goal", 10, 0, H, "h1", None), ("om", "goal", 51, 0, A, "a1", None)],
+                  shots=[("om", 1, 10, 0, H, "h1", GOAL), ("om", 2, 51, 0, A, "a1", GOAL)],
+                  raw=[("om", 1, GOAL, 1, 10, 0, H, "h1"), ("om", 2, GOAL, 2, 51, 0, A, "a1")])
+        files = self.dir / "run1"
+        stream = ownership._iter_parquet_filtered_batches
+
+        def interrupted(*args):
+            for _, cols in stream(*args):
+                yield 1, {key: values[:1] for key, values in cols.items()}
+                raise OSError("read interrupted")
+
+        def replay(kind, remote=False, dry=False):
+            return ownership._replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, "om")], replay_actions=kind == "actions", replay_events=kind == "events",
+                replay_shots=kind == "shots", allow_remote=remote, dry_run=dry,
+                scratch_dir=self.dir if remote else files)
+
+        for kind, asset in (("events", "opta_events.parquet"), ("actions", "events_Ligue_1.parquet"),
+                            ("shots", "opta_shot_events.parquet")):
+            for remote in (False, True):
+                with self.subTest(kind=kind, remote=remote):
+                    before = self.state(mid), self.events(mid), self.shots(mid)
+                    visit = [{"name": asset, "release_tag": "opta-latest"}]
+                    with patch.object(ownership, "discover_github_assets", return_value=visit), \
+                            patch.object(sync, "_materialize_ephemeral", return_value=(files / asset, False)) as fetch, \
+                            patch.object(ownership, "_iter_parquet_filtered_batches", side_effect=interrupted) as scan:
+                        preview = replay(kind, remote, dry=True)
+                        done = replay(kind, remote)
+                    self.assertTrue(scan.called)
+                    self.assertEqual(fetch.called, remote)
+                    self.assertEqual((self.state(mid), self.events(mid), self.shots(mid)), before)
+                    for result in (preview, done):
+                        self.assertEqual(result[f"replayed_{kind}_mids"], set())
+        for _ in range(2):
+            self.assertEqual(replay("events")["replayed_events_mids"], {mid})
+            self.assertEqual([event[1] for event in self.events(mid)], [10, 51])
+
+
 class OptaHalvesTest(OptaFilesCase):
     # Modelled on Brentford-Liverpool, 17 October 2026: a red card at 52 in a first half that ran to 55.
     EVENTS = [
@@ -278,6 +322,51 @@ class OptaHalvesTest(OptaFilesCase):
         self.sync(events=[*self.EVENTS, more], shots=self.SHOTS)
         self.assertEqual(self.events(mid), [*self.SETTLED, ("yellow_card", 80, "second_half", "a1")])
         self.assertEqual({k: p for k, (_n, p) in self.shots(mid).items()}, {k: p for k, (_n, p) in self.SETTLED_SHOTS.items()})
+
+    def test_shots_arriving_after_the_raw_file_recover_only_proven_periods(self):
+        """A merge or a partial reload can leave a match's actions in place before its shots arrive."""
+        mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
+        other = self.match("other", score=(0, 0))
+        shots = [
+            ("final", 100, 47, 4, H, "h1", MISS), ("final", 101, 48, 7, H, "h2", SAVED),
+            ("final", 102, 91, 21, A, "a1", MISS), ("final", 103, 95, 33, H, "h1", SAVED),
+            ("final", 104, 100, 40, A, "a2", MISS), ("final", 105, 114, 22, H, "h1", MISS),
+            ("final", 106, 121, 21, A, "a2", SAVED, "Penalty"),
+            ("final", 107, 93, 34, A, "a2", MISS), ("final", 108, 94, 7, H, "h1", MISS),
+            ("other", 100, 47, 4, H, "h1", MISS),
+        ]
+        raw = [(m, key, kind, half, minute, second, team, player)
+               for (m, key, minute, second, team, player, kind, *_), half in zip(shots, (1, 2, 3, 2, 3, 4, 5))]
+        self.sync(raw=raw + [
+            ("final", 107, MISS, 3, 93, 34, A, "a1"),  # different shooter
+            ("final", 108, MISS, 3, 94, 7, H, "h1"), ("final", 108, MISS, 2, 94, 7, H, "h1"),
+        ])
+        self.sync(shots=shots)
+        expected = {100: "first_half", 101: "second_half", 102: "extra_time", 103: "second_half",
+                    104: "extra_time", 105: "extra_time", 106: "penalties", 107: None, 108: None}
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
+        self.assertEqual(self.shots(other)[100][1], None)
+        self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s AND provider_shot_key='102'", (mid,))
+        self.sync(shots=shots)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
+        before = self.state(mid)
+        self.sync(shots=shots)
+        self.assertEqual(self.state(mid), before)
+
+    def test_raw_period_does_not_follow_a_reused_event_number(self):
+        mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
+        shots = [("final", key, 93, 30, H, "h1", MISS) for key in range(1, 7)]
+        raw = [
+            ("final", 1, MISS, 3, 93, 30, H, "h2"),  # other player
+            ("final", 2, MISS, 3, 93, 30, A, "h1"),  # other team
+            ("final", 3, MISS, 3, 94, 30, H, "h1"),  # different clock
+            ("final", 4, MISS, 3, 93, 30, H, "h1"), ("final", 4, MISS, 2, 93, 30, H, "h1"),
+            ("final", 5, MISS, 3, 93, 30, H, "h1"),
+            ("final", 6, GOAL, 3, 93, 30, H, "h1"),  # different outcome
+        ]
+        self.sync(shots=shots, raw=raw)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
+                         {1: None, 2: None, 3: None, 4: None, 5: "extra_time", 6: None})
 
     def test_a_reload_drops_an_old_guess_when_no_raw_action_backs_it(self):
         """PN-126: before this section every row of the window held a guess."""

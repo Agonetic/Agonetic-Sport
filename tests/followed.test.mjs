@@ -1,6 +1,6 @@
 // What /compte shows of the clubs and players a person follows (docs/COMPTES_SITE.md, section 12, F1 to F9) and the
 // club chosen on the sign-up screen (section 13, V4). Written before dashboard/frontend/src/services/followed.js.
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import {
   absenceNow,
@@ -16,6 +16,9 @@ import {
 } from "../dashboard/frontend/src/services/followed.js";
 import { compile, React } from "./support/render-component.mjs";
 import { openPage, says } from "./support/drive-component.mjs";
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ["Date"], now: new Date("2026-09-04T12:00:00Z") });
 
 const club = (id, name = id) => ({ kind: "clubs", id, name, imageUrl: "" });
 const player = (id, name = id) => ({

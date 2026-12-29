@@ -1,0 +1,229 @@
+"""Replay the source read, the season calendar, a stale primary refresh, and the next table read on PG18."""
+from datetime import date, datetime, timedelta, timezone
+import os
+from pathlib import Path
+import sys
+import unittest
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+from template_base import fresh
+from vega.normalize import normalize_family
+from vega.sources import sportscore
+from vega.store import Store
+
+DSN = os.getenv("VEGA_V2_SOURCES_TEST_DSN")
+ARM, BUL, ESP, TUN = "l_v0000260", "l_v0000270", "l_3kyHLd", "l_v0000332"
+SIDES = {
+    ARM: [("Van", "233np422ef71q3elcu1tqpe96"), ("Sardarapat", "1xbvyokv7i6retzwi0gyp5zx0"),
+          ("Gandzasar", "2evrs5ueow5u3fw9gto1rbswk"), ("Syunik", "d3sn63wt5jftkio0riwj9qri5")],
+    BUL: [("Spartak Varna", "58qugv325er2846lbm4gvjzlp"), ("CSKA 1948 Sofia", "4kazatxv1xzxdg2470lxzbdyi"),
+          ("Levski Sofia", "c3yrcw3g5bj4rlmcxw9i8tale"), ("Dunav Ruse", "dh8dclby3pro34ot9l49iflw")],
+    TUN: [("AS Marsa", "cbkl7ahrcwzkn5a23dbs99msw"), ("Etoile Sahel", "8uspwtlw2da5l8x4ga4mtq8fo")],
+    ESP: [("CD Tenerife", "t_0xIzhj"), ("FC Andorra", "t_4HU7yw")],
+}
+
+
+@unittest.skipUnless(DSN, "local sources database required")
+class ReviewedLeagueResults(unittest.TestCase):
+    def setUp(self):
+        target = urlparse(DSN)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_sources_test":
+            raise RuntimeError("only a disposable local sources database")
+        self.db = fresh(DSN)
+        self.addCleanup(self.db.close)
+        self.x = self.db.execute
+        self.store = Store(self.db)
+
+    def league(self, key, year=2026, extra=()):
+        self.key, self.year = key, year
+        self.instant = datetime(year, 12, 29, tzinfo=timezone.utc)
+        self.teams = SIDES[key] + list(extra) + [("Northport", "t_012300"), ("Southport", "t_012301")]
+        self.store.season(f"{year}/{year + 1}")
+        source = "pitchapi" if key == ESP else "opta"
+        cid = self.x("INSERT INTO core.competitions(name,kind) VALUES ('Test Division','league') RETURNING id").fetchone()[0]
+        self.ed = self.x("""INSERT INTO core.competition_seasons(competition_id, season_id, is_current, native_label)
+                            VALUES (%s,%s,true,%s) RETURNING id""", (cid, year, f"{year}/{year+1}")).fetchone()[0]
+        link = "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES (%s,%s,%s,%s)"
+        self.x(link, ("competition", source, sportscore.OPTA_LEAGUES.get(key, key), cid))
+        self.ids = []
+        for name, provider_key in self.teams:
+            tid = self.x("INSERT INTO core.teams(name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+            self.ids.append(tid)
+            self.x(link, ("team", source, provider_key, tid))
+            self.x("INSERT INTO core.team_seasons(team_id,competition_season_id) VALUES (%s,%s)", (tid, self.ed))
+        for i in range(len(self.teams) - 2):
+            self.game(i, -1 if i % 2 else -2, date(year, 10, i + 1), (0, 0))
+
+    def game(self, h, a, day, score, status="finished", key=None):
+        source = "pitchapi" if self.key == ESP else "opta"
+        mid = self.x("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
+                                                home_score,away_score,status,source)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                     (self.ed, self.year, day, self.ids[h], self.ids[a], *score, status, source)).fetchone()[0]
+        if key:
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES ('match',%s,%s,%s)""", (source, key, mid))
+        return mid
+
+    def widget(self, *additional):
+        rows = {}
+        for tid, values in self.x("SELECT team_id, results FROM core.table_results(%s)", (self.ed,)):
+            i = self.ids.index(tid)
+            rows[i] = dict(zip(("p", "w", "d", "l", "gf", "ga"), values), team=self.teams[i][0])
+        for h, a, x, y in additional:
+            for i, gf, ga in [(h, x, y), (a, y, x)]:
+                r = rows[i]
+                r["p"] += 1
+                r["w" if gf > ga else "l" if gf < ga else "d"] += 1
+                r["gf"] += gf
+                r["ga"] += ga
+        for r in rows.values():
+            r["pts"] = r["w"] * 3 + r["d"]
+        return [dict(r, pos=n) for n, r in enumerate(sorted(rows.values(), key=lambda r: (-r["pts"], r["team"])), 1)]
+
+    def read(self, rows):
+        self.instant += timedelta(minutes=5)
+        def get(_url):
+            return {"sport": "football", "competition_slug": sportscore.LEAGUES[self.key], "tables": [{"rows": rows}]}
+        with self.db.transaction():
+            return sportscore.run(self.db, get, "standings:" + self.key, self.instant)
+
+    def schedule(self):
+        return self.x("""SELECT home_name,away_name,day,status,score_home,score_away,time_utc
+                         FROM api.fixtures WHERE competition_season_id=%s ORDER BY day,match_id""", (self.ed,)).fetchall()
+
+    def table(self):
+        return {name: (p, points, position) for name, p, points, position in self.x(
+            "SELECT name,played,points,position FROM api.standing_rows WHERE competition_season_id=%s", (self.ed,))}
+
+    def snapshot(self):
+        return self.x("""SELECT id,xmin::text,revision,updated_at FROM core.matches
+                         WHERE competition_season_id=%s ORDER BY id""", (self.ed,)).fetchall()
+
+    def test_armenia_one_missing_and_one_already_counted(self):
+        self.league(ARM)
+        self.game(2, 3, date(2026, 8, 8), (3, 1), key="bkdr7qwihvu0ruvp78dc8sfmc")
+        rows = self.widget((0, 1, 1, 4), (2, 3, 3, 1))
+        self.read(rows)
+        self.assertEqual(self.schedule()[0], ("Van", "Sardarapat", date(2026, 7, 31), "finished", 1, 4, "2026-07-31T12:00:00Z"))
+        self.assertEqual(len(self.schedule()), 6)
+        self.assertEqual(self.table()["Gandzasar"][:2], (2, 4))
+        self.assertEqual(self.table()["Syunik"][:2], (2, 1))
+        before = self.snapshot()
+        self.assertEqual(self.read(rows), (0, 0))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.read(self.widget()), (0, 0))
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.x("SELECT 1 FROM ops.dirty_scopes WHERE scope_kind='competition_season' AND competition_season_id=%s",
+                               (self.ed,)).fetchone())
+
+    def test_bulgaria_original_opening_night_and_later_return_game(self):
+        self.league(BUL)
+        self.game(1, 0, date(2026, 10, 30), (6, 1))
+        self.game(3, 2, date(2026, 10, 31), (0, 1))
+        rows = self.widget((0, 1, 2, 2), (2, 3, 2, 1))
+        self.read(rows)
+        self.assertCountEqual([row[:2] + row[4:] for row in self.schedule() if row[2] == date(2026, 7, 17)], [
+            ("Spartak Varna", "CSKA 1948 Sofia", 2, 2, "2026-07-17T16:00:00Z"),
+            ("Levski Sofia", "Dunav Ruse", 2, 1, "2026-07-17T18:15:00Z")])
+        self.assertEqual(self.x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE match_date='2026-07-17' ORDER BY kickoff_at")
+                         .fetchall(), [(2, 0), (1, 0)])
+        before = self.snapshot()
+        self.read(rows)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_tenerife_corrects_existing_fixture_and_survives_stale_summary(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+        self.assertEqual(self.x("SELECT home_score_ht,away_score_ht FROM core.matches WHERE id=%s", (mid,)).fetchone(), (2, 0))
+        before = self.snapshot()
+        def team(n):
+            return {"id": self.teams[n][1], "name": self.teams[n][0]}
+        match = {"home_team": team(0), "away_team": team(1), "id": "m_0pqafD", "date": "2026-11-02",
+                 "status": "not_started", "score_home": None, "score_away": None}
+        self.assertEqual(self.store.save_matches(normalize_family("summary", match, match_id="m_0pqafD"), self.ed), [mid])
+        self.read(rows)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.schedule()), 3)
+        self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
+
+    def test_tunisia_replay_is_pending_and_later_a_final(self):
+        self.league(TUN)
+        mid = self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")
+        rows = self.widget((0, 1, 1, 0))
+        before = self.snapshot()
+        self.read(rows)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.table()["AS Marsa"][:2], (1, 1))
+        self.assertEqual(self.table()["Etoile Sahel"][:2], (1, 1))
+        self.read(rows)
+        self.assertEqual(self.table()["AS Marsa"][:2], (1, 1))
+        self.x("UPDATE core.matches SET status='finished',home_score=1,away_score=0 WHERE id=%s", (mid,))
+        self.read(rows)
+        self.assertEqual(self.table()["AS Marsa"][:2], (2, 4))
+
+    def test_no_inference_from_the_table_or_another_season(self):
+        self.league(ARM, year=2027)
+        before = self.snapshot()
+        self.read(self.widget((0, 1, 1, 4)))
+        self.assertEqual(self.snapshot(), before)
+
+    def tie(self, order, totals, provider_order):
+        # Reproduce the organizers' exact tied rows. The next match ends that snapshot.
+        for i, (won, drawn, lost, gf, ga) in zip(order, totals):
+            scores = [(1 + gf - won, 0)] + [(1, 0)] * (won - 1) + [(0, 0)] * (drawn - 1)
+            scores += [(0, 1 + ga - lost)] + [(0, 1)] * (lost - 1)
+            for n, score in enumerate(scores):
+                self.game(i, -1, date(2026, 9, n + 1), score)
+
+        def table_order():
+            rows = self.widget()
+            tied = [r for r in rows if r["team"] in {self.teams[i][0] for i in order}]
+            positions = sorted(r["pos"] for r in tied)
+            for r in tied:
+                i = next(i for i in order if self.teams[i][0] == r["team"])
+                r["pos"] = positions[provider_order.index(i)]
+            self.read(sorted(rows, key=lambda r: r["pos"]))
+            table = self.table()
+            return sorted(order, key=lambda i: table[self.teams[i][0]][2])
+
+        self.assertEqual(table_order(), order)
+        for n, i in enumerate(order):
+            self.game(i, -1, date(2026, 12, 14 + n), (1, 1))
+        self.assertEqual(table_order(), provider_order)
+
+    def test_only_the_reviewed_armenian_tie_uses_the_federation_order(self):
+        self.league(ARM, extra=[("BKMA", "8m135k5lrfhwtx9dxxxf56cq")])
+        self.tie([0, 4], [(3, 4, 10, 15, 38), (3, 4, 10, 16, 30)], [4, 0])
+
+    def test_only_the_reviewed_bulgarian_tie_uses_the_league_order(self):
+        self.league(BUL, extra=[("Lokomotiv Plovdiv", "3j83f5kj3zeed0f5qg85d3lws"), ("Cherno More", "8dvknzmkpm7sdaxjpqoawxis")])
+        self.tie([0, 4, 5], [(4, 5, 8, 15, 28), (4, 5, 8, 10, 19), (4, 5, 8, 18, 28)], [4, 5, 0])
+
+    def test_disputed_match_does_not_remove_a_points_deduction(self):
+        self.league(TUN)
+        self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")
+        self.game(0, -1, date(2026, 10, 22), (2, 1))
+        rows = self.widget((0, 1, 1, 0))
+        next(r for r in rows if r["team"] == "AS Marsa")["pts"] -= 2
+        self.read(rows)
+        self.assertEqual(self.table()["AS Marsa"][:2], (2, 2))
+
+    def test_existing_or_moved_game_and_wrong_score_are_never_overwritten(self):
+        self.league(BUL)
+        self.game(0, 1, date(2026, 7, 18), (None, None), "postponed")
+        before = self.snapshot()
+        self.read(self.widget((0, 1, 2, 2), (2, 3, 3, 1)))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_same_score_does_not_override_a_different_fixture(self):
+        self.league(ESP)
+        self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_123456")
+        before = self.snapshot()
+        self.read(self.widget((0, 1, 2, 2)))
+        self.assertEqual(self.snapshot(), before)

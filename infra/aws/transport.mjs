@@ -86,7 +86,7 @@ export const adapt = (route) => async (event) => {
       if (/^(authorization$|cookie$|x-amz-|host$|x-forwarded-)/i.test(h))
         headers.delete(h);
     request = new Request(
-      "https://statarena.invalid" +
+      "https://agonetic.invalid" +
         path +
         (event.rawQueryString ? "?" + event.rawQueryString : ""),
       { method, headers },

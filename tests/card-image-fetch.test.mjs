@@ -3,7 +3,7 @@
 // the fetcher took image/svg+xml and checked its 2 MB cap only once the whole body was in memory.
 //
 // Failure modes and expected outcomes (the network replaced by bodies whose reading is counted):
-//  K1 An SVG (image/svg+xml), or one sent as image/png: no image; the first is not even read.
+//  K1 A declared SVG is not read. C3 in card-image-copies also checks a disguised SVG by its bytes.
 //  K2 A Content-Length over the 2 MB cap: no image, the body cancelled before it is read.
 //  K3 No Content-Length, or a false one, and a body past the cap: no image, the reading stopped just past the cap
 //     instead of going to the end.
@@ -16,7 +16,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fetchCardImageDataUrl } from "../dashboard/frontend/src/server/safe-card-image.js";
 
-const sharp = createRequire(new URL("../dashboard/package.json", import.meta.url))("sharp");
+const fromFrontend = createRequire(new URL("../dashboard/frontend/package.json", import.meta.url));
+const sharp = fromFrontend("sharp");
+
+test("the card renderer owns its production image dependency", () => {
+  const { dependencies } = fromFrontend("./package.json");
+  assert.ok(dependencies.sharp, "the frontend imports Sharp directly");
+});
 const URL_OK = "https://dngp6kh9jx2bl.cloudfront.net/data/sources/a-0123456789abcdef01234567.webp";
 const CAP = 2_000_000;
 const CHUNK = 65_536;
@@ -47,8 +53,6 @@ test("K1 an SVG is refused, whatever its type says", async () => {
   const declared = counted(SVG.length, SVG);
   assert.equal(await fetchCardImageDataUrl(URL_OK, { fetcher: answer(declared.body, { "content-type": "image/svg+xml" }) }), null);
   assert.ok(declared.seen.pulled <= CHUNK && declared.seen.cancelled, "an SVG answer is not read");
-  // Sent as a PNG: the bytes say what it is.
-  assert.equal(await fetchCardImageDataUrl(URL_OK, { fetcher: answer(SVG, { "content-type": "image/png" }) }), null);
 });
 
 test("K2 a Content-Length over the cap: the body is cancelled, not read", async () => {

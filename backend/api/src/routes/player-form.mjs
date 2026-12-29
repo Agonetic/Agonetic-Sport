@@ -131,7 +131,7 @@ async function form(read, params) {
     ),
   ]);
   const data = { season: scope.season };
-  put(data, "as_of", (rows && rows[0]?.as_of) || (minutes && minutes[0]?.as_of));
+  put(data, "as_of", rows?.[0]?.as_of ?? minutes?.[0]?.as_of);
   const trend = (list) =>
     rows.filter((r) => r.list === list).map((r) => {
       const last = grade(r.z_last), before = grade(r.z_before);

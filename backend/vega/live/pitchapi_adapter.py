@@ -1268,6 +1268,7 @@ class PitchApiLiveAdapter(LiveAdapter):
                 self._queue_pending_embargo(now_dt.timestamp() + 10.0, now=now_dt.timestamp())
             # 4. ALWAYS flush any pending account-wide embargo with bounded retries & wall-clock cap before returning.
             self._flush_pending_embargo(max_attempts=3, max_wall_seconds=4.0)
+            self._flush_unreserved_calls()
             self._pool.shutdown(wait=False, cancel_futures=True)
             if self._owns_client and self._client is not None:
                 self._client.close()
@@ -1596,9 +1597,22 @@ class PitchApiLiveAdapter(LiveAdapter):
     def _spent_today(self):
         return (self._spare_calls or 0) - self._spare_reserved + self._spare_calls_new
 
+    def _flush_unreserved_calls(self):
+        """One final write for ordinary requests made without a reservation.
+        Charge the day of dispatch even if the worker shuts down after midnight.
+        """
+        if not self._spare_calls_new or self._spare_calls_day is None or not hasattr(self.store, "add_day_calls"):
+            return
+        try:
+            self._spare_calls = self.store.add_day_calls(self._spare_calls_day, self._spare_calls_new, now=self.clock().timestamp())
+            self._spare_calls_new = 0
+        except Exception as err:
+            self._spare_store_error(err)
+
     def _spare_day(self, now):
         day = now.astimezone(timezone.utc).date().isoformat()
         if day != self._spare_calls_day:
+            self._flush_unreserved_calls()
             self._spare_calls_day, self._spare_calls, self._spare_calls_at = day, None, None
             self._spare_calls_new = self._spare_reserved = 0
             self._spare_count_valid = False

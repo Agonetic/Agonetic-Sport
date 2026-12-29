@@ -106,6 +106,7 @@ async function stop(request, account) {
       { timeoutMs: STOP_TIMEOUT, ...account },
     );
     const result = await response.json();
+    if (result?.unresolved) return { outcome: "manual", isUnsure: true };
     if (response.ok && OUTCOMES.has(result?.outcome)) return result;
     console.error("[withdrawal] left to a person", {
       status: response.status,

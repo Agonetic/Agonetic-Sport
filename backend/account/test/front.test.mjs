@@ -5,13 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createFront, createFrontFromEnv } from "../src/front.mjs";
+import { BillingError } from "../src/stripe.mjs";
 import { createSessionVerifier } from "../src/session.mjs";
 import { createKeyring, verifyPass } from "../src/pass.mjs";
 import { createStoreClient, localInvoker } from "../src/store-client.mjs";
 import { AUTH_URL, SITE, NOW, makeKey, token, jwksServer, event, contract } from "./support.mjs";
 
 const PASS_KEY = Buffer.alloc(32, 7);
-function setup({ answer = () => ({ ok: true, value: null }), neon = null, throwing = false } = {}) {
+function setup({ answer = () => ({ ok: true, value: null }), neon = null, billing = null, throwing = false } = {}) {
   const key = makeKey("k1");
   const jwks = jwksServer(() => [key]);
   const calls = [],
@@ -28,6 +29,7 @@ function setup({ answer = () => ({ ok: true, value: null }), neon = null, throwi
     keyring,
     store,
     neon,
+    billing,
     clock: () => NOW,
     log: (line) => lines.push(line),
   });
@@ -412,4 +414,59 @@ test("X7: a live subscription is 409 and Neon is not called", async () => {
   assert.equal(out.statusCode, 409);
   assert.equal(json(out).error.code, "SUBSCRIPTION_ACTIVE");
   assert.equal(called, false);
+});
+
+const diagnostic = "raw-account-detail@example.invalid";
+const unexpected = async () => { throw Object.assign(new Error(diagnostic), { code: diagnostic }); };
+const ready = () => ({ ok: true, value: { hasStripeCustomer: true, hasActiveSubscription: false } });
+const order = JSON.stringify({ plan: "plus", interval: "month", locale: "fr", terms: "eu" });
+
+for (const [endpoint, step, status, expected, providerStatus] of [
+  ["checkout", "checkout", 502, "PAYMENTS_FAILED"],
+  ["checkout", "checkout", 502, "PAYMENTS_RATE_LIMITED", 429],
+  ["portal", "portal", 502, "PAYMENTS_PROVIDER_ERROR", 503],
+  ["portal", "portal", 502, "PAYMENTS_REJECTED", 400],
+  ["withdrawal", "withdraw", 502, "PAYMENTS_FAILED"],
+  ["billing", "sync", 200, "BILLING_SYNC_FAILED"],
+  ["stripe", "webhook", 500, "WEBHOOK_FAILED"],
+  ["", "leave", 502, "PAYMENTS_FAILED"],
+  ["", "deleteUser", 502, "IDENTITY_DELETE_FAILED"],
+  ["", "erase", 503, "STORE_UNAVAILABLE"],
+  ["", "refused", 500, "STORE_REFUSED"],
+]) {
+  test("H14: " + step + " records only " + expected + " on failure", async () => {
+    const billing = { leave: async () => ({ isPaying: false }) };
+    billing[step] = providerStatus ? async () => {
+      throw new BillingError("PAYMENTS_FAILED", { status: providerStatus, stripeCode: diagnostic });
+    } : unexpected;
+    const { handler, lines, auth, calls } = setup({
+      answer: step === "refused" ? () => ({ ok: false, code: diagnostic }) : ready,
+      billing, throwing: step === "erase", neon: { deleteUser: unexpected },
+    });
+    const path = endpoint ? "/account/" + endpoint : "/account";
+    const out = await handler(event(endpoint ? "POST" : "DELETE", path, {
+      headers: { ...auth(), "Content-Type": "application/json" }, body: endpoint === "checkout" ? order : undefined,
+    }));
+    assert.equal(out.statusCode, status);
+    assert.equal(lines.length, 1);
+    const line = JSON.parse(lines[0]);
+    assert.equal(line.route, path);
+    assert.equal(line.reason, expected);
+    assert.ok(!JSON.stringify([lines, out]).includes(diagnostic));
+    if (step === "leave") assert.equal(calls.length, 0);
+    if (step === "deleteUser") assert.equal(json(out).erased, true);
+    if (endpoint === "billing") assert.equal(json(out).hasStripeCustomer, true);
+  });
+}
+
+test("H14: a concurrent success has no failure reason and a known refusal keeps its code", async () => {
+  const { handler, lines, auth } = setup({
+    answer: ready, billing: { checkout: async () => { throw new BillingError("CHECKOUT_SUPERSEDED"); } },
+  });
+  await Promise.all([
+    handler(event("GET", "/account/billing", { headers: auth() })),
+    handler(event("POST", "/account/checkout", { headers: { ...auth(), "Content-Type": "application/json" }, body: order })),
+  ]);
+  assert.deepEqual(lines.map((line) => JSON.parse(line)).sort((a, b) => a.status - b.status)
+    .map(({ status, reason }) => [status, reason]), [[200, undefined], [409, "CHECKOUT_SUPERSEDED"]]);
 });

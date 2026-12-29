@@ -222,3 +222,22 @@ test("a goalkeeper's shots faced look his id up once, however many keepers the s
   for (const id of ["p_v0053999", "p_v0099999"])
     assert.equal((await get(`/api/players/${id}/faced?season=2025/2026`)).response.status, 404);
 });
+
+test("club-only rankings read appearances of that club, with the filter applied before counts", { skip }, async () => {
+  const path = "/api/read/players?season=2025/2026&leagues=all&playedFor=t_aaaaa1&basis=total&sort=shots&measured=1";
+  const { sql, nodes, body } = await measured("club-statistics", path);
+  assert.match(sql, /m\.season_id=\$\d+::smallint/);
+  const reference = await context.reader.read(
+    'SELECT a.player_id::int id,sum(a.shots)::int shots FROM api.player_appearances a WHERE a.season_id=$1::smallint AND a.status=\'finished\' AND a.team_id=api.internal_id(\'team\',$2) AND a.minutes>0 AND a.shots IS NOT NULL GROUP BY a.player_id',
+    [2025, "t_aaaaa1"]);
+  assert.deepEqual(reference.map((r) => r.shots).sort(), [0, 7]);
+  const ids = { p_aaaab1: 101, p_aaaab2: 102 };
+  await equivalent(body.data.players.map((r) => ({ id: ids[r.id], shots: r.shots })), reference);
+  assert.equal(body.pagination.total, 2);
+  assert.equal((await get(path + "&page=2&limit=1")).body.data.players[0].shots, 0);
+  for (const n of nodes.filter((n) => /^player_match_stats|^lineup_players/.test(n["Relation Name"])))
+    assert.ok(n["Actual Rows"] * n["Actual Loops"] <= 50, n["Relation Name"]);
+  assert.deepEqual((await get(path)).body.data, body.data);
+  for (const query of ["playedFor=wrong", "playedFor=t_aaaaa1&teams=t_aaaaa2", "measured=2&sort=goals", "measured=1&sort=name", "measured=1&ranking=score"])
+    assert.equal((await get("/api/read/players?season=2025/2026&" + query)).response.status, 400, query);
+});

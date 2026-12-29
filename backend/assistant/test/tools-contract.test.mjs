@@ -103,9 +103,13 @@ test("unmeasured saves and ineligible grades have neither a rank nor a page, but
   const next = await ranking("arrets", 2);
   assert.deepEqual([next.joueurs_retenus, next.joueurs ?? []], [1, []]);
   assert.equal((await ranking("note_agonetic")).joueurs_retenus, 0);
-  const goals = await ranking("buts", 2, 2);
-  assert.equal(goals.joueurs_retenus, 4);
-  assert.deepEqual(goals.joueurs.map((p) => [p.rang, p.buts]), [[3, 0], [4, 0]]);
+  // Ranked scorers follow the positive-goals rule. A measured zero still counts on a shots table.
+  const goals = await ranking("buts", 1, 4);
+  assert.equal(goals.joueurs_retenus, 2);
+  assert.deepEqual(goals.joueurs.map((p) => [p.rang, p.buts]), [[1, 3], [2, 2]]);
+  const shots = await ranking("tirs", 2, 2);
+  assert.equal(shots.joueurs_retenus, 3);
+  assert.deepEqual(shots.joueurs.map((p) => [p.rang, p.tirs]), [[3, 0]]);
 });
 
 test("a head-to-head can have results overall and none in the requested season", { skip }, async () => {

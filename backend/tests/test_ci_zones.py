@@ -85,9 +85,13 @@ class ZonesTest(unittest.TestCase):
 
     def test_a2_a_site_file_the_backend_imports_runs_only_its_consumer_zones(self):
         # Worker-only files copied into Dockerfile.dockerignore (not imported by Read API): no api/package/panna.
-        for path in ("dashboard/frontend/src/services/format.js", "dashboard/frontend/src/services/wikidata-club.js"):
+        for path in ("dashboard/frontend/src/services/wikidata-club.js",):
             with self.subTest(worker_only=path):
                 self.assertEqual(needed(path), {"site", "python", "deploy", "image"})
+        # Match cards and completed player appearances use the site's helpers through their transitive imports.
+        self.assertEqual(needed("dashboard/frontend/src/services/format.js"), {"site", "python", "deploy", "api", "image", "package"})
+        for service in ("match-clock", "season-player", "club-season"):
+            self.assertTrue({"site", "api", "package", "deploy"} <= needed(f"dashboard/frontend/src/services/{service}.js"), service)
         # Shared file copied into worker image AND imported by Read API AND template_base/curated:
         self.assertEqual(needed("dashboard/shared/competition-scope.js"),
                          {"site", "python", "panna", "deploy", "api", "image", "package"})

@@ -409,3 +409,22 @@ test("goals retain their half, a dismissal counts once, and shootout kicks stay 
   assert.equal(value.evenements[3].joueur, "Other");
   assert.deepEqual(value.seance_tirs_au_but.map((r) => r.equipe), ["Paris"]);
 });
+
+test("club leaders and a player who already has more games in the new year use the club calendar unless specified", async () => {
+  const club = "t_aaaaa1", next = "2027/2028";
+  const known = ANSWERS["/api/dashboard/manifest"];
+  const instead = (url) => {
+    if (url.pathname === "/api/dashboard/manifest") return json({ ...known, seasons: [{ id: next, chunks: [] }, ...known.seasons], clubsAhead: { clubs: [club], season: next } });
+    if (url.pathname !== "/api/read/player") return;
+    const { data } = ANSWERS["/api/read/player"];
+    return json({ data: { ...data, appearances: data.appearances.map((a) => ({ ...a, teamId: club, date: url.searchParams.get("season") === next ? "2027-03-10" : a.date })) } });
+  };
+  for (const saison of [undefined, known.defaultSeason, "2025/2026"]) {
+    for (const [name, input] of [["meilleurs_joueurs", { club, statistique: "buts" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]]) {
+      const { context } = setup({ instead });
+      const result = await runTool(name, { ...input, saison }, { ...context, today: "2027-03-22" });
+      assert.equal(result.value.saison, saison ?? next);
+      if (result.value.page) assert.ok(result.value.page.endsWith("season=" + (saison ?? next)));
+    }
+  }
+});

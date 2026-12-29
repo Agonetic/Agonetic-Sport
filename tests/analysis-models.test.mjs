@@ -444,6 +444,38 @@ test("each club can play for its own goal", () => {
   assert.ok(odds.get("t_c").win > odds.get("t_c").loss);
 });
 
+test("fixed club draws use the calibrated season spread for all three results", () => {
+  const games = [];
+  const team = (i) => "t_" + String(i + 1).padStart(6, "0");
+  for (let h = 0; h < 20; h++) {
+    for (let a = 0; a < 20; a++) {
+      if (h === a) continue;
+      const played = (h + 3 * a) % 20 < 5;
+      games.push({
+        id: "m" + games.length,
+        status: played ? "finished" : "not_started",
+        home: { id: team(h), score: played ? (h + 2 * a) % 4 : null },
+        away: { id: team(a), score: played ? (2 * a + h + 2) % 3 : null },
+        rates: { home: 1.45 + (a - h) * 0.035, away: 1.15 + (h - a) * 0.035 },
+      });
+    }
+  }
+  const options = {
+    targets: ["m2"],
+    reaches: (place) => place < 3,
+    runs: 4000,
+    seed: 17,
+    official: [{ id: team(0), points: 7 }],
+  };
+  const odds = leagueStakes(games, options).get("m2").get(team(3));
+  const reference = plainStakes(games, options).get("m2").get(team(3));
+  assert.deepEqual(odds, reference);
+  const atHalf = anchored(odds, 0.5);
+  near(atHalf.win, 0.60672033552);
+  near(atHalf.draw, 0.50997033552);
+  near(atHalf.loss, 0.43947033552);
+});
+
 test("simulated odds are moved onto the published ones", () => {
   const moved = anchored({ now: 0.5, win: 0.6, draw: 0.45, loss: 0.4 }, 0.48);
   near(moved.now, 0.48);

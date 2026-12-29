@@ -106,6 +106,17 @@ class ZonesTest(unittest.TestCase):
                 zones = needed(path)
                 self.assertTrue({"site", "python", "panna", "deploy", "image"} <= zones, zones)
 
+    def test_a2b_club_projection_inputs_run_the_same_model_suites_as_the_worker(self):
+        # The Panna competition tests also import vega.forecast at startup.
+        projections = needed("dashboard/shared/club-projections.json")
+        self.assertEqual(projections, needed("backend/vega/forecast.py") | {"site", "deploy"})
+
+    def test_a3_pure_ui_services_and_hooks_run_only_the_site(self):
+        for path in ("dashboard/frontend/src/services/match-nav.js", "dashboard/frontend/src/services/home-upcoming.js",
+                     "dashboard/frontend/src/hooks/useSeason.js"):
+            with self.subTest(path):
+                self.assertEqual(needed(path), {"site"})
+
     def test_a4_site_service_imported_by_embedded_python_test_runs_python(self):
         # Codex P2 on PR #301: ServedHistoryTest in test_transfermarkt_history.py imports career-moves.js
         # inside an embedded JS snippet (and rapport/route.js imports it for api tests); never deploy/image/package/panna.
@@ -164,8 +175,26 @@ class ZonesTest(unittest.TestCase):
                 zones = needed(f"backend/tests/{name}.py")
                 self.assertTrue({"python", "api"} <= zones, zones)
 
-    def test_d_the_worker_runs_the_python_and_panna_suites_not_the_api_s_nor_the_deploy_s(self):
-        self.assertEqual(needed("backend/vega/worker.py"), {"python", "panna", "image"})
+    def test_c3_api_fixture_dependencies_select_both_api_parts(self):
+        # The changed files of #749. seed.py executes calculator.PLAYER_SQL.
+        original = ["backend/tests/test_stable_sums.py", "backend/vega/calculator.py", "docs/FAILURE_MODES_WORKER_REWRITES.md"]
+        for paths in (original, ["backend/vega/calculator.py"], ["backend/vega/metric_catalog.py"],
+                      ["backend/vega/schema_contract.py"], ["backend/vega/worker.py"], ["backend/vega/store.py"],
+                      ["backend/vega/sources/cups.py"], ["backend/vega/sources/open_matchday.py"]):
+            with self.subTest(paths=paths):
+                lines = changed_suites.outputs(needed(*paths))
+                for part in ("api-1", "api-2"):
+                    self.assertIn(part, lines)
+
+    def test_h3_only_the_local_agent_settings_are_exempt(self):
+        self.assertEqual(needed(".claude/settings.json"), set())
+        self.assertEqual(needed(".claude/settings.json", "backend/vega/award.py"), {"python", "image"})
+        for unknown in (".claude/another.json", ".claude/hooks/agent.py", "missing-input.bin"):
+            self.assertEqual(needed(unknown), set(changed_suites.ZONES))
+        self.assertEqual(needed(".claude/settings.json", full=True), set(changed_suites.ZONES))
+
+    def test_d_the_worker_supplies_publish_to_the_api_seed_but_unrelated_jobs_stay_narrow(self):
+        self.assertEqual(needed("backend/vega/worker.py"), {"python", "panna", "image", "api"})
         # Pure non-Panna backend modules skip panna, api, and site.
         self.assertEqual(needed("backend/vega/award.py"), {"python", "image"})
         self.assertEqual(needed("backend/vega/live/ingestor.py"), {"python", "deploy", "image"})

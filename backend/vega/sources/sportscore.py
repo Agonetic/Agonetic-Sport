@@ -36,6 +36,7 @@ from urllib.parse import urlencode
 from ..models import _is_league
 from ..seasons import SPRINTS
 from . import SourceError, _TRANSLITERATE, failure_once, lock_scope, normalize
+from . import reviewed_league_results
 
 URL = "https://sportscore.com/api/widget/standings/"
 PERIOD = timedelta(hours=2)
@@ -1644,6 +1645,10 @@ def run(conn, get, scope, now):
         raise SourceError("STALE_OBSERVATION", f"edition {edition}: scope already attempted at {last_run[0]}")
     if _current_edition(conn, key) != current:
         raise SourceError("EDITION_CHANGED", f"edition {edition}: the competition changed during the request")
+    review = reviewed_league_results.REVIEWS.get((key, season))
+    if review:
+        # Use the same lock as the calendar writers before re-reading the accepted basis.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{edition}",))
     # The native base may have changed since the qualification (a club's result, a member): the response is qualified
     # again under the lock, as published, with no provider call (FAILURE_MODES.md §35, 35t).
     teams, resolved, fresh, counted = _qualified(conn, key, edition, tables, gender, now, argentina_year=argentina_year)
@@ -1654,6 +1659,8 @@ def run(conn, get, scope, now):
         members -= _argentina_clubs(conn, edition)[1]
     if not stored:
         _first_observation(conn, key, edition, season, native_label, kind, name, country, resolved, teams, members, placeholders=placeholders)
+    if review and kind == "league":
+        reviewed_league_results.reconcile(conn, edition, year, review, fresh, counted, now)
     compare(conn, edition, (key, season), fresh, stored, members, {team: row["name"] for (_, team), row in fresh.items()}, counted, now)
     _verify_goals(conn, edition, fresh, members, counted, now)
     if {k: {f: r[f] for f in FIELDS} for k, r in fresh.items()} == {k: {f: r[f] for f in FIELDS} for k, r in stored.items()}:

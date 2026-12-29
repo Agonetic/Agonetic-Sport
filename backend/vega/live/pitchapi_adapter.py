@@ -70,6 +70,7 @@ SPARE_RECOVERY = timedelta(hours=6)  # the cadences above, after a refusal or a 
 SPARE_SEEN = timedelta(minutes=30)  # somebody has opened a live match this lately, or nobody is there to see a goal sooner
 SPARE_OFF_KEY = "quota#utc#spare-off"  # a row of the state table under this key: the cadences above, without a Deploy
 SPARE_COUNT_INTERVAL = timedelta(seconds=60)
+SPARE_RESERVATION = 32  # unspent calls are forfeited on restart, never borrowed again
 SPARE_LOG_INTERVAL = timedelta(minutes=15)
 EVENT_BURST_SECONDS = 180.0
 EVENT_BURST_CADENCE = 15.0
@@ -917,7 +918,9 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._spare_off = False  # SPARE_OFF_KEY, as last read
         self._spare_calls = None  # calls of the UTC day in the store; None until read
         self._spare_calls_day = None
-        self._spare_calls_new = 0  # made since the store was last told
+        self._spare_calls_new = 0  # ordinary calls for which no reservation was available
+        self._spare_reserved = 0  # unused share of this task's durable debit
+        self._spare_count_valid = False
         self._spare_calls_at = None
         self._fetch_seconds = 0.0  # what a GET takes, on average of the last ones
         self._spare_pace = None  # (why not or None, warm cadence, cold cadence) of the last round
@@ -1584,17 +1587,50 @@ class PitchApiLiveAdapter(LiveAdapter):
             return "quota_unread"  # until the provider says what is left of the day's
         if self._spare_low_at is not None and now < self._spare_low_at + SPARE_RECOVERY:
             return "low_quota"
-        if self._spare_calls + self._spare_calls_new >= SPARE_DAILY_CALLS:
+        if self._spent_today() >= SPARE_DAILY_CALLS:
             return "daily_ceiling"
+        if not self._spare_count_valid:
+            return "count_unread"
         return None
 
+    def _spent_today(self):
+        return (self._spare_calls or 0) - self._spare_reserved + self._spare_calls_new
+
+    def _spare_day(self, now):
+        day = now.astimezone(timezone.utc).date().isoformat()
+        if day != self._spare_calls_day:
+            self._spare_calls_day, self._spare_calls, self._spare_calls_at = day, None, None
+            self._spare_calls_new = self._spare_reserved = 0
+            self._spare_count_valid = False
+        return day
+
+    def _spare_store_error(self, err):
+        self._spare_count_valid = False
+        self.log(f"live provider=pitchapi outcome=spare_count_error error={type(err).__name__}")
+
+    def _debit_spare_call(self, now):
+        """Reserve small batches before dispatch. A crash can waste the unused
+        balance but cannot give it to the next task. A failed debit leaves the
+        usual cadence available and the call due at the next counter refresh.
+        """
+        day = self._spare_day(now)
+        if not self._spare_reserved and self._spare_count_valid and self._spare_calls < SPARE_DAILY_CALLS:
+            count = min(SPARE_RESERVATION, SPARE_DAILY_CALLS - self._spare_calls)
+            try:
+                self._spare_calls = self.store.add_day_calls(day, count, now=now.timestamp())
+                self._spare_reserved = count
+            except Exception as err:
+                self._spare_store_error(err)
+        if self._spare_reserved:
+            self._spare_reserved -= 1
+        else:
+            self._spare_calls_new += 1
+
     def _count_spare_calls(self, now):
-        """Once a minute, adds this run's calls to the UTC day's in the store and says which cadence is used."""
+        """Refresh the shared counter once a minute and report the current cadence."""
         if not self.spare_share or not hasattr(self.store, "add_day_calls"):
             return
-        utc_day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
-        if utc_day != self._spare_calls_day:
-            self._spare_calls_day, self._spare_calls, self._spare_calls_new, self._spare_calls_at = utc_day, None, 0, None
+        utc_day = self._spare_day(now)
         if self._spare_calls_at is None or now - self._spare_calls_at >= SPARE_COUNT_INTERVAL:
             self._spare_calls_at = now
             try:
@@ -1604,8 +1640,9 @@ class PitchApiLiveAdapter(LiveAdapter):
                 self._spare_off = self.store.get_state(SPARE_OFF_KEY) is not None
                 self._spare_calls = self.store.add_day_calls(utc_day, self._spare_calls_new, now=now.timestamp())
                 self._spare_calls_new = 0
+                self._spare_count_valid = True
             except Exception as err:
-                self.log(f"live provider=pitchapi outcome=spare_count_error error={type(err).__name__}")
+                self._spare_store_error(err)
         if self._spare_pace is None:
             return
         refused, warm, cold = self._spare_pace
@@ -1615,7 +1652,7 @@ class PitchApiLiveAdapter(LiveAdapter):
             self._prune_dispatch_window(now)
             self.log(
                 f"live provider=pitchapi outcome=score_pace pace={'usual' if refused else 'faster'} reason={refused or 'none'} share={self.spare_share} "
-                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={(self._spare_calls or 0) + self._spare_calls_new} "
+                f"warm_s={round(warm)} cold_s={round(cold)} calls_minute={len(self._dispatch_times)} calls_day={self._spent_today()} "
                 f"quota_left={'unknown' if self._spare_left is None else self._spare_left} fetch_ms={round(self._fetch_seconds * 1000)}"
             )
         self._spare_pace = None
@@ -2285,8 +2322,9 @@ class PitchApiLiveAdapter(LiveAdapter):
                 self._apply_quota_refusal(utc_day, quota_item, now)
                 return False
         ts = now.timestamp()
+        if self.spare_share:
+            self._debit_spare_call(now)
         self._dispatch_times.append(ts)
-        self._spare_calls_new += 1
         if not priority:
             self._non_priority_dispatch_times.append(ts)
         if poll:

@@ -1,3 +1,4 @@
+import { withoutResult } from "./fixtures.js";
 import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the match page's header, line-ups, players and analyses read from the match's
@@ -173,9 +174,16 @@ export function teamStatsFlagged(match) {
  * Whether the advanced figures a finished match lacks are still asked for: the collection asks at the final whistle, 2 then
  * 12 hours after it (ops.missing_match_data). Counted from the kick-off, with two hours to spare.
  */
+export function figuresDueUntil(match) {
+  return Date.parse(match?.timeUtc || match?.time_utc || "") + 16 * 3600e3;
+}
 export function figuresAwaited(match, now = Date.now()) {
   const kickoff = Date.parse(match?.timeUtc || match?.time_utc || "");
-  return match?.status === "finished" && now - kickoff < 16 * 3600e3;
+  return (
+    match?.status === "finished" &&
+    kickoff <= now &&
+    now < figuresDueUntil(match)
+  );
 }
 
 /* ------------------------------------------------------------- line-ups */
@@ -379,7 +387,7 @@ const kickoffOf = (match) => Date.parse(match?.timeUtc || "");
 
 /** Not kicked off yet at `now` (the status first; it may lag behind the clock, then the kick-off and the score). */
 export function lineupsBeforeKickoff(match, now) {
-  if (match?.status === "not_started") return true;
+  if (match?.status === "not_started") return !withoutResult(match, now);
   if (
     [
       "finished",

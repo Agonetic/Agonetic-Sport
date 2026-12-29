@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import { useAccess } from "./useAccess.js";
 import useMatchSection from "./useMatchSection.js";
 import useMatchTeams from "./useMatchTeams.js";
@@ -6,6 +6,7 @@ import { replayShots, sharedActivity } from "../services/match-summary.js";
 import { paywallMode } from "../services/plan-access.js";
 import {
   figuresAwaited,
+  figuresDueUntil,
   styleGroups,
   teamStatsByPeriod,
   teamStatsFlagged,
@@ -158,11 +159,18 @@ export default function useMatchAnalysis(match, review) {
     !teams?.length &&
     !advanced.loading &&
     !advanced.read.error;
-  // Just ended, its figures not there yet: the topics stay and say so.
-  const awaited = selling && without && figuresAwaited(match);
+  // Re-evaluate the message on an open page, even with no later interactions.
+  const [, refresh] = useReducer((version) => version + 1, 0);
+  const waiting = without && figuresAwaited(match);
+  const until = waiting ? figuresDueUntil(match) : null;
+  useEffect(() => {
+    if (until == null) return;
+    const timer = setTimeout(refresh, Math.max(0, until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [until]);
+  const awaited = selling && waiting;
   // Nobody asks for them any more: the match says that it lacks them, with or without a plan.
-  const lacking =
-    without && match.status === "finished" && !figuresAwaited(match);
+  const lacking = without && match.status === "finished" && !waiting;
   return {
     locked,
     awaited,

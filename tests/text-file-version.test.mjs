@@ -48,3 +48,16 @@ test("no file of the site writes the address of a text file itself", () => {
         wrong.push(name);
   assert.deepEqual(wrong, []);
 });
+
+test("the texts version uses only published dictionaries even with local directory metadata", () => {
+  const copy = mkdtempSync(path.join(tmpdir(), "texts-"));
+  try {
+    cpSync(TEXTS, copy, { recursive: true });
+    const version = textsVersion(copy);
+    writeFileSync(path.join(copy, ".DS_Store"), "Finder");
+    writeFileSync(path.join(copy, "tools/.DS_Store"), "Finder");
+    assert.equal(textsVersion(copy), version);
+  } finally {
+    rmSync(copy, { recursive: true });
+  }
+});

@@ -920,11 +920,13 @@ export default function MatchDetail({ match: initialMatch }) {
     );
   }, [floorKey, effClock.minute]);
   const liveStarted = live?.status && live.status !== "scheduled";
+  const missingResult = withoutResult(match, now);
   const isOffUnplayed =
     !running &&
     (match.status === "postponed" ||
       match.status === "canceled" ||
-      match.status === "abandoned") &&
+      match.status === "abandoned" ||
+      missingResult) &&
     !Number.isFinite(match.home?.score) &&
     !Number.isFinite(match.away?.score);
   const upcoming = beforeKickoff && !liveStarted;
@@ -1052,7 +1054,7 @@ export default function MatchDetail({ match: initialMatch }) {
                   ? coreLiveAbandonedLabel
                   : liveProbePending
                     ? ""
-                    : withoutResult(match)
+                    : missingResult
                       ? t("calendar.withoutResult")
                       : upcoming
                         ? t("calendar.upcoming")

@@ -4,7 +4,7 @@ Un club peut être comparé à autre chose que son championnat : une ou plusieur
 
 ## Changer de référentiel (`rebase`)
 
-`rebase` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1451) réunit les clubs de plusieurs cohortes, puis recalcule positions, centiles, rangs, phases et indice Agonetic sur ce nouvel ensemble.
+`rebase` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2416) réunit les clubs de plusieurs cohortes, puis recalcule positions, centiles, rangs, phases et indice Agonetic sur ce nouvel ensemble.
 
 - Si le club joue dans le référentiel (par exemple la Ligue des champions), **ses valeurs dans cette compétition** sont utilisées.
 - Sinon, ses **valeurs de championnat** sont insérées parmi les clubs du référentiel (`inserted: true`).
@@ -29,4 +29,4 @@ Jusqu'au 10 novembre 2026, le site calculait ce niveau lui-même à partir de d�
 
 Usages :
 - **Profil club**, référentiel « Europe · niveau comparable » : le club est classé parmi ces 30 + lui-même.
-- **Profil joueur**, option « Clubs de niveau comparable » (activée par défaut) : la cohorte de comparaison est réduite aux joueurs ayant joué pour l'un de ces clubs ou pour le club du joueur ([PlayerSeasonProfile.jsx](../../../dashboard/frontend/src/components/PlayerSeasonProfile.jsx#L371)). Si le club n'a pas de niveau (aucun Elo dans la saison), la comparaison se fait avec tous les clubs, et la page le signale.
+- **Profil joueur**, option « Clubs de niveau comparable » (activée par défaut) : la cohorte de comparaison est réduite aux joueurs ayant joué pour l'un de ces clubs ou pour le club du joueur ([PlayerSeasonProfile.jsx](../../../dashboard/frontend/src/components/PlayerSeasonProfile.jsx#L448)). Si le club n'a pas de niveau (aucun Elo dans la saison), la comparaison se fait avec tous les clubs, et la page le signale.

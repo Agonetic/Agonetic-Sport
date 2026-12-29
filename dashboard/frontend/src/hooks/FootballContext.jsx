@@ -106,7 +106,7 @@ const EMPTY_PREFERENCES = {
   favoriteLeagueIds: [],
   onboardingComplete: false,
   homeCountry: "",
-  // Carried for the account (user-preferences.js), not applied yet: home-priority.js keeps HOME_PRIORITY.
+  // Carried for the account (user-preferences.js) and applied by the home page; "" is home-priority.js's HOME_PRIORITY.
   homePriority: "",
 };
 const EMPTY_PAGE_SEASONS = {};

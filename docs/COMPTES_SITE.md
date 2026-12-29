@@ -15,7 +15,7 @@ Contract and seam: [PREFERENCES_UTILISATEUR.md](PREFERENCES_UTILISATEUR.md). Acc
 | Switch | `src/services/account-switch.js` | `accountFeatures(env)`: `{ auth, sync }` from the environment; `accountsOn()`, `accountSyncOn()`: the same, frozen into the bundle at build time by `next.config.mjs`. |
 | Neon server | `src/server/neon-auth.js` | `createNeonAuth` once, or null when the switch is off. |
 | Auth route | `app/api/auth/[...path]/route.js` | Neon's handler (`auth.handler()`); 404 when off. |
-| Account route | `app/api/account/[[...path]]/route.js`, `src/server/account-proxy.js` | Same-origin relay of the five account routes, the Neon JWT added server-side. |
+| Account route | `app/api/account/[[...path]]/route.js`, `src/server/account-proxy.js` | Same-origin relay of the account routes (section 2), the Neon JWT added server-side. |
 | Merge | `src/services/account-merge.js` | First sign-in merge, three-way merge after a 409. |
 | Adapter | `src/services/account-sync.js` | `{ load, save, report }` for `setPreferencesSync`, the client of `/api/account`, the first-merge marker. |
 | State | `src/services/account-state.js`, `src/hooks/useAccount.js` | The signed-in state, read anywhere (no provider needed), and the sync status. |
@@ -38,8 +38,9 @@ two booleans at build time.
 
 ## 2. The account route (`tests/account-proxy.test.mjs`)
 
-Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PUT /api/account/preferences`, `GET /api/account/export`,
-`DELETE /api/account` → the same path without `/api` on `ACCOUNT_API_ORIGIN`, header `X-Vega-Session: <Neon JWT>`.
+Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `POST /api/account/match`, `GET|POST /api/account/billing`,
+`POST /api/account/checkout`, `POST /api/account/portal`, `POST /api/account/withdrawal`, `GET|PUT /api/account/preferences`,
+`GET /api/account/export`, `DELETE /api/account` → the same path without `/api` on `ACCOUNT_API_ORIGIN`, header `X-Vega-Session: <Neon JWT>`.
 
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
@@ -50,7 +51,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PU
 | P5 | No Neon session, or an expired one. | `401 SESSION_REQUIRED` in the API's envelope; nothing forwarded. Neon out of reach: `503 AUTH_UNAVAILABLE`, `retry: true`. |
 | P6 | The JWT reaches the browser, a log or a URL. | It is fetched server-side (`auth.token()`), put in `X-Vega-Session` only, never in an answer, a header back, a log line or an error. The browser's `Cookie`, `Origin` and other headers are not forwarded upstream. |
 | P7 | A personal answer is cached (Vercel, a browser). | Every answer of the route, errors included, says `Cache-Control: no-store`; `dynamic = "force-dynamic"`. |
-| P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most, or on a non-JSON answer; no upstream text is shown. |
+| P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most (25 s for what asks Stripe, P8b), or on a non-JSON answer; no upstream text is shown. |
 | P9 | The status or body of the API is altered (a 409's `revision`, a 503's code). | Status and JSON body passed through as they are, `If-Match` forwarded when it is a revision, `Content-Disposition` kept for the export. |
 | P10 | A huge body. | Over 4 MiB: `413 BODY_TOO_LARGE`, nothing forwarded (the API's own bound). |
 
@@ -144,7 +145,7 @@ site's header; its panel is the scene of section 13 since 24 December 2026. `/co
 | S6 | Changing between « Se connecter » and « Créer un compte » loses the address typed, or keeps a stale error. | The address stays, the password and the error are cleared, the browser's password manager gets `current-password` / `new-password`. |
 | S7 | The password cannot be checked before sending. | An eye button shows or hides it (`aria-pressed`), without changing the value. |
 | S9 | The screen without the site's header leaves no way back. | The wordmark links to `/`, and « Fermer » goes back to `?next=` (same rule as O4). |
-| S10 | The header entry changes width between its states. | 124 px in every state from 1024 px up, the icon size below, as before (O6). |
+| S10 | The header entry changes width between its states. | Since 1 December 2026 its width follows its label, in each language, from 1024 px up; below, a round of one size in every state. |
 
 ## 8. Forgotten password and address confirmation (`tests/account-code.test.mjs`, E2E phase `verify`)
 
@@ -213,7 +214,8 @@ narrow column read down the page. « Mon compte. » in the logo's letters, the a
 then Favoris (clubs, players, nations, and the competitions the home page follows, with « Modifier » opening the home
 page's picker: they are no longer a setting of their own), Paramètres (`#parametres`: theme, « Français » as a quiet
 row, the home country with « Automatique ») and Sécurité (`#securite`). No tab, no frame, no count. The default season
-and the home priority stay in the contract and are synced, but have no control: no page reads them yet. The signed-in
+and the home priority stay in the contract and are synced, but have no control: the home page applies the home
+priority, no page opens on the default season yet. The signed-in
 header entry opens a menu: who is signed in, « Mon compte » (`/compte`), « Paramètres » (`/compte#parametres`),
 « Se déconnecter ». The pure rules are in `src/services/account-page.js`.
 
@@ -223,7 +225,7 @@ header entry opens a menu: who is signed in, « Mon compte » (`/compte`), « Pa
 | C2 | A Google-only account is offered a password reset. | Only show the e-mail action if Better Auth's `listAccounts()` returns a `credential` provider. Hide the action while loading and after a lookup failure. |
 | C2-link | Account settings collect passwords, confirm an unsuccessful send or resend immediately. | « Recevoir un lien par e-mail » calls Managed Better Auth's `requestPasswordReset` with the signed-in address. Allow an immediate retry after failure. After success, show the destination and pause resends for 30 seconds. |
 | C3 | The page talks about the sync when it works, or says nothing when it does not. | `localizeSyncNote(sync, syncOn, t)`: `null` for `idle`, `syncing`, `synced` and any unknown state; « Synchronisation en échec » (detail: the reason, then « Nouvel essai au prochain changement. »), « Synchronisation arrêtée » (detail: the reason) or « Synchronisation indisponible » otherwise, and always « indisponible » when the switch has no sync (W2). The block `.account-syncblock` is always there with `data-state`, empty when all is well. |
-| C6 | The menu cannot be opened or closed without a mouse, or traps the person. | The entry is a `button` with `aria-label="Mon compte"`, `aria-expanded`, `aria-controls` while open. A mouse opens it on hover and closes it 180 ms after leaving; a click on a hovered entry keeps it open; a tap toggles it. Keyboard focus (`:focus-visible`) opens it and Tab goes into its links; Escape closes it and puts the focus back on the button without opening it again; a pointer down outside and a change of page close it. Signed out, the entry stays the link « Se connecter » (no menu, no `aria-expanded`). Its width does not change (S10). |
+| C6 | The menu cannot be opened or closed without a mouse, or traps the person. | The entry is a `button` with `aria-label="Mon compte"`, `aria-expanded`, `aria-controls` while open. A mouse opens it on hover and closes it 180 ms after leaving; a click on a hovered entry keeps it open; a tap toggles it. Keyboard focus (`:focus-visible`) opens it and Tab goes into its links; Escape closes it and puts the focus back on the button without opening it again; a pointer down outside and a change of page close it. Signed out, the entry stays the link « Se connecter » (no menu, no `aria-expanded`). Its width follows its label (S10). |
 | C7 | « Se déconnecter » from the page or the menu loses the last changes. | Both go through the same `signOut` (O1 to O3): a failed last save is told (« Vos derniers changements n’ont pas pu être enregistrés sur le compte. ») with « Annuler » and « Se déconnecter quand même ». From `/compte` the person then lands on `/`. |
 | C8 | Deletion becomes one click, or export stops working. | Unchanged contracts: « Supprimer mon compte » asks to type « SUPPRIMER » before « Supprimer définitivement » is enabled, and its refusals read as O8; « Exporter mes données » downloads `agonetic-account-export.json`. Both only with the account API (W2). |
 

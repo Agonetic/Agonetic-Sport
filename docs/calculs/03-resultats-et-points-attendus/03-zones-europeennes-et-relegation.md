@@ -1,6 +1,6 @@
 # Zones européennes, montée et relégation
 
-Code : [standings-zones.js](../../../dashboard/frontend/src/services/standings-zones.js), appelé par `useEuropeanPlaces` dans [CompetitionStandings.jsx](../../../dashboard/frontend/src/components/CompetitionStandings.jsx#L64).
+Code : [standings-zones.js](../../../dashboard/frontend/src/services/standings-zones.js), appelé par `useEuropeanPlaces` dans [CompetitionStandings.jsx](../../../dashboard/frontend/src/components/CompetitionStandings.jsx#L80).
 
 Les places européennes ne sont jamais écrites pays par pays : elles se **déduisent du rang de l'association** au coefficient UEFA, selon la liste d'accès du cycle 2024–2027.
 
@@ -28,11 +28,11 @@ Si l'édition Y+1 contient encore des clubs en lice, les places sont marquées p
 | 51–55 | 0 | 1 | (+1 LdC si EPS), Conférence |
 | > 55 | 0 | 0 | — |
 
-La place EPS va au club le mieux classé qui n'est pas déjà qualifié, c'est-à-dire juste après les places de Ligue des champions. Les places attribuées aux vainqueurs de coupe ne sont **pas** montrées : elles dépendent de la coupe, pas du classement.
+La place EPS va au club le mieux classé qui n'est pas déjà qualifié directement, c'est-à-dire juste après les places directes de Ligue des champions et avant celles de qualification. Les places attribuées aux vainqueurs de coupe ne sont **pas** montrées : elles dépendent de la coupe, pas du classement.
 
 ## Montée et relégation
 
-`leagueZones` lit le nombre de places dans [shared/league-rules.json](../../../dashboard/shared/league-rules.json) (rafraîchi par `refresh_league_rules.mjs`) :
+`leagueZones` lit le nombre de places dans [shared/league-rules.json](../../../dashboard/shared/league-rules.json) (relevé du 3 novembre 2026 ; le script qui le rafraîchissait n'est plus dans le dépôt) :
 - `relegation` dernières places → Relégation ;
 - `relegationPlayoff` places au-dessus → Barrage de relégation ;
 - `promotion` premières places → Montée ;
@@ -50,7 +50,7 @@ Vue `api.league_team_fates` ([112_league_team_fates.sql](../../../backend/sql/11
 
 Ce sont des faits, pas des règles : un vainqueur de coupe est coloré par la coupe d'Europe qu'il a jouée, à sa place au classement. Un barrage gagné ne se voit pas, puisque le club est resté.
 
-**Quand on s'en sert.** Seulement là où les règles enregistrées ne s'appliquent pas. Des règles qui correspondent au tableau gardent la priorité, avec leurs barrages. La légende dit alors : « la compétition que chaque club a jouée la saison suivante ».
+**Quand on s'en sert.** Seulement là où les règles enregistrées ne s'appliquent pas. Des règles qui correspondent au tableau gardent la priorité, avec leurs barrages ; une saison que le classement des associations ne couvre pas (avant 2024) leur ajoute ses places européennes observées. La légende dit alors : « la compétition que chaque club a jouée la saison suivante ».
 
 **Ce qui reste sans couleur.**
 - Une saison dont la suivante n'est pas dans la base.

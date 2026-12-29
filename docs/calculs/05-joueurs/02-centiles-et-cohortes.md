@@ -12,11 +12,11 @@ $$
 
 `n` : nombre de valeurs connues dans la cohorte. Les égalités comptent pour moitié. Côté serveur, la base renvoie directement les compteurs `below`, `equal`, `known` et le même calcul est appliqué (`performanceProfileFromCounts`).
 
-Couleur d'un centile (`tone`, [PlayerScoutCharts.jsx](../../../dashboard/frontend/src/components/PlayerScoutCharts.jsx#L23)) : ≥ 80 très bon, ≥ 60 bon, ≥ 40 moyen, ≥ 20 faible, < 20 très faible.
+Couleur d'un centile (`tone`, [PlayerScoutCharts.jsx](../../../dashboard/frontend/src/components/PlayerScoutCharts.jsx#L27)) : ≥ 80 très bon, ≥ 60 bon, ≥ 40 moyen, ≥ 20 faible, < 20 très faible.
 
 ## 1. Profil d'une performance (un match)
 
-Code : `performanceProfile` ([player-profile.js](../../../dashboard/frontend/src/services/player-profile.js#L109)) et la route `/api/read/performance` ([performance.mjs](../../../backend/api/src/routes/performance.mjs)).
+Code : `performanceProfile` ([player-profile.js](../../../dashboard/frontend/src/services/player-profile.js#L110)) et la route `/api/read/performance` ([performance.mjs](../../../backend/api/src/routes/performance.mjs)).
 
 | Règle | Valeur |
 | --- | --- |
@@ -42,12 +42,12 @@ Sections par groupe : finition (xG, tirs, tirs cadrés, ballons dans la surface)
 
 ## 2. Saison
 
-Code : `buildCohorts`, `rankMetric` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L181).
+Code : `buildCohorts`, `rankMetric` dans [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L150).
 
 | Règle | Valeur |
 | --- | --- |
 | Cohorte | joueurs de la saison et des compétitions sélectionnées, du même groupe (G, D, M, O) |
-| Minutes minimum | **450** par défaut ; 900, 1 350 ou 1 800 au choix dans l'analyse avancée (la vue d'ensemble reste à 450) |
+| Minutes minimum | **450** par défaut ; 0, 270, 900, 1 350, 1 800 ou un nombre saisi, au choix dans les onglets de comparaison (la vue d'ensemble reste à 450) |
 | Taille minimum | **30** joueurs ayant une valeur (`MIN_SEASON_PEERS`) |
 | Valeurs comparées | **par 90 minutes** (taux en %) |
 | Couverture exigée | la mesure doit être observée sur **tous les matchs joués** (`count = matches` et `minutes = minutes totales`), pour le joueur comme pour chaque pair |
@@ -58,7 +58,7 @@ La règle de couverture évite de comparer un par 90 calculé sur 3 matchs avec 
 
 Côté base (`agg.player_percentiles`, `models._player_values_sql`), le groupe d'un joueur est celui où il a joué le plus de minutes, sur ses matchs **terminés** seulement, comme ses statistiques : dix matchs terminés en attaque et douze matchs annulés en défense le placent en attaque. Une annulation après une publication le déplace au recalcul suivant (17 novembre 2026, étape 5).
 
-Mesure « moins = mieux » (duels perdus) : centile affiché = `100 − centile` (`advancedMetric`, [PlayerAdvancedStats.jsx](../../../dashboard/frontend/src/components/PlayerAdvancedStats.jsx#L50)).
+Mesures « moins = mieux » (duels perdus, ballons perdus, fautes commises) : centile affiché = `100 − centile` (`advancedMetric`, [scouting.js](../../../dashboard/frontend/src/services/scouting.js#L221)).
 
 ### Rang et distribution
 

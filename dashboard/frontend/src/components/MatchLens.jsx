@@ -14,7 +14,6 @@ import {
   linkPlayers,
   minuteMark,
   minutesPlayed,
-  sum,
 } from "../services/match-lens.js";
 import { Markings, TeamKey } from "./MatchStudio.jsx";
 import { Teams, Route } from "./MatchPhases.jsx";

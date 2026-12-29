@@ -6,7 +6,6 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { seasonMetric } from "../services/season-player.js";
 import { SCOUT_METRICS } from "../services/scouting.js";
 import { percentile } from "../services/player-profile.js";
-import { number } from "../services/format.js";
 import { RankingDialog } from "./RankingDialog.jsx";
 import Icon from "./Icon.jsx";
 import { PlanPill } from "./PlanGate.jsx";

@@ -238,7 +238,8 @@ test("the time runs out: what is shown stays, nothing shown is a failure (L15)",
 
   const afterText = nextDeadline();
   const answer = "Une réponse longue à venir, mot après mot, sans fin.";
-  const cut = await play([say(answer)], {
+  // Two of the five pieces: sent whole, the answer can arrive in one packet, and be read to its end after the deadline.
+  const cut = await play([say(answer, { holdAfter: 5 })], {
     onEmit: (event) => event === "text" && afterText(),
   });
   assert.equal(cut.outcome.stop, "length");

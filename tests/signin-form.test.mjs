@@ -136,8 +136,36 @@ test("F4: the field stays above the keyboard", async (t) => {
   assert.equal(resize({ ...input(416, 474), matches: () => false }), 0, "a button");
   assert.equal(resize(input(416, 474), { scale: 2 }), 0, "zoomed in");
   assert.equal(resize(null), 0);
+  // Safari can pan the visual viewport with no change to the layout viewport.
+  assert.deepEqual(
+    [resize(input(18, 75), { offsetTop: 100 }), resize(input(400, 458))],
+    [1, 0],
+    "both edges of the visible area move"
+  );
   await place(null);
   assert.equal(resized, null);
+});
+
+test("F4: switching fields with the keyboard already open needs no resize", async (t) => {
+  const { useFieldInSight } = await src("hooks/useFieldInSight.js");
+  const page = openPage(t);
+  page.window.visualViewport = { height: 369, scale: 1, addEventListener() {}, removeEventListener() {} };
+  let moves = 0;
+  const form = { current: { contains: () => true } };
+  const place = page.place();
+  await place(React.createElement(() => (useFieldInSight(form), null)));
+  const focus = (top) => {
+    const field = { matches: () => true, getBoundingClientRect: () => ({ top, bottom: top + 58 }), scrollIntoView: () => moves++ };
+    page.window.document.activeElement = field;
+    page.window.document.emit("focusin", { target: field });
+  };
+  focus(160);
+  assert.equal(moves, 0);
+  focus(416);
+  assert.equal(moves, 1);
+  await place(null);
+  focus(470);
+  assert.equal(moves, 1);
 });
 
 for (const [name, options, shown] of [

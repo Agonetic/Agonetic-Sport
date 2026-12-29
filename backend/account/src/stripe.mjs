@@ -11,7 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { LEVELS, PRICES, TRIAL_DAYS } from "../../../dashboard/shared/plan-access.js";
 import { CONSENT, LANGUAGES } from "./billing-texts.mjs";
-import { isEnding, languageOf, mailerFromEnv, mailsOwed, periodEnd, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
+import { isEnding, languageOf, mailerFromEnv, mailsOwed, periodEnd, siteOf, stateOf, TERMS, termsLines, termsUrl, UNREAD, WITHDRAWAL_DAYS, writeMail } from "./mails.mjs";
 import { withTimeout } from "./session.mjs";
 import { StoreRefusal } from "./store-client.mjs";
 
@@ -665,6 +665,6 @@ export function stripeFromEnv(env, { store, ...deps }) {
     secretKey: env.VEGA_STRIPE_SECRET_KEY,
     webhookSecret: env.VEGA_STRIPE_WEBHOOK_SECRET,
     mailer: mailerFromEnv(env, { ...(deps.fetch && { fetch: deps.fetch }), ...(deps.log && { log: deps.log }) }),
-    site: env.VEGA_SITE_URL || "https://app.agonetic.com",
+    site: siteOf(env),
   });
 }

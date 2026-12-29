@@ -4,9 +4,9 @@
  * tells the person « sent » whatever we answer. So a loss is written in the log, where an alarm reads it
  * (infra/aws/account.yaml). Failure modes: FAILURE_MODES.md, section 15.
  */
+import { button, codeLine, footLines, mailPage, paragraph } from "../../../dashboard/shared/mail-page.js";
 import { AUTH_MAILS } from "./auth-texts.mjs";
-import { MAILS } from "./billing-texts.mjs";
-import { escape, LOCALES, page } from "./mails.mjs";
+import { LOCALES } from "./mails.mjs";
 import { EMAIL } from "./session.mjs";
 
 const KINDS = { "email-verification": "confirm", "forget-password": "reset" };
@@ -35,7 +35,7 @@ function durationOf(event, lang) {
 const isHttps = (url) => typeof url === "string" && URL.canParse(url) && new URL(url).protocol === "https:";
 
 /** The e-mail an event asks for: { kind, to, key, mail }, « ignored » when it asks for none, null when it cannot be made. */
-export function readAuthEvent(event, contact) {
+export function readAuthEvent(event, { contact, site }) {
   const data = event?.event_data, isCode = event?.event_type === "send.otp";
   if (!event || typeof event !== "object" || Array.isArray(event)) return null;
   if ((!isCode && event.event_type !== "send.magic_link") || data?.delivery_preference === "sms") return "ignored";
@@ -45,33 +45,26 @@ export function readAuthEvent(event, contact) {
   const type = isCode ? data.otp_type : data.link_type;
   const kind = Object.hasOwn(KINDS, type ?? "") ? KINDS[type] : "other";
   const lang = languageOf(data.user_agent), copy = AUTH_MAILS[lang], time = durationOf(event, lang);
-  const [first, subject, label] = isCode ? [copy.code[kind], copy.subject.replace("{code}", data.otp_code)] : copy.link[kind];
-  const after = [
-    [...(time ? [copy.lasts.replace("{time}", time)] : []), isCode ? copy.keepCode : copy.keepLink].join(" "),
-    copy.ignore,
-    MAILS[lang].contact.replace("{contact}", contact),
-  ];
-  const line = (text) => `<p>${escape(text)}</p>`;
-  const middle = isCode
-    ? `<p style="margin:24px 0;font-size:34px;line-height:1.2;font-weight:700;letter-spacing:.16em">${data.otp_code}</p>`
-    : `<p style="margin:24px 0"><a href="${escape(data.link_url)}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:#101820;color:#fff;text-decoration:none">${escape(label)}</a></p>`;
+  const [first, subject, label] = isCode ? [copy.enter, copy.subject.replace("{code}", data.otp_code)] : copy.link[kind];
+  const title = isCode ? copy.code[kind] : subject;
+  const keep = [...(time ? [copy.lasts.replace("{time}", time)] : []), isCode ? copy.keepCode : copy.keepLink].join(" ");
   return {
     kind,
     to,
     key: `vega-auth-${event.event_id}`,
     mail: {
       subject,
-      text: [first, isCode ? data.otp_code : data.link_url, ...after].join("\n\n"),
-      html: page(lang, subject, line(first) + middle + after.map(line).join("")),
+      text: [title, first, isCode ? data.otp_code : data.link_url, keep, copy.ignore, footLines(lang, contact).join("\n")].join("\n\n"),
+      html: mailPage({ lang, subject, title, site, contact, inner: paragraph(first) + (isCode ? codeLine(data.otp_code) : button(label, data.link_url)) + paragraph(keep) + paragraph(copy.ignore, true) }),
     },
   };
 }
 
 /**
  * `answer({ raw, headers })`: the code of front.mjs for Neon's call, null when the e-mail left or none was asked for, and
- * the reason for the log. A 5xx asks Neon for another try. `mailer`: null when Resend is not set up.
+ * the reason for the log. A 5xx asks Neon for another try. `mailer`: null when Resend is not set up. `site`: its origin.
  */
-export function createAuthMails({ verifier, mailer, clock, log }) {
+export function createAuthMails({ verifier, mailer, site, clock, log }) {
   const lose = (kind, reason, status) => log(JSON.stringify({ sign_in_mail: kind, code: "lost", status, reason }));
 
   return async function answer({ raw, headers }) {
@@ -92,7 +85,7 @@ export function createAuthMails({ verifier, mailer, clock, log }) {
       lose("unknown", "not_configured");
       return { code: "MAIL_UNAVAILABLE", reason: "not_configured" };
     }
-    const asked = readAuthEvent(event, mailer.contact);
+    const asked = readAuthEvent(event, { contact: mailer.contact, site });
     if (asked === "ignored") return { code: null, reason: "ignored" };
     if (!asked) {
       lose("unknown", "payload");

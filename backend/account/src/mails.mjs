@@ -5,6 +5,7 @@
  * that failed is sent by the next run. What was sent is written on the subscription at Stripe (metadata), which spares
  * the base a table. Failure modes: FAILURE_MODES.md, section 14 (M1 to M11).
  */
+import { button, escapeHtml, footLines, links, mailPage, paragraph, rows, under } from "../../../dashboard/shared/mail-page.js";
 import { MAILS } from "./billing-texts.mjs";
 import { withTimeout } from "./session.mjs";
 
@@ -102,11 +103,8 @@ export function mailsOwed(sub, now, next = null) {
   return owed.filter(({ kind, mark = kind, stamp }) => sub.metadata?.[`vega_mail_${mark}`] !== stamp);
 }
 
-export const escape = (text) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-
-/** The page every e-mail of ours is written in. `inner`: HTML, escaped by the caller. */
-export const page = (lang, subject, inner) =>
-  `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"><title>${escape(subject)}</title></head><body style="margin:0;padding:32px 24px;font:16px/1.55 system-ui,sans-serif;color:#101820;background:#fff"><div style="max-width:560px;margin:auto">${inner}</div></body></html>`;
+/** The site the e-mails lead to, and read their picture from. */
+export const siteOf = (env) => env.VEGA_SITE_URL || "https://app.agonetic.com";
 
 /** Where the terms this subscription accepted are read. */
 export const termsUrl = (sub, site) => site + (TERMS[sub.metadata?.vega_terms] ?? TERMS.eu);
@@ -131,7 +129,6 @@ export function writeMail(kind, sub, { site, contact, terms = [], next = null, l
     every: price.recurring.interval === "year" ? copy.perYear : copy.perMonth,
     date: day(kind === "planned" ? next.at : periodEnd(sub)),
     deadline: day(sub.start_date + WITHDRAWAL_DAYS * DAY),
-    contact,
   };
   // A Russian date ends with a full stop of its own.
   const fill = (text) => text.replace(/\{(, [^}]+)\}/, sub.trial_end ? "$1" : "").replace(/\{(\w+)\}/g, (_, name) => values[name]).replace(/г\.\./g, "г.");
@@ -148,21 +145,29 @@ export function writeMail(kind, sub, { site, contact, terms = [], next = null, l
     failed: [copy.card],
     ended: [copy.again],
   }[kind].map(fill);
-  const lines = [first, ...more, fill(copy.contact)];
-  const links = [
-    [copy.account, `${site}/compte#abonnement`],
-    ...(kind === "confirm" ? [[copy.terms, termsUrl(sub, site)], [copy.withdraw, `${site}/retractation`]] : []),
-  ];
+  // Where the first sentence says all that the subject does, it is the title.
+  const isTitle = kind === "confirm" || kind === "changed";
+  const title = isTitle ? first.replace(/\.$/, "") : subject;
+  const lines = isTitle ? more : [first, ...more];
+  const account = [copy.account, `${site}/compte#abonnement`];
+  const others = kind === "confirm" ? [[copy.terms, termsUrl(sub, site)], [copy.withdraw, `${site}/retractation`]] : [];
   return {
     subject,
-    text: [...lines, ...links.map(([name, url]) => `${name} : ${url}`), ...(terms.length ? ["* * *"] : []), ...terms.map(({ text }) => text)].join("\n\n"),
-    html: page(
+    text: [title, ...lines, ...[account, ...others].map(([name, url]) => `${name} : ${url}`), footLines(lang, contact).join("\n"), ...(terms.length ? ["* * *"] : []), ...terms.map(({ text }) => text)].join("\n\n"),
+    html: mailPage({
       lang,
       subject,
-      `${lines.map((line) => `<p>${escape(line)}</p>`).join("")}<p>${links.map(([name, url]) => `<a href="${url}" style="color:#101820">${escape(name)}</a>`).join("<br>")}</p>${terms.length ? `<hr style="margin:32px 0;border:0;border-top:1px solid #d5d9de">` : ""}${terms
-        .map(({ heading, text }) => `<p style="font-size:14px">${heading ? `<b>${escape(text)}</b>` : escape(text)}</p>`)
-        .join("")}`,
-    ),
+      title,
+      site,
+      contact,
+      inner:
+        // The price of a plan that goes on, or that waits to be paid.
+        (kind === "cancelled" || kind === "ended" || isEnding(sub) ? "" : rows([[values.plan, `${values.price} ${values.every}`]])) +
+        lines.map((line) => paragraph(line)).join("") +
+        button(...account) +
+        (others.length ? links(others) : "") +
+        (terms.length ? under(terms.map(({ heading, text }) => `<p class="${heading ? "ink" : "soft"}" style="margin:0 0 12px;font-size:13px;line-height:1.55;color:${heading ? "#121517" : "#6b6e70"}">${heading ? `<b>${escapeHtml(text)}</b>` : escapeHtml(text)}</p>`).join("")) : ""),
+    }),
   };
 }
 
@@ -176,6 +181,8 @@ export const DAILY_WARNING = 80;
 export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs = 4000, pauseMs = 500, log = () => {} }) {
   const contact = /([^\s<>]+@[^\s<>]+)>?$/.exec(from ?? "")?.[1];
   if (!apiKey || !contact) throw new Error("a Resend key and a sender are required");
+  // Nobody reads a reply there: the e-mails say so, and give the contact.
+  const sender = from.replace(contact, `noreply@${contact.split("@")[1]}`);
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function deliver(to, mail, key) {
@@ -184,7 +191,7 @@ export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs
         const response = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", "idempotency-key": key },
-          body: JSON.stringify({ from, to: [to], ...mail }),
+          body: JSON.stringify({ from: sender, to: [to], ...mail }),
           redirect: "error",
           signal,
         });
@@ -209,10 +216,11 @@ export function createMailer({ apiKey, from, fetch = globalThis.fetch, timeoutMs
   }
 
   return {
-    /** The sender's address: people answer it. */
+    /** Where people write to us. */
     contact,
     deliver,
-    send: async (to, mail, key) => (await deliver(to, mail, key)).ok,
+    // A subscriber who answers all the same is read: a cancellation or a withdrawal may be written that way.
+    send: async (to, mail, key) => (await deliver(to, { reply_to: contact, ...mail }, key)).ok,
   };
 }
 

@@ -1,3 +1,18 @@
+# The e-mails get the brand's look (29 December 2026, `claude/email-design`)
+
+## Goal
+The owner found the e-mails plain: a logo, a better design, and a word that says not to reply.
+
+## Decisions
+- One page for every e-mail a visitor gets (`dashboard/shared/mail-page.js`): codes, subscription, receipt of a withdrawal.
+- The first design (a band of dots, a card, plates, a pill button) was turned down by the owner: « too roundish ai sloppy ». They asked for something « épuré »: white page, logo, thin lines, a square button, no box.
+- The symbol is a picture with its night behind: an app that turns the colours round cannot make it vanish. The name is text.
+- The sender is `noreply@agonetic.com`, and each e-mail gives `support@agonetic.com`. A subscriber's answer still reaches support, for a withdrawal may be written that way.
+- The code stays in the subject, to be read from a notification.
+
+## Next
+Merge, then a Deploy (`all`): the site must serve the symbol before the e-mails ask for it.
+
 # The sign-in e-mails leave from our own sender (28 December 2026, `claude/sign-in-mails`)
 
 ## Goal

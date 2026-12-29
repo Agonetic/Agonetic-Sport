@@ -57,7 +57,8 @@ test("L1 signed in: stopped at once, the refund said, the receipt sent with its 
   assert.equal(receipt.reply_to, "support@agonetic.com", "a customer replying to the receipt reaches subscription support");
   assert.equal(team.reply_to, STATEMENT.receipt, "the team's reply goes to the person who filed the request");
   assert.match(team.text, /Compte connecté : oui\n/);
-  assert.match(receipt.text, /Je renonce à mon contrat[\s\S]*Jeanne d’Arc-Dupont[\s\S]*24 décembre 2026[\s\S]*5,23/);
+  for (const body of [receipt.text, receipt.html])
+    assert.match(body, /Je renonce à mon contrat[\s\S]*Jeanne d’Arc-Dupont[\s\S]*24 décembre 2026[\s\S]*5,23[\s\S]*merci de ne pas y répondre[\s\S]*support@agonetic\.com/);
 });
 
 test("L2 a typed address stops nothing: without the account's session, a person handles it", async () => {

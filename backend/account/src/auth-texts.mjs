@@ -1,16 +1,18 @@
 /**
  * The e-mails that carry a code or a link of Neon Auth, in the site's 8 languages (auth-mails.mjs). `code` and `link` hold,
- * for each kind (confirm: the address; reset: the password; other: signing in, or anything new), the first sentence, and
- * for a link its subject and the words on it. `{name}` is a value put in by the code.
+ * for each kind (confirm: the address; reset: the password; other: signing in, or anything new), the title of a code's
+ * e-mail, and for a link its first sentence, its subject, which is its title too, and the words on it. `{name}` is a value
+ * put in by the code.
  */
 export const AUTH_MAILS = {
   fr: {
     subject: "{code} : votre code Agonetic Sport",
     code: {
-      confirm: "Voici le code qui confirme votre adresse e-mail :",
-      reset: "Voici le code pour choisir un nouveau mot de passe :",
-      other: "Voici votre code Agonetic Sport :",
+      confirm: "Confirmez votre adresse e-mail",
+      reset: "Choisissez un nouveau mot de passe",
+      other: "Votre code Agonetic Sport",
     },
+    enter: "Saisissez ce code sur Agonetic Sport :",
     link: {
       confirm: ["Ouvrez ce lien pour confirmer votre adresse e-mail :", "Confirmez votre adresse e-mail", "Confirmer mon adresse"],
       reset: ["Ouvrez ce lien pour choisir un nouveau mot de passe :", "Votre nouveau mot de passe Agonetic Sport", "Choisir un mot de passe"],
@@ -24,10 +26,11 @@ export const AUTH_MAILS = {
   en: {
     subject: "{code} is your Agonetic Sport code",
     code: {
-      confirm: "Here is the code that confirms your email address:",
-      reset: "Here is the code to choose a new password:",
-      other: "Here is your Agonetic Sport code:",
+      confirm: "Confirm your email address",
+      reset: "Choose a new password",
+      other: "Your Agonetic Sport code",
     },
+    enter: "Enter this code on Agonetic Sport:",
     link: {
       confirm: ["Open this link to confirm your email address:", "Confirm your email address", "Confirm my address"],
       reset: ["Open this link to choose a new password:", "Your new Agonetic Sport password", "Choose a password"],
@@ -41,10 +44,11 @@ export const AUTH_MAILS = {
   es: {
     subject: "{code} es tu código de Agonetic Sport",
     code: {
-      confirm: "Este es el código que confirma tu correo electrónico:",
-      reset: "Este es el código para elegir una contraseña nueva:",
-      other: "Este es tu código de Agonetic Sport:",
+      confirm: "Confirma tu correo electrónico",
+      reset: "Elige una contraseña nueva",
+      other: "Tu código de Agonetic Sport",
     },
+    enter: "Introduce este código en Agonetic Sport:",
     link: {
       confirm: ["Abre este enlace para confirmar tu correo electrónico:", "Confirma tu correo electrónico", "Confirmar mi correo"],
       reset: ["Abre este enlace para elegir una contraseña nueva:", "Tu nueva contraseña de Agonetic Sport", "Elegir una contraseña"],
@@ -58,10 +62,11 @@ export const AUTH_MAILS = {
   pt: {
     subject: "{code} é o seu código do Agonetic Sport",
     code: {
-      confirm: "Este é o código que confirma seu e-mail:",
-      reset: "Este é o código para escolher uma nova senha:",
-      other: "Este é o seu código do Agonetic Sport:",
+      confirm: "Confirme seu e-mail",
+      reset: "Escolha uma nova senha",
+      other: "Seu código do Agonetic Sport",
     },
+    enter: "Digite este código no Agonetic Sport:",
     link: {
       confirm: ["Abra este link para confirmar seu e-mail:", "Confirme seu e-mail", "Confirmar meu e-mail"],
       reset: ["Abra este link para escolher uma nova senha:", "Sua nova senha do Agonetic Sport", "Escolher uma senha"],
@@ -75,10 +80,11 @@ export const AUTH_MAILS = {
   de: {
     subject: "{code} ist dein Code für Agonetic Sport",
     code: {
-      confirm: "Mit diesem Code bestätigst du deine E-Mail-Adresse:",
-      reset: "Mit diesem Code wählst du ein neues Passwort:",
-      other: "Das ist dein Code für Agonetic Sport:",
+      confirm: "Bestätige deine E-Mail-Adresse",
+      reset: "Wähle ein neues Passwort",
+      other: "Dein Code für Agonetic Sport",
     },
+    enter: "Gib diesen Code bei Agonetic Sport ein:",
     link: {
       confirm: ["Öffne diesen Link, um deine E-Mail-Adresse zu bestätigen:", "Bestätige deine E-Mail-Adresse", "Adresse bestätigen"],
       reset: ["Öffne diesen Link, um ein neues Passwort zu wählen:", "Dein neues Passwort für Agonetic Sport", "Passwort wählen"],
@@ -92,10 +98,11 @@ export const AUTH_MAILS = {
   nl: {
     subject: "{code} is je code voor Agonetic Sport",
     code: {
-      confirm: "Met deze code bevestig je je e-mailadres:",
-      reset: "Met deze code kies je een nieuw wachtwoord:",
-      other: "Dit is je code voor Agonetic Sport:",
+      confirm: "Bevestig je e-mailadres",
+      reset: "Kies een nieuw wachtwoord",
+      other: "Je code voor Agonetic Sport",
     },
+    enter: "Vul deze code in op Agonetic Sport:",
     link: {
       confirm: ["Open deze link om je e-mailadres te bevestigen:", "Bevestig je e-mailadres", "Mijn adres bevestigen"],
       reset: ["Open deze link om een nieuw wachtwoord te kiezen:", "Je nieuwe wachtwoord voor Agonetic Sport", "Een wachtwoord kiezen"],
@@ -109,10 +116,11 @@ export const AUTH_MAILS = {
   it: {
     subject: "{code} è il tuo codice Agonetic Sport",
     code: {
-      confirm: "Ecco il codice che conferma il tuo indirizzo email:",
-      reset: "Ecco il codice per scegliere una nuova password:",
-      other: "Ecco il tuo codice Agonetic Sport:",
+      confirm: "Conferma il tuo indirizzo email",
+      reset: "Scegli una nuova password",
+      other: "Il tuo codice Agonetic Sport",
     },
+    enter: "Inserisci questo codice su Agonetic Sport:",
     link: {
       confirm: ["Apri questo link per confermare il tuo indirizzo email:", "Conferma il tuo indirizzo email", "Conferma il mio indirizzo"],
       reset: ["Apri questo link per scegliere una nuova password:", "La tua nuova password Agonetic Sport", "Scegli una password"],
@@ -126,10 +134,11 @@ export const AUTH_MAILS = {
   ru: {
     subject: "{code} — ваш код Agonetic Sport",
     code: {
-      confirm: "Этот код подтверждает ваш адрес электронной почты:",
-      reset: "С этим кодом вы сможете выбрать новый пароль:",
-      other: "Ваш код Agonetic Sport:",
+      confirm: "Подтвердите адрес электронной почты",
+      reset: "Выберите новый пароль",
+      other: "Ваш код Agonetic Sport",
     },
+    enter: "Введите этот код на Agonetic Sport:",
     link: {
       confirm: ["Откройте эту ссылку, чтобы подтвердить адрес электронной почты:", "Подтвердите адрес электронной почты", "Подтвердить адрес"],
       reset: ["Откройте эту ссылку, чтобы выбрать новый пароль:", "Новый пароль Agonetic Sport", "Выбрать пароль"],

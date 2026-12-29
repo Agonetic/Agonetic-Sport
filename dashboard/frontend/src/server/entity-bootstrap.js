@@ -8,6 +8,7 @@ import { actorReadKey, actorReadParams } from "../services/actor-reads.js";
 import { slimBootstrapManifest } from "../services/bootstrap-manifest.js";
 import {
   normalizePlayerLevel,
+  playerFirstKey,
   playerLevelKey,
   playerRecordKey,
 } from "../services/player-resources.js";
@@ -352,8 +353,8 @@ function summarizeMatch(match) {
  * Prepare SSR bootstrap data for `/joueurs?id=...`, `/clubs?id=...`, or `/matchs?id=...`.
  * Returns `null` (0 fetches) on directory URLs without a valid `id` or when `?v=` is explicit,
  * and falls back gracefully to `null` if the Read API is unreachable or exceeds the 2 s budget.
- * `clubFirstReader`: server/club-first.js's, for a club's first view; given by the route, it ranks leagues with the
- * page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
+ * `clubFirstReader`, `playerFirstReader`: server/club-first.js's and player-first.js's, for a first view; given by the
+ * route, they rank clubs and players with the page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
  * it (page-read.js, madeBefore).
  */
 export async function prepareEntityBootstrap(
@@ -361,7 +362,7 @@ export async function prepareEntityBootstrap(
   search,
   fetchJson = serverJson,
   now = Date.now(),
-  { timeoutMs, clubFirstReader, page } = {},
+  { timeoutMs, clubFirstReader, playerFirstReader, page } = {},
 ) {
   const id = resolveEntityId(kind, search?.get?.("id"));
   if (!id || search?.get?.("v")) return null;
@@ -462,8 +463,9 @@ export async function prepareEntityBootstrap(
           revalidate: 60,
           signal: budget,
         });
-        const readFirst =
-          kind === "club" && clubFirstReader?.(fetchJson, optimisticSeason);
+        const firstReader =
+          kind === "club" ? clubFirstReader : playerFirstReader;
+        const readFirst = firstReader?.(fetchJson, optimisticSeason);
         const again = readFirst && madeBefore(page);
         const actorTimes = new Map();
         const readActor = (query, key = query) =>
@@ -649,9 +651,24 @@ export async function prepareEntityBootstrap(
             },
           );
           if (!seo) return null;
+          const first =
+            complete && readFirst
+              ? await readFirst({
+                  id,
+                  season,
+                  manifest,
+                  data: summarySource,
+                  now,
+                  again: await again,
+                  leftMs: leftMs(),
+                })
+              : null;
+          const firstKey = playerFirstKey(season, id);
+          if (first) resources[firstKey] = first.value;
           return {
             resources,
             resourceTimes,
+            ...(first && { resourceUntil: { [firstKey]: first.until } }),
             // Whose season it is: the browser does not look for it again.
             state: {
               page: ENTITY_PAGE.player,

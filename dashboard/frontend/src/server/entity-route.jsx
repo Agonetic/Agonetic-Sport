@@ -9,6 +9,7 @@ import {
   matchReadsAhead,
   readsAheadScript,
 } from "./match-reads-ahead.js";
+import { playerFirstReader } from "./player-first.js";
 import { entityJsonLd, entityMetadata, safeJsonLd } from "./seo.js";
 import { loadServerDetails } from "../i18n/details-server.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
@@ -33,7 +34,9 @@ const loadEntityBootstrap = cache(async (kind, id, season, v, lang) => {
   if (v) params.set("v", v);
   return prepareEntityBootstrap(kind, params, undefined, undefined, {
     // VEGA_CLUB_FIRST=off in the site's settings: a club's page is made without its first view, as it was before.
+    // VEGA_PLAYER_FIRST=off: the same for a player's.
     ...(process.env.VEGA_CLUB_FIRST !== "off" && { clubFirstReader }),
+    ...(process.env.VEGA_PLAYER_FIRST !== "off" && { playerFirstReader }),
     page: lang && `${kind}:${lang}:${id}:${season}`,
   });
 });

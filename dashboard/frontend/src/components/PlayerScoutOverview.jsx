@@ -24,6 +24,7 @@ import {
   contributionRate,
   seasonMetric,
 } from "../services/season-player.js";
+import { percentileRanks, PIZZA_KEYS } from "../services/player-cohort.js";
 import { gradeTone, matchGrade10, seasonGrade } from "../services/grades.js";
 import {
   LineChart,
@@ -124,62 +125,6 @@ export function scoutFamilies(group) {
       ]
     : families;
 }
-
-/** Pizza axes per position line, ordered by phase of play. */
-const PIZZA_KEYS = {
-  G: [
-    "saves",
-    "goalsPrevented",
-    "passesAccurate",
-    "passAccuracy",
-    "touches",
-    "recoveries",
-    "clearances",
-  ],
-  D: [
-    "chancesCreated",
-    "passesFinalThird",
-    "passesAccurate",
-    "passAccuracy",
-    "touches",
-    "duelsWon",
-    "duelRate",
-    "tackles",
-    "interceptions",
-    "recoveries",
-    "clearances",
-    "blocks",
-  ],
-  M: [
-    "goals",
-    "xg",
-    "chancesCreated",
-    "passesFinalThird",
-    "dribbles",
-    "passesAccurate",
-    "passAccuracy",
-    "touches",
-    "duelsWon",
-    "tackles",
-    "interceptions",
-    "recoveries",
-  ],
-  O: [
-    "goals",
-    "xg",
-    "shots",
-    "shotsOnTarget",
-    "touchesBox",
-    "assists",
-    "chancesCreated",
-    "bigChancesCreated",
-    "passesFinalThird",
-    "dribbles",
-    "duelsWon",
-    "recoveries",
-  ],
-};
-PIZZA_KEYS.F = PIZZA_KEYS.O;
 
 const SHORT = {
   xg: "xG",
@@ -1061,6 +1006,7 @@ export default function PlayerScoutOverview({
   profile,
   cohorts,
   ready,
+  first,
   season,
   matches: collected,
   fixtures,
@@ -1076,7 +1022,6 @@ export default function PlayerScoutOverview({
     [fixtures, collected],
   );
   const group = profile.role?.group;
-  const peers = cohorts.groups.get(group)?.profiles.length || 0;
   const metrics = useMemo(() => {
     const keys = new Set([
       ...(PIZZA_KEYS[group] || PIZZA_KEYS.O),
@@ -1089,22 +1034,17 @@ export default function PlayerScoutOverview({
     }
     return result;
   }, [profile, cohorts, group]);
-  const pizza = (PIZZA_KEYS[group] || PIZZA_KEYS.O)
-    .filter((key) => SCOUT_METRICS[key]?.rankable)
-    .map((key) => {
-      const ranked = metrics.get(key);
-      const value = seasonMetric(profile, key, "per90").value;
-      return {
-        key,
-        label: localizedLabel(key, t, td),
-        value: ranked?.value ?? value,
-        percentile: ranked?.percentile ?? null,
-        rank: ranked?.rank,
-        peers: ranked?.peers,
-        decimals: SCOUT_METRICS[key].unit ? 1 : 2,
-        unit: SCOUT_METRICS[key].unit || "",
-      };
-    });
+  // Until the peers are read, what the page brought of them (server/player-first.js).
+  const shown = ready ? null : first;
+  const peers = shown?.peers ?? cohorts.groups.get(group)?.profiles.length ?? 0;
+  const pizza = (shown?.ranks || percentileRanks(profile, cohorts)).map(
+    (rank) => ({
+      ...rank,
+      label: localizedLabel(rank.key, t, td),
+      decimals: SCOUT_METRICS[rank.key].unit ? 1 : 2,
+      unit: SCOUT_METRICS[rank.key].unit || "",
+    }),
+  );
   // Each role index with the player's rank among the peers of his position.
   const roles = useMemo(() => {
     const own = roleAssessments(profile, cohorts);
@@ -1188,7 +1128,7 @@ export default function PlayerScoutOverview({
         <section className="ps-pizza">
           <div className="ps-heading">
             <h3>{td("player.stats.colPosPct")}</h3>
-            {ready && (
+            {(ready || shown) && (
               <small>
                 {td("player.mode.per90")} ·{" "}
                 {td("player.cohort.summary", {
@@ -1198,7 +1138,7 @@ export default function PlayerScoutOverview({
               </small>
             )}
           </div>
-          <Pending ready={ready}>
+          <Pending ready={ready || shown || !enoughMinutes}>
             {enoughMinutes ? (
               <>
                 <PercentilePizza

@@ -2229,6 +2229,10 @@ html:not([data-route-skeleton]) .route-skeleton {
 }
 
 /* A coming match's odds (MatchOdds): the best price of each outcome in bold, Agonetic's fair odds apart. */
+.match-odds-table {
+  /* Four short columns: at the 800 px of a data table, a phone showed the bookmakers' names and no price. */
+  min-width: 0;
+}
 .match-odds-table td {
   font-variant-numeric: tabular-nums;
 }

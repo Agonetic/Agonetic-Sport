@@ -54,12 +54,17 @@ class PureTest(unittest.TestCase):
             # Every other night: due at the first pass of the second night, whatever the hour of the last one, and not before.
             [period] = set(due.values())
             self.assertTrue(timedelta(hours=28) < period <= timedelta(hours=44))
-            # The free plan: two markets, one region, at most sixteen nights of a month.
-            self.assertLessEqual(len(due) * 2 * 16, 500)
+            # The site shows the model's leagues from the model's own reading; it adds the reading of the others alone.
             os.environ["V2_ODDS_SHOWN"] = "true"
             shown = odds.scopes(NOW)
-            self.assertEqual(len(shown), len(odds.MARKET) + len(odds.LEAGUES))
-            self.assertEqual(shown["odds:soccer_france_ligue_one"].total_seconds(), 24 * 3600)
+            self.assertEqual(shown, dict.fromkeys([*due, *(f"odds:{sport}" for sport in odds.LEAGUES)], period))
+            self.assertFalse(set(odds.LEAGUES) & set(odds.MARKET))
+            # The free plan: a credit per market of each answer, at most sixteen nights of a month.
+            asked = []
+            for scope in shown:
+                odds.prepare(None, lambda url, headers: asked.append(parse_qs(urlparse(url).query)), scope, NOW)
+            credits = sum(len(q["regions"][0].split(",")) * len(q["markets"][0].split(",")) for q in asked)
+            self.assertLessEqual(credits * 16, 500)
 
     def test_the_median_prices_of_a_match(self):
         read = lambda *books: odds.middle_prices(books, "Lens", "Nice")  # noqa: E731
@@ -94,14 +99,13 @@ class PureTest(unittest.TestCase):
         self.assertIsNone(odds.match_of(matches, at, 30, 20))  # two known clubs that do not meet: no match, rather than one of theirs
         self.assertIsNone(odds.match_of([*matches, (4, 2026, at, 10, 20)], at, 10, 20))  # one match stored twice
 
-    def test_a_response_is_read_by_outcome_name(self):
-        body = [event("e1", "Troyes", "Le Havre", "2026-11-20T19:45:00Z", [("betclic_fr", "Betclic", 2.0, 3.4, 3.5)])]
-        body[0]["bookmakers"].append({"key": "broken", "markets": [{"key": "h2h", "outcomes": [{"name": "Troyes", "price": 2.0}]}]})
-        [(ident, kickoff, home, away, books)] = odds.parse(body)
-        self.assertEqual((ident, home, away, kickoff.hour), ("e1", "Troyes", "Le Havre", 19))
-        self.assertEqual(books, [("betclic_fr", "Betclic", datetime(2026, 11, 15, 7, tzinfo=timezone.utc), 2.0, 3.4, 3.5)])
-        with self.assertRaises(SourceError):
-            odds.parse({"message": "quota"})
+    def test_the_bookmakers_a_page_may_show(self):
+        [sent] = [event("e1", "Troyes", "Le Havre", "2026-11-20T19:45:00Z",
+                        [("betclic_fr", "Betclic (FR)", 2.0, 3.4, 3.5), ("pinnacle", "Pinnacle", 2.1, 3.5, 3.6), ("winamax_de", "Winamax (DE)", 2.1, 3.5, 3.6)])]
+        sent["bookmakers"].append({"key": "unibet_fr", "markets": [{"key": "h2h", "outcomes": [{"name": "Troyes", "price": 2.0}]}]})
+        # Licensed in France, with its three prices, read by the outcomes' names.
+        self.assertEqual(odds.licensed(sent["bookmakers"], "Troyes", "Le Havre"),
+                         [("betclic_fr", "Betclic", datetime(2026, 11, 15, 7, tzinfo=timezone.utc), 2.0, 3.4, 3.5)])
 
     def test_two_spellings_of_one_club(self):
         self.assertTrue(odds.same_club("Paris Saint Germain", "Paris Saint-Germain"))
@@ -161,6 +165,7 @@ class OddsTest(unittest.TestCase):
         run = lambda: self.db.execute(  # noqa: E731
             "SELECT status::text, error_code, rows_written, unmatched FROM ops.source_runs WHERE scope = 'market:soccer_france_ligue_one'").fetchone()
         shown, links = table("core.match_odds"), table("core.provider_ids")
+        os.environ.pop("V2_ODDS_SHOWN", None)
         with patch.dict(os.environ, {"V2_ODDS_API_KEY": "secret-key"}):
             self.assertEqual(read(NOW), {f"market:{sport}": "ok" for sport in odds.MARKET})
             self.assertEqual(run(), ("ok", None, 1, 1))
@@ -203,35 +208,66 @@ class OddsTest(unittest.TestCase):
         self.db.execute("UPDATE core.matches SET kickoff_at = NULL WHERE id = 501")
         self.assertEqual(snapshot._guard_dependents(self.db, "pitchapi", [501], []), {})
 
-    def test_odds_are_linked_and_kept_with_their_opening_line(self):
-        os.environ["V2_ODDS_API_KEY"] = "test-key"
-        try:
-            calls = []
+    def test_the_sites_odds_come_with_the_models_reading(self):
+        def books(home, away, *prices):
+            return event("e1", home, away, "2026-11-20T19:45:00Z", prices)
 
-            def get(url):
-                query = parse_qs(urlparse(url).query)
-                calls.append((urlparse(url).path, query["regions"], query["markets"]))
-                return responses.pop(0)
+        answers = {
+            # The base has a club's official name, the source a short one: neither holds the other.
+            "soccer_france_ligue_one": [books("ESTAC Troyes", "Le Havre AC", ("betclic_fr", "Betclic (FR)", 2.0, 3.4, 3.5), ("winamax_fr", "Winamax (FR)", 1.95, 3.35, 3.6),
+                                              ("pinnacle", "Pinnacle", 2.1, 3.5, 3.7)),
+                                        event("e9", "Monaco", "Lille", "2026-11-22T20:00:00Z", [("betclic_fr", "Betclic (FR)", 2.1, 3.3, 3.2)])],  # no such match
+            "soccer_belgium_first_div": [event("e2", "Club Brugge", "Genk", "2026-11-21T19:45:00Z", [("netbet_fr", "NetBet", 1.7, 3.8, 4.5)])],
+        }
+        asked = []
 
-            responses = [[
-                event("e1", "ESTAC Troyes", "Le Havre AC", "2026-11-20T19:45:00Z", [("betclic_fr", "Betclic", 2.0, 3.4, 3.5), ("winamax_fr", "Winamax", 1.95, 3.35, 3.6)]),
-                event("e9", "Monaco", "Lille", "2026-11-22T20:00:00Z", [("betclic_fr", "Betclic", 2.1, 3.3, 3.2)]),  # no such match
-            ], [
-                event("e1", "ESTAC Troyes", "Le Havre AC", "2026-11-20T19:45:00Z", [("betclic_fr", "Betclic", 1.9, 3.5, 3.8)]),
-            ]]
-            with self.db.transaction():
-                self.assertEqual(odds.run(self.db, get, "odds:soccer_france_ligue_one", NOW), (2, 1))
-            self.assertEqual(calls[0], ("/v4/sports/soccer_france_ligue_one/odds/", ["fr"], ["h2h"]))
-            self.assertEqual(self.db.execute("SELECT entity_id FROM core.provider_ids WHERE entity_type='match' AND provider='oddsapi' AND provider_key='e1'").fetchone(), (500,))
-            # A second read moves the latest prices; the opening ones stay.
-            with self.db.transaction():
-                self.assertEqual(odds.run(self.db, get, "odds:soccer_france_ligue_one", NOW), (1, 0))
-            row = self.db.execute("SELECT home, draw, away, first_home, first_away FROM core.match_odds WHERE match_id=500 AND bookmaker='betclic_fr'").fetchone()
-            self.assertEqual(tuple(round(v, 2) for v in row), (1.9, 3.5, 3.8, 2.0, 3.5))
-            chances = self.db.execute("SELECT home_chance + draw_chance + away_chance FROM api.match_odds WHERE match_key=500").fetchall()
-            self.assertTrue(all(abs(c - 1) < 1e-9 for (c,) in chances))
-        finally:
-            os.environ.pop("V2_ODDS_API_KEY", None)
+        def get(url, headers=None):
+            self.assertEqual(self.db.info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+            self.assertEqual(headers, {"x-api-key": "secret-key"})
+            sport, query = urlparse(url).path.split("/")[3], parse_qs(urlparse(url).query)
+            asked.append((sport, query["regions"][0], query["markets"][0]))
+            return answers.get(sport, [])
+
+        def read(now):
+            self.db.execute("SET ROLE vega_collect")
+            try:
+                return sources.run_due(self.db, get, now, names={"oddsapi"})
+            finally:
+                self.db.execute("RESET ROLE")
+
+        x = self.db.execute
+        x("DELETE FROM ops.source_runs WHERE source = 'oddsapi'")
+        x("DELETE FROM core.market_odds")
+        x("UPDATE core.teams SET name = 'Espérance Sportive Troyes Aube Champagne' WHERE id = 1")
+        x("INSERT INTO core.countries(code) VALUES ('BEL')")
+        x("INSERT INTO core.competitions(id, name, country_code, kind) VALUES (31, 'First Division A', 'BEL', 'league')")
+        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, native_label) VALUES (31, 31, 2026, '2026/2027')")
+        x("INSERT INTO core.teams(id, name, country_code) VALUES (5, 'Club Brugge KV', 'BEL'), (6, 'KRC Genk', 'BEL')")
+        x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+             VALUES (502, 31, 2026, 'pitchapi', 'not_started', 5, 6, '2026-11-21T19:45:00Z', '2026-11-21')""")
+        shown = lambda: x(  # noqa: E731
+            "SELECT match_id, bookmaker, title, home, draw, away, first_home, first_away, fetched_at FROM core.match_odds ORDER BY 1, 2").fetchall()
+        rounded = lambda row: (*row[:3], *(round(v, 2) for v in row[3:8]), row[8])  # noqa: E731
+        with patch.dict(os.environ, {"V2_ODDS_API_KEY": "secret-key", "V2_ODDS_SHOWN": "true"}):
+            self.assertEqual(set(read(NOW).values()), {"ok"})
+            # One reading of a league for the two uses, and one more for a league the site alone shows.
+            self.assertEqual([call for call in asked if "france_ligue_one" in call[0]], [("soccer_france_ligue_one", "eu", "h2h,totals")])
+            self.assertEqual([call for call in asked if "belgium" in call[0]], [("soccer_belgium_first_div", "fr", "h2h")])
+            self.assertEqual([rounded(row) for row in shown()], [
+                (500, "betclic_fr", "Betclic", 2.0, 3.4, 3.5, 2.0, 3.5, NOW), (500, "winamax_fr", "Winamax", 1.95, 3.35, 3.6, 1.95, 3.6, NOW),
+                (502, "netbet_fr", "NetBet", 1.7, 3.8, 4.5, 1.7, 4.5, NOW)])
+            # The model's row holds every bookmaker's median, of its own leagues alone.
+            self.assertEqual(x("SELECT match_id, round(home::numeric, 2)::float8, bookmakers FROM core.market_odds").fetchall(), [(500, 2.0, 3)])
+            self.assertEqual(x("SELECT rows_written, unmatched FROM ops.source_runs WHERE scope = 'market:soccer_france_ligue_one'").fetchone(), (3, 1))
+            # Two nights later the latest prices move; the opening ones stay, those of a bookmaker no longer quoted too.
+            answers["soccer_france_ligue_one"] = [books("ESTAC Troyes", "Le Havre AC", ("betclic_fr", "Betclic (FR)", 1.9, 3.5, 3.8))]
+            later = NOW + timedelta(hours=44)
+            read(later)
+            self.assertEqual([rounded(row) for row in shown()][:2], [
+                (500, "betclic_fr", "Betclic", 1.9, 3.5, 3.8, 2.0, 3.5, later), (500, "winamax_fr", "Winamax", 1.95, 3.35, 3.6, 1.95, 3.6, NOW)])
+        chances = x("SELECT home_chance + draw_chance + away_chance FROM api.match_odds WHERE match_key = 500").fetchall()
+        self.assertTrue(chances and all(abs(c - 1) < 1e-9 for (c,) in chances))
+        self.assertEqual(x("SELECT count(*) FROM core.provider_ids WHERE provider = 'oddsapi'").fetchone(), (0,))
 
 
 if __name__ == "__main__":

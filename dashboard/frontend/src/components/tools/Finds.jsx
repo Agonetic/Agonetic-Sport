@@ -103,7 +103,6 @@ function FindsExample({ season }) {
                 {tl("finds.open")} →
               </Link>
             </Card>
-            <p className="an-note">{tl("finds.note")}</p>
           </Block>
         )
       )}

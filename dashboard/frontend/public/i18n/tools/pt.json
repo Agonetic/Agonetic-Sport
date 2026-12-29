@@ -497,10 +497,12 @@
   "lock.atlas": "Todos os clubes situados conforme sua forma de jogar",
   "lock.trends": "Seu nível jogo a jogo, e o que realmente mudou",
   "lock.clubAdvanced": "Com e sem a bola, bola parada e finalização",
-  "lock.clubStats": "Cada número do clube diante do seu campeonato",
+  "lock.clubStats": "Cada número do clube, com sua posição",
   "lock.chances": "Os gols esperados (xG) por zona, o placar merecido e cada chute para rever",
   "lock.turns": "O que cada gol mudou nas chances de vitória",
   "lock.zones": "Onde cada equipe jogou",
   "lock.bench": "A melhor escolha a cada minuto, conforme o placar",
-  "lock.matchModels": "Nossos prognósticos antes do jogo diante do que aconteceu"
+  "lock.matchModels": "Nossos prognósticos antes do jogo diante do que aconteceu",
+  "lock.free": "{count} abas gratuitas",
+  "lock.preStyle": "Antes da partida: onde cada equipe ataca, e o que a outra concede"
 }

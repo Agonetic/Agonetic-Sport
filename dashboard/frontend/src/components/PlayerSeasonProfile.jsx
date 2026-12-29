@@ -101,7 +101,7 @@ import {
   localizePeerGroup,
   localizeVegaParts,
 } from "../i18n/details-client.js";
-import PlanGate, { LockMark } from "./PlanGate.jsx";
+import PlanGate, { LockMark, PlanCount } from "./PlanGate.jsx";
 import { useTools } from "../i18n/tools.js";
 import { useAccess } from "../hooks/useAccess.js";
 
@@ -1193,6 +1193,7 @@ export default function PlayerSeasonProfile({
               )}
             </Apart>
           </div>
+          <PlanCount features={tabs.map(([key]) => TAB_FEATURES[key])} />
         </ProfileLayout>
         {rankingKey && (
           <PlayerRankingDialog

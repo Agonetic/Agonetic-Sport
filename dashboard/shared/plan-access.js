@@ -26,6 +26,13 @@ export const FEATURES = {
     // And what is under it: actions, network, players. The summary's three figures are /territory.
     reads: ["/api/matches/*/advanced"],
   },
+  // Before a match: where each side attacks, what the other concedes, their styles. The rest of the read is public.
+  matchStyle: {
+    level: 2,
+    weekly: true,
+    reads: ["/api/matches/*/preview"],
+    query: ["depth"],
+  },
   // The exact scores and the goals expected of a match to come; its three chances are public.
   matchScores: {
     level: 2,

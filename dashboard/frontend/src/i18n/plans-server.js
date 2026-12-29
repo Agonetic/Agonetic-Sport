@@ -25,6 +25,7 @@ export const PLAN_TABLE = {
     impact: "matchAnalysis",
     filters: "matchAnalysis",
     ball: "matchAnalysis",
+    preStyle: "matchStyle",
     gamePlan: "matchPlan",
     absence: "simulator",
     costs: "simulator",
@@ -103,6 +104,7 @@ export const PLAN_PLACES = {
   impact: [MATCH, ANALYSES],
   filters: [MATCH, ANALYSES],
   ball: [MATCH, "match.tab.board"],
+  preStyle: [MATCH, PREVIEW],
   gamePlan: [MATCH, PREVIEW, "match.mx.teamStyle"],
   absence: [MATCH, PREVIEW, ANALYSIS],
   costs: [MATCH, PREVIEW, ANALYSIS],
@@ -234,6 +236,10 @@ const COPY = {
         "Suivre le ballon",
         "Le match rejoué action par action sur le tableau, et chaque but depuis le premier ballon.",
       ],
+      preStyle: [
+        "Style collectif",
+        "Avant le match : où chaque équipe attaque, et ce que l’autre concède",
+      ],
       gamePlan: ["Plan de jeu", "Où attaquer cet adversaire et quoi défendre"],
       absence: [
         "Et si un titulaire probable manquait ?",
@@ -347,7 +353,7 @@ const COPY = {
       ],
       clubStats: [
         "Toutes les statistiques",
-        "Chaque chiffre du club face à son championnat",
+        "Chaque chiffre du club, avec son rang",
       ],
       clubAdvanced: [
         "Stats avancées",
@@ -497,6 +503,10 @@ const COPY = {
         "Follow the ball",
         "The match played again on the board, action by action, and each goal from the first touch.",
       ],
+      preStyle: [
+        "Team style",
+        "Before the match: where each team attacks, and what the other concedes",
+      ],
       gamePlan: [
         "Game plan",
         "Where to attack this opponent and what to defend",
@@ -599,7 +609,7 @@ const COPY = {
       ],
       clubCompare: ["Club comparison", "Two clubs side by side"],
       nations: ["National teams", "Matches, players and world ranking"],
-      clubStats: ["Every stat", "Every number of the club against its league"],
+      clubStats: ["Every stat", "Every number of the club, with its rank"],
       clubAdvanced: [
         "Advanced stats",
         "With and without the ball, set pieces and finishing",
@@ -745,6 +755,10 @@ const COPY = {
         "Seguir el balón",
         "El partido reproducido en el tablero, acción a acción, y cada gol desde el primer toque.",
       ],
+      preStyle: [
+        "Estilo colectivo",
+        "Antes del partido: dónde ataca cada equipo, y qué concede el otro",
+      ],
       gamePlan: ["Plan de juego", "Dónde atacar a este rival y qué defender"],
       absence: [
         "¿Y si faltara un titular probable?",
@@ -852,7 +866,7 @@ const COPY = {
       ],
       clubStats: [
         "Todas las estadísticas",
-        "Cada dato del club frente a su liga",
+        "Cada dato del club, con su puesto",
       ],
       clubAdvanced: [
         "Stats avanzadas",
@@ -1005,6 +1019,10 @@ const COPY = {
         "Dem Ball folgen",
         "Das Spiel auf der Tafel, Aktion für Aktion, und jedes Tor vom ersten Ballkontakt an.",
       ],
+      preStyle: [
+        "Spielstil",
+        "Vor dem Spiel: wo jedes Team angreift, und was das andere zulässt",
+      ],
       gamePlan: [
         "Matchplan",
         "Wo man diesen Gegner angreift und was man verteidigt",
@@ -1107,10 +1125,7 @@ const COPY = {
       ],
       clubCompare: ["Clubvergleich", "Zwei Clubs nebeneinander"],
       nations: ["Nationalteams", "Spiele, Spieler und Weltrangliste"],
-      clubStats: [
-        "Alle Statistiken",
-        "Jede Zahl des Clubs im Vergleich zur Liga",
-      ],
+      clubStats: ["Alle Statistiken", "Jede Zahl des Clubs, mit Rang"],
       clubAdvanced: [
         "Erweiterte Stats",
         "Mit und ohne Ball, Standards und Abschluss",
@@ -1259,6 +1274,10 @@ const COPY = {
         "Seguire la palla",
         "La partita rivista sulla lavagna, azione per azione, e ogni gol dal primo tocco.",
       ],
+      preStyle: [
+        "Stile di squadra",
+        "Prima della partita: dove attacca ogni squadra, e cosa concede l’altra",
+      ],
       gamePlan: [
         "Piano di gioco",
         "Dove attaccare questo avversario e cosa difendere",
@@ -1369,7 +1388,7 @@ const COPY = {
       nations: ["Nazionali", "Partite, giocatori e classifica mondiale"],
       clubStats: [
         "Tutte le statistiche",
-        "Ogni numero del club rispetto al suo campionato",
+        "Ogni numero del club, con la sua posizione",
       ],
       clubAdvanced: [
         "Stats avanzate",
@@ -1525,6 +1544,10 @@ const COPY = {
         "De bal volgen",
         "De wedstrijd opnieuw op het bord, actie voor actie, en elk doelpunt vanaf het eerste balcontact.",
       ],
+      preStyle: [
+        "Speelstijl",
+        "Voor de wedstrijd: waar elk team aanvalt, en wat het andere weggeeft",
+      ],
       gamePlan: [
         "Wedstrijdplan",
         "Waar je deze tegenstander aanvalt en wat je verdedigt",
@@ -1632,7 +1655,7 @@ const COPY = {
       nations: ["Landenteams", "Wedstrijden, spelers en wereldranglijst"],
       clubStats: [
         "Alle statistieken",
-        "Elk cijfer van de club naast de competitie",
+        "Elk cijfer van de club, met zijn plaats",
       ],
       clubAdvanced: [
         "Geavanceerde stats",
@@ -1773,6 +1796,10 @@ const COPY = {
         "Seguir a bola",
         "A partida reproduzida no painel, ação a ação, e cada gol desde o primeiro toque.",
       ],
+      preStyle: [
+        "Estilo coletivo",
+        "Antes da partida: onde cada equipe ataca, e o que a outra concede",
+      ],
       gamePlan: [
         "Plano de jogo",
         "Onde atacar este adversário e o que defender",
@@ -1880,7 +1907,7 @@ const COPY = {
       nations: ["Seleções nacionais", "Partidas, jogadores e ranking mundial"],
       clubStats: [
         "Todas as estatísticas",
-        "Cada número do clube diante do seu campeonato",
+        "Cada número do clube, com sua posição",
       ],
       clubAdvanced: [
         "Stats avançadas",
@@ -2027,6 +2054,10 @@ const COPY = {
         "Следить за мячом",
         "Матч на доске, действие за действием, и каждый гол с первого касания.",
       ],
+      preStyle: [
+        "Стиль команды",
+        "До матча: где атакует каждая команда и что допускает другая",
+      ],
       gamePlan: [
         "План на матч",
         "Где атаковать этого соперника и что защищать",
@@ -2132,7 +2163,7 @@ const COPY = {
       ],
       clubCompare: ["Сравнение клубов", "Два клуба рядом"],
       nations: ["Сборные", "Матчи, игроки и мировой рейтинг"],
-      clubStats: ["Все показатели", "Каждый показатель клуба на фоне его лиги"],
+      clubStats: ["Все показатели", "Каждый показатель клуба с его местом"],
       clubAdvanced: [
         "Продвинутая статистика",
         "С мячом и без мяча, стандарты и завершение",

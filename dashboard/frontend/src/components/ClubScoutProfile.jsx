@@ -107,7 +107,7 @@ import {
   localizeClubPhase,
   localizeReferentialLabel,
 } from "../i18n/details-client.js";
-import PlanGate, { LockMark } from "./PlanGate.jsx";
+import PlanGate, { LockMark, PlanCount } from "./PlanGate.jsx";
 import { useAccess } from "../hooks/useAccess.js";
 import { useDrawnView } from "../hooks/useDrawnView.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
@@ -515,6 +515,7 @@ function Profile({ dossier: baseDossier, first, seen, state, backHref }) {
             </PlanGate>
           )}
         </div>
+        <PlanCount features={TAB_KEYS.map(([key]) => TAB_LOCKS[key])} />
       </div>
       {ranked && !ranked.first && (
         <ClubRankingDialog

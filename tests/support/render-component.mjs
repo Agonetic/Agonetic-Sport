@@ -117,7 +117,7 @@ export function resolvePlanStub(name) {
       MatchOfPage: { Provider: children },
     };
   if (/(^|\/)PlanGate\.jsx$/.test(name))
-    return { __esModule: true, default: children, LockMark: nothing, PlanLock: nothing, PlanPill: children, PlanRow: nothing, PlansLink: children, ExportButton: nothing };
+    return { __esModule: true, default: children, LockMark: nothing, PlanCount: nothing, PlanLock: nothing, PlanPill: children, PlanRow: nothing, PlansLink: children, ExportButton: nothing };
   return null;
 }
 

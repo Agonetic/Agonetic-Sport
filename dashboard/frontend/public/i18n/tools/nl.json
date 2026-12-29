@@ -497,10 +497,12 @@
   "lock.atlas": "Alle clubs geplaatst volgens hun speelwijze",
   "lock.trends": "Het niveau per wedstrijd, en wat er echt is veranderd",
   "lock.clubAdvanced": "Met en zonder bal, standaardsituaties en afwerking",
-  "lock.clubStats": "Elk cijfer van de club naast de competitie",
+  "lock.clubStats": "Elk cijfer van de club, met zijn plaats",
   "lock.chances": "Verwachte goals (xG) per zone, de verdiende uitslag en elk schot om na te spelen",
   "lock.turns": "Wat elk doelpunt aan de winstkansen veranderde",
   "lock.zones": "Waar elk team speelde",
   "lock.bench": "De beste keuze op elke minuut, afhankelijk van de stand",
-  "lock.matchModels": "Onze voorspellingen vooraf naast wat er gebeurde"
+  "lock.matchModels": "Onze voorspellingen vooraf naast wat er gebeurde",
+  "lock.free": "{count} gratis tabs",
+  "lock.preStyle": "Voor de wedstrijd: waar elk team aanvalt, en wat het andere weggeeft"
 }

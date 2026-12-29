@@ -24,6 +24,13 @@ export const publicForecast = (answer) =>
       }
     : answer;
 
+/** What is known before a match (/api/matches/{id}/preview) without its styles: the reserved parts the API names. */
+export const publicInsights = (insights) => {
+  if (!insights) return insights;
+  const { matchup: _, style: __, similarSides: ___, ...open } = insights;
+  return open;
+};
+
 const likeliest = (places) => {
   const best = Math.max(0, ...(places || []));
   return best > 0 ? places.indexOf(best) + 1 : null;

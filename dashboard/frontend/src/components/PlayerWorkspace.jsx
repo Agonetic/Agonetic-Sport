@@ -66,7 +66,7 @@ export default function PlayerWorkspace({
       <LockMark key="lock" feature="replacements" />,
     ],
     ["compare", t("research.compare")],
-    ["transfer", t("nav.transfer")],
+    ["transfer", t("nav.transfer"), <LockMark key="lock" feature="transfer" />],
     ...(hasSaved ? [] : [["lists", t("players.myLists")]]),
   ];
   const f = useFootballData();

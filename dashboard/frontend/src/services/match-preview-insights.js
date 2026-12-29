@@ -5,7 +5,9 @@
  * when unavailable) and exposes pure computation helpers shared by MatchPreview, MatchupTactique,
  * MatchKeyPlayers, and MatchStyleSection.
  */
-import { json, useResource } from "./resources.js";
+import { json } from "./resources.js";
+import { useHalves } from "../hooks/useHalves.js";
+import { publicInsights } from "./public-half.js";
 import { clubSquad } from "./club-analysis.js";
 import { formMatches, SEASON_MINUTES } from "./match-preview.js";
 import { isNumber } from "./format.js";
@@ -32,12 +34,18 @@ const ROW_WEIGHTS = [0.5, 0.3, 0.2];
 /** Fetch /api/matches/{id}/preview; returns { loading, value } where value degrades to null on error/404. */
 export function useMatchPreviewInsights(matchId, enabled = true) {
   const on = Boolean(enabled && matchId);
-  const resource = useResource(
-    "preview-insights:" + (matchId || "none"),
-    () =>
-      json(`/api/matches/${encodeURIComponent(matchId)}/preview`)
-        .then((body) => body?.data ?? null)
-        .catch(() => null),
+  const resource = useHalves(
+    "matchStyle",
+    (depth) => [
+      `preview-insights:${matchId || "none"}${depth && ":" + depth}`,
+      () =>
+        json(
+          `/api/matches/${encodeURIComponent(matchId)}/preview${depth && `?depth=${depth}`}`,
+        )
+          .then((body) => body?.data ?? null)
+          .catch(() => null),
+    ],
+    publicInsights,
     on,
   );
   if (!on) return { loading: false, value: null };

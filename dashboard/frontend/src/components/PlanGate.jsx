@@ -15,6 +15,7 @@ import { useTools } from "../i18n/tools.js";
 import { signInHref } from "../services/account-links.js";
 import { openWeeklyMatch, refreshLevel } from "../services/account-state.js";
 import {
+  accessTo,
   keepLockedPage,
   paywallMode,
   PLANS_PATH,
@@ -74,6 +75,37 @@ export function LockMark({ feature }) {
       <LockIcon />
       <span className="sr-only">{t("account.plan.only", { plan })}</span>
     </span>
+  );
+}
+
+/**
+ * The end of a page: how many of its tabs are free, and how many each plan opens, for who lacks some of them. `features`:
+ * one entry per tab, the feature that locks it, or nothing.
+ */
+export function PlanCount({ features }) {
+  const { t } = useI18n();
+  const { tl } = useTools();
+  const level = useLevel();
+  const match = useContext(MatchOfPage);
+  const weekly = useWeekly()?.match;
+  const paid = features.filter(Boolean);
+  if (paid.every((f) => accessTo(f, level, { match, weekly }) !== "locked"))
+    return null;
+  const plans = ["plus", "pro"]
+    .map((plan) => [plan, paid.filter((f) => planOf(f) === plan).length])
+    .filter(([, count]) => count);
+  return (
+    <p className={s.count} data-plan-count="">
+      <span>
+        {[
+          tl("lock.free", { count: features.length - paid.length }),
+          ...plans.map(
+            ([plan, count]) => `${count} ${t(`account.plan.${plan}`)}`,
+          ),
+        ].join(" · ")}
+      </span>
+      <PlansLink plan={plans[0][0]}>{t("account.plan.see")}</PlansLink>
+    </p>
   );
 }
 

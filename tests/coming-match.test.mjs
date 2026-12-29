@@ -61,13 +61,14 @@ const refused = () => Promise.reject(new Error("Données indisponibles (HTTP 503
 async function hooks(answer) {
   const loaders = {};
   const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json: answer, useResource: (key, loader, enabled = true) => (enabled && (loaders[key] = loader), { loading: enabled }) } };
+  stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", { react: stubs.react, "../services/resources.js": stubs["./resources.js"] });
   const from = async (file, ...others) => {
     const own = { ...stubs };
     for (const name of others) own[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
     return compile(`services/${file}`, own);
   };
   (await from("forecasts.js", "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js")).useMatchForecast(MATCH.id);
-  (await from("match-preview-insights.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
+  (await from("match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js")).useMatchPreviewInsights(MATCH.id);
   return { loaders, from };
 }
 

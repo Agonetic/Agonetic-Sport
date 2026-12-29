@@ -1,0 +1,40 @@
+// The line that says how many blocks of a page are free and how many each plan opens (docs/COMPTES_SITE.md section 16, P13).
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as plans from "../dashboard/frontend/src/services/plan-access.js";
+import { compile, defaultI18nStub, React, renderToStaticMarkup } from "./support/render-component.mjs";
+
+globalThis.React = React;
+const text = (key, vars) => (vars?.count === undefined ? key : `${vars.count} ${key}`);
+
+async function count(features, { level, match = null, weekly = null }) {
+  const { PlanCount } = await compile("components/PlanGate.jsx", {
+    "next/link": { __esModule: true, default: (props) => React.createElement("a", props) },
+    "../../../shared/plan-access.js": await import("../dashboard/shared/plan-access.js"),
+    "../hooks/useAccess.js": {
+      MatchOfPage: React.createContext(match), useAccess: () => "open", useDepth: () => ({}), useLevel: () => level,
+      useWeekly: () => (weekly ? { match: weekly } : null), usePlayedPlan: () => null,
+    },
+    "../i18n/I18nProvider.jsx": defaultI18nStub,
+    "../i18n/tools.js": { useTools: () => ({ ready: true, tl: text }) },
+    "../services/account-links.js": { signInHref: () => "/connexion" },
+    "../services/account-state.js": { openWeeklyMatch: () => {}, refreshLevel: () => {} },
+    "../services/plan-access.js": plans,
+    "../services/reserved-analysis.js": { askAnalysis: () => {} },
+    "../services/resources.js": { download: () => {} },
+    "./UI.jsx": { Missing: () => null, Skeleton: () => null },
+  });
+  return renderToStaticMarkup(React.createElement(PlanCount, { features })).replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+}
+
+test("P13 a page says what it gives free and what each plan adds, and stops once all is open", async () => {
+  const page = [null, undefined, "playerStats", "playerDepth", "fit"];
+  assert.match(await count(page, { level: 0 }), /^\|2 lock\.free · 2 [^·]*[Pp]lus · 1 [^·]*[Pp]ro\|/);
+  // A subscriber of Plus still has Pro to open; Pro has nothing left to be told.
+  assert.notEqual(await count(page, { level: 2 }), "");
+  assert.equal(await count(page, { level: 3 }), "");
+  assert.equal(await count(page, { level: null }), "");
+  // The page of the match a free account opened this week has nothing locked.
+  assert.equal(await count([null, "matchAnalysis"], { level: 1, match: "m_a", weekly: "m_a" }), "");
+  assert.notEqual(await count([null, "matchAnalysis"], { level: 1, match: "m_a", weekly: "m_b" }), "");
+});

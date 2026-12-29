@@ -1616,7 +1616,14 @@ export default function MatchPreview({ match }) {
                   <Skeleton label={td("match.preview.loading")} lines={8} />
                 }
               >
-                <Bench key={match.id} match={match} live={live} />
+                <PlanGate
+                  feature="matchAnalysis"
+                  title={td("match.bench")}
+                  says="bench"
+                  lines={8}
+                >
+                  <Bench key={match.id} match={match} live={live} />
+                </PlanGate>
               </React.Suspense>
             </div>
           )}
@@ -1652,27 +1659,39 @@ export default function MatchPreview({ match }) {
               data-preview-section="style"
               hidden={current !== "style"}
             >
-              <OppositionCard
-                key={match.id}
-                home={clubs.home}
-                away={clubs.away}
-                season={clubs.value.season}
-                appearances={clubs.value.data.appearances}
-                available={playerRows.filter((row) => !row.absent)}
-              />
-              {insights?.matchup && (
-                <MatchupTactique match={match} matchup={insights.matchup} />
-              )}
-              <Pair>
-                <StyleAndFaceCard
-                  match={match}
-                  clubs={clubs}
-                  style={insights?.style}
+              <PlanGate
+                feature="matchStyle"
+                title={td("match.mx.teamStyle")}
+                says="preStyle"
+                art="network"
+                parts={[
+                  td("match.preview.matchupTitle"),
+                  td("opposition.title"),
+                  td("opposition.plan"),
+                ]}
+              >
+                <OppositionCard
+                  key={match.id}
+                  home={clubs.home}
+                  away={clubs.away}
+                  season={clubs.value.season}
+                  appearances={clubs.value.data.appearances}
+                  available={playerRows.filter((row) => !row.absent)}
                 />
-                {similar && (
-                  <SimilarSidesCard match={match} similarSides={similar} />
+                {insights?.matchup && (
+                  <MatchupTactique match={match} matchup={insights.matchup} />
                 )}
-              </Pair>
+                <Pair>
+                  <StyleAndFaceCard
+                    match={match}
+                    clubs={clubs}
+                    style={insights?.style}
+                  />
+                  {similar && (
+                    <SimilarSidesCard match={match} similarSides={similar} />
+                  )}
+                </Pair>
+              </PlanGate>
             </div>
           )}
           {current === "history" && (

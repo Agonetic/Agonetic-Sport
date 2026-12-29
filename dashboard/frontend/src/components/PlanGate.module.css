@@ -1,9 +1,9 @@
 /* The locked block (PlanGate.jsx): a night card in both themes, as the account screens, its drawing on the right. */
 .card {
   --lock-ground: var(--vega-night);
+  container-type: inline-size;
   position: relative;
-  display: flex;
-  align-items: flex-end;
+  display: grid;
   min-width: 0;
   min-height: 236px;
   overflow: hidden;
@@ -41,9 +41,11 @@
 .heart {
   fill: currentColor;
 }
+/* At the foot of the card, also where a row of cards lays its children out as columns. */
 .copy {
   position: relative;
   display: grid;
+  margin-top: auto;
   justify-items: start;
   gap: 12px;
   min-width: 0;
@@ -214,6 +216,26 @@
   outline: 2px solid var(--vega-ivory);
   outline-offset: 2px;
 }
+.count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin: 40px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+}
+.count a {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.count a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .row {
   display: flex;
   align-items: center;
@@ -240,10 +262,8 @@
   color: var(--pill-quiet-ink);
 }
 
-@media (max-width: 640px) {
-  .card {
-    min-height: 310px;
-  }
+/* A narrow card, on a phone or beside another block: the drawing above the text, however long. */
+@container (max-width: 640px) {
   .art {
     inset: 0 0 auto;
     width: 100%;
@@ -251,9 +271,13 @@
     -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent 96%);
     mask-image: linear-gradient(to bottom, #000 40%, transparent 96%);
   }
-  /* The drawing stays above the text, however long. */
   .copy {
     padding: 128px 20px 20px;
+  }
+}
+@media (max-width: 640px) {
+  .card {
+    min-height: 310px;
   }
   .card .copy h3 {
     font-size: 25px;

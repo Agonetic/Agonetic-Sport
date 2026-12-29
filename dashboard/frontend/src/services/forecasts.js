@@ -4,7 +4,7 @@
  */
 import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
-import { useDepth } from "../hooks/useAccess.js";
+import { useHalves } from "../hooks/useHalves.js";
 import { publicForecast, publicProjection } from "./public-half.js";
 import { seasonLabel } from "../model.js";
 import {
@@ -16,7 +16,7 @@ import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
 import { forecastKey, winProbabilityKey } from "./match-page-reads.js";
 import { effectiveLiveMinute, liveRunning } from "./match-live.js";
-import { useEffect, useMemo, useReducer } from "react";
+import { useEffect, useReducer } from "react";
 
 const none = (error) =>
   error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
@@ -44,21 +44,6 @@ export function seasonProjectionResource(competitionId, season, depth = "") {
         ? json(depth ? `${url}&depth=${depth}` : url).catch(none)
         : Promise.resolve(null),
   ];
-}
-
-/**
- * An answer in two halves: the public one, then the whole of it once the plan opens `feature`. The first stays on screen
- * while the second comes, and in its place when it fails.
- */
-function useHalves(feature, resource, half, enabled) {
-  const { open, depth } = useDepth(feature);
-  const plain = useResource(...resource(""), enabled);
-  const whole = useResource(...resource(depth || "full"), enabled && !!depth);
-  const value = depth && whole.value ? whole.value : plain.value;
-  return {
-    ...plain,
-    value: useMemo(() => (open ? value : half(value)), [open, value, half]),
-  };
 }
 
 /** A league's projection, or null without one (a season over, a cup, a league too small). */

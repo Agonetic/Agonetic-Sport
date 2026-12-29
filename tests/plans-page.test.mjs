@@ -43,6 +43,7 @@ const TITLES = {
   atlas: "club.style.mapTitle",
   season: "league.finalPlace",
   exact: "match.preview.exactScoreTab",
+  preStyle: "match.mx.teamStyle",
   matchModels: "match.vx.models",
   percentiles: "player.radar.percentiles",
   advanced: "player.tab.advanced",

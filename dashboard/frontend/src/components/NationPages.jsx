@@ -234,6 +234,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
           .filter((n) => n.ranking)
           .map((n) => ({ ...n, elo: n.ranking.elo }))}
         scope={[scope, query, f.season].join("|")}
+        canReveal={scope === "ranked" && !query}
         empty={emptyMessage}
         count={countLabel}
         reveal={() => {
@@ -251,7 +252,7 @@ function resultGap(item) {
     : null;
 }
 
-function NationBoard({ rows, all, scope, count, empty, reveal }) {
+function NationBoard({ rows, all, scope, count, empty, reveal, canReveal }) {
   const { t, td, lang, details } = useI18n();
   const labels = useBoardLabels();
   const f = useFootballData();
@@ -277,7 +278,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
     );
   });
   const preferred =
-    ordered.find((n) => n.id === target) ||
+    (canReveal && ordered.find((n) => n.id === target)) ||
     (sort === "elo" &&
       direction === -1 &&
       ordered.slice(0, size).find((n) => n.name === "France"));

@@ -10,7 +10,7 @@ Ce dépôt contient **le frontend du dashboard et le backend qui l'alimente** : 
 
 | Dépôt | Rôle |
 | --- | --- |
-| [Agonetic-Sport](https://github.com/Agonetic/Vega-Sport) — ce dépôt | Application : frontend du dashboard, collecte, calculs, base, API et infrastructure |
+| [Agonetic-Sport](https://github.com/Agonetic/Agonetic-Sport) — ce dépôt | Application : frontend du dashboard, collecte, calculs, base, API et infrastructure |
 | [Agonetic-Research](https://github.com/Agonetic/Agonetic-Research) | Recherche : articles, méthodes, algorithmes, jeux de données et expériences reproductibles |
 | [Agonetic-Business](https://github.com/Agonetic/Agonetic-Business) | Site de présentation d’Agonetic, de ses activités et de ses méthodes ; liens vers l'application |
 | [Agonetic-Status](https://github.com/Agonetic/Agonetic-Status) | Dashboard opérationnel : collecte, file de tâches, calculs et qualité des données du backend de Sport |

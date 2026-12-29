@@ -57,7 +57,7 @@ aws cloudformation deploy --profile agonetic --region us-east-2 --stack-name veg
 ```
 
 ```sh
-gh api -X PUT repos/Agonetic/Vega-Sport/environments/v2-production
+gh api -X PUT repos/Agonetic/Agonetic-Sport/environments/v2-production
 ```
 
 `deploy-roles.yaml` creates `vega-v2-deploy` (assumable only by the **Deploy** workflow of this repository, in the `v2-production` environment, through the existing GitHub OIDC provider), `vega-v2-cloudformation` (the service role CloudFormation uses, limited to the `vega-v2-*` resources) and `vega-v2-workload-boundary`, the permissions boundary of every role the stacks create (below, The workload boundary). Both trusts name the workflow: after renaming a workflow, deploy this stack again before the workflow runs.

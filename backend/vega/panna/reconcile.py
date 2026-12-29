@@ -16,13 +16,13 @@ from psycopg import sql
 
 from .. import match_reports
 from ..seasons import SPRINTS
-from ..sources import alias_seed, normalize
-from .identity_guard import guarded_repair
+from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
 from ..sources.identity import NATION_SPELLINGS, club_parts
 from ..store import dirty_scope_order
 from .catalog import COMPETITIONS, competition_meta, parse_date, resolve_season_id, safe_smallint, safe_str
 from .halves import seat_events, uncredit_own_goals
+from .identity_guard import guarded_repair
 
 # Bidirectional normalized alias lookup built from the unified legacy seed (`data/team_aliases_seed.json`).
 # At runtime, `core.entity_names` (including `kind='historical'` and `kind='alias'`) is also loaded from DB
@@ -1370,8 +1370,8 @@ def reconcile_teams(
             if allow_rename and old_name and old_name != canonical_name:
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                       VALUES ('team', %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                    (chosen, old_name, old_name),
+                       VALUES ('team', %s, %s, %s, 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
+                    (chosen, old_name, team_name_key(old_name)),
                 )
                 conn.execute(
                     "UPDATE core.teams SET name=%s, updated_at=now() WHERE id=%s",
@@ -1380,8 +1380,8 @@ def reconcile_teams(
                 vega_teams[chosen]["name"] = canonical_name
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                (chosen, canonical_name, canonical_name),
+                   VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                (chosen, canonical_name, team_name_key(canonical_name)),
             )
 
     # Precompute traits & competition priority for every unlinked Opta team (PN-42)
@@ -1563,8 +1563,8 @@ def reconcile_teams(
                 # Zero Stage 0 renames: preserve core.teams.name; record Opta spelling in entity_names only on confirmed claim!
                 conn.execute(
                     """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                       VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                    (prop.vega_tid, cname, cname),
+                       VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                    (prop.vega_tid, cname, team_name_key(cname)),
                 )
             elif claim.reason in ("ownership_discrepancy", "retired_key_conflict", "entity_already_has_provider"):
                 stats["ambiguous"] += 1
@@ -11585,8 +11585,8 @@ def _repair_duplicate_entities_impl(
                     elif old_canon_name and dup_name and old_canon_name != dup_name:
                         cur.execute(
                             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                               VALUES ('team', %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                            (canon_tid, old_canon_name, old_canon_name),
+                               VALUES ('team', %s, %s, %s, 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
+                            (canon_tid, old_canon_name, team_name_key(old_canon_name)),
                         )
 
                     # Restore/promote real Opta name on canon_tid and enrich NULL metadata (preserve crest!)
@@ -11602,8 +11602,8 @@ def _repair_duplicate_entities_impl(
                     if dup_name:
                         cur.execute(
                             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                               VALUES ('team', %s, %s, lower(%s), 'official', 'opta') ON CONFLICT DO NOTHING""",
-                            (canon_tid, dup_name, dup_name),
+                               VALUES ('team', %s, %s, %s, 'official', 'opta') ON CONFLICT DO NOTHING""",
+                            (canon_tid, dup_name, team_name_key(dup_name)),
                         )
 
                     # Move provider_ids (preserving historical is_current=false keys!) & entity_names

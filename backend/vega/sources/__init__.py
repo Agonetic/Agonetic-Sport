@@ -43,6 +43,11 @@ def normalize(name):
     return re.sub(r"[^a-z0-9]", "", fold(name))
 
 
+def team_name_key(name):
+    """Match manual team aliases, including names with no Latin letters."""
+    return normalize(name) or (name or "").strip().lower()
+
+
 def adapters():
     from . import cups, curated, fifa, footballdata, honours, odds, open_matchday, sportscore, tm_history, uefa, wikidata, worldcup
 

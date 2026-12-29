@@ -1,7 +1,10 @@
 import { z } from "zod";
+import { mayPlayAhead, playsAhead } from "../../../../dashboard/frontend/src/services/club-season.js";
+import { finishedAppearances } from "../../../../dashboard/frontend/src/services/season-player.js";
+import { actorSeason } from "./population.mjs";
 import { ReadRefusal } from "./api.mjs";
-import { competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
-import { clean, pages, round, ROWS_MAX, sum } from "./shape.mjs";
+import { clubSeasonOf, competitionOf, seasonOf, ToolRefusal } from "./scope.mjs";
+import { clean, pages, round, sum } from "./shape.mjs";
 import { competition, limit, page, playerId, season } from "./inputs.mjs";
 
 /** An answer that may not exist (a player without a level, a match without grades): null. */
@@ -50,48 +53,64 @@ export const fiche_joueur = {
   description:
     "Identité d'un joueur, ses chiffres de la saison au total et par compétition (buts, passes décisives, xG, minutes, note Agonetic sur 100), ses cinq derniers matchs et son Score Agonetic avec ses rangs.",
   input: z.strictObject({ joueur: playerId, saison: season }),
-  async run({ joueur, saison }, { read, catalogue }) {
+  async run({ joueur, saison }, { read, catalogue, today }) {
     const known = await catalogue(read);
-    const { label } = seasonOf(known, saison);
-    const [profile, held, levels] = await Promise.all([
-      read(`/api/players/${joueur}`),
-      // The read gives 25 matches unless asked for more, and the totals are added up here: the whole season in one page.
-      optional(read("/api/read/player", { player: joueur, season: label, leagues: "all", detail: "summary", page: 1, limit: 100 })),
-      optional(read("/api/rankings/level/player", { player: joueur, season: label })),
-    ]);
+    let { label } = seasonOf(known, saison);
+    const seasonData = (season) => optional(actorSeason(read, "player", { player: joueur, season }));
+    const [profile, current] = await Promise.all([read(`/api/players/${joueur}`), seasonData(label)]);
+    let data = current;
+    // Calendar-year players switch when the club page does, unless the reader explicitly chose a season.
+    if (!saison && mayPlayAhead(known, current?.appearances, Date.parse(today))) {
+      const next = await seasonData(known.clubsAhead.season);
+      if (playsAhead(known, current?.appearances, next?.appearances)) {
+        data = next;
+        label = known.clubsAhead.season;
+      }
+    }
+    const levels = await optional(read("/api/rankings/level/player", { player: joueur, season: label }));
     // The market value, the contract and the foot may be Transfermarkt's: they never leave this function.
     const p = profile.data;
-    const rows = held?.data?.appearances ?? [];
-    const matches = new Map((held?.data?.matches ?? []).map((m) => [m.id, m]));
-    const latest = [...rows].filter((a) => a.minutes > 0).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const rows = finishedAppearances(data);
+    const matches = new Map((data?.matches ?? []).map((m) => [m.id, m]));
+    const fixtures = new Map((data?.fixtures ?? []).map((f) => [f.id, f]));
+    const live = (data?.appearances ?? []).filter((a) =>
+      (matches.get(a.matchId)?.status ?? fixtures.get(a.matchId)?.status) === "in_play" && a.minutes > 0);
+    const latest = rows.filter((a) => a.minutes > 0).sort((a, b) => String(b.date).localeCompare(String(a.date)));
     const leagues = [...new Set(rows.map((a) => a.league))];
+    const byTeam = Map.groupBy(latest, (a) => a.teamId ?? a.team);
     const level = levels?.player;
+    const line = (a, statut) => {
+      const m = matches.get(a.matchId);
+      return clean({
+        match: a.matchId,
+        date: a.date,
+        statut,
+        rencontre: m && `${m.home.name} ${m.home.score}-${m.away.score} ${m.away.name}`,
+        minutes: a.minutes,
+        buts: a.goals,
+        passes_decisives: a.assists,
+        note_agonetic: round(a.grade, 1),
+        page: pages.match(a.matchId),
+      });
+    };
     return clean({
       id: p.id,
       nom: p.name,
       saison: label,
-      club: latest[0]?.team,
+      club: latest.find((a) => !a.teamIsNational)?.team,
+      selection: latest.find((a) => a.teamIsNational)?.team,
       poste: level?.position,
       naissance: p.birth_date?.slice(0, 10),
       taille_cm: p.height_cm,
       saison_total: rows.length ? totalsOf(rows) : null,
       par_competition: leagues.length > 1 ? leagues.map((league) => ({ competition: league, ...totalsOf(rows.filter((a) => a.league === league)) })) : [],
-      derniers_matchs: latest.slice(0, 5).map((a) => {
-        const m = matches.get(a.matchId);
-        return clean({
-          match: a.matchId,
-          date: a.date,
-          rencontre: m && `${m.home.name} ${m.home.score}-${m.away.score} ${m.away.name}`,
-          minutes: a.minutes,
-          buts: a.goals,
-          passes_decisives: a.assists,
-          note_agonetic: round(a.grade, 1),
-          page: pages.match(a.matchId),
-        });
-      }),
+      par_equipe: byTeam.size > 1 ? [...byTeam.values()].map((group) =>
+        clean({ equipe: group[0].team, id: group[0].teamId, type: group[0].teamIsNational ? "sélection" : "club", ...totalsOf(group) })) : [],
+      derniers_matchs: latest.slice(0, 5).map((a) => line(a)),
+      en_cours: live.map((a) => line(a, "en cours")),
       score_agonetic: level && clean({ score: level.score, rang_mondial: level.rank, rang_au_poste: level.positionRank, joueurs_au_poste: level.positionCount, provisoire: reasonOf(level) }),
-      remarque: rows.length ? null : `Aucun match de ce joueur en ${label} chez Agonetic.`,
-      page: pages.player(p.id, saison && label !== known.defaultSeason ? label : null),
+      remarque: rows.length || live.length ? null : `Aucun match terminé de ce joueur en ${label} chez Agonetic.`,
+      page: pages.player(p.id, saison || label !== known.defaultSeason ? label : null),
     });
   },
 };
@@ -146,16 +165,19 @@ export const meilleurs_joueurs = {
   async run({ statistique, competitions = [], saison, poste, club, base = "total", minutes_minimum = 0, ordre = "decroissant", limite = 10, page: number = 1 }, { read, catalogue }) {
     const known = await catalogue(read);
     const chosen = competitions.map((text) => competitionOf(known, text));
-    const { label } = seasonOf(known, saison, chosen.length === 1 ? chosen[0] : null);
+    const { label } = clubSeasonOf(known, club, saison, chosen.length === 1 ? chosen[0] : null);
     const leagues = chosen.length ? chosen.map((c) => c.id).sort().join(",") : "all";
     const scope = { saison: label, competitions: chosen.map((c) => c.name) };
     if (statistique === "forme") {
-      if (poste || club) throw new ToolRefusal("La forme se lit par compétition et par saison, sans filtre de poste ni de club.");
+      if (poste || club || number !== 1 || minutes_minimum !== 0 || ordre !== "decroissant" || base !== "total")
+        throw new ToolRefusal("La forme accepte la saison, les compétitions et la limite. Elle ne propose ni page suivante ni autre filtre.");
       const { data } = await read("/api/player-form", { season: label, leagues, limit: limite });
-      const line = (r) => clean({ id: r.id, nom: r.name, club: r.team?.name, poste: r.position, note_5_derniers: r.grade_last, note_5_precedents: r.grade_before, ecart: r.delta, page: pages.player(r.id) });
+      const line = (r) => clean({ id: r.id, nom: r.name, club: r.team?.name, poste: r.position, note_5_derniers: r.grade_last, note_5_precedents: r.grade_before, ecart: r.delta, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) });
       return clean({ ...scope, note_au: data.as_of, en_hausse: data.up.slice(0, limite).map(line), en_baisse: data.down.slice(0, limite).map(line) });
     }
     const key = METRICS[statistique];
+    const ranking = key === "finishingDelta" ? (ordre === "croissant" ? "wasteful" : "clinical")
+      : ordre === "decroissant" && ["goals", "assists", "grade"].includes(key) ? key : null;
     const { data, pagination } = await read("/api/read/players", {
       season: label,
       leagues,
@@ -163,7 +185,9 @@ export const meilleurs_joueurs = {
       sort: key,
       direction: ordre === "croissant" ? "asc" : "desc",
       pos: poste && LINES[poste],
-      teams: club,
+      playedFor: club,
+      ranking,
+      measured: ranking ? null : 1,
       minTotalMinutes: minutes_minimum || null,
       page: number,
       limit: limite,
@@ -174,8 +198,8 @@ export const meilleurs_joueurs = {
       base: ["precision_passes", "note_agonetic"].includes(statistique) ? null : base,
       minutes_minimum: minutes_minimum || null,
       joueurs_retenus: pagination?.total,
-      joueurs: data.players.slice(0, ROWS_MAX).map((r, i) =>
-        clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pages.player(r.id) }),
+      joueurs: data.players.slice(0, limite).map((r, i) =>
+        clean({ rang: (number - 1) * limite + i + 1, id: r.id, nom: r.name, club: r.team, poste: r.position, [statistique]: round(r[key], 2), matchs: r.matches, minutes: r.profile?.minutes, page: pages.player(r.id, saison || label !== known.defaultSeason ? label : null) }),
       ),
     });
   },

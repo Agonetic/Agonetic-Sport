@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { nationalTeamLabel } from "../../../../dashboard/frontend/src/services/national-flags.js";
+import { actorSeason, byKickoff } from "./population.mjs";
 import { optional } from "./players.mjs";
 import { clubSeasonOf, competitionOf, editionOf, nationOf, seasonOf, ToolRefusal } from "./scope.mjs";
 import { clean, fixtureOf, nationMatchOf, pages, recordOf, round, ROWS_MAX } from "./shape.mjs";
@@ -19,13 +20,13 @@ export const fiche_club = {
   async run({ club, saison }, { read, catalogue }) {
     const known = await catalogue(read);
     const { label } = clubSeasonOf(known, club, saison);
-    const { data } = await read("/api/read/club", { team: club, season: label, leagues: "all", detail: "summary", page: 1, limit: 100 });
+    const data = await actorSeason(read, "club", { team: club, season: label });
     const name = data.teams.find((t) => t.id === club)?.name ?? data.fixtures.map((f) => [f.home_team, f.away_team].find((t) => t.id === club)?.name)[0];
     if (!name) throw new ToolRefusal(`Aucun match de ce club en ${label} chez Agonetic.`);
     const own = (m) => (m.home.id === club ? m.home : m.away);
     const other = (m) => (m.home.id === club ? m.away : m.home);
-    const played = data.fixtures.filter((f) => f.status === "finished").sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    const coming = data.fixtures.filter((f) => f.status === "not_started" && f.date).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const played = data.fixtures.filter((f) => f.status === "finished").sort(byKickoff("desc"));
+    const coming = data.fixtures.filter((f) => f.status === "not_started" && f.date).sort(byKickoff("asc"));
     const side = (f) => (f.home_team.id === club ? [f.score_home, f.score_away] : [f.score_away, f.score_home]);
     const measured = data.matches.filter((m) => m.status === "finished");
     // The power ranking of clubs is read beside their league's: the whole ranking stops at 200.

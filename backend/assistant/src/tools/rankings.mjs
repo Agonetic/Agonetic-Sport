@@ -61,7 +61,7 @@ export const classement_agonetic = {
       classement: "Classement mondial des sélections",
       saison: label,
       selections_classees: ranked.length,
-      lignes: ranked.slice(first, first + limite).map((n) => clean({ rang: n.ranking.rank, id: n.id, nom: nationalTeamLabel(n.name), elo: round(n.ranking.elo, 0), evolution_elo: round(n.ranking.eloChange, 1), page: pages.nation(n.id) })),
+      lignes: ranked.slice(first, first + limite).map((n) => clean({ rang: n.ranking.rank, id: n.id, nom: nationalTeamLabel(n.name), elo: round(n.ranking.elo, 0), evolution_elo: round(n.ranking.eloChange, 1), page: pages.nation(n.id, saison && label) })),
     });
   },
 };

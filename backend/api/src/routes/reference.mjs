@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { playedInGroups, groupTables } from "../group-tables.mjs";
 import { SPLIT_LEAGUES, splitTables } from "../split-tables.mjs";
+import { checkedGoals, historicalTable } from "../standings-history.mjs";
 
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   // Accept canonical seasons and bounded native edition labels matching api.standing_rows / api.matchday_rounds while rejecting truncated years like "2025-26" (GH #417 R1).
@@ -52,20 +53,21 @@ async function seasonMatches(read, competition, season) {
        WHERE e.league_id=$1 AND e.finished_count>0 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
        ORDER BY e.season DESC LIMIT 1)
      SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_name,f.home_image_url,f.score_home,
-       f.away_team_id,f.away_name,f.away_image_url,f.score_away
+       f.away_team_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
      FROM edition e JOIN api.fixtures f ON f.season_id=(SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id)
        AND f.competition_season_id=e.competition_season_id
      WHERE f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`,
     [competition, season ?? null],
   );
   const side = (r, at) => ({ id: r[`${at}_team_id`], name: r[`${at}_name`], imageUrl: r[`${at}_image_url`], score: r[`score_${at}`] == null ? null : Number(r[`score_${at}`]) });
-  return { label: played[0], matches: played.map((r) => ({ id: r.id, day: r.day, status: r.status, home: side(r, "home"), away: side(r, "away") })) };
+  return { label: played[0], matches: played.map((r) => ({ id: r.id, day: r.day, status: r.status, round: r.round_name,
+    playoff: r.has_playoff, home: side(r, "home"), away: side(r, "away") })) };
 }
 
 /** The tables of a league that splits (split-tables.mjs). */
 async function splitBody(read, competition, season) {
   const { label, matches } = await seasonMatches(read, competition, season);
-  const tables = splitTables(competition, matches, new Date().toISOString().slice(0, 10));
+  const tables = splitTables(competition, matches, new Date().toISOString().slice(0, 10), label?.season);
   if (!tables) missing();
   // `format`: worked out phase by phase, so the site shows it as it is.
   return { competition: label.league_name, season: season ?? label.native_label ?? label.season, source: "Vega", format: "split", fetchedAt: null, tables };
@@ -132,10 +134,25 @@ export async function standingsBody(read, competition, season) {
     fetchedAt: fetched.at(-1) ?? null,
     tables: [...tables.values()],
   };
-  // The base's own list of a season played in groups: one table a group, when the calendar holds every match (group-tables.mjs).
-  if (body.source !== SOURCE_NAMES.vega || !playedInGroups(competition, rows[0].season)) return body;
-  const grouped = groupTables(competition, rows[0].season, (await seasonMatches(read, competition, rows[0].season)).matches, new Set(rows.map((r) => r.id)));
-  return grouped ? { ...body, format: "split", tables: grouped } : body;
+  const edition = rows[0].season;
+  let calendar;
+  const fixtures = () => calendar ??= seasonMatches(read, competition, edition).then((s) => s.matches);
+  if (body.source !== SOURCE_NAMES.vega) {
+    body.tables = await checkedGoals(body.tables, fixtures);
+    if (!body.tables.length) missing();
+    return body;
+  }
+  if (rows[0].is_current) return body;
+  if (playedInGroups(competition, edition)) {
+    const grouped = groupTables(competition, edition, await fixtures(), new Set(rows.map((r) => r.id)));
+    if (grouped) return { ...body, format: "split", tables: grouped };
+    // Ecuador formerly played two single round-robins without the present groups.
+    if (competition !== "l_1dmt9H" || Number(String(edition).slice(0, 4)) >= 2025)
+      for (const table of body.tables) table.incomplete = true;
+  } else if (body.tables.length === 1) {
+    body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures);
+  }
+  return body;
 }
 
 export async function matchdays(req, p, read) {

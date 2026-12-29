@@ -185,7 +185,7 @@ async function fetchJson(
     const res = await fetchImpl(url, {
       headers: {
         accept: "application/json",
-        "user-agent": `VegaSport/1.0 (+${SITE_URL})`,
+        "user-agent": `AgoneticSport/1.0 (+${SITE_URL})`,
       },
       cache: "no-store",
       signal: controller.signal,

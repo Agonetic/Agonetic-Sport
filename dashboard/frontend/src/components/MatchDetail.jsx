@@ -26,6 +26,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import { useLiveMatchState } from "../hooks/useLiveMatch.js";
+import useEarlyLive from "../hooks/useEarlyLive.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
 import {
   isLiveWindow,
@@ -61,6 +62,7 @@ import {
 } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import Apart from "./Apart.jsx";
+import IfOld from "./IfOld.jsx";
 import { codeOf, part } from "../services/part-code.js";
 import { normalizeShots } from "./MatchSections.jsx";
 const loadStandings = codeOf(() => import("./MatchStandings.jsx"));
@@ -114,7 +116,7 @@ const TAB_CODE = {
   analyses: loadAnalyses,
   board: loadBoard,
 };
-const MatchLive = lazy(() => import("./MatchLive.jsx"));
+import LiveView from "./LiveView.jsx";
 const MatchBroadcastStrip = lazy(() =>
   import("./MatchBroadcast.jsx").then((m) => ({
     default: m.MatchBroadcastStrip,
@@ -129,6 +131,7 @@ import {
 import {
   cleanLivePlayerName,
   effectiveLiveMinute,
+  liveFirstKey,
   liveMatchViews,
   liveMinute,
   liveRunning,
@@ -888,6 +891,8 @@ export default function MatchDetail({ match: initialMatch }) {
       now >= kickoffMs) ||
     (!live && fallbackSettling),
   );
+  // Until the feed answers, what the page's HTML was drawn with, unless it is too old (server/live-match.js).
+  const early = useEarlyLive(core.id, liveProbePending);
   // Keep 60 s clock ticking while liveWindow is open (even when liveOver & core in_play) so the tab
   // always crosses the 4.5 h boundary cleanly instead of polling past cutoff indefinitely (Astra #3 / Fable #8).
   const watchClock =
@@ -938,27 +943,29 @@ export default function MatchDetail({ match: initialMatch }) {
   const inPlayNoCore = !running && !upcoming && match.status === "in_play";
   const liveTabs = useMemo(
     () =>
-      running || inPlayNoCore
-        ? liveMatchViews(live, match, liveView, views)
+      running || inPlayNoCore || early
+        ? liveMatchViews(live || early, match, liveView, views)
         : null,
-    [running, inPlayNoCore, live, match],
+    [running, inPlayNoCore, live, early, match],
   );
-  const tabs = running
-    ? liveTabs
-    : inPlayNoCore
-      ? liveTabs.slice(1)
-      : upcoming || isOffUnplayed
-        ? upcomingViews
-        : match.status === "finished"
-          ? finishedViews
-          : views;
-  const defaultView = running
-    ? "live"
-    : upcoming || isOffUnplayed
-      ? "context"
+  const tabs =
+    running || early
+      ? liveTabs
       : inPlayNoCore
-        ? "lineups"
-        : "overview";
+        ? liveTabs.slice(1)
+        : upcoming || isOffUnplayed
+          ? upcomingViews
+          : match.status === "finished"
+            ? finishedViews
+            : views;
+  const defaultView =
+    running || early
+      ? "live"
+      : upcoming || isOffUnplayed
+        ? "context"
+        : inPlayNoCore
+          ? "lineups"
+          : "overview";
   const view = tabs.some(([key]) => key === requestedView)
     ? requestedView
     : defaultView;
@@ -1003,7 +1010,7 @@ export default function MatchDetail({ match: initialMatch }) {
         live.score?.away != null
       ? live.score
       : null;
-  const liveEvents = liveScore ? liveTimeline(live) : [];
+  const liveEvents = liveScore || early ? liveTimeline(early || live) : [];
   const liveStats =
     live && live.status !== "scheduled" ? liveTeamStats(live, match) : null;
   const liveState = localizeLiveStatus(
@@ -1552,6 +1559,9 @@ export default function MatchDetail({ match: initialMatch }) {
           ) : (
             liveProbePending && hasBroadcastRow(match) && <BroadcastPlace />
           )}
+          {early && liveEvents.length > 0 && (
+            <IfOld resource={liveFirstKey(match.id)} name="goals" />
+          )}
           <LiveTimeline events={liveEvents} match={match} />
           {view === "live" ? null : liveStats ? (
             <div className="match-kpis" data-live="">
@@ -1597,16 +1607,19 @@ export default function MatchDetail({ match: initialMatch }) {
         aria-labelledby={`${panelId}-${view}`}
       >
         {view === "live" && (
-          <Suspense
-            fallback={<Skeleton data-page-loading="" kind="block" lines={4} />}
-          >
-            <MatchLive
+          <>
+            {early && (
+              <IfOld resource={liveFirstKey(match.id)} name="live">
+                <Skeleton data-page-loading="" kind="block" lines={4} />
+              </IfOld>
+            )}
+            <LiveView
               match={match}
-              live={live}
+              live={live || early}
               now={now}
               minMinute={activeMinFloor}
             />
-          </Suspense>
+          </>
         )}
         {view === "overview" &&
           (liveProbePending ? (

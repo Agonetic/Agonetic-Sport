@@ -107,6 +107,9 @@ export function effectiveLiveMinute(live, nowMs, { minMinute = null } = {}) {
 }
 
 /** The feed runs the page: it has a state, the match has started, and the base has not taken the score over. */
+/** Where the page's HTML keeps the state that it was drawn with (server/live-match.js). */
+export const liveFirstKey = (id) => `live-first:${id}`;
+
 export const liveRunning = (live) =>
   Boolean(
     live && live.status !== "scheduled" && live.families?.score !== "core",

@@ -37,6 +37,8 @@ const loadEntityBootstrap = cache(async (kind, id, season, v, lang) => {
     // VEGA_PLAYER_FIRST=off: the same for a player's.
     ...(process.env.VEGA_CLUB_FIRST !== "off" && { clubFirstReader }),
     ...(process.env.VEGA_PLAYER_FIRST !== "off" && { playerFirstReader }),
+    // VEGA_LIVE_VIEW=off: a match in play is shown once its page's code has read it.
+    liveView: process.env.VEGA_LIVE_VIEW !== "off",
     page: lang && `${kind}:${lang}:${id}:${season}`,
   });
 });

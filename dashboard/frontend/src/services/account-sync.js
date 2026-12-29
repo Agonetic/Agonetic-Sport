@@ -54,11 +54,26 @@ export class AccountApiError extends Error {
   }
 }
 
+// A busy account service can specify either seconds or an HTTP date.
+// Without a usable delay, wait before making one automatic retry.
+function retryAt(header) {
+  const now = Date.now();
+  const raw = header?.trim() || "";
+  const at = /^\d+(?:\.\d+)?$/.test(raw)
+    ? now + Math.ceil(Number(raw) * 1000)
+    : /^[A-Za-z]{3}/.test(raw)
+      ? Date.parse(raw)
+      : NaN;
+  return Number.isSafeInteger(at) ? Math.max(at, now + 1000) : now + 5000;
+}
+
 /** The client of /api/account (same origin; the server adds the Neon session). */
 export function createAccountApi({
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
   base = "/api/account",
 } = {}) {
+  // The sign-out flush and regular saves share this client and the same pause.
+  let blocked;
   async function call(
     method,
     path,
@@ -69,6 +84,8 @@ export function createAccountApi({
       type = "application/json",
     } = {},
   ) {
+    const saving = path === "/preferences" && method === "PUT";
+    if (saving && blocked?.retryAt > Date.now()) throw blocked;
     const headers = { accept: "application/json" };
     if (method !== "GET") headers["content-type"] = type;
     if (ifMatch !== undefined && ifMatch !== null)
@@ -93,9 +110,17 @@ export function createAccountApi({
     try {
       data = await response.json();
     } catch {
-      throw new AccountApiError(response.status || 0, null);
+      if (response.status !== 429)
+        throw new AccountApiError(response.status || 0, null);
     }
-    if (!response.ok) throw new AccountApiError(response.status, data);
+    if (!response.ok) {
+      const error = new AccountApiError(response.status, data);
+      if (saving && response.status === 429) {
+        error.retryAt = retryAt(response.headers?.get?.("retry-after"));
+        blocked = error;
+      }
+      throw error;
+    }
     return data;
   }
   let takesChanges = true;
@@ -113,11 +138,11 @@ export function createAccountApi({
           ifMatch: revision,
         });
       } catch (error) {
-        const { status } = error;
-        // No session, another device's save, an erased account, no clear answer: the same whichever way it is sent.
-        if (status < 400 || status >= 500 || [401, 409, 410].includes(status))
+        // An older route cannot read changes. A different list at this
+        // revision only requires this particular document to go whole.
+        if (error.status === 415) takesChanges = false;
+        else if (error.status !== 422 || error.code !== "CHANGES_REFUSED")
           throw error;
-        takesChanges = false;
       }
     return call("PUT", "/preferences", { content, ifMatch: revision });
   }

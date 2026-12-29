@@ -307,6 +307,8 @@ export function createPreferencesSync({
     saving = false,
     again = false,
     failed = false,
+    retryAt = 0,
+    retried = false,
     last = null;
 
   const tell = (current, error) => {
@@ -319,7 +321,12 @@ export function createPreferencesSync({
   };
   const schedule = () => {
     cancel();
-    timer = setTimer(() => ((timer = null), flush()), delay);
+    const wait = Math.max(delay, retryAt - Date.now());
+    // Longer server pauses must not wrap a browser timeout to one millisecond.
+    timer = setTimer(
+      () => ((timer = null), flush()),
+      Math.min(wait, 2_147_483_647),
+    );
   };
   function load() {
     const run = generation,
@@ -382,6 +389,7 @@ export function createPreferencesSync({
   }
   function flush() {
     if (!adapter || phase !== "ready") return;
+    if (retryAt > Date.now()) return schedule();
     if (saving) {
       again = true;
       return;
@@ -404,10 +412,21 @@ export function createPreferencesSync({
       .then(
         (answer) => {
           if (run !== generation) return;
-          ((last = json), (failed = false));
+          ((last = json), (failed = false), (retryAt = 0), (retried = false));
           if (answer != null) applied = reapply(answer, value, current);
         },
-        () => run === generation && (failed = true),
+        (error) => {
+          if (run !== generation) return;
+          failed = true;
+          if (error?.status !== 429 || !Number.isFinite(error.retryAt)) return;
+          retryAt = error.retryAt;
+          // Retry the latest local value once. A persistent refusal keeps
+          // the pending edit available on the next change or visit.
+          if (!retried) {
+            retried = true;
+            schedule();
+          }
+        },
       )
       .finally(() => {
         if (run !== generation) return;
@@ -429,12 +448,14 @@ export function createPreferencesSync({
           ? next
           : null;
       ((phase = "idle"),
-        (pending = saving = again = failed = false),
+        (retryAt = 0),
+        (pending = saving = again = failed = retried = false),
         (last = null));
       if (adapter) load();
     },
     changed() {
       if (!adapter || phase === "stopped") return;
+      retried = false;
       safely(() => adapter.keep?.());
       if (phase === "idle") ((pending = true), load());
       else if (phase === "loading") pending = true;
@@ -442,7 +463,7 @@ export function createPreferencesSync({
     },
     /** The page is being left: a save that waits goes now. */
     leaving() {
-      if (timer === null) return;
+      if (timer === null || retryAt > Date.now()) return;
       cancel();
       flush();
     },

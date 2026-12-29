@@ -245,6 +245,36 @@ class ScorePaceTest(unittest.TestCase):
         self.assertUsual(self.round(active), "daily_ceiling")
         self.assertGreaterEqual(self.store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
 
+    def test_ordinary_call_during_a_counter_outage_is_saved_on_close_or_utc_rollover(self):
+        for ending in ("restart", "midnight", "still_offline"):
+            with self.subTest(ending=ending):
+                self.now = SATURDAY
+                store, requests = MemoryStore(), []
+                store.add_day_calls(self.now.date().isoformat(), adapter_mod.SPARE_DAILY_CALLS - 1, now=self.now.timestamp())
+                client = PitchClient("pk_test_123456", interval=0, retries=0, transport=lambda *a, **k: requests.append(1) or (500, {}, b"{}"))
+                active = self.adapter(25, store=store, client=client)
+                active.drain_inflight()
+                with patch.object(store, "add_day_calls", side_effect=ConnectionError("offline")):
+                    self.assertUsual(self.round(active), "count_unread")
+                    active.poll_batch([unopened()], self.now)
+                    self.assertEqual(requests, [1])
+                    if ending == "still_offline":
+                        self.logs.clear()
+                        active.close()
+                        self.assertTrue(any("spare_count_error" in line for line in self.logs))
+                if ending == "midnight":
+                    self.now = (self.now + timedelta(days=1)).replace(hour=0, minute=0, second=1)
+                    active.drain_inflight()
+                    today = "quota#utc#" + self.now.date().isoformat()
+                    self.assertEqual(store.get_state(today)["day_calls"], 0)
+                    self.assertFaster(self.round(active))
+                else:
+                    active.close()
+                    active.close()
+                    self.now += timedelta(seconds=1)
+                    self.assertUsual(self.round(self.adapter(25, store=store)), "daily_ceiling")
+                self.assertEqual(store.get_state(DAY_ROW)["day_calls"], adapter_mod.SPARE_DAILY_CALLS)
+
     def test_stream_and_poll_debits_are_durable_before_the_next_round(self):
         active = self.adapter(25)
         self.assertFaster(self.round(active))

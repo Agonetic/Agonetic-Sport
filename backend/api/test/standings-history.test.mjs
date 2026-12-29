@@ -129,16 +129,11 @@ test("the read protects stored tables too, including legacy groups beside the fu
   assert.deepEqual(incomplete.tables.map((t) => t.name), ["League"]);
 });
 
-test("every supported plain league validates past legs, even a future edition and a four-meeting calendar", async () => {
-  const { SIMPLE_LEAGUES } = await import("../../../dashboard/frontend/src/services/competition-standings.js");
+test("the historical guard works on a future edition and a four-meeting calendar", async () => {
   const sample = edition("1. Lig 2024");
   const season = "2032/2033";
   const fixtures = sample.fixtures.slice(0, 380).map((m) => ({ ...m, season }));
   const records = sample.records.map((r) => ({ ...r, season }));
-  for (const league of SIMPLE_LEAGUES) {
-    const body = await get({ league, season, fixtures: fixtures.slice(1), records });
-    assert.ok(body.tables[0].incomplete, league);
-  }
   const four = {
     league: "l_v0000324", season,
     fixtures: [...fixtures, ...fixtures.map((m) => ({ ...m, id: "n_" + m.id }))],

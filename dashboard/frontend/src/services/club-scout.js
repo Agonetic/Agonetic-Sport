@@ -228,10 +228,19 @@ export function leagueCohort(league, publication) {
   const { generation, season } = publication;
   const key = `${generation}|${season}|league:${league.id}`;
   return cachedLoad(key, async (progress) => {
-    const [read, taken] = await Promise.all([
+    const [read, deductions] = await Promise.all([
       readLeague(league, publication, progress),
       readDeductions(league.id, season),
     ]);
+    // Let the dossier's existing same-season retention and retry handle an outage.
+    // A computed fallback cannot confirm that a sanction was lifted either.
+    if (
+      deductions === null &&
+      !isExplicitPublication(generation) &&
+      lastRead(key)?.value.clubs.some((club) => club.record.deducted)
+    )
+      throw new Error("Standings unavailable");
+    const taken = deductions ?? new Map();
     return fromAnswers(
       key,
       [...read.versions, JSON.stringify([...taken])],
@@ -240,7 +249,7 @@ export function leagueCohort(league, publication) {
   });
 }
 
-/** The points the league took from its clubs, off its official table; none where it cannot be read. */
+/** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
 async function readDeductions(league, season) {
   if (!SPORTSCORE_LEAGUES[league]) return new Map();
   try {
@@ -250,9 +259,24 @@ async function readDeductions(league, season) {
       ),
       { signal: AbortSignal.timeout(4000) },
     );
-    return deductionsOf(response.ok ? await response.json() : null);
+    if (!response.ok) return null;
+    const body = await response.json();
+    const rows = body?.tables?.length === 1 && body.tables[0]?.rows;
+    if (
+      !body?.source ||
+      body.source === "Vega" ||
+      !rows?.length ||
+      !rows.every(
+        (row) =>
+          [row.wins, row.draws, row.losses, row.points].every(
+            Number.isInteger,
+          ) && row.wins + row.draws + row.losses === row.played,
+      )
+    )
+      return null;
+    return deductionsOf(body);
   } catch {
-    return new Map();
+    return null;
   }
 }
 

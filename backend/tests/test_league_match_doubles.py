@@ -117,6 +117,53 @@ class Base(unittest.TestCase):
         return done
 
 
+class ReplacedTies(Base):
+    """The correction to a domestic cup draw must never withdraw a recorded result."""
+
+    def draw(self):
+        day = date.today() - timedelta(days=30)
+        ed, teams = self.league("Slovenian Cup", 9, kind="cup")
+        comp = self.one("SELECT competition_id FROM core.competition_seasons WHERE id=%s", ed)
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                  VALUES ('competition','opta','Slovenian_Cup',%s)""", comp)
+        played = self.match(ed, *teams[:2], day, by="opta")
+        wrong = self.match(ed, teams[0], teams[2], day, "canceled", by="opta")
+        return ed, teams, day, wrong, played
+
+    def test_only_real_replacements_can_retire_empty_ties(self):
+        from vega.panna.replaced_ties import settle_replaced_ties
+        ed, teams, day, wrong, played = self.draw()
+        partial = self.match(ed, teams[0], teams[3], day, "canceled", by="opta", ht=(0, 0))
+        shared = self.match(ed, teams[0], teams[4], day, "not_started", by="both")
+        self.x("UPDATE core.matches SET source='opta' WHERE id=%s", shared)
+        retired = self.match(ed, teams[0], teams[5], day, "not_started", by="opta")
+        self.x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s", retired)
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','opta')", retired)
+        self.match(ed, teams[6], teams[7], day, score=(None, None), by="opta")
+        uncertain = self.match(ed, teams[6], teams[8], day, "not_started", by="opta")
+        before = self.ids(ed)
+        dry = settle_replaced_ties(self.db, dry_run=True)
+        self.assertEqual(self.ids(ed), before)
+        self.assertEqual([x['match'] for x in dry['held']], [shared])
+        done = settle_replaced_ties(self.db)
+        self.assertEqual(self.ids(ed), before - {wrong}, (partial, shared, retired, uncertain, done))
+        self.assertTrue(self.one("SELECT 1 FROM ops.family_provenance WHERE match_id=%s", retired))
+        self.assertEqual((dry["matches"], dry["held"]), (done["matches"], done["held"]))
+        self.assertEqual(done["removed"], 1)
+
+    def test_result_arriving_between_discovery_and_snapshot_survives(self):
+        from vega.panna import replaced_ties
+        ed, teams, day, wrong, played = self.draw()
+        read = replaced_ties.snapshot.of_matches
+        def arrived(*args):
+            self.x("UPDATE core.matches SET status='finished', home_score=1, away_score=2 WHERE id=%s", wrong)
+            return read(*args)
+        with patch.object(replaced_ties.snapshot, "of_matches", arrived):
+            result = replaced_ties.settle_replaced_ties(self.db)
+        self.assertEqual(result["removed"], 0)
+        self.assertEqual(self.ids(ed), {wrong, played})
+
+
 class TwoSources(Base):
     """LD-1 to LD-3: one final, from PitchAPI and from Opta."""
 

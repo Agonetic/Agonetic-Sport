@@ -310,3 +310,10 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - `/offres`: « remove this line », the one under the table's titles. The titles that stay in view while scrolling have no line either.
 - `/compte`, « Supprimer mon compte » opened: « c'est degeulasse comme design », the prompt stuck to its field in a red frame. No frame, no label: the field says what to type, the two answers are beside it (under it on a phone), and the red comes once the word is typed.
 - « wtf is this page remove it and automatialy redirect to home page »: the page « Votre compte est supprimé. » is gone, a deleted account lands on the home page.
+
+# The bookmakers' odds are read for the site (29 December 2026, `claude/free-odds-on-site`)
+
+- hugo: « pq on a pas de cote ». Nothing had ever set `V2_ODDS_SHOWN`, and the key was not in SSM: no reading was ever made, the private trial's neither. He chose the free plan over $30 a month.
+- 500 free credits do not pay for the trial (448) and a daily reading for the site (420). The trial's answer already has Betclic, Winamax, Unibet and PMU: one reading now serves both, every other night, and three competitions are read beside it for the site alone. 31 credits a night, 496 a month at most, so the key must serve nothing else.
+- MLS and Brazil are no longer read: no room for them. League One, League Two, LaLiga2, Serie B and the 2. Bundesliga come with the trial.
+- The site's reading matched clubs by one name inside the other and lost 21 matches of 108, Lens – PSG among them. It now uses the trial's `designated`: 254 of 254 on the provider's list and the site's public names, 29 December.

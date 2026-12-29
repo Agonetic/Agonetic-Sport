@@ -1608,10 +1608,10 @@ class PitchApiLiveAdapter(LiveAdapter):
         self._spare_count_valid = False
         self.log(f"live provider=pitchapi outcome=spare_count_error error={type(err).__name__}")
 
-    def _debit_spare_call(self, now):
-        """Reserve small batches before dispatch. A crash can waste the unused
-        balance but cannot give it to the next task. A failed debit leaves the
-        usual cadence available and the call due at the next counter refresh.
+    def _reserve_spare_calls(self, now):
+        """Secure the next batch before scheduling faster reads or dispatching ordinary ones.
+        A crash forfeits any unused balance. The store's returned count includes
+        this batch and concurrent reservations made since our last refresh.
         """
         day = self._spare_day(now)
         if not self._spare_reserved and self._spare_count_valid and self._spare_calls < SPARE_DAILY_CALLS:
@@ -1621,6 +1621,11 @@ class PitchApiLiveAdapter(LiveAdapter):
                 self._spare_reserved = count
             except Exception as err:
                 self._spare_store_error(err)
+
+    def _debit_spare_call(self, now):
+        # The ordinary feed stays available on a store outage. Account for
+        # those reads at the next counter refresh, with acceleration disabled.
+        self._reserve_spare_calls(now)
         if self._spare_reserved:
             self._spare_reserved -= 1
         else:
@@ -1826,7 +1831,13 @@ class PitchApiLiveAdapter(LiveAdapter):
                         self._lane_rpm(warm_norm, warm_stop, warm_burst, warm_base, warm_try)
                         + self._lane_rpm(cold_norm, cold_stop, cold_burst, cold_base, cold_try)
                     ) <= spare_rpm:
-                        refused, warm_cad, cold_cad = None, warm_try, cold_try
+                        # A minute-old counter can be stale by the time a second
+                        # task asks for the same final call. Recheck after the
+                        # durable debit, before committing to a faster cadence.
+                        self._reserve_spare_calls(now)
+                        refused = self._spare_refused(now)
+                        if refused is None:
+                            warm_cad, cold_cad = warm_try, cold_try
                         break
             self._spare_pace = (refused, warm_cad, cold_cad)
         if eff_in_play > 0:

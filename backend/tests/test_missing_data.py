@@ -18,6 +18,7 @@ from vega.jobs import DETAIL_FAMILIES, EXPECTED_FAMILIES
 PATHS = {"advanced": "/advanced", "advanced_players": "/advanced/players", "network": "/advanced/network", "heatmaps": "/heatmaps"}
 HOUR = timedelta(hours=1)
 PAST = Path(__file__).resolve().parents[1] / "sql/286_missing_match_data_past.sql"
+LATE = PAST.with_name("288_missing_match_data_asked_late.sql")
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
@@ -219,6 +220,27 @@ class MissingDataTest(unittest.TestCase):
               SELECT m.id, f::ops.fetch_family, 'unavailable', 1, {due} FROM core.matches m, unnest(%s::text[]) f WHERE m.id>100000""", (list(PATHS),))
         for table in ("core.matches", "core.provider_ids", "ops.missing_match_data", "ops.fetch_jobs"):
             x("ANALYZE " + table)
+
+    def test_d12_what_was_asked_late_is_due_once_too(self):
+        self.played()
+        self.db.execute("DELETE FROM ops.missing_match_data")
+        self.db.execute("UPDATE core.matches SET kickoff_at=now()-interval '50 days'")
+        self.db.execute("UPDATE ops.family_state SET last_attempt_at=now()-interval '48 days'")
+        self.db.execute(PAST.read_text(encoding="utf-8"))
+        # A family that is not one of the four stays written down.
+        self.db.execute("""INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES(%s,'events','unavailable',1)
+                           ON CONFLICT(match_id,family) DO UPDATE SET reason='unavailable',requests=1,next_request_at=NULL""", (self.mid("m_aaaaaa"),))
+        self.assertEqual((self.due(), len(self.missing())), (0, 4))
+        late = LATE.read_text(encoding="utf-8")
+        self.db.execute(late)
+        # The source has the team figures by now: their row goes. The three others were asked for the last time.
+        del self.api.errors["/matches/m_aaaaaa/advanced"]
+        self.api.routes["/matches/m_aaaaaa/advanced"] = {"teams": [{"team": base.HOME, "shots": {}, "passing": {"passes": 400}}]}
+        self.assertEqual(self.round(), sorted(PATHS))
+        self.assertEqual(self.missing(), dict.fromkeys(("advanced_players", "network", "heatmaps"), ("unavailable", 2, None)))
+        self.assertEqual(self.missing(["events"]), {"events": ("unavailable", 1, None)})
+        self.db.execute(late)  # twice: nothing more
+        self.assertEqual(self.round(), [])
 
 
 if __name__ == "__main__":

@@ -38,6 +38,8 @@ collection's code did not change in between. The source documents no delay and s
   it does not have.
 - **What was lost before the rule** (migration 286): the families answered `unavailable` within a day of the kick-off, in the
   last six months, are due once at the Deploy. Those asked later are written down only.
+- **What was asked late** (migration 288): that Deploy filled 844 of the 904 matches. Asked by hand on 29 Dec, the source had
+  7 of the 60 others (3. Liga, 7 and 8 November) and refused 53. The four analytics of those written down only are due once too.
 
 A player's profile keeps its own rule: refused, it is asked again after 30 days and stays in `ops.reference_state`.
 
@@ -54,8 +56,9 @@ A player's profile keeps its own rule: refused, it is asked again after 30 days 
 - **D9 A job already there for it**, waiting or failed: not asked twice.
 - **D10 The catch-up**: early refusals due at once, late ones written down, nothing for a match older than six months or an archive.
 - **D11 The rule runs every minute**: with nothing due, under 20 ms with 50,000 rows written down.
+- **D12 Asked late, there since**: due once with 288. Refused again, the row stays, not asked again; the other families do not move.
 
 ## 5. Tests
 
-`backend/tests/test_missing_data.py` (`VEGA_V2_WORKER_TEST_DSN`): D1 to D11, the worker, its planner and its base for real,
+`backend/tests/test_missing_data.py` (`VEGA_V2_WORKER_TEST_DSN`): D1 to D12, the worker, its planner and its base for real,
 the source played by `test_worker.FakeApi`.

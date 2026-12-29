@@ -1,22 +1,32 @@
-# The assistant and the MCP server (25 December 2026, `claude/agent-ia-et-mcp`)
+# The assistant and the MCP server (25 to 30 December 2026, `claude/agent-ia-et-mcp`)
 
 ## Goal
-A reader asks Agonetic's data in their own words, on the site (assistant) or from their own Claude (MCP server).
+A reader asks Agonetic's data in their own words: on the site (assistant, a paid plan), or in the Claude, ChatGPT or Gemini they already use (plugin, any account).
 
 ## Decisions
 - One folder, `backend/assistant`: twelve reading tools shared by two functions, so that the site goes on when either stops.
 - A tool reads the public API with a pass at the reader's own level: the gate refuses it what it refuses a browser.
-- Quotas in one file, `dashboard/shared/assistant-plans.js`: three trials for a free account, 50 questions a month in Plus, 150 in Pro; the MCP server in Pro.
+- Quotas in one file, `dashboard/shared/assistant-plans.js`: 50 questions a month in Plus, 150 in Pro, none for a free account; the MCP server for every account, more calls as the plan rises.
+- The plugin holds no code and no key: the server's address, a skill, a listing (`plugins/`). The person signs in with their account, on Neon Auth's OAuth server, and agrees on `/autoriser`.
 - No question and no answer is kept by Agonetic: counts alone. The conversation lives in the browser's tab.
 - Left out of every tool: odds, market values, contracts, football-data.co.uk's archives. The MCP server also drops what a licence does not let us redistribute.
-- Off by default: two SSM switches, two site variables. Merging changes nothing for visitors.
-- A personal key works where a client lets one set a header (Claude Code). claude.ai asks for OAuth: written, off until an issuer is set.
+- Off by default: two SSM switches, two site variables, and Neon Auth's OAuth server. Merging changes nothing for visitors.
 
 ## Checks
-Suites of the three parts, a production build of the site with both on, and Claude Code connected through the site's `/mcp` with a key made in « Mon compte », all on one machine. The model is a stand-in: no real answer has been read yet. Nothing has met AWS.
+Suites of the three parts, a production build of the site with both on, fifty questions read by eye on three models (`eval/`), and the whole sign-in of an application on one machine: a real OAuth server, a real MCP client, free, Plus and Pro accounts (`tests/e2e/accounts/plugin.e2e.mjs`). Nothing has met AWS, Neon's own OAuth server nor a store.
 
 ## Next
-The mock-up's review, then `backend/assistant/DEPLOYMENT.md`: the Anthropic key and its cap, the fifty questions of `eval/` on three models, PitchAPI's written agreement before the MCP server opens.
+`backend/assistant/DEPLOYMENT.md` then `plugins/README.md`: the Anthropic key and its cap, PitchAPI's written agreement before the MCP server opens, Neon's OAuth server, the stores.
+
+# The legal pages without the former look (29 December 2026, `claude/legal-pages-design`)
+
+- Goal (owner, 29 Dec, listing the terms of sale by region, the terms of use, the privacy page, `/retractation` and the presentation site's legal notice): « leurs design est basé sur vegasport refait les [...] simple epuré et classe ».
+- Decision: the night banner with its pitches, EB Garamond, the asterisk, the icons, the pills, the blue links and the framed tables go. Title, key points and text start on one vertical axis, in Inter; the margin on its left holds the date, the regional versions and the Sommaire; a dot of the logo marks the current one. `/retractation` keeps its sentence (his choice of 24 December) and takes the same head, with square fields and button.
+- The words are the same, compared page by page in French, English and Russian. The links to the other texts moved from the banner to the end of the page. The marks the confirmation e-mail reads (`backend/account/src/mails.mjs`) stay.
+- Same layout on agonetic.com's three static pages, in Geist (`Agonetic-Business`, branch of the same name).
+- Next: the owner's go-ahead on the screenshots, then the two merges. `/offres` and the locks (`PlanGate`) still use EB Garamond.
+
+---
 
 # The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
 

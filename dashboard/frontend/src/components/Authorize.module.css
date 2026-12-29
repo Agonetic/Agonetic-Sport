@@ -8,12 +8,11 @@
 .page :where(h1, h2, p, ul) {
   margin: 0;
 }
-.page h1 {
+.page h1:not(:empty) {
   color: var(--ink-strong);
-  font-family: var(--account-serif);
   font-size: 48px;
-  font-weight: 560;
-  letter-spacing: -0.02em;
+  font-weight: 480;
+  letter-spacing: -0.04em;
   line-height: 1.05;
   overflow-wrap: anywhere;
   text-wrap: balance;
@@ -81,7 +80,7 @@
   .end {
     padding: 40px 0 56px;
   }
-  .page h1 {
+  .page h1:not(:empty) {
     font-size: 36px;
   }
 }

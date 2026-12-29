@@ -1,15 +1,13 @@
-// The legal pages (/confidentialite, /conditions-utilisation, /conditions-generales-de-vente and its regional versions): a night
-// banner with the title, « En bref », the Sommaire and the numbered sections. The text lives in src/content/legal-*.jsx;
+// The legal pages (/confidentialite, /conditions-utilisation, /conditions-generales-de-vente and its regional versions): the
+// title, « En bref », the Sommaire and the numbered sections, all on the text's own axis. The text lives in src/content/legal-*.jsx;
 // this view only lays it out. A text written in English (`language: "en"`, the UK, US and international terms of sale)
 // keeps its own typography, is marked lang="en", and carries a notice when read in another language.
 // A server component: the whole page is in the server's HTML; only the Sommaire's marking runs in the browser.
 import "../legal.css";
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
-import AccountArt from "../components/AccountArt.jsx";
 import LegalShell from "../components/LegalShell.jsx";
 import LegalToc from "../components/LegalToc.jsx";
-import { LegalAsterisk, frenchText, typeset } from "../components/Legal.jsx";
+import { frenchText, typeset } from "../components/Legal.jsx";
 import {
   missingLegalFields,
   missingSaleFields,
@@ -111,53 +109,42 @@ export default function LegalPage({ page: source, lang = DEFAULT_LANGUAGE }) {
   return (
     <LegalShell path={page.path} lang={lang}>
       <article className="legal">
-        <header className="legal-hero">
-          <AccountArt className="legal-art" />
-          <div className="legal-hero-copy">
-            <h1 className="legal-title" lang={localized ? undefined : textLang}>
-              {page.title}
-              <LegalAsterisk />
-            </h1>
-            {page.intro && (
-              <p
-                className="legal-intro"
-                lang={localized?.intro ? undefined : textLang}
-              >
-                {page.intro}
+        <header className="legal-head">
+          <h1 className="legal-title" lang={localized ? undefined : textLang}>
+            {page.title}
+          </h1>
+          {page.intro && (
+            <p
+              className="legal-intro"
+              lang={localized?.intro ? undefined : textLang}
+            >
+              {page.intro}
+            </p>
+          )}
+          <div className="legal-side">
+            <p className="legal-meta">
+              {chrome.updatedOn}{" "}
+              <time dateTime={page.updated}>
+                {formatLegalDate(page.updated, lang)}
+              </time>
+            </p>
+            {provisional && (
+              <p className="legal-meta" data-legal-provisional="">
+                {chrome.provisional}
               </p>
             )}
-            <p className="legal-meta">
-              <span>
-                {chrome.updatedOn}{" "}
-                <time dateTime={page.updated}>
-                  {formatLegalDate(page.updated, lang)}
-                </time>
-              </span>
-              {page.siblings.map((sibling) => (
-                <Link
-                  prefetch={false}
-                  key={sibling.path}
-                  className="legal-sibling"
-                  href={sibling.path}
-                >
-                  {sibling.title}
-                  <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
-                </Link>
-              ))}
-            </p>
             {regions && (
               <nav
                 className="legal-regions"
                 aria-label={regions.label}
                 data-legal-regions=""
               >
-                <span className="legal-regions-label">{regions.label}</span>
+                <span className="legal-label">{regions.label}</span>
                 {SALE_TERMS_REGIONS.map((region) => (
                   <Link
                     prefetch={false}
                     key={region.id}
                     href={region.path}
-                    className="legal-region"
                     aria-current={
                       region.path === source.path ? "page" : undefined
                     }
@@ -168,48 +155,32 @@ export default function LegalPage({ page: source, lang = DEFAULT_LANGUAGE }) {
               </nav>
             )}
           </div>
-        </header>
-
-        {provisional && (
-          <p className="legal-provisional" data-legal-provisional="">
-            {chrome.provisional}
-          </p>
-        )}
-
-        {page.facts.length > 0 && (
-          <section className="legal-facts" aria-labelledby="legal-facts-title">
-            <h2 id="legal-facts-title" className="legal-facts-title">
-              {chrome.inBrief}
-            </h2>
-            <ul
-              data-count={page.facts.length}
-              style={{ "--facts": page.facts.length }}
+          {page.facts.length > 0 && (
+            <section
+              className="legal-facts"
+              aria-labelledby="legal-facts-title"
             >
-              {page.facts.map(({ icon: Glyph, label, value, section }) => (
-                <li key={label}>
-                  <a href={`#${section}`}>
-                    <span className="legal-fact-head">
-                      {Glyph && (
-                        <Glyph size={18} strokeWidth={1.6} aria-hidden="true" />
-                      )}
-                      <span className="legal-fact-label">{label}</span>
-                      <span className="legal-fact-ref">
-                        {numbers.get(section)}
-                      </span>
-                    </span>
-                    <span className="legal-fact-value">{value}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {languageNotice && (
-          <p className="legal-provisional" data-legal-language-notice="">
-            {languageNotice}
-          </p>
-        )}
+              <h2 id="legal-facts-title" className="legal-label">
+                {chrome.inBrief}
+              </h2>
+              <ul>
+                {page.facts.map(({ label, value, section }) => (
+                  <li key={label}>
+                    <a href={`#${section}`}>
+                      <span className="legal-fact-label">{label}</span>{" "}
+                      <span className="legal-fact-value">{value}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {languageNotice && (
+            <p className="legal-notice" data-legal-language-notice="">
+              {languageNotice}
+            </p>
+          )}
+        </header>
 
         <div className="legal-body" data-legal-text="" lang={textLang}>
           <LegalToc items={items} />
@@ -229,6 +200,19 @@ export default function LegalPage({ page: source, lang = DEFAULT_LANGUAGE }) {
             ))}
           </div>
         </div>
+
+        <p className="legal-siblings">
+          {page.siblings.map((sibling) => (
+            <Link
+              prefetch={false}
+              key={sibling.path}
+              className="legal-sibling"
+              href={sibling.path}
+            >
+              {sibling.title}
+            </Link>
+          ))}
+        </p>
       </article>
     </LegalShell>
   );

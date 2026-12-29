@@ -7,8 +7,8 @@ const COPY = {
     plugins: {
       title: "Agonetic dans votre IA",
       metaDescription:
-        "Ajoutez Agonetic Sport à Claude, ChatGPT ou Gemini : vos questions de football trouvent leur réponse dans nos données. Gratuit avec un compte.",
-      lead: "Posez vos questions à l’IA que vous utilisez déjà : elle répond avec les données d’Agonetic Sport. C’est gratuit avec un compte, et vous y retrouvez ce que votre offre ouvre.",
+        "Ajoutez Agonetic Sport à Claude, ChatGPT ou Gemini : vos questions de football trouvent leur réponse dans nos données. Gratuit avec un compte.",
+      lead: "Posez vos questions à l’IA que vous utilisez déjà : elle répond avec les données d’Agonetic Sport. C’est gratuit avec un compte, et vous y retrouvez ce que votre offre ouvre.",
       address: "Adresse du serveur",
       copy: "Copier",
       copied: "Copié",
@@ -20,7 +20,7 @@ const COPY = {
       apps: {
         claude: {
           steps: [
-            "Cliquez sur « Ajouter à Claude » et confirmez.",
+            "Cliquez sur « Ajouter à Claude » et confirmez.",
             "Connectez-vous avec votre compte Agonetic Sport.",
           ],
           action: "Ajouter à Claude",
@@ -28,7 +28,7 @@ const COPY = {
         },
         chatgpt: {
           steps: [
-            "Dans ChatGPT, ouvrez Plugins, puis « + » et « Add custom MCP server ».",
+            "Dans ChatGPT, ouvrez Plugins, puis « + » et « Add custom MCP server ».",
             "Collez l’adresse du serveur et créez le plugin.",
             "Connectez-vous avec votre compte Agonetic Sport.",
           ],
@@ -37,7 +37,7 @@ const COPY = {
         },
         gemini: {
           steps: [
-            "Dans Gemini, ouvrez les paramètres, puis « Connected Apps » et « Add a custom app ».",
+            "Dans Gemini, ouvrez les paramètres, puis « Connected Apps » et « Add a custom app ».",
             "Collez l’adresse du serveur.",
             "Connectez-vous avec votre compte Agonetic Sport.",
           ],
@@ -54,14 +54,14 @@ const COPY = {
       },
       askTitle: "Des questions pour commencer",
       examples: [
-        "Qui marque le plus en Ligue 1 cette saison ?",
-        "Quelles chances Arsenal a-t-il d’être champion ?",
+        "Qui marque le plus en Ligue 1 cette saison ?",
+        "Quelles chances Arsenal a-t-il d’être champion ?",
         "Compare Ousmane Dembélé et Bukayo Saka",
       ],
       dataTitle: "Ce que votre IA peut lire",
       data: [
-        "Les données de football que votre offre ouvre, et rien d’autre : ni votre mot de passe, ni vos paiements, ni vos favoris.",
-        "Vos conversations restent dans votre application. Agonetic Sport reçoit seulement ce qu’elle cherche : un joueur, un club, un match.",
+        "Les données de football que votre offre ouvre, et rien d’autre : ni votre mot de passe, ni vos paiements, ni vos favoris.",
+        "Vos conversations restent dans votre application. Agonetic Sport reçoit seulement ce qu’elle cherche : un joueur, un club, un match.",
         "Pour arrêter, retirez Agonetic Sport dans votre application.",
       ],
       plans: "Voir les offres",

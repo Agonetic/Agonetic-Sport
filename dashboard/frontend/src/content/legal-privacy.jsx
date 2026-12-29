@@ -6,7 +6,6 @@
 // Inside a body: <p>, <ul>/<li>, <strong>, <code>, links, <LegalTable>, <LegalField> and <Ref to="id" />, which
 // writes « section N » with the number of that section.
 import Link from "next/link";
-import { CloudCog, Monitor, Trash2, UserRound } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -46,27 +45,23 @@ export const privacy = {
   // « En bref »: each fact points to the section it sums up.
   facts: [
     {
-      icon: Monitor,
       label: "Sans compte",
       value: "Vos choix restent dans votre navigateur.",
       section: "sans-compte",
     },
     {
-      icon: UserRound,
       label: "Avec un compte",
       value:
         "E-mail et mot de passe chez Neon Auth, préférences et listes chez AWS.",
       section: "avec-un-compte",
     },
     {
-      icon: CloudCog,
       label: "Connexion Google",
       value:
         "Vos données Google servent uniquement à créer votre compte et à vous connecter.",
       section: "google",
     },
     {
-      icon: Trash2,
       label: "Suppression",
       value: "Depuis « Mon compte », avec effet immédiat.",
       section: "supprimer",

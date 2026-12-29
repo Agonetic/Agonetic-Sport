@@ -11,14 +11,15 @@
 .app h2,
 .more h2 {
   color: var(--ink-strong);
-  font-family: var(--account-serif);
-  font-weight: 560;
-  letter-spacing: -0.012em;
+  font-weight: 550;
+  letter-spacing: -0.02em;
 }
-.page h1 {
+/* The legal pages' title (legal.css). */
+.page h1:not(:empty) {
   font-size: 60px;
-  letter-spacing: -0.025em;
-  line-height: 1;
+  font-weight: 480;
+  letter-spacing: -0.04em;
+  line-height: 1.04;
   text-wrap: balance;
 }
 .lead {
@@ -52,8 +53,8 @@
 }
 .app h2,
 .more h2 {
-  font-size: 24px;
-  line-height: 1.15;
+  font-size: 20px;
+  line-height: 1.3;
 }
 .app small {
   display: block;
@@ -131,7 +132,7 @@
   .page {
     padding: 32px 0 48px;
   }
-  .page h1 {
+  .page h1:not(:empty) {
     font-size: 40px;
   }
   .app {

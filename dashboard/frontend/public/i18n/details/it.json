@@ -3211,5 +3211,6 @@
   "analysis.stakes.title.playoff": "Quanto cambia ogni partita per i primi 24 posti",
   "match.tab.board": "Lavagna",
   "player.tab.scouting": "Scouting",
-  "match.figuresAwaited": "Questi dati arrivano nelle ore dopo la partita. Non sono ancora disponibili."
+  "match.figuresAwaited": "Questi dati arrivano nelle ore dopo la partita. Non sono ancora disponibili.",
+  "match.figuresAbsent": "Alcuni dati avanzati non sono disponibili per questa partita."
 }

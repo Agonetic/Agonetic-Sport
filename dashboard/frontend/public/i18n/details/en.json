@@ -3211,5 +3211,6 @@
   "analysis.stakes.title.playoff": "What each match changes for the top 24",
   "match.tab.board": "Board",
   "player.tab.scouting": "Scouting",
-  "match.figuresAwaited": "These figures arrive in the hours after the match. They are not here yet."
+  "match.figuresAwaited": "These figures arrive in the hours after the match. They are not here yet.",
+  "match.figuresAbsent": "Some advanced data is not available for this match."
 }

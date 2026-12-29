@@ -548,6 +548,7 @@ export default function MatchAnalyses({
   const {
     locked,
     awaited,
+    lacking,
     sold,
     reads,
     teams,
@@ -736,6 +737,9 @@ export default function MatchAnalyses({
       ))}
     </div>
   );
+  const absent = review && lacking && (
+    <p className={s.absent}>{td("match.figuresAbsent")}</p>
+  );
   if (current in RESERVED && (locked || !has[current]))
     return (
       <div
@@ -745,6 +749,7 @@ export default function MatchAnalyses({
         data-current-topic={review ? current : undefined}
       >
         {strip}
+        {absent}
         {locked ? (
           <PlanLock
             feature="matchAnalysis"
@@ -780,6 +785,7 @@ export default function MatchAnalyses({
         </style>
       )}
       {strip}
+      {absent}
       {failed && <Missing read={failed} />}
       {review && !["models", "turns", "bench"].includes(current) && (
         <LensTools

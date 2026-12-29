@@ -3211,5 +3211,6 @@
   "analysis.stakes.title.playoff": "Ce que chaque match change pour les 24 premières places",
   "match.tab.board": "Tableau",
   "player.tab.scouting": "Scouting",
-  "match.figuresAwaited": "Ces chiffres arrivent dans les heures qui suivent le match. Ils ne sont pas encore là."
+  "match.figuresAwaited": "Ces chiffres arrivent dans les heures qui suivent le match. Ils ne sont pas encore là.",
+  "match.figuresAbsent": "Certaines données avancées ne sont pas disponibles pour ce match."
 }

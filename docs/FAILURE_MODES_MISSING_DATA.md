@@ -57,8 +57,12 @@ A player's profile keeps its own rule: refused, it is asked again after 30 days 
 - **D10 The catch-up**: early refusals due at once, late ones written down, nothing for a match older than six months or an archive.
 - **D11 The rule runs every minute**: with nothing due, under 20 ms with 50,000 rows written down.
 - **D12 Asked late, there since**: due once with 288. Refused again, the row stays, not asked again; the other families do not move.
+- **D13 What the match page says**: for 16 hours after the kick-off, a plan that opens the topics reads that the figures are on their
+  way. After that, any visitor of the match's analyses reads that some advanced data is not available. Never on a failed read.
 
 ## 5. Tests
 
 `backend/tests/test_missing_data.py` (`VEGA_V2_WORKER_TEST_DSN`): D1 to D12, the worker, its planner and its base for real,
 the source played by `test_worker.FakeApi`.
+
+`tests/match-analyses-late.test.mjs`: D13.

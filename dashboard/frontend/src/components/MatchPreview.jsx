@@ -17,9 +17,6 @@ import { useMatchContext } from "./MatchContext.jsx";
 import { AbsenceGlyph, useUpcomingAbsences } from "./Absences.jsx";
 import { absenceKind } from "../services/team-absences.js";
 import { absenceReason } from "../services/absence-reasons.js";
-const ModelPanel = React.lazy(() =>
-  import("./MatchAnalyses.jsx").then((m) => ({ default: m.ModelPanel })),
-);
 const PreviewAnalysis = React.lazy(() => import("./PreviewAnalysis.jsx"));
 const TrackRecord = React.lazy(() => import("./TrackRecord.jsx"));
 const Bench = React.lazy(() => import("./tools/Bench.jsx"));
@@ -1672,11 +1669,7 @@ export default function MatchPreview({ match }) {
         </>
       )}
 
-      {/* Preserve entered market odds when changing sections. */}
       <div className={s.section} hidden={!overview}>
-        <React.Suspense fallback={null}>
-          <ModelPanel match={match} answer={answer} />
-        </React.Suspense>
         <MatchOdds match={match} />
       </div>
     </div>

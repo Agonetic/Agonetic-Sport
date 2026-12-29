@@ -1,3 +1,17 @@
+# Two match sections that say what they mean (29 December 2026, `claude/marche-et-banc`)
+
+## Goal
+The owner did not understand « Agonetic et le marché » nor « Banc de touche » on a match page. Each opens with its answer in one sentence.
+
+## Decisions
+- No match has odds in production, so « Agonetic et le marché » compared our forecast with dashes. On a finished match it becomes « Prévu et réel »: the forecast beside what happened, and what each goal changed.
+- Before a match the block without odds is gone: it said again the forecast shown above it. The owner chose the free odds the same day (read every other night): where they exist, « Agonetic face aux bookmakers » says in one sentence whom we rate higher, with both chances side by side, then the prices and the date they were read.
+- Typing odds by hand is gone, and so is our « cote juste »: a chance in per cent says the same thing and is understood.
+- « Banc de touche » becomes « Attaquer ou défendre »: the advice first, then each choice compared, then the settings. « Fermer » is now « Défendre ».
+
+## Next
+The owner's word on the captures, then merge. Site only, no Deploy.
+
 # The e-mails get the brand's look (29 December 2026, `claude/email-design`)
 
 ## Goal

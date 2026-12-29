@@ -84,7 +84,7 @@ async function threatXg(address) {
     "lucide-react": quiet,
     "./MatchPhases.jsx": { __esModule: true, default: () => null, useEventWindows: () => ({ data, loading: false, read: {} }) },
     "./MatchStudio.jsx": { ...quiet, impactPoints: () => [] },
-    ...Object.fromEntries(["./UI.jsx", "./Hint.jsx", "./SelectPill.jsx", "./PlanGate.jsx", "./HoverCard.jsx", "./HomeCommon.jsx", "./MatchLens.jsx", "./ShotZones.jsx", "./MatchModels.jsx", "./MatchRewind.jsx", "./MatchPassNetwork.jsx", "./MatchInterpretation.jsx"].map((name) => [name, quiet])),
+    ...Object.fromEntries(["./UI.jsx", "./Hint.jsx", "./SelectPill.jsx", "./PlanGate.jsx", "./HoverCard.jsx", "./HomeCommon.jsx", "./MatchLens.jsx", "./ShotZones.jsx", "./MatchRewind.jsx", "./MatchPassNetwork.jsx", "./MatchInterpretation.jsx"].map((name) => [name, quiet])),
     "./match-lens-styles.js": { lensStyles: "" },
     "./match-studio-styles.js": { studioStyles: "" },
   });

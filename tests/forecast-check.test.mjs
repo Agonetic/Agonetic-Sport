@@ -1,0 +1,103 @@
+// « Prévu et réel »: what a played match's forecast said, and what happened (docs/FAILURE_MODES_TOOLS.md section 13).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { forecastCheck, odds10 } from "../dashboard/frontend/src/services/forecast-check.js";
+import { marketGap, readOn } from "../dashboard/frontend/src/services/market.js";
+
+/** A live answer whose chances move at each goal and go to the result at the 90th. */
+function answer({ start = [0.64, 0.21, 0.15], goals = [], extra = false, last = 90 }) {
+  const events = goals.map(([minute, side, added = 0]) => ({ minute, added, kind: "goal", side }));
+  const points = [];
+  for (let m = 0; m <= last; m++) {
+    const score = [0, 0];
+    for (const [minute, side] of goals) if (minute <= m) score[side === "home" ? 0 : 1]++;
+    const lead = Math.sign(score[0] - score[1]);
+    const [home, draw, away] = m === 90 ? [+(lead > 0), +(lead === 0), +(lead < 0)] : lead ? (lead > 0 ? [0.8, 0.15, 0.05] : [0.3, 0.25, 0.45]) : start;
+    points.push({ minute: m, home, draw, away, score });
+  }
+  return { status: "finished", rates: { home: 2.3487, away: 1.0947 }, rho: -0.03, model: { version: "inplay-v3", fittedAt: "2026-12-28T02:15:42Z" }, points, events, ...(extra && { extraTime: true }) };
+}
+const match = (home, away) => ({ home: { name: "Verl", score: home }, away: { name: "Havelse", score: away } });
+const verl = [[8, "away"], [12, "home"], [14, "away"], [23, "home"], [54, "home"], [62, "home"], [90, "away", 2]];
+
+test("CK-1 the result is set beside its own chance, not the favourite's", () => {
+  const won = forecastCheck(answer({ goals: verl }), match(4, 3));
+  assert.deepEqual([won.actual, won.chance, won.rank], ["home", 0.64, "expected"]);
+  const lost = forecastCheck(answer({ goals: [[30, "away"]] }), match(0, 1));
+  assert.deepEqual([lost.actual, lost.chance, lost.rank], ["away", 0.15, "surprise"]);
+  const level = forecastCheck(answer({}), match(0, 0));
+  assert.deepEqual([level.actual, level.chance, level.rank], ["draw", 0.21, "against"]);
+});
+
+test("CK-2 « as expected » needs a real favourite", () => {
+  const rank = (start, home, away) => forecastCheck(answer({ start, goals: [...Array(home).fill([10, "home"]), ...Array(away).fill([20, "away"])] }), match(home, away)).rank;
+  assert.equal(rank([0.45, 0.3, 0.25], 1, 0), "expected");
+  assert.equal(rank([0.38, 0.27, 0.35], 1, 0), "open");
+  assert.equal(rank([0.38, 0.27, 0.35], 0, 1), "open");
+  assert.equal(rank([0.55, 0.23, 0.22], 0, 1), "against");
+  assert.equal(rank([0.62, 0.19, 0.19], 0, 1), "surprise");
+});
+
+test("CK-3 the goals' figures come from the forecast's rates and the final score", () => {
+  const { over, both, likely, exact, final, rates } = forecastCheck(answer({ goals: verl }), match(4, 3));
+  assert.deepEqual(final, [4, 3]);
+  assert.deepEqual(rates, [2.3487, 1.0947]);
+  assert.ok(Math.abs(over.p - 0.669) < 0.003 && over.hit, String(over.p));
+  assert.ok(Math.abs(both.p - 0.604) < 0.003 && both.hit, String(both.p));
+  assert.deepEqual(likely.score, [2, 1]);
+  assert.ok(likely.p > 0.08 && likely.p < 0.11 && exact > 0.005 && exact < 0.02, `${likely.p} ${exact}`);
+  const dull = forecastCheck(answer({ goals: [[9, "home"], [50, "home"]] }), match(2, 0));
+  assert.deepEqual([dull.over.hit, dull.both.hit], [false, false]);
+});
+
+test("CK-4 each goal carries the scoring side's chances before and after it, the largest change marked", () => {
+  const { goals, turning } = forecastCheck(answer({ goals: verl }), match(4, 3));
+  assert.deepEqual(goals.map((g) => [g.at, g.side, g.label]), [[8, "away", "0–1"], [12, "home", "1–1"], [14, "away", "1–2"], [23, "home", "2–2"], [54, "home", "3–2"], [62, "home", "4–2"], ["90+2", "away", "4–3"]]);
+  assert.deepEqual([goals[0].from, goals[0].to], [0.15, 0.45]);
+  assert.deepEqual(goals[0].after, { home: 0.3, draw: 0.25, away: 0.45 });
+  assert.equal(goals[turning].label, "1–1");
+  // Two goals of one side in the same minute share one change, shown on the last.
+  const twin = forecastCheck(answer({ goals: [[30, "home"], [30, "home"]] }), match(2, 0));
+  assert.deepEqual(twin.goals.map((g) => g.from), [null, 0.64]);
+  assert.equal(twin.turning, 1);
+  assert.equal(forecastCheck(answer({}), match(0, 0)).turning, -1);
+});
+
+test("CK-5 after extra time the forecast is judged on the ninety minutes it spoke of", () => {
+  const cup = forecastCheck(answer({ goals: [[20, "home"], [70, "away"], [105, "away"]], extra: true, last: 120 }), match(1, 2));
+  assert.deepEqual([cup.actual, cup.final, cup.extra], ["draw", [1, 1], true]);
+  assert.deepEqual(cup.goals.map((g) => g.label), ["1–0", "1–1"]);
+});
+
+test("CK-6 nothing is said without a forecast or a score", () => {
+  assert.equal(forecastCheck(null, match(1, 0)), null);
+  assert.equal(forecastCheck({ points: [] }, match(1, 0)), null);
+  assert.equal(forecastCheck(answer({ start: [undefined, 0.2, 0.1] }), match(1, 0)), null);
+  assert.equal(forecastCheck(answer({ goals: [[3, "home"]] }), { home: {}, away: {} }), null);
+  // Rates missing: the chances stay, the goals' figures go.
+  const bare = forecastCheck({ ...answer({ goals: [[3, "home"]] }), rates: null }, match(1, 0));
+  assert.deepEqual([bare.rank, bare.over, bare.likely, bare.exact], ["expected", null, null, null]);
+});
+
+test("CK-7 a chance is told as so many times in so many, never as certain or impossible", () => {
+  assert.deepEqual(odds10(0.6425), [6, 10]);
+  assert.deepEqual(odds10(0.2), [2, 10]);
+  assert.deepEqual(odds10(0.153), [1, 7]);
+  assert.deepEqual(odds10(0.004), [1, 250]);
+  assert.deepEqual(odds10(0.97), [19, 20]);
+  assert.deepEqual(odds10(0.9999), [19, 20]);
+});
+
+test("CK-8 the bookmakers' sentence names the outcome where the two differ most, and none when they agree", () => {
+  assert.deepEqual(marketGap({ home: 0.55, draw: 0.25, away: 0.2 }, { home: 0.45, draw: 0.27, away: 0.28 }), { side: "home", vega: 0.55, market: 0.45 });
+  assert.deepEqual(marketGap({ home: 0.4, draw: 0.3, away: 0.3 }, { home: 0.48, draw: 0.28, away: 0.24 }), { side: "away", vega: 0.3, market: 0.24 });
+  assert.equal(marketGap({ home: 0.5, draw: 0.25, away: 0.25 }, { home: 0.48, draw: 0.26, away: 0.26 }), null);
+  assert.equal(marketGap(null, { home: 0.5 }), null);
+});
+
+test("CK-9 the odds carry the date of the oldest reading on show, or none", () => {
+  const at = (...times) => readOn(times.map((readAt) => ({ readAt })))?.toISOString();
+  assert.equal(at("2026-12-29T01:06:00+00:00", "2026-12-27T02:00:00+00:00"), "2026-12-27T02:00:00.000Z");
+  assert.equal(at("2026-12-29T01:06:00+00:00", null), undefined);
+  assert.equal(at(), undefined);
+});

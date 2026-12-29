@@ -17,9 +17,14 @@ const link = {
   default: ({ prefetch, children, ...props }) =>
     React.createElement("a", props, children),
 };
+import { mount } from "./support/render-tree.mjs";
+const entry = await compile("hooks/useEntryState.js", {
+  "./useStaticRender.js": { useHydrated: () => true },
+});
+let capture = null, season = "2026/2027";
 const context = {
   useFootballData: () => ({
-    season: "2026/2027",
+    season,
     href: (path, params) => `${path}?${new URLSearchParams(params)}`,
   }),
 };
@@ -42,7 +47,7 @@ const nations = Array.from({ length: TOTAL }, (_, i) => ({
 }));
 const format = await src("services/format.js");
 const board = await compile("components/RatingBoard.jsx", {
-  "../hooks/useEntryState.js": { useEntryState: (_name, initial) => React.useState(initial) },
+  "../hooks/useEntryState.js": entry,
   "next/link": link,
   "../services/format.js": format,
   "../services/dialog-opener.js": {},
@@ -69,7 +74,20 @@ const { NationIndex } = await compile("components/NationPages.jsx", {
   "../services/international-scorers.js": {},
   "../services/trophy-art.js": {},
   "../i18n/details-registry.js": {},
-  "./RatingBoard.jsx": board,
+  "../hooks/useEntryState.js": entry,
+  "./RatingBoard.jsx": {
+    ...board,
+    Panel: (props) => {
+      if (!capture) return React.createElement(board.Panel, props);
+      const table = props.children?.[0];
+      if (table?.type === "table") {
+        const [head] = table.props.children;
+        capture.headers = head.props.children.props.children.flat().filter((item) => item?.props?.["aria-sort"]);
+        capture.board = props.children.at(-1).props;
+      }
+      return null;
+    },
+  },
   "./IfOld.jsx": component,
   "./UI.jsx": { Empty: Nothing },
   "./ResearchUI.jsx": { BookmarkButton: Nothing },
@@ -132,3 +150,53 @@ test("a browser never makes the links of the other pages", () => {
     delete globalThis.window;
   }
 });
+
+for (const [label, column] of [["reversed Elo", -1], ["Elo change", -2], ["default", null]]) {
+  test("Back restores page three and its " + label + " order, a new search or season starts fresh", async (t) => {
+    const page = await mount(t);
+    const previous = globalThis.History, initial = season;
+    class History {
+      state = { router: "other state" };
+      replaceState(next) { this.state = structuredClone(next); }
+    }
+    const list = (query = "") => React.createElement(NationIndex, { query, onQueryChange: Nothing });
+    const read = () => ({
+      order: capture.headers.map((cell) => cell.props["aria-sort"]),
+      page: capture.board.page,
+      ranks: capture.board.visible.map((row) => row.ranking.rank),
+    });
+    capture = {};
+    window.history = new History();
+    globalThis.History = History;
+    try {
+      await page.render(list());
+      if (column) await page.act(() => capture.headers.at(column).props.children.props.onClick());
+      await page.act(() => capture.board.turn(2));
+      const before = read();
+      assert.equal(before.page, 2);
+      if (column === -1) assert.deepEqual(before.ranks, Array.from({length: 12}, (_, i) => 16 - i));
+      const entry = window.history.state;
+      await page.render(null); // The profile replaces the list and owns a new history entry.
+      window.history.state = {};
+      await page.render(list());
+      assert.equal(read().page, 0);
+      assert.equal(read().order.at(-1), "descending");
+      await page.render(null);
+      window.history.state = entry;
+      await page.render(list());
+      assert.deepEqual(read(), before);
+      assert.equal(window.history.state.router, "other state");
+      await page.render(list("Team"));
+      assert.equal(read().page, 0);
+      season = "2027/2028";
+      await page.render(list());
+      assert.equal(read().page, 0);
+      assert.equal(read().order.at(-1), "descending");
+    } finally {
+      if (previous === undefined) delete globalThis.History;
+      else globalThis.History = previous;
+      capture = null;
+      season = initial;
+    }
+  });
+}

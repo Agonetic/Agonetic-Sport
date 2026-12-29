@@ -226,14 +226,40 @@ test("a stream broken midway: the text is taken back and the turn sent once more
   }
 });
 
-test("the time runs out: what is shown stays, nothing shown is a failure (L15)", async () => {
-  const slow = { ...say("Une réponse longue à venir, mot après mot, sans fin."), delayMs: 40 };
-  const cut = await play([slow], { limits: { timeMs: 190 } });
+test("the time runs out: what is shown stays, nothing shown is a failure (L15)", { timeout: 10_000 }, async (t) => {
+  // Keep the real HTTP stream and SDK. Trigger only the question's deadline at the
+  // point under test, independent of how long the machine took to open the stream.
+  const timeout = t.mock.method(AbortSignal, "timeout");
+  function nextDeadline() {
+    const clock = new AbortController();
+    timeout.mock.mockImplementationOnce(() => AbortSignal.any([clock.signal, t.signal]));
+    return () => clock.abort(new DOMException("Question timed out", "TimeoutError"));
+  }
+
+  const afterText = nextDeadline();
+  const answer = "Une réponse longue à venir, mot après mot, sans fin.";
+  const cut = await play([say(answer)], {
+    onEmit: (event) => event === "text" && afterText(),
+  });
   assert.equal(cut.outcome.stop, "length");
-  assert.ok(cut.shown.length > 0);
-  const nothing = await play([{ ...slow, delayMs: 400 }], { limits: { timeMs: 100 } });
-  assert.deepEqual([nothing.outcome.stop, nothing.outcome.fault], ["failed", "ASSISTANT_TIMEOUT"]);
-  const reading = await play([use(search("a"))], { limits: { timeMs: 150 }, run: () => new Promise((_, reject) => setTimeout(() => reject(new Error("aborted")), 200)) });
+  assert.ok(cut.shown.length > 0 && cut.shown.length < answer.length);
+  assert.ok(answer.startsWith(cut.shown));
+
+  const beforeText = nextDeadline();
+  const nothing = await play(() => {
+    beforeText();
+    return say("trop tard");
+  });
+  assert.deepEqual([nothing.outcome.stop, nothing.outcome.fault, nothing.shown], ["failed", "ASSISTANT_TIMEOUT", ""]);
+
+  const duringRead = nextDeadline();
+  const reading = await play([use(search("a"))], {
+    run: async () => {
+      duringRead();
+      throw new Error("aborted");
+    },
+  });
+  assert.equal(reading.ran.length, 1);
   assert.equal(reading.outcome.fault, "ASSISTANT_TIMEOUT");
 });
 

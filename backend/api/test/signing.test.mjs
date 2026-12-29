@@ -177,6 +177,29 @@ test("the players kept the evening before give the answer all of them give, and 
     await x("INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of) VALUES (9343,'2025-09-01',90000000,'transfermarkt','2025-09-02')");
     const moved = await ask(EXAMPLE);
     assert.deepEqual([moved.body.player.name, moved.body.player.price, moved.body.ideas[0].name], ["Joueur 9343", 80, "Joueur 9340"]);
+    // Even if nine clubs remain on yesterday's list, an outsider can overtake all of them.
+    const saved = [102, 103, ...added.slice(0, 20)];
+    const compare = async (change, name, shortlist) => {
+      await ideas(shortlist);
+      assert.equal((await ask(EXAMPLE)).statements.filter(all).length, 0);
+      await x(change);
+      const current = await ask(EXAMPLE);
+      assert.equal(current.body.player.name, name);
+      await x("UPDATE agg.signing_models SET payload = payload - 'ideas'");
+      const full = await ask(EXAMPLE);
+      assert.deepEqual(current.body, full.body);
+      assert.equal(full.statements.filter(all).length, 1);
+    };
+    const rise = "INSERT INTO core.player_market_values(player_id,valued_at,value_eur,source,as_of) VALUES (9351,'2025-09-01',100000000,'transfermarkt','2025-09-02')";
+    await compare(rise, "Joueur 9351", saved);
+    await compare("UPDATE core.player_market_values SET value_eur=100 WHERE player_id=9351 AND valued_at='2025-09-01'", "Joueur 9343", [9351, ...saved]);
+    await compare("UPDATE core.player_market_values SET value_eur=100000000 WHERE player_id=9351 AND valued_at='2025-09-01'", "Joueur 9351", saved);
+    await compare("UPDATE agg.signing_players SET data=jsonb_set(data,'{league}','1') WHERE player_id=9351", "Joueur 9343", [9351, ...saved]);
+    await compare("UPDATE agg.signing_players SET data=jsonb_set(data,'{league}','9301') WHERE player_id=9351", "Joueur 9351", saved);
+    await compare("DELETE FROM core.player_market_values WHERE player_id=9351 AND valued_at='2025-09-01'", "Joueur 9343", [9351, ...saved]);
+    await ideas(saved);
+    const warm = await ask(EXAMPLE);
+    assert.deepEqual([warm.body, warm.statements.filter(all).length], [moved.body, 0]);
   } finally {
     await x("UPDATE agg.signing_models SET payload = payload - 'ideas'");
     await x("DELETE FROM core.player_market_values WHERE player_id = ANY($1)", [added]);

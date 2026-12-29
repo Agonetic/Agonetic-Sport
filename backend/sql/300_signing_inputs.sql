@@ -25,16 +25,10 @@ BEGIN
     IF NOT ((TG_OP <> 'INSERT' AND OLD.provider = 'transfermarkt' AND OLD.entity_type = 'player' AND OLD.is_current)
          OR (TG_OP <> 'DELETE' AND NEW.provider = 'transfermarkt' AND NEW.entity_type = 'player' AND NEW.is_current))
       THEN RETURN NULL; END IF;
-    IF NOT EXISTS (SELECT FROM ops.provider_links d WHERE d.provider = 'transfermarkt' AND d.entity_type = 'player'
-        AND d.quarantined_at IS NOT NULL AND d.provider_key IN (OLD.provider_key, NEW.provider_key)) THEN RETURN NULL; END IF;
-  ELSIF TG_TABLE_NAME = 'players' THEN
+    -- Decide on the changed row alone. A concurrent dispute, roster or
+    -- ownership change may commit between this trigger and this writer.
+  ELSIF TG_TABLE_NAME IN ('players','teams') THEN
     IF TG_OP='UPDATE' AND NEW.merged_into IS NOT DISTINCT FROM OLD.merged_into THEN RETURN NULL; END IF;
-    IF NOT EXISTS (SELECT FROM agg.signing_players WHERE player_id IN (OLD.id, NEW.id)) THEN RETURN NULL; END IF;
-  ELSIF TG_TABLE_NAME = 'teams' THEN
-    IF TG_OP='UPDATE' AND NEW.merged_into IS NOT DISTINCT FROM OLD.merged_into THEN RETURN NULL; END IF;
-    IF NOT EXISTS (SELECT FROM agg.signing_clubs WHERE team_id IN (OLD.id, NEW.id))
-       AND (TG_OP = 'UPDATE' OR NOT EXISTS (SELECT FROM agg.signing_players WHERE (data->>'club')::integer IN (OLD.id, NEW.id)))
-      THEN RETURN NULL; END IF;
   ELSIF TG_OP='UPDATE' AND OLD IS NOT DISTINCT FROM NEW THEN
     RETURN NULL;
   END IF;
@@ -57,8 +51,12 @@ CREATE TRIGGER signing_dispute AFTER INSERT OR DELETE ON ops.provider_links
 CREATE TRIGGER signing_dispute_change AFTER UPDATE ON ops.provider_links
   FOR EACH ROW WHEN ((OLD.provider,OLD.entity_type,OLD.entity_id,OLD.provider_key,OLD.quarantined_at IS NULL) IS DISTINCT FROM
                     (NEW.provider,NEW.entity_type,NEW.entity_id,NEW.provider_key,NEW.quarantined_at IS NULL)) EXECUTE FUNCTION ops.mark_signing_ideas();
-CREATE TRIGGER signing_owner AFTER INSERT OR DELETE ON core.provider_ids
-  FOR EACH ROW EXECUTE FUNCTION ops.mark_signing_ideas();
+CREATE TRIGGER signing_owner_add AFTER INSERT ON core.provider_ids
+  FOR EACH ROW WHEN (NEW.provider='transfermarkt' AND NEW.entity_type='player' AND NEW.is_current)
+  EXECUTE FUNCTION ops.mark_signing_ideas();
+CREATE TRIGGER signing_owner_remove AFTER DELETE ON core.provider_ids
+  FOR EACH ROW WHEN (OLD.provider='transfermarkt' AND OLD.entity_type='player' AND OLD.is_current)
+  EXECUTE FUNCTION ops.mark_signing_ideas();
 CREATE TRIGGER signing_owner_change AFTER UPDATE ON core.provider_ids
   FOR EACH ROW WHEN ((OLD.provider,OLD.entity_type,OLD.entity_id,OLD.provider_key,OLD.is_current) IS DISTINCT FROM
                     (NEW.provider,NEW.entity_type,NEW.entity_id,NEW.provider_key,NEW.is_current)) EXECUTE FUNCTION ops.mark_signing_ideas();

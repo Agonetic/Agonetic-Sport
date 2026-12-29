@@ -320,6 +320,19 @@ class Database(unittest.TestCase):
             signing.refresh_ideas(self.db)
             self.assertEqual(self.ideas(), self.dearest())
             self.assertNotIn(poor, self.ideas())
+            # Retiring an ownership link starts BEFORE the dispute lands.
+            # Its transaction cannot see that dispute or a concurrent refresh.
+            writer.execute("UPDATE ops.provider_links SET quarantined_at=NULL WHERE provider='transfermarkt' AND provider_key='x1'")
+            with writer.transaction():
+                affected = writer.execute("UPDATE core.provider_ids SET is_current=false WHERE provider='transfermarkt' AND provider_key='x1'")
+                self.assertEqual(affected.rowcount, 1)
+                self.db.execute("UPDATE ops.provider_links SET quarantined_at=now() WHERE provider='transfermarkt' AND provider_key='x1'")
+                signing.refresh_ideas(self.db)
+                self.assertNotIn(poor, self.dearest())
+            self.assertIn(poor, self.dearest())
+            self.assertEqual(self.ideas(), [])
+            signing.refresh_ideas(self.db)
+            self.assertEqual(self.ideas(), self.dearest())
         # A month later, one model in the place of the other, its arrivals with it.
         kept = self.ideas()
         self.assertEqual(signing.refresh(self.db, TODAY + signing.REFIT_AFTER), fitted)

@@ -48,6 +48,8 @@ for (const delayed of [false, true]) {
         release();
         await ready;
       }
+      // React is attached now. Only the fixture clock can fire another pending replay.
+      for (let turn = 0; turn < 3 && p.waiting(); turn++) p.pass(60);
       assert.deepEqual([one.value, told, p.waiting()], ["mb", ["mb"], 0]);
       type(p, one, "mba");
       p.pass(60_000);

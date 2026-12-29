@@ -4,6 +4,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { describeMetric } from "../services/metric-descriptions.js";
 import { isOpenColumn, SCOUT_METRICS } from "../services/scouting.js";
 import {
   comparisonKey,
@@ -196,7 +197,7 @@ export function MetricInfo({ metric }) {
   const label = localizeMetricLabel(metric, t, definition.label);
   const description = localizeMetricDescription(
     metric,
-    definition,
+    { ...definition, description: describeMetric(metric) },
     t,
     glossary,
     lang,

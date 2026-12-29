@@ -26,7 +26,7 @@ import {
   useBrowserState,
 } from "../services/browser-state.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { PlansLink } from "../components/PlanGate.jsx";
+import PlansLink from "../components/PlansLink.jsx";
 import { signInHref } from "../services/account-links.js";
 import { refusedBy } from "../services/list-limits.js";
 import { paywallMode } from "../services/plan-access.js";

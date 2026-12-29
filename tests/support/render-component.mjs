@@ -118,6 +118,7 @@ export function resolvePlanStub(name) {
     };
   if (/(^|\/)PlanGate\.jsx$/.test(name))
     return { __esModule: true, default: children, LockMark: nothing, PlanCount: nothing, PlanLock: nothing, PlanPill: children, PlanRow: nothing, PlansLink: children, ExportButton: nothing };
+  if (/(^|\/)PlansLink\.jsx$/.test(name)) return { __esModule: true, default: children };
   return null;
 }
 

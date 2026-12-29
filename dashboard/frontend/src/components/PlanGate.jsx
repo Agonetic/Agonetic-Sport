@@ -1,7 +1,6 @@
 "use client";
 // What a block shows when the visitor's plan does not open it (docs/COMPTES_SITE.md section 14). With the paywall off,
 // PlanGate renders its children and the marks render nothing. A locked block is never mounted, so it asks nothing.
-import Link from "next/link";
 import { useContext, useId, useState } from "react";
 import { FEATURES, PRICES, TRIAL_DAYS } from "../../../shared/plan-access.js";
 import {
@@ -16,28 +15,17 @@ import { signInHref } from "../services/account-links.js";
 import { openWeeklyMatch, refreshLevel } from "../services/account-state.js";
 import {
   accessTo,
-  keepLockedPage,
   paywallMode,
-  PLANS_PATH,
   planOf,
   playMatch,
 } from "../services/plan-access.js";
 import { askAnalysis } from "../services/reserved-analysis.js";
 import { download } from "../services/resources.js";
+import PlansLink from "./PlansLink.jsx";
 import { Missing, Skeleton } from "./UI.jsx";
 import s from "./PlanGate.module.css";
 
-/** To the plans, the one that opens this block first; the page is kept, to come back to once it is open. */
-export function PlansLink({ plan, ...rest }) {
-  return (
-    <Link
-      prefetch={false}
-      href={`${PLANS_PATH}?offre=${plan}`}
-      onClick={keepLockedPage}
-      {...rest}
-    />
-  );
-}
+export { PlansLink };
 
 export function LockIcon({ size = 11 }) {
   return (

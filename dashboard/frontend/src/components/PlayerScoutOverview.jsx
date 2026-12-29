@@ -16,6 +16,7 @@ import {
   SCOUT_METRICS,
   comparablePlayers,
 } from "../services/scouting.js";
+import { describeMetric } from "../services/metric-descriptions.js";
 import { normalizeText } from "../services/format.js";
 import { stripFor } from "../services/player-match-reading.js";
 import MatchReading, { PlayerPassOrigins } from "./PlayerMatchReading.jsx";
@@ -144,7 +145,7 @@ const localizedLabel = (key, t, td) =>
 const metricHint = (key, glossary, lang) =>
   explain(SCOUT_METRICS[key]?.label, glossary) ||
   explain(label(key), glossary) ||
-  (lang === "fr" ? SCOUT_METRICS[key]?.description : null) ||
+  (lang === "fr" ? describeMetric(key) : null) ||
   null;
 const metricName = (k, t, td) =>
   k === "xgotFaced"

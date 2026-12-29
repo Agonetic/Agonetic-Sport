@@ -283,6 +283,14 @@ def _scan_js_imports_into_dashboard(base, scan_roots):
 
 
 @lru_cache(maxsize=None)
+def assistant_dashboard_inputs(root=ROOT):
+    """Transitive site dependencies shipped in the assistant and MCP packages."""
+    base = Path(root).resolve()
+    assistant = base / "backend/assistant"
+    return frozenset(_scan_js_imports_into_dashboard(base, [assistant / "src", assistant / "lambda"]))
+
+
+@lru_cache(maxsize=None)
 def shared_dashboard_zones(root=ROOT):
     """Exact dashboard/ file -> frozenset of backend zones that copy or import it (transitively)."""
     base = Path(root).resolve()
@@ -318,9 +326,9 @@ def shared_dashboard_zones(root=ROOT):
 
     # 3. Read API / Account API / assistant / Lambda runtime imports -> api + package + python + deploy
     api_runtime_files = _scan_js_imports_into_dashboard(
-        base, [base / "backend/api/src", base / "backend/account/src", base / "backend/assistant/src", base / "infra/aws"]
+        base, [base / "backend/api/src", base / "backend/account/src", base / "infra/aws"]
     )
-    mark(api_runtime_files, {"api", "package", "python", "deploy"})
+    mark(api_runtime_files | assistant_dashboard_inputs(base), {"api", "package", "python", "deploy"})
 
     # 4. Read API / Account API / assistant test-only imports (e.g. app/api/rapport/route.js, season_data.js) -> api only
     api_test_files = _scan_js_imports_into_dashboard(

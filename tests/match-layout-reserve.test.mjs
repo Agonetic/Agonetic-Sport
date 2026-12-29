@@ -27,7 +27,7 @@ const PAST_THE_WAIT = reserve.HOLD_MS + 1000;
 test("the held reads carry the names their own hooks give them", async () => {
   const forecasts = await read("services/forecasts.js");
   assert.ok(forecasts.includes('`match-forecast:${matchId || "none"}`'));
-  assert.ok(forecasts.includes('`match-win-probability:${matchId || "none"}`'));
+  assert.ok(forecasts.includes("winProbabilityKey(matchId)"), "the hook reads under the shared key");
   assert.equal(reserve.forecastKey("m_4dn4R5"), "match-forecast:m_4dn4R5");
   assert.equal(reserve.winProbabilityKey("m_4dn4R5"), "match-win-probability:m_4dn4R5");
   assert.equal(reserve.forecastKey(undefined), "match-forecast:none");

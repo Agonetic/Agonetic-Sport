@@ -12,6 +12,7 @@ import {
 } from "../../../shared/inplay.js";
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
+import { winProbabilityKey } from "./match-page-reads.js";
 import { effectiveLiveMinute, liveRunning } from "./match-live.js";
 import { useEffect, useReducer } from "react";
 
@@ -507,7 +508,7 @@ export function withLive(
 
 /** That read's key and loader, shared with the day's analysis. */
 export const winProbabilityResource = (matchId) => [
-  `match-win-probability:${matchId || "none"}`,
+  winProbabilityKey(matchId),
   ({ signal } = {}) =>
     json("/api/forecasts/live?" + new URLSearchParams({ match: matchId }), {
       signal,

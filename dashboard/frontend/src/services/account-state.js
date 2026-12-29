@@ -286,6 +286,8 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
   try {
     const api = current?.api ?? createAccountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
+    if (order && typeof page.hasTrial !== "boolean")
+      return { ok: false, code: "PAYMENTS_FAILED" };
     if (hasTrial && page.hasTrial === false)
       return { ok: false, code: "TRIAL_USED" };
     const { url } = page;

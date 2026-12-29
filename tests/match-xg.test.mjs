@@ -81,6 +81,7 @@ async function threatXg(address) {
     "../hooks/useMatchSection.js": { __esModule: true, default: () => ({ loading: false, data: null }) },
     "../hooks/useMatchAnalysis.js": { __esModule: true, RESERVED: { threat: "network" }, topics: { threat: "analysis.threat.tab" }, default: () => ({ locked: false, sold: true, reads: {}, available: {}, pending: {} }) },
     "next/navigation": { useSearchParams: () => new URLSearchParams(address) },
+    "lucide-react": quiet,
     "./MatchPhases.jsx": { __esModule: true, default: () => null, useEventWindows: () => ({ data, loading: false, read: {} }) },
     "./MatchStudio.jsx": { ...quiet, impactPoints: () => [] },
     ...Object.fromEntries(["./UI.jsx", "./Hint.jsx", "./SelectPill.jsx", "./PlanGate.jsx", "./HoverCard.jsx", "./HomeCommon.jsx", "./MatchLens.jsx", "./ShotZones.jsx", "./MatchModels.jsx", "./MatchRewind.jsx", "./MatchPassNetwork.jsx", "./MatchInterpretation.jsx"].map((name) => [name, quiet])),

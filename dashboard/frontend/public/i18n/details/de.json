@@ -3211,5 +3211,6 @@
   "analysis.stakes.title.playoff": "Was jedes Spiel für die Top 24 ändert",
   "match.tab.board": "Tafel",
   "player.tab.scouting": "Scouting",
-  "match.figuresAwaited": "Diese Zahlen kommen in den Stunden nach dem Spiel. Sie sind noch nicht da."
+  "match.figuresAwaited": "Diese Zahlen kommen in den Stunden nach dem Spiel. Sie sind noch nicht da.",
+  "match.figuresAbsent": "Einige erweiterte Daten sind für dieses Spiel nicht verfügbar."
 }

@@ -152,16 +152,21 @@ export default function useMatchAnalysis(match, review) {
       pending[key] = advanced.loading;
     }
   const selling = open && Boolean(paywallMode());
-  // Just ended, its figures not there yet: the topics stay and say so.
-  const awaited =
-    selling &&
+  // The match was asked for its teams' figures and has none.
+  const without =
+    access !== "pending" &&
     !teams?.length &&
     !advanced.loading &&
-    !advanced.read.error &&
-    figuresAwaited(match);
+    !advanced.read.error;
+  // Just ended, its figures not there yet: the topics stay and say so.
+  const awaited = selling && without && figuresAwaited(match);
+  // Nobody asks for them any more: the match says that it lacks them, with or without a plan.
+  const lacking =
+    without && match.status === "finished" && !figuresAwaited(match);
   return {
     locked,
     awaited,
+    lacking,
     // A plan that opens them keeps the topics its lock announced: one without figures says so, or that its read failed.
     sold: selling && (awaited || !!(teams?.length || advanced.read.error)),
     reads: {

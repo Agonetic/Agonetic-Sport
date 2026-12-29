@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { Info } from "lucide-react";
 import { Card, Empty, Media, Missing, Skeleton } from "./UI.jsx";
 import { Term } from "./Hint.jsx";
 import SelectPill from "./SelectPill.jsx";
@@ -548,6 +549,7 @@ export default function MatchAnalyses({
   const {
     locked,
     awaited,
+    lacking,
     sold,
     reads,
     teams,
@@ -736,6 +738,12 @@ export default function MatchAnalyses({
       ))}
     </div>
   );
+  const absent = review && lacking && (
+    <p className={s.absent}>
+      <Info size={18} strokeWidth={2.2} aria-hidden="true" />
+      {td("match.figuresAbsent")}
+    </p>
+  );
   if (current in RESERVED && (locked || !has[current]))
     return (
       <div
@@ -745,6 +753,7 @@ export default function MatchAnalyses({
         data-current-topic={review ? current : undefined}
       >
         {strip}
+        {absent}
         {locked ? (
           <PlanLock
             feature="matchAnalysis"
@@ -780,6 +789,7 @@ export default function MatchAnalyses({
         </style>
       )}
       {strip}
+      {absent}
       {failed && <Missing read={failed} />}
       {review && !["models", "turns", "bench"].includes(current) && (
         <LensTools

@@ -28,17 +28,27 @@ async function analysis(match, { access = "open", teams = null, error, loading =
     "../services/match-tabs.js": { ...tabs, teamStatsByPeriod: () => ({}), styleGroups: () => null, figuresAwaited: (m) => tabs.figuresAwaited(m, NOW) },
   });
   renderToStaticMarkup(React.createElement(() => { result = useMatchAnalysis(match, { rows: [] }); return null; }));
-  return [Boolean(result.sold), Boolean(result.awaited)];
+  return [Boolean(result.sold), Boolean(result.awaited), Boolean(result.lacking)];
 }
 
 test("LA-2 the topics stay, with the reason, for a plan that opens them", async () => {
-  assert.deepEqual(await analysis(ended(3)), [true, true]);
-  assert.deepEqual(await analysis(ended(3), { loading: true }), [false, false]);
-  assert.deepEqual(await analysis(ended(3), { error: "HTTP_500" }), [true, false]);
-  assert.deepEqual(await analysis(ended(3), { teams: [{ team: { id: "a" } }] }), [true, false]);
-  assert.deepEqual(await analysis(ended(40)), [false, false]);
+  assert.deepEqual(await analysis(ended(3)), [true, true, false]);
+  assert.deepEqual(await analysis(ended(3), { loading: true }), [false, false, false]);
+  assert.deepEqual(await analysis(ended(3), { error: "HTTP_500" }), [true, false, false]);
+  assert.deepEqual(await analysis(ended(3), { teams: [{ team: { id: "a" } }] }), [true, false, false]);
 });
 
 test("LA-3 without the plan nothing is announced", async () => {
-  assert.deepEqual(await analysis(ended(3), { access: "locked" }), [false, false]);
+  assert.deepEqual(await analysis(ended(3), { access: "locked" }), [false, false, false]);
+});
+
+test("LA-4 once nobody asks for them any more, the match says that they are not available, with or without a plan", async () => {
+  for (const access of ["open", "locked"]) {
+    assert.deepEqual(await analysis(ended(40), { access }), [false, false, true]);
+    assert.deepEqual((await analysis(ended(40), { access, teams: [{ team: { id: "a" } }] }))[2], false);
+    assert.deepEqual((await analysis(ended(40), { access, loading: true }))[2], false, "not answered yet");
+    assert.deepEqual((await analysis(ended(40), { access, error: "HTTP_500" }))[2], false, "a failed read proves nothing");
+    assert.deepEqual((await analysis(ended(40, { status: "canceled" }), { access }))[2], false);
+  }
+  assert.deepEqual((await analysis(ended(40), { access: "pending" }))[2], false, "the plan is not known yet");
 });

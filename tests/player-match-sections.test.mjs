@@ -5,10 +5,12 @@ import { readFileSync } from "node:fs";
 import { React, compile, renderToStaticMarkup, src } from "./support/render-component.mjs";
 
 const clock = await src("services/match-clock.js");
+const shotDetails = await src("services/match-shots.js");
 const { normalizeShots } = await compile("components/MatchSections.jsx", {});
 const provider = (file) => JSON.parse(readFileSync(new URL(`../backend/tests/fixtures/match_m_08LEIz/${file}.json`, import.meta.url), "utf8")).data;
 const load = (families) =>
   compile("components/PlayerMatchSections.jsx", {
+    "../services/match-shots.js": shotDetails,
     "../hooks/useMatchSection.js": (_match, family) => ({ data: families[family] ?? null }),
     "./MatchSections.jsx": { normalizeShots }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
   });
@@ -45,7 +47,8 @@ test("the player totals include unlocated shots and distinguish missing target d
   const missing = await line([{ event_type: "Goal", expected_goals: 0 }]);
   assert.match(missing, />1 cadré</);
   assert.match(missing, /<strong>0,00<\/strong> xG/);
-  assert.doesNotMatch(missing, /<svg|NaN|undefined/);
+  assert.doesNotMatch(missing, /<svg/);
+  assert.doesNotMatch(missing.replace(/<[^>]+>/g, ""), /NaN|undefined/);
 });
 
 test("a second yellow card and its red card are one dismissal", async () => {

@@ -4,7 +4,7 @@
  */
 import { shotPosition, shotSituation } from "./season-shots.js";
 
-import { shotPeriod } from "./match-shots.js";
+import { shotOnTarget, shotPeriod } from "./match-shots.js";
 
 const ORDER = {
   FirstHalf: 1,
@@ -75,9 +75,7 @@ export function scoutingGames(matches, rows, playerId) {
                 ? shot.xg
                 : null,
             goal: shot.isGoal === true,
-            framed:
-              shot.isGoal === true ||
-              (shot.isOnTarget === true && !shot.isBlocked),
+            framed: shotOnTarget(shot),
             body: FEET[shot.shotType] || "other",
             situation: shotSituation(shot.situation),
             lead: Math.sign(score[own.id] - score[opponent.id]),
@@ -141,7 +139,9 @@ export const totalsOf = (shots) => {
     goals,
     xg,
     each: shots.length && xg != null ? xg / shots.length : null,
-    framed: shots.filter((s) => s.framed).length,
+    framed: shots.some((s) => s.framed == null)
+      ? null
+      : shots.filter((s) => s.framed).length,
   };
 };
 

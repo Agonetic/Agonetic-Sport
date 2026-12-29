@@ -151,6 +151,7 @@ test("M1 the proxy leaves the MCP server's addresses alone, and only while it is
   for (const path of accountSwitch.MCP_PATHS) assert.equal(ask(path), "next", path);
   assert.notEqual(ask("/mcp/autre"), "next");
   assert.equal(ask("/assistant").to, "/loc/de/assistant");
+  assert.equal(ask("/joueurs/matchs?id=p_ABC123&season=2034%2F2035").to, "/loc/de/joueurs/matchs/e/p_ABC123~2034-2035");
 });
 
 test("L1 the texts, in every language", async () => {

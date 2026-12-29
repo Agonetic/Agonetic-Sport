@@ -14,6 +14,7 @@ Operator-authored names are stored with `source = 'other'` so daily `curated.py`
 """
 
 from datetime import date, datetime
+import json
 import re
 from typing import Iterable
 
@@ -2010,14 +2011,14 @@ def _preflight_match_merge_pairs(
     merge_pairs: list[tuple[int, int, int, str, tuple, tuple]],
     *,
     allow_loser_forecasts: bool = False,
-    team_id_remap: tuple[int, int] | None = None,
+    team_id_remap: dict[int, int] | None = None,
 ) -> list[dict]:
     """Inspect every proposed `(d_mid, c_mid, sid, rule, d_rec, c_rec)` pair for protected matches, archive/cup
     editions, round conflicts, FK payload conflicts, retained forecast logs, and published grade/round_teams
     conflicts BEFORE any write (PN-109 / PN-110).
     """
     from .reconcile import (
-        _ONE_OWNER_TABLES,
+        _different_forecasts, _league_coverage_conflict, _league_shot_annotations,
         _PITCH_DUP_COALESCIBLE_TABLES,
         _PRE_MATCH_GHOST_TABLES,
         _SAME_DAY_KNOCKOUT_ROUND_RE,
@@ -2116,8 +2117,6 @@ def _preflight_match_merge_pairs(
             skip_tables = _PITCH_DUP_COALESCIBLE_TABLES
         elif rule == "team_rotation_ghost":
             skip_tables = _PRE_MATCH_GHOST_TABLES
-        elif rule == "one_match_two_sources":
-            skip_tables = _ONE_OWNER_TABLES
         else:
             skip_tables = frozenset()
         fk_conflict = _find_fk_table_conflict(
@@ -2129,6 +2128,12 @@ def _preflight_match_merge_pairs(
             skip_tables=skip_tables,
             team_id_remap=team_id_remap,
         )
+        if rule == "one_match_two_sources" and not fk_conflict:
+            fk_conflict = _league_coverage_conflict(conn, d_rec, c_rec, team_id_remap=team_id_remap)
+            if agg_inspected and _league_shot_annotations(agg_reader, sid, d_mid):
+                fk_conflict = "shot_annotations"
+            if agg_inspected and _different_forecasts(agg_reader, sid, d_mid, c_mid):
+                fk_conflict = "forecast"
         loser_flog = d_mid in forecast_mids
         keeper_flog = c_mid in forecast_mids
         loser_lf = (sid, d_mid) in lineup_forecast_mids
@@ -2603,6 +2608,10 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     # Final audit across EVERY agg.* base table with a team reference column
     residual_tables: list[str] = []
     for tbl, cols in sorted(existing_cols.items()):
+        if tbl == "dated_player_facts":
+            # 249 invalidates the complete match on each roster/stat change.
+            # Only the dated calculator can republish it with its readiness stamp.
+            continue
         for col in ("team_id", "latest_team_id", "similar_team_id"):
             if col not in cols:
                 continue
@@ -2867,6 +2876,7 @@ def rotate_team_key(
     canon_name: str | None = None,
     allow_loser_forecasts: bool = False,
     two_sources: bool = False,
+    projected_teams: dict[int, int] | None = None,
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
@@ -2978,6 +2988,11 @@ def rotate_team_key(
                         (c_id, c_id),
                     ).fetchall()
                 ]
+                if two_sources:
+                    pending = conn.execute("SELECT editions FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s",
+                                           (d_id, c_id)).fetchone()
+                    if pending:
+                        ed_rows = pending[0]
                 if agg_ok and ed_rows:
                     safe_ed_rows = filter_safe_rebuild_editions(agg_target, sorted(ed_rows), agg_conn=agg_target)
                     with conn.transaction():
@@ -3065,6 +3080,11 @@ def rotate_team_key(
             ).fetchall():
                 opp_root[int(tid)] = int(m_into) if m_into is not None else int(tid)
 
+        # A previous pair in this preview may be the opposing club. Model
+        # only accepted pairs, in the same order as the live transactions.
+        projected = projected_teams if dry_run and two_sources and projected_teams else {}
+        opp_root.update(projected)
+
         c_slots: dict[tuple, list[tuple]] = defaultdict(list)
         d_slots: dict[tuple, list[tuple]] = defaultdict(list)
         on = lambda r: (r[3],) if two_sources else ()  # noqa: E731  two sources agree on the day; what they do not, the night's next step joins
@@ -3131,7 +3151,7 @@ def rotate_team_key(
             agg_reader,
             overlap_specs,
             allow_loser_forecasts=allow_loser_forecasts,
-            team_id_remap=(d_id, c_id),
+            team_id_remap={**projected, d_id: c_id},
         )
         blocked = [r for r in overlap_reports if r["blocked_reason"] is not None]
         final_canon_name = clean_canon_name or old_canon_name or dup_name
@@ -3152,6 +3172,7 @@ def rotate_team_key(
             "dup_matches_total": len(dup_match_rows),
             "overlapping_fixtures_found": len(overlap_specs),
             "overlapping_fixtures_blocked": len(blocked),
+            "first_blocking_reason": blocked[0]["blocked_reason"] if blocked else None,
             "overlapping_fixtures_merged": 0,
             "max_overlap_date_diff_days": max_date_diff,
             "agg_rows_deleted": 0,
@@ -3560,6 +3581,12 @@ def rotate_team_key(
                     stays = {d_mid: c_mid for d_mid, c_mid, *_ in overlap_specs}
                     for mid, key, position in archived:
                         conn.execute("UPDATE core.matches SET archive_key = %s, archive_position = %s WHERE id = %s AND archive_key IS NULL", (key, position, stays[mid]))
+                if two_sources:
+                    conn.execute(
+                        """INSERT INTO ops.club_merge_cleanup(retired, survivor, fixtures, editions)
+                           VALUES (%s, %s, %s::jsonb, %s)""",
+                        (d_id, c_id, json.dumps([p[:3] for p in overlap_specs]), sorted(touched_editions)),
+                    )
         except BaseException:
             _rollback_unmerged_copied_forecasts(agg_target, copied_flog_rot, copied_lf_rot, set(), core_conn=conn)
             raise

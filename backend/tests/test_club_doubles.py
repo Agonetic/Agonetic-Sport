@@ -82,14 +82,19 @@ class Base(unittest.TestCase):
 
     def told(self, match, home, away, minute):
         """What a provider says of a match: elevens, goals and shots."""
-        season = self.one("SELECT season_id FROM core.matches WHERE id = %s", match)
+        # The positive control describes the same observations on both
+        # records. Conflicting team statistics are exercised separately.
+        season, day = self.x("SELECT season_id, match_date FROM core.matches WHERE id = %s", match).fetchone()
         for i in range(4):
-            player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", f"Player {match}-{i}")
+            label = f"Player {day}-{i}"
+            player = self.one("SELECT id FROM core.players WHERE name=%s", label)
+            if player is None:
+                player = self.one("INSERT INTO core.players(name) VALUES (%s) RETURNING id", label)
             team = home if i % 2 == 0 else away
             self.x("INSERT INTO core.lineup_players(season_id, match_id, team_id, player_id, is_starter, shirt_number) VALUES (%s, %s, %s, %s, true, %s)", season, match, team, player, i + 1)
-            self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals) VALUES (%s, %s, %s, %s, 90, %s)", season, match, team, player, int(i == 0))
+            self.x("INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals) VALUES (%s, %s, %s, %s, 90, %s)", season, match, team, player, 0)
             if i < 2:
-                self.x("INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, player_id, outcome, x, y) VALUES (%s, %s, %s, %s, %s, %s, %s, 'goal', 90, 50)",
+                self.x("INSERT INTO core.shots(season_id, match_id, team_id, shot_no, provider_shot_key, minute, player_id, outcome, x, y) VALUES (%s, %s, %s, %s, %s, %s, %s, 'saved', 90, 50)",
                        season, match, team, i, f"{match}-{i}", minute + i, player)
         for team, side in ((home, "home"), (away, "away")):
             self.x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots) VALUES (%s, %s, %s, 'all', %s)", season, match, team, minute)
@@ -155,6 +160,97 @@ class Rovers(Base):
         return out
 
 
+class OverlapSafety(Rovers):
+    def alter_status(self, match, status):
+        self.x("SET vega.identity_correction = 'on'")
+        self.x("UPDATE core.matches SET status=%s, home_score=NULL, away_score=NULL, first_finished_at=NULL WHERE id=%s", status, match)
+        self.x("RESET vega.identity_correction")
+
+    def test_conflicting_status_holds_whole_club_in_either_direction(self):
+        games = self.games(4, scores=((0, 2), (1, 1), (3, 1), (2, 1)))
+        for match in games[-1]:
+            for status in ("canceled", "suspended"):
+                with self.subTest(match=match, status=status):
+                    self.alter_status(match, status)
+                    before = self.state()
+                    plan, done = self.settle(dry_run=True), self.settle()
+                    self.assertEqual(self.state(), before)
+                    self.assertEqual((plan["matches"], len(plan["held"]), done["joined"], done["matches"]), (0, 1, 0, 0))
+            self.x("UPDATE core.matches SET status='finished', home_score=2, away_score=1, first_finished_at=now() WHERE id=%s", match)
+
+    def test_postponement_and_final_are_previewed_then_merged_as_four(self):
+        kept, finished = self.games(4, scores=((0, 2), (1, 1), (3, 1), (2, 1)))[-1]
+        self.alter_status(kept, "postponed")
+        plan, done = self.settle(dry_run=True), self.settle()
+        self.assertEqual((plan["matches"], done["matches"], done["held"]), (4, 4, []))
+        self.assertEqual(self.x("SELECT status::text,home_score,away_score FROM core.matches WHERE id=ANY(%s)", [kept, finished]).fetchall(),
+                         [("finished", 2, 1)])
+
+    def test_the_first_half_and_the_full_match_survive_once(self):
+        (keeper, loser), *_ = self.games(4)
+        for match, team, period, shots in [(keeper, self.gone, "all", 10), (loser, self.stays, "all", 10), (loser, self.stays, "first_half", 4)]:
+            self.x("INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots) VALUES (2025,%s,%s,%s,%s)", match, team, period, shots)
+        self.assertEqual(self.settle()["joined"], 1)
+        self.assertNothing()
+        self.assertEqual(self.x("""SELECT period::text,total_shots FROM core.team_match_stats WHERE season_id=2025
+                                   AND match_id=ANY(%s) ORDER BY 1""", [keeper, loser]).fetchall(), [("all", 10), ("first_half", 4)])
+
+    def test_conflicting_period_stats_block_the_entire_club(self):
+        (keeper, loser), *_ = self.games(4)
+        for match, team, shots in [(keeper, self.gone, 10), (loser, self.stays, 4)]:
+            self.x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, total_shots)
+                      VALUES (2025,%s,%s,'first_half',%s)""", match, team, shots)
+        before = self.state()
+        for dry in (True, False):
+            done = self.settle(dry_run=dry)
+            self.assertEqual((len(done["held"]), done["matches"]), (1, 0))
+            self.assertEqual(self.state(), before)
+
+    def test_blocker_beyond_display_sample(self):
+        ids = []
+        for i in range(41):
+            other = self.club(f"Opponent {i}")
+            for team, source in ((self.gone, "pitchapi"), (self.stays, "opta")):
+                protected = self.match(self.cup, team, other, DAY + timedelta(days=10+5*i), (1, 0), source)
+            ids.append(protected)
+        before = self.state()
+        for match in [ids[0], ids[39], ids[40]]:
+            with patch("vega.sources.open_matchday_history.WITHDRAWN_IDS", frozenset({match})):
+                plan = self.settle(dry_run=True)
+            self.assertEqual(self.state(), before)
+            self.assertEqual(len(plan["held"]), 1)
+            self.assertTrue(plan["held"][0]["why"])
+            self.assertEqual(plan["matches"], 0)
+
+    def test_incomplete_aggregate_drain_before_commit(self):
+        self.games(4)
+        before = self.state()
+
+        def incomplete(conn, calc, summary):
+            summary["status"] = "incomplete"
+
+        with patch("vega.panna.reconcile._drain_fixture_agg_pending", side_effect=incomplete):
+            done = self.settle()
+        self.assertEqual(self.state(), before)
+        self.assertEqual((done["joined"], done["matches"], done["status"]), (0, 0, "incomplete"))
+        self.assertEqual(self.settle()["joined"], 1)
+
+    def test_cleanup_retries_after_commit_without_remerging(self):
+        from vega.panna import identity_cli
+        self.games(4)
+        with patch.object(identity_cli, "_rekey_and_purge_rotated_team_agg",
+                          return_value={"ok": False, "rows_deleted": 0, "rows_rekeyed": 0, "residual_agg_tables": ["team_index.team_id"]}):
+            done = self.settle()
+        self.assertEqual((done["status"], done["joined"], done["matches"]), ("incomplete", 1, 4))
+        with patch.object(identity_cli, "_rekey_and_purge_rotated_team_agg", wraps=identity_cli._rekey_and_purge_rotated_team_agg) as retry:
+            self.settle(dry_run=True)
+            retry.assert_not_called()
+            self.assertEqual(self.settle()["joined"], 0)
+            retry.assert_called_once()
+            self.assertNothing()
+            retry.assert_called_once()
+
+
 class TwoKeys(Rovers):
     """CD-1 to CD-8."""
 
@@ -163,7 +259,7 @@ class TwoKeys(Rovers):
         self.assertNothing()  # Two days alone cannot prove a duplicate club.
         games += self.games(start=2)
         for ours, theirs in games[:2]:
-            for row, minute in ((ours, 12), (theirs, 11)):
+            for row, minute in ((ours, 12), (theirs, 12)):
                 self.told(row, *self.x("SELECT home_team_id, away_team_id FROM core.matches WHERE id = %s", row).fetchone(), minute)
         self.dirty(self.cup)
         self.assertEqual(self.table(self.cup)[self.others[0]], (2, 6))
@@ -361,6 +457,31 @@ class SourceMerges(Base):
             self.assertEqual(pending(), [(live, 1)])
         self.assertEqual(self.table(old), {replacement: (30, 40), second: (30, 44)})
         self.assertEqual(self.table(live), {replacement: (1, 3), second: (1, 0)})
+
+
+class HistoricalEvidence(Base):
+    def test_postponed_return_leg_is_not_proof_a_missing_home_result_was_counted_twice(self):
+        from vega.panna import fixture_doubles
+        edition = self.league("Old league", 2021)
+        home, away = [self.club(name) for name in ("North", "South")]
+        old = self.match(edition, home, away, date(2021, 9, 15), (2, 1), "pitchapi")
+        self.dirty(edition)
+        prior = self.table(edition)
+        self.assertEqual(prior, {home: (1, 3), away: (1, 0)})
+        self.x("DELETE FROM core.provider_ids WHERE entity_type='match' AND entity_id=%s", old)
+        self.x("DELETE FROM core.matches WHERE id=%s", old)
+        self.assertEqual(self.settle(dry_run=True)["tables"], [])
+        ids = []
+        for source in ("pitchapi", "opta"):
+            mid = self.one("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,status,source)
+                             VALUES (%s,2021,%s,%s,%s,'postponed',%s) RETURNING id""", edition, date(2021, 11, 12), away, home, source)
+            self.key("match", source, mid)
+            ids.append(mid)
+        with self.roles() as calc:
+            self.assertEqual(fixture_doubles.settle_fixture_doubles(self.db, calc)["merged"], 1)
+        self.assertEqual(self.one("SELECT match_id FROM core.match_redirects WHERE old_match_id=%s", ids[1]), ids[0])
+        self.assertEqual(self.settle()["tables"], [])
+        self.assertEqual(self.table(edition), prior)
 
 
 class Nightly(Rovers):

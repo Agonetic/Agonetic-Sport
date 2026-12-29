@@ -7449,22 +7449,327 @@ _NON_FACTUAL_META_COLS = frozenset({"updated_at", "fetched_at", "as_of", "source
 
 # Pre-match planner tables discarded on retired `team_rotation_ghost` losers before keyed merge (PN-110).
 _PRE_MATCH_GHOST_TABLES = frozenset({"lineups", "lineup_players", "match_h2h"})
-# Told whole by one source or the other. Opta's own tables, kept beside, are not here.
-_ONE_OWNER_TABLES = frozenset(t for t, _pk, _family, beside in _KEYED_MATCH_TABLES if not beside)
+def _league_excess_goals(goals, teams, final, half, normal, penalties):
+    """One view of the goals at a time. A partial feed can omit a goal,
+    but cannot have more than either side scored in the known intervals."""
+    for i, team in enumerate(teams):
+        first, second = goals[team, "first_half"], goals[team, "second_half"]
+        extra = goals[team, "extra_time"]
+        played = sum(n for (side, period), n in goals.items() if side == team and period != "penalties")
+        if played and (final[i] is None or played > final[i]):
+            return True
+        if half[i] is not None and (first > half[i] or second + extra > final[i] - half[i]):
+            return True
+        if normal[i] is not None and (first + second > normal[i] or extra > final[i] - normal[i]
+                                      or (half[i] is not None and second > normal[i] - half[i])):
+            return True
+        if penalties[i] is not None and goals[team, "penalties"] > penalties[i]:
+            return True
+    return False
 
 
-def _leave_what_is_told(cur, sid: int, loser: int, keeper: int) -> None:
-    """Two sources told one match (LD-2). Of each family the keeper has, the loser's rows go, but for those of the same player,
-    team or minute, which fill the keeper's blanks. Added up, the goals, the shots and the eleven would be there twice."""
-    told = [(table, pk_cols) for table, pk_cols, _family, beside in _KEYED_MATCH_TABLES if pk_cols and not beside]
-    for table, pk_cols in (*told, ("match_events", ()), ("shots", ())):
-        same = sql.SQL(" AND ").join([sql.SQL("k.{c} = d.{c}").format(c=sql.Identifier(c)) for c in pk_cols] or [sql.SQL("false")])
-        cur.execute(
-            sql.SQL("""DELETE FROM core.{t} d WHERE d.season_id = %s AND d.match_id = %s
-                         AND EXISTS (SELECT 1 FROM core.{t} k WHERE k.season_id = %s AND k.match_id = %s)
-                         AND NOT EXISTS (SELECT 1 FROM core.{t} k WHERE k.season_id = %s AND k.match_id = %s AND {same})""").format(t=sql.Identifier(table), same=same),
-            (sid, loser, sid, keeper, sid, keeper),
-        )
+def _league_coverage_conflict(cur, departing, retained, *, lock=False, plan=None, team_id_remap=None):
+    """LD-2 / CD-5. Inspect both feeds against the combined score. Only
+    align corroborated aliases and one-to-one observations. A populated
+    family never authorises dropping the other feed's unrelated keys."""
+    loser, sid, keeper = departing[0], departing[1], retained[0]
+    remap = team_id_remap or {}
+    teams = tuple(remap.get(t, t) for t in retained[4:6])
+    from .fixture_doubles import _Row
+    if not _Row(departing, (), {}).valid_result(_Row(retained, (), {})):
+        return "result"
+    # Two sources may cover different families. Check even a family absent
+    # from its peer against the fixture, including the final score. A player
+    # named in a probable lineup before kick-off is not evidence of play.
+    unplayed = [(sid, rec[0]) for rec in (departing, retained) if rec[8] in ("not_started", "postponed")]
+    if unplayed and _find_played_fact_mids(cur, unplayed, ignore_pre_match=True):
+        return "unplayed"
+
+    def phase(start):
+        return retained[start:start + 2] if retained[start] is not None else departing[start:start + 2]
+
+    final, half, normal, penalties = map(phase, (6, 11, 14, 18))
+    opposite = {teams[0]: teams[1], teams[1]: teams[0]}
+    sides = {}
+
+    def wrong_side(team):
+        return team is not None and team not in teams
+
+    def disputed_side(player, team):
+        return team is not None and (wrong_side(team) or sides.setdefault(player, team) != team)
+
+    def rows(table, columns):
+        query = sql.SQL("SELECT match_id, {} FROM core.{} WHERE season_id = %s AND match_id IN (%s, %s)").format(
+            sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table))
+        if lock:
+            query += sql.SQL(" FOR UPDATE")
+        result = {loser: [], keeper: []}
+        for mid, *values in cur.execute(query, (sid, loser, keeper)).fetchall():
+            if remap and "team_id" in columns:
+                index = columns.index("team_id")
+                values[index] = remap.get(values[index], values[index])
+            result[mid].append(tuple(values))
+        return result[loser], result[keeper]
+
+    # Different IDs for the same shirt are corroborated only by a unique shirt
+    # on the same side, the same role and matching names. Never merge players.
+    aliases = {}
+    left, right = rows("lineup_players", ("player_id", "team_id", "shirt_number", "is_starter"))
+    if any(disputed_side(r[0], r[1]) for r in left + right):
+        return "lineup_players"
+    if left and right:
+        common = {r[0] for r in left} & {r[0] for r in right}
+        if len(common) != len(left):
+            names = dict(cur.execute("SELECT id, name FROM core.players WHERE id = ANY(%s)",
+                                     ([r[0] for r in left + right if r[0] not in common],)).fetchall())
+            for player, team, shirt, starts in left:
+                if player in common:
+                    continue
+                choices = [p for p, t, n, s in right if (t, n, s) == (team, shirt, starts)]
+                if shirt and not any(t == team and n == shirt for _, t, n, _ in right):
+                    continue
+                if (not team or not shirt or shirt < 1 or len(choices) != 1 or choices[0] in common
+                        or sum(r[1:3] == (team, shirt) for r in left) != 1
+                        or sum(r[1:3] == (team, shirt) for r in right) != 1
+                        or not _player_names_compatible(names.get(player), names.get(choices[0]), same_shirt=True)):
+                    return "lineup_players"
+                aliases[player] = choices[0]
+
+    for table, keys, _family, beside in _KEYED_MATCH_TABLES:
+        if beside:
+            # There is no FK for provider detail. A conflicting row left on
+            # the retired id is not reachable by following the redirect.
+            query = sql.SQL("""SELECT d.match_id, to_jsonb(d) - %s::text[]
+                               FROM core.{} d WHERE d.season_id=%s AND d.match_id IN (%s,%s)""").format(sql.Identifier(table))
+            if lock:
+                query += sql.SQL(" FOR UPDATE")
+            details = {loser: {}, keeper: {}}
+            for mid, facts in cur.execute(query, (list(_NON_FACTUAL_META_COLS) + ["match_id"], sid, loser, keeper)).fetchall():
+                if "team_id" in facts:
+                    facts["team_id"] = remap.get(facts["team_id"], facts["team_id"])
+                if wrong_side(facts.get("team_id")) or facts.get("player_id") in aliases:
+                    return table
+                details[mid][tuple(facts[k] for k in keys)] = facts
+            if any(details[loser][k] != details[keeper][k] for k in details[loser].keys() & details[keeper].keys()):
+                return table
+            continue
+        if not keys or table == "lineup_players":
+            continue
+        figures = table in ("player_match_stats", "player_match_half_stats")
+        if figures:
+            if table == "player_match_stats":
+                keys = (*keys, "minutes_played")
+            keys = (*keys, "team_id", "goals", "own_goals")
+        elif any(k.endswith("player_id") for k in keys):
+            keys = (*keys, "team_id")
+        left, right = rows(table, keys)
+        if "team_id" in keys and any(wrong_side(r[keys.index("team_id")]) for r in left + right):
+            return table
+        if table == "player_match_stats":
+            left = [(aliases.get(p, p), *rest) for p, *rest in left]
+            if len({r[0] for r in left}) != len(left):
+                return table
+        elif aliases and any(r[i] in aliases for r in left + right for i, key in enumerate(keys) if key.endswith("player_id")):
+            return table
+        if figures:
+            # Count each player / period exactly once in the union.
+            union = {}
+            for row in left + right:
+                key = row[:2] if table == "player_match_half_stats" else row[:1]
+                prior = union.get(key, row)
+                union[key] = tuple(a if a is not None else b for a, b in zip(prior, row))
+            goals = Counter()
+            for player, part, team, scored, own in union.values():
+                if disputed_side(player, team) or (team is None and (scored or own)):
+                    return table
+                period = part if table == "player_match_half_stats" else "all"
+                if scored:
+                    goals[team, period] += scored
+                if own:
+                    goals[opposite[team], period] += own
+            if _league_excess_goals(goals, teams, final, half, normal, penalties):
+                return table
+    if aliases:
+        # The ordinary keyed conflict check joins on player_id. Check the
+        # two differently numbered copies of this shirt before aligning them.
+        for table in ("lineup_players", "player_match_stats"):
+            for old, kept in cur.execute(sql.SQL("""
+                    SELECT to_jsonb(d), to_jsonb(c)
+                    FROM unnest(%s::integer[], %s::integer[]) pair(old_id, kept_id)
+                    JOIN core.{t} d ON d.season_id=%s AND d.match_id=%s AND d.player_id=pair.old_id
+                    JOIN core.{t} c ON c.season_id=d.season_id AND c.match_id=%s AND c.player_id=pair.kept_id
+                    """).format(t=sql.Identifier(table)), (list(aliases), list(aliases.values()), sid, loser, keeper)).fetchall():
+                for field in old.keys() - _NON_FACTUAL_META_COLS - {"match_id", "player_id"}:
+                    if field == "team_id":
+                        old[field], kept[field] = remap.get(old[field], old[field]), remap.get(kept[field], kept[field])
+                    if old[field] is not None and kept[field] is not None and old[field] != kept[field]:
+                        return table
+        if plan is not None:
+            plan["shirts"] = aliases
+
+    # One action feed moves wholesale. Combining two different sets can
+    # count a corrected event twice, even if its provider id did not change.
+    left, right = rows("match_actions", ("player_id", "event_id", "type_code", "period_code", "minute", "second",
+                                        "team_id", "x", "y", "end_x", "end_y", "outcome_code", "qualifiers",
+                                        "source_team_key", "source_player_key"))
+    if any(r[0] in aliases or wrong_side(r[6]) for r in left + right) or (left and right and Counter(left) != Counter(right)):
+        return "match_actions"
+
+    for table, fields in (
+        ("match_events", ("event_type", "related_player_id", "is_penalty", "score_home", "score_away",
+                          "player_name", "source_minute", "score_disagreement")),
+        ("shots", ("outcome", "keeper_id", "situation", "body_part", "is_blocked", "is_on_target",
+                   "xg", "xgot", "goal_crossed_y", "goal_crossed_z", "is_inside_box", "blocked_x", "blocked_y",
+                   "is_saved_off_line", "x", "y")),
+    ):
+        columns = ("minute", "minute_added", "period", "team_id", "player_id", "is_own_goal", *fields)
+        columns += ("provider_shot_key", "shot_no") if table == "shots" else ("seq",)
+        left, right = rows(table, columns)
+        if aliases and any(r[4] in aliases or r[7] in aliases for r in left + right):
+            return table
+        pairs = _timeline_pairs(left, right, columns)
+        if pairs is None:
+            return table
+        if plan is not None and pairs:
+            plan[table] = (columns, sorted(pairs, key=lambda pair: pair[0][-1]))
+        kept = {new[-1]: old for old, new in pairs}
+        leaving = {old[-1] for old, _ in pairs}
+        merged = [old for old in left if old[-1] not in leaving]
+        for new in right:
+            old = kept.get(new[-1], new)
+            merged.append(tuple(x if x is not None else y for x, y in zip(new, old)))
+        goals = Counter()
+        for _, _, period, team, _, own, outcome, *detail in merged:
+            if wrong_side(team):
+                return table
+            if table == "match_events" and period != "penalties":
+                _, _, home, away, *_ = detail
+                limit = final
+                if period in ("first_half", "second_half") and normal[0] is not None:
+                    limit = normal
+                if period == "first_half" and half[0] is not None:
+                    limit = half
+                if any(value is not None and (end is None or value < 0 or value > end)
+                       for value, end in zip((home, away), limit)):
+                    return table
+            # Events credit the beneficiary. Own-goal shots can name
+            # the defender's side instead. Do not infer a goal from them.
+            if outcome == "goal" and not (table == "shots" and own):
+                if team is None:
+                    return table
+                goals[team, period] += 1
+        if _league_excess_goals(goals, teams, final, half, normal, penalties):
+            return table
+    return None
+
+
+def _league_shot_annotations(calc, sid, loser):
+    """These measurements are keyed by the source's shot numbers. Even
+    matching timelines do not establish the corresponding shot number."""
+    return calc.execute("""
+        SELECT EXISTS (SELECT 1 FROM agg.shot_trajectories WHERE season_id=%s AND match_id=%s)
+            OR EXISTS (SELECT 1 FROM agg.shot_xg WHERE season_id=%s AND match_id=%s)
+    """, (sid, loser, sid, loser)).fetchone()[0]
+
+
+def _different_forecasts(calc, sid, loser, keeper):
+    """Two published histories may share one address only if their full payload agrees."""
+    for table in ("match_forecast_log", "match_lineup_forecasts"):
+        if calc.execute(sql.SQL("""
+                SELECT 1 FROM agg.{t} d JOIN agg.{t} c ON c.season_id = d.season_id AND c.match_id = %s
+                WHERE d.season_id = %s AND d.match_id = %s AND
+                      to_jsonb(d) - 'match_id' <> to_jsonb(c) - 'match_id'""").format(t=sql.Identifier(table)),
+                        (keeper, sid, loser)).fetchone():
+            return True
+    return False
+
+
+def _timeline_pairs(left, right, columns):
+    """Match observations, never row numbers or IDs from unrelated providers.
+
+    A feed may cover only a strict subset of the other (including regular
+    time followed by extra time and penalties). Ambiguous enrichment or
+    two different accounts of the same period keep the fixtures separate.
+    """
+    if not left or not right:
+        return []
+    def compatible(a, b):
+        named_goal = a[4] is not None and a[4] == b[4] and a[6] == b[6] == "goal"
+        if a[0] is None or b[0] is None:
+            return False
+        for key, x, y in zip(columns[:-1], a, b):
+            if key == "provider_shot_key" or x is None or y is None or x == y:
+                continue
+            if named_goal and key in ("minute", "x", "y") and abs(x - y) <= 1:
+                continue
+            return False
+        return True
+
+    # Identical observations can repeat in one minute. Their multiplicity
+    # must agree. Pair only indistinguishable copies at this stage.
+    def by_fact(items):
+        groups = defaultdict(list)
+        for row in items:
+            key = row[:-2] if "provider_shot_key" in columns else row[:-1]
+            groups[key].append(row)
+        return groups
+
+    a, b = by_fact(left), by_fact(right)
+    shared = []
+    for key in a.keys() & b.keys():
+        if len(a[key]) != len(b[key]):
+            return None
+        shared.extend(zip(a.pop(key), b.pop(key)))
+    unmatched_a, unmatched_b = [], {item[-1]: item for rows in b.values() for item in rows}
+    used = set()
+    for rows in a.values():
+        for old in rows:
+            choices = [item for item in unmatched_b.values() if compatible(old, item)]
+            if not choices:
+                unmatched_a.append(old)
+            elif len(choices) > 1 or choices[0][-1] in used:
+                return None
+            else:
+                used.add(choices[0][-1])
+                shared.append((old, choices[0]))
+    if unmatched_a:
+        for new_id, item in unmatched_b.items():
+            if new_id not in used and any(not item[2] or not old[2] or item[2] == old[2] for old in unmatched_a):
+                return None
+    return shared
+
+
+def _align_match_details(cur, sid, loser, keeper, plan):
+    """Fill only null measurements on proven matches, then remove only
+    those observations. Unmatched periods and all remaining keyed rows
+    go through the ordinary lossless merge."""
+    shirts = plan.get("shirts")
+    if shirts:
+        for table in ("lineup_players", "player_match_stats"):
+            cur.execute(sql.SQL("""
+                UPDATE core.{t} d SET player_id=pair.kept_id
+                FROM unnest(%s::integer[], %s::integer[]) pair(old_id, kept_id)
+                WHERE d.season_id=%s AND d.match_id=%s AND d.player_id=pair.old_id""").format(t=sql.Identifier(table)),
+                (list(shirts), list(shirts.values()), sid, loser))
+    for table in ("match_events", "shots"):
+        if table not in plan:
+            continue
+        columns, pairs = plan[table]
+        numbered = sql.Identifier(columns[-1])
+        updates = [sql.Identifier(field) for i, field in enumerate(columns[:-1])
+                   if any(old[i] is not None and kept[i] is None for old, kept in pairs)]
+        if updates:
+            cur.execute(sql.SQL("""
+                UPDATE core.{t} c SET {fill}, updated_at=now()
+                FROM unnest(%s::smallint[], %s::smallint[]) pair(old_id, kept_id)
+                JOIN core.{t} d ON d.season_id=%s AND d.match_id=%s AND d.{n}=pair.old_id
+                WHERE c.season_id=%s AND c.match_id=%s AND c.{n}=pair.kept_id AND ({missing})
+            """).format(t=sql.Identifier(table), n=numbered,
+                fill=sql.SQL(", ").join(sql.SQL("{f}=coalesce(c.{f},d.{f})").format(f=f) for f in updates),
+                missing=sql.SQL(" OR ").join(sql.SQL("(c.{f} IS NULL AND d.{f} IS NOT NULL)").format(f=f) for f in updates)),
+                ([a[-1] for a, _ in pairs], [b[-1] for _, b in pairs], sid, loser, sid, keeper))
+        cur.execute(sql.SQL("DELETE FROM core.{} WHERE season_id=%s AND match_id=%s AND {}=ANY(%s)").format(
+            sql.Identifier(table), numbered), (sid, loser, [a[-1] for a, _ in pairs]))
 
 
 def _load_core_match_table_cols(conn) -> dict[str, list[str]]:
@@ -7488,11 +7793,11 @@ def _find_fk_table_conflict(
     *,
     core_table_cols: dict[str, list[str]] | None = None,
     skip_tables: frozenset[str] = frozenset(),
-    team_id_remap: tuple[int, int] | None = None,
+    team_id_remap: dict[int, int] | None = None,
 ) -> str | None:
     """Astra R5 P0-5: Preflight ALL FK-cascading keyed match tables for conflicting non-NULL payloads on PK collisions.
 
-    When `team_id_remap=(dup_tid, canon_tid)` is supplied (pre-repoint team-key rotation preflight), normalizes
+    When `team_id_remap={dup_tid: canon_tid}` is supplied (pre-repoint team-key rotation preflight), normalizes
     `team_id` references before joining and comparing so expected `dup_id -> canon_id` substitutions neither
     hide collisions nor trigger false `CONFLICTING_*_PAYLOAD` blocks on tables like `pass_network_edges` or
     `player_physical_match`.
@@ -7502,11 +7807,10 @@ def _find_fk_table_conflict(
 
     def _norm_expr(alias: str, col: str) -> sql.Composable:
         col_ref = sql.SQL("{a}.{c}").format(a=sql.SQL(alias), c=sql.Identifier(col))
-        if team_id_remap is not None and col == "team_id":
-            dup_tid, canon_tid = int(team_id_remap[0]), int(team_id_remap[1])
-            return sql.SQL("(CASE WHEN {ref} = {d} THEN {c} ELSE {ref} END)").format(
-                ref=col_ref, d=sql.Literal(dup_tid), c=sql.Literal(canon_tid)
-            )
+        if team_id_remap and col == "team_id":
+            cases = sql.SQL(" ").join(sql.SQL("WHEN {} THEN {}").format(sql.Literal(d), sql.Literal(c))
+                                      for d, c in team_id_remap.items())
+            return sql.SQL("(CASE {ref} {cases} ELSE {ref} END)").format(ref=col_ref, cases=cases)
         return col_ref
 
     for tbl, pk_cols, _fam, preserve_conflicts in _KEYED_MATCH_TABLES:
@@ -7569,6 +7873,7 @@ def _execute_match_merges(
     in_existing_tx: bool = False,
     allow_loser_forecasts: bool = False,
     require_opta_to_pitchapi: bool = False,
+    recheck_league=None,
 ) -> int:
     """Execute atomic, zero-loss match merge:
     Step B (conn, SINGLE atomic tx): sorted fixture_ed locks -> FOR UPDATE parent matches -> recheck protected/scores/rounds,
@@ -7854,7 +8159,12 @@ def _execute_match_merges(
             }
             loser_is_opta_only = loser_has_opta_key - loser_has_pitch_key
             keeper_is_pitch_only: set[int] = set()
-            if require_opta_to_pitchapi:
+            league_rules = _DATE_ONLY_RULES | {"one_match_two_sources"}
+            # Both parents can be unchanged even though a new third match,
+            # a return leg or a calendar gap invalidates the proposed pair.
+            league_pairs = recheck_league() if recheck_league else {}
+            details_by_loser = {}
+            if require_opta_to_pitchapi or any(pair[3] in league_rules for pair in match_merge_pairs):
                 canon_mids_all = sorted({c for _d, c, *_ in match_merge_pairs})
                 keeper_has_pitch = {
                     r[0]
@@ -7941,6 +8251,23 @@ def _execute_match_merges(
                     if rule == "pitch_rescheduled_ghost" and c_ed is not None:
                         aborted_2a_editions.add(c_ed)
                     continue
+                if rule in league_rules and recheck_league is not None:
+                    if (rule, d_mid, c_mid) not in league_pairs:
+                        continue
+                    # Reuse the validated plan only if every input to the
+                    # decision still agrees under the parent locks.
+                    if (d_ed, d_ht, d_at) != (c_ed, c_ht, c_at) or c_mid not in keeper_has_pitch:
+                        continue
+                    if rule == "one_match_two_sources":
+                        if d_mid not in loser_is_opta_only or c_mid not in keeper_is_pitch_only:
+                            continue
+                    elif (d_mid not in loser_has_pitch_key or d_mid in loser_has_opta_key
+                          or (rule == "moved_known_once" and c_mid not in keeper_has_opta)):
+                        continue
+                    if any((row[4], row[11], row[12], *row[7:11], *row[13:19], row[19], row[3]) !=
+                           (rec[8], rec[9], rec[13], *rec[6:8], *rec[11:13], *rec[14:20], rec[10], rec[20])
+                           for row, rec in ((live_matches[d_mid], d_rec), (live_matches[c_mid], c_rec))):
+                        continue
                 # Re-verify ALL score phases (FT, HT, 90, ET, penalties), round_id, and leg consistency under lock!
                 score_leg_pairs = [
                     (d_hht, c_hht), (d_aht, c_aht),
@@ -7951,7 +8278,7 @@ def _execute_match_merges(
                 ]
                 if rule != "knockout_aet_same_day":
                     score_leg_pairs.extend([(d_hs, c_hs), (d_as, c_as)])
-                if rule not in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "pitch_same_day_result", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day", "one_match_two_sources"}:
+                if rule not in _PREPARED_GHOST_RULES | {"pitch_rescheduled_ghost", "pitch_same_day_result", "opta_vs_opta_superseded_ghost", "knockout_aet_same_day"}:
                     score_leg_pairs.append((d_rid, c_rid))
                 if any(a is not None and b is not None and a != b for a, b in score_leg_pairs):
                     if rule == "pitch_rescheduled_ghost" and c_ed is not None:
@@ -8149,7 +8476,15 @@ def _execute_match_merges(
                         ).fetchall()
                     }
                 for item in verified_pairs:
-                    d_mid, c_mid, sid, rule, _dr, c_rec = item
+                    d_mid, c_mid, sid, rule, d_rec, c_rec = item
+                    if rule == "one_match_two_sources":
+                        details_by_loser[d_mid] = {}
+                        if _league_coverage_conflict(cur, d_rec, c_rec, lock=True, plan=details_by_loser[d_mid]):
+                            continue
+                        if recheck_league and league_pairs.get((rule, d_mid, c_mid)) != details_by_loser[d_mid]:
+                            continue
+                        if _league_shot_annotations(agg_target, sid, d_mid) or _different_forecasts(agg_target, sid, d_mid, c_mid):
+                            continue
                     if d_mid in forecast_mids and rule not in _DATE_ONLY_RULES and not (allow_loser_forecasts and c_mid in forecast_mids):
                         reason = "DUAL_PUBLISHED_FORECAST_LOG" if c_mid in forecast_mids else "LOSER_RETAINED_FORECAST_LOG"
                         record_review(
@@ -8228,8 +8563,6 @@ def _execute_match_merges(
                         pair_skip_tables = _PITCH_DUP_COALESCIBLE_TABLES
                     elif rule in _PREPARED_GHOST_RULES:
                         pair_skip_tables = _PRE_MATCH_GHOST_TABLES
-                    elif rule == "one_match_two_sources":
-                        pair_skip_tables = _ONE_OWNER_TABLES
                     else:
                         pair_skip_tables = frozenset()
                     conflict_tbl = _find_fk_table_conflict(
@@ -8467,7 +8800,7 @@ def _execute_match_merges(
                 promote_loser_pitch_key = bool(rule.startswith("pitch_") and not is_ghost_rule and is_live_progression and d_mid in loser_has_pitch_key)
                 eff_adopt_opta = bool(adopt_opta_date and (d_mid in loser_is_opta_only))
                 if rule == "one_match_two_sources":
-                    _leave_what_is_told(cur, sid, d_mid, c_mid)
+                    _align_match_details(cur, sid, d_mid, c_mid, details_by_loser[d_mid])
                 if is_ghost_rule:
                     if rule in _PREPARED_GHOST_RULES:
                         # Discard obsolete pre-match forecast lineups & h2h on the retired ghost loser
@@ -10116,11 +10449,20 @@ def _execute_match_merges(
                     "UPDATE core.match_redirects SET match_id = %s WHERE match_id = %s AND old_match_id <> %s",
                     (c_mid, d_mid, c_mid),
                 )
+                # The fact that a URL redirects cannot explain a missing result in a table.
+                # Preserve the match as it was before retirement, only for two played copies.
+                two_results = (rule == "one_match_two_sources" and d_rec[8] in ("finished", "awarded")
+                               and c_rec[8] == d_rec[8] and d_rec[1:8] == c_rec[1:8] and d_rec[9] == c_rec[9])
                 cur.execute(
-                    """INSERT INTO core.match_redirects(old_match_id, match_id)
-                       VALUES (%s, %s)
-                       ON CONFLICT (old_match_id) DO UPDATE SET match_id = EXCLUDED.match_id""",
-                    (d_mid, c_mid),
+                    """INSERT INTO core.match_redirects(old_match_id, match_id, retired_result)
+                       SELECT m.id, %s, CASE WHEN %s THEN
+                              jsonb_build_array(m.competition_season_id, m.season_id, m.match_date, m.home_team_id, m.away_team_id,
+                                              m.status, m.home_score, m.away_score, m.round_id, r.stage, r.name) END
+                       FROM core.matches m LEFT JOIN core.rounds r ON r.id=m.round_id
+                       WHERE m.id=%s AND m.season_id=%s
+                       ON CONFLICT (old_match_id) DO UPDATE SET match_id = EXCLUDED.match_id,
+                                                               retired_result = EXCLUDED.retired_result""",
+                    (c_mid, two_results, d_mid, sid),
                 )
 
             # 13. Delete losers, persist durable _fixture_agg_pending journal (Astra R5 P0-4), AND bump

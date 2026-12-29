@@ -12,9 +12,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyChanges, changesOf, CHANGES_TYPE } from "../dashboard/frontend/src/services/account-changes.js";
-import { createAccountAdapter, createAccountApi, MERGED_KEY } from "../dashboard/frontend/src/services/account-sync.js";
+import { createAccountAdapter, createAccountApi, MERGED_KEY, UNSENT_KEY } from "../dashboard/frontend/src/services/account-sync.js";
 import { handleAccountRequest } from "../dashboard/frontend/src/server/account-proxy.js";
-import { validateContract } from "../dashboard/frontend/src/services/user-preferences.js";
+import { createPreferencesSync, validateContract, fromContract } from "../dashboard/frontend/src/services/user-preferences.js";
+
+import { setImmediate } from "node:timers/promises";
+import { mount, tree } from "./support/render-tree.mjs";
+import { React, defaultI18nStub } from "./support/render-component.mjs";
+import * as researchStorage from "../dashboard/frontend/src/services/research-storage.js";
 
 const SITE = "https://app.agonetic.com";
 const JWT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJhIn0.c2ln";
@@ -246,3 +251,99 @@ test("C8 a request made by hand: refused, nothing written", async () => {
     assert.deepEqual(api.calls, ["GET"]);
   }
 });
+
+async function drain() {
+  for (let turn = 0; turn < 4; turn++) await setImmediate();
+}
+
+function stores(start) {
+  const values = new Map([
+    [MERGED_KEY, '["acc-1"]'],
+    [researchStorage.RESEARCH_KEY, JSON.stringify(fromContract(start).research)],
+  ]);
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+// A real mounted bookmark and provider, the browser's preference stores and the account proxy.
+// Only the wire and the passing of the debounce delay are under test control.
+async function bookmarks(t, count) {
+  const page = await mount(t), start = withPlayers(...players(0, count)), account = accountApi(start);
+  const local = window.localStorage = stores(start), wire = browser(account);
+  let star, research, sync, alarm;
+  const empty = { __esModule: true, default: () => null };
+  const load = tree({
+    react: {
+      ...React,
+      createElement(type, props, ...children) {
+        if (type === "button" && props.className?.includes("research-bookmark")) star = props;
+        return React.createElement(type, props, ...children);
+      },
+    },
+    "services/research-storage.js": researchStorage,
+    "hooks/FootballContext.jsx": {}, "components/UI.jsx": {}, "components/Icon.jsx": empty,
+    "components/PageFeedback.jsx": empty, "next/link": empty, "i18n/I18nProvider.jsx": defaultI18nStub,
+  });
+  const { ResearchProvider, useResearch } = load("hooks/ResearchContext.jsx");
+  const { BookmarkButton } = load("components/ResearchUI.jsx");
+  function Screen() {
+    research = useResearch();
+    React.useEffect(() => { sync?.changed(); }, [research.data]);
+    return React.createElement(BookmarkButton, { ...player(9000), compact: true });
+  }
+  await page.render(React.createElement(ResearchProvider, {}, React.createElement(Screen)));
+  const read = () => validateContract({ ...start, lists: research.data.lists, activeList: research.data.activeList });
+  sync = createPreferencesSync({
+    read, write: (contract) => research.update(() => fromContract(contract).research),
+    setTimer: (fn) => (alarm = fn), clearTimer: () => (alarm = null),
+  });
+  const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: read, storage: local });
+  await page.act(async () => { sync.setAdapter(adapter); await drain(); });
+  t.after(() => sync.setAdapter(null));
+  const send = () => page.act(async () => { const fire = alarm; alarm = null; fire?.(); await drain(); });
+  await send();
+  assert.equal(wire.sent.length, 0);
+  return {
+    account, wire, send, read,
+    click: () => page.act(() => star.onClick()),
+    selected: () => star["aria-pressed"],
+    message: () => research.message,
+    removeFirst: () => page.act(() => research.toggleFavorite(player(0))),
+    elsewhere: () => browser(account).api.putPreferences(withPlayers(...players(0, count), player(9001)), 1, start),
+  };
+}
+
+test("C9 an occupied last slot is explained, and removing a star makes room", async (t) => {
+  const page = await bookmarks(t, 5000);
+  await page.click();
+  await page.send();
+  assert.equal(page.selected(), false);
+  assert.equal(page.wire.sent.length, 0);
+  assert.match(page.message(), /liste.*(pleine|complète)/i);
+  await page.removeFirst();
+  await page.click();
+  await page.send();
+  assert.equal(page.message(), "");
+  assert.equal(page.selected(), true);
+  assert.equal(page.account.document.lists[0].entries.length, 5000);
+  assert.equal(idsOf(page.account.document).includes(player(0).id), false);
+  assert.deepEqual(validateContract(page.account.document), page.read());
+});
+
+for (const count of [4998, 4999]) {
+  test("C10 two phones compete for the last places in a list of " + count, async (t) => {
+    const page = await bookmarks(t, count);
+    await page.click();
+    assert.equal(page.selected(), true);
+    await page.elsewhere();
+    await page.send();
+    assert.equal(page.selected(), count === 4998);
+    assert.ok(idsOf(page.account.document).includes(player(9001).id));
+    assert.deepEqual(validateContract(page.account.document), page.read());
+    if (count === 4998) assert.equal(page.message(), "");
+    else assert.match(page.message(), /liste.*(pleine|complète)/i);
+  });
+}

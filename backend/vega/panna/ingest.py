@@ -1991,7 +1991,8 @@ def load_shot_events(
                 ).fetchall()
             }
 
-            kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots")
+            kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
+                              incoming_keys={m: [shot[2] for shot in shots] for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs})
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue

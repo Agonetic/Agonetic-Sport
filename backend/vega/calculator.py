@@ -451,12 +451,39 @@ ORDER BY m.competition_season_id, coalesce(m.kickoff_at, m.match_date::timestamp
 """
 
 
-def playoffs_in(conn, cs=None):
+def playoffs_in(conn, cs=None, *, complete=None):
     """The matches that are the play-offs of this edition, or of every one since 2021: no league match, whatever the base says of them."""
     found = []
-    for _, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
-        found += playoffs.playoffs(playoffs.Match(*row[1:]) for row in rows)
+    for edition, rows in groupby(conn.execute(_FINISHED_SEASONS, {"cs": cs}).fetchall(), key=lambda row: row[0]):
+        matches = [playoffs.Match(*row[1:]) for row in rows]
+        out = playoffs.playoffs(matches)
+        found += out
+        if complete is not None:
+            calendar = playoffs.complete_round_robin([m for m in matches if m.id not in out])
+            if calendar:
+                complete[edition] = calendar
     return sorted(found)
+
+
+def undercounted_tables(conn, complete):
+    """Rebuild only a closed round-robin where every stored club is covered and none would lose a match."""
+    if not complete:
+        return []
+    rows = conn.execute("""
+        SELECT s.competition_season_id, c.name || ' ' || cs.native_label, s.team_id, s.played
+        FROM agg.standings s JOIN core.competition_seasons cs ON cs.id = s.competition_season_id
+        JOIN core.competitions c ON c.id = cs.competition_id
+        WHERE s.competition_season_id = ANY(%s) ORDER BY 1
+    """, (sorted(complete),)).fetchall()
+    behind = []
+    for edition, stored in groupby(rows, key=lambda row: row[0]):
+        table, expected = list(stored), complete[edition]
+        if len(table) != len(expected) or {r[2] for r in table} != expected.keys():
+            continue
+        missing = [expected[club] - played for _, _, club, played in table]
+        if min(missing) >= 0 and sum(missing) > 0:
+            behind.append({"edition": edition, "league": table[0][1], "too_few": sum(missing)})
+    return behind
 
 
 _TABLE = f"""

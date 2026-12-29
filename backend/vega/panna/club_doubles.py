@@ -10,7 +10,7 @@ import json
 
 import psycopg
 
-from ..calculator import LEAGUE_ROUND, COUNTS, playoffs_in, queue_edition, weeks
+from ..calculator import LEAGUE_ROUND, COUNTS, playoffs_in, queue_edition, undercounted_tables, weeks
 from . import fixture_doubles
 from .identity_cli import rotate_team_key
 
@@ -66,7 +66,11 @@ HAVING bool_or(s.n > coalesce(k.n, 0)) AND bool_and(s.n - coalesce(k.n, 0) <= co
 def tables_late(calc):
     """CD-13, NR-8, PO-16: the tables that still count rows that left for their double or that are no league match, and nothing else: no club has
     more matches there than those rows explain. An older table can hold clubs whose matches the base no longer has: that one is left as it is."""
-    return [{"edition": edition, "league": league, "too_many": too_many} for edition, league, too_many in calc.execute(_LATE, {"playoffs": playoffs_in(calc)}).fetchall()]
+    complete = {}
+    excluded = playoffs_in(calc, complete=complete)
+    late = [{"edition": edition, "league": league, "too_many": too_many}
+            for edition, league, too_many in calc.execute(_LATE, {"playoffs": excluded}).fetchall()]
+    return late + undercounted_tables(calc, complete)
 
 
 def _played(conn, clubs):

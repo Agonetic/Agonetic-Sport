@@ -90,7 +90,9 @@ export function PlanCount({ features }) {
           ...plans.map(
             ([plan, count]) => `${count} ${t(`account.plan.${plan}`)}`,
           ),
-        ].join(" · ")}
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </span>
       <PlansLink plan={plans[0][0]}>{t("account.plan.see")}</PlansLink>
     </p>
@@ -320,12 +322,14 @@ function WeeklyOffer({ feature }) {
   const [state, setState] = useState("");
   if (!match || !FEATURES[feature].weekly || (level !== 0 && level !== 1))
     return null;
-  if (level === 0)
+  if (level === 0) {
+    const join = tl("lock.weeklyJoin");
     return (
       <p className={s.weekly}>
-        <SignInLink to={signUp}>{tl("lock.weeklyJoin")}</SignInLink>
+        {join ? <SignInLink to={signUp}>{join}</SignInLink> : "\u00a0"}
       </p>
     );
+  }
   if (weekly)
     return (
       <p className={s.weekly}>

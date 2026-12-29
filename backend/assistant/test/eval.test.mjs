@@ -190,6 +190,7 @@ test("reports separate missing references, wrong statistics and incomplete resul
     ["player-goals", link + " a marqué 99 buts dans la saison.", "fail"],
     ["player-goals", link + " compte une passe et 99 buts en Ligue 1.", "fail"],
     ["player-goals", link + " a inscrit 99 buts. Kane a marqué un but en championnat.", "fail"],
+    ["player-goals", link + " a inscrit 99 buts et Kane un but dans la saison.", "fail"],
     ["player-goals", link + " a marqué un but dans la saison.", "pass"],
     ["player-goals", link + " a marqué **1 but** dans la saison.", "pass"],
     ["player-goals-assists", "[Haaland](/joueurs/?id=p_aaaaa1) has 0 goals and 1 assist this season.", "fail"],

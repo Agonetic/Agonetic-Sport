@@ -16,15 +16,14 @@ export const HOME_PRIORITIES = Object.freeze({
 
 /*
  * MEMO (VI-48, 24 Nov 2026): this will become a user setting, « Privilégier : localisation ou importance du match »,
- * in the home's preferences / the account settings (accounts: VI-38). Until then it is fixed here, on purpose: do
- * not read it from the preferences, a cookie or the URL, and show no control for it. Every function that orders
- * matches takes `priority` as a parameter (chooseUpcoming / chooseBillboard, weekTicker), so the setting will only
- * have to be passed in; both values are implemented and tested (tests/home-priority.test.mjs).
- * Where the stored value will come from: `preferences.homePriority` of the preferences store (orion.preferences.v1,
- * FootballContext; "" = not chosen), which the shared contract carries as `homePriority` ("location" |
- * "importance" | null) to and from the account (user-preferences.js, GET / PUT /account/preferences, VI-38). It is
- * already stored and synced, and read by nothing: applying it is `priorityOf(f.preferences.homePriority)` here,
- * plus the home cookie (home-bootstrap-preferences.js) for the server render.
+ * in the home's preferences / the account settings (accounts: VI-38). Until then no screen offers it. Every function
+ * that orders matches takes `priority` as a parameter (chooseUpcoming / chooseBillboard, weekTicker); both values are
+ * implemented and tested (tests/home-priority.test.mjs).
+ * The stored value is `preferences.homePriority` of the preferences store (orion.preferences.v1, FootballContext;
+ * "" = not chosen), which the shared contract carries as `homePriority` ("location" | "importance" | null) to and
+ * from the account (user-preferences.js, GET / PUT /account/preferences, VI-38). The home page reads it through
+ * `priorityOf` (OverviewPage.jsx) and the home cookie carries it for the server render
+ * (home-bootstrap-preferences.js). Without a stored value, the constant below decides.
  */
 export const HOME_PRIORITY = HOME_PRIORITIES.LOCATION;
 

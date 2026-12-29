@@ -12,12 +12,12 @@ Ces cinq blocs montraient des valeurs de maquette. Ils sont maintenant calculés
 
 ## 2 Le physique
 
-- Données : distance, distance en course, distance en sprint, nombre de sprints et vitesse de pointe de chaque match suivi. Seules certaines compétitions sont suivies (au 16 novembre : Ligue des champions 2024/25 et 2025/26, Premier League 2026/27 sur 93 des 100 matchs).
+- Données : distance, distance en course, distance en sprint, distance en marche (depuis le 7 décembre 2026, quand elle est donnée), nombre de sprints et vitesse de pointe de chaque match suivi. Seules certaines compétitions sont suivies (au 16 novembre : Ligue des champions 2024/25 et 2025/26, Premier League 2026/27 sur 93 des 100 matchs).
 - Chaque valeur est ramenée à 90 minutes : 90 × Σ valeur / Σ minutes, sur les matchs qui la donnent.
 - Vitesse de pointe : une valeur au-dessus de 38 km/h est écartée (aucun joueur suivi n'y arrive ; 24 valeurs au-dessus de 100 dans la base), comme une valeur sur moins de 20 minutes. Le centile porte sur la **médiane** des pointes de match, pas sur le maximum de la saison : le maximum grandit avec le nombre de matchs. Le maximum est affiché à part.
 - Comparaison : les joueurs du même rôle du classement Agonetic suivis au moins 450 minutes dans la même compétition et la même saison. Si le rôle en compte moins de 30, sa ligne (défenseurs, milieux, attaquants) ; un gardien n'est comparé qu'aux gardiens. Moins de 10 joueurs : pas de centile.
 - Centile : part des joueurs en dessous, les égalités comptées pour moitié.
-- « Reste de la distance » : distance − course − sprint, sans seuil de vitesse connu.
+- « Reste de la distance » : distance − course − sprint (et − marche quand elle est donnée), sans seuil de vitesse connu.
 - Accélérations, décélérations et baisse en deuxième mi-temps : pas de donnée, rien n'est affiché.
 - **Charge de matchs** (tous les joueurs, sans suivi) : sur les matchs joués de la sélection (minutes > 0), le nombre de matchs, de titularisations, de matchs complets (90 minutes ou plus), les minutes et leur moyenne par match ; le repos médian en jours entre deux matchs joués ; les enchaînements courts, un match 3 jours ou moins après le précédent (samedi-mardi) ; les minutes des 28 jours qui finissent à son dernier match. Les matchs où il n'est pas entré ne comptent pas : le repos se mesure entre ses matchs joués.
 

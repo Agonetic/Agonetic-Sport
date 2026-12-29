@@ -14,17 +14,17 @@ La source ne les envoie que pour **certaines compétitions et pour les matchs lu
 
 ## Courbe des xG cumulés
 
-`xgTimeline` ([home-insights.js](../../../dashboard/frontend/src/services/home-insights.js#L220)) et le graphique de [Charts.jsx](../../../dashboard/frontend/src/components/Charts.jsx#L280) :
+`xgTimeline` ([home-insights.js](../../../dashboard/frontend/src/services/home-insights.js#L321)) et le graphique de [Charts.jsx](../../../dashboard/frontend/src/components/Charts.jsx#L193) :
 - les tirs sont triés par minute ; chaque tir avec un xG ajoute un palier à la courbe de son équipe ;
 - un **contre son camp n'ajoute aucun xG** mais compte comme but pour l'autre équipe ;
 - chaque but est placé sur la courbe à la hauteur du xG cumulé de l'équipe qui marque ;
-- l'axe va jusqu'à `max(90, minute du dernier tir)` arrondi au quart d'heure, et jusqu'au **120e** pour un match allé en prolongation (`extraTime` de `/api/forecasts/live`, comme la probabilité de victoire, ou un tir de période `extra_time` ou après la 90e ; le temps additionnel est noté 90 + `minute_added`) : graduations tous les quarts d'heure, traits à la 90e et à la 105e ;
+- l'axe va jusqu'à `max(90, minute du dernier tir)`, et jusqu'au **120e** pour un match allé en prolongation (un tir de période `extra_time` ou après la 90e ; le temps additionnel est noté 90 + `minute_added`) : graduations tous les quarts d'heure, traits à la 90e et à la 105e ;
 - pour un match terminé, chaque courbe se prolonge à plat jusqu'au bout de l'axe ;
 - **contrôle de cohérence** : si la somme des xG des tirs d'une équipe s'écarte de plus de **0,02** de sa statistique d'équipe `expected_goals`, la page le signale. Sur le résumé, « xG équipe » s'affiche alors à côté des totaux de la courbe, pour le match entier seulement (`teamXgBeside`, [match-summary.js](../../../dashboard/frontend/src/services/match-summary.js)). La source publie les deux mesures et elles s'accordent rarement : sur 340 matchs lus le 23 décembre 2026 (Premier League, Liga, Liga Portugal), l'écart dépasse 0,02 pour 592 équipes sur 680 (médiane 0,105), alors que tous leurs tirs ont un xG.
 
 ## Carte des tirs
 
-`shotMapPoints` ([home-insights.js](../../../dashboard/frontend/src/services/home-insights.js#L654)) place les deux équipes sur un même terrain 105 × 68 :
+`shotMapPoints` ([home-insights.js](../../../dashboard/frontend/src/services/home-insights.js#L524)) place les deux équipes sur un même terrain 105 × 68 :
 - dans le repère `acting_ltr`, `y = 0` est la touche droite de l'attaquant et `y = 68` sa touche gauche ; en SVG (où l'axe vertical descend), l'équipe à domicile (qui attaque vers la gauche) projette `(x, y) → (105 − x, y)` et l'équipe à l'extérieur (qui attaque vers la droite) projette `(x, y) → (x, 68 − y)` ;
 - la fin de trajectoire est le point du contre (`blockedX`, `blockedY`) pour un tir contré, sinon le point de passage de la ligne de but (`goalCrossedY`) ;
 - la hauteur du tir à la ligne de but (`goalCrossedZ`) est donnée pour les tirs non contrés ;
@@ -32,7 +32,7 @@ La source ne les envoie que pour **certaines compétitions et pour les matchs lu
 
 Résultat d'un tir (`shotOutcome`) : contre son camp, but, poteau, contré, arrêté (cadré ou `AttemptSaved`), non cadré.
 
-Sur la carte de saison d'un joueur ([season-shots.js](../../../dashboard/frontend/src/services/season-shots.js#L13)), la **distance au but** `√((longueur − x)² + (largeur / 2 − y)²)` n'est calculée que si le repère est vérifié (`coordinateFrame = acting_ltr`, l'équipe attaque de gauche à droite) ; sinon la position est marquée approximative.
+Sur la carte de saison d'un joueur ([season-shots.js](../../../dashboard/frontend/src/services/season-shots.js#L58)), la **distance au but** `√((longueur − x)² + (largeur / 2 − y)²)` n'est calculée que si le repère est vérifié (`coordinateFrame = acting_ltr`, l'équipe attaque de gauche à droite) ; sinon la position est marquée approximative.
 
 La même carte donne « Après la frappe » (`strikeQuality`) : la somme des xGOT moins les xG des tirs affichés, c'est-à-dire ce que le placement des frappes ajoute ou retire à la qualité des occasions. Un tir non cadré ou bloqué vaut 0 après la frappe ; un tir cadré sans xGOT publié et un but contre son camp sont laissés de côté. Sur la saison 2025/2026, la somme des xGOT de la base (41 939) est proche des buts marqués (41 090) : la mesure est calibrée.
 
@@ -41,7 +41,7 @@ La même carte donne « Après la frappe » (`strikeQuality`) : la somme des xGO
 [MatchContext.jsx](../../../dashboard/frontend/src/components/MatchContext.jsx) compare les deux équipes **uniquement sur les matchs joués avant le coup d'envoi** (`clubSummary` avec `before = match`, comparaison au coup d'envoi UTC, sinon à la date) :
 - forme et bilan ;
 - par match : points, buts marqués, buts encaissés, xG pour, xG contre, tirs, possession moyenne (deux moyennes de saison ne forment pas une barre partagée) ;
-- confrontations directes de la saison antérieures au match : victoires de chaque club et nuls ;
+- confrontations directes que détient la base, antérieures au match : victoires de chaque club et nuls ;
 - les 5 joueurs les plus utilisés de chaque club.
 
 ### La phrase des confrontations
@@ -51,7 +51,7 @@ Sous le bilan des confrontations, une phrase dit la série en cours quand elle c
 ## Onglets des joueurs du match
 
 [match-tabs.js](../../../dashboard/frontend/src/services/match-tabs.js) : une valeur que la source n'a pas publiée n'est jamais un 0 (17 novembre 2026).
-- **Menace** = xG + xA, **récupérations** = tacles + interceptions : chacune exige ses deux termes, sinon elle est inconnue.
+- **Menace** = xG + xA (calculée, sans colonne aujourd'hui), **« Tacles + interc. »** = tacles + interceptions : chacune exige ses deux termes, sinon elle est inconnue.
 - **Tireurs** : le xG d'un tireur n'est connu que si chacun de ses tirs en a un ; les xG inconnus viennent après les connus, puis les tirs départagent. Les tirs de la séance de tirs au but n'en sont pas ; un penalty du match et un tir de la prolongation le sont (17 novembre 2026, étape 7).
 
 ## Profil d'un joueur dans le match
@@ -63,6 +63,6 @@ Centiles de la performance par rapport aux performances du même poste dans la s
 `summarizeDiscipline` ([shared/player-discipline.js](../../../dashboard/shared/player-discipline.js)) lit les feuilles d'événements :
 - **jaunes** : événements `YellowCard` ;
 - **deuxièmes jaunes** : `SecondYellow` ;
-- **rouges directs** : `RedCard` **sans** `SecondYellow` à la même minute, même minute ajoutée et même période (un rouge sur deux jaunes n'est pas compté deux fois) ;
+- **rouges directs** : `RedCard` **sans** `SecondYellow` du même joueur, à la même minute d'abord, sinon à une autre (un rouge sur deux jaunes n'est pas compté deux fois) ;
 - un événement de même identifiant n'est compté qu'une fois ;
 - `covered / total` indique sur combien de matchs la feuille d'événements était disponible.

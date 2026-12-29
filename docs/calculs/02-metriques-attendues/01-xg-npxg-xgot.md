@@ -9,7 +9,7 @@
 | **xG en jeu ouvert / sur phase arrêtée** | Le xG d'équipe séparé selon l'origine de l'action. |
 | **xGOT** (xG cadrés, *expected goals on target*) | La valeur d'un tir cadré après prise en compte de son placement. Un tir non cadré a un xGOT nul ou absent. |
 
-Ces valeurs sont **calculées par PitchAPI** ; Agonetic ne les modifie pas (voir [Provenance](../01-sources-et-conventions/01-provenance-des-donnees.md)).
+Ces valeurs sont **calculées par le fournisseur du match** (PitchAPI, ou Opta reçu par PannaData) ; Agonetic ne les modifie pas (voir [Provenance](../01-sources-et-conventions/01-provenance-des-donnees.md)).
 
 ## Ce qu'Agonetic en fait
 
@@ -17,7 +17,7 @@ Ces valeurs sont **calculées par PitchAPI** ; Agonetic ne les modifie pas (voir
 Valeur lue : statistique d'équipe `expected_goals` (et ses variantes). Elle n'est utilisée que si `teamStatsReliable` n'est pas faux.
 
 ### Pour une équipe sur une saison
-Moyenne par match, sur les matchs où **les deux équipes** ont un xG connu ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L649), `has`) :
+Moyenne par match, sur les matchs où ce xG est connu ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1539), `METRICS`) :
 
 $$
 \text{xG / match} = \frac{1}{n}\sum_{m \in \text{matchs avec xG}} \text{xG}_m
@@ -38,7 +38,7 @@ Détail : [Agrégation d'une saison](../05-joueurs/01-agregation-saison.md).
 Sur l'accueil (meneurs de la saison), le xG d'un joueur n'est affiché **que s'il couvre tous ses matchs joués** ; sinon il vaut `null`, pour ne pas fabriquer une fausse surperformance « buts − xG » ([home.mjs](../../../backend/api/src/routes/home.mjs)).
 
 ### Pour une liste de tirs
-- **Carte des tirs d'une saison** ([SeasonShots.jsx](../../../dashboard/frontend/src/components/SeasonShots.jsx#L322)) : xG total = somme des xG connus des tirs filtrés, contre son camp exclus ; la page indique « n / m tirs renseignés » quand certains manquent.
+- **Carte des tirs d'une saison** ([SeasonShots.jsx](../../../dashboard/frontend/src/components/SeasonShots.jsx)) : xG total = somme des xG connus des tirs filtrés, contre son camp exclus ; la page indique « n / m tirs renseignés » quand certains manquent.
 - **Profil de tirs d'un club** ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js), `shotProfile`) : tirs, xG et buts par situation (jeu placé, contre-attaque, corner, autre CPA, coup franc direct, penalty) ; contre son camp exclus ; le xG d'une situation est inconnu dès qu'un de ses tirs n'en a pas (17 novembre 2026, voir [États de match et tirs](../04-clubs/05-etats-de-match-tirs-et-effectif.md)).
 - **Taille des bulles** : rayon `0,68 + 0,92 × √xG` (xG borné à [0, 1]) sur la carte de saison.
 
@@ -46,9 +46,9 @@ Sur l'accueil (meneurs de la saison), le xG d'un joueur n'est affiché **que s'i
 
 | Écart | Formule | Lecture |
 | --- | --- | --- |
-| Finition d'équipe | moyenne par match de `buts marqués − xG` | > 0 : l'équipe convertit mieux que des tirs comparables |
+| Finition d'équipe | moyenne par match de `buts marqués − xG`, sans les contre son camp de l'adversaire | > 0 : l'équipe convertit mieux que des tirs comparables |
 | Qualité de frappe d'équipe | moyenne par match de `xGOT − xG` | > 0 : les tirs sont mieux placés que la moyenne |
-| Gardien d'équipe | moyenne par match de `xGOT concédés − buts encaissés` | > 0 : les arrêts ont évité des buts |
+| Gardien d'équipe | moyenne par match de `xGOT concédés − buts encaissés`, sans les contre son camp de l'équipe | > 0 : les arrêts ont évité des buts |
 | Efficacité d'un joueur | `buts − xG` sur la saison | utilisé par les listes « Efficaces » et « Maladroits » |
 
 ## Exemple

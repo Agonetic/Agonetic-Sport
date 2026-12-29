@@ -1,6 +1,6 @@
 # Valeur des actions
 
-Trois mesures du fournisseur des données qui donnent une valeur aux actions d'un joueur au lieu de les compter ([actions.py](../../../backend/vega/actions.py), `/api/players/{id}/actions`). La [méthode du classement](../../METHODE_CLASSEMENT_BALLON_D_OR.md) en décrit le principe (§ 10) et demande de ne pas confondre ces agrégats avec un modèle que l'on entraînerait soi-même : la base ne détient aucune action localisée, elle ne peut donc ni les recalculer ni les vérifier action par action.
+Trois mesures du fournisseur des données qui donnent une valeur aux actions d'un joueur au lieu de les compter ([actions.py](../../../backend/vega/actions.py), `/api/players/{id}/actions`). La [méthode du classement](../../METHODE_CLASSEMENT_BALLON_D_OR.md) en décrit le principe (§ 10) et demande de ne pas confondre ces agrégats avec un modèle que l'on entraînerait soi-même : la base ne détient pas les actions dont ces sommes sont tirées (celles d'Opta, reçues depuis le 29 novembre 2026, viennent d'[une autre source](../01-sources-et-conventions/04-pannadata-et-modeles-recalculables.md)), elle ne peut donc ni les recalculer ni les vérifier action par action.
 
 ## Ce que le fournisseur envoie
 
@@ -18,7 +18,7 @@ Elles sont mesurées sur toutes les minutes des saisons 2025/2026 et 2026/2027.
 
 Onglet « Stats avancées » de la fiche d'un joueur, carte « Valeur des actions » :
 
-1. **Son championnat seulement.** Les sommes du joueur dans le championnat où il a le plus joué de la saison (ses clubs de ce championnat réunis), rapportées à 90 minutes. Un championnat est une compétition à laquelle le classement donne un niveau (la compétition nationale qu'un club joue le plus) : les coupes et les compétitions internationales n'y entrent pas.
+1. **Son championnat seulement.** Les sommes du joueur dans le championnat où il a le plus joué de la saison (ses clubs de ce championnat réunis), rapportées à 90 minutes et, depuis la version 3 (5 décembre 2026), ramenées vers la moyenne de son rôle dans ce championnat par 900 minutes fictives à cette moyenne. Un championnat est une compétition à laquelle le classement donne un niveau (la compétition nationale qu'un club joue le plus) : les coupes et les compétitions internationales n'y entrent pas.
 2. **Au moins 450 minutes** mesurées dans ce championnat.
 3. **Parmi son poste, dans ce championnat.** Le rang et le centile de chaque total parmi les joueurs du même rôle (celui du classement de puissance) du même championnat, quand ils sont **au moins 20**. En dessous, la carte donne les valeurs sans rang. Le centile est le rang moyen : (joueurs en dessous + la moitié des ex æquo) / joueurs.
 4. **Pas de gardiens.**

@@ -4,19 +4,19 @@ Agonetic affiche un classement officiel quand il en dispose (fournisseur, UEFA).
 
 ## Points
 
-Victoire 3, nul 1, défaite 0. Seuls les matchs `finished` aux deux scores entiers ≥ 0 comptent.
+Victoire 3, nul 1, défaite 0. Seuls les matchs `finished` ou `awarded` (décidés sur tapis vert) aux deux scores entiers ≥ 0 comptent.
 
 ## Classement d'un championnat
 
-`standingsFromFixtures` dans [competition-standings.js](../../../dashboard/frontend/src/services/competition-standings.js#L59).
+`standingsFromFixtures` dans [competition-standings.js](../../../dashboard/frontend/src/services/competition-standings.js#L149).
 
 1. Un match en double est dédoublonné par identifiant ; la version terminée l'emporte.
 2. Un match sans équipe valide, ou d'une équipe contre elle-même, est écarté (`excluded`).
 3. Ordre : **points**, puis **différence de buts**, puis **buts marqués**, puis nom (ordre alphabétique français).
 4. `complexSchedule` signale qu'une paire d'équipes s'est rencontrée plus de deux fois (phases de play-offs, poules multiples).
 
-Ce classement est affiché ([CompetitionStandings.jsx](../../../dashboard/frontend/src/components/CompetitionStandings.jsx#L497)) :
-- pour les ligues de la liste `SIMPLE_LEAGUES` (championnats à phase unique) ;
+Ce classement est affiché ([CompetitionStandings.jsx](../../../dashboard/frontend/src/components/CompetitionStandings.jsx#L788)) :
+- pour les ligues de la liste `SIMPLE_LEAGUES` (championnats à phase unique), une saison passée seulement si tous ses résultats sont connus ;
 - ou quand le calendrier est un **aller-retour complet** : au moins 3 équipes, chaque paire jouée exactement deux fois, une fois à domicile chacune (`hasCompleteHomeAwaySchedule`).
 
 ## Tableaux de l'accueil
@@ -26,15 +26,15 @@ La requête SQL de [home.mjs](../../../backend/api/src/routes/home.mjs) suit le 
 - **forme** : les 5 derniers résultats ;
 - **série en cours** : nombre de victoires consécutives en fin de liste ;
 - **matchs sans encaisser** ;
-- **nombre de journées** d'une saison complète : `2 × (équipes − 1)`.
+- **nombre de journées** d'une saison complète : `2 × (équipes − 1)`, ou la longueur du calendrier publié quand elle est autre (Écosse, MLS, phases de ligue UEFA).
 
 ## Classement d'un club dans son profil
 
-`rankCohort` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1360) : même ordre (points, différence, buts marqués, nom). Dans un référentiel qui mêle plusieurs ligues, chaque valeur est **divisée par le nombre de matchs** avant de comparer, car les clubs n'ont pas joué le même nombre de matchs.
+`rankCohort` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2319) : même ordre (points, différence, buts marqués, nom). Dans un référentiel qui mêle plusieurs ligues, chaque valeur est **divisée par le nombre de matchs** avant de comparer, car les clubs n'ont pas joué le même nombre de matchs.
 
 ## Ligue des nations (phase de groupes)
 
-`nationsStandings` dans [nations-standings.js](../../../dashboard/frontend/src/services/nations-standings.js#L31) applique des départages successifs :
+`nationsStandings` dans [nations-standings.js](../../../dashboard/frontend/src/services/nations-standings.js#L62) applique des départages successifs :
 
 1. **Points.**
 2. À égalité de points : **mini-classement des confrontations directes** entre les équipes à égalité (points, différence, buts marqués dans ces matchs), appliqué de nouveau à tout sous-groupe encore à égalité.
@@ -47,7 +47,9 @@ Pour les trois coupes d'Europe, depuis 2021/2022 ([uefa-standings.js](../../../d
 
 ## Ce que les classements dérivés ne savent pas faire
 
-- retraits de points, matchs sur tapis vert ;
+Depuis fin décembre 2026, l'API connaît le format de quelques championnats et leurs départages (`split-tables.mjs`, `group-tables.mjs` pour les saisons passées jouées en groupes, `standings-history.mjs` pour les autres saisons passées). Ailleurs, il leur manque :
+
+- retraits de points, matchs sur tapis vert sans score ;
 - départages par confrontation directe des championnats qui l'utilisent (LaLiga, Serie A…) ;
 - phases finales, poules de relégation, play-offs.
 

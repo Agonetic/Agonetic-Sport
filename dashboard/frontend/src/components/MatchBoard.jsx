@@ -14,6 +14,7 @@ import useWidth from "../hooks/useWidth.js";
 import { clubLabel } from "../services/club-names.js";
 import { useMatchGrades } from "../services/match-grades.js";
 import { lineupView, playerRows } from "../services/match-tabs.js";
+import { minuteOf } from "../services/match-clock.js";
 import { settledEvents } from "../services/match-gaps.js";
 import {
   boardClock,
@@ -67,8 +68,8 @@ function useWords() {
   );
   return { w, number, td, ready, failed, retry };
 }
-const minuteText = ({ minute, added }) =>
-  `${minute}${added ? `+${added}` : ""}′`;
+const minuteText = ({ minute, period, added }) =>
+  `${minuteOf({ minute, period, minuteAdded: added })}′`;
 
 /** The playhead: a minute, moved by hand or by itself, held a moment at each event. On `track`, it goes at the ball's pace. */
 function usePlayhead(moments, end, track, speed) {

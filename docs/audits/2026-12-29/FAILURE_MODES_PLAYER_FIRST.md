@@ -15,6 +15,8 @@ computer (a copy of the production's answers, 250 ms each). The site's server no
 - **P4.** A read is late or refused: the page is made without the ranks, in its 1.8 s, and the browser asks as before (PF-3). A late answer is kept for
   the next making.
 - **P5.** The HTML is kept while he plays: his ranks hold until his next match ends, twelve hours at most (PF-5).
+- **P8.** Nobody has opened his page for hours, and the API is slow: what is kept is used up to six hours while his club has not played, an hour
+  otherwise, and shown twelve hours at most from its reading (PF-8).
 - **P6.** His club has no level, or plays among women: the same rules as the page's (PF-4).
 - **P7.** Something fails here in production: `VEGA_PLAYER_FIRST=off` in the site's settings gives back the former page.
 

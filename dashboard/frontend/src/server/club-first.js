@@ -16,10 +16,10 @@ import {
 } from "../services/club-scout.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import { readBeside, within } from "./page-read.js";
-import { shownUntil } from "./shown-until.js";
+import { shownUntil, unchangedS } from "./shown-until.js";
 
-// The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`, an hour old at most: a match
-// may have ended since.
+// The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`: an hour old at most, since a
+// match may have ended meanwhile, and up to `UNCHANGED_S` while none of the league has.
 const READ = Object.freeze({
   waitMs: 250,
   bareMs: 8000,
@@ -27,8 +27,13 @@ const READ = Object.freeze({
   keptS: 3600,
   revalidate: 300,
 });
-// When the league's next match ends does not change within the hour.
-const CALENDAR_READ = Object.freeze({ ...READ, revalidate: 3600 });
+const UNCHANGED_S = 6 * 3600;
+// When the league's next match ends does not change within these hours.
+const CALENDAR_READ = Object.freeze({
+  ...READ,
+  revalidate: 3600,
+  keptS: UNCHANGED_S,
+});
 // What the page waits for all of it, counted from its own read of the club. A visitor is there when the page is made for
 // the first time (madeBefore): what is kept is used at once, and the rest is waited for. Without it the visitor waits
 // longer: the page's code, then the same reads (5.3 s on a slow phone, 2.1 s with this wait, CP-16).
@@ -76,14 +81,29 @@ async function made({
 }) {
   const { league } = clubLeagues(data, id);
   if (!league || !isClubRead(data, id)) return null;
-  const read = async (path, options = READ) => {
-    const beside = readBeside(fetchJson, path, options);
-    const body = await beside({ now: !again });
+  let oldest = now;
+  const take = async (beside, limit) => {
+    const body = await beside({
+      now: !again,
+      keptS: await limit,
+      onAt: (at) => (oldest = Math.min(oldest, at)),
+    });
     if (body == null) throw new Error("No answer");
     return body;
   };
   const publication = publicationOf({ manifest, season });
   if (!publication.whole) return null;
+  const calendarRead = take(
+    readBeside(
+      fetchJson,
+      `/api/fixtures/season?${new URLSearchParams({ league: league.id, season, detail: "nav" })}`,
+      CALENDAR_READ,
+    ),
+  );
+  const unchanged = calendarRead.then(({ data }) =>
+    Math.max(READ.keptS, unchangedS(data?.matches, now, UNCHANGED_S)),
+  );
+  const read = (path) => take(readBeside(fetchJson, path, READ), unchanged);
   const [cohort, calendar, table, pool] = await Promise.all([
     readLeagueCohort(league, publication, () => {}, {
       fetcher: async (address) => {
@@ -92,18 +112,15 @@ async function made({
         return { ok: true, status: 200, json: async () => body };
       },
     }),
-    read(
-      `/api/fixtures/season?${new URLSearchParams({ league: league.id, season, detail: "nav" })}`,
-      CALENDAR_READ,
-    ),
+    calendarRead,
     // Without the answer, a club short of points would have a place it has not.
     SPORTSCORE_LEAGUES[league.id]
       ? read(
           `/api/standings?${new URLSearchParams({ competition: league.id, season })}`,
         )
       : null,
-    europe({ now: !again }).then((body) => {
-      if (!body?.data) throw new Error("No answer");
+    take(europe, unchanged).then((body) => {
+      if (!body.data) throw new Error("No answer");
       return buildEuropePoolFromSummary(body.data);
     }),
   ]);
@@ -123,7 +140,7 @@ async function made({
     until: Math.min(
       shownUntil(calendar?.data?.matches, now),
       shownUntil(data.fixtures, now),
-      now + SHOWN_MS,
+      oldest + SHOWN_MS,
     ),
   };
 }

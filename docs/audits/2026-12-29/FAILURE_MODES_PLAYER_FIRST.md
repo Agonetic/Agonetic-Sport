@@ -18,4 +18,5 @@ computer (a copy of the production's answers, 250 ms each). The site's server no
 - **P6.** His club has no level, or plays among women: the same rules as the page's (PF-4).
 - **P7.** Something fails here in production: `VEGA_PLAYER_FIRST=off` in the site's settings gives back the former page.
 
-**What it does not do.** The browser still reads the profiles when the ranks come on screen: the other views need them.
+**What it does not do.** The browser still reads the profiles when the ranks come on screen: the other views need them. His nation's
+pill still comes with his career, read by the browser: 5.2 s on a slow phone, as before.

@@ -446,6 +446,9 @@ export default function PlayerSeasonProfile({
         : null,
     [level, europe, team],
   );
+  const levelOut = europe.status === "ready" && !levelPeers;
+  // Until the levels are read, the page's HTML says whether his club has one (server/player-first.js).
+  const brought = Boolean(first) && europe.status === "loading";
   const apart = isWomensClub(europe.value, team?.id);
   // GH #394 SP-7: narrow server cohort query to the active minTotalMinutes & levelPeers clubs
   // on COHORT_VIEWS only (Projection needs every Top 7 club, not just levelPeers).
@@ -771,8 +774,8 @@ export default function PlayerSeasonProfile({
               <PlayerLevelGroup
                 level={level}
                 onLevel={setLevel}
-                outside={europe.status === "ready" && !levelPeers}
-                state={level ? europe : { status: "ready" }}
+                outside={brought ? first.outside : levelOut}
+                state={level && !brought ? europe : { status: "ready" }}
               />
             )}
             {cohortView && view !== "overview" && (

@@ -103,7 +103,7 @@ const ended = () => card(draw({ ready: true, cohorts: buildCohorts(LEVEL) }));
 
 test("PF-1 the HTML holds the ranks the page ends on, from the same question", async () => {
   const { first, asked } = await page();
-  assert.equal(first.peers, 31);
+  assert.deepEqual([first.peers, first.outside], [31, false]);
   assert.ok(first.ranks.some((rank) => rank.percentile != null));
   assert.equal(card(draw({ first })), ended());
   assert.doesNotMatch(card(draw({ first })), /skeleton/i);
@@ -137,7 +137,7 @@ test("PF-3 a late or refused read leaves the page as it was, in time", async () 
 
 test("PF-4 a club without a level, and a women's club", async () => {
   const outside = await page({ "/api/clubs/europe": europe({ clubs: europe().data.clubs.slice(1) }) });
-  assert.equal(outside.first.peers, 40);
+  assert.deepEqual([outside.first.peers, outside.first.outside], [40, true]);
   assert.equal(outside.asked[0].teams, undefined);
   const women = await page({ "/api/clubs/europe": europe({ clubs: [], women: [CLUBS[0]] }) });
   assert.equal(women.asked[0].leagues, LEAGUE);

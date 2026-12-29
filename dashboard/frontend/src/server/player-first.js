@@ -121,6 +121,7 @@ async function made({
   return {
     value: {
       key,
+      outside: !peers,
       peers: cohorts.groups.get(subject.role?.group)?.profiles.length || 0,
       ranks: percentileRanks(subject, cohorts),
     },

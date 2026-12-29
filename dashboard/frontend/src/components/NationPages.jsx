@@ -147,7 +147,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
     [research?.ready, research?.data.lists],
   );
   // Effect 8: opens on « Favoris » when a nation is saved (as Clubs on « Mes clubs »), until the visitor picks.
-  const [picked, setScope] = useState(null);
+  const [picked, setScope] = useEntryState(`nations:${f.season}:scope`, null);
   const scope = picked ?? nationsOpeningScope(saved.size);
   const data = nations.value;
   const rows = useMemo(() => {
@@ -260,7 +260,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
     `nations:${f.season}:order`,
     { sort: "elo", direction: -1 },
   );
-  const [target, setTarget] = useState(null);
+  const [target, setTarget] = useEntryState(`nations:${f.season}:target`, null);
   // Match the profile and six peer rows, keeping the chart directly below.
   const size = 12;
   // A directory entry's top-level Elo is the latest known rating, including

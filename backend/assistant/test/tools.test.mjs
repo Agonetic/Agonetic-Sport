@@ -2,6 +2,10 @@
 // Failure modes: FAILURE_MODES.md, sections 1 (A) and 6 (E). The same tools on the real handler: tools-contract.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createLinks } from "../src/agent/links.mjs";
+import { pageSeason } from "../../../dashboard/frontend/src/services/club-season.js";
+import { scoreGrid } from "../../../dashboard/shared/inplay.js";
+import { eventsBody, lineupsBody, probableLineupsBody } from "../../api/src/match-families.mjs";
 import { createKeyring, verifyPass } from "../../account/src/pass.mjs";
 import { createApi, ReadRefusal } from "../src/tools/api.mjs";
 import { inputSchemaOf, runTool, TOOLS } from "../src/tools/index.mjs";
@@ -57,7 +61,7 @@ test("what they say is what the reads hold", async () => {
 test("a season of more than 25 matches is counted whole", async () => {
   const season = Array.from({ length: 52 }, (_, i) => ({ matchId: `m_long${String(i).padStart(2, "0")}`, date: `2026-${String(12 - Math.floor(i / 28)).padStart(2, "0")}-${String(28 - (i % 28)).padStart(2, "0")}`, league: "Premier League", team: "Liverpool", minutes: 90, goals: 1 }));
   // As the read itself: 25 matches a page unless asked for more, the total beside them.
-  const paged = (url) => (url.pathname === "/api/read/player" ? json({ data: { appearances: season.slice(0, Number(url.searchParams.get("limit") ?? 25)), matches: [] }, pagination: { total: 52 } }) : null);
+  const paged = (url) => (url.pathname === "/api/read/player" ? json({ data: { appearances: season.slice(0, Number(url.searchParams.get("limit") ?? 25)), fixtures: season.map((a) => ({ id: a.matchId, status: "finished" })), matches: [] }, pagination: { total: 52 } }) : null);
   const { value } = await run("fiche_joueur", { joueur: "p_aaaaa1" }, { instead: paged });
   assert.deepEqual([value.saison_total.matchs, value.saison_total.buts], [52, 52]);
 });
@@ -215,4 +219,193 @@ test("E3 a source that asks for a credit has it in the site, and stays out of th
   const handed = (await run("fiche_selection", { selection: "France" }, { redistributes: true })).value;
   assert.deepEqual(handed.derniers_matchs.map((m) => m.match), ["m_nation"]);
   for (const key of ["prochains_matchs", "grands_tournois", "sources"]) assert.equal(handed[key], undefined, key);
+});
+
+test("the standings use the catalogue's exact key, projections the site's year pair", async (t) => {
+  for (const [native, value, canonical] of [
+    ["2026-2027", undefined, "2026/2027"], ["2026-2027", "2026/27", "2026/2027"],
+    ["2026/2027", "2026-27", "2026/2027"], ["2026", "2026", "2026/2027"],
+    ["2026 Canada-Mexico-USA", "2026 Canada-Mexico-USA", "2026/2027"],
+  ]) {
+    await t.test(native + " as " + value, async () => {
+      const known = ANSWERS["/api/dashboard/manifest"];
+      const instead = (url) => {
+        if (url.pathname === "/api/dashboard/manifest") return json({ ...known, competitions: [{ ...known.competitions[0], seasons: [native] }] });
+        if (url.pathname === "/api/standings") return json({ season: native, tables: [
+          { stage: "apertura", name: "Groupe A", rows: [{ position: 1, name: "Sud" }] },
+          { stage: "clausura", name: "Groupe A", rows: [{ position: 1, name: "Nord" }] },
+        ] });
+      };
+      for (const redistributes of [true, false]) {
+        const { asked, context } = setup({ instead, redistributes });
+        const input = { competition: "Ligue 1", saison: value };
+        const table = await runTool("classement", input, context);
+        assert.equal(asked.find((r) => r.path === "/api/standings")?.query.get("season"), native, JSON.stringify(table));
+        assert.deepEqual(table.value.tableaux.map((r) => [r.phase, r.nom, r.clubs[0].club]), [["apertura", "Groupe A", "Sud"], ["clausura", "Groupe A", "Nord"]]);
+        const projection = await runTool("prevision_saison", input, context);
+        assert.equal(asked.find((r) => r.path === "/api/forecasts/season")?.query.get("season"), canonical, JSON.stringify(projection));
+        assert.ok(projection.ok);
+      }
+    });
+  }
+});
+test("no season is silently corrected to another year", async () => {
+  for (const saison of ["2026-2025", "2026/26", "2026/28", "2026/027", "1998/1999", "2026 Trophée"]) {
+    const { asked, context } = setup();
+    for (const name of ["classement", "prevision_saison"]) assert.ok(!(await runTool(name, { competition: "Ligue 1", saison }, context)).ok, saison);
+    assert.ok(asked.every((r) => r.path === "/api/dashboard/manifest"));
+  }
+});
+
+test("every forecast club and the playoff and elimination chances are reachable", async () => {
+  const teams = Array.from({ length: 36 }, (_, i) => ({
+    name: "Club " + (i + 1), id: "t_" + String(i).padStart(6, "0"), stages: { win: (36 - i) / 666, playoff: 0.6, out: i ? 0.25 : 0 },
+  }));
+  const instead = (url) => url.pathname === "/api/forecasts/season" && json({ format: "league-phase", season: "2025/2026", teams });
+  const first = (await run("prevision_saison", { competition: "Ligue 1", saison: "2025/26" }, { instead })).value;
+  assert.deepEqual([first.clubs_total, first.clubs.length, first.page_suivante], [36, 20, 2]);
+  assert.equal(first.clubs[0].chances_pourcent.elimination, 0);
+  const rest = (await run("prevision_saison", { competition: "Ligue 1", saison: "2025/26", page: first.page_suivante }, { instead })).value;
+  assert.deepEqual([rest.clubs_total, rest.clubs.length, rest.page_suivante], [36, 16, undefined]);
+  assert.deepEqual([...first.clubs, ...rest.clubs].map((r) => r.id), teams.map((r) => r.id));
+  const odds = rest.clubs.at(-1).chances_pourcent;
+  assert.deepEqual([odds.barrages, odds.elimination], [60, 25]);
+  const last = await run("prevision_saison", { competition: "Ligue 1", limite: 1, page: 36 }, { instead });
+  assert.equal(last.value.clubs[0].club, "Club 36");
+});
+
+test("unsupported filters return an explanation before reading any list", async () => {
+  for (const criteria of [{ page: 2 }, { minutes_minimum: 6000 }, { base: "par_90" }, { ordre: "croissant" }, { poste: "milieu" }]) {
+    const { asked, context } = setup();
+    const res = await runTool("meilleurs_joueurs", { statistique: "forme", ...criteria }, context);
+    assert.equal(res.ok, false, JSON.stringify(criteria));
+    assert.match(res.value.erreur, /forme/i);
+    assert.equal(asked.some((r) => r.path === "/api/player-form"), false);
+  }
+  for (const liste of ["clubs", "selections"]) assert.equal((await run("classement_agonetic", { liste, poste: "gardien" })).ok, false);
+});
+
+test("the reader lands in the requested season from every historical link even after the answer streams", async () => {
+  for (const [name, input] of [...CALLS, ["rechercher", { texte: "France" }], ["rechercher", { texte: "Ligue 1" }]]) {
+    if (["match", "prevision_match", "calendrier"].includes(name)) continue;
+    const { ok, value } = await run(name, { ...input, saison: "2025/26" });
+    assert.ok(ok, JSON.stringify(value));
+    const links = createLinks();
+    links.learn(value);
+    function follow(obj) {
+      if (!obj || typeof obj !== "object") return 0;
+      const nested = Object.values(obj).reduce((n, item) => n + follow(item), 0);
+      if (!obj.page || obj.page.startsWith("/matchs/")) return nested;
+      const asked = new URL(obj.page, "https://site.test").searchParams.get("season");
+      assert.equal(pageSeason(ANSWERS["/api/dashboard/manifest"], { asked }), "2025/2026", name + " " + obj.page);
+      const text = "[Fiche](" + obj.page + ")";
+      assert.equal(links.push(text.slice(0, 10)) + links.push(text.slice(10)) + links.end(), text);
+      return nested + 1;
+    }
+    assert.ok(follow(value) > 0, name);
+  }
+});
+
+test("complete the boundary day before taking the first or the latest kickoffs", async () => {
+  for (const statut of ["a_venir", "joues"]) {
+    const time = statut === "joues" ? "23:00" : "09:00";
+    const match = ANSWERS["/api/matches/m_aaaaa3"].data;
+    const row = (i, hour) => ({ ...match, id: "m_" + String(i).padStart(6, "0"), time_utc: match.date + "T" + hour + ":00Z" });
+    const first = Array.from({ length: 100 }, (_, i) => row(i, "18:00"));
+    const instead = (url) => {
+      if (url.pathname !== "/api/fixtures") return;
+      const next = url.searchParams.get("cursor") === "c1";
+      return json({ data: { matches: next ? [row(100, time)] : first }, pagination: { nextCursor: next ? null : "c1" } });
+    };
+    const result = await run("calendrier", { statut, limite: 1 }, { instead });
+    assert.equal(result.value.matchs[0].heure_utc, time);
+    assert.ok(result.value.suite);
+    const broken = (url) => url.pathname === "/api/fixtures" && json({ data: { matches: first }, pagination: { nextCursor: "c1" } });
+    assert.equal((await run("calendrier", { statut, limite: 1 }, { instead: broken })).ok, false);
+  }
+});
+
+test("a season pins the publication and cannot silently omit, repeat or mix pages", async () => {
+  for (const bad of [null, "empty", "overlap", "generation", "total"]) {
+    const match = ANSWERS["/api/matches/m_aaaaa1"].data;
+    const row = (i) => ({ ...match, id: "m_" + String(i).padStart(6, "0") });
+    const first = Array.from({ length: 100 }, (_, i) => row(i));
+    const instead = (url) => {
+      if (url.pathname !== "/api/read/club") return;
+      const q = url.searchParams, page = Number(q.get("page"));
+      if (page > 1) assert.equal(q.get("generation"), "42");
+      const fixtures = page === 1 ? first : bad === "empty" ? [] : [row(bad === "overlap" ? 0 : 100)];
+      const { data } = ANSWERS["/api/read/club"](q);
+      return json({ data: { ...data, fixtures }, meta: { generation: page > 1 && bad === "generation" ? "43" : "42" },
+        pagination: { page, pages: 2, limit: 100, total: page > 1 && bad === "total" ? 102 : 101 } });
+    };
+    const result = await run("fiche_club", { club: "t_aaaaa1" }, { instead });
+    if (bad) assert.equal(result.ok, false, bad);
+    else assert.equal(result.value.competitions[0].bilan.joues, 101);
+  }
+});
+
+test("official and provisional starters are chosen separately on each side as the team sheets arrive", async () => {
+  const match = "m_aaaaa3", f = { id: match, home_team_id: "t_aaaaa1", away_team_id: "t_aaaaa3" };
+  const probable = probableLineupsBody(f,
+    ["home", "away"].map((side) => ({ side, team_key: side, computed_at: "2026-12-27" })),
+    ["home", "away"].map((team_key) => ({ team_key, name: "Probable " + team_key, role: "starter" })));
+  for (const confirmed of [true, false, null]) {
+    const published = lineupsBody(f,
+      [{ internal_team_id: 1, side: "home", coach: "Coach", confirmed }],
+      [{ internal_team_id: 1, name: "Titulaire", is_starter: true }]);
+    const instead = (url) => {
+      if (url.pathname.endsWith("/lineups")) return json({ data: published });
+      if (url.pathname.endsWith("/lineups/probable")) return json({ data: probable });
+    };
+    const res = await run("match", { match }, { instead });
+    const lineups = res.value.compositions;
+    assert.deepEqual(lineups.domicile.titulaires, ["Titulaire"]);
+    assert.equal(lineups.domicile.statut, confirmed ? "officielle" : "probable");
+    assert.equal(lineups.domicile.entraineur, "Coach");
+    assert.deepEqual(lineups.exterieur.titulaires, ["Probable away"]);
+    assert.equal(lineups.exterieur.statut, "probable");
+    assert.doesNotMatch(JSON.stringify(res.value), /Probable home/);
+  }
+});
+
+test("lineup forecasts replace every field and both open score intervals stay outside exact rankings", async (t) => {
+  const earlier = { home: 0.908, draw: 0.065, away: 0.027, homeGoals: 3.5, awayGoals: 0.5, grid: scoreGrid(3.5, 0.5), score: [3, 0] };
+  const updated = { home: 0.842, draw: 0.104, away: 0.054, homeGoals: 3.1, awayGoals: 0.7, grid: scoreGrid(3.1, 0.7), score: [3, 0] };
+  for (const selected of [earlier, updated]) await t.test("home win chance " + selected.home, async () => {
+    const lineups = selected === updated ? { forecast: updated } : undefined;
+    const instead = (url) => url.pathname === "/api/forecasts/match" && json({ forecast: earlier, lineups });
+    const { value } = await run("prevision_match", { match: "m_aaaaa3" }, { instead });
+    const percent = (n) => Math.round(n * 1000) / 10;
+    assert.deepEqual(value.chances_pourcent, { domicile: percent(selected.home), nul: percent(selected.draw), exterieur: percent(selected.away) });
+    assert.deepEqual(value.buts_attendus, { domicile: selected.homeGoals, exterieur: selected.awayGoals });
+    assert.deepEqual(value.scores_probables[0], { score: "3-0", pourcent: percent(selected.grid[3][0]) });
+    assert.equal(value.score_le_plus_probable, "3-0");
+    assert.ok(value.scores_probables.every((r) => /^[0-4]-[0-4]$/.test(r.score)));
+    for (const [label, h, a] of [["5+-0", 5, 0], ["0-5+", 0, 5], ["5+-5+", 5, 5]])
+      assert.equal(value.scores_groupes.find((r) => r.score === label)?.pourcent, percent(selected.grid[h][a]));
+  });
+});
+
+test("goals retain their half, a dismissal counts once, and shootout kicks stay out of the match score", async () => {
+  const match = "m_aaaaa1", f = { id: match, home_team_id: "t_aaaaa1", away_team_id: "t_aaaaa2" };
+  const goal = (minute, period, team_id) => ({ event_type: "goal", minute, period, team_id, is_penalty: true });
+  const card = { event_type: "red_card", minute: 70, period: "second_half", team_id: f.home_team_id, player_id: "p_aaaaa1", player_name: "Dismissed" };
+  const data = eventsBody(f, [
+    goal(47, "second_half", f.away_team_id), goal(48, "first_half", f.home_team_id),
+    card, { ...card, event_type: "second_yellow" }, { ...card, player_id: "p_aaaaa2", player_name: "Other" },
+    { event_type: "yellow_card", minute: 73, period: "second_half" },
+    goal(121, "penalties", f.home_team_id),
+  ]);
+  const instead = (url) => {
+    if (url.pathname.endsWith("/events")) return json({ data });
+    if (url.pathname.endsWith(match)) return json({ data: { ...ANSWERS[url.pathname].data, score_home: 1, score_away: 1, score_penalty_home: 1, score_penalty_away: 0 } });
+  };
+  const { value } = await run("match", { match }, { instead });
+  assert.deepEqual([value.score, value.tirs_au_but], ["1-1", "1-0"]);
+  assert.deepEqual(value.evenements.map((r) => [r.minute, r.type, r.equipe]), [
+    ["45+3", "but", "Paris"], [47, "but", "Lyon"], [70, "deuxième carton jaune", "Paris"], [70, "carton rouge", "Paris"], [73, "carton jaune", undefined],
+  ]);
+  assert.equal(value.evenements[3].joueur, "Other");
+  assert.deepEqual(value.seance_tirs_au_but.map((r) => r.equipe), ["Paris"]);
 });

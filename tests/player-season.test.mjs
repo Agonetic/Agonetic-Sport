@@ -3,6 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { linkSeason, mayPlayAhead, playsAhead } from "../dashboard/frontend/src/services/club-season.js";
+import { compile } from "./support/render-component.mjs";
+import * as actorReads from "../dashboard/frontend/src/services/actor-reads.js";
+import * as clubs from "../dashboard/frontend/src/services/club-season.js";
 import { prepareEntityBootstrap } from "../dashboard/frontend/src/server/entity-bootstrap.js";
 
 const SITE = "2026/2027", NEXT = "2027/2028", PAST = "2024/2025", NOW = Date.parse("2027-03-20T12:00:00Z");
@@ -14,20 +17,22 @@ const played = (teamId, ...dates) => dates.map((date) => ({ id: `m_${date}:p_abc
 const bench = (teamId, ...dates) => played(teamId, ...dates).map((row) => ({ ...row, minutes: 0 }));
 
 /** A player's page as the server answers it: his matches of each season, the address's query, and the reads it made. */
-async function open(rows, { query = "", at = NOW, published = manifest, broken = "" } = {}) {
+async function open(rows, { query = "", at = NOW, published = manifest, broken = "", routes, pages = {} } = {}) {
   const asked = [];
   const made = await prepareEntityBootstrap("player", new URLSearchParams(`id=p_abcdef${query}`), async (path) => {
     if (path.startsWith("/api/dashboard/manifest")) return published;
     if (path === "/api/players/p_abcdef") return { data: { id: "p_abcdef", name: "Le joueur" } };
+    if (path.startsWith("/api/scouting/routes")) return { routes: { p_abcdef: routes } };
     if (!path.startsWith("/api/read/player")) return null;
     const season = new URLSearchParams(path.split("?")[1]).get("season");
     asked.push(season);
     if (season === broken) throw new Error("503");
-    const appearances = rows[season] || [];
+    const page = Number(new URLSearchParams(path.split("?")[1]).get("page") || 1);
+    const appearances = pages[season]?.[page - 1] ?? rows[season] ?? [];
     return {
       data: { teams: [], competitions: [], fixtures: [], metrics: [], meta: { currentSeason: season }, appearances,
         matches: appearances.map((row) => ({ id: row.matchId, date: row.date, status: "finished" })) },
-      meta: { currentSeason: season }, pagination: { pages: 1 },
+      meta: { currentSeason: season }, pagination: { pages: pages[season]?.length || 1 },
     };
   }, at);
   return { season: made?.entityReady?.season, state: made?.state, read: Object.keys(made?.resources || {}).filter((key) => key.startsWith("compact-actor")), asked };
@@ -98,4 +103,89 @@ test("C3 from a player on 2027", () => {
   assert.equal(link("/joueurs", undefined), SITE, "back to the directory");
   assert.equal(link("/joueurs", "p_abcdef", SITE), SITE, "2026 chosen for him: his tabs stay there");
   assert.equal(link("/joueurs", undefined, PAST), PAST);
+});
+
+const year = Number(NEXT.slice(0, 4)) + 1;
+const site = (year - 1) + "/" + year, next = year + "/" + (year + 1);
+const published = { ...manifest, defaultSeason: site, seasons: [site, next].map((id) => ({ id, chunks: [] })),
+  clubsAhead: { ...manifest.clubsAhead, season: next } };
+const at = Date.UTC(year, 1, 15, 12);
+const transfer = (date) => ({ [site]: played(ARSENAL, year + "-" + date),
+  [next]: played(PALMEIRAS, year + "-02-01", year + "-02-07", year + "-02-13") });
+
+test("A3 a move with one January match either side of the thirty-day shortcut", async () => {
+  for (const date of ["01-15", "01-17"]) {
+    const rows = transfer(date);
+    const page = await open(rows, { at, published });
+    assert.deepEqual([page.season, page.asked], [next, [site, next]], date);
+    for (const choice of [site, next]) {
+      const explicit = await open(rows, { at, published, query: "&season=" + encodeURIComponent(choice) });
+      assert.deepEqual([explicit.season, explicit.asked], [choice, [choice]]);
+    }
+  }
+});
+
+test("A3 the player's routes can confirm a more recent switch, even with a match last week", async () => {
+  const rows = transfer("02-10");
+  const regular = await open(rows, { at, published, routes: { [site]: ["l_abcdef"] } });
+  assert.deepEqual([regular.season, regular.asked], [site, [site]]);
+  const moved = await open(rows, { at, published, routes: { [site]: ["l_abcdef"], [next]: ["l_123456"] } });
+  assert.deepEqual([moved.season, moved.asked], [next, [site, next]]);
+});
+
+test("A3 both seasons count every page, and an incomplete one cannot displace the current one", async () => {
+  const rows = transfer("01-15");
+  const pages = { [next]: [rows[next].slice(0, 1), rows[next].slice(1)] };
+  assert.equal((await open(rows, { at, published, pages })).season, next);
+  pages[site] = [rows[site], played(ARSENAL, year + "-01-03", year + "-01-05")];
+  assert.equal((await open(rows, { at, published, pages })).season, site);
+  assert.equal((await open(rows, { at, published, pages: { [next]: [rows[next], [], [], [], []] } })).season, site);
+});
+
+test("A3 a catalogue without the season ahead never asks for it", async () => {
+  const single = await open(transfer("01-15"), { at, published: { ...published, seasons: published.seasons.slice(0, 1) } });
+  assert.deepEqual([single.season, single.asked], [site, [site]]);
+});
+
+test("B3 an internal link waits for both seasons after a January move and keeps the server's explicit answer", async () => {
+  const asked = [];
+  const rows = transfer("01-17");
+  let done = false;
+  const { usePlayerSeason } = await compile("hooks/usePlayerSeason.js", {
+    "../services/resources.js": { cachedResource: () => undefined, useResource(key, load, enabled) {
+      if (!enabled) return {};
+      const season = load().season;
+      asked.push(season);
+      return season === next && !done ? {} : { value: { appearances: rows[season] } };
+    } },
+    "../services/actor-reads.js": actorReads, "../services/club-season.js": clubs,
+  });
+  const real = Date.now;
+  Date.now = () => at;
+  try {
+    const navigate = (known) => usePlayerSeason(published, { id: "p_abcdef", season: site, known, read: (params) => params });
+    assert.equal(navigate(), null);
+    done = true;
+    assert.equal(navigate(), next);
+    assert.deepEqual(asked, [site, next, site, next]);
+    asked.length = 0;
+    assert.equal(navigate(site), site);
+    assert.deepEqual(asked, []);
+  } finally { Date.now = real; }
+});
+
+test("B3 an already loaded next season is evidence even for a player who played last week", async () => {
+  const rows = transfer("02-10");
+  const { usePlayerSeason } = await compile("hooks/usePlayerSeason.js", {
+    "../services/resources.js": {
+      cachedResource: (key) => key.includes(encodeURIComponent(next)) ? { appearances: rows[next] } : undefined,
+      useResource(key, load, enabled) { return enabled ? { value: { appearances: rows[load().season] } } : {}; },
+    },
+    "../services/actor-reads.js": actorReads, "../services/club-season.js": clubs,
+  });
+  const real = Date.now;
+  Date.now = () => at;
+  try {
+    assert.equal(usePlayerSeason(published, { id: "p_abcdef", season: site, read: (params) => params }), next);
+  } finally { Date.now = real; }
 });

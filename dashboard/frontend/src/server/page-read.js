@@ -117,7 +117,7 @@ export async function madeBefore(
  * A page's reader: `(path, { revalidate, signal, onHeaders, onKept })` gives the answer's body, or null on a 404.
  * Another refusal, or a failure with nothing kept, throws.
  *
- * `onHeaders`: the answer's `date` and `age`, as sent then. `onKept(at)`: the answer is older than `revalidate`, it was
+ * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
  * read at `at`; the page must not pass it off as new.
  *
  * `kept(path, maxAge)`: the body of the last answer, `maxAge` seconds old at most, without asking the API; undefined
@@ -157,6 +157,7 @@ export function pageReader({
           answer[name] == null ? [] : [[name, answer[name]]],
         ),
       ),
+      answer.at,
     );
     return answer.body;
   }
@@ -177,14 +178,35 @@ export function pageReader({
 /**
  * The same reader for one page made at `now`, and that page's own time: `now`, or when the oldest kept answer it was
  * given was read. The browser counts the age of what it was sent from there, and reads it again at once.
+ * A resource with its own deadline can also take the oldest timestamp via onReadAt.
+ * Count an upstream cache's Age from the original fetch, even on a hit in Next.
  */
 export function pageReads(fetchJson, now) {
   let madeAt = now;
-  const onKept = (at) => {
-    madeAt = Math.min(madeAt, at);
-  };
   return {
-    read: (path, options) => fetchJson(path, { ...options, onKept }),
+    read(path, { onReadAt, onHeaders, ...options } = {}) {
+      return fetchJson(path, {
+        ...options,
+        onKept(at) {
+          madeAt = Math.min(madeAt, at);
+          onReadAt?.(at);
+        },
+        onHeaders: !onReadAt
+          ? onHeaders
+          : (headers, at = now) => {
+              const date = Date.parse(headers.get("date"));
+              const age = Number(headers.get("age")) * 1000;
+              onReadAt(
+                Math.min(
+                  now,
+                  Number.isFinite(date) ? date : at,
+                  at - (Number.isFinite(age) && age > 0 ? age : 0),
+                ),
+              );
+              onHeaders?.(headers, at);
+            },
+      });
+    },
     madeAt: () => madeAt,
   };
 }

@@ -145,11 +145,26 @@ test("A4 an answer too large, too slow, or not JSON is a read that failed", asyn
   clearInterval(alive);
 });
 
-test("A5 a cancelled question stops its reads", async () => {
+test("A5 cancellation keeps an in-flight error and stops the retry", async () => {
+  const stop = new AbortController();
+  let attempts = 0;
+  const { context } = setup({
+    signal: stop.signal,
+    instead: () => {
+      attempts++;
+      stop.abort(new Error("left"));
+      return Promise.reject(new Error("aborted"));
+    },
+  });
+  await assert.rejects(runTool("ballon_or", {}, context), /aborted/);
+  assert.equal(attempts, 1);
+});
+
+test("A5 a question cancelled before the first read sends no request", async () => {
   const stop = new AbortController();
   stop.abort(new Error("left"));
-  const { context } = setup({ signal: stop.signal, instead: () => Promise.reject(new Error("aborted")) });
-  await assert.rejects(runTool("ballon_or", {}, context), /aborted/);
+  const { context } = setup({ signal: stop.signal, instead: () => assert.fail("request after cancellation") });
+  await assert.rejects(runTool("ballon_or", {}, context), (error) => error === stop.signal.reason);
 });
 
 test("A6 the reads go to one exact origin, with no redirect followed and no path of the model's", async () => {

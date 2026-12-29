@@ -227,9 +227,14 @@ test("club-only rankings read appearances of that club, with the filter applied 
   const path = "/api/read/players?season=2025/2026&leagues=all&playedFor=t_aaaaa1&basis=total&sort=shots&measured=1";
   const { sql, nodes, body } = await measured("club-statistics", path);
   assert.match(sql, /m\.season_id=\$\d+::smallint/);
+  // The fixture uses internal team 1. Bind that numeric key directly so the oracle never resolves a public ID per row.
   const reference = await context.reader.read(
-    'SELECT a.player_id::int id,sum(a.shots)::int shots FROM api.player_appearances a WHERE a.season_id=$1::smallint AND a.status=\'finished\' AND a.team_id=api.internal_id(\'team\',$2) AND a.minutes>0 AND a.shots IS NOT NULL GROUP BY a.player_id',
-    [2025, "t_aaaaa1"]);
+    `SELECT a.player_id::int id,sum(a.shots)::int shots FROM api.player_appearances a
+       WHERE a.season_id=$1::smallint AND a.status='finished' AND a.team_id=$2::int
+         AND a.match_id=ANY(ARRAY(SELECT m.match_id FROM api.match_list m
+           WHERE m.season_id=$1::smallint AND (m.home_team_id=$2::int OR m.away_team_id=$2::int)))
+         AND a.minutes>0 AND a.shots IS NOT NULL GROUP BY a.player_id`,
+    [2025, 1]);
   assert.deepEqual(reference.map((r) => r.shots).sort(), [0, 7]);
   const ids = { p_aaaab1: 101, p_aaaab2: 102 };
   await equivalent(body.data.players.map((r) => ({ id: ids[r.id], shots: r.shots })), reference);

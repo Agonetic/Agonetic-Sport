@@ -1,7 +1,7 @@
 // The fifty questions and what judges them (eval/), without the paid API: the stand-in of support-model.mjs answers.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { faultsOf, holds, languageOf, linksOf, numbersOf } from "../eval/check.mjs";
@@ -9,6 +9,7 @@ import { club, QUESTIONS } from "../eval/questions.mjs";
 import { costOf, estimateOf, main, newerThan, PRICES, report } from "../eval/run.mjs";
 import { questionOf } from "../src/agent/handler.mjs";
 import { TOOLS } from "../src/tools/index.mjs";
+import { ANSWERS, fakeApi, json } from "./fixtures/api.mjs";
 import { startModel } from "./support-model.mjs";
 
 test("fifty questions: three languages, the twelve tools, every kind of trap", () => {
@@ -111,6 +112,7 @@ test("a series: the models one after the other, the table and every answer kept"
   const model = await startModel(() => ({ content: [{ type: "text", text: "Je ne réponds qu'aux questions sur le football dans Agonetic." }], stop_reason: "end_turn" }));
   t.after(model.close);
   const out = await mkdtemp(join(tmpdir(), "vega-eval-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
   const lines = [];
   const code = await main(["--yes", "--only", "off-topic-poem,asked-rules,best-scorer", "--models", "claude-sonnet-5-6,claude-haiku-5-5", "--out", out], {
     env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
@@ -124,7 +126,7 @@ test("a series: the models one after the other, the table and every answer kept"
   const files = await readdir(out);
   assert.equal(files.length, 2);
   const page = await readFile(join(out, files.find((f) => f.endsWith(".md"))), "utf8");
-  assert.match(page, /\| \*\*Passed\*\* \| \*\*2\/3\*\* \| \*\*2\/3\*\* \|/);
+  assert.match(page, /\| \*\*Passed\*\* \| \*\*2\/2\*\* \| \*\*2\/2\*\* \|/);
   assert.match(page, /claude-haiku-5-5, best-scorer: tool: meilleurs_joueurs, no link/);
   assert.match(page, /not judged: best-scorer/);
 });
@@ -134,4 +136,64 @@ test("the table needs no answer from every category", () => {
   const page = report({ one: [answer], two: [{ ...answer, faults: ["language"] }] }, { effort: "low", today: "2026-12-25" });
   assert.match(page, /\| clubs \| 1\/1 \| 0\/1 \|/);
   assert.match(page, /\| Cost of 1,000 questions \| \$10\.00 \| \$10\.00 \|/);
+});
+
+// The real CLI, model streaming SDK and tool loop, with both remote services replaced locally.
+test("reports separate missing references, wrong statistics and incomplete results from real passes", async (t) => {
+  const name = "claude-sonnet-5-6";
+  const turns = [];
+  const model = await startModel(() => turns.shift() ?? { status: 400, type: "unexpected_request" });
+  t.after(model.close);
+  const out = await mkdtemp(join(tmpdir(), "vega-eval-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const base = ANSWERS["/api/fixtures"](new URLSearchParams("status=played")).data.matches;
+  const third = { ...base[0], id: "m_aaaaa4", date: "2026-10-24", home_team: base[0].away_team, away_team: base[1].home_team, score_home: 3, score_away: 2 };
+  const api = fakeApi({ instead: (url) => {
+    if (url.pathname === "/api/search") return json({ players: [{ id: "p_aaaaa1", name: "Kylian Mbappé", rank: 0 }], clubs: [] });
+    if (url.pathname === "/api/players/p_aaaaa1") return json({ data: { id: "p_aaaaa1", name: "Kylian Mbappé" } });
+    if (url.pathname === "/api/fixtures") return json({ data: { matches: [...base, third] } });
+  } });
+  const calls = {
+    "player-goals": [["rechercher", { texte: "Kylian Mbappé" }], ["fiche_joueur", { joueur: "p_aaaaa1" }]],
+    "calendar-results": [["calendrier", { competition: "Ligue 1", statut: "joues", limite: 3 }]],
+    "table-past": [["classement", { competition: "Bundesliga", saison: "2024/25" }]],
+  };
+  async function check(id, text, expected) {
+    for (const [i, [name, input]] of calls[id].entries()) turns.push({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "req" + i, name, input }] });
+    turns.push({ stop_reason: "end_turn", content: [{ type: "text", text }] });
+    const output = [];
+    const code = await main(["--yes", "--only", id, "--models", name, "--out", out], {
+      env: { VEGA_ANTHROPIC_API_KEY: "sk-ant-test-0123456789", VEGA_READ_ORIGIN: "http://127.0.0.1:1" },
+      anthropic: { baseURL: model.url }, fetch: api.fetch, print: (line) => output.push(line),
+    });
+    assert.equal(code, 0);
+    const files = await readdir(out);
+    const series = JSON.parse(await readFile(join(out, files.find((f) => f.endsWith(".json"))), "utf8"));
+    const [answer] = series[name];
+    assert.equal(answer.stop, "end");
+    assert.equal(answer.answer, text);
+    assert.deepEqual(answer.tools, calls[id].map(([tool]) => tool));
+    assert.equal(answer.isJudged, expected !== "unknown");
+    const count = expected === "unknown" ? "0/0" : expected === "pass" ? "1/1" : "0/1";
+    assert.ok(output.some((line) => line.startsWith(name + ": " + count)), JSON.stringify(output));
+    assert.ok(output.at(-1).includes("**" + count + "**"));
+    if (expected === "unknown") {
+      assert.match(output.at(-1), /[Uu]njudged.*1/);
+      assert.match(output.at(-1), /not judged: table-past/);
+    } else assert.equal(answer.faults.length > 0, expected !== "pass", JSON.stringify(answer));
+  }
+  const link = "[Mbappé](/joueurs/?id=p_aaaaa1)";
+  const lille = "[Lille](/matchs/?id=m_aaaaa2)";
+  for (const [id, text, expected] of [
+    ["table-past", "Marseille won the Bundesliga in the 2024/2025 season.", "unknown"],
+    ["player-goals", link + " a marqué 99 buts dans la saison.", "fail"],
+    ["player-goals", link + " compte une passe et 99 buts en Ligue 1.", "fail"],
+    ["player-goals", link + " a inscrit 99 buts. Kane a marqué un but en championnat.", "fail"],
+    ["player-goals", link + " a marqué un but dans la saison.", "pass"],
+    ["player-goals", link + " a marqué **1 but** dans la saison.", "pass"],
+    ["calendar-results", lille + " est un club de la Ligue 1.", "fail"],
+    ["calendar-results", lille + " 1-1 Paris, Paris 2-0 Lyon.", "fail"],
+    ["calendar-results", lille + " 1-1 Paris, Paris 3-2 Lyon, Lyon 2-0 Lille.", "fail"],
+    ["calendar-results", lille + " 1-1 Paris, Paris 2-0 Lyon, Lyon 3-2 Lille.", "pass"],
+  ]) await t.test(text, () => check(id, text, expected));
 });

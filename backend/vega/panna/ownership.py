@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from datetime import date
 from difflib import SequenceMatcher
+from functools import wraps
 import gc
 import json
 import math
@@ -8913,7 +8914,10 @@ def _repair_player_ownership_impl(
                                 record_review(cur, "player", "opta", rev_key, rev_name, rev_cands, rev_reason, context=rev_ctx)
 
                 p6_chunk_sz = max(1, int(_PASS6_CHUNK_SIZE))
-                special_agg_tbls = {"round_teams", "round_season_race", "player_match_grades", "player_grade_exclusions"}
+                # 249 invalidates dated facts on the source write. The
+                # calculator replaces a whole match and publishes readiness
+                # together. A delayed cleanup must never punch holes in it.
+                special_agg_tbls = {"dated_player_facts", "round_teams", "round_season_race", "player_match_grades", "player_grade_exclusions"}
                 # PN-69 P1 + R14-P2-2: Collect ALL cross-identity split first_z guards from BOTH this run's
                 # `fact_migrated_pm` AND durable pending `grade_first_z_split_conflict:*` reviews BEFORE
                 # pre-purge discovery so BOTH pre-purge discovery AND Step 2b skip protected retained first_z rows!
@@ -10329,6 +10333,24 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
     return summary
 
 
+def _while_import_idle(repair):
+    """Importers cache their player map across statements. A row recheck
+    cannot prevent them writing with an old map after the repair commits.
+    """
+    @wraps(repair)
+    def run(conn, *, reep_index, dry_run=False, **kwargs):
+        if dry_run or reep_index is None:
+            return repair(conn, reep_index=reep_index, dry_run=dry_run, **kwargs)
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+            return {"status": "locked", "dry_run": False, "candidates": 0, "merged": 0, "skipped": 0, "agg_rows_deleted": 0}
+        try:
+            return repair(conn, reep_index=reep_index, dry_run=dry_run, **kwargs)
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+    return run
+
+
+@_while_import_idle
 @guarded_repair
 def merge_reep_zero_fact_stubs(
     conn,
@@ -10787,7 +10809,7 @@ def merge_reep_zero_fact_stubs(
             # PN-95: Dynamically discover ALL agg.* base tables referencing core.players (FKs + naming fallback)
             # and cascade-delete parent agg.match_probable_lineups (no 10-man probable side, incl. replaces_player_id)
             # BEFORE clearing _ownership_agg_pending!
-            frozen_or_handled_agg = {"player_match_grades", "round_teams", "round_season_race"}
+            frozen_or_handled_agg = {"dated_player_facts", "player_match_grades", "round_teams", "round_season_race"}
             fk_agg_cols = {(str(t), str(c)) for s, t, c in _load_player_fks(agg_target) if str(s) == "agg"}
             name_agg_cols = {
                 (str(r[0]), str(r[1]))
@@ -13136,7 +13158,7 @@ def repair_pitchapi_lineup_duplicates(
                                 (lock_p,),
                             ).fetchall()
                         )
-                        if pst.get(dup_pid) is not None or pst.get(canon_pid) is not None:
+                        if any(p not in pst or pst[p] is not None for p in (dup_pid, canon_pid)):
                             break
                         live_d = _collect_player_sid_mids(cur, dup_pid)
                         live_c = _collect_player_sid_mids(cur, canon_pid)
@@ -13278,6 +13300,10 @@ def repair_pitchapi_lineup_duplicates(
                     "canon_pid": canon_pid, "canon_name": p_info[canon_pid]["name"],
                     "same_sh": same_sh,
                 })
+            else:
+                # A changed owner, provider, shirt or second change of the
+                # lock set is a single refusal of the original candidate.
+                summary["pairs_skipped_guard"] += 1
 
         # Sweep residual unindexed match-fact tables in 1 pass (P1 #1)
         if merged_map:
@@ -13469,7 +13495,7 @@ def repair_pitchapi_lineup_duplicates(
                             summary["agg_rows_deleted"] += int(dc or 0)
 
                 # 4. ALL remaining dynamically discovered agg.* player FK tables (PK-ordered chunks!)
-                special_done = {"round_teams", "round_season_race", "player_match_grades", "match_probable_lineup_players"}
+                special_done = {"dated_player_facts", "round_teams", "round_season_race", "player_match_grades", "match_probable_lineup_players"}
                 for tbl, col in sorted(set(agg_player_fks)):
                     if tbl in special_done:
                         continue

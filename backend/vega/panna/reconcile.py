@@ -14779,12 +14779,17 @@ def repair_opta_over11_starters(
             summary["matches_updated"] = len(updated_mids_all)
             return summary
 
+        def planned_rows(team):
+            # Each proposed player change belongs to exactly one category.
+            return sum(len(team.get(key, ())) for key in ("flips", "sub_ev_flips", "dual_forecasts", "ghosts"))
+
         # Live apply per match under core.matches FOR NO KEY UPDATE lock!
         purged_ghost_pm: set[tuple[int, int, int]] = set()
         deferred_ghost_p_scopes: set[tuple[int, int, int]] = set()
         pending_assets: list[str] = []
         for (sid_i, mid_i), plan_m in sorted(plans_by_sm.items(), key=lambda kv: (kv[0][1], kv[0][0])):
             omid = plan_m["omid"]
+            planned_count = sum(planned_rows(team) for team in plan_m["teams"].values())
             asset_key = f"over11_ghost:{sid_i}:{mid_i}:{uuid.uuid4().hex[:8]}"
             # P2 #4: Accumulate all per-match counters locally and merge into `summary` ONLY after tx commit!
             m_flipped = 0
@@ -14803,6 +14808,7 @@ def repair_opta_over11_starters(
                         (mid_i,),
                     ).fetchone()
                     if not m_lock:
+                        summary["skipped_unattested"] += planned_count
                         continue
                     live_ed_i = int(m_lock[0]) if m_lock[0] is not None else None
                     live_valid_sides = {int(t) for t in (m_lock[1], m_lock[2]) if t is not None}
@@ -14818,11 +14824,11 @@ def repair_opta_over11_starters(
                         ).fetchone()[0]
                     )
                     if not still_omid:
-                        m_skipped += len(plan_m["teams"])
+                        summary["skipped_unattested"] += planned_count
                         continue
                     live_fam_p, live_pitch_m = _load_match_family_provenance(cur, [mid_i])
                     if not _is_opta_owned(mid_i, "lineups", live_fam_p, live_pitch_m):
-                        m_skipped += len(plan_m["teams"])
+                        summary["skipped_unattested"] += planned_count
                         continue
                     owns_ps = _is_opta_owned(mid_i, "player_stats", live_fam_p, live_pitch_m)
                     owns_adv = _is_opta_owned(mid_i, "advanced_players", live_fam_p, live_pitch_m)
@@ -14849,7 +14855,7 @@ def repair_opta_over11_starters(
 
                     for tid_i, tplan in sorted(plan_m["teams"].items()):
                         if tid_i not in live_valid_sides:
-                            m_skipped += 1
+                            m_skipped += planned_rows(tplan)
                             continue
                         live_lp_rows = cur.execute(
                             "SELECT player_id, is_starter FROM core.lineup_players WHERE season_id=%s AND match_id=%s AND team_id=%s",
@@ -14857,6 +14863,7 @@ def repair_opta_over11_starters(
                         ).fetchall()
                         live_st_p = {int(r[0]) for r in live_lp_rows if r[1] is True}
                         if len(live_st_p) <= 11 or not tplan["starters"].issubset(live_st_p):
+                            m_skipped += planned_rows(tplan)
                             continue
 
                         # Case A: Flip attested substitutes / non-starters to is_starter = false

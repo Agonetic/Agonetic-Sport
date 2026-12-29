@@ -428,3 +428,17 @@ test("club leaders and a player who already has more games in the new year use t
     }
   }
 });
+
+test("the pre-match record includes head-to-heads on later pages", async () => {
+  const match = ANSWERS["/api/matches/m_aaaaa1"].data;
+  const instead = (url) => {
+    if (url.pathname !== "/api/fixtures") return;
+    const start = url.searchParams.has("cursor") ? Number(url.searchParams.get("cursor")) : 0;
+    const n = Math.min(101 - start, Number(url.searchParams.get("limit")));
+    const matches = Array.from({ length: n }, (_, i) => ({ ...match, id: "m_" + String(start + i).padStart(6, "0") }));
+    return json({ data: { matches }, pagination: { nextCursor: start + n < 101 ? String(start + n) : null } });
+  };
+  const { value } = await run("match", { match: "m_aaaaa3" }, { instead });
+  assert.equal(value.confrontations.joues, 101);
+  assert.equal(value.confrontations.derniers.length, 5);
+});

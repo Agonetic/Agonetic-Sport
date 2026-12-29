@@ -126,6 +126,22 @@ const config = {
         ],
       },
       {
+        // The version is a mark of the texts themselves (src/server/texts-version.js): new texts, new address.
+        source: "/i18n/:path*",
+        has: [{ type: "query", key: "v" }],
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=2592000, immutable",
+          },
+        ],
+      },
+      {
+        // Asked at every page opened, for the name and icon of the installed site.
+        source: "/manifest.webmanifest",
+        headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
+      },
+      {
         source: "/sitemap.xml",
         headers: [
           {

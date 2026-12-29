@@ -149,6 +149,20 @@ test("PF-5 the ranks hold until the next match ends, twelve hours at most", asyn
   assert.equal(await until([NEXT]), Date.parse(NEXT.time_utc) + 105 * 60_000);
 });
 
+test("PF-8 while his club has not played, what is kept is used six hours long, and shown twelve hours from its reading", async () => {
+  const held = async (hours, fixtures) => {
+    const read = api({ "/api/read/player": mine(6, fixtures) }), at = NOW - hours * HOUR;
+    const slow = (path) => (/europe|read\/players/.test(path) ? new Promise(() => {}) : read(path));
+    slow.kept = async (path, maxAge) => (NOW - at <= maxAge * 1000 ? { body: await read(path), at } : undefined);
+    return prepareEntityBootstrap("player", new URLSearchParams({ id: ID }), slow, NOW, { timeoutMs: 1800, playerFirstReader });
+  };
+  const ended = (hours) => ({ ...NEXT, status: "finished", time_utc: new Date(NOW - hours * HOUR).toISOString() });
+  const cases = [[5, []], [7, []], [1.5, [ended(6)]], [3, [ended(6)]], [0.9, [ended(2)]], [1.1, [ended(2)]]];
+  const made = await Promise.all(cases.map(([hours, fixtures]) => held(hours, fixtures)));
+  assert.deepEqual(made.map((page) => Boolean(page.resources[FIRST])), [true, false, true, false, true, false]);
+  assert.equal(made[0].resourceUntil[FIRST], NOW + 7 * HOUR);
+});
+
 test("PF-6 the key is that of a visitor who chose nothing", async () => {
   const { first } = await page();
   const filters = { query: "", league: "all", leagues: [], match: "all", minutes: 0, basis: "perMatch", ranking: "all", advanced: EMPTY_ADVANCED };

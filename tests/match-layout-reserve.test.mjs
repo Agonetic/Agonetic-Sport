@@ -216,5 +216,5 @@ test("the match page mounts the held blocks and their places", async () => {
   assert.match(await read("services/page-code.js"), /loadMatchPreview = codeOf\(\s*\(\) =>\s*import\("\.\.\/components\/MatchPreviewHeld\.jsx"\)/);
   assert.match(page, /holdsOverviewRest\(/);
   // The live tab's code comes last: its place keeps the screen, or the footer jumps in and out (26 Dec 2026).
-  assert.match(page, /view === "live" && \(\s*<Suspense\s+fallback=\{<Skeleton data-page-loading=""/);
+  assert.match(await read("components/LiveView.jsx"), /<Apart\s+code=\{loadMatchLive\}\s+fallback=\{<Skeleton data-page-loading=""/);
 });

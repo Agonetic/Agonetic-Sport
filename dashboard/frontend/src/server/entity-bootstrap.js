@@ -42,6 +42,7 @@ import {
   within,
 } from "./page-read.js";
 import { currentSeason, gradeOf } from "./report-data.js";
+import { liveMatchResources } from "./live-match.js";
 import { shownUntil } from "./shown-until.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
@@ -354,15 +355,15 @@ function summarizeMatch(match) {
  * Returns `null` (0 fetches) on directory URLs without a valid `id` or when `?v=` is explicit,
  * and falls back gracefully to `null` if the Read API is unreachable or exceeds the 2 s budget.
  * `clubFirstReader`, `playerFirstReader`: server/club-first.js's and player-first.js's, for a first view; given by the
- * route, they rank clubs and players with the page's own code (services/club-scout.js), which this file does not load. `page`: the page's name, when the hosting keeps
- * it (page-read.js, madeBefore).
+ * route, they rank clubs and players with the page's own code (services/club-scout.js), which this file does not load. `liveView`: the view of a match in play comes with
+ * its page (live-match.js). `page`: the page's name, when the hosting keeps it (page-read.js, madeBefore).
  */
 export async function prepareEntityBootstrap(
   kind,
   search,
   fetchJson = serverJson,
   now = Date.now(),
-  { timeoutMs, clubFirstReader, playerFirstReader, page } = {},
+  { timeoutMs, clubFirstReader, playerFirstReader, liveView, page } = {},
 ) {
   const id = resolveEntityId(kind, search?.get?.("id"));
   if (!id || search?.get?.("v")) return null;
@@ -422,19 +423,32 @@ export async function prepareEntityBootstrap(
           const coming = kickoff
             ? await comingMatchResources(fetchJson, manifest, match, leftMs())
             : {};
+          const live = liveView
+            ? await liveMatchResources(
+                fetchJson,
+                manifest,
+                match,
+                now,
+                leftMs(),
+              )
+            : null;
           const resources = {
             // The details of the match's own season and of those after it (services/bootstrap-manifest.js).
             manifest: slimBootstrapManifest(manifest, { activeSeason: season }),
             [matchResourceKey(manifest, "summary", id)]: match,
             ...matchPageResources(manifest, { id }, page?.data?.parts),
             ...coming,
+            ...live?.resources,
           };
+          const until = (held, time) =>
+            Object.keys(held || {}).map((key) => [key, time]);
           return {
             resources,
-            ...(kickoff && {
-              resourceUntil: Object.fromEntries(
-                Object.keys(coming).map((key) => [key, kickoff]),
-              ),
+            ...((kickoff || live) && {
+              resourceUntil: Object.fromEntries([
+                ...until(coming, kickoff),
+                ...until(live?.resources, live?.until),
+              ]),
             }),
             state: {
               page: ENTITY_PAGE.match,

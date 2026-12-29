@@ -65,15 +65,16 @@ export async function within(work, ms) {
  * `waitMs` at most, from now: the function returned gives the answer (null when the API has none for this address),
  * else the last one kept, else undefined. With none kept, it waits `bareMs` instead: the page would go without its
  * content, to everyone, until it is made again. Neither is ever older than `keptS` seconds, an outage included. A late
- * answer is kept for the next making of the page. `revalidate`: as pageReader. `now`, given to the function returned:
- * what is kept is used without waiting for the API.
+ * answer is kept for the next making of the page. `revalidate`: as pageReader. Given to the function returned, `now`:
+ * what is kept is used without waiting for the API; `keptS`: another limit than the usual; `onAt(at)`: called when what
+ * it gives was kept, with the time it was read.
  */
 export function readBeside(
   fetchJson,
   path,
-  { waitMs, bareMs = waitMs, budgetMs, keptS, revalidate },
+  { waitMs, bareMs = waitMs, budgetMs, keptS: usual, revalidate },
 ) {
-  let answer, readAt;
+  let got, readAt;
   const read = fetchJson(path, {
     signal: AbortSignal.timeout(budgetMs),
     last: true,
@@ -83,22 +84,24 @@ export function readBeside(
     },
   }).then(
     (body) => {
-      if (!(Date.now() - readAt > keptS * 1000)) answer = body ?? null;
+      got = { body: body ?? null, at: readAt };
     },
     () => {},
   );
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const late = delay(waitMs);
   const tooLate = delay(bareMs);
-  return async ({ now = false } = {}) => {
+  return async ({ now = false, keptS = usual, onAt } = {}) => {
+    const good = () => got && !(Date.now() - got.at > keptS * 1000);
+    const given = ({ body, at }) => (at && onAt?.(at), body);
     if (!now) await Promise.race([read, late]);
-    if (answer !== undefined) return answer;
+    if (good()) return given(got);
     // Only when it is needed: the last answer is not renewed in a page that looked at it (KP-13).
     const last = await fetchJson.kept?.(path, keptS);
     if (last === undefined) await Promise.race([read, tooLate]);
-    if (answer !== undefined) return answer;
+    if (good()) return given(got);
     finishAfterPage(read);
-    return last;
+    return last && given(last);
   };
 }
 
@@ -132,8 +135,8 @@ export async function madeBefore(
  * `onHeaders(headers, at)`: the original headers and the time they were fetched. `onKept(at)`: the answer is older than `revalidate`, it was
  * read at `at`; the page must not pass it off as new.
  *
- * `kept(path, maxAge)`: the body of the last answer of a read with `last`, `maxAge` seconds old at most, without asking
- * the API; undefined without one.
+ * `kept(path, maxAge)`: the `{ body, at }` of the last answer of a read with `last`, `maxAge` seconds old at most,
+ * without asking the API; undefined without one.
  */
 export function pageReader({
   origin,
@@ -193,7 +196,7 @@ export function pageReader({
       { revalidate: false },
     )().catch(() => null);
     return answer && Date.now() - answer.at <= maxAge * 1000
-      ? answer.body
+      ? { body: answer.body, at: answer.at }
       : undefined;
   };
   return read;

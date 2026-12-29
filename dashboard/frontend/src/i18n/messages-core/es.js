@@ -963,6 +963,10 @@ export default {
   "account.cancel": "Cancelar",
   "account.signOutAnyway": "Cerrar sesión de todos modos",
   "research.defaultList": "Mi selección",
+  "research.listFull":
+    "Favorito no añadido. Esta lista está llena. Elige otra lista o elimina un favorito.",
+  "research.listsFull":
+    "Has alcanzado el límite de listas. Usa una lista existente o elimina una.",
   "research.storageUnavailable":
     "El almacenamiento local no está disponible. Tus búsquedas siguen disponibles en esta pestaña.",
   "research.compareMax4":

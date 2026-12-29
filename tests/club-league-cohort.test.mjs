@@ -7,6 +7,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { summarizeEuropeMatches, buildEuropePoolFromSummary } from "../dashboard/shared/europe-pool.js";
 import { compileSource } from "./support/compile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url)),
@@ -34,7 +35,7 @@ const MATCHES = [
 const page = (matches) => ({ pages: [{ matches, fixtures: [], appearances: [], teams: [], competitions: [] }] });
 
 /** club-scout.js with its real code; React, the football context and the reads stubbed. */
-function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait) {
+function loadClubScout(reads, params_seen, standings = async () => ({ ok: false }), wait, teams = CLUBS, matches = MATCHES) {
   const stubs = {
     react: React,
     "../hooks/FootballContext.jsx": { useFootball: () => null },
@@ -54,9 +55,9 @@ function loadClubScout(reads, params_seen, standings = async () => ({ ok: false 
         params_seen?.push([kind, params]);
         await wait?.(kind, params);
         // The league's clubs are read by name and crest alone: no analysis.
-        if (kind === "clubs") return assert.equal(params.analysis, undefined), { pages: [{ clubs: CLUBS }] };
+        if (kind === "clubs") return assert.equal(params.analysis, undefined), { pages: [{ clubs: teams }] };
         if (kind === "league")
-          return page(MATCHES.filter((m) => m.leagueId === params.league && (!params.played || m.status === "finished")));
+          return page(matches.filter((m) => m.leagueId === params.league && (!params.played || m.status === "finished")));
         if (kind === "club") return page(MATCHES.filter((m) => m.home.id === params.team || m.away.id === params.team));
         return assert.fail("unexpected read " + kind);
       },
@@ -271,4 +272,40 @@ test("a league without an official table asks for none", async () => {
     generation: "21",
     whole: true,
   }).promise;
+});
+
+test("expected positions on the club and European pages match preview with full and partial coverage", async () => {
+  const teams = [...CLUBS, { ...CLUBS[0], id: "t_aaaaa4", name: "D" }];
+  const games = [[1,2,.6,.4],[3,4,.1,.2],[1,3,.1,.5],[2,4,.8,.15],
+    [1,4,.55,.1],[2,3,.7,.2],[2,1,.4,.6],[4,3,.3,.2]];
+  const season = "2025/2026";
+  for (const [mode, expected] of [["full", [2,1,3,4]], ["gap", [1,2,4,3]], ["tie", [1,2,3,4]],
+    ["tie-gap", [1,2,3,4]], ["tie-goals", [1,3,2,4]], ["close", [1,4,2,3]], ["close-gap", [1,4,2,3]]]) {
+    const matches = games.map(([a, b, x, y], i) => {
+      const missing = (mode === "gap" && i === 2) || (mode === "close-gap" && (i === 2 || i === 3)) ||
+        (mode === "tie-gap" && [3, 5, 6].includes(i)) ||
+        (mode === "tie-goals" && ![0, 1, 5, 7].includes(i));
+      if (mode === "tie-goals") [x,y] = [1, 3].includes(a) ? [.2,0] : [0,.2];
+      if (mode === "tie-gap") x = y = .1;
+      if (mode.startsWith("close")) [x,y] = [[.172,.095],[.187,.119]][i] ?? [.4,.4];
+      if (mode === "tie") x = y = .4;
+      const game = match("m_aaaaa" + i, LIGUE_1.id, teams[a-1].id, teams[b-1].id,
+        0, mode === "tie" && b === 4 ? 1 : 0, season.slice(0, 4) + "-09-0" + (i + 1), missing ? [null, null] : [x,y]);
+      game.stats[1].home = game.stats[1].away = 1;
+      if (!missing) game.outcome = [x*(1-y), x*y+(1-x)*(1-y), y*(1-x)].map((n) => Number(n.toFixed(4)));
+      return game;
+    });
+    const scout = loadClubScout([], undefined, undefined, undefined, teams, matches);
+    const { clubs } = await scout.leagueCohort(LIGUE_1, { season, generation: "10", whole: true }).promise;
+    const pool = buildEuropePoolFromSummary(summarizeEuropeMatches({
+      season, leagues: [LIGUE_1], clubs: teams.map((team) => ({ ...team, leagueId: LIGUE_1.id })), matches,
+    }));
+    const byId = new Map(clubs.map((club) => [club.id, club]));
+    if (mode === "gap") {
+      const top = teams.slice(0, 2).map(({ id }) => byId.get(id));
+      assert.deepEqual(top.map((club) => [club.pairedMatches, +club.pairedExpectedPoints.toFixed(3)]), [[3,5.065],[4,6.31]]);
+    }
+    assert.deepEqual(teams.map(({ id }) => byId.get(id).xptsPosition), expected, mode);
+    assert.deepEqual(teams.map(({ id }) => pool.strength.get(id).xptsPosition), expected, mode);
+  }
 });

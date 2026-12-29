@@ -14,6 +14,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useEntryState } from "../hooks/useEntryState.js";
 import BackLink from "./BackLink.jsx";
 import NationSkeleton from "./NationSkeleton.jsx";
 import Apart from "./Apart.jsx";
@@ -146,7 +147,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
     [research?.ready, research?.data.lists],
   );
   // Effect 8: opens on « Favoris » when a nation is saved (as Clubs on « Mes clubs »), until the visitor picks.
-  const [picked, setScope] = useState(null);
+  const [picked, setScope] = useEntryState(`nations:${f.season}:scope`, null);
   const scope = picked ?? nationsOpeningScope(saved.size);
   const data = nations.value;
   const rows = useMemo(() => {
@@ -233,6 +234,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
           .filter((n) => n.ranking)
           .map((n) => ({ ...n, elo: n.ranking.elo }))}
         scope={[scope, query, f.season].join("|")}
+        canReveal={scope === "ranked" && !query}
         empty={emptyMessage}
         count={countLabel}
         reveal={() => {
@@ -250,13 +252,16 @@ function resultGap(item) {
     : null;
 }
 
-function NationBoard({ rows, all, scope, count, empty, reveal }) {
+function NationBoard({ rows, all, scope, count, empty, reveal, canReveal }) {
   const { t, td, lang, details } = useI18n();
   const labels = useBoardLabels();
   const f = useFootballData();
-  const [sort, setSort] = useState("elo");
-  const [direction, setDirection] = useState(-1);
-  const [target, setTarget] = useState(null);
+  // Restore both parts of the order before useBoard checks the saved page's scope.
+  const [{ sort, direction }, order] = useEntryState(
+    `nations:${f.season}:order`,
+    { sort: "elo", direction: -1 },
+  );
+  const [target, setTarget] = useEntryState(`nations:${f.season}:target`, null);
   // Match the profile and six peer rows, keeping the chart directly below.
   const size = 12;
   // A directory entry's top-level Elo is the latest known rating, including
@@ -273,7 +278,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
     );
   });
   const preferred =
-    ordered.find((n) => n.id === target) ||
+    (canReveal && ordered.find((n) => n.id === target)) ||
     (sort === "elo" &&
       direction === -1 &&
       ordered.slice(0, size).find((n) => n.name === "France"));
@@ -296,8 +301,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
         type="button"
         title={hint}
         onClick={() => {
-          setDirection(sort === key ? -direction : -1);
-          setSort(key);
+          order({ sort: key, direction: sort === key ? -direction : -1 });
           setTarget(null);
         }}
       >

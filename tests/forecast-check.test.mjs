@@ -101,3 +101,56 @@ test("CK-9 the odds carry the date of the oldest reading on show, or none", () =
   assert.equal(at("2026-12-29T01:06:00+00:00", null), undefined);
   assert.equal(at(), undefined);
 });
+
+import { React, renderToStaticMarkup, defaultI18nStub } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+
+const block = ({ children }) => children;
+const load = tree({
+  "i18n/I18nProvider.jsx": defaultI18nStub,
+  "i18n/tools.js": { useTools: () => ({ tl: (key, vars) => key + (key === "check.chance" ? " " + vars.times + "/" + vars.of : "") }) },
+  "components/HomeCommon.jsx": { clubLabel: String },
+  "components/ToolView.jsx": { __esModule: true, default: block, Verdict: ({ title, children }) => React.createElement("section", null, title, children) },
+  "components/UI.jsx": { Empty: block, Skeleton: () => null },
+  "components/analysis-kit.jsx": { Block: block, Crest: () => null, fmt: String, percent: String },
+});
+const render = (tool, props) => renderToStaticMarkup(React.createElement(load("components/tools/" + tool + ".jsx").default, props));
+const verdict = (past, result = match(0, 0)) => render("ForecastCheck", { past, match: result });
+
+test("CK-6 a historical curve missing kickoff, or without valid chances, cannot stand for a forecast", () => {
+  const late = answer({});
+  late.points.shift();
+  assert.match(verdict(late), /check.none/);
+  assert.match(verdict(answer({ start: [0, 0, 0] })), /check.none/);
+  assert.match(verdict(answer({ start: [0.3333, 0.3333, 0.3333] })), /check.chance/);
+});
+
+test("CK-6 a partial or invalid score cannot produce a verdict", () => {
+  const cup = answer({ extra: true, last: 120 });
+  cup.points[90].score = [1];
+  assert.match(verdict(cup), /check.none/);
+  assert.match(verdict(answer({}), match(-1, 0)), /check.none/);
+});
+
+test("CK-7 exactly ninety-five percent stays uncertain on screen", () => {
+  assert.match(verdict(answer({ start: [0.02, 0.95, 0.03] })), /check.chance 19\/20/);
+});
+
+const prices = { home: 2, draw: 4, away: 4 };
+const comparison = (vega) => render("Market", {
+  match: match(null, null),
+  odds: { vega, market: { home: 0.5, draw: 0.24, away: 0.26 }, best: prices, bookmakers: [{ key: "a", name: "One", ...prices, opening: prices }] },
+});
+
+test("CK-8 the three-point boundary is inclusive in decimal odds", () => {
+  assert.match(comparison({ home: 0.48, draw: 0.23, away: 0.29 }), /market.more.win/);
+  assert.match(comparison({ home: 0.48, draw: 0.2301, away: 0.2899 }), /market.agree/);
+});
+
+test("CK-10 incomplete model chances leave the real prices and prevention text alone", () => {
+  const html = comparison({ home: null, draw: 0.25, away: 0.75 });
+  assert.match(html, /market.only/);
+  assert.doesNotMatch(html, /tool-market|market.agree/);
+  assert.match(html, /One/);
+  assert.match(html, /market.warning/);
+});

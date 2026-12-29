@@ -10,12 +10,15 @@ const spotOf = (x, y, side) => onBoard({ x: 1.05 * x, y: 0.68 * y }, side);
 
 const HALF = { 1: [0, 45], 2: [45, 90], 3: [90, 105], 4: [105, 120] };
 /** An action's second on the Board's line, before it is tied to the shots: added time takes the room `boardClock` gives it. */
-function lineOf({ period, at }) {
+function lineOf({ period, at }, extra) {
   const [from, to] = HALF[period];
   const minute = Math.max(from, at / 60);
   if (minute <= to) return minute;
   return (
-    to + (period % 2 ? Math.min(0.9, (minute - to) * 0.1) : (minute - to) * 0.3)
+    to +
+    (period % 2 || (period === 2 && extra)
+      ? Math.min(0.9, (minute - to) * 0.1)
+      : (minute - to) * 0.3)
   );
 }
 
@@ -24,7 +27,8 @@ function lineOf({ period, at }) {
  * shots are spread between those two minutes: the ball is struck when the shot appears. Always later than the one before.
  */
 function timesOf(actions, minutes, end) {
-  const lines = actions.map(lineOf);
+  const extra = actions.some((step) => step.period > 2);
+  const lines = actions.map((step) => lineOf(step, extra));
   const ties = [[-1, 0, 0]];
   actions.forEach((step, i) => {
     const at = step.kind === "shot" ? minutes.get(String(step.id)) : undefined;

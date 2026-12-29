@@ -46,3 +46,15 @@ test("the season's table, a day's review and the European clubs all count it", (
   });
   for (const club of clubs) near(club.domestic.pairedExpectedPoints, xpts[club.id]);
 });
+
+test("a measured shotless match stays a draw in the calendar and the league, while an empty feed remains unknown", () => {
+  const row = { id: "m1", status: "finished", date: "2026-10-01", home_team: { id: "a" }, away_team: { id: "b" },
+    score_home: 0, score_away: 0, xg_home: 0, xg_away: 0, outcome: [0, 1, 0] };
+  assert.deepEqual(matchVerdict(navMatch(row)).earned, { home: 0, draw: 1, away: 0 });
+  for (const club of leagueReview([row])) assert.equal(club.log[0].xpts, 1);
+  for (const outcome of [undefined, [], [0,0,0], [1,0,0]]) {
+    assert.equal(matchVerdict(navMatch({ ...row, outcome })).earned, null);
+  }
+  assert.equal(matchVerdict(navMatch({ ...row, xg_home: null })).earned, null);
+  for (const club of leagueReview([{ ...row, xg_away: null }])) assert.equal(club.log[0].xpts, null);
+});

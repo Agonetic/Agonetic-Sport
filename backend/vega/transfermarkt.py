@@ -58,6 +58,7 @@ read daily and first (FOCUS_*).
 
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 import random
@@ -71,7 +72,7 @@ from psycopg.errors import DataError, IntegrityError
 
 from . import match_reports, planner
 from .sources import normalize
-from .sources.player_facts import two_people
+from .sources.player_facts import career_dates, plausible, two_people
 from .sources.tm_history import LEAGUES as TM_LEAGUES
 
 WRITE_REFUSED = (DataError, IntegrityError)  # 59aq: what the base refuses of a unit's write, never a dead reader
@@ -84,6 +85,17 @@ JITTER = 0.5
 # The most season lists and match reports asked for in an hour (panna/FAILURE_MODES.md PN-184). 0: none is queued nor read.
 REPORTS_PER_HOUR = int(os.environ.get("V2_TM_REPORTS_PER_HOUR") or 0)
 REPORT_KINDS = ("fixtures", "report")
+# The queue only remembers the most recent accepted page for each key. Use
+# that lower bound once on upgrade, then keep one timestamp per dispatch.
+REPORT_WINDOW = """
+    SELECT ARRAY(
+        SELECT stamp FROM unnest(coalesce(s.report_attempts, ARRAY(
+            SELECT read_at FROM ops.transfermarkt_reads
+            WHERE kind = ANY(%s) AND read_at > statement_timestamp() - interval '1 hour'
+        ))) AS attempts(stamp)
+        WHERE stamp > statement_timestamp() - interval '1 hour'
+    ) FROM ops.transfermarkt_state s WHERE s.id = 1
+"""
 BATCH = 100
 PAUSE_FIRST, PAUSE_MAX = timedelta(hours=1), timedelta(hours=24)
 GIVE_UP_AFTER, GIVE_UP_BLOCKS = timedelta(days=7), 8
@@ -129,7 +141,7 @@ NOT_FOUND_AGAIN = timedelta(days=90)
 # match of 1895 gave « 350:1894 ») is never queued, and one queued before fails without a request (59am): the base's
 # refusal had killed the reader eleven times on 24 Nov 2026.
 SQUAD_YEARS = (1900, 2100)
-SUSPENSION_DAYS_MAX = 32767  # core.player_suspensions.days is a smallint (59ap)
+ABSENCE_DAYS_MAX = 32767  # both injury and suspension days are smallints (59ap)
 # A search whose chosen club has no record yet: again within a day, its record read by then (FAILURE_MODES.md §45).
 SEARCH_UNNAMED_AGAIN = timedelta(days=1)
 # The kinds whose 404 is a refusal, not an answer: their reads views (api.player_injury_reads, 160;
@@ -160,6 +172,10 @@ class Blocked(Exception):
         self.reason, self.status, self.retry_after = reason, status, retry_after
 
 
+class ReportBudgetSpent(Exception):
+    """Leave the due item alone when another reader took the last place."""
+
+
 class Missing(Exception):
     """The provider does not know the entity (404)."""
 
@@ -175,25 +191,44 @@ class Failed(Exception):
 # Transport ----------------------------------------------------------------
 
 
+def _report_path(path):
+    return path.startswith("/game/") or path.endswith("/fixtures")
+
+
 class _SameHost(HTTPRedirectHandler):
+    def __init__(self, dispatch=None):
+        self.dispatch = dispatch
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if urlparse(newurl).hostname != urlparse(req.full_url).hostname:
             return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        following = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if following is not None and self.dispatch is not None:
+            # Charge redirects to the original request, even if its path changes.
+            following.is_report = getattr(req, "is_report", _report_path(urlparse(req.full_url).path))
+            try:
+                self.dispatch(following.is_report)
+            except ReportBudgetSpent:
+                fp.close()
+                raise
+        return following
 
 
-def fetcher(timeout=20):
+def fetcher(timeout=20, *, dispatch=None):
     """fetch(path, params) -> (status, headers, body): one GET, never retried here."""
-    opener = build_opener(_SameHost())
+    opener = build_opener(_SameHost(dispatch))
 
     def fetch(path, params=()):
         url = BASE + path + ("?" + urlencode(list(params)) if params else "")
         try:
-            with opener.open(Request(url, headers={"Accept": "application/json", "User-Agent": AGENT}), timeout=timeout) as r:
+            try:
+                response = opener.open(Request(url, headers={"Accept": "application/json", "User-Agent": AGENT}), timeout=timeout)
+            except HTTPError as error:
+                with error:
+                    return error.code, error.headers, (error.read(MAX_BYTES + 1) if error.fp else b"")
+            with response as r:
                 return r.status, r.headers, r.read(MAX_BYTES + 1)
-        except HTTPError as error:
-            return error.code, error.headers, (error.read(MAX_BYTES + 1) if error.fp else b"")
-        except (URLError, OSError, TimeoutError):
+        except (URLError, OSError, HTTPException):
             raise Failed("TRANSPORT_ERROR") from None
 
     return fetch
@@ -454,8 +489,11 @@ def parse_injuries(data):
         if start is None:
             continue
         days = (end - start).days + 1 if end else None
-        if days is None and isinstance((entry.get("durationDetails") or {}).get("days"), int):
-            days = entry["durationDetails"]["days"] + 1
+        duration = _obj(entry.get("durationDetails")).get("days")
+        if days is None and type(duration) is int:
+            days = duration + 1
+        if days is not None and not 1 <= days <= ABSENCE_DAYS_MAX:
+            days = None  # The episode still exists, but its duration is unknown.
         label = entry.get("name") if isinstance(entry.get("name"), str) else None
         season = entry.get("seasonId")
         out.append({"label": label, "kind": injury_kind(label), "start": start, "end": end, "days": days,
@@ -489,7 +527,7 @@ def parse_suspensions(data):
             continue
         duration = _obj(entry.get("durationDetails")).get("days")
         days = (end - start).days + 1 if end else (duration + 1 if _count(duration) is not None else None)
-        if days is not None and not 0 <= days <= SUSPENSION_DAYS_MAX:
+        if days is not None and not 0 <= days <= ABSENCE_DAYS_MAX:
             days = None  # 59ap: an end before the start or some 90 years after it gives no duration
         code, season = entry.get("competitionId"), entry.get("seasonId")
         out.append({"label": entry["name"], "start": start, "end": end, "days": days,
@@ -617,7 +655,7 @@ def pick_search(ours, candidates):
 
 class Reader:
     def __init__(self, conn, fetch=None, *, interval=INTERVAL, jitter=JITTER, sleep=time.sleep, clock=None, monotonic=time.monotonic, log=print):
-        self.conn, self.fetch = conn, fetch or fetcher()
+        self.conn, self.fetch = conn, fetch or fetcher(dispatch=self._dispatch)
         self.interval, self.jitter, self.sleep, self.clock, self.monotonic, self.log = interval, jitter, sleep, clock, monotonic, log
         self._last = None
         self._schema_errors = 0
@@ -632,12 +670,28 @@ class Reader:
 
     # Requests -------------------------------------------------------------
 
-    def get(self, path, params=()):
+    def _dispatch(self, report):
         if self._last is not None:
             self.sleep(max(0.0, self.interval + random.uniform(0, self.jitter) - (self.monotonic() - self._last)))
+        if report:
+            # Commit the reservation before any network I/O. A timeout, a
+            # refusal and a crash after dispatch all consume an attempt.
+            with self.conn.transaction():
+                attempts, = self.conn.execute(REPORT_WINDOW + " FOR UPDATE", (list(REPORT_KINDS),)).fetchone()
+                if len(attempts) >= REPORTS_PER_HOUR:
+                    raise ReportBudgetSpent()
+                self.conn.execute("""
+                    UPDATE ops.transfermarkt_state
+                    SET last_request_at = clock_timestamp(), requests = requests + 1,
+                        report_attempts = array_append(%s::timestamptz[], clock_timestamp())
+                    WHERE id = 1""", (attempts,))
+        else:
+            self.conn.execute("UPDATE ops.transfermarkt_state SET last_request_at = now(), requests = requests + 1 WHERE id = 1")
         self._last = self.monotonic()
         self.counts["requests"] += 1
-        self.conn.execute("UPDATE ops.transfermarkt_state SET last_request_at = now(), requests = requests + 1 WHERE id = 1")
+
+    def get(self, path, params=()):
+        self._dispatch(_report_path(path))
         try:
             status, headers, body = self.fetch(path, params)
         except Failed as error:
@@ -900,7 +954,7 @@ class Reader:
                       SELECT DISTINCT q.club_key AS club, pp.birth_date, {names} AS name FROM core.provider_squads q
                       JOIN clubs c ON c.club = q.club_key
                       JOIN core.provider_players pp ON pp.provider = q.provider AND pp.provider_key = q.player_key
-                      WHERE q.provider = 'transfermarkt' AND pp.birth_date IS NOT NULL),
+                      WHERE q.provider = 'transfermarkt' AND q.absent_since IS NULL AND pp.birth_date IS NOT NULL),
                     confirmed AS (SELECT u.player_id FROM played u JOIN core.players p ON p.id = u.player_id
                                   JOIN members m ON m.club = u.club AND m.birth_date = p.birth_date)
                SELECT DISTINCT u.club, p.id, p.birth_date FROM played u JOIN core.players p ON p.id = u.player_id
@@ -925,11 +979,17 @@ class Reader:
         claims = defaultdict(set)
         for club in clubs:
             for key, (player, _) in pick_players(ours[club], theirs[club]).items():
-                if player in doubted and people[key][0] is not None and two_people(doubted[player], people[key][0]):
+                # A second club can support the stored date with a slight discrepancy. Count
+                # every claim before deciding whether the sole claimant is a namesake.
+                if player in doubted:
                     claims[player].add(key)
                     claims[key].add(player)
         proved = {player: next(iter(claims[player])) for player in sorted(doubted) if len(claims[player]) == 1}
-        proved = {player: key for player, key in proved.items() if len(claims[key]) == 1}
+        proved = {player: key for player, key in proved.items()
+                  if len(claims[key]) == 1 and people[key][0] is not None and two_people(doubted[player], people[key][0])}
+        # A replacement must fit the whole career, including clubs without a linked squad.
+        careers = career_dates(self.conn, proved)
+        proved = {player: key for player, key in proved.items() if player in careers and plausible(people[key][0], *careers[player])}
         links = self.conn.execute(
             """SELECT entity_id, provider_key FROM core.provider_ids WHERE entity_type = 'player' AND provider = 'transfermarkt'
                AND (provider_key = ANY(%s) OR (is_current AND entity_id = ANY(%s)))""", (list(proved.values()), list(proved))).fetchall()
@@ -1244,10 +1304,8 @@ class Reader:
     def _paused_kinds(self):
         """The lists and the reports once their hour's share is spent, always when it is 0 (PN-184)."""
         if REPORTS_PER_HOUR > 0:
-            spent = self.conn.execute(
-                "SELECT count(*) FROM ops.transfermarkt_reads WHERE kind = ANY(%s) AND read_at > now() - interval '1 hour'",
-                (list(REPORT_KINDS),)).fetchone()[0]
-            if spent < REPORTS_PER_HOUR:
+            attempts, = self.conn.execute(REPORT_WINDOW, (list(REPORT_KINDS),)).fetchone()
+            if len(attempts) < REPORTS_PER_HOUR:
                 return []
         return list(REPORT_KINDS)
 
@@ -1392,6 +1450,8 @@ class Reader:
                 if not SQUAD_YEARS[0] <= int(year) <= SQUAD_YEARS[1]:
                     raise Failed("SEASON_OUT_OF_RANGE", None)
                 data = self.get(f"/club/{club}/squad", [("season", year)])
+        except ReportBudgetSpent:
+            return "idle"
         except Blocked as error:
             self.blocked(error)
             return "blocked"
@@ -1449,9 +1509,10 @@ class Reader:
         if not name or season is None:
             return None
         found = self.get("/quick-search", [("term", name), ("page", "1")])
-        if not isinstance(found, dict) or not isinstance((found.get("result") or {}).get("clubIds", []), list):
+        ids = _obj(_obj(found).get("result")).get("clubIds")
+        if not isinstance(ids, list):
             raise Failed("SCHEMA_CHANGED")
-        clubs = [k for k in (_key(i) for i in found["result"].get("clubIds") or []) if k][:SEARCH_CANDIDATES]
+        clubs = [k for k in (_key(i) for i in ids) if k][:SEARCH_CANDIDATES]
         squads = []
         for club in clubs:
             for year in (season, season - 1):

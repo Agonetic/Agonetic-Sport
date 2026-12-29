@@ -81,7 +81,7 @@ export function matchTurns(review, past, seconds) {
         late: lateAt45(row),
         goal: !!row.goal,
         xg: own ? null : row.shotXg,
-        xgot: own ? null : row.onTarget ? framed : 0,
+        xgot: own || row.onTarget == null ? null : row.onTarget ? framed : 0,
       };
     })
     .sort(
@@ -152,13 +152,19 @@ export function play(game, side, { flips, red } = {}) {
     if (isRed) causes.reds[e.k] += stake;
     else if (e.own) causes.own[e.k] += stake;
     else {
-      const placed = e.xgot ?? e.xg;
       row.chance = stake * e.xg;
-      row.strike = stake * (placed - e.xg);
-      row.keeper = stake * ((e.goal ? 1 : 0) - placed);
       causes.chances[e.k] += row.chance;
-      causes.strikes[e.k] += row.strike;
-      causes.keepers[e.k] += row.keeper;
+      if (!e.goal && e.row.onTarget == null) {
+        // The chance went unconverted. A summary cannot say who decided it.
+        row.finish = -row.chance;
+        (causes.finish ??= [0, 0])[e.k] += row.finish;
+      } else {
+        const placed = e.xgot ?? e.xg;
+        row.strike = stake * (placed - e.xg);
+        row.keeper = stake * ((e.goal ? 1 : 0) - placed);
+        causes.strikes[e.k] += row.strike;
+        causes.keepers[e.k] += row.keeper;
+      }
     }
     if (isRed || e.goal) state = after;
     return row;
@@ -268,7 +274,9 @@ export function weights({ rows }, side) {
   return {
     shooters: [...people.values()],
     faced: [0, 1].map((k) => {
-      const against = shots.filter((e) => e.k !== k && e.xgot !== 0);
+      const against = shots.filter(
+        (e) => e.k !== k && e.xgot !== 0 && e.keeper != null,
+      );
       return {
         k,
         value: own(

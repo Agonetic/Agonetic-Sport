@@ -6,7 +6,7 @@
  * centile, phase and Agonetic-index parity with club-scout.js while replacing 10 raw
  * /api/clubs/europe/matches downloads (~2.3 MB) with one compact summary payload.
  */
-import { matchChances } from "./match-outcome.js";
+import { matchChances, rankExpectedPoints } from "./match-outcome.js";
 
 export const EUROPE_STATS = {
   xg: "expected_goals",
@@ -419,22 +419,7 @@ function rankCohort(clubs, { perMatch = false } = {}) {
       a.name.localeCompare(b.name, "fr"),
   );
   clubs.forEach((club, i) => (club.position = i + 1));
-  const covered =
-    !perMatch &&
-    clubs.every((club) => club.pairedMatches === club.record.matches);
-  const xptsKey = (club) =>
-    club.pairedMatches > 0
-      ? covered
-        ? club.pairedExpectedPoints
-        : club.pairedExpectedPoints / club.pairedMatches
-      : null;
-  [...clubs]
-    .sort((a, b) => {
-      const x = xptsKey(a);
-      const y = xptsKey(b);
-      return x === null || y === null ? (x === null) - (y === null) : y - x;
-    })
-    .forEach((club, i) => (club.xptsPosition = i + 1));
+  rankExpectedPoints(clubs, perMatch);
   const distributions = Object.fromEntries(
     Object.keys(POOL_METRICS).map((key) => [
       key,

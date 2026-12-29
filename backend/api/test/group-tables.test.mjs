@@ -94,3 +94,35 @@ test("GT-11 a season under way, a league without groups: nothing", () => {
   assert.equal(groupTables("l_3FJFUl", "2024/2025", matches), null);
   assert.equal(GROUP_LEAGUES.l_3FJFUl, undefined);
 });
+
+test("distinct fixtures across contributing phases, including regular games between clubs without a group", () => {
+  for (const [key, expected, regular] of [
+    ["l_2L6d1F|First Division A|2023/2024", 312, 240],
+    ["l_0F4I4F|1. Liga|2024/2025", 270, 240],
+    ["l_1LMdEO|Premiership|2024/2025", 228, 198],
+  ]) {
+    const result = tables(key);
+    assert.deepEqual(result.map((t) => t.matchesCounted), result.map((t) => t.stage === "regular" ? regular : expected));
+  }
+});
+
+test("a missing group match must never be replaced by a later elimination game", () => {
+  const psg = "l_0bfbkO|Champions League|2023/2024";
+  const { matches, ids } = season(psg);
+  const phase = matches.filter((m) => ids.has(m.home.id) && ids.has(m.away.id)).slice(0, 96);
+  for (const m of phase) {
+    assert.ok(!tables(psg, (games) => games.filter((g) => g.id !== m.id)), m.id + " " + m.day);
+  }
+  assert.deepEqual(tables(psg, (games) => games.slice(0, -1)), tables(psg));
+});
+
+test("a closed group needs both legs, and a tournament must actually have its played final", () => {
+  const key = "l_3zsMpo|Bundesliga|2022/2023";
+  for (const when of ["2023-04-30", "2023-05-07", "2023-05-14", "2023-05-21"]) {
+    assert.ok(!tables(key, (games) => games.map((g) => g.day <= when ? g : { ...g, status: "not_started" })), when);
+    assert.ok(!tables(key, (games) => games.filter((g) => g.day <= when)), when);
+  }
+  const colombia = "l_1xXulJ|Primera A|2025";
+  for (const n of [1, 2]) assert.ok(!tables(colombia, (games) => games.slice(0, -n)));
+  assert.ok(!tables(colombia, (games) => games.map((m, n) => n === games.length - 1 ? { ...m, away: m.home } : m)));
+});

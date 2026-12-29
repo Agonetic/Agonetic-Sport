@@ -33,6 +33,7 @@ export function navMatch(row) {
   const [homeXg, awayXg] = measuredXg(
     finiteXg(row.xg_home) ?? finiteXg(home?.xg),
     finiteXg(row.xg_away) ?? finiteXg(away?.xg),
+    row.outcome,
   );
   return {
     id: row.id,

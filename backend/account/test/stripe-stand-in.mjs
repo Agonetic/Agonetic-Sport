@@ -150,7 +150,7 @@ export function createStripeStandIn({ clock }) {
       if (!kept.prices.has(p.line_items[0].price)) return missing("line_items[0][price]");
       if (p.custom_text.terms_of_service_acceptance.message.length > 1200 || p.expires_at < now() + 1800) return [400, { error: { type: "invalid_request_error", param: "custom_text" } }];
       const key = id("cs");
-      kept.sessions.set(key, { id: key, created: now(), status: "open", customer: p.customer, asked: p, url: `https://checkout.stripe.com/c/pay/${key}` });
+      kept.sessions.set(key, { id: key, created: now(), status: "open", customer: p.customer, metadata: p.metadata, asked: p, url: `https://checkout.stripe.com/c/pay/${key}` });
       return [200, kept.sessions.get(key)];
     }],
     // Only an open page can be closed (api/checkout/sessions/expire).

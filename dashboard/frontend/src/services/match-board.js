@@ -1,3 +1,5 @@
+import { matchTimeline } from "./match-gaps.js";
+import { withoutCompanionReds } from "../../../shared/player-discipline.js";
 /**
  * What the Board of a finished match shows at a minute: who is on the pitch and where, the score, the shots taken so
  * far, the win probability and the xG. Everything is read at one clock (`boardClock`), the added time after its half.
@@ -11,33 +13,85 @@ const half = (period) => {
 };
 
 /** A minute on the board's line: 45+3 stays before the second half, 90+10 goes past the 90th. */
-export function boardClock({ minute, minuteAdded, minute_added, period }) {
+export function boardClock(
+  { minute, minuteAdded, minute_added, period },
+  extra = false,
+) {
   if (!Number.isFinite(minute)) return null;
   const part = half(period),
     end = { 1: 45, 2: 90, 3: 105, 4: 120 }[part] ?? Infinity;
   const added =
     minuteAdded || minute_added || (minute > end ? minute - end : 0);
   if (part === 2 && minute <= 45) return 45.95;
-  if (part === 1 || part === 3)
+  if (part >= 3 && minute <= 90) return 90.95;
+  if (part === 1 || part === 3 || (part === 2 && extra))
     return Math.min(minute, end) + Math.min(0.9, added * 0.1);
   return Math.min(minute, end) + added * 0.3;
 }
 
 const CARDS = { yellowcard: "yellow", secondyellow: "red", redcard: "red" };
 
+export function boardExtraTime(review, events, past) {
+  const extra = (row) => half(row?.period) >= 3;
+  return Boolean(
+    past?.extraTime ||
+    review?.timeline?.extraTime ||
+    review?.rows?.some(extra) ||
+    events?.some(extra),
+  );
+}
+
+// Use the same settled timeline as the summary when shots are absent or cannot account for the score.
+// Never count a goal in both families, or claim a shot location for a goal from the event log.
+function attemptsOf(match, review, events) {
+  const rows = review?.rows || [];
+  const score = rows.findLast((row) => row.goal)?.score;
+  if (score || !(match.home.score || match.away.score)) return rows;
+  const timeline = review?.timeline || matchTimeline(events, match);
+  const goals = timeline.rows.filter((row) => row.kind === "goal");
+  if (
+    !goals.length ||
+    !goals.every((row) => row.score && Number.isFinite(row.minute))
+  )
+    return rows;
+  return [
+    ...rows.filter((row) => !row.goal),
+    ...goals.map((row) => ({
+      ...row,
+      goal: true,
+      fromEvent: true,
+      id: "goal-" + row.id,
+    })),
+  ];
+}
+
 /** The moments of the match in order: shots and goals from the review, cards and changes from the events. */
-export function boardMoments(match, review, events) {
-  const sideOf = (id) => (id === match.away.id ? "away" : "home");
+export function boardMoments(
+  match,
+  review,
+  events,
+  extra = boardExtraTime(review, events),
+) {
+  const sideOf = (id) =>
+    id == null
+      ? null
+      : id === match.away.id
+        ? "away"
+        : id === match.home.id
+          ? "home"
+          : null;
   const moments = [];
-  for (const row of review?.rows || []) {
-    const at = boardClock(row);
+  for (const row of attemptsOf(match, review, events)) {
+    const at = boardClock(row, extra);
     if (at === null) continue;
-    const shot = review.sources.get(row.id) || {};
+    const shot = (!row.fromEvent && review?.sources?.get(row.id)) || {};
     moments.push({
       id: row.id,
+      fromEvent: row.fromEvent,
       kind: row.goal ? "goal" : "shot",
       at,
       minute: row.minute,
+      period: row.period,
       added: row.minuteAdded || 0,
       side: row.side,
       gains: row.ownGoal ? (row.side === "home" ? "away" : "home") : row.side,
@@ -46,7 +100,8 @@ export function boardMoments(match, review, events) {
       name: row.player,
       xg: row.shotXg,
       xgot: row.xgot,
-      framed: row.onTarget === true,
+      framed: row.onTarget ?? null,
+      insideBox: shot.insideBox ?? null,
       outcome: row.outcome,
       detail: [row.situation, row.body].filter(Boolean),
       score: row.score,
@@ -62,31 +117,24 @@ export function boardMoments(match, review, events) {
             : null,
     });
   }
-  (events || []).forEach((event, i) => {
+  withoutCompanionReds(events || []).forEach((event, i) => {
     const kind = CARDS[event.event_type]
       ? "card"
       : event.event_type === "substitution"
         ? "change"
         : null;
-    const at = boardClock(event);
+    const at = boardClock(event, extra);
     // A card without a player went to the bench's staff: no figure of the match counts it.
-    if (!kind || at === null || !event.player?.id) return;
-    // A second yellow card comes with a red one for the same dismissal.
-    if (
-      event.event_type === "redcard" &&
-      events.some(
-        (e) =>
-          e.event_type === "secondyellow" && e.player?.id === event.player?.id,
-      )
-    )
-      return;
+    const side = sideOf(event.team_id);
+    if (!kind || at === null || !event.player?.id || !side) return;
     moments.push({
       id: `event-${i}`,
       kind,
       at,
       minute: event.minute,
+      period: event.period,
       added: event.minute_added || 0,
-      side: sideOf(event.team_id),
+      side,
       card: CARDS[event.event_type],
       playerId: event.player?.id,
       name: event.player?.name,
@@ -103,8 +151,11 @@ export function boardMoments(match, review, events) {
   return moments.sort((a, b) => a.at - b.at);
 }
 
-export const boardEnd = (moments, extra) =>
-  Math.max(extra ? 120 : 90, ...moments.map((m) => m.at)) + 0.6;
+export const boardEnd = (moments, extra) => {
+  const last = Math.max(extra ? 120 : 90, ...moments.map((m) => m.at));
+  // Match the slider's 0.05-minute steps. A max just below 91.2 stops the browser at 91.15.
+  return Math.round((last + 0.6) * 20) / 20;
+};
 
 /** A side's eleven at a minute: the starters' places, each held by whoever took it; a sent-off player leaves his. */
 export function elevenAt(lineup, moments, side, at) {
@@ -157,7 +208,7 @@ export const onBoard = ({ x, y }, side) =>
   side === "home" ? { x, y: 68 - y } : { x: 105 - x, y };
 
 /** Each side's figures from the shots so far. */
-export function boardTotals(moments, at) {
+export function boardTotals(moments, at, coverage = {}) {
   const empty = () => ({ shots: 0, framed: 0, xg: 0, box: 0, cards: 0 });
   const totals = { home: empty(), away: empty() };
   for (const moment of moments) {
@@ -170,20 +221,44 @@ export function boardTotals(moments, at) {
     // The match's own count leaves out an attempt that the source gives to nobody.
     if (!moment.playerId) continue;
     side.shots++;
-    if (moment.framed) side.framed++;
-    if (
-      moment.from &&
-      moment.from.x >= 88.5 &&
-      Math.abs(moment.from.y - 34) <= 20.16
-    )
-      side.box++;
+    // Missing detail only affects that team, from that minute on.
+    if (moment.framed == null) side.framed = null;
+    else if (moment.framed && side.framed != null) side.framed++;
+    const inside =
+      moment.insideBox ??
+      (moment.from &&
+        moment.from.x >= 88.5 &&
+        Math.abs(moment.from.y - 34) <= 20.16);
+    if (inside == null) side.box = null;
+    else if (inside && side.box != null) side.box++;
+  }
+  for (const team of Object.values(totals)) {
+    if (coverage.shots === false) team.shots = team.framed = team.box = null;
+    if (coverage.xg === false) team.xg = null;
+    if (coverage.cards === false) team.cards = null;
   }
   return totals;
 }
 
+/** A goal in added time must not show the new win probability until the same score is on the pitch. */
+export function boardChances(points, moments) {
+  if (!points?.length) return null;
+  const goals = new Map(
+    moments
+      .filter((m) => m.kind === "goal" && m.score)
+      .map((m) => [m.score, m.at]),
+  );
+  return points.map((point) => {
+    const at = goals.get(
+      Array.isArray(point.score) ? point.score.join("–") : null,
+    );
+    return at > point.minute ? { ...point, minute: at } : point;
+  });
+}
+
 /** The probability of each result at a minute, and the points of its curve with a step at each goal. */
 export const chancesAt = (points, at) =>
-  (points || []).filter((p) => p.minute <= at).at(-1) || points?.[0] || null;
+  (points || []).filter((p) => p.minute <= at).at(-1) || null;
 export function chanceSteps(points) {
   return (points || []).flatMap((point, i) => {
     const before = points[i - 1];

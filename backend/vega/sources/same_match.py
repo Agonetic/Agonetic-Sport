@@ -5,8 +5,8 @@ A club does not play twice within a day in one competition: a club in common tel
 from collections import Counter, defaultdict
 from datetime import date
 import re
-import unicodedata
 
+from . import fold
 from .identity import CLUB_FORMS
 
 # A club's form, in the cups' countries too: with or without it, the same club. "1. FC" is one, "Home 1" is a number.
@@ -27,7 +27,7 @@ def _known(*names):
 
 
 def _ordered(name):
-    folded = unicodedata.normalize("NFKD", (name or "").translate({0xF8: "o", 0x142: "l", 0x131: "i"})).encode("ascii", "ignore").decode().lower()
+    folded = fold(name)
     return [w for w in re.split(r"[^a-z0-9]+", re.sub(r"^\s*1\. ", "", folded)) if w]
 
 
@@ -98,7 +98,7 @@ class Clubs:
 
     def of_file(self, row):
         """The match a row of the files names, as `find` reads it: each club is (its names, the club of the base)."""
-        return {"day": date.fromisoformat(row["date"]), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
+        return {"day": date.fromisoformat(row["date"]), "round": row.get("round"), "clubs": [(_known(row[s]), self.named.get("name:" + row[s])) for s in ("home", "away")],
                 "score": (row["home_score"], row["away_score"]) if row["status"] == "finished" else None}
 
     def of_base(self, m):
@@ -118,6 +118,10 @@ def _same(one, other):
 
 def _rank(one, other, strangers):
     """How surely two matches a day apart at most are one: 0 the surest, 4 by names merely alike, None two matches."""
+    # Within one version, different days and rounds can mean a replay. The
+    # same fixture on the same day can be listed with two round numbers.
+    if one["day"] != other["day"] and one.get("round") and other.get("round") and one["round"] != other["round"]:
+        return None
     pairs = list(zip(one["clubs"], other["clubs"]))
     same = [_same(*pair) for pair in pairs]
     if all(same):
@@ -125,7 +129,10 @@ def _rank(one, other, strangers):
     played = one["score"] is not None and other["score"] is not None
     if strangers is not None and not played and not all(s or a[0] <= strangers for s, (a, _) in zip(same, pairs)):
         return None  # a calendar moves: another match of a club the edition has
-    near = all(s or _any(alike, *pair) or _any(initials, *pair) for s, pair in zip(same, pairs))
+    # Initials alone only identify an unclaimed tie on that day. A known club, or
+    # a shared distinctive word, remains independent evidence across midnight.
+    same_day = one["day"] == other["day"]
+    near = all(s or _any(alike, *pair) or (same_day and _any(initials, *pair)) for s, pair in zip(same, pairs))
     if any(same):
         return 1 if near else 2 if strangers is None or played and one["score"] == other["score"] else None
     if played and one["score"] != other["score"]:
@@ -185,6 +192,8 @@ def find(matches, others, taken=(), strangers=None):
         day = one["day"].toordinal()
         ranked = sorted((rank, abs(shift), other) for shift in (0, -1, 1) for other in candidates(one, day + shift)
                         if other != key and (rank := _rank(one, others[other], strangers)) is not None)
+        if len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]:
+            continue  # Two equally good candidates. Their identifiers say nothing about the fixture.
         if ranked and ranked[0][0] < 4:
             found[key] = ranked[0][2]
         elif len(ranked) == 1 and ranked[0][2] not in taken:

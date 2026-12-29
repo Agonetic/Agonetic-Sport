@@ -9,7 +9,7 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 COUNTRIES = {
     'ad':'Andorre', 'al':'Albanie', 'am':'Arménie', 'at':'Autriche', 'az':'Azerbaïdjan',
     'ba':'Bosnie-Herzégovine', 'be':'Belgique', 'bg':'Bulgarie', 'by':'Biélorussie',

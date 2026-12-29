@@ -73,3 +73,41 @@ test("a round's line counts the matches really to come, and says nothing of a ro
   assert.equal(line(PAST), "25 avr.");
   assert.equal(line(OLD, LATE, TODAY), "25 déc. – 28 déc. · match.matchesUpcoming_other 2");
 });
+
+test("the competition calendar applies two Paris days even at midnight, the spring change and with archived flags", async () => {
+  const { orderCompetitionMatches } = await src("services/competition-matches.js");
+  const next = (rows, now) => orderCompetitionMatches(rows, { status: "not_started", now: Date.parse(now) }).map((row) => row.id);
+  const local = match("midnight", "2026-12-25", "not_started", { time_utc: "2026-12-25T23:30:00Z" });
+  const archived = { ...PAST, status: null, finished: false };
+  assert.deepEqual(next([local, archived, TODAY], NOW), ["midnight", "today"]);
+});
+
+test("the two days are Paris calendar days on both sides of daylight savings changes", async () => {
+  const { orderCompetitionMatches } = await src("services/competition-matches.js");
+  const next = (rows, now) => orderCompetitionMatches(rows, { status: "not_started", now: Date.parse(now) }).map((row) => row.id);
+  // Monday 00:30 Paris, only 47.5 hours after Saturday midnight.
+  assert.deepEqual(next([match("fri", "2027-03-26"), match("sat", "2027-03-27")], "2027-03-28T22:30:00Z"), ["sat"]);
+  assert.deepEqual(next([match("sat", "2027-10-30"), match("sun", "2027-10-31")], "2027-11-01T22:30:00Z"), ["sat", "sun"]);
+});
+
+test("a round counts only open fixtures, never a cancelled, deferred or active game", async () => {
+  const { localizeMatchdaySummary } = await src("i18n/details-client.js");
+  const matches = ["canceled", "postponed", "in_play", "suspended"].map((status) => ({ ...TODAY, status }));
+  const line = localizeMatchdaySummary({ matches: [...matches, NEXT, OLD] }, (_, { count }) => count + " next");
+  assert.match(line, /1 next$/);
+});
+
+test("a club row takes an old missing result back to the results list", () => {
+  const { MatchRowLink } = tree({
+    ...stubs,
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ href: (_, params) => params.tab }) },
+    "next/link": { __esModule: true, default: ({ children, href }) => h("a", { href }, children) },
+  })("components/ClubScoutUI.jsx");
+  const tab = (match) => renderToStaticMarkup(h(MatchRowLink, { match })).match(/href="([^"]+)"/)[1];
+  assert.deepEqual([PAST, NEXT].map(tab), ["results", "upcoming"]);
+});
+
+test("an undated kickoff does not make last season's missing result eligible for odds", async () => {
+  const { isUpcomingForOdds } = await src("services/forecasts.js");
+  assert.deepEqual([PAST, NEXT].map((row) => isUpcomingForOdds(row)), [false, true]);
+});

@@ -715,7 +715,16 @@ export default function MatchAnalyses({
   );
   if (waiting || (!options.length && Object.values(pending).some(Boolean)))
     return <Skeleton label={td("match.loadingAnalyses")} lines={5} />;
-  if (!options.length) return <Empty>{td("match.noAnalysesAvailable")}</Empty>;
+  if (!options.length)
+    return (
+      <Empty>
+        {td(
+          review && lacking
+            ? "match.figuresAbsent"
+            : "match.noAnalysesAvailable",
+        )}
+      </Empty>
+    );
   const openPlayer = (id) => id && f.setPlayer(`${match.id}:${id}`);
   function rewind() {
     const url = new URL(window.location.href);

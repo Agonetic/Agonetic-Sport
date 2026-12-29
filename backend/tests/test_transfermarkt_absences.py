@@ -165,6 +165,16 @@ class SuspensionsReplayTest(AbsencesBase):
         self.answers[path or self.PATH] = answer
         return self.reader.read(kind, [("342229", 1)])
 
+    def test_impossible_injury_lengths_leave_unknown_days_beside_valid_episodes(self):
+        start = date.today()
+        cases = (-2, 0, 5, 32766, 36524)
+        episodes = [{"name": f"Injury {i}", "start": str(start), "end": str(start + timedelta(days=n))}
+                    for i, n in enumerate(cases)]
+        for _ in range(2):
+            self.assertEqual(self.read({"injuries": episodes}, "injuries", self.INJURIES_PATH), "ok")
+            self.assertEqual(self.x("SELECT days FROM core.player_injuries WHERE player_id=10 ORDER BY label").fetchall(),
+                             [(None,), (1,), (6,), (32767,), (None,)])
+
     def rows(self, table="core.player_suspensions"):
         return sorted(r[0] for r in self.x(
             f"SELECT (to_jsonb(t) - 'updated_at'::text)::text FROM {table} t WHERE player_id = 10").fetchall())

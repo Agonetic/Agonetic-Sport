@@ -14,9 +14,12 @@ import useWidth from "../hooks/useWidth.js";
 import { clubLabel } from "../services/club-names.js";
 import { useMatchGrades } from "../services/match-grades.js";
 import { lineupView, playerRows } from "../services/match-tabs.js";
+import { minuteOf } from "../services/match-clock.js";
 import { settledEvents } from "../services/match-gaps.js";
 import {
   boardClock,
+  boardExtraTime,
+  boardChances,
   boardEnd,
   boardMoments,
   boardTotals,
@@ -65,8 +68,8 @@ function useWords() {
   );
   return { w, number, td, ready, failed, retry };
 }
-const minuteText = ({ minute, added }) =>
-  `${minute}${added ? `+${added}` : ""}′`;
+const minuteText = ({ minute, period, added }) =>
+  `${minuteOf({ minute, period, minuteAdded: added })}′`;
 
 /** The playhead: a minute, moved by hand or by itself, held a moment at each event. On `track`, it goes at the ball's pace. */
 function usePlayhead(moments, end, track, speed) {
@@ -524,7 +527,7 @@ function Chances({ match, points, now, end }) {
   );
 }
 
-function Xg({ match, moments, now, end }) {
+function Xg({ match, moments, now, end, coverage }) {
   const { w, number } = useWords();
   const lines = useMemo(() => {
     const sides = { home: [[0, 0]], away: [[0, 0]] };
@@ -538,7 +541,7 @@ function Xg({ match, moments, now, end }) {
     return sides;
   }, [moments, end]);
   const top = Math.max(1, lines.home.at(-1)[1], lines.away.at(-1)[1]) * 1.06;
-  const totals = boardTotals(moments, now);
+  const totals = boardTotals(moments, now, coverage);
   const path = (line) =>
     `M${line
       .map(([at, v]) => `${(100 * at) / end} ${100 - (100 * v) / top}`)
@@ -553,24 +556,29 @@ function Xg({ match, moments, now, end }) {
           </span>
         ))}
       </div>
-      <div className={s.plot}>
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          {SIDES.map((side) => (
-            <path
-              key={side}
-              className={s.line}
-              data-side={side}
-              d={path(lines[side])}
-            />
-          ))}
-        </svg>
-        <span className={s.ahead} style={{ left: `${(100 * now) / end}%` }} />
-        <span className={s.needle} style={{ left: `${(100 * now) / end}%` }} />
-      </div>
+      {coverage.xg && (
+        <div className={s.plot}>
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {SIDES.map((side) => (
+              <path
+                key={side}
+                className={s.line}
+                data-side={side}
+                d={path(lines[side])}
+              />
+            ))}
+          </svg>
+          <span className={s.ahead} style={{ left: `${(100 * now) / end}%` }} />
+          <span
+            className={s.needle}
+            style={{ left: `${(100 * now) / end}%` }}
+          />
+        </div>
+      )}
     </Tile>
   );
 }
@@ -670,7 +678,7 @@ function SoFar({ totals }) {
         {["shots", "framed", "box", "xg", "cards"].map((key) => {
           const home = totals.home[key],
             away = totals.away[key],
-            sum = home + away;
+            sum = home == null || away == null ? null : home + away;
           return (
             <li key={key}>
               <b>{number(home, key === "xg" ? 2 : 0)}</b>
@@ -1053,11 +1061,25 @@ export default function MatchBoard({ match, review, past }) {
     () => lineupView(lineups.data, told, rows, grades, null),
     [lineups.data, told, rows, grades],
   );
+  const extra = boardExtraTime(review, told, past);
   const moments = useMemo(
-    () => boardMoments(match, review, told),
-    [match, review, told],
+    () => boardMoments(match, review, told, extra),
+    [match, review, told, extra],
   );
-  const end = boardEnd(moments, past?.extraTime);
+  const end = boardEnd(moments, extra);
+  const chances = useMemo(
+    () => boardChances(past?.points, moments),
+    [past?.points, moments],
+  );
+  const measured =
+    !!review?.rows?.length &&
+    !moments.some((m) => m.fromEvent) &&
+    match.coverage?.shots !== false;
+  const coverage = {
+    shots: measured,
+    xg: measured && !!review.xgModel,
+    cards: told != null && match.coverage?.events !== false,
+  };
   const access = useAccess("matchAnalysis");
   const actions = useMatchSection(
     match,
@@ -1120,13 +1142,21 @@ export default function MatchBoard({ match, review, past }) {
   const goal = past_.findLast((m) => m.kind === "goal");
   const last = past_.at(-1);
   const flying = past_.findLast((m) => m.kind === "shot" || m.kind === "goal");
-  const score = goal?.score || "0–0";
+  const final = [match.home.score, match.away.score];
+  const known = final.every(Number.isInteger);
+  const described = moments.findLast((m) => m.kind === "goal")?.score;
+  const score =
+    now >= end && known
+      ? final.join("–")
+      : described || (known && !final.some(Boolean)) || now === 0
+        ? goal?.score || "0–0"
+        : "–";
   return (
     <div className={s.root}>
       <Controls {...{ match, points, moments, end, head, score }} />
       <div className={s.side}>
-        <Chances match={match} points={past?.points} {...{ now, end }} />
-        <Xg {...{ match, moments, now, end }} />
+        <Chances match={match} points={chances} {...{ now, end }} />
+        <Xg {...{ match, moments, now, end, coverage }} />
       </div>
       <section
         ref={field}
@@ -1195,11 +1225,11 @@ export default function MatchBoard({ match, review, past }) {
         <Moment
           match={match}
           moment={now >= end ? goal || last : last}
-          points={past?.points}
+          points={chances}
           photo={photo}
           onPlayer={open}
         />
-        <SoFar totals={boardTotals(past_, Infinity)} />
+        <SoFar totals={boardTotals(past_, Infinity, coverage)} />
       </div>
       {moves.length > 0 && (
         <Tile title={w("moves")} className={s.movesTile}>

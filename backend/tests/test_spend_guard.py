@@ -299,6 +299,33 @@ class OwnFailuresTest(unittest.TestCase):
             run(aws)
         self.assertIn("const BROADCAST = false;", aws.namespace["codeHandlers"])
 
+    def test_partial_figures_still_apply_a_confirmed_limit_but_cannot_resume_service(self):
+        for absent in ("ConnectSuccess", "OutboundMessages", "Requests", "BytesDownloaded"):
+            with self.subTest(absent=absent):
+                aws = Aws({"SubscribeSuccess": [(1, 900000)], "Requests": [(2, 8e6)], "BytesDownloaded": [(4, 90e9)]})
+                read = aws.metric
+                def missing(region, **args):
+                    if args["MetricName"] == absent:
+                        raise TimeoutError("unavailable")
+                    return read(region, **args)
+                aws.metric = missing
+                affected = "api" if absent in ("Requests", "BytesDownloaded") else "live"
+                with self.assertRaisesRegex(RuntimeError, "guard failed: " + affected):
+                    run(aws)
+                self.assertIn("const BROADCAST = false;", aws.namespace["codeHandlers"])
+                self.assertIn("Block", aws.acl["Rules"][1]["Action"])
+                self.assertEqual(len(aws.mails), 2)
+                aws.figures = NORMAL
+                with self.assertRaisesRegex(RuntimeError, "guard failed: " + affected):
+                    run(aws)
+                self.assertEqual("const BROADCAST = false;" in aws.namespace["codeHandlers"], affected == "live")
+                self.assertEqual("Block" in aws.acl["Rules"][1]["Action"], affected == "api")
+                aws.metric = read
+                run(aws)
+                self.assertEqual(len(aws.mails), 4)
+                self.assertIn("const BROADCAST = true;", aws.namespace["codeHandlers"])
+                self.assertIn("Count", aws.acl["Rules"][1]["Action"])
+
     def test_a_handler_without_its_line_fails_the_run_but_the_api_is_still_cut(self):
         aws = Aws({"BytesDownloaded": [(3, 9e12)]})
         aws.namespace["codeHandlers"] = "export function onPublish(ctx) { return ctx.events; }"

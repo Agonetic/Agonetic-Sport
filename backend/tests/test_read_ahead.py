@@ -150,6 +150,153 @@ class ReadAheadTest(unittest.TestCase):
     def asked(self):
         return [path for _, path, _ in self.api.asked]
 
+    def _controlled_worker(self, transport, ahead=True):
+        from vega.worker import Worker
+
+        self.client._transport = transport
+        self.client._pacer.acquire = lambda interval: 0
+        self.client._jitter = lambda base: 0
+        self.seconds = 0
+
+        def advance(duration):
+            self.seconds += duration
+
+        self.client._sleep = advance
+        self.client._clock = lambda: self.seconds
+        start = datetime.now(timezone.utc)
+        self.worker = Worker(self.worker.store, self.client, lanes=("score", "details"), ahead_interval=0.05 if ahead else 0)
+        self.worker.clock = lambda: start + timedelta(seconds=self.seconds)
+        return start
+
+    def test_overlapping_refusals_keep_the_longest_deadline_in_either_order(self):
+        for code, seconds in (("RATE_LIMIT_EXCEEDED", 25), ("DAILY_QUOTA_EXCEEDED", 3600), ("RATE_LIMIT_EXCEEDED", 3600)):
+            for longer in (0, 1):
+                for completes_first in (0, 1):
+                    with self.subTest(code=code, longer=longer, first=completes_first), self.db.transaction(force_rollback=True):
+                        self.queue("summary", keys=self.keys[:2], lane="score")
+                        sent, meeting, finished = [], threading.Barrier(2, timeout=5), threading.Event()
+
+                        def transport(req, timeout):
+                            path = urlparse(req.full_url).path.removeprefix("/v1")
+                            sent.append(path)
+                            if len(sent) > 2:
+                                return 200, {}, json.dumps({"data": self.api.routes[path]}).encode()
+                            slot = self.keys.index(path.rsplit("/", 1)[1])
+                            meeting.wait()
+                            if slot == completes_first:
+                                finished.set()
+                            elif not finished.wait(5):
+                                raise AssertionError("parallel answer did not finish")
+                            reason = code if slot == longer else "RATE_LIMIT_EXCEEDED"
+                            return 429, {"Retry-After": str(seconds if slot == longer else 1)}, json.dumps({"error": {"code": reason}}).encode()
+
+                        now = self._controlled_worker(transport)
+                        for _ in range(2):
+                            self.assertTrue(self.quiet(self.worker.step))
+                        self.seconds = 2
+                        self.assertFalse(self.quiet(self.worker.step))
+                        self.assertEqual(len(sent), 2)
+                        self.assertEqual(self.worker._provider_paused_until, now + timedelta(seconds=seconds))
+
+    def test_earlier_parallel_answers_cannot_speed_up_the_first_round_after_a_failure(self):
+        from vega.worker import ALONE_FOR
+
+        self.queue("events", "lineups", "player_stats", keys=self.keys[:2])
+        batch = threading.Barrier(6, timeout=10)
+        sent = []
+
+        def transport(req, timeout):
+            path = urlparse(req.full_url).path.removeprefix("/v1")
+            sent.append(path)
+            if len(sent) <= 6:
+                batch.wait()
+                if path == f"/matches/{self.keys[0]}/events":
+                    return 200, {}, b'{"data":'
+            return 200, {}, json.dumps({"data": self.api.routes[path]}).encode()
+
+        start = self._controlled_worker(transport)
+        self.worker._step = 2
+        for _ in range(6):
+            self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(len(sent), 6)
+        self.assertEqual(self.worker._alone_until, start + timedelta(seconds=ALONE_FOR))
+        self.assertEqual((self.worker._step, self.worker._good), (0, 0))
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(sent[-1], f"/matches/{self.keys[0]}/events")
+        self.assertEqual(self.states(), {"done": 6})
+        self.seconds = ALONE_FOR
+        self.queue("shots", "momentum")
+        self.assertTrue(self.quiet(self.worker.step))
+        self.assertEqual(self.worker._ahead_pace(), (2, self.client.interval))
+        self.assertEqual(len(self.worker._held), 1)
+        self.drain()
+        self.assertEqual(self.worker._step, 1)
+
+    def test_a_serial_refusal_preserves_the_provider_deadline_for_other_queued_matches(self):
+        self.queue("summary", keys=self.keys[:2], lane="score")
+        sent = []
+
+        def refused(req, timeout):
+            sent.append(req.full_url)
+            return 429, {"Retry-After": "25"}, b'{"error":{"code":"RATE_LIMIT_EXCEEDED"}}'
+
+        self._controlled_worker(refused, ahead=False)
+        self.client.retries = 0
+        self.quiet(self.worker.step)
+        self.seconds = 2
+        self.quiet(self.worker.step)
+        self.assertEqual(len(sent), 1)
+        self.seconds = 25
+        self.quiet(self.worker.step)
+        self.assertEqual(len(sent), 2)
+
+    def test_retry_after_on_an_unavailable_summary_also_applies_to_the_queue(self):
+        for ahead in (False, True):
+            with self.subTest(ahead=ahead), self.db.transaction(force_rollback=True):
+                sent = []
+                self.queue("summary", keys=self.keys[:1], lane="score")
+
+                def transport(req, timeout):
+                    sent.append(self.seconds)
+                    if len(sent) == 1:
+                        return 503, {"Retry-After": "5"}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+                    return 200, {}, json.dumps({"data": self.matches[self.keys[0]]}).encode()
+
+                self._controlled_worker(transport, ahead)
+                self.quiet(self.worker.step)
+                if ahead:
+                    self.seconds = 4.999
+                    self.quiet(self.worker.step)
+                    self.assertEqual(sent, [0])
+                    self.seconds = 5
+                    self.quiet(self.worker.step)
+                self.assertEqual(sent, [0, 5])
+
+    def test_a_late_summary_gets_one_ten_second_attempt_and_other_matches_continue(self):
+        for ahead in (False, True):
+            with self.subTest(ahead=ahead), self.db.transaction(force_rollback=True):
+                self.queue("summary", keys=self.keys[:1], lane="score")
+                self.db.execute("UPDATE ops.fetch_jobs SET attempts=5,last_error_code='HTTP_SERVER_ERROR'")
+                # A successful summary also schedules a later check. Only the two original jobs are charged.
+                self.queue("summary", keys=self.keys[1:2], lane="score")
+                sent = []
+
+                def transport(req, timeout):
+                    key = req.full_url.rsplit("/", 1)[1]
+                    sent.append((key, timeout))
+                    if key == self.keys[0]:
+                        return 503, {}, b'{"error":{"code":"INTERNAL_SERVER_ERROR"}}'
+                    return 200, {}, json.dumps({"data": self.matches[key]}).encode()
+
+                self._controlled_worker(transport, ahead)
+                for _ in range(3):
+                    self.quiet(self.worker.step)
+                self.assertEqual([t for key, t in sent if key == self.keys[0]], [10])
+                self.assertIn((self.keys[1], 30), sent)
+                self.assertEqual(self.db.execute("""SELECT attempts,state::text FROM ops.fetch_jobs
+                                      WHERE family='summary' ORDER BY id LIMIT 2""").fetchall(), [(6, "pending"), (1, "done")])
+                self.assertEqual(self.db.execute("SELECT count(*) FROM ops.fetch_log WHERE family='summary'").fetchone()[0], 2)
+
     def test_asked_for_together_once_each_and_written_in_order(self):
         from vega.pitchapi import Ahead
 

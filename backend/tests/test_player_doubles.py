@@ -135,7 +135,7 @@ class Nightly(Base):
     def run_cli(self, *argv):
         from vega.panna import __main__ as cli
         out = io.StringIO()
-        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1}):
+        with patch.object(cli, "run_sync", return_value={"status": "ok", "errors": 0, "identity_source": "disabled", "assets_processed": 1, "calendar_ready": True}):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = cli.main(["--database-url", clubs.DSN, "--calc-database-url", clubs.DSN, *argv])
         return code, out.getvalue()

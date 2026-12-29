@@ -412,6 +412,9 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
   const shot = (team, xg, minute = 10, { period = "first_half", added = null, own = false } = {}) => [team, xg, minute, period, added, own];
   const SHOTS = [shot(HOME, 0.4), shot(HOME, 0.3, 30), shot(AWAY, 0.2, 40)];
   const cases = {
+    "half-way probability of a home win": [[shot(HOME, 0.011), shot(AWAY, 0.05, 40)]],
+    "half-way probability of an away win": [[shot(HOME, 0.15), shot(AWAY, 0.013, 40)]],
+    "rebound at the rounding boundary": [[shot(HOME, 0.1), shot(HOME, 0.05), shot(AWAY, 0.13, 40)]],
     "shots apart": [SHOTS],
     "two shots of one minute": [[shot(HOME, 0.4), shot(HOME, 0.3), shot(AWAY, 0.2, 40)]],
     "one minute, with and without its added time": [[shot(HOME, 0.4), shot(HOME, 0.3, 10, { added: 0 }), shot(HOME, 0.1, 10, { added: 2 }), shot(AWAY, 0.2, 40)]],

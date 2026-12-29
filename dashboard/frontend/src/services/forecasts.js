@@ -2,6 +2,7 @@
  * Match forecasts and season projections (/api/forecasts/…): what the model built on the
  * clubs' strengths gives for a match still to play, and a league replayed to its end.
  */
+import { withoutResult } from "./fixtures.js";
 import { useResource, json } from "./resources.js";
 import { seasonLabel } from "../model.js";
 import {
@@ -12,6 +13,7 @@ import {
 import { forecastPercentages, matchForecast } from "./cup-matches.js";
 import { minuteOf } from "./match-clock.js";
 import { effectiveLiveMinute, liveRunning } from "./match-live.js";
+import { useEffect, useReducer } from "react";
 
 const none = (error) =>
   error?.status === 404 || /\bHTTP 404\b/.test(error?.message || "")
@@ -104,8 +106,9 @@ export function shareTriplet(home, draw, away, live = false) {
 
 /** True only while a match has not kicked off yet: prevents post-kickoff 404s on /api/forecasts/odds (PL-76). */
 export function isUpcomingForOdds(match, now = Date.now()) {
-  if (!match || match.status !== "not_started") return false;
-  const kickoff = Date.parse(match.timeUtc || "");
+  if (!match || match.status !== "not_started" || withoutResult(match, now))
+    return false;
+  const kickoff = Date.parse(match.timeUtc || match.time_utc || "");
   return !Number.isFinite(kickoff) || kickoff > now;
 }
 
@@ -609,15 +612,48 @@ export function probabilityLines(answer) {
 }
 
 /** A coming match's bookmakers' odds and Agonetic's fair odds (/api/forecasts/odds), or null without any. */
-export function useMatchOdds(matchId, enabled = true) {
-  const on = Boolean(enabled && /^m_/.test(matchId || ""));
+export function useMatchOdds(match, enabled = isUpcomingForOdds(match)) {
+  const matchId = match?.id;
+  const home = match?.home?.id,
+    away = match?.away?.id;
+  const kickoff = Date.parse(match?.timeUtc || match?.time_utc || "");
+  const on = Boolean(
+    enabled &&
+    /^m_/.test(matchId || "") &&
+    home &&
+    away &&
+    home !== away &&
+    kickoff > Date.now(),
+  );
   const resource = useResource(
-    `match-odds:${matchId || "none"}`,
+    `match-odds:${matchId}:${match?.leagueId}:${match?.season}:${home}:${away}:${kickoff}`,
     () =>
       json(
         "/api/forecasts/odds?" + new URLSearchParams({ match: matchId }),
       ).catch(none),
     on,
   );
-  return on && !resource.error ? (resource.value ?? null) : null;
+  const odds = on && !resource.error ? resource.value : null;
+  const expires = Math.min(kickoff, Date.parse(odds?.expiresAt || ""));
+  const [, refresh] = useReducer((n) => n + 1, 0);
+  useEffect(() => {
+    if (!Number.isFinite(expires)) return;
+    let timer;
+    const expire = () => {
+      const delay = expires - Date.now();
+      if (delay > 0) timer = setTimeout(expire, Math.min(delay, 2147483647));
+      else refresh();
+    };
+    expire();
+    return () => clearTimeout(timer);
+  }, [expires]);
+  // The page and the prices can be read on either side of a fixture correction.
+  return odds &&
+    odds.match === matchId &&
+    odds.homeId === home &&
+    odds.awayId === away &&
+    Date.parse(odds.kickoffAt) === kickoff &&
+    expires > Date.now()
+    ? odds
+    : null;
 }

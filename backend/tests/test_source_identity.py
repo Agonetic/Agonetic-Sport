@@ -374,7 +374,7 @@ class SourceIdentityTest(unittest.TestCase):
         x = self.db.execute
         x("DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
         self.addCleanup(x, "DELETE FROM ops.source_runs WHERE source IN ('vega', 'open_matchday')")
-        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega", "--migrate"), ("vega", "open_matchday")):
+        for args in ((), ("",), ("unknown",), ("vega:unknown",), ("vega:",), ("vega", "--migrate"), ("vega", "open_matchday")):
             with self.subTest(args=args):
                 rc, said, getter = run(*args)
                 self.assertEqual((rc, said["status"]), (1, "error"))
@@ -495,6 +495,31 @@ class SourceIdentityTest(unittest.TestCase):
         # A later run finds nothing new to merge.
         with self.db.transaction():
             self.assertEqual(identity.run(self.db, None, "teams", NOW), (0, 7))
+
+    def test_archive_club_forms_and_transliterated_letters(self):
+        with self.db.transaction(force_rollback=True):
+            for i, (name, archive) in enumerate((("Bodø", "Bodo FC"), ("Preußen", "Preussen FC"), ("Nordsjælland", "Nordsjaelland FC"))):
+                self.db.execute("INSERT INTO core.teams(id, name) VALUES (%s, %s), (%s, %s)", (301 + i, name, 311 + i, archive))
+                self.db.execute("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                                 VALUES ('team', 'pitchapi', %s, %s), ('team', 'vega', %s, %s)""",
+                                (f"t_xyz00{i}", 301 + i, f"archive:europe:{archive.lower()}", 311 + i))
+            identity.run(self.db, None, "teams", NOW)
+            self.assertEqual(self.db.execute("SELECT id, merged_into FROM core.teams WHERE id BETWEEN 311 AND 313 ORDER BY id").fetchall(),
+                             [(311, 301), (312, 302), (313, 303)])
+
+    def test_cup_and_archive_spellings_reuse_one_club_alias(self):
+        from vega.sources import cups
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("INSERT INTO core.teams(id, name) VALUES (321, 'Bodø'), (322, 'Bodo FC')")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                VALUES ('team', 'pitchapi', 't_Bod000', 321), ('team', 'vega', 'archive:europe:bodo fc', 322),
+                       ('team', 'openligadb', 'name:Bodo', 321)""")
+            identity.run(self.db, None, "teams", NOW)
+            self.assertEqual(cups._team(self.db, "openligadb", "name:Bodo", "Bodø F.C."), 321)
+            self.assertEqual(x("""SELECT normalized FROM core.entity_names WHERE entity_type='team'
+                                  AND entity_id=321 ORDER BY normalized""").fetchall(), [("bodofc",)])
 
     def test_national_teams_come_from_the_world_cup(self):
         x = self.db.execute

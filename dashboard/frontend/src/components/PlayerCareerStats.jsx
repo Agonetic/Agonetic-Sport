@@ -245,7 +245,11 @@ export default function PlayerCareerStats({
       });
     },
     visible,
-    { publication: compactGeneration(f.manifest), whileOff: true },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id],
+      whileOff: true,
+    },
   );
   const groups = useMemo(
     () => playerCareerGroups(history.value || [], id),

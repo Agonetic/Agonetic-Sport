@@ -14,13 +14,14 @@ Operator-authored names are stored with `source = 'other'` so daily `curated.py`
 """
 
 from datetime import date, datetime
+import json
 import re
 from typing import Iterable
 
 import psycopg
 from psycopg import sql
 
-from ..sources import normalize
+from ..sources import normalize, team_name_key
 from .reconcile import _parse_review_context
 
 _VALID_REVIEW_ENTITY_TYPES = ("team", "player", "match", "competition")
@@ -1356,6 +1357,19 @@ def unhijack_team(
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
+    """Exclude imports across both commits, including recovery after a failed aggregate pass."""
+    if not dry_run:
+        _require_autocommit_core_conn(conn, "unhijack-team")
+        if not conn.execute("SELECT pg_try_advisory_lock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0]:
+            return {"status": "locked", "dry_run": False, "canon_id": canon_id, "dup_id": dup_id}
+    try:
+        return _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_conn, dry_run)
+    finally:
+        if not dry_run:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))")
+
+
+def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_conn, dry_run):
     """Repair an explicit homonym club hijack (PN-108): isolate amateur Opta matches/keys & merge Opta dup into canon.
 
     Strict lock order inside Beat 1 (`core`):
@@ -1375,6 +1389,7 @@ def unhijack_team(
         _run_agg_tx_with_retry,
     )
     from .reconcile import (
+        _can_delete_agg,
         _rebind_provider_ids,
         _repoint_team_on_matches,
         purge_merged_team_agg,
@@ -1574,20 +1589,20 @@ def unhijack_team(
                     )
 
         # Clean stale hijacker name on canon_id (exact case-insensitive match so shared aliases like 'Amiens' survive!)
-        if old_canon_name and old_canon_name.strip().lower() != restored_name.strip().lower():
+        if old_canon_name and team_name_key(old_canon_name) != team_name_key(restored_name):
             old_low = old_canon_name.strip().lower()
             conn.execute(
                 """DELETE FROM core.entity_names
                    WHERE entity_type = 'team' AND entity_id = %s
-                     AND (lower(trim(name)) = %s OR normalized = %s)""",
-                (c_id, old_low, old_low),
+                     AND (lower(trim(name)) = %s OR normalized IN (%s, %s))""",
+                (c_id, old_low, old_low, team_name_key(old_canon_name)),
             )
         if am_name and am_name.strip():
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta')
+                   VALUES ('team', %s, %s, %s, 'official', 'opta')
                    ON CONFLICT DO NOTHING""",
-                (amateur_tid, am_name, am_name),
+                (amateur_tid, am_name, team_name_key(am_name)),
             )
 
         # 1b) Restore canonical team name/country & collect dup's provider keys before moving
@@ -1612,19 +1627,21 @@ def unhijack_team(
         if restored_name and restored_name.strip():
             conn.execute(
                 """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                   VALUES ('team', %s, %s, lower(%s), 'official', 'opta')
+                   VALUES ('team', %s, %s, %s, 'official', 'opta')
                    ON CONFLICT DO NOTHING""",
-                (c_id, restored_name, restored_name),
+                (c_id, restored_name, team_name_key(restored_name)),
             )
 
         _rebind_provider_ids(conn, "team", d_id, c_id)
-        conn.execute(
-            """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT 'team', %s, name, normalized, kind, source
-               FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s
-               ON CONFLICT DO NOTHING""",
-            (c_id, d_id),
-        )
+        for name, kind, source, start, end in conn.execute(
+            """SELECT name, kind, source, valid_from, valid_to FROM core.entity_names
+               WHERE entity_type = 'team' AND entity_id = %s ORDER BY normalized""", (d_id,)
+        ).fetchall():
+            conn.execute(
+                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+                   VALUES ('team', %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                (c_id, name, team_name_key(name), kind, source, start, end),
+            )
         conn.execute(
             "DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s",
             (d_id,),
@@ -1748,16 +1765,57 @@ def unhijack_team(
 
         return plan, isolated_amateur_mids, touched_editions
 
-    if dry_run:
-        plan, _, _ = _run_beat1()
-        return plan
+    agg_target = calc_conn if calc_conn is not None else conn
+    if not dry_run and not _can_delete_agg(agg_target):
+        raise ValueError("A calculator connection is required before changing clubs")
 
+    journal = ("_unhijack_agg_pending", f"{c_id}:{d_id}")
     with conn.transaction():
-        _approve_corrections(conn, "unhijack-team")
-        plan, isolated_amateur_mids, touched_editions = _run_beat1()
+        pending = conn.execute(
+            """SELECT checkpoint FROM ops.panna_sync_state
+               WHERE release_tag=%s AND asset_name=%s AND status='pending'""", journal,
+        ).fetchone()
+        if pending:
+            # Only this exact, committed move may resume. Never infer a repair
+            # from a merged team or a name alone, or repoint its fixtures twice.
+            state = json.loads(pending[0])
+            plan = state["plan"]
+            detached = plan["detached_team_id"]
+            isolated_amateur_mids = [tuple(pair) for pair in state["isolated"]]
+            touched_editions = set(state["editions"])
+            teams = dict(conn.execute(
+                "SELECT id, merged_into FROM core.teams WHERE id=ANY(%s)", ([c_id, d_id, detached],)
+            ).fetchall())
+            if (plan["canon_id"] != c_id or plan["dup_id"] != d_id
+                    or teams != {c_id: None, d_id: c_id, detached: None}
+                    or clean_canon_name and clean_canon_name != plan["restored_canon_name"]
+                    or clean_detached_name and clean_detached_name != plan["detached_amateur_name"]):
+                raise ValueError("Pending club repair no longer matches these teams")
+            if isolated_amateur_mids:
+                current = conn.execute(
+                    """SELECT season_id, id FROM core.matches WHERE id=ANY(%s)
+                       AND %s IN (home_team_id, away_team_id) ORDER BY season_id, id""",
+                    ([mid for _, mid in isolated_amateur_mids], detached),
+                ).fetchall()
+                if current != sorted(isolated_amateur_mids):
+                    raise ValueError("Isolated matches changed during recovery")
+            plan["resumed"] = True
+            if dry_run:
+                return dict(plan, dry_run=True, agg_status="dry_run")
+        elif dry_run:
+            return _run_beat1()[0]
+        else:
+            _approve_corrections(conn, "unhijack-team")
+            plan, isolated_amateur_mids, touched_editions = _run_beat1()
+            # Same durable checkpoint as fixture repairs. It commits with
+            # the club changes and is cleared with the final rebuild request.
+            checkpoint = json.dumps({"plan": plan, "isolated": isolated_amateur_mids, "editions": sorted(touched_editions)})
+            conn.execute(
+                """INSERT INTO ops.panna_sync_state(release_tag, asset_name, status, checkpoint)
+                   VALUES (%s, %s, 'pending', %s)""", (*journal, checkpoint),
+            )
 
     # === BEAT 2 (agg): self-healing PK-ordered purge of merged dup + isolated amateur team_elo ===
-    agg_target = calc_conn if calc_conn is not None else conn
     agg_ok = True
     t_agg_rep = purge_merged_team_agg(
         conn, agg_target, team_ids=[d_id], dry_run=False, rebuild_historical=False,
@@ -1810,8 +1868,11 @@ def unhijack_team(
         plan["status"] = "incomplete"
 
     # Enqueue dirty_scopes strictly AFTER Beat-2 agg purge succeeds (PN-98)
-    if agg_ok and touched_editions:
+    if agg_ok:
         with conn.transaction():
+            conn.execute("DELETE FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s", journal)
+            if not touched_editions:
+                return plan
             conn.execute(
                 """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
                    SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
@@ -2010,14 +2071,14 @@ def _preflight_match_merge_pairs(
     merge_pairs: list[tuple[int, int, int, str, tuple, tuple]],
     *,
     allow_loser_forecasts: bool = False,
-    team_id_remap: tuple[int, int] | None = None,
+    team_id_remap: dict[int, int] | None = None,
 ) -> list[dict]:
     """Inspect every proposed `(d_mid, c_mid, sid, rule, d_rec, c_rec)` pair for protected matches, archive/cup
     editions, round conflicts, FK payload conflicts, retained forecast logs, and published grade/round_teams
     conflicts BEFORE any write (PN-109 / PN-110).
     """
     from .reconcile import (
-        _ONE_OWNER_TABLES,
+        _different_forecasts, _league_coverage_conflict, _league_shot_annotations,
         _PITCH_DUP_COALESCIBLE_TABLES,
         _PRE_MATCH_GHOST_TABLES,
         _SAME_DAY_KNOCKOUT_ROUND_RE,
@@ -2116,8 +2177,6 @@ def _preflight_match_merge_pairs(
             skip_tables = _PITCH_DUP_COALESCIBLE_TABLES
         elif rule == "team_rotation_ghost":
             skip_tables = _PRE_MATCH_GHOST_TABLES
-        elif rule == "one_match_two_sources":
-            skip_tables = _ONE_OWNER_TABLES
         else:
             skip_tables = frozenset()
         fk_conflict = _find_fk_table_conflict(
@@ -2129,6 +2188,12 @@ def _preflight_match_merge_pairs(
             skip_tables=skip_tables,
             team_id_remap=team_id_remap,
         )
+        if rule == "one_match_two_sources" and not fk_conflict:
+            fk_conflict = _league_coverage_conflict(conn, d_rec, c_rec, team_id_remap=team_id_remap)
+            if agg_inspected and _league_shot_annotations(agg_reader, sid, d_mid):
+                fk_conflict = "shot_annotations"
+            if agg_inspected and _different_forecasts(agg_reader, sid, d_mid, c_mid):
+                fk_conflict = "forecast"
         loser_flog = d_mid in forecast_mids
         keeper_flog = c_mid in forecast_mids
         loser_lf = (sid, d_mid) in lineup_forecast_mids
@@ -2603,6 +2668,10 @@ def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) ->
     # Final audit across EVERY agg.* base table with a team reference column
     residual_tables: list[str] = []
     for tbl, cols in sorted(existing_cols.items()):
+        if tbl == "dated_player_facts":
+            # 249 invalidates the complete match on each roster/stat change.
+            # Only the dated calculator can republish it with its readiness stamp.
+            continue
         for col in ("team_id", "latest_team_id", "similar_team_id"):
             if col not in cols:
                 continue
@@ -2867,6 +2936,7 @@ def rotate_team_key(
     canon_name: str | None = None,
     allow_loser_forecasts: bool = False,
     two_sources: bool = False,
+    projected_teams: dict[int, int] | None = None,
     calc_conn=None,
     dry_run: bool = False,
 ) -> dict:
@@ -2978,6 +3048,11 @@ def rotate_team_key(
                         (c_id, c_id),
                     ).fetchall()
                 ]
+                if two_sources:
+                    pending = conn.execute("SELECT editions FROM ops.club_merge_cleanup WHERE retired=%s AND survivor=%s",
+                                           (d_id, c_id)).fetchone()
+                    if pending:
+                        ed_rows = pending[0]
                 if agg_ok and ed_rows:
                     safe_ed_rows = filter_safe_rebuild_editions(agg_target, sorted(ed_rows), agg_conn=agg_target)
                     with conn.transaction():
@@ -3065,6 +3140,11 @@ def rotate_team_key(
             ).fetchall():
                 opp_root[int(tid)] = int(m_into) if m_into is not None else int(tid)
 
+        # A previous pair in this preview may be the opposing club. Model
+        # only accepted pairs, in the same order as the live transactions.
+        projected = projected_teams if dry_run and two_sources and projected_teams else {}
+        opp_root.update(projected)
+
         c_slots: dict[tuple, list[tuple]] = defaultdict(list)
         d_slots: dict[tuple, list[tuple]] = defaultdict(list)
         on = lambda r: (r[3],) if two_sources else ()  # noqa: E731  two sources agree on the day; what they do not, the night's next step joins
@@ -3131,7 +3211,7 @@ def rotate_team_key(
             agg_reader,
             overlap_specs,
             allow_loser_forecasts=allow_loser_forecasts,
-            team_id_remap=(d_id, c_id),
+            team_id_remap={**projected, d_id: c_id},
         )
         blocked = [r for r in overlap_reports if r["blocked_reason"] is not None]
         final_canon_name = clean_canon_name or old_canon_name or dup_name
@@ -3152,6 +3232,7 @@ def rotate_team_key(
             "dup_matches_total": len(dup_match_rows),
             "overlapping_fixtures_found": len(overlap_specs),
             "overlapping_fixtures_blocked": len(blocked),
+            "first_blocking_reason": blocked[0]["blocked_reason"] if blocked else None,
             "overlapping_fixtures_merged": 0,
             "max_overlap_date_diff_days": max_date_diff,
             "agg_rows_deleted": 0,
@@ -3560,6 +3641,12 @@ def rotate_team_key(
                     stays = {d_mid: c_mid for d_mid, c_mid, *_ in overlap_specs}
                     for mid, key, position in archived:
                         conn.execute("UPDATE core.matches SET archive_key = %s, archive_position = %s WHERE id = %s AND archive_key IS NULL", (key, position, stays[mid]))
+                if two_sources:
+                    conn.execute(
+                        """INSERT INTO ops.club_merge_cleanup(retired, survivor, fixtures, editions)
+                           VALUES (%s, %s, %s::jsonb, %s)""",
+                        (d_id, c_id, json.dumps([p[:3] for p in overlap_specs]), sorted(touched_editions)),
+                    )
         except BaseException:
             _rollback_unmerged_copied_forecasts(agg_target, copied_flog_rot, copied_lf_rot, set(), core_conn=conn)
             raise

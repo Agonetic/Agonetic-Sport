@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import psycopg
 from psycopg import sql
 
-from . import ml_observations
+from . import joined_details, ml_observations
 from .normalize import NormalizedFamily, number
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
@@ -393,7 +393,7 @@ class Store:
             # Flush before commit, while the key and entity locks still hold.
             # One statement covers a whole lineup, even on a fingerprint hit.
             if frame["player_spellings"]:
-                self._write_player_spellings(frame["player_spellings"])
+                self._write_spellings(frame["player_spellings"])
         except BaseException:
             self._cache_stack.pop()
             raise
@@ -967,14 +967,17 @@ class Store:
         except StoreError:
             return False
 
-    def _write_player_spellings(self, spellings, kind="player"):
+    def _write_spellings(self, spellings, kind="player"):
+        from .sources import team_name_key
+
         ids, names = zip(*spellings)
+        keys = [team_name_key(name) for name in names] if kind == "team" else None
         self.conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               SELECT %s, id, name, lower(name), 'source_spelling', 'pitchapi'
-               FROM unnest(%s::integer[], %s::text[]) AS observed(id, name)
+               SELECT %s, id, name, coalesce(team_key, lower(name)), 'source_spelling', 'pitchapi'
+               FROM unnest(%s::integer[], %s::text[], %s::text[]) AS observed(id, name, team_key)
                ON CONFLICT DO NOTHING""",
-            (kind, list(ids), list(names)),
+            (kind, list(ids), list(names), keys),
         )
 
     def _reference_row(self, kind, key, fields):
@@ -1173,11 +1176,7 @@ class Store:
                 # PN-09: Opta canonical name & populated fields prevail over PitchAPI; record PitchAPI spelling.
                 pitch_name = row.pop("name", None)
                 if isinstance(pitch_name, str) and pitch_name.strip():
-                    self.conn.execute(
-                        """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-                           VALUES (%s, %s, %s, lower(%s), 'source_spelling', 'pitchapi') ON CONFLICT DO NOTHING""",
-                        (kind, ident, pitch_name.strip(), pitch_name.strip()),
-                    )
+                    self._write_spellings([(ident, pitch_name.strip())], kind)
             if row:
                 updates = {}
                 for col_name, new_val in row.items():
@@ -1208,7 +1207,7 @@ class Store:
             if self._cache_stack:
                 self._cache_stack[-1]["player_spellings"][spelling] = None
             else:
-                self._write_player_spellings([spelling])
+                self._write_spellings([spelling])
         self._cache_set("resolve", (kind, key), ident)
         self._cache_set("key_current", (kind, key), True)
         if changed and kind in ("team", "player", "competition"):
@@ -1376,7 +1375,7 @@ class Store:
                     else:
                         self._cache_stack[-1]["player_spellings"][(ident, name.strip())] = None
             if spellings:
-                self._write_player_spellings(spellings, kind)
+                self._write_spellings(spellings, kind)
         return known
 
     def season(self, label):
@@ -2299,6 +2298,7 @@ class Store:
             )
             if changed:
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
+                details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):
                     self.conn.execute(
                         sql.SQL(
@@ -2308,13 +2308,17 @@ class Store:
                     )
                 for table in tables:
                     grouped = {}
+                    prepared = []
                     for item in batch.rows.get("core." + table, []):
                         row = self._row(item)
                         row.update(season_id=sid, match_id=mid)
                         if set(row) - self.columns[table]:
                             raise StoreError("UNKNOWN_COLUMN")
-                        cols = tuple(row)
-                        grouped.setdefault(cols, []).append([row[c] for c in cols])
+                        prepared.append(row)
+                    if details:
+                        joined_details.enrich(table, details, prepared)
+                    for row in prepared:
+                        grouped.setdefault(tuple(row), []).append(list(row.values()))
                     if grouped:
                         with self.conn.cursor() as cur:
                             for cols, param_rows in grouped.items():

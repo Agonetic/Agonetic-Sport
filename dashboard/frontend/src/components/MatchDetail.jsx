@@ -920,11 +920,13 @@ export default function MatchDetail({ match: initialMatch }) {
     );
   }, [floorKey, effClock.minute]);
   const liveStarted = live?.status && live.status !== "scheduled";
+  const missingResult = withoutResult(match, now);
   const isOffUnplayed =
     !running &&
     (match.status === "postponed" ||
       match.status === "canceled" ||
-      match.status === "abandoned") &&
+      match.status === "abandoned" ||
+      missingResult) &&
     !Number.isFinite(match.home?.score) &&
     !Number.isFinite(match.away?.score);
   const upcoming = beforeKickoff && !liveStarted;
@@ -1052,7 +1054,7 @@ export default function MatchDetail({ match: initialMatch }) {
                   ? coreLiveAbandonedLabel
                   : liveProbePending
                     ? ""
-                    : withoutResult(match)
+                    : missingResult
                       ? t("calendar.withoutResult")
                       : upcoming
                         ? t("calendar.upcoming")
@@ -1097,6 +1099,58 @@ export default function MatchDetail({ match: initialMatch }) {
   // The Résumé without the summary's xG: its « minute par minute » card only comes with the match's
   // probabilities, above the shots and the grades, which wait for it (services/match-reserve.js).
   const winProbability = useResourceState(winProbabilityKey(match.id));
+  // A direct visit may start with a complete summary and a 404 for the timeline.
+  // Recheck only sections already requested, without reopening the feed or
+  // replacing an up-to-date summary. The visit's retry budget survives corrections.
+  useFinalRead(
+    settled && isFull(core) && isLiveWindow({ ...core, status: "in_play" }, now)
+      ? core.id
+      : "",
+    async (signal) => {
+      if (!isLiveWindow({ ...core, status: "in_play" }, Date.now()))
+        return true;
+      const key = `${core.id}:events`;
+      const missing = (entry) =>
+        entry?.error ||
+        (entry?.data?.events?.length === 0 &&
+          (core.home?.score > 0 || core.away?.score > 0));
+      let events = f.client.payloads?.get(key);
+      const retryEvents = missing(events);
+      if (retryEvents) {
+        events = await f.client.ensureEndpoint(core, "events", true, {
+          signal,
+        });
+        if (signal.aborted) return true;
+      }
+      const recovered = retryEvents && events?.data && !missing(events);
+      const curveDue =
+        winProbability.error ||
+        winProbability.value === null ||
+        ["not_started", "in_play"].includes(winProbability.value?.status);
+      if (recovered || curveDue) {
+        const section = matchResourceKey(
+          f.manifest || f.client,
+          "section",
+          core,
+          "events",
+          matchReadSource(f.manifest, f.configured),
+          0,
+        );
+        rereadResources(
+          (k) =>
+            (recovered && k === section) || k === winProbabilityKey(core.id),
+        );
+      }
+      return Boolean(
+        events?.data &&
+        !missing(events) &&
+        !curveDue &&
+        !winProbability.loading,
+      );
+    },
+    () => {},
+    { delay: FINAL_READS.first[0] },
+  );
   const holdOpen = useHoldWindow(match.id);
   const overviewRestHeld = holdsOverviewRest({
     matchId: match.id,

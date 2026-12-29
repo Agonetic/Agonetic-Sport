@@ -309,13 +309,19 @@ def _overdue(conn, now):
            LEFT JOIN ops.match_watch w ON w.match_id = m.id
            WHERE m.status = 'not_started' AND m.source = 'pitchapi' AND m.kickoff_at < %s AND m.kickoff_at >= %s
              AND (w.match_id IS NULL OR w.state = 'stopped')
+             -- The limit is a budget for due matches. Keep the two partial
+             -- indexes of _recent and read the last day's finished jobs once.
+             AND NOT EXISTS (
+               SELECT 1 FROM ops.fetch_jobs j WHERE j.family='summary' AND j.entity_type='match'
+                 AND j.entity_id=m.id AND j.state<>'done')
+             AND m.id NOT IN (
+               SELECT j.entity_id FROM ops.fetch_jobs j WHERE j.family='summary' AND j.entity_type='match'
+                 AND j.entity_id IS NOT NULL AND j.state='done' AND j.updated_at >= %s)
            ORDER BY m.kickoff_at DESC, m.id LIMIT 200""",
-        (now - OVERDUE_AFTER, now - OVERDUE_FOR),
+        (now - OVERDUE_AFTER, now - OVERDUE_FOR, now - timedelta(days=1)),
     ).fetchall()
     count = 0
     for (match_id,) in rows:
-        if _recent(conn, "summary", now - timedelta(days=1), entity_type="match", entity_id=match_id):
-            continue
         if enqueue(conn, "score", "summary", entity_type="match", entity_id=match_id, run_after=now, priority=PRIORITY["calendar"]):
             count += 1
     return count

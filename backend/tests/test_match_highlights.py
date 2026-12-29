@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 import os
+import subprocess
 from pathlib import Path
 import random
 import sys
@@ -902,6 +904,138 @@ class LookTest(unittest.TestCase):
             self.uploads.remove(found)
             self.tick(31)
             self.assertEqual(self.kept(), [])
+
+    def _three_channels(self):
+        self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")
+        channel = next(ch for ch in highlights.CATALOG if ch.channel_key == "global_laliga")
+        others = [ch for ch in highlights.CATALOG if ch.platform == "youtube"
+                  and highlights_catalog.LALIGA in ch.competitions and ch != channel]
+        patcher = patch.object(highlights, "CATALOG", (channel, *others[:2]))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.press()
+        self.uploads.append((channel.youtube_channel_id, "ShortVideo1", self.start + timedelta(minutes=2),
+                             "Real Madrid 2-1 FC Barcelona | Highlights", 120))
+        return channel
+
+    def _requests_for_look(self, retry):
+        from collections import Counter
+        from vega.sources.http import json_getter
+
+        self._three_channels()
+        sends = Counter()
+
+        class Reply:
+            headers = {}
+
+            def __init__(self, status, body=None):
+                self.status, self.body = status, body
+
+            def read(self, *args):
+                return json.dumps(self.body).encode()
+
+            def close(self):
+                pass
+
+            def release_conn(self):
+                pass
+
+        def send(verb, url, **kwargs):
+            sends[url] += 1
+            if retry and self.now > self.start and sends[url] == (1 if "/videos?" in url else 2):
+                return Reply(503)
+            return Reply(200, self.youtube(url))
+
+        self.worker.source_get = get = json_getter(interval=0, retries=1, timeout=10, sleep=lambda _: None)
+        get.pool.request = send
+        for channel in highlights.CATALOG:
+            fetch_channel_videos_api(get, channel.youtube_channel_id, "fake", since=self.start - timedelta(days=7))
+        baseline = sum(sends.values())
+        sends.clear()
+        self.tick(0)
+        first = sum(sends.values())
+        room = self.worker._highlights_room
+        self.assertEqual((baseline, first, room), (6, 3, 3))
+        self.tick(5)
+        total = sum(sends.values())
+        self.assertEqual(total - first, room - self.worker._highlights_room)
+        self.assertLessEqual(total, baseline)
+        self.assertEqual((total, len(self.kept())), (6, 0) if retry else (5, 1))
+        self.tick(10)
+        self.assertEqual(sum(sends.values()), total)
+
+    def test_every_retry_is_charged_before_the_detail_is_sent(self):
+        self._requests_for_look(True)
+
+    def test_video_success_still_needs_just_one_list_and_one_detail(self):
+        self._requests_for_look(False)
+
+    def test_overlapping_looks_cannot_both_spend_the_same_allowance(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._three_channels()
+        self.tick(0)
+        sent = []
+
+        def overlap(url):
+            sent.append(url)
+            if len(sent) == 1:
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(self.worker.match_highlights).result(timeout=5)
+            return self.youtube(url)
+
+        self.worker.source_get = overlap
+        self.tick(5)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(self.worker._highlights_room, 1)
+
+    def _served_highlights(self):
+        self.db.execute("RESET ROLE")
+        try:
+            key, = self.db.execute("SELECT api.public_id('match',id) FROM core.matches").fetchone()
+        finally:
+            self.db.execute("SET ROLE vega_collect")
+        query = json.dumps([{"path": f"/api/matches/{key}/highlights"}])
+        result = subprocess.run(["node", str(ROOT / "tests" / "read_http.mjs"), DSN, query],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        served, = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual((served["status"], served["conditional"]), (200, 304))
+        return [v["video_id"] for v in served["body"]["data"]["highlights"]]
+
+    def test_empty_list_confirms_with_video_id_and_recovers_after_an_outage(self):
+        channel = self._three_channels()
+        self.tick(0)
+        self.tick(5)
+        self.assertEqual(self._served_highlights(), ["ShortVideo1"])
+        self.uploads = [u for u in self.uploads if u[0] != channel.youtube_channel_id]
+
+        def outage(url):
+            if "/videos?" in url:
+                raise SourceError("HTTP_503")
+            return self.youtube(url)
+
+        self.worker.source_get = outage
+        self.tick(31)
+        self.assertEqual(self._served_highlights(), ["ShortVideo1"])
+        self.worker = Worker(Store(self.db), None, clock=lambda: self.now, source_get=self.youtube)
+        self.tick(62)
+        self.assertTrue(any("ShortVideo1" in url for url in self.requests))
+        self.assertEqual(self._served_highlights(), [])
+        self.tick(93)
+        self.assertEqual(self.kept(), [])
+        self.assertFalse(any("ShortVideo1" in url for url in self.requests))
+
+    def test_listing_omission_alone_does_not_remove_a_public_video(self):
+        self._three_channels()
+        self.tick(0)
+        self.tick(5)
+        self.worker.source_get = lambda url: {"items": []} if "/playlistItems?" in url else self.youtube(url)
+        self.tick(31)
+        self.assertTrue(any("ShortVideo1" in url for url in self.requests))
+        self.assertEqual(len(self.kept()), 1)
+        self.tick(62)
+        self.assertFalse(any("ShortVideo1" in url for url in self.requests))
 
     def test_a_look_is_bounded_and_stops_when_youtube_refuses(self):
         self.match(highlights_catalog.LALIGA, "Real Madrid", "FC Barcelona")

@@ -1971,7 +1971,7 @@ def choose_two_sources_keeper(c_rec: tuple, d_rec: tuple, told: dict[int, set[st
     PitchAPI's row stays, else Opta's: an archive's row, which has no provider's key, holds a score and its scorers. `told`:
     {match: the providers whose current key it has}. Two rows of one source, or two scores, are refused."""
     rank = lambda r: 2 if "pitchapi" in told.get(r[0], ()) else 1 if told.get(r[0]) else 0  # noqa: E731
-    if rank(c_rec) == rank(d_rec):
+    if rank(c_rec) == rank(d_rec) or told.get(c_rec[0], set()) & told.get(d_rec[0], set()):
         raise ValueError(f"ONE_SOURCE_GAVE_BOTH_ROWS: canon match={c_rec[0]} vs dup match={d_rec[0]}")
     if not _score_phases_compatible(c_rec, d_rec):
         raise ValueError(f"CONFLICTING_OVERLAPPING_PLAYED_FIXTURES: canon match={c_rec[0]} ({c_rec[6]}-{c_rec[7]}) vs dup match={d_rec[0]} ({d_rec[6]}-{d_rec[7]})")
@@ -2469,51 +2469,19 @@ def _close_identity_reviews(
     entity_type: str,
     reason: str,
     resolved_entity_id: int,
-    provider: str | None = None,
-    provider_keys: list[str] | None = None,
-    exact_candidate_pair: list[int] | None = None,
+    exact_candidate_pair: list[int],
 ) -> int:
-    """Close pending `ops.identity_review` rows resolved by a deterministic repair (GH #418 / Reep unblock).
-
-    Matches ONLY provider-qualified keys or exact unordered candidate pairs so unrelated pending reviews
-    sharing one endpoint are NEVER closed by mistake.
-    """
+    """A provider key alone can also be involved in a different pending split."""
     if not cur.execute("SELECT to_regclass('ops.identity_review') IS NOT NULL").fetchone()[0]:
         return 0
-    closed = 0
-    if provider and provider_keys:
-        rc = cur.execute(
-            """UPDATE ops.identity_review
-               SET status = 'linked',
-                   resolved_entity_id = %s,
-                   resolved_at = now(),
-                   updated_at = now()
-               WHERE entity_type = %s
-                 AND provider = %s
-                 AND reason = %s
-                 AND status = 'pending'
-                 AND provider_key = ANY(%s)""",
-            (resolved_entity_id, entity_type, provider, reason, sorted(set(provider_keys))),
-        ).rowcount or 0
-        closed += rc
-    if exact_candidate_pair:
-        exact_sorted = sorted(set(int(x) for x in exact_candidate_pair))
-        rc = cur.execute(
-            """UPDATE ops.identity_review
-               SET status = 'linked',
-                   resolved_entity_id = %s,
-                   resolved_at = now(),
-                   updated_at = now()
-               WHERE entity_type = %s
-                 AND reason = %s
-                 AND status = 'pending'
-                 AND (
-                   SELECT array_agg(x ORDER BY x) FROM unnest(candidate_entity_ids) AS x
-                 ) = %s::integer[]""",
-            (resolved_entity_id, entity_type, reason, exact_sorted),
-        ).rowcount or 0
-        closed += rc
-    return closed
+    return cur.execute(
+        """UPDATE ops.identity_review
+           SET status = 'linked', resolved_entity_id = %s, resolved_at = now(), updated_at = now()
+           WHERE entity_type = %s AND reason = %s AND status = 'pending'
+             AND (SELECT array_agg(x ORDER BY x) FROM unnest(candidate_entity_ids) AS x) = %s::integer[]""",
+        (resolved_entity_id, entity_type, reason, sorted(exact_candidate_pair)),
+    ).rowcount
+
 
 
 def _rekey_and_purge_rotated_team_agg(conn, agg_target, d_id: int, c_id: int) -> dict:
@@ -3005,13 +2973,10 @@ def rotate_team_key(
             if not conn.execute("SELECT to_regclass('core.match_redirects') IS NOT NULL").fetchone()[0]:
                 raise RuntimeError("MIGRATION_195_REQUIRED: core.match_redirects must exist before rotating team keys")
 
-        t_rows = conn.execute(
-            """SELECT id, name, country_code, coalesce(is_national, false), merged_into
-               FROM core.teams
-               WHERE id = ANY(%s)
-               ORDER BY id""",
-            ([min(c_id, d_id), max(c_id, d_id)],),
-        ).fetchall()
+        team_query = """SELECT id, name, country_code, coalesce(is_national, false), merged_into
+                        FROM core.teams WHERE id = ANY(%s) ORDER BY id"""
+        team_ids = ([c_id, d_id],)
+        t_rows = conn.execute(team_query, team_ids).fetchall()
         by_tid = {int(r[0]): r for r in t_rows}
         if c_id not in by_tid:
             raise ValueError(f"Canonical team id={c_id} not found")
@@ -3180,13 +3145,17 @@ def rotate_team_key(
         played_fact_mids = (
             _find_played_fact_mids(conn, probe_sid_mids, ignore_pre_match=True) if probe_sid_mids else set()
         )
-        told: dict[int, set[str]] = defaultdict(set)
-        if two_sources:
-            for mid, by in conn.execute(
+
+        def match_sources():
+            sources = defaultdict(set)
+            for mid, provider_name in conn.execute(
                 "SELECT entity_id, provider::text FROM core.provider_ids WHERE entity_type = 'match' AND is_current AND entity_id = ANY(%s)",
                 ([mid for _, mid in probe_sid_mids],),
-            ).fetchall():
-                told[int(mid)].add(by)
+            ):
+                sources[int(mid)].add(provider_name)
+            return sources
+
+        told = match_sources() if two_sources else {}
         overlap_specs: list[tuple[int, int, int, str, tuple, tuple]] = []
         max_date_diff = 0
         for slot in shared_slots:
@@ -3310,13 +3279,12 @@ def rotate_team_key(
                 ):
                     raise ValueError(f"Concurrent head-to-head match detected between teams {c_id} and {d_id}")
 
-                locked_teams = conn.execute(
-                    """SELECT id, merged_into FROM core.teams
-                       WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE""",
-                    ([min(c_id, d_id), max(c_id, d_id)],),
-                ).fetchall()
-                if len(locked_teams) != 2 or any(r[1] is not None for r in locked_teams):
-                    raise ValueError(f"Concurrent merge detected on teams {c_id}/{d_id}")
+                locked_teams = conn.execute(team_query + " FOR NO KEY UPDATE", team_ids).fetchall()
+                if locked_teams != t_rows:
+                    raise ValueError(f"Concurrent team change detected on {c_id}/{d_id}. Review the updated identities before retrying.")
+
+                if two_sources and match_sources() != told:
+                    raise ValueError("Concurrent match source change. Recheck the overlapping fixtures before retrying.")
 
                 lk_canon_pk = conn.execute(
                     """SELECT provider_key FROM core.provider_ids
@@ -3579,14 +3547,11 @@ def rotate_team_key(
                         )
                     rebind_reep_links_on_merge(conn, "team", d_id, c_id, reason="team_key_rotated")
 
-                # Close pending SAME_PROVIDER_TEAM_SPLIT reviews strictly for this provider/pair so Reep is unblocked!
                 reviews_closed = _close_identity_reviews(
                     conn,
                     entity_type="team",
                     reason="SAME_PROVIDER_TEAM_SPLIT",
                     resolved_entity_id=c_id,
-                    provider=prov,
-                    provider_keys=[key for key in (canon_key, dup_key) if key],
                     exact_candidate_pair=[c_id, d_id],
                 )
                 conn.execute("DELETE FROM ops.dirty_scopes WHERE team_id = %s", (d_id,))

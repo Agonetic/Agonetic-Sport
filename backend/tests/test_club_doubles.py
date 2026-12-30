@@ -222,6 +222,27 @@ class OverlapSafety(Rovers):
             self.assertTrue(plan["held"][0]["why"])
             self.assertEqual(plan["matches"], 0)
 
+    def test_new_source_on_a_matching_fixture_holds_the_rotation(self):
+        from vega.panna import reconcile
+
+        pitch, opta = self.games(4)[0]
+        drain = reconcile._drain_fixture_agg_pending
+
+        def add_source(*args):
+            with psycopg.connect(DSN) as collector:
+                collector.execute(
+                    """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+                       VALUES ('match', 'opta', 'late-match', %s, true) ON CONFLICT DO NOTHING""", (pitch,),
+                )
+            return drain(*args)
+
+        with patch.object(reconcile, "_drain_fixture_agg_pending", side_effect=add_source):
+            result = self.settle()
+        self.assertEqual((result["joined"], len(result["held"])), (0, 1))
+        self.assertIn("Concurrent match source", result["held"][0]["why"])
+        self.assertEqual(self.one("SELECT count(*) FROM core.matches WHERE id = ANY(%s)", [pitch, opta]), 2)
+        self.assertIsNone(self.one("SELECT merged_into FROM core.teams WHERE id = %s", self.gone))
+
     def test_incomplete_aggregate_drain_before_commit(self):
         self.games(4)
         before = self.state()

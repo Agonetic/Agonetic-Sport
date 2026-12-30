@@ -516,5 +516,10 @@ test("the first view requires the same fixtures, scores and sides even with unch
   });
   await verify(([m]) => { m.id = "m_zzz100"; });
   await verify(([m, n]) => { [m.away, n.away] = [n.away, m.away]; });
-  assert.equal((await made({ "/api/standings": table(9) })).resources[FIRST].self.record.points, 3);
+  let asked = 0;
+  const docked = await made({ "/api/standings": () => (asked++, table(9)) });
+  assert.equal(docked.resources[FIRST].self.record.points, 3);
+  // The text of a search result says as much (tests/club-league-points.test.mjs).
+  assert.equal(docked.entityReady.seo.points, 3);
+  assert.equal(asked, 1, "one read of the table for both");
 });

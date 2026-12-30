@@ -251,9 +251,15 @@ def preserve_played_lists(conn, family, rows, touched):
                        count(*) FILTER (WHERE a.{}='goal' AND a.period IS DISTINCT FROM 'penalties') AS goals
                 FROM core.{} a WHERE a.season_id=%s AND a.match_id=m.id
             ) old
+            LEFT JOIN core.match_coverage c ON c.match_id=m.id AND c.season_id=m.season_id
             WHERE m.id=ANY(%s) AND m.season_id=%s AND m.status='finished' AND old.n>0
-        """).format(sql.Identifier("event_type" if events else "outcome"), sql.Identifier(table)),
-            (sid, sorted(by_match), sid),
+              -- Unconfirmed staging rows can be stale. Protect the published family, a
+              -- recorded owner, and scoring evidence even before coverage catches up.
+              AND (c.{}='ok' OR old.goals=m.home_score+m.away_score OR EXISTS (
+                  SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id AND f.family=%s
+              ))
+        """).format(sql.Identifier("event_type" if events else "outcome"), sql.Identifier(table), sql.Identifier(family)),
+            (sid, sorted(by_match), sid, family),
         )
         for mid, home, away, hs, aws, previous_count, previous_goals in shared:
             incoming = by_match[mid]

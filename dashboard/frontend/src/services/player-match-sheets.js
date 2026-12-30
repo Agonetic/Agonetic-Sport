@@ -1,3 +1,9 @@
+import { apiUrl } from "../data-url.js";
+import {
+  firstGroupFailure,
+  publicApiFetch,
+  publicApiRetryAt,
+} from "./public-api-fetch.js";
 import { worthAnotherTry } from "./match-resources.js";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/;
@@ -16,6 +22,74 @@ function rememberFailure(entry, error) {
       entry,
       error.retryAt ?? (!error.status || error.status >= 500 ? 0 : Infinity),
     );
+}
+
+// Only player history needs a retry deadline per sheet. Use the same
+// admission, authorization and connection handling as individual match reads.
+async function request(path, signal, kind) {
+  const response = await publicApiFetch(
+    apiUrl("/api/matches/" + path),
+    {
+      headers: { Accept: "application/json" },
+      signal,
+    },
+    undefined,
+    kind,
+  );
+  // A malformed success can still carry a server wait. Keep it on
+  // missing members without discarding the ones that did arrive.
+  const held =
+    response.headers?.has?.("retry-after") ||
+    (response.ok && response.headers?.has?.("x-amzn-errortype"));
+  const retryAt = publicApiRetryAt(response) ?? (held ? Infinity : undefined);
+  let body;
+  try {
+    body = await response.json();
+    if (body === null) throw new TypeError();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error?.name === "AbortError") throw error;
+    const unavailable = new Error(
+      "La connexion aux données est momentanément indisponible.",
+    );
+    unavailable.status = response.status;
+    if (retryAt !== undefined) unavailable.retryAt = retryAt;
+    // Like a missing member, a broken JSON body can recover on a later visit.
+    else if (
+      response.ok &&
+      (kind === "group-retry" ||
+        (response.status === 200 &&
+          /^application\/json(?:\s*;|$)/i.test(
+            response.headers?.get?.("content-type"),
+          )))
+    )
+      unavailable.retryAt = 0;
+    throw unavailable;
+  }
+  if (response.ok && !body.error) return { data: body?.data, retryAt };
+  const error = new Error(
+    body.error?.message || "Les données ne sont pas disponibles.",
+  );
+  error.code = body.error?.code;
+  error.status = response.status;
+  if (retryAt !== undefined) error.retryAt = retryAt;
+  // The retry already spent the extra read. Leave fallback to a later visit.
+  else if (
+    kind === "group-retry" &&
+    ((response.status === 404 && error.code === "RESOURCE_NOT_FOUND") ||
+      (response.status === 413 && error.code === "PAGE_TOO_LARGE"))
+  )
+    error.retryAt = 0;
+  else if (
+    firstGroupFailure(response) &&
+    !response.headers?.has?.("x-amzn-errortype") &&
+    body.ok === false &&
+    body.available === false &&
+    error.code === "DATA_UNAVAILABLE" &&
+    body.error.retry === true
+  )
+    error.transient = true;
+  throw error;
 }
 
 function sheet(reply, id, section) {
@@ -65,10 +139,11 @@ async function together(client, section, misses, groups) {
     const manifest = client.manifest;
     const ask = async (kind) => {
       controller.signal.throwIfAborted();
-      const response = await client.request(`matches/${section}?ids=${ids}`, {
-        signal: controller.signal,
+      const response = await request(
+        `${section}?ids=${ids}`,
+        controller.signal,
         kind,
-      });
+      );
       if (!response?.data)
         throw Object.assign(new Error("Données indisponibles."), {
           retryAt: response?.retryAt,
@@ -113,12 +188,9 @@ async function together(client, section, misses, groups) {
 // A partial group may leave just one cold member, even on a narrower page.
 // Its individual endpoint names the canonical match directly, without aliasOf.
 // Keep the group's validation and wait rules before warming the shared cache.
-async function member(client, section, match, signal) {
+async function member(section, match, signal) {
   signal.throwIfAborted();
-  const reply = await client.request(`matches/${match.id}/${section}`, {
-    signal,
-    kind: "member",
-  });
+  const reply = await request(`${match.id}/${section}`, signal, "member");
   return sheet(reply, null, section);
 }
 
@@ -152,7 +224,7 @@ function groupLoader(client, section, groups, unsupported) {
     signal.throwIfAborted();
     if (answers) return sheet(answers, match.id, section);
     // One cold key left, an older API or a group over the size limit.
-    const next = single.then(() => member(client, section, match, signal));
+    const next = single.then(() => member(section, match, signal));
     single = next.catch(() => {});
     return next;
   };
@@ -193,7 +265,7 @@ export async function visitPlayerSheets(
         load:
           load ||
           (retryFailed
-            ? (match, signal) => member(client, section, match, signal)
+            ? (match, signal) => member(section, match, signal)
             : undefined),
         retryFailed,
         onFailure: load || retryFailed ? rememberFailure : undefined,

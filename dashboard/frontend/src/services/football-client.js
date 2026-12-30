@@ -1,8 +1,4 @@
-import {
-  firstGroupFailure,
-  publicApiFetch,
-  publicApiRetryAt,
-} from "./public-api-fetch.js";
+import { publicApiFetch } from "./public-api-fetch.js";
 import { fixtureScope } from "./api-routes.js";
 import { apiUrl } from "../data-url.js";
 import { completeFixtures } from "./fixture-pages.js";
@@ -34,7 +30,7 @@ export class FootballDataClient {
     this.payloadKeys = new Map();
     this.endpointReads = createResourceCache();
   }
-  async request(path, { signal, kind } = {}) {
+  async request(path, { signal } = {}) {
     const scope = fixtureScope(path);
     if (scope)
       return {
@@ -48,27 +44,13 @@ export class FootballDataClient {
     const endpoint = path.startsWith("matches/")
       ? `/api/${path}`
       : `/api/pitchapi/${path}`;
-    const response = await publicApiFetch(
-      apiUrl(endpoint),
-      {
-        headers: { Accept: "application/json" },
-        signal,
-      },
-      undefined,
-      kind,
-    );
-    const sheet =
-      kind === "group" || kind === "group-retry" || kind === "member";
-    // A malformed success can still carry a server wait. Keep it on
-    // missing members without discarding the ones that did arrive.
-    const held =
-      ((sheet || !response.ok) && response.headers?.has?.("retry-after")) ||
-      (sheet && response.ok && response.headers?.has?.("x-amzn-errortype"));
-    const retryAt = publicApiRetryAt(response) ?? (held ? Infinity : undefined);
+    const response = await publicApiFetch(apiUrl(endpoint), {
+      headers: { Accept: "application/json" },
+      signal,
+    });
     let body;
     try {
       body = await response.json();
-      if (sheet && body === null) throw new TypeError();
     } catch (error) {
       signal?.throwIfAborted();
       if (error?.name === "AbortError") throw error;
@@ -76,45 +58,14 @@ export class FootballDataClient {
         "La connexion aux données est momentanément indisponible.",
       );
       unavailable.status = response.status;
-      if (retryAt !== undefined) unavailable.retryAt = retryAt;
-      // Like a missing member, a broken JSON body can recover on a later visit.
-      else if (
-        response.ok &&
-        (kind === "group-retry" ||
-          (sheet &&
-            response.status === 200 &&
-            /^application\/json(?:\s*;|$)/i.test(
-              response.headers?.get?.("content-type"),
-            )))
-      )
-        unavailable.retryAt = 0;
       throw unavailable;
     }
-    if (sheet && response.ok && !body?.error)
-      return { data: body?.data, retryAt };
     if (!response.ok || body.error) {
       const error = new Error(
         body.error?.message || "Les données ne sont pas disponibles.",
       );
       error.code = body.error?.code;
       error.status = response.status;
-      if (retryAt !== undefined) error.retryAt = retryAt;
-      // The retry already spent the extra read. Leave fallback to a later visit.
-      else if (
-        kind === "group-retry" &&
-        ((response.status === 404 && error.code === "RESOURCE_NOT_FOUND") ||
-          (response.status === 413 && error.code === "PAGE_TOO_LARGE"))
-      )
-        error.retryAt = 0;
-      else if (
-        firstGroupFailure(response) &&
-        !response.headers?.has?.("x-amzn-errortype") &&
-        body.ok === false &&
-        body.available === false &&
-        error.code === "DATA_UNAVAILABLE" &&
-        body.error.retry === true
-      )
-        error.transient = true;
       throw error;
     }
     return body;

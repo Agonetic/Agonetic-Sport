@@ -402,6 +402,7 @@ export function shotsBody(mid, rows) {
     const shot = { team_id: s.team_id };
     put(shot, "id", s.id);
     if (s.player_id) shot.player = person(s.player_id, s.player_name, s.player_image_url);
+    else if (s.player_name) shot.player = { name: s.player_name };
     if (s.keeper_id) shot.keeper = person(s.keeper_id, s.keeper_name, s.keeper_image_url);
     for (const [k, c] of [["x", "x"], ["y", "y"], ["minute", "minute"], ["minute_added", "minute_added"], ["expected_goals", "xg"],
       ["expected_goals_on_target", "xgot"], ["expected_goals_vega", "vega_xg"], ["goal_crossed_y", "goal_crossed_y"], ["goal_crossed_z", "goal_crossed_z"], ["blocked_x", "blocked_x"],

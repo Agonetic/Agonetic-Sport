@@ -7,7 +7,14 @@
 - Weight: the leagues with an official table are listed in the schedule's own module, ids alone. The same 0.4 KB in a module that other pages share added 2 to 16 KB to the site's total: the build copies it, or groups the code another way.
 - Left as it is: the API ranks the race's six clubs on the points they won. Southampton, four points docked, is shown sixth and is tenth.
 
----
+# A Team of the Round made without data is taken away (30 December 2026, `claude/equipes-journee-20261230`)
+
+- Seen in production: matchdays 8 to 18 of Germany's 3. Liga each show an eleven graded on goals alone. The source had filled those matches with zeros; since 23 December nobody is graded there, but a closed round was never rewritten.
+- Decision taken: a team made without data is not a published result to keep. Every other one still never changes.
+- Rule (FAILURE_MODES.md §100): fewer than 80 % of the round's matches graded today, and players from the others. Read on the 1,033 published teams, it takes those eleven and no other. The share alone would also take two teams of Brazil's Serie B, made from graded matches.
+- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again, and a club's possible minutes are now those of its graded matches: the race was to empty at matchday 19, in January.
+- The « Joueurs » tab says there is no team with the sentence the overview already had.
+- To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
 
 # The figures PannaData never measured are stored as missing (30 December 2026, `claude/xg-base-20261230`)
 
@@ -17,8 +24,6 @@
 - « No shot, so an xG of 0 » holds only where the match has an xG. The view a performance's peers are counted from said it everywhere, even of the man who set up a goal of a match known by its goals (0 shot, 1 touch in 90 minutes).
 - Forecasts: no change overall (log loss 0.99242 to 0.99237 on 37,819 matches). 66 of the 3,081 coming matches move by a point or more, 4.5 at most. The private model is compared with these forecasts, so its reference moves too.
 - To put online: a Deploy, which stops the worker for the migration. The seasons of the clubs and players concerned are calculated again after it.
-
----
 
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 

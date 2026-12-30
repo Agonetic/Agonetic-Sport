@@ -6,6 +6,7 @@
 - « Tableau » still adds the shots up while the match is replayed, under the name of that sum. At full time it gives the xG of every other tab. A share, a mean per possession or an xG without penalties, in « Résumé » and « Analyses », is that of the xG shown.
 - « 6 derniers » and a club's report count the goals and the xG of the same matches, and say how many when some have no xG.
 - Consequence to know: a season figure is ranked only where every match gives it. A player who played one of those matches loses the rank of his xG, which the zeros had made.
+- A player's card no longer makes an xG of 0 out of « no shot ». The API gives that zero itself wherever the match has an xG (of the 23,858 players without a shot read in such matches on 30 December, none had an empty xG), so the card's own rule only filled in what nobody measured: the man who made a goal comes there with 0 shot and 1 touch in 90 minutes.
 - 35 texts that nothing shows any more left the eight languages: every page downloads them, and the lightest one was 76 bytes from its limit.
 - Next: the averages the API makes itself (`/joueurs`, the comparison, last season's ranks, European clubs) count those zeros until the base stores them as missing, so a player can have two figures until then. The import and what it already stored are a work of their own.
 

@@ -42,7 +42,9 @@ test('advanced filters test position, role, Agonetic grade, dates, venue, result
   assert.equal(keep({ result: 'draw' }, { ...base, matchId: 'm2' }), true);
   assert.equal(keep({ conditions: [{ key: 'goals', min: 1 }, { key: 'xg', min: 0.5 }] }, base), true);
   assert.equal(keep({ conditions: [{ key: 'assists', min: 1 }] }, base), false);
-  // No shot means zero xG; an unreported statistic never passes a threshold.
-  assert.equal(keep({ conditions: [{ key: 'xg', min: 0 }] }, { ...base, shots: 0, xg: null }), true);
+  // A player without a shot comes with his xG of 0; an unreported statistic never passes a threshold, whatever the shots.
+  assert.equal(keep({ conditions: [{ key: 'xg', min: 0 }] }, { ...base, shots: 0, xg: 0 }), true);
+  assert.equal(keep({ conditions: [{ key: 'xg', min: 0 }] }, { ...base, shots: 0, xg: null }), false);
+  assert.equal(keep({ conditions: [{ key: 'shotsOnTarget', min: 0 }] }, { ...base, shots: 0 }), true);
   assert.equal(keep({ conditions: [{ key: 'xa', min: 0 }] }, base), false);
 });

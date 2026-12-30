@@ -100,9 +100,12 @@ test("the metric's own support: the threshold, ties, an observed zero, a derived
   assert.equal(at(30).xg, midrank(10, 2, 30));
   // Everyone tied: the middle.
   assert.equal(percentiles(performanceProfileFromCounts(row, counts({ xg: { known: 30, below: 0, equal: 30 } }))).xg, 50);
-  // An observed zero (no shot: xG 0) is a value, ranked when the metric has its peers.
+  // An observed zero (no shot: xG 0) is a value, ranked when the metric has its peers. An xG that is missing beside no
+  // shot is not one: nobody measured the match (docs/FAILURE_MODES_MATCH_XG.md, XG-10).
   const quiet = { positionId: 91, minutes: 90, shots: 0 };
-  assert.equal(percentiles(performanceProfileFromCounts(quiet, counts({ xg: { known: 40, below: 0, equal: 10 } }))).xg, 13);
+  const placed = (row) => percentiles(performanceProfileFromCounts(row, counts({ xg: { known: 40, below: 0, equal: 10 } })));
+  assert.equal(placed({ ...quiet, xg: 0 }).xg, 13);
+  assert.equal("xg" in placed(quiet), false);
   // A derived rate counts the peers whose rate exists.
   assert.equal(at(30, { duelRate: { known: 10, below: 5, equal: 1 } }).duelRate, null);
   assert.equal(at(30, { duelRate: { known: 35, below: 5, equal: 1 } }).duelRate, midrank(5, 1, 35));

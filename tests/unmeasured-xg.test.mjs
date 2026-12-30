@@ -11,7 +11,7 @@
 //  U4 the league's list, its table and the day's analysis: the model's [0, 1, 0] taken for a proof → no xG, no result
 //     « against the chances ».
 //  U5 shots counted, but only the goals, beside an xG of 0–0              → not measured either: in the match's record,
-//     its statistics by period, its players' and the card of one of them.
+//     its statistics by period, its players' and the card of one of them, his 0 shot when he made a goal included.
 //  U6 a real zero: a team without a shot, or a match whose shots were counted, at none → kept.
 //  U7 the same answer read twice, or one without any match               → unchanged.
 import test from "node:test";
@@ -307,10 +307,13 @@ test("U5 a player's card of such a match gives neither his xG nor its place amon
       missing: profile.match(/class="pc-missing">([^<]*)</)[1],
     };
   };
-  const blind = await drawn(card([0, 0], [null, null]));
-  assert.deepEqual(["xg", "npxg", "xa", "xgPlusXa"].filter((key) => key in blind.row), []);
-  assert.deepEqual([blind.figure, blind.ranked], [["is-missing", "—"], ["Ballons touchés"]]);
-  assert.match(blind.missing, /xG/i);
+  // Then with the goals for only shots: he made the pass of one, so he comes with 0 shot, and 1 touch in 90 minutes.
+  for (const shots of [[null, null], [2, 0]]) {
+    const blind = await drawn(card([0, 0], shots));
+    assert.deepEqual(["xg", "npxg", "xa", "xgPlusXa"].filter((key) => key in blind.row), []);
+    assert.deepEqual([blind.figure, blind.ranked], [["is-missing", "—"], ["Ballons touchés"]]);
+    assert.match(blind.missing, /xG/i);
+  }
   const known = await drawn(card([1.2, 0.4], [9, 4]));
   assert.deepEqual([known.figure[1], known.ranked.length], ["0,00", 2]);
   assert.doesNotMatch(known.missing, /xG/i);

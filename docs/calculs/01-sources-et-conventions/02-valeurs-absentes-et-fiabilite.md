@@ -65,14 +65,16 @@ La ligne de statistiques ne porte pas le poste : le gardien est le poste 11 de l
 Un vide à côté d'un arrêt ou d'un but encaissé reste vide (le fournisseur n'a pas valorisé ce tir), comme ceux d'un gardien entré en jeu (sa ligne de feuille de match n'a pas de poste) et des éditions qui ne publient pas ces mesures (68 sur 151).
 
 Conséquences :
-- **xA** : classé comme les autres mesures, là où il est observé sur tous les matchs du joueur. Le profil d'**une performance** le laisse toujours de côté (`RANKED` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L102)) ;
+- **xA** : classé comme les autres mesures, là où il est observé sur tous les matchs du joueur. Le profil d'**une performance** le laisse toujours de côté (`RANKED` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L105)) ;
 - **grosses occasions créées** : même règle ; l'ancien [point d'attention n° 9](../07-limites/02-points-d-attention.md) est levé pour les éditions qui les publient.
 
 ## Le cas « aucun tir »
 
-Quand un joueur n'a tenté aucun tir (`shots === 0`), le fournisseur laisse `xg` et `shotsOnTarget` vides. Le profil d'**une performance** restaure alors 0 (`withoutShots` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L55), même règle dans [performance.mjs](../../../backend/api/src/routes/performance.mjs)).
+Quand un joueur n'a tenté aucun tir (`shots === 0`), le fournisseur laisse `xg` et `shotsOnTarget` vides. Depuis la migration 068 (section précédente), l'API rend son 0 au xG partout où son match a un xG : l'agrégation saison compte ce match pour 0, et le profil d'**une performance** le lit tel quel. Relevé du 30 décembre 2026 : sur 23 858 joueurs sans tir lus dans des matchs qui ont un xG, aucun xG vide : 23 841 à 0, et 17 au-dessus de 0 malgré leur décompte de tirs.
 
-L'agrégation saison reçoit ces zéros de l'API depuis la migration 068 (section précédente) : un match sans tir d'une édition qui publie le xG compte pour 0.
+Un xG resté vide à côté de `shots === 0` est donc un xG que personne n'a mesuré, et il reste vide (XG-10 dans [FAILURE_MODES_MATCH_XG.md](../../FAILURE_MODES_MATCH_XG.md)). Le profil le remettait à 0 jusqu'au 30 décembre 2026 : dans un match européen dont la source ne connaît que les buts, le passeur décisif arrive avec 0 tir et un ballon touché en 90 minutes, et sa fiche disait « xG 0,00 ».
+
+Le profil ne restaure plus que les tirs cadrés (`withoutShots` dans [shared/player-profile.js](../../../dashboard/shared/player-profile.js#L58), même règle dans [performance.mjs](../../../backend/api/src/routes/performance.mjs)).
 
 ## Matchs et scores pris en compte
 

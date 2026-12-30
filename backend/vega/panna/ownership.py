@@ -11233,6 +11233,10 @@ def _replay_opta_match_facts_from_parquets(
                                             ) as cp_in:
                                                 for crow in copy_rows:
                                                     cp_in.write_row(crow)
+                                        from .shot_evidence import reviewed_goal_owners
+                                        if omid_s in reviewed_goal_owners():
+                                            from .halves import recheck_replayed_goals
+                                            recheck_replayed_goals(conn, sid_i, mid_i)
                                         eds_ma = {int(m_r[0])} if m_r[0] is not None else set()
                                         cur.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = %s", (mid_i,))
                                         _bump_invalidation_tx(

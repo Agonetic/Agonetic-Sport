@@ -134,6 +134,11 @@ def reviewed_goal_keys():
     return frozenset(k for _, k in _goal_names())
 
 
+@cache
+def reviewed_goal_owners():
+    return frozenset(owner for owner, _ in _goal_names())
+
+
 def _reviewed_goal(fixture, key, team, minute, second, own_goal, x, y):
     owner, home, away, day, h, a = fixture
     record = _goal_names().get((owner, key))
@@ -165,14 +170,17 @@ def _agrees(record, action, team, minute, second):
             and PERIODS.get(code) == record["period"] and tick == second)
 
 
-def reviewed_goal_period(fixture, key, row, raw):
+def reviewed_goal_period(fixture, key, row, raw, *, anchored=False):
     """Only a review of the period itself can outrank the clock. Never override an explicit conflict."""
     if not fixture or row.player is not None or not row.goal:
         return None
-    r = _reviewed_goal(fixture, key, row.team, row.minute, row.second, row.own, row.x, row.y)
+    second = row.second
+    if anchored and second is None:
+        second = _goal_names().get((fixture[0], key), {}).get("second")
+    r = _reviewed_goal(fixture, key, row.team, row.minute, second, row.own, row.x, row.y)
     if not r or not r.get("period_verified"):
         return None
-    return r["period"] if _agrees(r, goal_action(raw, key), row.team, row.minute, row.second) else None
+    return r["period"] if _agrees(r, goal_action(raw, key), row.team, row.minute, second) else None
 
 
 def taker_label(source, fixture, key, team, minute, second, period, outcome, own_goal, x, y, *, action, unique=True):

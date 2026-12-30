@@ -187,15 +187,14 @@ def _copy_missing_names(conn, sid, mids, names):
           SELECT t.*, count(*) OVER (PARTITION BY match_id,provider_shot_key) AS uses
           FROM {t} t WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s) AND provider_shot_key IS NOT NULL
         )
-        UPDATE {s} s SET reported_player_name = t.reported_player_name
+        UPDATE {s} s SET reported_player_name = t.reported_player_name, reviewed_scorer = NULL
         FROM prior t WHERE s.season_id = %(sid)s AND t.uses = 1
-          AND t.match_id = s.match_id AND t.shot_no = s.shot_no AND s.player_id IS NULL
-          AND t.reported_player_name IS NOT NULL AND s.reported_player_name IS NULL
-          AND t.reviewed_scorer IS NULL AND s.reviewed_scorer IS NULL
+          AND t.match_id = s.match_id AND t.provider_shot_key = s.provider_shot_key AND s.player_id IS NULL
+          AND t.reported_player_name IS NOT NULL AND t.reviewed_scorer IS NULL
           AND (s.match_id,s.provider_shot_key) IN (
             SELECT match_id, provider_shot_key FROM {s} WHERE season_id = %(sid)s AND provider_shot_key IS NOT NULL
             GROUP BY match_id, provider_shot_key HAVING count(*) = 1)
-          AND ({old_facts}) IS NOT DISTINCT FROM ({new_facts})
+          AND ({old_attempt}) IS NOT DISTINCT FROM ({new_attempt})
     """).format(**names), {"sid": sid, "mids": mids})
 
 
@@ -240,6 +239,9 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
         facts = [c for c in compared if c not in ("reported_player_name", "reviewed_scorer")]
         names.update(old_facts=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts),
                      new_facts=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts))
+        if preserve_missing_names:
+            names.update(old_attempt=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts if c != "shot_no"),
+                         new_attempt=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts if c != "shot_no"))
     conn.execute(sql.SQL("DROP TABLE IF EXISTS {s}").format(**names))
     conn.execute(sql.SQL("CREATE TEMP TABLE _panna_matches (LIKE {t} INCLUDING DEFAULTS) ON COMMIT DROP").format(**names))
     with conn.cursor() as cur, cur.copy(sql.SQL("COPY {s} ({cols}) FROM STDIN").format(**names)) as copy:
@@ -4127,7 +4129,8 @@ def load_match_actions(
         if halves is not None:
             for r in rows:
                 if r[10] in ACTIONS:
-                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6])
+                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6],
+                                             source_player=r[17])
 
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(kept_matches):

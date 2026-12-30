@@ -564,7 +564,7 @@ test("R1: a withdrawal during the trial stops the plan at once and costs nothing
   const { email } = s;
   assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, { outcome: "none", email });
   await s.buy();
-  const done = { outcome: "done", refunded: 0, paid: 0, currency: "eur", email };
+  const done = { outcome: "done", refunded: 0, restored: 0, paid: 0, currency: "eur", email };
   assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, done);
   assert.equal(await s.level(), 1);
   assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, { ...done, again: true }, "a second click reads the same");
@@ -579,7 +579,7 @@ test("R2: a paid plan is refunded for the days not used, once, even when the fir
   s.stripe.fail = null;
   s.at.offset = 11 * DAY;
   const { body } = await s.ask("POST", "/account/withdrawal");
-  assert.deepEqual(body, { outcome: "done", refunded: 1333, paid: 1999, currency: "eur", email: s.email }); // 20 of 30 days of 19.99 EUR
+  assert.deepEqual(body, { outcome: "done", refunded: 1333, restored: 0, paid: 1999, currency: "eur", email: s.email }); // 20 of 30 days of 19.99 EUR
   assert.deepEqual([...s.stripe.kept.refunds.values()].map(({ amount }) => amount), [1333]);
   assert.equal(s.stripe.kept.subscriptions.get(sub.id).status, "canceled");
   assert.match(s.stripe.kept.subscriptions.get(sub.id).cancellation_details.comment, /^withdrawal 20\d\d-/);
@@ -807,7 +807,7 @@ test("R5: after a change of plan, planned or made, the unused days are given bac
   s.stripe.plan(sub.id, "vega_plus_month");
   const { body } = await s.ask("POST", "/account/withdrawal");
   // 20 days of Pro, 1333, less the credit and the charge of the change: 466 is what these days cost in Plus.
-  assert.deepEqual(body, { outcome: "done", refunded: 466, paid: 1999, currency: "eur", email: s.email });
+  assert.deepEqual(body, { outcome: "done", refunded: 466, restored: 0, paid: 1999, currency: "eur", email: s.email });
   assert.equal([...s.stripe.kept.refunds.values()].at(-1).amount, 366);
   assert.equal(s.stripe.kept.subscriptions.get(sub.id).status, "canceled");
 });
@@ -875,8 +875,8 @@ async function buyWithCredit(s, credit, more = { plan: "pro" }) {
 }
 
 test("The unused days that an older credit paid go back to that credit, once", { skip }, async () => {
-  // The credit, the days gone, then what goes to the card and the balance of the customer (a credit is negative).
-  for (const [credit, days, refunded, balance] of [[4901, 0, 0, -4901], [500, 0, 1499, -500], [500, 10, 1333, 0], [1200, 10, 799, -534]]) {
+  // The credit, the days gone, then what goes to the card, to the credit, and the balance of the customer (a credit is negative).
+  for (const [credit, days, refunded, restored, balance] of [[4901, 0, 0, 1999, -4901], [500, 0, 1499, 500, -500], [500, 10, 1333, 0, 0], [1200, 10, 799, 534, -534]]) {
     const s = await open(), { sub, owner } = await buyWithCredit(s, credit);
     s.at.offset = days * DAY;
     // The first try gives back, and its last request fails.
@@ -885,9 +885,34 @@ test("The unused days that an older credit paid go back to that credit, once", {
     s.stripe.fail = null;
     s.at.offset += DAY;
     const { body } = await s.ask("POST", "/account/withdrawal");
-    assert.deepEqual([body.outcome, body.refunded, owner.balance, s.held(sub).status], ["done", refunded, balance, "canceled"], `${credit}, ${days} days`);
+    assert.deepEqual([body.outcome, body.refunded, body.restored, owner.balance, s.held(sub).status], ["done", refunded, restored, balance, "canceled"], `${credit}, ${days} days`);
     assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, { ...body, again: true });
     assert.equal(owner.balance, balance);
+  }
+});
+
+test("Sent again after the credit has moved on, the statement still gives the sum that went back to it", { skip }, async () => {
+  const s = await open(), { owner } = await buyWithCredit(s, 1200);
+  s.at.offset = 10 * DAY;
+  const { body } = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([body.refunded, body.restored, body.paid], [799, 534, 799]);
+  s.at.offset += 3 * DAY; // Stripe has forgotten the idempotency keys
+  s.stripe.balanceTransaction(owner.id, 400, { type: "applied_to_invoice", invoice: "in_elsewhere" });
+  s.stripe.balanceTransaction(owner.id, -700); // from support
+  const next = await open({ id: s.id, stripe: s.stripe });
+  assert.deepEqual((await next.ask("POST", "/account/withdrawal")).body, { ...body, again: true });
+  assert.equal(owner.balance, -834);
+});
+
+test("Two contracts that an older credit paid in part: one answer adds up what went back to it, late or not", { skip }, async () => {
+  for (const isLate of [false, true]) {
+    const s = await open(), { sub, owner } = await buyWithCredit(s, 2500), page = s.session();
+    page.status = "open";
+    s.stripe.pay(page.id); // the 501 left of the credit, then the card
+    s.held(sub).start_date -= isLate ? 40 * DAY : 1;
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual(body, { outcome: isLate ? "late" : "done", refunded: 1498, restored: isLate ? 501 : 2500, paid: 1498, currency: "eur", email: s.email });
+    assert.equal(owner.balance, isLate ? -501 : -2500);
   }
 });
 
@@ -907,7 +932,7 @@ test("Whichever request fails, or loses its answer, an older credit comes back o
     if (isLeft) assert.deepEqual([s.held(sub).status, s.logs.some((line) => line.includes('"withdrawal_credit"'))], ["canceled", true], name);
     s.at.offset += 2 * DAY; // Stripe has forgotten the idempotency keys
     const { body } = await s.ask("POST", "/account/withdrawal");
-    assert.deepEqual([body.outcome, s.refunds(), owner.balance, s.held(sub).status], isLeft ? ["none", [799], 0, "canceled"] : ["done", [799], -534, "canceled"], name);
+    assert.deepEqual([body.outcome, body.restored, s.refunds(), owner.balance, s.held(sub).status], isLeft ? ["none", undefined, [799], 0, "canceled"] : ["done", 534, [799], -534, "canceled"], name);
   });
 });
 

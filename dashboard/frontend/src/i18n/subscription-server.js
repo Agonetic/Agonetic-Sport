@@ -326,6 +326,8 @@ const WITHDRAWAL = {
     done: "Votre abonnement est arrêté.",
     refunded:
       "{amount} vous sont remboursés sur votre moyen de paiement, sous 5 à 10 jours.",
+    restored:
+      "{amount} sont revenus sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.",
     late: "Le délai de 14 jours semble passé : votre abonnement continue pour l’instant. Nous vérifions votre déclaration et vous répondons par e-mail. Pour ne plus être prélevé, résiliez depuis « Mon compte ».",
     byHand:
       "Nous vérifions que cet abonnement est le vôtre et que vous êtes dans les 14 jours. Nous l’arrêtons alors et vous remboursons la part non utilisée, au plus tard 14 jours après cette déclaration.",
@@ -369,6 +371,8 @@ const WITHDRAWAL = {
     done: "Your subscription is stopped.",
     refunded:
       "{amount} will be refunded to your payment method within 5 to 10 days.",
+    restored:
+      "{amount} has gone back to your Agonetic Sport credit, which will be deducted from your next invoice if you subscribe again.",
     late: "The 14 days seem to be over: your subscription goes on for now. We are checking your statement and will answer by email. To stop being charged, cancel in “My account”.",
     byHand:
       "We check that this subscription is yours and that you are within the 14 days. We then stop it and refund the unused part, within 14 days of this statement at the latest.",
@@ -413,6 +417,8 @@ const WITHDRAWAL = {
     done: "Tu suscripción está detenida.",
     refunded:
       "Te devolvemos {amount} en tu medio de pago, en un plazo de 5 a 10 días.",
+    restored:
+      "{amount} han vuelto a tu saldo a favor en Agonetic Sport, que se descontará de tu próxima factura si vuelves a suscribirte.",
     late: "Parece que los 14 días han pasado: tu suscripción continúa por ahora. Revisamos tu declaración y te respondemos por correo. Para que no se te cobre más, cancela en «Mi cuenta».",
     byHand:
       "Comprobamos que esta suscripción es tuya y que estás dentro de los 14 días. Entonces la detenemos y te devolvemos la parte no utilizada, como máximo 14 días después de esta declaración.",
@@ -457,6 +463,8 @@ const WITHDRAWAL = {
     done: "Sua assinatura foi encerrada.",
     refunded:
       "{amount} serão reembolsados na sua forma de pagamento em 5 a 10 dias.",
+    restored:
+      "{amount} voltaram para o seu crédito no Agonetic Sport, que será descontado da sua próxima fatura se você assinar de novo.",
     late: "Os 14 dias parecem ter passado: sua assinatura continua por enquanto. Verificamos sua declaração e respondemos por e-mail. Para não ser mais cobrado, cancele em “Minha conta”.",
     byHand:
       "Verificamos se esta assinatura é sua e se você está dentro dos 14 dias. Então a encerramos e reembolsamos a parte não utilizada, no máximo 14 dias após esta declaração.",
@@ -500,6 +508,8 @@ const WITHDRAWAL = {
     done: "Dein Abo ist beendet.",
     refunded:
       "{amount} werden innerhalb von 5 bis 10 Tagen auf dein Zahlungsmittel erstattet.",
+    restored:
+      "{amount} wurden deinem Agonetic-Sport-Guthaben wieder gutgeschrieben. Es wird mit deiner nächsten Rechnung verrechnet, wenn du wieder ein Abo abschließt.",
     late: "Die 14 Tage scheinen abgelaufen: Dein Abo läuft vorerst weiter. Wir prüfen deine Erklärung und antworten per E-Mail. Um weitere Abbuchungen zu vermeiden, kündige unter „Mein Konto“.",
     byHand:
       "Wir prüfen, ob dieses Abo dir gehört und ob du innerhalb der 14 Tage bist. Dann beenden wir es und erstatten den nicht genutzten Anteil, spätestens 14 Tage nach dieser Erklärung.",
@@ -543,6 +553,8 @@ const WITHDRAWAL = {
     done: "Je abonnement is gestopt.",
     refunded:
       "{amount} wordt binnen 5 tot 10 dagen teruggestort op je betaalmiddel.",
+    restored:
+      "{amount} is teruggezet op je Agonetic Sport-tegoed, dat met je volgende factuur wordt verrekend als je opnieuw een abonnement neemt.",
     late: "De 14 dagen lijken voorbij: je abonnement loopt voorlopig door. We bekijken je verklaring en antwoorden per e-mail. Zeg op via ‘Mijn account’ om niet meer te betalen.",
     byHand:
       "We gaan na of dit abonnement van jou is en of je binnen de 14 dagen bent. Dan stoppen we het en betalen we het ongebruikte deel terug, uiterlijk 14 dagen na deze verklaring.",
@@ -586,6 +598,8 @@ const WITHDRAWAL = {
     done: "Il tuo abbonamento è fermato.",
     refunded:
       "{amount} ti saranno rimborsati sul metodo di pagamento entro 5-10 giorni.",
+    restored:
+      "{amount} sono tornati nel tuo credito Agonetic Sport, che sarà scalato dalla tua prossima fattura se ti abboni di nuovo.",
     late: "I 14 giorni sembrano passati: l’abbonamento per ora continua. Verifichiamo la tua dichiarazione e ti rispondiamo via e-mail. Per non ricevere altri addebiti, disdici da «Il mio account».",
     byHand:
       "Verifichiamo che l’abbonamento sia tuo e che tu sia entro i 14 giorni. Allora lo fermiamo e ti rimborsiamo la parte non usata, al più tardi 14 giorni dopo questa dichiarazione.",
@@ -629,6 +643,8 @@ const WITHDRAWAL = {
       "Заявление принято ({at}). Подтверждение отправляется на {email}.",
     done: "Подписка прекращена.",
     refunded: "{amount} вернутся на ваш способ оплаты в течение 5–10 дней.",
+    restored:
+      "{amount} вернулись на ваш баланс в Agonetic Sport. Эта сумма будет зачтена в счёт следующей оплаты, если вы снова оформите подписку.",
     late: "Похоже, 14 дней уже прошли: подписка пока продолжается. Мы проверим заявление и ответим по e-mail. Чтобы больше не платить, отмените подписку в разделе «Мой аккаунт».",
     byHand:
       "Мы проверим, что подписка ваша и что 14 дней не прошли. Тогда мы её остановим и вернём неиспользованную часть не позднее чем через 14 дней после этого заявления.",

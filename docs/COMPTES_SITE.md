@@ -397,6 +397,7 @@ The statement is the form: one sentence (`letter` in `i18n/subscription-server.j
 | L3 | The accounts or Stripe do not answer. | The statement still counts: it goes to the team, told to look in Stripe first, for it may be done already. |
 | L4 | Too late, or no subscription. | Said as it is; no subscription, before the click already. |
 | L4b | Sent twice, or during the free days. | « Already stopped », and « nothing was charged » in place of a refund. |
+| L4c | An older credit of the customer paid for the subscription, in part or in full. | The page, the receipt and the team's e-mail give two sums: what goes back to the card, and what went back to the credit, which comes off the next invoice. « Nothing was charged » is for the free days alone. Sent again, the same sums. |
 | L5 | Neither done nor told to anyone. | An error: to be sent again. |
 | L6 | The form is used to send messages to others. | The receipt carries a name (no link, no telephone number) and addresses, nothing else; 5 per address (IP) in 10 minutes. |
 | L7 | A language lacks a text. | Checked for the 8. |

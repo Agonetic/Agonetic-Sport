@@ -89,8 +89,8 @@ function read(body) {
 }
 
 /**
- * Stops the subscription of the signed-in account: { outcome, refunded, paid, currency, again, email }, or "manual"
- * when it could not (`isUnsure`: nobody knows whether it did).
+ * Stops the subscription of the signed-in account: { outcome, refunded, restored, paid, currency, again, email }, or
+ * "manual" when it could not (`isUnsure`: nobody knows whether it did).
  */
 async function stop(request, account) {
   try {
@@ -159,17 +159,27 @@ export async function handleWithdrawal(
   const result = statement.isOwn
     ? await stop(request, account)
     : { outcome: "manual" };
-  const { outcome, refunded = 0, paid, currency = "eur", again } = result;
+  const {
+    outcome,
+    refunded = 0,
+    restored = 0,
+    paid,
+    currency = "eur",
+    again,
+  } = result;
 
   const copy = withdrawalCopy(lang);
   const locale = LOCALES[lang] ?? lang;
-  const amount =
-    refunded > 0
+  const money = (cents) =>
+    cents > 0
       ? new Intl.NumberFormat(locale, {
           style: "currency",
           currency: currency.toUpperCase(),
-        }).format(refunded / 100)
+        }).format(cents / 100)
       : null;
+  // What goes back to the card, and to an older credit of the customer when it paid for some of the days.
+  const amount = money(refunded);
+  const credit = money(restored);
   const date = new Intl.DateTimeFormat(locale, {
     dateStyle: "long",
     timeStyle: "long",
@@ -178,9 +188,9 @@ export async function handleWithdrawal(
   const next = {
     done: [
       again ? copy.again : copy.done,
-      amount
-        ? copy.refunded.replace("{amount}", amount)
-        : paid === 0 && copy.free,
+      amount && copy.refunded.replace("{amount}", amount),
+      credit && copy.restored.replace("{amount}", credit),
+      !amount && !credit && paid === 0 && copy.free,
     ]
       .filter(Boolean)
       .join(" "),
@@ -216,7 +226,13 @@ export async function handleWithdrawal(
               `E-mail de l'abonnement : ${subscriber}`,
               `Accusé de réception envoyé à : ${receipt}`,
               `Compte connecté : ${identity(result, subscriber)}`,
-              `Résultat : ${outcome}${again ? " (déjà faite avant)" : ""}${amount ? `, ${amount} remboursés` : ""}`,
+              [
+                `Résultat : ${outcome}${again ? " (déjà faite avant)" : ""}`,
+                amount && `${amount} remboursés`,
+                credit && `${credit} remis en crédit`,
+              ]
+                .filter(Boolean)
+                .join(", "),
               ...(result.isUnsure
                 ? [
                     "L'arrêt automatique n'a pas été confirmé : regarder d'abord dans Stripe si l'abonnement est déjà arrêté et remboursé.",

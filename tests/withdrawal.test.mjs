@@ -103,6 +103,32 @@ test("L4b sent twice, or during the free days: what happened, not a refund that 
   assert.equal((await send(STATEMENT, { api: { body: { ...DONE.body, refunded: 0 } } })).body.next, copy.done);
 });
 
+// L4c: one test a case. Each sum goes back where it came from, the card or an older credit of the customer, and the page,
+// the receipt and the team say the same.
+const CARD = "7,99 € vous sont remboursés sur votre moyen de paiement, sous 5 à 10 jours.";
+const CREDIT = "5,34 € sont revenus sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.";
+const plain = (text) => text.replace(/\s/g, " "); // the spaces of Intl and of the e-mail do not break a line
+const resultOf = ({ text }) => plain(text.split("\n").find((line) => line.startsWith("Résultat")));
+for (const [name, sums, said, told] of [
+  ["the card alone", { refunded: 799, restored: 0, paid: 1999 }, `Votre abonnement est arrêté. ${CARD}`, "done, 7,99 € remboursés"],
+  ["an older credit alone, and never « nothing was charged »", { refunded: 0, restored: 534, paid: 0 }, `Votre abonnement est arrêté. ${CREDIT}`, "done, 5,34 € remis en crédit"],
+  ["the card and an older credit", { refunded: 799, restored: 534, paid: 799 }, `Votre abonnement est arrêté. ${CARD} ${CREDIT}`, "done, 7,99 € remboursés, 5,34 € remis en crédit"],
+  ["the free days", { refunded: 0, restored: 0, paid: 0 }, "Votre abonnement est arrêté. Rien ne vous a été prélevé.", "done"],
+  ["the statement sent again", { refunded: 799, restored: 534, paid: 799, again: true }, `Votre abonnement est déjà arrêté. ${CARD} ${CREDIT}`, "done (déjà faite avant), 7,99 € remboursés, 5,34 € remis en crédit"],
+])
+  test(`L4c what went back, and where: ${name}`, async () => {
+    const { body, mails: [team, receipt] } = await send(STATEMENT, { api: { body: { ...DONE.body, ...sums } } });
+    assert.equal(plain(body.next), said);
+    for (const text of [receipt.text, receipt.html]) assert.ok(plain(text).includes(said), text);
+    assert.equal(resultOf(team), `Résultat : ${told}`);
+  });
+
+test("L4c one subscription stopped, another past its days: a person answers, and reads both sums", async () => {
+  const { body, mails } = await send(STATEMENT, { api: { body: { ...DONE.body, outcome: "late", refunded: 799, restored: 534, paid: 799 } } });
+  assert.equal(body.next, withdrawalCopy("fr").late);
+  assert.equal(resultOf(mails[0]), "Résultat : late, 7,99 € remboursés, 5,34 € remis en crédit");
+});
+
 test("L5 neither done nor told to anyone is a failure to send again; done without a mail is still done", async () => {
   const manual = { ...STATEMENT, own: false };
   assert.equal((await send(manual, { env: {} })).body.error.code, "NOT_SENT");
@@ -150,10 +176,14 @@ test("L7 every language says the same things, with the same holes, and writes it
     }
   // The form is built from the sentence: its two blanks, each followed by its mark (components/WithdrawalForm.jsx).
   assert.equal(holes(withdrawalCopy("fr").letter), "{account},{name}");
+  // What a credit is for: it comes off the next invoice.
+  const invoice = { fr: /prochaine facture/, en: /next invoice/, es: /próxima factura/, de: /nächsten Rechnung/, it: /prossima fattura/, nl: /volgende factuur/, pt: /próxima fatura/, ru: /следующ/ };
   for (const lang of SUPPORTED_LANGUAGES) {
     __resetWithdrawalsForTests();
-    const { mails } = await send({ ...STATEMENT, lang }, { api: DONE });
+    const { mails } = await send({ ...STATEMENT, lang }, { api: { body: { ...DONE.body, restored: 1234 } } });
     assert.equal(mails[1].subject, withdrawalCopy(lang).mail[0]);
+    assert.match(mails[1].text, /5[.,]23[\s\S]*12[.,]34/, lang);
+    assert.match(mails[1].text, invoice[lang]);
   }
 });
 

@@ -121,7 +121,7 @@ test("MK-C3 a page is served while its match has not changed, and its shape is t
   for (const change of [
     "UPDATE core.matches SET revision=revision+1 WHERE id=$1",
     "INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('match', $1) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1",
-    "UPDATE agg.match_pages SET form='0' WHERE match_id=$1",
+    "UPDATE agg.match_pages SET form='1' WHERE match_id=$1",
   ]) {
     await renewed();
     await sql(change, [match.ident]);
@@ -166,6 +166,8 @@ test("MK-C5 a match whose data are still arriving, or whose page misses a part, 
   await sql("UPDATE core.match_coverage SET events='pending' WHERE match_id=$1", [match.ident]);
   const early = await answered({ now: () => kickoff.getTime() + 2 * 3_600_000 });
   assert.deepEqual(Object.keys(early).sort(), ["at", "form", "id"]);
+  const between = await answered({ now: () => kickoff.getTime() + 10 * 3_600_000 });
+  assert.equal(between.body, undefined, "a temporary coverage notice is not baked into a page for 45 days");
   await sql("UPDATE core.match_coverage SET events=$2::core.coverage_status WHERE match_id=$1", [match.ident, state.events]);
   console.error = () => {};
   try {
@@ -191,7 +193,7 @@ test("MK-C6 a page of another shape has another form", { skip }, async () => {
     for (const [address, part] of Object.entries(parts)) for (const name of shape(part)) names.add(address.replaceAll(match.id, "m") + name);
   }
   const digest = createHash("sha256").update([...names].sort().join("\n")).digest("hex").slice(0, 16);
-  assert.deepEqual([MATCH_PAGE_FORM, digest], ["1", "446eeddc7d460baf"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
+  assert.deepEqual([MATCH_PAGE_FORM, digest], ["2", "9d12cbbfa5c4f3c0"], "the answer's shape moved: raise MATCH_PAGE_FORM (match-page.mjs) and write both here");
 });
 
 test("MK-D1 a match is due without a page, then when its revision, its version or its shape moves, or with age", { skip }, async () => {
@@ -210,7 +212,7 @@ test("MK-D1 a match is due without a page, then when its revision, its version o
   for (const change of [
     "UPDATE core.matches SET revision=revision+1 WHERE id=$1",
     "UPDATE ops.resource_versions SET version=version+1 WHERE resource_kind='match' AND resource_id=$1",
-    "UPDATE agg.match_pages SET form='0' WHERE match_id=$1",
+    "UPDATE agg.match_pages SET form='1' WHERE match_id=$1",
     "UPDATE agg.match_pages SET read_at=now()-interval '8 days' WHERE match_id=$1",
   ]) {
     await clear();

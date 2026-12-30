@@ -88,9 +88,13 @@ class OptaPassLinks(unittest.TestCase):
         self.write(actions)
 
     def write(self, rows, db=None):
-        with (db or self.db).cursor() as cur, cur.copy("COPY core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,outcome_code) FROM STDIN") as copy:
+        with (db or self.db).cursor() as cur, cur.copy("COPY core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,outcome_code,minute,second,x,y,end_x,end_y) FROM STDIN") as copy:
             for row in rows:
-                copy.write_row(row)
+                # A continuous, located stream is the control for exact parity
+                # with the old aggregation. Ambiguous events go in the dedicated test.
+                sid,mid,ordinal,team,pid,code,period,outcome=row
+                action=(code or 3) if team and pid else 43
+                copy.write_row((sid,mid,ordinal,team,pid,action,period,outcome,1,1,51,50,51,50))
 
     def same(self, message=""):
         for query in (EDGES, PARTNERS, SHARES):
@@ -115,10 +119,10 @@ class OptaPassLinks(unittest.TestCase):
 
     def test_k2_a_match_is_stale_as_soon_as_its_actions_change(self):
         changes = {
-            "added": ("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,outcome_code)
-                         SELECT season_id,match_id,ordinal+1,team_id,player_id,1,period_code,1 FROM core.match_actions WHERE match_id IN(1,2)""", [1, 2]),
+            "added": ("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,outcome_code,minute,second,x,y,end_x,end_y)
+                         SELECT season_id,match_id,ordinal+1,team_id,player_id,CASE WHEN player_id IS NULL OR team_id IS NULL THEN 43 ELSE 1 END,period_code,1,1,1,51,50,51,50 FROM core.match_actions WHERE match_id IN(1,2)""", [1, 2]),
             "another player": ("UPDATE core.match_actions SET player_id=40 WHERE season_id=2025 AND match_id IN(4,8) AND player_id IS NOT NULL AND ordinal%3=0", [4, 8]),
-            "another club": ("UPDATE core.match_actions SET team_id=NULL WHERE season_id=2025 AND match_id=9 AND ordinal%4=0", [9]),
+            "another club": ("UPDATE core.match_actions SET team_id=NULL,type_code=43 WHERE season_id=2025 AND match_id=9 AND ordinal%4=0", [9]),
             "another match": ("UPDATE core.match_actions SET match_id=11,ordinal=ordinal+1000 WHERE season_id=2025 AND match_id=10", [10, 11]),
             "removed": ("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=12 AND ordinal<60", [12]),
             "emptied": ("DELETE FROM core.match_actions WHERE season_id=2025 AND match_id=13", [13]),
@@ -315,6 +319,53 @@ class OptaPassLinks(unittest.TestCase):
             self.links_without_counts()
             self.db.execute("DELETE FROM core.player_match_stats WHERE match_id=14; DELETE FROM core.matches WHERE id=14")
             self.assertEqual((self.fill(), self.fill()), (len(MATCHES) - 2, 0))
+
+
+    def test_receivers_of_club_and_player_must_match_the_match_timeline(self):
+        x=self.db.execute
+        home,away=x("SELECT home_team_id,away_team_id FROM core.matches WHERE id=18").fetchone()
+        first,second=[r[0] for r in x("SELECT player_id FROM core.player_match_stats WHERE season_id=2025 AND match_id=18 AND team_id=%s ORDER BY 1 LIMIT 2",(home,))]
+        for idx,(period,seconds,dist,stop,tag) in enumerate([
+              (1,6,9,False,None),(2,7,0,False,None),(2,2,10,False,None),(2,2,0,True,None),
+              (3,2,0,False,None),(4,2,0,False,'{"5":""}'),(5,2,0,False,None),(2,None,0,False,None)]):
+            n=5*idx
+            x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,team_id,player_id,type_code,period_code,outcome_code,
+                    minute,second,x,y,end_x,end_y,qualifiers) VALUES
+                    (2025,18,%s,%s,%s,1,%s,1,%s,0,5,50,45,50,NULL),
+                    (2025,18,%s,%s,%s,1,%s,0,%s,%s,%s,50,85,50,%s)""",
+                    (n,home,first,period,idx,n+2,home,second,period,idx,seconds,45+dist,tag))
+            if stop:
+                x("INSERT INTO core.match_actions(season_id,match_id,ordinal,type_code,period_code,minute,second) VALUES(2025,18,%s,4,%s,%s,1)",(n+1,period,idx))
+        query="SELECT from_player_id,to_player_id,passes FROM agg.opta_pass_links_live WHERE season_id=2025 AND match_id=18"
+        self.assertEqual(x(query).fetchall(),[(first,second,2)])
+        plan=x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query).fetchone()[0][0]["Plan"]
+        self.assertEqual(plan["Temp Written Blocks"],0)
+        self.assertNotIn("match_actions_s2024",str(plan))
+        def published():
+            return [x(q).fetchall() for q in (EDGES.format("api"),PARTNERS.format("api"),SHARES.format("api"))]
+        before=published()
+        self.fill()
+        self.assertEqual(x("SELECT passes FROM agg.opta_pass_links WHERE season_id=2025 AND match_id=18").fetchone()[0],[2])
+        self.assertEqual(published(),before)
+        self.assertEqual(self.fill(),0)
+
+
+    def test_existing_estimates_are_rechecked_in_bounded_batches(self):
+        from vega.opta_pass_links import drain
+        x=self.db.execute
+        self.fill()
+        old=x("SELECT passes FROM agg.opta_pass_links WHERE season_id=2025 AND match_id=1").fetchone()
+        x("UPDATE agg.opta_pass_links SET passes=ARRAY[999]::smallint[] WHERE season_id=2025 AND match_id=1")
+        x("INSERT INTO agg.pass_link_rechecks(season_id,match_id) VALUES(2025,1),(2025,2)")
+        x("SET ROLE vega_calc")
+        try:
+            self.assertEqual(drain(self.db,limit=1),1)
+            self.assertEqual(x("SELECT count(*) FROM agg.pass_link_rechecks").fetchone()[0],1)
+            self.assertEqual(drain(self.db,limit=1),1)
+            self.assertEqual(drain(self.db,limit=1),0)
+            self.assertEqual(x("SELECT passes FROM agg.opta_pass_links WHERE season_id=2025 AND match_id=1").fetchone(),old)
+        finally:
+            x("RESET ROLE")
 
 
 if __name__ == "__main__":

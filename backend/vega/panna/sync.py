@@ -14,6 +14,7 @@ import time
 import urllib.request
 import uuid
 
+from . import action_publications
 from .catalog import (
     FBREF_ASSETS, OPTA_CORE_ASSETS, UNDERSTAT_ASSETS, asset_sort_key, classify_asset,
     discover_github_assets, retry_download,
@@ -681,6 +682,11 @@ def run_sync(
                 scheduled=scheduled,
                 native_squads=native_squads,
             )
+            if current and handler == "opta_match_actions":
+                if action_publications.relinked(conn, name):
+                    current = False
+                else:
+                    total_written += action_publications.resolve_players(conn, name)
             if native_reconcile and not dry_run:
                 prior = conn.execute(
                     """SELECT checkpoint, asset_sha256 FROM ops.panna_sync_state
@@ -842,10 +848,14 @@ def run_sync(
                 elif handler == "opta_match_actions":
                     # The only file with a period: it settles the halves of its matches' events and shots (PN-124).
                     halves = defaultdict(RawHalves)
+                    selected, observations = action_publications.inspect(
+                        conn, local_path, name, recent_days=eff_recent_days, started=asset_cutoff)
                     r_proc, r_writ = load_match_actions(
-                        conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff, halves=halves,
+                        conn, local_path, selected=selected, halves=halves,
                     )
                     details[name] = settle_opta_halves(conn, halves, calc_conn=calc_conn)
+                    action_publications.remember(conn, name, observations)
+                    details[name]["partial_actions_held"] = sum(row[-1] for row in observations)
                     _log("halves_settled", asset=name, **details[name])
                 elif tag == "fbref-latest":
                     r_proc, r_writ = load_fbref_asset(conn, name, local_path, reep_index=reep_index)

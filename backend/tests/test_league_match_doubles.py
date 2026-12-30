@@ -326,6 +326,22 @@ class TwoSources(Base):
         self.assertEqual(self.x("""SELECT period, minute_added FROM core.match_events
                                  WHERE season_id=%s AND match_id=%s""", SEASON, match).fetchall(), [("first_half", 7)])
 
+    def test_partial_cards_can_gain_a_booking_without_losing_one_in_a_later_short_file(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import events_file
+        from vega.panna import ingest
+        match, account, home, person, _ = self.reloaded()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "events.parquet"
+            bookings = [(account, "yellow_card", 52, 6, home, person, None),
+                        (account, "red_card", 74, 3, home, person, None)]
+            for rows in (bookings, bookings[:1]):
+                events_file(path, rows)
+                ingest.load_events(self.db, path)
+                self.assertEqual(self.x("""SELECT event_type,minute FROM core.match_events
+                    WHERE season_id=%s AND match_id=%s ORDER BY seq""", SEASON, match).fetchall(),
+                    [("yellow_card", 52), ("red_card", 74)])
+
     def test_imports_keep_unique_details_after_joining_two_sources(self):
         from tempfile import TemporaryDirectory
         from test_panna_halves_e2e import shots_file, events_file, SAVED
@@ -371,6 +387,53 @@ class TwoSources(Base):
                 # Restore the independent report before checking the other shape of the file.
                 self.x("""UPDATE core.shots SET period='first_half', minute_added=7, second=6, xgot=0.5
                           WHERE season_id=%s AND match_id=%s""", SEASON, match)
+
+    def test_a_pitch_refresh_cannot_splice_axes_from_incompatible_shot_positions(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+        match, _, _, _, player = self.reloaded()
+        def key(kind, ident):
+            return self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND entity_id=%s", kind, ident)
+        self.x("UPDATE core.shots SET x=88,y=31,blocked_x=95,blocked_y=40 WHERE season_id=%s AND match_id=%s", SEASON, match)
+        batch = NormalizedFamily()
+        batch.add("shots", dict(shot_no=1,minute=52,team_id=key("team",self.home),player_id=key("player",player),
+                                provider_shot_key="s_abc001",period="first_half",outcome="saved",x=103,blocked_y=53))
+        self.assertTrue(Store(self.db).save_family(match, "shots", batch))
+        self.assertEqual(self.x("SELECT x,y,blocked_x,blocked_y FROM core.shots WHERE season_id=%s AND match_id=%s",
+                                 SEASON, match).fetchall(), [(103, None, None, 53)])
+
+    def test_a_replacement_shot_in_the_same_pitch_feed_does_not_inherit_the_old_attempt(self):
+        from vega.normalize import NormalizedFamily
+        from vega.store import Store
+        match, _, _, _, player = self.reloaded()
+        def key(kind, ident):
+            return self.one("SELECT provider_key FROM core.provider_ids WHERE entity_type=%s AND provider='pitchapi' AND entity_id=%s", kind, ident)
+        self.x("UPDATE core.shots SET provider_shot_key='s_abc001',second=6 WHERE season_id=%s AND match_id=%s", SEASON, match)
+        batch = NormalizedFamily()
+        batch.add("shots", dict(shot_no=1,minute=52,team_id=key("team",self.home),player_id=key("player",player),
+                                provider_shot_key="s_abc002",outcome="saved"))
+        self.assertTrue(Store(self.db).save_family(match, "shots", batch))
+        self.assertEqual(self.x("SELECT provider_shot_key,period,second,xgot FROM core.shots WHERE season_id=%s AND match_id=%s",
+                                 SEASON,match).fetchall(), [("s_abc002",None,None,None)])
+
+    def test_reused_shot_key_for_two_players_cannot_transfer_an_independent_report(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, player = self.reloaded()
+        other = self.players("Another Player")[0]
+        second_person = self.key("player", "opta", other)
+        self.x("UPDATE core.shots SET provider_shot_key='51' WHERE season_id=%s AND match_id=%s", SEASON, match)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "shots.parquet"
+            for second_key in (51, 52):
+                with self.subTest(duplicate_in="new" if second_key == 51 else "old"):
+                    shots_file(path, [(account,51,52,6,home,person,SAVED), (account,second_key,52,6,home,second_person,SAVED)])
+                    ingest.load_shot_events(self.db,path)
+                    self.assertEqual(self.x("SELECT xgot,minute_added FROM core.shots WHERE season_id=%s AND match_id=%s ORDER BY shot_no",
+                                             SEASON,match).fetchall(),[(None,None)]*2)
+                self.x("UPDATE core.shots SET xgot=0.5,minute_added=7 WHERE season_id=%s AND match_id=%s AND player_id=%s",
+                       SEASON,match,player)
 
     def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
         from vega.normalize import NormalizedFamily

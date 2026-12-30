@@ -124,3 +124,18 @@ test("the round picker links past matches without results to results, and future
   renderToStaticMarkup(e(MatchHead, { match: { ...matches[0], leagueId: "l_1", season: "2026/2027" } }));
   assert.equal(asked.get("2"), "results");
 });
+
+test("the approved score notice is unique, beneath the teams and vanishes on completion", async () => {
+  const quiet = () => null;
+  const { SummaryBanner } = await compile("components/MatchSummary.jsx", {
+    ...stubs(null), "./MatchSections.jsx": {}, "./MatchShotMap.jsx": quiet, "./MatchSummaryShots.jsx": {}, "./MatchSummaryBoard.jsx": {}, "./MatchSummaryTimeline.jsx": quiet, "./MatchSummaryTrends.jsx": {}, "./match-summary-styles.js": { summaryStyles: "" },
+    "../i18n/I18nProvider.jsx": {useI18n:()=>({td:k=>k,t:k=>k,locale:"fr"})},
+  });
+  const render = (notice) => renderToStaticMarkup(e(SummaryBanner,{review:{match:{home:{name:"Bahia",id:"h",score:3},away:{name:"Santos",id:"a",score:0},status:"finished",coverage:{notice}},goals:[]},href:()=>"/"}));
+  for (const notice of ["partial","result","updating"]) {
+    const html = render(notice);
+    assert.equal(html.split("match.coverage." + notice).length,2);
+    assert.ok(html.indexOf("match.coverage.")>html.indexOf("ms-score"));
+  }
+  assert.doesNotMatch(render(undefined),/match.coverage\./);
+});

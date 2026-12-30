@@ -41,13 +41,13 @@ function Grid({ values, cols }) {
 
 function featuredNetwork(networks) {
   return networks
-    .map((n) => ({ team: n.team, ...passGraph(n) }))
+    .map((n) => ({ team: n.team, estimated: n.estimated, ...passGraph(n) }))
     .filter((g) => g.pairs.length)
     .sort((a, b) => b.pairs[0].passes - a.pairs[0].passes)[0];
 }
 
 function Passing({ match, best, td }) {
-  if (!best) return null;
+  if (!best) return <span>{td("match.network.traces")}</span>;
   const {
     byId,
     placed,
@@ -62,6 +62,7 @@ function Passing({ match, best, td }) {
           {name(pair.a)} ↔ {name(pair.b)}
         </b>
         {td("match.passesCount", { count: pair.passes })}
+        {best.estimated && <small>{td("match.network.estimated")}</small>}
       </span>
       <svg viewBox="-3 -3 111 74" aria-hidden="true">
         <path

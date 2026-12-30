@@ -89,7 +89,18 @@ def settle_replaced_ties(conn, *, dry_run=False):
                 live = set(_found(conn, check=done["matches"]))
                 eligible = {row[0] for row in found if row in live}
                 rows = {k: m for k, m in rows.items() if m["id"] in eligible}
-            done["removed"] = snapshot.remove(conn, "opta", rows, (), held=held, follows=OURS, own_fields=True, dry_run=dry_run)
+            # A receipt for this very draw is part of it. A receipt for
+            # any other source or family remains an independent reason to hold.
+            other = {mid for mid, in conn.execute(
+                """SELECT DISTINCT match_id FROM ops.match_observations WHERE match_id=ANY(%s)
+                   AND (provider<>'opta' OR family<>'summary')""", (done["matches"],))}
+            for key, row in rows.items():
+                if row["id"] in other:
+                    held[key] = ("MATCH_HAS_DEPENDENTS", "another observation")
+            done["removed"] = snapshot.remove(
+                conn, "opta", {key:row for key,row in rows.items() if key not in held}, (), held=held,
+                follows=(*OURS, "ops.match_observations.match_id"), own_fields=True, dry_run=dry_run)
+
             done["held"] = [{"match": rows[key]["id"], "why": why[0], "by": why[1].rsplit(" is held by ", 1)[-1]} for key, why in sorted(held.items())]
             unseen = set(done["matches"]) - {m["id"] for m in rows.values()}
             done["held"].extend({"match": mid, "why": "MATCH_CHANGED", "by": "calendar"} for mid in sorted(unseen))
@@ -98,6 +109,8 @@ def settle_replaced_ties(conn, *, dry_run=False):
             removed = {m["id"] for key, m in rows.items() if key not in held}
             gone = [row for row in found if row[0] in removed]
             conn.execute("DELETE FROM ops.family_provenance WHERE match_id = ANY(%s)", ([row[0] for row in gone],))
+            conn.execute("DELETE FROM ops.match_observations WHERE provider='opta' AND family='summary' AND match_id=ANY(%s)",
+                         (sorted(removed),))
             _mark_entities_changed(conn, {row[1] for row in gone}, {club for row in gone for club in row[2:]}, set())
             return done
     finally:

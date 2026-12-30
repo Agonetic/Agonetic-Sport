@@ -5,7 +5,6 @@ import BackLink from "./BackLink.jsx";
 import { ANY_SCORE, LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
 import MatchNav from "./MatchNav.jsx";
-import MatchPaths from "./MatchPaths.jsx";
 import { sectionStyles } from "./match-section-styles.js";
 import MatchSummary, {
   SummaryBanner,
@@ -106,6 +105,7 @@ import {
 const MatchRewind = lazy(() =>
   import("./MatchAnalyses.jsx").then((m) => ({ default: m.MatchRewind })),
 );
+const MatchPaths = lazy(() => import("./MatchPaths.jsx"));
 const loadAnalyses = codeOf(() => import("./MatchAnalyses.jsx"));
 const MatchAnalyses = part(loadAnalyses);
 const loadBoard = codeOf(() => import("./MatchBoard.jsx"));
@@ -1645,11 +1645,13 @@ export default function MatchDetail({ match: initialMatch }) {
               />
               <MatchHighlights match={match}>
                 {tabs.some(([key]) => key === "analyses") && (
-                  <MatchPaths
-                    match={match}
-                    review={review}
-                    search={search.toString()}
-                  />
+                  <Suspense fallback={<Skeleton />}>
+                    <MatchPaths
+                      match={match}
+                      review={review}
+                      search={search.toString()}
+                    />
+                  </Suspense>
                 )}
               </MatchHighlights>
             </>

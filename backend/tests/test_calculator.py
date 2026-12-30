@@ -262,7 +262,7 @@ class ApiViewTest(LeagueFixture):
         self.assertEqual(
             sorted(v for v in views if v.startswith("ops.")),
             ["ops.identity_blocked_entities", "ops.identity_corrected_keys", "ops.identity_guard_blocks", "ops.identity_live_decisions",
-             "ops.identity_live_keys", "ops.live_reliability", "ops.statement_stats", "ops.v_backlog", "ops.v_coverage_gaps", "ops.v_freshness"],
+             "ops.identity_live_keys", "ops.live_reliability", "ops.match_publication_gaps", "ops.statement_stats", "ops.v_backlog", "ops.v_coverage_gaps", "ops.v_freshness"],
         )
         preloaded = "pg_stat_statements" in self.one("SHOW shared_preload_libraries")[0]
         for view in views:

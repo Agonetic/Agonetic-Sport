@@ -49,6 +49,7 @@ html[data-theme="light"] .match-detail[data-summary] {
 .ms-team .ms-ghost { position: absolute; z-index: -1; width: 208px; height: 208px; pointer-events: none; opacity: .086; filter: saturate(.55); }
 .ms-home .ms-ghost { left: -39px; transform: rotate(-12deg); }
 .ms-away .ms-ghost { right: -25px; transform: rotate(12deg); }
+.ms-coverage { grid-column:1 / -1; margin:0 auto; font-size:clamp(11px,3vw,12px); line-height:1.45; color:inherit; opacity:.82; text-align:center; text-wrap:balance; }
 .ms-score { grid-area: score; display: grid; gap: 5px; place-items: center; text-align: center; }
 .ms-score b { font-size: clamp(36px,3.4vw,47px); letter-spacing: .02em; line-height: 1.03; font-weight: 570; font-variant-numeric: tabular-nums; }
 .ms-ht { white-space: nowrap; }

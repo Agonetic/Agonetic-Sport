@@ -14,8 +14,8 @@ import { clubLabel } from "./HomeCommon.jsx";
 import NetworkReading from "./NetworkReading.jsx";
 import { Term } from "./Hint.jsx";
 import Icon from "./Icon.jsx";
-import { networkStyles } from "./match-network-styles.js";
 import s from "./MatchTabs.module.css";
+import "./match-network.css";
 
 // A 105 × 68 m pitch, six SVG units per metre.
 const PM = 6,
@@ -714,6 +714,9 @@ function Network({
         }}
       >
         <div className="pn-surface">
+          {network.estimated && (
+            <small className="pn-note">{td("match.network.estimated")}</small>
+          )}
           <div className="pn-tools">
             <div className="pn-window">
               {!solo && !large && <b>{network.team?.name}</b>}
@@ -805,9 +808,105 @@ function Network({
   );
 }
 
+function Attempts({ traces, side, club }) {
+  const { td } = useI18n();
+  const [period, choosePeriod] = useState("");
+  const [player, choosePlayer] = useState("");
+  const team = traces.filter((e) => e.side === side);
+  const players = new Map(team.map((e) => [e.player, e.name]));
+  const periods = [...new Set(team.map((e) => e.period))].sort();
+  const shown = team.filter(
+    (e) =>
+      (!period || +period === e.period) && (!player || player === e.player),
+  );
+  const color = side === "home" ? "var(--home)" : "var(--away)";
+  return (
+    <section className="pn-team pn-attempts">
+      <div className="pn-tools">
+        <b>{clubLabel(club.name)}</b>
+        <select
+          aria-label={td("match.vx.period")}
+          value={period}
+          onChange={(e) => choosePeriod(e.target.value)}
+        >
+          <option value="">{td("match.vx.full")}</option>
+          {periods.map((n) => (
+            <option key={n} value={n}>
+              {n < 3
+                ? td(n === 1 ? "match.vx.first" : "match.vx.second")
+                : td("match.extraTimeShort") + " " + (n - 2)}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label={td("match.network.passer")}
+          value={player}
+          onChange={(e) => choosePlayer(e.target.value)}
+        >
+          <option value="">{td("match.network.passer")}</option>
+          {[...players].map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+              {[...players.values()].filter((n) => n === name).length > 1
+                ? " · " + id
+                : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+      {shown.length ? (
+        <>
+          <small className="pn-note">
+            {td("match.network.success", {
+              successful: number(shown.filter((e) => e.complete).length),
+              total: number(shown.length),
+            })}
+          </small>
+          <svg
+            className={s.pitchSvg}
+            viewBox={`0 0 ${NW} ${NH}`}
+            role="img"
+            aria-label={td("match.network.traces")}
+          >
+            <PitchMarks />
+            {shown.map((e) => {
+              const x = nx(e.x * 1.05),
+                y = ny(e.y * 0.68),
+                ex = nx(e.ex * 1.05),
+                ey = ny(e.ey * 0.68);
+              const length = Math.hypot(ex - x, ey - y) || 1,
+                dx = ((ey - y) * 2) / length,
+                dy = ((x - ex) * 2) / length;
+              return (
+                <g
+                  key={e.seq}
+                  fill={e.complete ? color : "var(--ink-strong)"}
+                  opacity={Math.max(
+                    0.22,
+                    Math.min(0.9, 5 / Math.sqrt(shown.length)),
+                  )}
+                >
+                  <title>{`${e.name} · ${clock(e.at)}`}</title>
+                  <path
+                    d={`M${x},${y} L${ex + dx},${ey + dy} L${ex - dx},${ey - dy} Z`}
+                  />
+                  {!e.complete && <circle cx={ex} cy={ey} r="3" />}
+                </g>
+              );
+            })}
+          </svg>
+        </>
+      ) : (
+        <span>{td("match.vx.none")}</span>
+      )}
+    </section>
+  );
+}
+
 export default function Networks({
   match,
   networks,
+  measured,
   images,
   onPlayer,
   target,
@@ -816,8 +915,23 @@ export default function Networks({
   const { td } = useI18n();
   const [links, setLinks] = useState("12");
   const [choice, setChoice] = useState(null);
+  const [asked, setMode] = useState(null);
+  const traces = measured?.traces ?? [];
+  const modes = [
+    ...(networks?.length ? ["network"] : []),
+    ...(networks?.some((n) => !n.estimated) && measured?.networks?.length
+      ? ["full"]
+      : []),
+    ...(traces.length ? ["traces"] : []),
+  ];
+  const mode = modes.includes(asked) ? asked : modes[0];
+  const shown = mode === "full" ? measured.networks : networks;
   const sides = ["home", "away"].flatMap((side) => {
-    const network = networks?.find((n) => n.team?.id === match[side].id);
+    if (mode === "traces")
+      return traces.some((e) => e.side === side)
+        ? [{ side, club: match[side] }]
+        : [];
+    const network = shown?.find((n) => n.team?.id === match[side].id);
     return network ? [{ side, network, club: match[side] }] : [];
   });
   if (!sides.length) return null;
@@ -836,15 +950,38 @@ export default function Networks({
         (players.length > 0 &&
           players.length <= 2 &&
           players.every((id) =>
-            network.nodes?.some((n) => n.player?.id === id),
+            network?.nodes?.some((n) => n.player?.id === id),
           )),
     ) || sides[0];
   const visible = compare ? sides : [current];
   return (
     <section className="pn-block" aria-label={td("match.passNetworksTitle")}>
-      <style href="vega-match-pass-network" precedence="match-summary">
-        {networkStyles}
-      </style>
+      {modes.length > 1 && (
+        <div
+          className="pn-tabs"
+          role="group"
+          aria-label={td("match.passNetworksTitle")}
+        >
+          {modes.map((k) => (
+            <button
+              type="button"
+              key={k}
+              aria-pressed={k === mode}
+              onClick={() => setMode(k)}
+            >
+              {td(
+                k === "traces"
+                  ? "match.network.traces"
+                  : k === "full"
+                    ? "match.vx.full"
+                    : modes.includes("full")
+                      ? "match.networkUntilSub"
+                      : "match.passNetworksTitle",
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="pn-header">
         <div
           className="pn-sides"
@@ -879,7 +1016,7 @@ export default function Networks({
             </button>
           )}
         </div>
-        {compare ? (
+        {mode === "traces" ? null : compare ? (
           <Volume links={links} setLinks={setLinks} />
         ) : (
           <span className="pn-scope">
@@ -895,19 +1032,28 @@ export default function Networks({
         )}
       </div>
       <div className={compare ? `${s.grid2} pn-grid` : "pn-single"}>
-        {visible.map((entry) => (
-          <Network
-            key={`${match.id}-${entry.club.id}`}
-            {...entry}
-            links={links}
-            setLinks={setLinks}
-            solo={!compare}
-            initialPlayers={players}
-            passView={choice || compare ? null : passView}
-            images={images}
-            onPlayer={onPlayer}
-          />
-        ))}
+        {visible.map((entry) =>
+          mode === "traces" ? (
+            <Attempts
+              key={match.id + entry.side}
+              traces={traces}
+              side={entry.side}
+              club={entry.club}
+            />
+          ) : (
+            <Network
+              key={`${match.id}-${entry.club.id}-${mode}`}
+              {...entry}
+              links={links}
+              setLinks={setLinks}
+              solo={!compare}
+              initialPlayers={players}
+              passView={choice || compare ? null : passView}
+              images={images}
+              onPlayer={onPlayer}
+            />
+          ),
+        )}
       </div>
     </section>
   );

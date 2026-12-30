@@ -497,7 +497,7 @@ export function territoryBody(f, rows, hasActions) {
   return {
     match_id,
     topics: {
-      passes: f.network === "ok",
+      passes: Boolean(rows[0]?.has_network || rows[0]?.has_passes),
       threat: hasActions,
       impact: teams.length > 1 || f.advanced_players === "ok",
       pressing: hasActions || has(TOPIC_FIGURES.pressing),

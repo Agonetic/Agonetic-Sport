@@ -295,7 +295,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "309_withdrawn_round_teams.sql",
          # 310 drops the sixteen tables of agg that nothing reads, and their two views (not online: they refer to core's).
          "310_drop_unread_tables.sql",
-         "312_computed_shootout.sql", "313_shot_seconds.sql"]
+         "312_computed_shootout.sql", "313_shot_seconds.sql",
+         # Weekly collection and source receipts, publication gaps and evidenced pass links.
+         "314_collection_observations.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

@@ -548,6 +548,7 @@ class Worker:
         self.calc_enabled = True
         # SideProcess of the Transfermarkt reader (--transfermarkt process), else None.
         self.reader_process = None
+        self.weekly_process = None
         self.startup = None
         self.ahead_interval = ahead_interval  # seconds between the requests read ahead; 0: one call at a time
         self._held = deque()  # jobs claimed ahead, in the queue's order -> (job, its Ahead; None: a job that runs alone)
@@ -1723,6 +1724,8 @@ class Worker:
                     else:
                         self.lineup_forecasts()
                         self.match_grades()
+                if self.weekly_process is not None:
+                    self.weekly_process.tick()
                 if self.reader_process is not None:
                     self.reader_process.tick()
                 if self.calc_process is not None:
@@ -3085,6 +3088,7 @@ def main(argv=None):
     parser.add_argument("--migrate", action="store_true")
     parser.add_argument("--report", help="write a measurements-only Markdown report")
     parser.add_argument("--cohort-delay", type=int, default=600, help="seconds a changed cohort waits before recalculation")
+    parser.add_argument("--weekly-from", type=int, help="Supervise Sunday reads from this first subscribed season")
     parser.add_argument("--backfill-from", type=int, default=2021, help="first season (start year) of the backfill")
     parser.add_argument("--backfill-to", type=int, help="last season (start year) of the backfill; default the current one")
     parser.add_argument("--backfill-competitions", help="comma-separated PitchAPI league ids; default every league")
@@ -3119,6 +3123,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     schedule_windows = schedule.enabled_from_env() if args.schedule_windows is None else bool(args.schedule_windows)
+    if args.weekly_from is not None and (
+        "backfill" in args.lanes.split(",") or args.until_idle or args.max_requests is not None
+        or args.max_jobs is not None or args.report or args.read_ahead or args.side_work in ("only", "once", "media")
+        or args.calc_work == "only" or args.transfermarkt == "only" or not 1000 <= args.weekly_from <= 2999
+    ):
+        parser.error("--weekly-from requires the long-running worker and a four-digit season")
     if args.transfermarkt != "off" and (args.lanes == "backfill" or args.until_idle or args.max_jobs is not None or args.report or args.side_work in ("only", "once", "media") or args.calc_work == "only"):
         parser.error("--transfermarkt process/only is for the long-running worker")
     if args.side_work in ("process", "only", "ecs", "media") and (args.lanes == "backfill" or args.until_idle or args.max_jobs is not None or args.report or args.calc_work == "only"):
@@ -3203,6 +3213,12 @@ def main(argv=None):
             [sys.executable, "-m", "vega.worker", "--calc-work", "only", "--cohort-delay", str(args.cohort_delay)],
             retry_after=30,
             name="calc",
+        )
+    weekly = None
+    if args.weekly_from is not None:
+        weekly = SideProcess(
+            [sys.executable, "-m", "vega.weekly", "--first-season", str(args.weekly_from)],
+            retry_after=300, name="weekly",
         )
     reader = None
     if args.transfermarkt == "process":
@@ -3318,6 +3334,7 @@ def main(argv=None):
             worker.calc_process = calc
             worker.calc_enabled = args.calc_work != "off"
             worker.reader_process = reader
+            worker.weekly_process = weekly
             worker.startup = starting
             left = None if args.max_jobs is None else args.max_jobs - state["done"]
             worker.run(max_jobs=left, until_idle=args.until_idle, stop=lambda: bool(stopping))
@@ -3342,7 +3359,7 @@ def main(argv=None):
     try:
         ended = keep_running(session, stop=lambda: bool(stopping))
     finally:
-        _stop_children((side, media_proc, calc, reader), wait=10)
+        _stop_children((side, media_proc, calc, reader, weekly), wait=10)
         if client is not None:
             client.close()
     for (family, outcome), count in sorted(results.items()):

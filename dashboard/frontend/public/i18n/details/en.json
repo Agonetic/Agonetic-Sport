@@ -3145,5 +3145,12 @@
   "report.thread.likeliestPlace": "Most likely finish: {place}.",
   "player.cmp.everyFigure": "Comparison on every stat",
   "club.stats.main": "Key figures",
-  "club.stats.every": "Every stat"
+  "club.stats.every": "Every stat",
+  "match.coverage.partial": "Some statistics are unavailable for this match.",
+  "match.coverage.result": "Only the result is available for this match.",
+  "match.coverage.updating": "Statistics are being updated.",
+  "match.network.estimated": "Recipients estimated from match events.",
+  "match.network.traces": "Pass map",
+  "match.network.passer": "All passers",
+  "match.network.success": "{successful} completed out of {total} · Dots mark missed passes"
 }

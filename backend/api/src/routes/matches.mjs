@@ -493,6 +493,10 @@ SELECT g.version||':'||f.revision AS version,row_to_json(f) AS fixture,
    'player_id',x.player_public_id,
    'player_name',x.player_name,'minute',x.minute,'minute_added',x.minute_added,'period',x.period,'xg',x.xg,'is_goal',x.is_goal,'is_own_goal',x.is_own_goal)
    ORDER BY x.shot_no),'[]'::json) FROM api.match_shots x WHERE x.season_id=f.season_id AND x.match_id=f.match_id) shots,
+ (SELECT true FROM api.match_lineup_player_rows p WHERE p.season_id=f.season_id AND p.match_id=f.match_id LIMIT 1) has_lineup,
+ (SELECT row_to_json(g) FROM api.match_publication_gaps g WHERE g.season_id=f.season_id AND g.match_id=f.match_id LIMIT 1) gaps,
+ (SELECT row_to_json(c) FROM api.match_family_coverage c WHERE c.season_id=f.season_id AND c.match_id=f.match_id) families,
+ (SELECT true FROM api.player_passes a WHERE a.season_id=f.season_id AND a.match_key=f.match_id LIMIT 1) has_passes,
  (SELECT row_to_json(d) FROM api.match_detail_state d WHERE d.season_id=f.season_id AND d.match_id=f.match_id) state,
  (SELECT json_build_object('listed',count(*),'played',count(*) FILTER(WHERE a.minutes>0),
    'graded',count(*) FILTER(WHERE a.minutes>0 AND a.grade IS NOT NULL),'xg',count(*) FILTER(WHERE a.minutes>0 AND a.xg IS NOT NULL),
@@ -605,7 +609,28 @@ export function summaryMatch(r) {
 }
 
 // Representation suffix for summary ETag invalidation across schema/label fixes (GH #417 Astra #9).
-const SUMMARY_TAG_VER = "s2";
+const SUMMARY_TAG_VER = "s3";
+// Coverage is evaluated before the visitor's plan is applied. Missing history
+// between two clubs is normal. A failed read is never evidence of absence.
+const statistics = ["lineups","team_stats","player_stats","events","shots","player_halves","advanced","advanced_players","network","heatmaps","momentum"];
+function notice(r, now) {
+  const f = r.fixture, c = r.families;
+  if (f.status !== "finished" || !c || f.score_home == null || f.score_away == null) return;
+  const states = statistics.map(k => c[k] === "ok" && r.gaps?.empty_families.includes(k) ? "unavailable" : c[k]);
+  const age = now - Date.parse(f.kickoff_at ?? f.day);
+  const recent = age >= 0 && age < 16 * 3600e3;
+  if (recent && (r.gaps?.partial || states.some(s => s !== "ok"))) return "updating";
+  if (states.includes("error")) return;
+  const main = states.slice(0, 5);
+  if (main[0]==="pending" && r.has_lineup) main[0]="ok";
+  const known = states.includes("ok") || r.has_passes;
+  if (!known) return main.every(s=>s==="unavailable") ? "result" : undefined;
+  if (r.gaps?.partial || states.includes("unavailable") || main.some(s=>s!=="ok") ||
+      (c.player_stats==="ok" && !r.players?.listed) || (c.shots==="ok" && !r.shots?.length && r.sides?.some(s=>s.shots>0)))
+    return "partial";
+}
+const summaryTag = (row, now) => row.version + ":" + SUMMARY_TAG_VER + ":" +
+  Number(row.status === "finished" && now - Date.parse(row.kickoff_at ?? row.day) < 16 * 3600e3);
 
 export async function summary(req, mid, read, clock = Date.now) {
   if (req.method === "HEAD" || req.headers.has("if-none-match")) {
@@ -618,18 +643,22 @@ export async function summary(req, mid, read, clock = Date.now) {
     );
     if (!m) reject(404, "Match introuvable.");
     const ttl = summaryTtl(m, m, clock());
-    const etag = tag(req, `${m.version}:${SUMMARY_TAG_VER}`);
+    const etag = tag(req, summaryTag(m, clock()));
     if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
       return send(req, null, 200, { etag, ttl });
   }
   const [r] = await read(summarySql, [mid], KEPT_PLAN);
   if (!r) reject(404, "Match introuvable.");
   const { state, match } = summaryMatch(r);
+  const message = notice(r, clock());
+  if (message) match.coverage.notice = message;
+  if (r.fixture.status === "finished" && (r.has_passes || r.gaps?.has_network))
+    match.coverage.passes = true;
   match.summaryVersion = 1;
   match.leadingPlayers = (r.leaders || []).map(camelRow);
   const ttl = summaryTtl(r.fixture, r.state, clock());
   return send(req, { data: { version: 1, state, match } }, 200, {
-    etag: tag(req, `${r.version}:${SUMMARY_TAG_VER}`),
+    etag: tag(req, summaryTag({ ...r.fixture, version: r.version }, clock())),
     maxBytes: 256 * 1024,
     ttl,
   });

@@ -3145,5 +3145,12 @@
   "report.thread.likeliestPlace": "Wahrscheinlichster Platz: {place}.",
   "player.cmp.everyFigure": "Vergleich über alle Statistiken",
   "club.stats.main": "Wichtigste Zahlen",
-  "club.stats.every": "Alle Statistiken"
+  "club.stats.every": "Alle Statistiken",
+  "match.coverage.partial": "Einige Statistiken sind für dieses Spiel nicht verfügbar.",
+  "match.coverage.result": "Für dieses Spiel liegt nur das Ergebnis vor.",
+  "match.coverage.updating": "Die Statistiken werden aktualisiert.",
+  "match.network.estimated": "Empfänger aus Spielaktionen geschätzt.",
+  "match.network.traces": "Passkarte",
+  "match.network.passer": "Alle Passgeber",
+  "match.network.success": "{successful} von {total} angekommen · Punkte zeigen Fehlpässe"
 }

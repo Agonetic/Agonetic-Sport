@@ -114,6 +114,23 @@ class GuardTest(unittest.TestCase):
         self.assertIn(("match", self.copy), removed)
         self.assertIn(("edition", self.edition), removed)
 
+    def test_weekly_readers_cannot_restore_a_removed_archive_key(self):
+        self.assertEqual(self.apply(self.plan()), "applied")
+        # Give each writer valid parents. Only the deleted match may prevent these writes.
+        with self.db.transaction():
+            self.x("INSERT INTO ops.weekly_cycles(sunday,started_at) VALUES ('2028-01-02',now())")
+            self.x("INSERT INTO ops.weekly_editions(sunday,league,native_label) VALUES ('2028-01-02','l_test01','2027')")
+            for statement in (
+                "INSERT INTO ops.action_publications(asset_name,match_key,match_id,action_count,fingerprint) VALUES ('a','b',%s,1,'x')",
+                "INSERT INTO ops.match_observations(match_id,provider,family,provider_key,checked_at,outcome) VALUES (%s,'opta','shots','b',now(),'ok')",
+                "INSERT INTO ops.stat_observations VALUES (%s,'team_stats',1,0,'all','opta','{}','{}',now())",
+                "INSERT INTO ops.weekly_fixtures(sunday,league,native_label,match_key,match_id) VALUES ('2028-01-02','l_test01','2027','b',%s)",
+                "INSERT INTO agg.pass_link_rechecks VALUES (2027,%s)",
+            ):
+                with self.subTest(table=statement.split()[2]), self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                    with self.db.transaction():
+                        self.x(statement, (self.copy,))
+
     def test_24c_an_edition_with_a_dependent_stays(self):
         self.x("INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('competition_season', %s)", (self.edition,))
         plan = self.plan()

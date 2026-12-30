@@ -1151,6 +1151,9 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
     await import("./support/render-component.mjs");
   const { tree, mount } = await import("./support/render-tree.mjs");
   const f = { statusKnown: true };
+  let now = Date.now(),
+    busy = true;
+  t.mock.method(Date, "now", () => now);
   const page = await mount(t),
     seen = [],
     asked = [];
@@ -1220,6 +1223,10 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
     }
     const ids = url.searchParams.get("ids").split(",");
     asked.push([generation, family]);
+    if (generation === "1003" && family === "lineups" && busy) {
+      busy = false;
+      return brokenJson("null", heldSheet, 429);
+    }
     if (generation === "1002") {
       await (family === "lineups" ? lineups : updates).promise;
       if (family === "events")
@@ -1275,6 +1282,25 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
     asked.filter(([version]) => version === "1002").map(([, family]) => family),
     ["player", "club", "lineups", "events"],
   );
+  // Moving away and back can replace the page client without changing the
+  // publication. The missing team sheets must still observe the server wait.
+  window.location.href = "https://site.test/?playerView=stats";
+  await draw("1003");
+  const reads = () =>
+    asked.filter(([v, family]) => v === "1003" && family === "lineups").length;
+  assert.equal(reads(), 1);
+  for (const [delay, expected] of [
+    [1000, 1],
+    [90000, 2],
+  ]) {
+    window.location.href = "https://site.test/?playerView=overview";
+    await page.render(null);
+    now += delay;
+    window.location.href = "https://site.test/?playerView=stats";
+    await draw("1003");
+    assert.equal(reads(), expected);
+  }
+  assert.deepEqual(seen.at(-1), [rows, 1]);
   seen.length = 0;
   await page.render(
     React.createElement(PlayerPerformanceStats, { id: "p_000002" }),

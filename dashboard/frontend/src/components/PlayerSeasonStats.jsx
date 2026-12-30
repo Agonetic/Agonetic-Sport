@@ -435,9 +435,11 @@ function PerformanceRows({
   // new roster before choosing its teams, and for those teams before cards.
   const waitingForHistory = history.refreshing || history.refreshError;
   const fixtures = usePlayerSheets(
+    // A tab change can replace the client. A publication still owns its
+    // valid sheets and any Retry-After on the ones it could not get.
     playerHistoryKey(f.manifest, id, season, competition) +
-      ":team-fixtures:" +
-      f.client?.id,
+      ":team-fixtures" +
+      (compactGeneration(f.manifest) ? "" : ":" + f.client?.id),
     ({ signal }) =>
       loadPlayerCompetitionFixtures(f.manifest, entries, id, competition, {
         client: f.client,

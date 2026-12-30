@@ -319,3 +319,41 @@ test("F14 switching accounts keeps the public cache but cannot inherit the first
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
 });
+
+for (const evicted of [false, true]) {
+  test(`F14 a clock correction expires a ${evicted ? "row-only" : "shared"} answer`, async (t) => {
+    const p = await player(t);
+    await p.show(true);
+    assert.equal(p.notes.grades[0].grade, 71);
+    if (evicted) await p.leave();
+    p.requests.length = 0;
+    p.replies.set(GRADES, () => Response.json(profile(PLAYER, 21)));
+    p.replies.set(SCORE, () => Response.json({ player: { score: 76 } }));
+    p.at(-1);
+    if (evicted) await p.show(true);
+    else await p.event("focus");
+    assert.deepEqual(p.requests, ALL);
+    assert.equal(p.notes.grades[0].grade, 21);
+    assert.equal(p.notes.score, 76);
+    await p.event("focus");
+    assert.deepEqual(p.requests, ALL, "the new answers are fresh on the corrected clock");
+  });
+}
+
+test("F14 winding the clock back cannot prolong a failed read's short hold", async (t) => {
+  const p = await player(t);
+  p.replies.set(GRADES, () => new Response(null, { status: 503 }));
+  await p.show(true);
+  p.requests.length = 0;
+  p.at(-3_600_000);
+  await p.event("focus");
+  assert.deepEqual(p.requests, ALL);
+  p.replies.clear();
+  p.at(-3_598_001);
+  await p.event("focus");
+  assert.deepEqual(p.requests, ALL, "a repeated failure still gets the normal short hold");
+  p.at(-3_598_000);
+  await p.event("focus");
+  assert.equal(p.notes.grades[0].grade, 71);
+  assert.deepEqual(p.requests, [...ALL, GRADES]);
+});

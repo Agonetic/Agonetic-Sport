@@ -336,7 +336,9 @@ export function lineupsBody(f, teams, players) {
     const internal = home ? f.home_internal_id : f.away_internal_id;
     const retained = home ? f.home_team_id : f.away_team_id;
     const candidates = teams.filter((l) => l.internal_team_id != null && l.retained_team_id === retained && retained != null);
-    const l = candidates.find((r) => r.internal_team_id === internal) ?? (candidates.length === 1 ? candidates[0] : null);
+    const populated = candidates.filter((r) => players.some((p) => p.internal_team_id === r.internal_team_id));
+    const eligible = populated.length ? populated : candidates;
+    const l = eligible.find((r) => r.internal_team_id === internal) ?? (eligible.length === 1 ? eligible[0] : null);
     if (!l) continue;
     const mine = players.filter((p) => p.internal_team_id === l.internal_team_id).sort((a, b) => (a.lineup_order ?? 1e4) - (b.lineup_order ?? 1e4) || ascii(a.name, b.name));
     const entry = (p) => ({

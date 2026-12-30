@@ -40,7 +40,7 @@ from .catalog import (
 )
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
-from .shot_evidence import shot_outcome as _map_shot_outcome, taker_label
+from .shot_evidence import goal_action, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     _in_transaction,
     _name_keys,
@@ -180,8 +180,46 @@ def _copy_upsert(
     return int(res.rowcount or 0) if return_rowcount else len(rows)
 
 
+def _copy_missing_names(conn, sid, names):
+    """Only for files without the whole name column. A blank cell is an explicit new value."""
+    conn.execute(sql.SQL("""
+        UPDATE {s} s SET reported_player_name = t.reported_player_name
+        FROM {t} t WHERE s.season_id = %(sid)s AND t.season_id = %(sid)s
+          AND t.match_id = s.match_id AND t.shot_no = s.shot_no AND s.player_id IS NULL
+          AND t.reported_player_name IS NOT NULL AND s.reported_player_name IS NULL
+          AND t.reviewed_scorer IS NULL AND s.reviewed_scorer IS NULL
+          AND (s.match_id,s.provider_shot_key) IN (
+            SELECT match_id, provider_shot_key FROM {s} WHERE season_id = %(sid)s AND provider_shot_key IS NOT NULL
+            GROUP BY match_id, provider_shot_key HAVING count(*) = 1)
+          AND NOT EXISTS (SELECT 1 FROM {t} p WHERE p.season_id = %(sid)s AND p.match_id = t.match_id
+                          AND p.provider_shot_key = t.provider_shot_key AND p.shot_no <> t.shot_no)
+          AND ({old_facts}) IS NOT DISTINCT FROM ({new_facts})
+    """).format(**names), {"sid": sid})
+
+
+def _replace_shot_labels(conn, sid, mids, names):
+    """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
+    only = [mid for mid, in conn.execute(sql.SQL("""
+        SELECT s.match_id FROM {s} s
+        LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
+        WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
+        GROUP BY s.match_id HAVING bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts}))
+          AND count(*) = (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = s.match_id)
+        ORDER BY s.match_id
+    """).format(**names), {"sid": sid, "mids": mids})]
+    if not only:
+        return set(), 0
+    count = conn.execute(sql.SQL("""
+        UPDATE {t} t SET reported_player_name = s.reported_player_name, reviewed_scorer = s.reviewed_scorer, updated_at = now()
+        FROM {s} s WHERE s.season_id = %(sid)s AND t.season_id = %(sid)s AND t.match_id = s.match_id
+          AND t.shot_no = s.shot_no AND t.match_id = ANY(%(mids)s)
+          AND (t.reported_player_name,t.reviewed_scorer) IS DISTINCT FROM (s.reported_player_name,s.reviewed_scorer)
+    """).format(**names), {"sid": sid, "mids": only}).rowcount
+    return set(only), count
+
+
 def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
-                     rejects_joined_shot=None) -> tuple[int, set[tuple[int, int]]]:
+                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -195,6 +233,11 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
                  stored=sql.SQL(", ").join(sql.Identifier("t", c) for c in compared),
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))
+    if labels_only is not None:
+        assert target_table == "shots"
+        facts = [c for c in compared if c not in ("reported_player_name", "reviewed_scorer")]
+        names.update(old_facts=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts),
+                     new_facts=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts))
     conn.execute(sql.SQL("DROP TABLE IF EXISTS {s}").format(**names))
     conn.execute(sql.SQL("CREATE TEMP TABLE _panna_matches (LIKE {t} INCLUDING DEFAULTS) ON COMMIT DROP").format(**names))
     with conn.cursor() as cur, cur.copy(sql.SQL("COPY {s} ({cols}) FROM STDIN").format(**names)) as copy:
@@ -203,6 +246,8 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     changed: set[tuple[int, int]] = set()
     written = 0
     for sid in sorted({r[0] for r in rows}):
+        if preserve_missing_names:
+            _copy_missing_names(conn, sid, names)
         mids = [mid for mid, in conn.execute(sql.SQL(
             """SELECT n.match_id FROM (
                  SELECT s.match_id, count(*) AS given, count(*) FILTER (WHERE ({stored}) IS NOT DISTINCT FROM ({given})) AS same
@@ -211,6 +256,11 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
                WHERE n.same <> n.given
                   OR n.given <> (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = n.match_id)
                ORDER BY n.match_id""").format(**names), {"sid": sid}).fetchall()]
+        if mids and labels_only is not None:
+            labels, count = _replace_shot_labels(conn, sid, mids, names)
+            labels_only.update((sid, mid) for mid in labels)
+            written += count
+            mids = [mid for mid in mids if mid not in labels]
         if mids:
             _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
             written += conn.execute(sql.SQL(
@@ -2001,6 +2051,7 @@ def load_shot_events(
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
                 halves = kept.shots(vmid, incoming[vmid])
+                keys = Counter(s[2] for s in shots) if vmid in kept.reviewed else None
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))
                 for shot_no, s in enumerate(shots, start=1):
@@ -2008,19 +2059,22 @@ def load_shot_events(
                         break
                     period = s[4] or told.get(s[2])
                     label = taker_label(s[19], kept.reviewed.get(vmid), s[2], s[3], s[5], s[1], period,
-                                        s[14], s[18], s[7], s[8])
-                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], label))
+                                        s[14], s[18], s[7], s[8], action=goal_action(kept.raw_shots.get(vmid), s[2]),
+                                        unique=keys is None or keys[s[2]] == 1)
+                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], *label))
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
             stat_observations.record_opta(conn, "shots", ((r[1], r) for r in rows))
             marked = _mark_family_opta(conn, touched, ("shots",))
+            labels_only = set()
             cnt, changed = _replace_matches(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second", "reported_player_name"],
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second", "reported_player_name", "reviewed_scorer"],
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
+                labels_only=labels_only, preserve_missing_names="player_name" not in pf.schema_arrow.names,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.
             scored: set[tuple[int, int]] = set()
@@ -2028,7 +2082,10 @@ def load_shot_events(
             credited = credit_own_goals(conn, {(sid_t, mid_t) for mid_t, sid_t in touched})
             # PN-80 / OP-03: Bump core.matches.revision, queue ops.dirty_scopes, and journal agg.shot_xg purge, of the
             # matches whose shots, score or own goals moved: the file rewrites its last 60 days every day.
-            _publish_matches_tx(conn, changed | marked | scored | {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t in credited})
+            facts = changed | marked | scored | {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t in credited}
+            _publish_matches_tx(conn, facts)
+            if labels_only - facts:
+                _bump_matches_tx(conn, {mid for _, mid in labels_only - facts}, calculate=set())
             if changed:
                 _journal_shots_agg_tx(conn, sorted(changed), asset_prefix="load_shots")
             return cnt

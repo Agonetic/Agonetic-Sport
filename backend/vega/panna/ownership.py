@@ -10947,6 +10947,17 @@ def merge_reep_zero_fact_stubs(
     return summary
 
 
+def _existing_shot_credits(conn, sid, mid, attempts, players, holds):
+    """A replay may keep an existing credit on a disputed key. Never create one."""
+    disputed = {r[2] for r in attempts if r[6] and holds.blocked(r[6], players.get(r[6]))}
+    if not disputed:
+        return {}
+    return {key: (pid, team, minute, second, result) for key, pid, team, minute, second, result in conn.execute(
+        """SELECT provider_shot_key,player_id,team_id,minute,second,outcome::text FROM core.shots
+           WHERE season_id=%s AND match_id=%s AND provider_shot_key=ANY(%s)""",
+        (sid, mid, sorted(disputed))).fetchall()}
+
+
 def _replay_opta_match_facts_from_parquets(
     conn,
     target_sm_omids: list[tuple[int, int, str]],
@@ -10974,6 +10985,7 @@ def _replay_opta_match_facts_from_parquets(
     and keeps `dry_run=True` 100% parity with live (including unresolved `player_id IS NULL` actions).
     """
     from .ingest import (
+        _bump_matches_tx,
         _bump_shots_invalidation_tx,
         _replace_matches,
         _map_event_type,
@@ -11395,11 +11407,17 @@ def _replay_opta_match_facts_from_parquets(
                 )
             }
             if sh_omids:
+                from .native_identity import _identity_holds
+                from .shot_evidence import goal_action, taker_label
+                holds = _identity_holds(conn, "player")
                 sh_rows_by_omid: dict[str, list[tuple]] = {}
+                missing_names = False
 
                 def _scan_sh(p: Path):
+                    nonlocal missing_names
                     if not _has_req_cols(p, {"match_id", "team_id", "player_id", "event_id", "minute"}):
                         return
+                    missing_names = "player_name" not in pq.ParquetFile(p).schema_arrow.names
                     _, rows, _ = _scan_opta_shots_for_omids(p, dict.fromkeys(sh_omids))
                     sh_rows_by_omid.update(rows)
 
@@ -11417,12 +11435,17 @@ def _replay_opta_match_facts_from_parquets(
                             continue
                         if dry_run and _replay_key_error(conn, sid_i, mid_i, raw_sh, shots=True):
                             continue
+                        credits = _existing_shot_credits(conn, sid_i, mid_i, raw_sh, opta_players, holds)
                         sim_pids: set[int] = set()
                         ins_sh: list[tuple] = []
                         sn = 0
                         for _mo, sec, eid, otid, _half, mn, op_p, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog, name in raw_sh:
                             vtid = opta_teams.get(otid) if otid else None
                             vpid = opta_players.get(op_p) if op_p else None
+                            if op_p and holds.blocked(op_p, vpid):
+                                prior = credits.get(eid)
+                                if not prior or prior[:3] != (vpid, vtid, mn) or prior[3] not in (sec, None) or prior[4] != out_v:
+                                    vpid = None
                             if vpid is not None:
                                 sim_pids.add(vpid)
                             sn += 1
@@ -11461,6 +11484,8 @@ def _replay_opta_match_facts_from_parquets(
                                         continue
                                     if _replay_key_error(cur, sid_i, mid_i, raw_sh, shots=True):
                                         continue
+                                    if credits != _existing_shot_credits(cur, sid_i, mid_i, raw_sh, opta_players, holds):
+                                        continue
                                     old_sh_pids = {
                                         int(p)
                                         for r in cur.execute(
@@ -11475,23 +11500,27 @@ def _replay_opta_match_facts_from_parquets(
                                                     own=sr[19], outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
                                     if by_order and mid_i not in kept_sh.attested:
                                         halves_sh = [known or by_order.get(sr[4]) for sr, known in zip(ins_sh, halves_sh)]
-                                    from .shot_evidence import taker_label
                                     report = kept_sh.reviewed.get(mid_i)
-                                    _replace_matches(
+                                    labels_only = set()
+                                    _, changes = _replace_matches(
                                         conn, "shots",
                                         ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute", "second",
                                          "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "reported_player_name"],
+                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "reported_player_name", "reviewed_scorer"],
                                         [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:20],
-                                          taker_label(sr[20], report, sr[4], sr[2], sr[6], sr[5], per_sh,
-                                                      sr[15], sr[19], sr[8], sr[9]))
+                                          *taker_label(sr[20], report, sr[4], sr[2], sr[6], sr[5], per_sh,
+                                                       sr[15], sr[19], sr[8], sr[9], action=goal_action(kept_sh.raw_shots.get(mid_i), sr[4])))
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
                                         rejects_joined_shot=kept_sh.rejects_joined_shot,
+                                        labels_only=labels_only, preserve_missing_names=missing_names,
                                     )
                                     # Record shots agg.shot_xg invalidation & bump revision atomically INSIDE the locked tx!
-                                    _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")
+                                    if changes:
+                                        _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")
+                                    elif labels_only:
+                                        _bump_matches_tx(conn, {mid_i}, calculate=set())
                                     all_sh_pids = old_sh_pids | sim_pids
-                                    if all_sh_pids:
+                                    if changes and all_sh_pids:
                                         _bump_invalidation_tx(cur, pids=all_sh_pids, mids=set(), eds=set(), queue_dirty=False)
                                     committed_sh = True
                             if committed_sh:

@@ -12,12 +12,12 @@ from typing import NamedTuple
 
 import psycopg
 
-from .halves import _by_season
+from .halves import _by_season, _stored_actions
 from .ingest import _bump_matches_tx, _lock_and_verify_current_opta_matches, _opta_team_map
 from .missing_shot_periods import _LOCK, _OWNERS
 from .native_identity import _identity_holds
 from .ownership import _opta_shot_key, _scan_opta_shots_for_omids
-from .shot_evidence import taker_label
+from .shot_evidence import goal_action, reviewed_goal_keys, taker_label
 
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s
                  AND player_id IS NULL AND reported_player_name IS NULL AND provider_shot_key IS NOT NULL"""
@@ -42,6 +42,7 @@ class Candidate(NamedTuple):
     blocked: bool
     own: bool
     fixture: tuple
+    action: tuple | None
 
 
 @contextmanager
@@ -88,6 +89,8 @@ def _read(conn, scope, *, lock=False):
                 continue
             rows = conn.execute(SHOTS_SQL + (" FOR UPDATE" if lock else ""), (sid, sorted(owners))).fetchall()
             counts = Counter((mid, key) for mid, _, key, *_ in rows)
+            targets = sorted({mid for mid, _, key, *_ in rows if key in reviewed_goal_keys()})
+            evidence = _stored_actions(conn, sid, targets, reviewed_goal_keys(), lock=lock) if targets else {}
             for mid, number, key, team, player, minute, second, period, outcome, x, y, blocked, own, name in rows:
                 fixture = owners[mid]
                 if (not fixture or player is not None or name is not None or not _opta_shot_key(key)
@@ -95,7 +98,7 @@ def _read(conn, scope, *, lock=False):
                         or team not in fixture[1:3]):
                     continue
                 yield Candidate(sid, mid, fixture[0], number, key, team, minute, second, period,
-                                outcome, x, y, blocked, own, fixture)
+                                outcome, x, y, blocked, own, fixture, goal_action(evidence.get((sid, mid)), key))
 
 
 def _same_position(a, b):
@@ -119,33 +122,34 @@ def _plan(conn, candidates, source, *, lock=False):
                 or s.second is not None and s.second != sec or s.outcome != outcome
                 or s.blocked != blocked or s.own != own or not _same_position(s.x, x) or not _same_position(s.y, y)):
             continue
-        name = taker_label((club, taker, label), s.fixture, s.key, s.team, minute, sec, s.period, outcome, own, x, y)
+        name, reviewed = taker_label((club, taker, label), s.fixture, s.key, s.team, minute, sec, s.period,
+                                     outcome, own, x, y, action=s.action)
         if name:
-            yield s, name
+            yield s, name, reviewed
 
 
 def _apply(conn, planned, source):
     conn.execute("SET LOCAL lock_timeout = '2s'")
-    owners = {(s.owner, s.match) for s, _ in planned}
+    owners = {(s.owner, s.match) for s, _, _ in planned}
     if _lock_and_verify_current_opta_matches(conn, owners) != owners:
         return "changed"
-    scope = _by_season((s.season, s.match) for s, _ in planned)
+    scope = _by_season((s.season, s.match) for s, _, _ in planned)
     frozen = list(_read(conn, scope.items(), lock=True))
     if list(_plan(conn, frozen, source, lock=True)) != planned:
         return "changed"
     batches = defaultdict(list)
-    for s, name in planned:
-        batches[s.season].append((s.match, s.number, name))
+    for s, name, reviewed in planned:
+        batches[s.season].append((s.match, s.number, name, reviewed))
     for sid, rows in batches.items():
         updated = conn.execute(
-            """UPDATE core.shots s SET reported_player_name = n.name, updated_at = now()
-               FROM unnest(%s::integer[], %s::smallint[], %s::text[]) AS n(mid, no, name)
+            """UPDATE core.shots s SET reported_player_name = n.name, reviewed_scorer = n.reviewed, updated_at = now()
+               FROM unnest(%s::integer[], %s::smallint[], %s::text[], %s::boolean[]) AS n(mid, no, name, reviewed)
                WHERE s.season_id = %s AND s.match_id = n.mid AND s.shot_no = n.no
                  AND s.player_id IS NULL AND s.reported_player_name IS NULL""",
             (*map(list, zip(*rows)), sid))
         if updated.rowcount != len(rows):
             raise RuntimeError("Shot names changed during the repair")
-    _bump_matches_tx(conn, {s.match for s, _ in planned}, calculate=set())
+    _bump_matches_tx(conn, {s.match for s, _, _ in planned}, calculate=set())
     return "ok"
 
 
@@ -167,8 +171,8 @@ def repair(conn, *, path=None, dry_run=False, at_most=None, plan_sha256=None):
             source = {(owner, r[2]): r for owner, rows in files.items() for r in rows}
         planned = list(_plan(conn, candidates, source))
         token = hashlib.sha256(json.dumps([digest, planned], default=str, allow_nan=False).encode()).hexdigest()
-        report.update(plan=token, shots=len(planned), matches=len({s.match for s, _ in planned}),
-                      periods=dict(Counter(s.period for s, _ in planned)))
+        report.update(plan=token, shots=len(planned), matches=len({s.match for s, _, _ in planned}),
+                      periods=dict(Counter(s.period for s, _, _ in planned)))
         if dry_run:
             return report
         if len(planned) > at_most:

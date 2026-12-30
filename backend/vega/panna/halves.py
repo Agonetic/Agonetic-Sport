@@ -12,7 +12,7 @@ from typing import NamedTuple
 from .. import match_reports
 from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
-from .shot_evidence import (PERIODS, has_review, reviewed_fixtures, reviewed_goal_keys,
+from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
                             reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
 from .shoot_outs import played_extra_time
 
@@ -387,7 +387,7 @@ class KeptHalves:
                 # match merge. Unchanged action files are skipped on the next import.
                 # A later action replay may have corrected the only evidence for an ambiguous minute.
                 missing = [mid for mid in stored if mid not in self.attested and (
-                    incoming_shots is None or any(key is not None and (
+                    incoming_shots is None or mid in self.reviewed or any(key is not None and (
                         self._stored_shot(mid, key, row) is None
                         or row.minute is not None and (45 <= row.minute <= 57 or row.minute > 90))
                         for key, row in incoming_shots.get(mid, ())))]
@@ -765,7 +765,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
     """Settle the stored events and shots of a chunk: (changed matches, to calculate again, with changed kicks, players)."""
     events, shots, evidence = _events(conn, sid, mids), defaultdict(list), _own_goal_evidence(conn, sid, mids)
     for mid, *row in conn.execute(
-        """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text, s.team_id, s.x, s.y, s.second, s.is_own_goal
+        """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text,
+                  s.team_id, s.x, s.y, s.second, s.is_own_goal, s.reported_player_name, s.reviewed_scorer
            FROM core.shots s
            JOIN ops.family_provenance p ON p.match_id = s.match_id AND p.family = 'shots' AND p.provider = 'opta'
            WHERE s.season_id = %s AND s.match_id = ANY(%s)
@@ -787,7 +788,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
         rows = [Row(e.kind, e.minute, None, team, e.player, PERIODS.get(code), own=bool(e.own)) for e, team, code in zip(stored, teams, codes)]
         keys = Counter(shot[1] for shot in shots[mid])
         taken = []
-        for _no, key, player, minute, old, situation, outcome, team, x, y, second, own in shots[mid]:
+        for _no, key, player, minute, old, situation, outcome, team, x, y, second, own, _, _review in shots[mid]:
             shot = Row("shot", minute, second, team, player, penalty=situation == "penalty", goal=outcome == "goal",
                        own=bool(own), outcome=outcome, x=x, y=y)
             period = None
@@ -821,12 +822,18 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
             if new.kind == "goal" or "penalties" in (old.period, new.period):
                 calculate.add(mid)
         goals = {(r.player, r.minute): half for r, half in zip(rows, settled) if r.kind == "goal"}
-        for (no, _key, player, _minute, old, *_), period in zip(shots[mid], settle_shots(taken, facts[mid], goals, extra)):
+        for stored_shot, shot, period in zip(shots[mid], taken, settle_shots(taken, facts[mid], goals, extra)):
+            no, key, player, _minute, old, *_, name, review = stored_shot
+            label = name
+            if review:
+                label = recheck_taker(reviewed.get(mid), key, shot, period, raw) if keys[key] == 1 else None
+            if period == old and label == name:
+                continue
+            shot_writes.append((mid, no, period, label))
             if period == old:
                 continue
             found["shots"] += 1
             found["unknown_shots"] += period is None
-            shot_writes.append((mid, no, period))
             if player is not None:
                 players.add(player)
             if "penalties" in (old, period):
@@ -835,10 +842,10 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
         _write_events(conn, sid, event_writes)
         if shot_writes:
             conn.execute(
-                """UPDATE core.shots s SET period = n.period::core.period, updated_at = now()
-                   FROM unnest(%s::integer[], %s::smallint[], %s::text[]) AS n(mid, shot_no, period)
+                """UPDATE core.shots s SET period = n.period::core.period, reported_player_name = n.name, updated_at = now()
+                   FROM unnest(%s::integer[], %s::smallint[], %s::text[], %s::text[]) AS n(mid, shot_no, period, name)
                    WHERE s.season_id = %s AND s.match_id = n.mid AND s.shot_no = n.shot_no""",
-                ([w[0] for w in shot_writes], [w[1] for w in shot_writes], [w[2] for w in shot_writes], sid))
+                (*map(list, zip(*shot_writes)), sid))
     return set(event_writes) | {w[0] for w in shot_writes}, calculate | kicks, kicks, players
 
 
@@ -883,12 +890,13 @@ def _action_ids(keys):
     return sorted({event for k in keys if (event := safe_bigint(k, strict_exact=True)) is not None})
 
 
-def _stored_actions(conn, sid: int, mids: list[int], keys=()) -> dict[tuple[int, int], RawHalves]:
+def _stored_actions(conn, sid: int, mids: list[int], keys=(), *, lock=False) -> dict[tuple[int, int], RawHalves]:
     """The halves of matches whose raw actions are stored and in no raw file any more (PN-136), by the table's key."""
     out: dict[tuple[int, int], RawHalves] = defaultdict(RawHalves)
     for mid, kind, event, team, player, minute, period, second, x, y in conn.execute(
         """SELECT match_id, type_code, event_id, team_id, player_id, minute, period_code, second, x, y FROM core.match_actions
-           WHERE season_id = %s AND match_id = ANY(%s) AND (type_code = ANY(%s) OR event_id = ANY(%s::bigint[]))""",
+           WHERE season_id = %s AND match_id = ANY(%s) AND (type_code = ANY(%s) OR event_id = ANY(%s::bigint[]))"""
+        + (" FOR SHARE" if lock else ""),
         (sid, mids, list(ACTIONS), _action_ids(keys))).fetchall():
         out[(sid, mid)].add(kind, event, team, player, minute, period, second, x, y)
     return out

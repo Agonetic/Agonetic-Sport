@@ -1,4 +1,6 @@
 -- vega:brief-lock
 -- Preserve the scorer's text separately from the player's identity.
 SET LOCAL lock_timeout = '3s';
-ALTER TABLE core.shots ADD COLUMN reported_player_name text;
+-- A report can be rechecked when a conflicting action is published later.
+-- Leave the flag NULL for text from the shot itself, including both legacy and live shots.
+ALTER TABLE core.shots ADD COLUMN reported_player_name text, ADD COLUMN reviewed_scorer boolean;

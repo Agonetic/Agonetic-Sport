@@ -1,6 +1,6 @@
-import { COUNTRY_CODES } from "./country-codes.js";
+import { EXTRA_NAMES, NON_COUNTRY_REGIONS } from "./flag-names.js";
 import { normalizeText } from "../model.js";
-import { regionName } from "../i18n/region-names.js";
+import { regionCodes, regionName } from "../i18n/region-names.js";
 
 const key = (value) =>
   normalizeText(value)
@@ -12,22 +12,20 @@ const add = (name, code) => {
   if (value) names.set(value, code);
 };
 
-// The source uses English names; also accept the site's French and English country names (its own table, the same
-// on the server and in the browser: GH #443) without confusing a club with a national team.
-for (const [code, name] of COUNTRY_CODES) {
-  add(name, code);
-  if (/^[a-z]{2}$/.test(code)) {
-    add(regionName(code, "en"), code);
-    add(regionName(code, "fr"), code);
-  }
+// The region table already supplies most flag names in French and English.
+// Skip its non-country entries, including old codes whose names now point to a different flag.
+const excluded = new Set(NON_COUNTRY_REGIONS);
+for (const iso of regionCodes()) {
+  if (excluded.has(iso)) continue;
+  const code = iso.toLowerCase();
+  add(regionName(iso, "en"), code);
+  add(regionName(iso, "fr"), code);
 }
+for (const [code, name] of EXTRA_NAMES) add(name, code);
 for (const [name, code] of Object.entries({
   Turkey: "tr",
-  Turkiye: "tr",
   Czechia: "cz",
-  "Czech Republic": "cz",
   "Republic of Ireland": "ie",
-  "Northern Ireland": "gb-nir",
   "Bosnia-Herzegovina": "ba",
   "Bosnia & Herzegovina": "ba",
   "Cape Verde": "cv",
@@ -40,7 +38,6 @@ for (const [name, code] of Object.entries({
   "IR Iran": "ir",
   "Korea Republic": "kr",
   "Korea DPR": "kp",
-  "North Macedonia": "mk",
   // The names the runtime's Intl data gave before the site's table (GH #443).
   "Hong Kong SAR China": "hk",
   "R.A.S. chinoise de Hong Kong": "hk",

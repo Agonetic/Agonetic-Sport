@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadSeason, readPages } from "../dashboard/frontend/src/season_data.js";
+import {
+  loadSeason,
+  readPages,
+} from "../dashboard/frontend/src/season_data.js";
 
 const season = "2027/2028";
 const league = "l_000001";
@@ -9,7 +12,9 @@ const manifest = {
   storage: "aws-relational",
   capabilities: { versionedPartitions: true },
   publicationVersion: "7",
-  seasons: [{ id: season, chunks: [{ leagueId: league, sourceDigest: digest }] }],
+  seasons: [
+    { id: season, chunks: [{ leagueId: league, sourceDigest: digest }] },
+  ],
 };
 const page = (generation, id, nextCursor = null) =>
   Response.json({
@@ -28,7 +33,9 @@ test("each page keeps the edition digest in v and accepts either supported gener
       assert.equal(params.get("league"), league);
       assert.equal(params.get("v"), digest);
       calls.push(params.get("cursor"));
-      return params.has("cursor") ? page(generation, "b") : page(generation, "a", "next");
+      return params.has("cursor")
+        ? page(generation, "b")
+        : page(generation, "a", "next");
     };
     const result = await loadSeason(manifest, season, fetcher);
     assert.deepEqual(result.fixtures, [{ id: "a" }, { id: "b" }]);
@@ -59,12 +66,17 @@ test("an unchanged digest cannot join or reuse a read of another publication", a
     const generation = String(7 + calls++);
     return page(generation, generation);
   };
-  const load = (publicationVersion) => loadSeason({ ...manifest, publicationVersion }, season, fetcher);
+  const load = (publicationVersion) =>
+    loadSeason({ ...manifest, publicationVersion }, season, fetcher);
   const [first, second] = await Promise.all([load("7"), load("8")]);
   assert.deepEqual(first.fixtures, [{ id: "7" }]);
   assert.deepEqual(second.fixtures, [{ id: "8" }]);
   assert.deepEqual((await load("9")).fixtures, [{ id: "9" }]);
-  await assert.rejects(load("7"), /invalide/, "the superseded copy was released");
+  await assert.rejects(
+    load("7"),
+    /invalide/,
+    "the superseded copy was released",
+  );
   assert.deepEqual((await load("9")).fixtures, [{ id: "9" }]);
   assert.equal(calls, 4);
 });
@@ -79,10 +91,15 @@ test("other readers and manifests without versioned partitions still require the
     { publicationVersion: undefined },
     { publicationVersion: "8" },
   ]) {
-    await assert.rejects(loadSeason({ ...manifest, ...change }, season, fetcher), /invalide/);
+    await assert.rejects(
+      loadSeason({ ...manifest, ...change }, season, fetcher),
+      /invalide/,
+    );
   }
   await assert.rejects(
-    readPages("/api/seasons/partition", { v: digest }, fetcher, { expectedGeneration: "7" }),
+    readPages("/api/seasons/partition", { v: digest }, fetcher, {
+      expectedGeneration: "7",
+    }),
     /invalide/,
   );
 });
@@ -93,7 +110,10 @@ test("the two supported labels cannot be mixed within one traversal", async () =
     if (++calls % 2 === 1) return page("7", "partial", "next");
     return page(digest, "other");
   };
-  await assert.rejects(loadSeason(manifest, season, fetcher), /pendant la lecture/);
+  await assert.rejects(
+    loadSeason(manifest, season, fetcher),
+    /pendant la lecture/,
+  );
   assert.equal(calls, 4, "one restart from the beginning");
 });
 
@@ -108,15 +128,25 @@ test("a stale digest is never retried without v, even when the publication match
   const changed = structuredClone(manifest);
   const stale = "f".repeat(16);
   changed.seasons[0].chunks[0].sourceDigest = stale;
-  assert.deepEqual((await loadSeason(manifest, season, fetcher)).fixtures, [{ id: "ok" }]);
+  assert.deepEqual((await loadSeason(manifest, season, fetcher)).fixtures, [
+    { id: "ok" },
+  ]);
   await assert.rejects(loadSeason(changed, season, fetcher), /HTTP 409/);
   assert.deepEqual(calls, [digest, stale, stale]);
 });
 
 test("only a well-formed versioned manifest can name the publication separately", async () => {
-  for (const publicationVersion of ["", "007", "9223372036854775808", 7, "arbitrary"]) {
+  for (const publicationVersion of [
+    "",
+    "007",
+    "9223372036854775808",
+    7,
+    "arbitrary",
+  ]) {
     await assert.rejects(
-      loadSeason({ ...manifest, publicationVersion }, season, async () => page(publicationVersion, "bad")),
+      loadSeason({ ...manifest, publicationVersion }, season, async () =>
+        page(publicationVersion, "bad"),
+      ),
       /invalide/,
     );
   }
@@ -126,18 +156,25 @@ test("only a well-formed versioned manifest can name the publication separately"
     loadSeason(older, season, async () => page("7", "bad")),
     /invalide/,
   );
-  assert.deepEqual((await loadSeason(older, season, async () => page("legacy", "ok"))).fixtures, [
-    { id: "ok" },
-  ]);
+  assert.deepEqual(
+    (await loadSeason(older, season, async () => page("legacy", "ok")))
+      .fixtures,
+    [{ id: "ok" }],
+  );
 });
 
 test("late readers share their pending page, then only the newest complete publication stays cached", async () => {
   let calls = 0;
   const first = Promise.withResolvers();
-  const fetcher = async () => (++calls === 1 ? first.promise : page("10", "new"));
+  const fetcher = async () =>
+    ++calls === 1 ? first.promise : page("10", "new");
   const order = [];
   const load = async (publicationVersion) => {
-    const result = await loadSeason({ ...manifest, publicationVersion }, season, fetcher);
+    const result = await loadSeason(
+      { ...manifest, publicationVersion },
+      season,
+      fetcher,
+    );
     order.push(publicationVersion);
     return result;
   };
@@ -164,15 +201,25 @@ test("a failed refresh preserves the last completed copy even at the 48-entry bo
   };
   const load = (n, publicationVersion = "7") => {
     const leagueId = "l_" + String(n + 1).padStart(6, "0");
-    const seasons = [{ id: season, chunks: [{ leagueId, sourceDigest: digest }] }];
-    return loadSeason({ ...manifest, seasons, publicationVersion }, season, fetcher);
+    const seasons = [
+      { id: season, chunks: [{ leagueId, sourceDigest: digest }] },
+    ];
+    return loadSeason(
+      { ...manifest, seasons, publicationVersion },
+      season,
+      fetcher,
+    );
   };
   for (let i = 0; i < 48; i++) await load(i);
   await assert.rejects(load(0, "8"), /invalide/);
   await load(0);
   assert.equal(calls, 49, "publication 7 was still available");
   await load(1);
-  assert.equal(calls, 50, "the least recently used unrelated partition was released");
+  assert.equal(
+    calls,
+    50,
+    "the least recently used unrelated partition was released",
+  );
 });
 
 test("a newer publication releases older digests of just its league and season", async () => {
@@ -180,13 +227,26 @@ test("a newer publication releases older digests of just its league and season",
   const calls = [];
   const fetcher = async (path) => {
     const params = new URL(path, "https://api.test").searchParams;
-    const id = [params.get("season"), params.get("league"), params.get("v")].join("/");
+    const id = [
+      params.get("season"),
+      params.get("league"),
+      params.get("v"),
+    ].join("/");
     calls.push(id);
     return page(publication, id);
   };
-  const load = (sourceDigest, publicationVersion, leagueId = league, id = season) => {
+  const load = (
+    sourceDigest,
+    publicationVersion,
+    leagueId = league,
+    id = season,
+  ) => {
     const seasons = [{ id, chunks: [{ leagueId, sourceDigest }] }];
-    return loadSeason({ ...manifest, seasons, publicationVersion }, id, fetcher);
+    return loadSeason(
+      { ...manifest, seasons, publicationVersion },
+      id,
+      fetcher,
+    );
   };
   const other = "a".repeat(16);
   const a = await load(digest, "7");

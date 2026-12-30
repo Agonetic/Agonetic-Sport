@@ -39,7 +39,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
-from . import reviewed_own_goals
+from . import reviewed_own_goals, reviewed_replays
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
@@ -1487,6 +1487,7 @@ def load_events(
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
     observed_goals = defaultdict(list)
+    replays = reviewed_replays.Replays()
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         total_rows += batch.num_rows
@@ -1500,6 +1501,7 @@ def load_events(
             if event is not None:
                 if event[3] == "goal":
                     reviewed_own_goals.observe(observed_goals, omid, cols, i)
+                    replays.goal(omid, cols, i, event[6])
                 by_match[(sid, vmid, omid)].append(event)
 
     selected_entries = list(by_match.items())
@@ -1515,11 +1517,13 @@ def load_events(
             )
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _evs in chunk if (o, m) in live_cur_pairs],
                               "match_events", incoming_goals=observed_goals)
+            sheets = replays.sheets(conn, ((s, m, o) for (s, m, o), _ in chunk if (o, m) in live_cur_pairs),
+                                    kept.own_reviews, lock=True)
             for (sid, vmid, omid), evs in chunk:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
                 evs = _with_kept_halves(evs, kept, vmid)
-                if evs is None:
+                if evs is None or not reviewed_replays.permits(sheets, vmid, evs, kept.facts.get(vmid)):
                     continue
                 touched.add((vmid, sid))
                 for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
@@ -5571,6 +5575,7 @@ def repair_opta_events(
 
             by_match: dict[tuple[int, int, str, int | None], list[tuple]] = defaultdict(list)
             observed_goals = defaultdict(list)
+            replays = reviewed_replays.Replays()
             for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
                 cols = batch.to_pydict()
                 n = batch.num_rows
@@ -5583,6 +5588,7 @@ def repair_opta_events(
                     if event is not None:
                         if event[3] == "goal":
                             reviewed_own_goals.observe(observed_goals, omid, cols, i)
+                            replays.goal(omid, cols, i, event[6])
                         by_match[(sid, vmid, omid, ed_id)].append(event)
 
             wave_keys = sorted(by_match.keys(), key=lambda k: (k[0], k[1], k[2]))
@@ -5606,12 +5612,13 @@ def repair_opta_events(
                     )
 
                 kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
+                sheets = replays.sheets(conn, chunk_keys, kept.own_reviews, lock=False)
                 diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
                     evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
-                    if evs_sorted is None:
+                    if evs_sorted is None or not reviewed_replays.permits(sheets, vmid, evs_sorted, kept.facts.get(vmid)):
                         continue
                     evs_sorted = evs_sorted[:32767]
                     want_sig = [
@@ -5646,6 +5653,7 @@ def repair_opta_events(
                     # new dispute cannot authorise the planned event replacement.
                     reviewed = kept.own_reviews.keys() & set(lock_mids)
                     confirmed = reviewed_own_goals.load(conn, reviewed, current, incoming=observed_goals)
+                    locked_sheets = replays.sheets(conn, _diff, kept.own_reviews, lock=True)
                     live_ok = {
                         (str(r[0]), int(r[1]))
                         for r in conn.execute(
@@ -5683,6 +5691,7 @@ def repair_opta_events(
                     skipped_live = 0
                     for sid, vmid, omid, ed_id, evs_sorted, old_pids in _diff:
                         if ((omid, vmid) not in live_ok
+                                or locked_sheets.get(vmid, ()) != sheets.get(vmid, ())
                                 or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue

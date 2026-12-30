@@ -11,6 +11,7 @@ A reader asks Agonetic's data in their own words: on the site (assistant, a paid
 - No question and no answer is kept by Agonetic: counts alone. The conversation lives in the browser's tab.
 - Left out of every tool: odds, market values, contracts, football-data.co.uk's archives. The MCP server also drops what a licence does not let us redistribute.
 - Off by default: two SSM switches, two site variables, and Neon Auth's OAuth server. Merging changes nothing for visitors.
+- The new pages went over the site's JavaScript budget. Two things copied into a dozen chunks paid for them: a shot's reading left the shot map's texts (`services/shot.js`), and a page knows which leagues have a table without the source's names for them (`services/served-tables.js`).
 
 ## Checks
 Suites of the three parts, a production build of the site with both on, fifty questions read by eye on three models (`eval/`), and the whole sign-in of an application on one machine: a real OAuth server, a real MCP client, free, Plus and Pro accounts (`tests/e2e/accounts/plugin.e2e.mjs`). Nothing has met AWS, Neon's own OAuth server nor a store.

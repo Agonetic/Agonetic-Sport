@@ -12,7 +12,7 @@ import { useAccount } from "../hooks/useAccount.js";
 import { translate } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { signInHref } from "../services/account-links.js";
-import { fetchAssistant, refreshSession } from "../services/account-state.js";
+import { accountApi, refreshSession } from "../services/account-state.js";
 import {
   askAssistant,
   historyOf,
@@ -26,6 +26,12 @@ import AssistantAnswer from "./AssistantAnswer.jsx";
 import s from "./AssistantChat.module.css";
 
 const HERE = "/assistant";
+
+/** The questions the account may still ask ({ level, plan, left }), or null when that could not be read. */
+const fetchAssistant = () =>
+  accountApi()
+    .call("GET", "/assistant")
+    .catch(() => null);
 
 function Arrow() {
   return (

@@ -80,7 +80,10 @@
   .end {
     padding: 40px 0 56px;
   }
-  .page h1:not(:empty) {
-    font-size: 36px;
+  /* Over the phone's 22px page titles (phone-density.css), as the legal pages. */
+  :root .page.page h1:not(:empty) {
+    font-size: 34px;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
   }
 }

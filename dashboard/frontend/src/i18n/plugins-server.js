@@ -72,7 +72,7 @@ const COPY = {
       app: "cette application",
       loading: "Chargement",
       account: "Avec le compte {email}",
-      can: "Elle pourra",
+      can: "L’application pourra",
       data: "Lire les données de football que votre offre ouvre",
       name: "Voir votre nom",
       email: "Voir votre adresse e-mail",

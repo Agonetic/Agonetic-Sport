@@ -133,8 +133,11 @@
   .page {
     padding: 32px 0 48px;
   }
-  .page h1:not(:empty) {
-    font-size: 40px;
+  /* Over the phone's 22px page titles (phone-density.css), as the legal pages. */
+  :root .page.page h1:not(:empty) {
+    font-size: 34px;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
   }
   .app {
     grid-template-columns: 1fr;

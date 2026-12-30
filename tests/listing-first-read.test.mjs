@@ -332,7 +332,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   };
   const services = {};
   for (const name of [
-    "sportscore-standings",
+    "served-tables",
     "uefa-standings",
     "standings-clubs",
     "standings-zones",

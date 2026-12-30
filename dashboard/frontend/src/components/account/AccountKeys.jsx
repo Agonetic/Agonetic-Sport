@@ -8,12 +8,12 @@ import { KEY_NAME_MAX } from "../../../../shared/assistant-plans.js";
 import { PLUGINS } from "../../../../shared/plugins.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useTools } from "../../i18n/tools.js";
-import { createAccountApi } from "../../services/account-sync.js";
+import { accountApi } from "../../services/account-state.js";
 import CopyButton from "../CopyButton.jsx";
 import { Skeleton } from "../UI.jsx";
 
 const NAMES = PLUGINS.flatMap(({ name }) => name ?? []).join(", ");
-const api = createAccountApi();
+const call = (...request) => accountApi().call(...request);
 const QUIET = "account-btn-outline";
 
 function Copy({ text, tl }) {
@@ -52,7 +52,7 @@ export default function AccountKeys() {
   const [leaving, setLeaving] = useState(null);
 
   const read = () =>
-    api.getKeys().then(
+    call("GET", "/keys").then(
       (answer) => {
         setHeld(answer);
         setFailed("");
@@ -145,7 +145,9 @@ export default function AccountKeys() {
             onClick={() => {
               if (leaving !== key.id) return setLeaving(key.id);
               return run(async () => {
-                await api.revokeKey(key.id);
+                await call("POST", "/keys/revoke", {
+                  body: { id: key.id },
+                });
                 setLeaving(null);
                 if (made?.id === key.id) setMade(null);
               });
@@ -161,7 +163,9 @@ export default function AccountKeys() {
           onSubmit={(event) => {
             event.preventDefault();
             run(async () => {
-              setMade(await api.createKey(name.trim()));
+              setMade(
+                await call("POST", "/keys", { body: { name: name.trim() } }),
+              );
               setName("");
             });
           }}

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { hasServedTable } from "../dashboard/frontend/src/services/served-tables.js";
 import { SPORTSCORE_LEAGUES } from "../dashboard/frontend/src/services/sportscore-standings.js";
 import {
   FEATURED_LEAGUE_IDS,
@@ -57,4 +59,12 @@ test("Argentina and Portugal use the current SportScore competition slugs", () =
       l_4QexZg: "portuguese-primeria-liga",
     },
   );
+});
+
+test("a page knows the same leagues as the source, without its names for them", () => {
+  const source = fs.readFileSync(new URL("../dashboard/frontend/src/services/served-tables.js", import.meta.url), "utf8");
+  const ids = /"([^"]{100,})"/.exec(source)[1].split(" ").map((id) => `l_${id}`);
+  assert.deepEqual(ids.sort(), Object.keys(SPORTSCORE_LEAGUES).sort());
+  assert.ok(ids.every(hasServedTable));
+  for (const none of [undefined, null, "", "l_v0000180"]) assert.equal(hasServedTable(none), false, String(none));
 });

@@ -8,6 +8,7 @@ export default function CopyButton({ text, label, done, className }) {
     <button
       type="button"
       className={className}
+      data-no-early-tap=""
       onClick={() =>
         navigator.clipboard?.writeText(text).then(
           () => setCopied(true),

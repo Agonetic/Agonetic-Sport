@@ -3,7 +3,6 @@
  * backend/assistant/README.md), and the conversation, kept in this tab alone. Tests: tests/assistant-page.test.mjs.
  */
 import { CONVERSATION_KEY, forgetConversation } from "./account-hint.js";
-import { AccountApiError } from "./account-sync.js";
 
 /** What the assistant is told again of the conversation, and the most of an old answer it needs. */
 export const TURNS_TOLD = 6;
@@ -44,8 +43,8 @@ export function eventsOf(buffer) {
 
 /**
  * Asks, and gives each event to `on(name, data)`. Resolves with the last one, { name: "done" | "error", data }; an
- * answer that ends without either is an error. A refusal before the answer is thrown (AccountApiError, `details`: the
- * quota's), as is an abort.
+ * answer that ends without either is an error. A refusal before the answer is thrown (`status`, `code`, `retry`,
+ * and the quota's own words in `details`), as is an abort.
  */
 export async function askAssistant(body, { signal, on, fetch: ask = fetch }) {
   const response = await ask("/api/assistant", {
@@ -57,10 +56,13 @@ export async function askAssistant(body, { signal, on, fetch: ask = fetch }) {
     signal,
   });
   if (!response.ok) {
-    const refusal = await response.json().catch(() => null);
-    const error = new AccountApiError(response.status, refusal);
-    error.details = refusal?.error ?? {};
-    throw error;
+    const details = (await response.json().catch(() => null))?.error ?? {};
+    throw Object.assign(new Error(details.message), {
+      status: response.status,
+      code: details.code,
+      retry: details.retry === true,
+      details,
+    });
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

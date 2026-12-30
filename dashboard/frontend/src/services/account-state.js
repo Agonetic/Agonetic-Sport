@@ -201,7 +201,10 @@ function take(answer, accountId) {
   if (Object.keys(patch).length) set(patch);
   return held;
 }
-function readLevel(api = current?.api ?? createAccountApi()) {
+/** The client of the account API: the one that saves, once the account is attached. */
+export const accountApi = () => current?.api ?? createAccountApi();
+
+function readLevel(api = accountApi()) {
   const accountId = state.user?.id;
   if (asking?.accountId === accountId) return asking.answer;
   askedAt = Date.now();
@@ -239,7 +242,7 @@ export async function openWeeklyMatch(match) {
   const accountId = state.user?.id;
   if (!accountId) return { ok: false };
   try {
-    const api = current?.api ?? createAccountApi();
+    const api = accountApi();
     take(await api.openMatch(match), accountId);
     return { ok: true };
   } catch (error) {
@@ -318,7 +321,7 @@ export function backFromPortal() {
 export async function openPayment(order, back, { change, hasTrial } = {}) {
   if (!accountSyncOn()) return { ok: false, code: "PAYMENTS_UNAVAILABLE" };
   try {
-    const api = current?.api ?? createAccountApi();
+    const api = accountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
     // Both the price and the first payment date belong to the approved order.
     // A changed answer, even a new trial after a refusal, needs a fresh review.
@@ -509,24 +512,13 @@ export async function signOut({ force = false } = {}) {
 }
 
 /** « Exporter mes données »: the export's JSON, or a thrown AccountApiError. */
-export const exportAccount = () =>
-  (current?.api ?? createAccountApi()).exportData();
+export const exportAccount = () => accountApi().exportData();
 
 /** Reads the account's live billing & grant status (/api/account/billing; `fresh`: from Stripe), or null when it could not be read. */
 export async function fetchAccountBilling(fresh) {
   if (!accountSyncOn() || state.status !== "signed-in") return null;
   try {
-    return await (current?.api ?? createAccountApi()).getBilling(fresh);
-  } catch {
-    return null;
-  }
-}
-
-/** The questions the account may still ask ({ level, plan, left }), or null when that could not be read. */
-export async function fetchAssistant() {
-  if (!accountSyncOn() || state.status !== "signed-in") return null;
-  try {
-    return await (current?.api ?? createAccountApi()).getAssistant();
+    return await accountApi().getBilling(fresh);
   } catch {
     return null;
   }
@@ -583,7 +575,7 @@ export async function completeOnboarding({
 export async function eraseAccount() {
   const accountId = state.user?.id;
   try {
-    await (current?.api ?? createAccountApi()).erase();
+    await accountApi().erase();
   } catch (error) {
     // Found at Stripe and written on the account just now: the page then shows where to cancel it.
     if (error?.code === "SUBSCRIPTION_ACTIVE") refreshLevel();

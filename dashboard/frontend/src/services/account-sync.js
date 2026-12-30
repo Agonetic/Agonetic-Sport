@@ -161,12 +161,9 @@ export function createAccountApi({
     getPreferences: () => call("GET", "/preferences"),
     putPreferences,
     exportData: () => call("GET", "/export"),
-    /** The questions left to the assistant; the personal keys of the MCP server. */
-    getAssistant: () => call("GET", "/assistant"),
-    getKeys: () => call("GET", "/keys"),
-    createKey: (name) => call("POST", "/keys", { body: { name } }),
-    revokeKey: (id) => call("POST", "/keys/revoke", { body: { id } }),
     erase: () => call("DELETE", ""),
+    /** What one page alone asks for (the assistant's, the keys'): this file is in every page. */
+    call,
   };
 }
 

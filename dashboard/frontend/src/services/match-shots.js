@@ -2,6 +2,8 @@
  * Penalties; the season's record of a match (backend/api/src/match-record.mjs) carries the base's first_half,
  * second_half, extra_time, penalties. Both read the same here. */
 
+import { shotOnTarget, shotPeriod } from "./shot.js";
+
 /** The periods a shot can belong to, in the order of the match, and how the choice names them. */
 export const SHOT_PERIODS = [
   ["FirstHalf", "1re mi-temps"],
@@ -12,41 +14,7 @@ export const SHOT_PERIODS = [
   ["Penalties", "Tirs au but"],
 ];
 export const SHOOTOUT = "Penalties";
-
-/** Some summaries only carry the score and xG. A non-goal alone says nothing about the target. */
-export function shotOnTarget(s) {
-  if (
-    s.isOwnGoal ||
-    s.isBlocked ||
-    s.type === "BlockedShot" ||
-    s.type === "Blocked"
-  )
-    return false;
-  if (s.isGoal) return true;
-  if (typeof s.isOnTarget === "boolean") return s.isOnTarget;
-  if (s.type === "AttemptSaved") return true;
-  if (
-    ["Miss", "miss", "MissedShots", "MissedShot", "Post", "post"].includes(
-      s.type,
-    )
-  )
-    return false;
-  if (Number.isFinite(s.xgot) && s.xgot > 0 && s.xgot <= 1) return true;
-  return null;
-}
-
-const BASE = {
-  first_half: "FirstHalf",
-  second_half: "SecondHalf",
-  extra_time: "ExtraTime",
-  extra_first_half: "ExtraFirstHalf",
-  extra_second_half: "ExtraSecondHalf",
-  penalties: "Penalties",
-};
-
-/** A shot's period in the family's spelling, whichever it came in; null without one. */
-export const shotPeriod = (shot) =>
-  shot?.period ? BASE[shot.period] || shot.period : null;
+export { shotOnTarget, shotPeriod };
 
 /** The choice of periods: « Match » (every period but the shoot-out), then each period with a shot; none without periods. */
 export function shotPeriods(shots) {

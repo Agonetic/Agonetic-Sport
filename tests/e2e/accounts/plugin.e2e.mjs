@@ -121,6 +121,8 @@ const browser = await chromium.launch();
 const failures = [];
 async function visit(lang = "fr-FR") {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: lang, deviceScaleFactor: 2 });
+  // The question on the audience has its own test, and would hide a part of the captures.
+  await context.addInitScript(() => localStorage.setItem("vega.consent.v1", JSON.stringify({ measurement: false, at: new Date().toISOString() })));
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   page.on("pageerror", (error) => failures.push(error.message.slice(0, 300)));
@@ -168,6 +170,10 @@ try {
     const text = await page.locator("main").innerText();
     record(`O3 ${plan}`, "signed in, the person reads who asks, for which account and where they go back", /Connecter Claude/.test(text) && text.includes(email) && /application de cet appareil/.test(text), text);
     if (level === 1) await page.screenshot({ path: path.join(OUT, "autoriser.png") });
+    if (level === 2) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: path.join(OUT, "autoriser-telephone.png") });
+    }
     await allow.click();
     const answer = await back(page);
     record(`O4 ${plan}`, "accepted, they are back in the application with a code", answer.get("code") && answer.get("state") === app.kept.state, [...answer.keys()]);
@@ -223,7 +229,7 @@ try {
   await help.page.getByRole("heading", { level: 1 }).waitFor();
   await help.page.screenshot({ path: path.join(OUT, "plugins.png"), fullPage: true });
   await help.page.setViewportSize({ width: 390, height: 844 });
-  await help.page.screenshot({ path: path.join(OUT, "plugins-telephone.png"), fullPage: true });
+  await help.page.screenshot({ path: path.join(OUT, "plugins-telephone.png") });
   record("O13", "no log line holds a token, an address or an account", !logs.some((line) => /eyJ|example\.test/.test(line) || PEOPLE.some(({ id }) => line.includes(id))), logs.slice(0, 3));
   record("O14", "no page error", failures.length === 0, failures);
 } catch (error) {

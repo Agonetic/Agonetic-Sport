@@ -108,3 +108,15 @@ test("the comparison keeps the same six labels for a keeper and an outfield play
     assert.deepEqual(axes.map(({ label }) => label), labels);
   }
 });
+
+test("the six axes share one read of the position group", () => {
+  const players = Array.from({ length: 730 }, (_, i) => profile("D", i));
+  const cohorts = buildCohorts(players);
+  const groups = cohorts.groups;
+  let reads = 0;
+  cohorts.groups = { get(group) { reads++; return groups.get(group); } };
+  const axes = overviewRadarValues(players[72], cohorts);
+  assert.equal(axes.length, 6);
+  assert.ok(axes.every((axis) => axis.peers === 730 && axis.percentile === 10));
+  assert.equal(reads, 1);
+});

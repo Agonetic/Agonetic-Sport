@@ -4235,7 +4235,8 @@ def _apply_joint_opta_parquet_tx(
                     continue
                 vtid = opta_teams.get(otid) if otid else None
                 vpid = _resolve_pid(op_pid)
-                period = kept_sh.shot(j_mid, ev_id, Row("shot", minute, sec, vtid, vpid, goal=outcome == "goal"))
+                period = kept_sh.shot(j_mid, ev_id, Row("shot", minute, sec, vtid, vpid, goal=outcome == "goal",
+                                                               outcome=outcome, x=x, y=y))
                 if period is None and j_mid not in kept_sh.attested:
                     period = by_order
                 resolved_shots.append((
@@ -11457,7 +11458,8 @@ def _replay_opta_match_facts_from_parquets(
                                     }
                                     kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots")
                                     halves_sh = kept_sh.shots(mid_i, [
-                                        (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal")) for sr in ins_sh])
+                                        (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal",
+                                                    outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
                                     if by_order and mid_i not in kept_sh.attested:
                                         halves_sh = [known or by_order.get(sr[4]) for sr, known in zip(ins_sh, halves_sh)]
                                     _replace_matches(

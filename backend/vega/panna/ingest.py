@@ -40,6 +40,7 @@ from .catalog import (
 )
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
+from .shot_evidence import shot_outcome as _map_shot_outcome
 from .reconcile import (
     _in_transaction,
     _name_keys,
@@ -1587,18 +1588,6 @@ def load_events(
     return total_rows, written
 
 
-def _map_shot_outcome(is_goal: bool, type_id: int | None) -> str | None:
-    if is_goal or type_id == 16:
-        return "goal"
-    if type_id == 14:
-        return "post"
-    if type_id == 15:
-        return "saved"
-    if type_id == 13:
-        return "miss"
-    return None
-
-
 _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
 
 
@@ -1992,7 +1981,8 @@ def load_shot_events(
             }
 
             incoming = {
-                m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal")) for s in shots]
+                m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal",
+                                    outcome=s[14], x=s[7], y=s[8])) for s in shots]
                 for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
@@ -4049,7 +4039,7 @@ def load_match_actions(
         if halves is not None:
             for r in rows:
                 if r[10] in ACTIONS:
-                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11])
+                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6])
 
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(kept_matches):

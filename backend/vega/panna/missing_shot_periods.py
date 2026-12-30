@@ -1,18 +1,15 @@
 """Fill missing Opta shot periods from the same match's actions or a reviewed historical report."""
 
 from collections import Counter, defaultdict
-from functools import cache
-import json
-from pathlib import Path
 from typing import NamedTuple
 
 import psycopg
 
-from .catalog import normalize_opta_shot_coords
-from .halves import PERIODS, _by_season
+from .halves import _by_season
+from .shot_evidence import reviewed_period, supported_period
 from .ingest import (
     _SHOTS_AGG_PENDING_TAG, _bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
-    _lock_and_verify_current_opta_matches, _map_shot_outcome,
+    _lock_and_verify_current_opta_matches,
 )
 from .native_identity import _identity_holds
 from .reconcile import _can_delete_agg, _run_tx_with_retry
@@ -23,7 +20,7 @@ _MAX_SHOTS = 1000
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s AND period IS NULL"""
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome::text, x, y, period
                FROM core.shots WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, shot_no"""
-ACTIONS_SQL = """SELECT match_id, event_id::text, team_id, player_id, minute, type_code, period_code, x, y
+ACTIONS_SQL = """SELECT match_id, event_id::text, team_id, player_id, minute, type_code, period_code, x, y, second
                  FROM core.match_actions WHERE season_id = %s AND match_id = ANY(%s)
                    AND event_id::text = ANY(%s)"""
 _OWNERS = """SELECT m.id, p.provider_key, m.home_team_id, m.away_team_id, m.match_date, m.home_score, m.away_score
@@ -50,50 +47,6 @@ class _Shot(NamedTuple):
     y: float | None
     action: tuple | None
     period: str
-
-
-@cache
-def _reviews():
-    path = Path(__file__).parents[1] / "sources" / "data" / "reviewed_shot_periods.json"
-    reviews = {}
-    for record in json.loads(path.read_text())["matches"]:
-        for shot in record["shots"]:
-            key = record["match"], shot["event"]
-            if (key in reviews or not record["source"] or shot["period"] not in ("first_half", "second_half")
-                    or shot["side"] not in ("home", "away") or shot["outcome"] not in ("saved", "miss", "post")):
-                raise ValueError("Invalid or duplicate historical shot review")
-            reviews[key] = (record["date"], tuple(record["score"]), shot)
-    return reviews
-
-
-def _reviewed_period(fixture, key, team, player, minute, outcome, x, y):
-    owner, home, away, day, h, a = fixture
-    review = _reviews().get((owner, key))
-    if review is None or None in (player, day, h, a, x, y):
-        return None
-    date, score, shot = review
-    if (day.isoformat() == date and (h, a) == score and team == (home if shot["side"] == "home" else away)
-            and minute == shot["minute"] and outcome == shot["outcome"]
-            and abs(x - shot["x"]) <= 0.00011 and abs(y - shot["y"]) <= 0.00011):
-        return shot["period"]
-    return None
-
-
-def _supported_period(action, team, player, minute, outcome, x, y):
-    side, taker, clock, kind, code, ax, ay = action
-    if (kind not in (13, 14, 15, 16) or side != team or taker is None or clock is None or clock != minute
-            or _map_shot_outcome(False, kind) != outcome):
-        return None
-    if player is not None:
-        return PERIODS.get(code) if taker == player else None
-    # When the shot lacks a player link, require the same precise location in both feeds.
-    # Keep goals and shoot-outs out of this fallback. Never infer or write a player.
-    if kind == 16 or code == 5:
-        return None
-    mx, my, _, _ = normalize_opta_shot_coords(ax, ay, None, None)
-    if (None not in (x, y, mx, my) and abs(mx - x) <= 0.00011 and abs(my - y) <= 0.00011):
-        return PERIODS.get(code)
-    return None
 
 
 def _scope(conn, provider_key):
@@ -135,9 +88,9 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
                     continue
                 if (mid, key) not in raw:
                     # A duplicate, a different type, or a contradiction is never missing evidence.
-                    period = _reviewed_period(owners[mid], key, team, player, minute, outcome, x, y)
+                    period = reviewed_period(owners[mid], key, team, player, minute, outcome, x, y)
                 elif action is not None:
-                    period = _supported_period(action, team, player, minute, outcome, x, y)
+                    period = supported_period(action, team, player, minute, outcome, x, y)
                 else:
                     continue
                 if period is not None:

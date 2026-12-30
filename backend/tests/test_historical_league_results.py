@@ -162,6 +162,38 @@ class LeagueSheets(unittest.TestCase):
         self.x("UPDATE core.competition_seasons SET is_current=true WHERE id=%s", (self.ed,))
         self.refused()
 
+    def test_missing_current_flags_require_a_completed_game_in_a_later_regular_edition(self):
+        self.x("UPDATE core.competition_seasons SET is_current=NULL WHERE id=%s", (self.ed,))
+        self.refused()
+        following = Store(self.db).season(f"{self.year+1}/{self.year+2}")
+        later = self.x("""INSERT INTO core.competition_seasons(competition_id,season_id)
+                          VALUES (%s,%s) RETURNING id""", (self.cid, following)).fetchone()[0]
+        self.refused()
+        self.x("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,status,source)
+                  VALUES (%s,%s,%s,%s,%s,'not_started','opta')""",
+               (later, following, date(following, 8, 1), self.teams["B"], self.teams["C"]))
+        self.refused()
+        self.x("UPDATE core.matches SET status='finished' WHERE competition_season_id=%s", (later,))
+        self.refused()
+        self.x("""UPDATE core.matches SET home_score=1,away_score=1,match_date=CURRENT_DATE+1
+                  WHERE competition_season_id=%s""", (later,))
+        self.refused()
+        self.x("UPDATE core.matches SET match_date=%s WHERE competition_season_id=%s", (date(following, 8, 1), later))
+        self.x("UPDATE core.competition_seasons SET cup_key=%s WHERE id=%s", (f"open-cups:test:{following}", later))
+        self.refused()
+        self.x("UPDATE core.competition_seasons SET cup_key=NULL,archive_key='archive' WHERE id=%s", (later,))
+        self.refused()
+        self.x("UPDATE core.competition_seasons SET archive_key=NULL WHERE id=%s", (later,))
+        self.x("UPDATE core.competition_seasons SET is_current=true WHERE id=%s", (self.ed,))
+        self.refused()
+        self.x("UPDATE core.competition_seasons SET is_current=NULL WHERE id=%s", (self.ed,))
+        before = self.state()
+        self.assertEqual(self.command("--dry-run")["matches"], 5)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.command("--at-most", "5")["updated"], 5)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertIsNone(self.x("SELECT is_current FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()[0])
+
     def test_redirected_team_with_old_registration_is_not_a_second_club(self):
         self.x("UPDATE core.teams SET merged_into=%s WHERE id=%s", (self.teams["D"], self.teams["C"]))
         self.refused()
@@ -192,6 +224,33 @@ class LeagueSheets(unittest.TestCase):
         self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
                   VALUES ('team','pitchapi','t_hold','unconfirmed','{}','duplicate')""")
         self.refused()
+
+    def test_another_claim_does_not_reassign_the_clubs_own_confirmed_key(self):
+        club = self.teams["C"]
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason,status)
+                  VALUES ('team','pitchapi','other','unconfirmed',%s,'duplicate','pending')""", ([club],))
+        self.refused()
+        self.x("""INSERT INTO ops.identity_baseline_keys(entity_type,provider,provider_key,entity_id,is_current,withheld,redirected)
+                  VALUES ('team','opta','C',%s,true,true,false)""", (club,))
+        self.assertEqual(self.command("--dry-run")["matches"], 5)
+        # A proposed club for another key is not its owner. An actual disputed alias,
+        # even a retired one on a different provider, still blocks this club.
+        self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                  VALUES ('team','pitchapi','t_other',%s,false)""", (club,))
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                  VALUES ('team','pitchapi','t_other','other','{}','duplicate')""")
+        self.refused()
+        self.x("DELETE FROM ops.identity_review WHERE provider_key='t_other'")
+        self.x("UPDATE ops.identity_review SET provider='opta',provider_key='C' WHERE entity_type='team' AND provider_key='other'")
+        self.refused()
+        self.x("UPDATE ops.identity_review SET provider_key='other' WHERE entity_type='team' AND provider_key='C'")
+        self.x("UPDATE ops.identity_baseline_keys SET entity_id=%s WHERE provider_key='C'", (self.teams["A"],))
+        self.refused()
+        self.x("UPDATE ops.identity_baseline_keys SET entity_id=%s WHERE provider_key='C'", (club,))
+        old = self.x("SELECT xmin::text,* FROM ops.identity_review").fetchall()
+        self.assertEqual(self.command("--at-most", "5")["updated"], 5)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.x("SELECT xmin::text,* FROM ops.identity_review").fetchall(), old)
 
     def test_old_sheet_key_cannot_be_reused(self):
         self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)

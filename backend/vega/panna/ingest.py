@@ -2970,7 +2970,8 @@ def load_player_stats(
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "player_stats", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
-    team_map = _opta_team_map(conn)
+    aliases = {}
+    team_map = _opta_team_map(conn, aliases=aliases)
     extra_db_cols = set(_table_columns(conn, "core", "opta_player_match_extra")) - {
         "season_id", "match_id", "team_id", "player_id", "updated_at",
     }
@@ -3052,8 +3053,9 @@ def load_player_stats(
             continue
 
         def _write_pms_batch(elig=eligible_idx, cols_=cols):
+            sides = {}
             live_pairs = _lock_and_verify_current_opta_matches(
-                conn, {(omid, vmid) for _i, omid, vmid, _s, _t, _p in elig},
+                conn, {(omid, vmid) for _i, omid, vmid, _s, _t, _p in elig}, sides=sides, aliases=aliases,
             )
             live_sm = sorted({(sid, vmid) for _i, omid, vmid, sid, _t, _p in elig if (omid, vmid) in live_pairs})
             lp_pos_map: dict[tuple[int, int, int], int] = {}
@@ -3081,6 +3083,11 @@ def load_player_stats(
             for i, omid, vmid, sid, vtid, opid in elig:
                 if (omid, vmid) not in live_pairs:
                     continue
+                # Player and team figures, including the formation, must join
+                # the same historical team as the fixture and its lineup.
+                slot = sides.get((vmid, vtid))
+                if slot is not None:
+                    vtid = slot[1]
                 vpid = pmap.get(opid)
                 if not vpid:
                     continue

@@ -28,6 +28,7 @@ export class FootballDataClient {
     this.fixtureIndex = new Map();
     this.payloads = new Map();
     this.payloadKeys = new Map();
+    this.actionKeys = new Set();
     this.endpointReads = createResourceCache();
   }
   async request(path, { signal } = {}) {
@@ -212,7 +213,7 @@ export class FootballDataClient {
       return this.payloads.get(key);
     // Different widgets can need the same family. Only the last reader leaving
     // may cancel shared work.
-    return this.endpointReads.read(
+    const result = await this.endpointReads.read(
       responseKey,
       async ({ signal: sharedSignal }) => {
         const previous = this.payloads.get(key);
@@ -245,7 +246,10 @@ export class FootballDataClient {
           sharedSignal.throwIfAborted();
           // The requesting client must receive its own payload entry even
           // when another route/client populated the shared response cache.
-          if (this.payloads.get(key) === pending) this.payloads.set(key, entry);
+          if (this.payloads.get(key) === pending) {
+            this.payloads.set(key, entry);
+            if (section === "advanced/actions") this.actionKeys.add(key);
+          }
           this.redraw();
           return entry;
         } catch (error) {
@@ -263,6 +267,19 @@ export class FootballDataClient {
       },
       { signal, age: 0 },
     );
+    // Action sheets can hold thousands of rows. Once the bounded read cache
+    // drops one, this map cannot serve it on a return visit. Keep pending
+    // reads and errors: cancellation, retries and the final whistle use them.
+    for (const actionKey of this.actionKeys) {
+      if (this.endpointReads.peek(this.payloadKeys.get(actionKey))) continue;
+      const previous = this.payloads.get(actionKey);
+      if (previous?.loading) continue;
+      this.actionKeys.delete(actionKey);
+      if (previous?.error) continue;
+      this.payloads.delete(actionKey);
+      this.payloadKeys.delete(actionKey);
+    }
+    return result;
   }
   normalizedRemote(match) {
     return {

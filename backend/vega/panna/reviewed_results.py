@@ -67,7 +67,11 @@ _LINKS = """
     WHERE o.entity_type='match' AND o.provider='opta' AND o.is_current"""
 _ANCHORS = """o.provider_key,m.id,m.season_id,m.match_date,h.provider_key,a.provider_key,
               cs.archive_key,cs.cup_key,m.archive_key,comp.provider_key"""
-_KEEP = "SELECT " + _ANCHORS + _LINKS + " AND o.entity_id=ANY(%s) AND m.computed_shootout IS NULL"
+_PUBLISHED = _LINKS + """ AND o.entity_id=ANY(%s) AND m.computed_shootout IS NULL
+                           AND m.status='finished' AND m.source='opta'"""
+_KEEP = "SELECT " + _ANCHORS + _PUBLISHED
+_APPLIED = "SELECT " + _ANCHORS + """,m.home_score,m.away_score,m.home_score_90,m.away_score_90,
+    m.home_score_et,m.away_score_et,m.home_penalty_score,m.away_penalty_score""" + _PUBLISHED
 _LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.away_team_id,
     m.status::text,m.source::text,m.revision,m.computed_shootout,
     m.home_score,m.away_score,m.home_score_90,m.away_score_90,m.home_score_et,m.away_score_et,
@@ -97,6 +101,15 @@ def protected(conn, stored):
     book = reports()
     return {row[1] for row in conn.execute(_KEEP, (sorted(stored),))
             if _same(r := book.get(row[0]), row) and r["result"] == stored[row[1]]}
+
+
+def applied(conn, mids):
+    """Return only exact current reviewed fixtures. The result alone is never a match."""
+    if not mids:
+        return set()
+    book = reports()
+    return {row[1] for row in conn.execute(_APPLIED, (sorted(mids),))
+            if _same(r := book.get(row[0]), row) and r["result"] == tuple(zip(row[10::2], row[11::2]))}
 
 
 class Change(NamedTuple):
@@ -156,7 +169,7 @@ def _plan(conn, book, lock):
     return sorted(changes), held, len(book) - len(counts)
 
 
-def _permitted_credits(conn, sid, seats):
+def permitted_credits(conn, sid, seats):
     """Reject disputed scorers, missing ownership or proof from a different provider."""
     credits = {mid: [old.player for old, new in match.changes
                      if old.team != new.team or bool(old.own) != bool(new.own)]
@@ -212,7 +225,7 @@ def _event_plan(conn, changes, *, lock):
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
                                               extra=extra != _NONE, shoot_out=penalties != _NONE)
         seats = halves.seat_events(conn, sid, mids, facts=facts, appended=False, dry_run=True, reviewed_phases=True)
-        permitted = _permitted_credits(conn, sid, seats)
+        permitted = permitted_credits(conn, sid, seats)
         for mid, match in sorted(seats.items()):
             if not match.changes:
                 continue

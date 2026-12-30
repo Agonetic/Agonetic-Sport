@@ -2916,6 +2916,12 @@ def reconcile_matches(
 
     rescheduled_watch_updates: list[tuple[date, int]] = []
 
+    # A verified match may come back with either its 90-minute or its full score.
+    # Inferred results must still yield to a corrected file (PN-153).
+    from . import reviewed_results
+    result_keys = reviewed_results.reports().keys() & linked.keys()
+    confirmed_results = reviewed_results.applied(conn, [linked[key][0] for key in result_keys])
+
     def summary_metadata(mid, row, preserve_source):
         coverage_pairs.add((row[11], mid))
         if not preserve_source:
@@ -3012,7 +3018,9 @@ def reconcile_matches(
                 elif cur[0] == eff_status == "finished" and None not in (eff_hs, eff_as):
                     if (vega_mid not in pitch_mids and None not in (cur_h90, cur_a90)
                             and (None not in (cur_het, cur_aet) or None not in (cur_hpen, cur_apen))):
-                        preserve_aet_score = (cur_h90, cur_a90) == (eff_hs, eff_as)
+                        preserve_aet_score = (cur_h90, cur_a90) == (eff_hs, eff_as) or (
+                            vega_mid in confirmed_results and opta_mid in result_keys and new_day == cur[1]
+                            and ed_id == cur[10] and cur[2:4] == (eff_hs, eff_as))
                         corrected = not preserve_aet_score
                     elif not preserve_aet_score and (eff_hs, eff_as) != cur[2:4]:
                         # The strict test for joining two independent records

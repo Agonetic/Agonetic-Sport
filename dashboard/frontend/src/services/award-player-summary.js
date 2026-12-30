@@ -1,5 +1,8 @@
+import { overAll } from "../../../shared/named-figures.js";
+
 // Season totals are distinct from award points. Every per-90 uses only
-// the minutes for which that particular metric was actually observed.
+// the minutes for which that particular metric was actually observed: all
+// of them for a goal or an assist, which the source names in every match.
 export function awardPlayerSummary(appearances, playerId, season, before) {
   const games = new Map();
   for (const a of appearances) {
@@ -26,15 +29,14 @@ export function awardPlayerSummary(appearances, playerId, season, before) {
       .sort((a, b) => a.date.localeCompare(b.date))
       .slice(-5),
     metric(key) {
-      let minutes = 0,
-        total = 0;
-      for (const game of played) {
-        if (game.statsReliable === false || !Number.isFinite(game[key]))
-          continue;
-        minutes += game.minutes;
-        total += game[key];
-      }
-      return minutes ? { total, minutes, rate: (90 * total) / minutes } : null;
+      const reliable = played.filter((game) => game.statsReliable !== false),
+        known = reliable.filter((game) => Number.isFinite(game[key]));
+      if (!known.length) return null;
+      const total = known.reduce((n, game) => n + game[key], 0),
+        sum = (games) => games.reduce((n, game) => n + game.minutes, 0),
+        all = { matches: reliable.length, minutes: sum(reliable) },
+        minutes = overAll(key, all) ? all.minutes : sum(known);
+      return { total, minutes, rate: (90 * total) / minutes };
     },
   };
 }

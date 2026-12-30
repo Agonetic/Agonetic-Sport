@@ -38,7 +38,7 @@ Toutes les phrases portent sur le même joueur et la même cohorte que le reste 
 
 > Production : *a* but et *b* passe décisive par 90 min, note moyenne *n* sur 10.
 
-- **Buts et passes décisives par 90** : `90 × total ÷ minutes des matchs où la mesure est renseignée` (`seasonMetric`, [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L334)), deux décimales. Pas de centile ici, donc pas de règle de couverture complète ni de seuil de minutes.
+- **Buts et passes décisives par 90** : `90 × total ÷ minutes jouées` (`seasonMetric`, [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L339)), deux décimales. Pas de centile ici, donc ni règle de couverture ni seuil de minutes.
 - **Note moyenne** : la note Agonetic du z moyen des matchs de 20 minutes ou plus, pondéré par leurs minutes, la même partout sur le site (voir [Note du match](../08-modeles-agonetic/04-note-du-match.md) et [Agrégation](01-agregation-saison.md#note-saison)) ; la moyenne simple des notes du fournisseur a été retirée le 15 novembre 2026. Le morceau disparaît si aucun match n'est noté.
 - **Matchs lus** : les matchs terminés seulement ; un match annulé, en cours ou à venir n'entre ni dans les taux, ni dans la note (17 novembre 2026, étape 5).
 - **Absent** : si ni les buts ni les passes décisives ne sont renseignés sur aucun match.

@@ -40,6 +40,10 @@ EXCLUDED = frozenset({
     "penalties_conceded", "penalties_saved", "shootout_penalties_saved", "errors_led_to_goal", "errors_led_to_shot",
     "fantasy_points",
 })
+# In a match it does not follow, the source gives a goal to its scorer, an assist to its passer, and nothing to the others:
+# over all his minutes, as on the site (dashboard/shared/named-figures.js).
+NAMED = frozenset({"goals", "assists"})
+LONGEST_MATCH = 120  # minutes; where the source gives more on average, those of the matches that gave the number
 # A competition the source names as a women's one: its players are compared among themselves.
 WOMEN = r"\mwomen"
 
@@ -306,7 +310,7 @@ def refresh(conn, season):
     columns = ", ".join(f"sum(s.{key}_sum), sum(s.{key}_min)" for key in keys)
     rows = conn.execute(
         f"""SELECT s.player_id, sum(s.minutes)::integer, bool_and(c.name ~* %(women)s),
-              coalesce(bool_or(p.position = 'goalkeeper'), false) AS is_gk, {columns}
+              coalesce(bool_or(p.position = 'goalkeeper'), false) AS is_gk, {columns}, sum(s.appearances)::integer
             FROM agg.player_season_stats s
             JOIN core.competition_seasons cs ON cs.id = s.competition_season_id
             JOIN core.competitions c ON c.id = cs.competition_id
@@ -314,7 +318,8 @@ def refresh(conn, season):
             WHERE s.season_id = %(season)s GROUP BY s.player_id HAVING sum(s.minutes) >= %(minutes)s ORDER BY s.player_id""",
         {"season": season, "minutes": MIN_MINUTES, "women": WOMEN},
     ).fetchall()
-    matrix = [[per90(row[4 + 2 * i], row[5 + 2 * i]) for i in range(len(keys))] for row in rows]
+    matrix = [[per90(row[4 + 2 * i], row[1] if key in NAMED and row[1] <= LONGEST_MATCH * row[-1] else row[5 + 2 * i])
+               for i, key in enumerate(keys)] for row in rows]
     raw_sub = [(bool(row[2]), "goalkeeper" if row[3] else "outfield") for row in rows]
     counts = {}
     for key in raw_sub:

@@ -9,6 +9,8 @@ Une mesure que le fournisseur ne donne pas reste `null`. Elle n'est remplacée p
 
 Conséquence : pour un joueur de 10 matchs dont le xG n'est renseigné que sur 8, le xG total est la somme des 8, le « par 90 » divise par les minutes de ces 8 matchs, et le joueur n'est pas classé sur cette mesure au niveau saison (couverture incomplète, voir [Centiles et cohortes](../05-joueurs/02-centiles-et-cohortes.md)).
 
+Exception : les buts et les passes décisives se divisent par tout ce qu'il a joué, car la source nomme leurs auteurs dans chaque match, même quand elle n'y mesure rien d'autre (voir [Agrégation](../05-joueurs/01-agregation-saison.md#trois-bases-daffichage)).
+
 ## Zéros suspects (règle de l'ancien backend)
 
 Certains matchs arrivaient avec des tirs et des passes tous à zéro alors que le match avait eu lieu. L'ancien backend, supprimé le 10 novembre 2026, déclarait un match suspect quand les trois conditions étaient réunies ; le collecteur actuel n'a pas repris cette règle :

@@ -1,5 +1,6 @@
 // What a player's figure is worth once the luck of a few matches is set aside. Method, limits
 // and failure modes: docs/FAILURE_MODES_RELIABILITY.md.
+import { overAll } from "../../../shared/named-figures.js";
 
 /**
  * By measure and role (defenders, midfielders, forwards): the average, the spread between
@@ -143,20 +144,29 @@ export function exposure(key, row) {
   return finite(row.minutes) && row.minutes > 0 ? row.minutes / 90 : 0;
 }
 
-/** A player's total and the play behind it, over the matches that know the measure. */
-export function sampleOf(key, rows) {
-  const source = RATES[key]?.[0] ?? key,
-    sample = { sum: 0, exposure: 0, matches: 0 };
-  for (const row of rows) {
-    const play = exposure(key, row);
-    if (!play || !(RATES[key] ? finite(row[source]) : known(key, row)))
-      continue;
-    sample.sum += row[source] || 0;
-    sample.exposure += play;
-    sample.matches++;
-  }
-  return sample;
+/** The matches that know the measure. A goal or an assist: every match he played, once one of them gave him a number. */
+function matchesOf(key, rows) {
+  const source = RATES[key]?.[0],
+    played = rows.filter((row) => exposure(key, row)),
+    given = played.filter((row) =>
+      source ? finite(row[source]) : known(key, row),
+    ),
+    minutes = played.reduce((sum, row) => sum + row.minutes, 0);
+  return given.length && overAll(key, { matches: played.length, minutes })
+    ? played
+    : given;
 }
+/** The total of these matches and the play behind it. */
+function addUp(key, rows) {
+  const source = RATES[key]?.[0] ?? key;
+  return {
+    sum: rows.reduce((sum, row) => sum + (row[source] || 0), 0),
+    exposure: rows.reduce((sum, row) => sum + exposure(key, row), 0),
+    matches: rows.length,
+  };
+}
+/** A player's total and the play behind it, over the matches that know the measure. */
+export const sampleOf = (key, rows) => addUp(key, matchesOf(key, rows));
 
 /** erf, to 1.5e-7 (Abramowitz and Stegun 7.1.26). */
 function normal(z) {
@@ -206,12 +216,11 @@ export function belief(key, role, { sum, exposure: seen }, before) {
 export function path(key, role, rows, before) {
   const steps = [],
     seen = [];
-  for (const row of [...rows].sort((a, b) =>
+  for (const row of matchesOf(key, rows).sort((a, b) =>
     String(a.date).localeCompare(String(b.date)),
   )) {
-    if (!sampleOf(key, [row]).matches) continue;
     seen.push(row);
-    const sample = sampleOf(key, seen);
+    const sample = addUp(key, seen);
     steps.push({
       row,
       play: sample.exposure,
@@ -255,8 +264,9 @@ export function atLeastNext({ value, sd }, matches) {
   return out;
 }
 
-/** The same from a season's totals, as the player lists hold them: { sum, minutes } by measure. */
-export function sampleOfTotals(key, stats) {
+/** The same from a season's totals, as the player lists hold them: { sum, minutes } by measure.
+ * `played`: all his matches and minutes, which are those behind a goal or an assist. */
+export function sampleOfTotals(key, stats, played = {}) {
   const rate = RATES[key],
     total = stats?.[rate?.[0] ?? key];
   if (!finite(total?.sum) || !(total.minutes > 0))
@@ -269,7 +279,9 @@ export function sampleOfTotals(key, stats) {
     );
   return {
     sum: total.sum,
-    exposure: rate ? tried : total.minutes / 90,
+    exposure: rate
+      ? tried
+      : (overAll(key, played) ? played : total).minutes / 90,
     matches: total.count || 0,
   };
 }

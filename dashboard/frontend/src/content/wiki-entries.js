@@ -1703,7 +1703,7 @@ export const WIKI_ENTRIES = Object.freeze([
       summary:
         "Ramène une statistique à l’équivalent d’un match complet (`statistique × 90 / minutes jouées`) afin de comparer équitablement titulaires réguliers et remplaçants.",
       howToRead:
-        "Chez Agonetic, le dénominateur ne prend que les minutes des matchs où cette statistique a été réellement mesurée, sans diluer par les matchs non couverts.",
+        "Chez Agonetic, le dénominateur ne prend que les minutes des matchs où cette statistique a été réellement mesurée, sans diluer par les matchs non couverts. Les buts et les passes décisives font exception : connus même sans couverture du match, ils se divisent par toutes les minutes jouées.",
       where: "Annuaire joueurs · Fiche joueur · Comparateur",
     },
     en: {
@@ -1711,7 +1711,7 @@ export const WIKI_ENTRIES = Object.freeze([
       summary:
         "Scales a statistic to a full 90-minute match (`stat × 90 / minutes played`) so regular starters and rotation players can be compared fairly.",
       howToRead:
-        "Agonetic divides only by minutes from matches where that statistic was actually observed, never diluting by uncovered fixtures.",
+        "Agonetic divides only by minutes from matches where that statistic was actually observed, never diluting by uncovered fixtures. Goals and assists are the exception: known even from an uncovered fixture, they are divided by every minute played.",
       where: "Players directory · Player profile · Comparison",
     },
   },

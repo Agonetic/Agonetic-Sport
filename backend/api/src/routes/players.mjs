@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { namedPlayers } from "../full-names.mjs";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
+import { isNamed, LONGEST_MATCH } from "../../../../dashboard/shared/named-figures.js";
 import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import {
   EDITIONS_SQL,
@@ -374,11 +375,13 @@ function playerSelection(filters, values, nameSort) {
           ? `90.0*a."finishing_sum"/nullif(a."finishing_minutes",0)`
           : `a."finishing_sum"/nullif(a."finishing_count",0)`;
     if (Object.hasOwn(ratioDefinitions, key)) return `100.0*a."${key}_numerator"/nullif(a."${key}_denominator",0)`;
+    // A goal or an assist is over all he has played, any other figure over the matches that gave it (overAll, named-figures.js).
+    const over = (all, given) => (isNamed(key) ? `CASE WHEN a.total_minutes<=${LONGEST_MATCH}*a.matches THEN ${all} ELSE ${given} END` : given);
     return filters.basis === "total"
       ? `a."${key}_sum"`
       : filters.basis === "per90"
-        ? `90.0*a."${key}_sum"/nullif(a."${key}_minutes",0)`
-        : `a."${key}_sum"/nullif(a."${key}_count",0)`;
+        ? `90.0*a."${key}_sum"/nullif(${over("a.total_minutes", `a."${key}_minutes"`)},0)`
+        : `a."${key}_sum"/nullif(${over("a.matches", `a."${key}_count"`)},0)`;
   };
   // Eligibility and ordering aggregate only the metrics they need; the page's
   // players get their complete profile after LIMIT, from the same played rows.
@@ -470,10 +473,10 @@ function playerSelection(filters, values, nameSort) {
     earlyRatios,
     sourceMetrics,
     earlyProfile,
-    // The page's averages on the asked basis: a profile carries the sums, not them.
+    // The page's averages on the asked basis: a profile carries the sums, not them. What he has played is on the page's row.
     averages: filters.profiles
       ? ""
-      : `\n CROSS JOIN LATERAL (SELECT ${averageMetrics},${metricValue("finishingDelta")} AS "finishingDelta") v`,
+      : `\n CROSS JOIN LATERAL (SELECT ${averageMetrics.replace(/\ba\.(matches|total_minutes)\b/g, "p.$1")},${metricValue("finishingDelta")} AS "finishingDelta") v`,
     thresholds: thresholds.join(" AND "),
     // Those of them that a player's sums alone decide, said of the sums (`a`): whoever fails them needs no name.
     sumThresholds: [...graded, ...(ranking && filters.ranking !== "score" ? [ranking.eligible] : [])].map((threshold) => threshold.replaceAll("d.", "a.")),
@@ -1573,7 +1576,7 @@ export function playerProfileRecord(parts) {
 // a selection being read during a Deploy.
 // The one exception: figures that a plan opens left the answer anyone reads (coreRecord), so an older copy is no longer right.
 const PROFILE_SHAPE = "profile-4"; // 2: fouls, fouls suffered and balls lost (116); 3: the finishing gap's own support (128); 4: coreRecord
-const DIR_SHAPE = "players-dir-5"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord
+const DIR_SHAPE = "players-dir-7"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord; 7: goals and assists over all he has played
 const DAY = 86_400_000;
 
 // A daily power run can change grades without changing edition versions or

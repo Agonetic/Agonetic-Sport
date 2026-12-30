@@ -91,6 +91,8 @@ Il décrit le code tel qu'il est mis à jour après l'audit complet des calculs 
 3. **Un taux est un rapport de sommes, pas une moyenne de taux** : précision des passes = 100 × Σ passes réussies / Σ passes tentées sur les mêmes matchs. De même, un **écart** (buts − xG, points − xPts, xG pour − xG contre) se lit sur les matchs où ses deux termes sont connus (audit du 16 novembre 2026).
 4. **Seuls les matchs terminés comptent** dans une saison, et un match se lit avec ce qu'il a vraiment mesuré : un nombre absent, `NaN` ou infini n'est jamais une observation.
 
+Une exception à la première : les buts et les passes décisives d'un joueur, que la source nomme même dans un match qu'elle ne suit pas, se divisent par toutes ses minutes et tous ses matchs ([Agrégation](05-joueurs/01-agregation-saison.md#trois-bases-daffichage)).
+
 ## Fichiers de code principaux
 
 | Domaine | Fichier |

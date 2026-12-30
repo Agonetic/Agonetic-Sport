@@ -13,6 +13,84 @@ from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, s
 
 
 class ReportedShotNames(OptaFilesCase):
+    def replay(self, mid, path, *, preview=False):
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+        return _replay_opta_match_facts_from_parquets(
+            self.db, [(2026, mid, "final")], replay_actions=False, replay_events=False, replay_shots=True,
+            allow_remote=False, opta_shot_events_path=path, dry_run=preview)
+
+    def test_replaying_a_disputed_player_keeps_an_unlinked_attempt_unlinked(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 811, 98, 1, H, "h1", MISS, "A. McEneff"),
+                ("final", 812, 99, 2, H, "h2", MISS, "Unrelated")]
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('player','opta','h1','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["h1"],))
+        self.db.execute("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        from vega.panna.ingest import load_shot_events
+        path = self.file(rows)
+        load_shot_events(self.db, path)
+        self.assertEqual(self.labels(mid)[0][1:], (None, "A. McEneff", None, "A. McEneff"))
+        self.db.execute("RESET vega.native_identity_batch")
+        before = self.snapshot()
+        simulated = self.replay(mid, path, preview=True)
+        self.assertEqual(self.snapshot(), before)
+        self.replay(mid, path)
+        self.assertEqual(simulated["simulated_shots_by_sm"][2026, mid], {self.player["h2"]})
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.labels(mid)[0][1:], (None, "A. McEneff", None, "A. McEneff"))
+
+    def test_correcting_only_a_reported_name_does_not_replace_other_shots_or_recompute_stats(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 61, 88, 12, H, "outside", MISS, "Original"),
+                ("final", 62, 89, 49, A, "a1", MISS, "Linked")]
+        self.load(rows)
+        for replay, name in [(False, "Revised"), (True, "Final")]:
+            with self.subTest(replay=replay):
+                rows[0] = (*rows[0][:-1], name)
+                self.db.execute("DELETE FROM ops.dirty_scopes")
+                prior = self.snapshot()
+                run = lambda: self.replay(mid, self.file(rows)) if replay else self.load(rows)
+                run()
+                after = self.snapshot()
+                self.assertEqual(self.labels(mid)[0][2], name)
+                self.assertNotEqual(prior[1], after[1])
+                self.assertEqual(prior[0][1], after[0][1])
+                self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
+                run()
+                self.assertEqual(after, self.snapshot())
+
+    def test_a_held_key_may_keep_its_existing_credit_but_cannot_claim_a_new_attempt(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 811, 76, 1, H, "h1", MISS, "Existing"),
+                ("final", 812, 81, 2, H, "other", MISS, "Another")]
+        self.load(rows)
+        original = self.labels(mid)
+        self.assertTrue(original[0][1])
+        self.assertIsNone(original[1][1])
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,candidate_entity_ids)
+                           VALUES ('player','opta','h1','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["h1"],))
+        rows[1] = (*rows[1][:5], "h1", MISS, "Another")
+        self.replay(mid, self.file(rows))
+        self.assertEqual(self.labels(mid), original)
+
+    def test_omitting_a_column_preserves_only_the_unchanged_unlinked_attempt(self):
+        from vega.panna.ingest import load_shot_events
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 521, 66, 12, H, None, MISS, "One"),
+                ("final", 522, 67, 1, H, None, MISS, "Two")]
+        for replay in [False, True]:
+            with self.subTest(replay=replay):
+                self.load(rows)
+                path = self.file([rows[0], ("final", 522, 68, 1, H, None, MISS, "Changed")])
+                pq.write_table(pq.read_table(path).drop(["player_name"]), path)
+                if replay:
+                    self.replay(mid, path)
+                else:
+                    load_shot_events(self.db, path)
+                self.assertEqual([r[2] for r in self.labels(mid)], ["One", None])
+        self.load([(*r[:-1], "") for r in rows])
+        self.assertEqual([r[2] for r in self.labels(mid)], [None, None])
+
     def file(self, rows, *, blank_position=False):
         path = self.dir / "opta_shot_events.parquet"
         shots_file(path, [r[:-1] for r in rows])
@@ -254,12 +332,50 @@ class ReportedShotNames(OptaFilesCase):
         from vega.panna.ingest import load_match_actions
         replacement = raw_file(self.dir / "events_Ligue_1.parquet",
                                [(*a[:3], 2, *a[4:]) if a[1] == 2605057159 else a for a in actions])
-        load_match_actions(self.db, replacement)
+        from collections import defaultdict
+        from vega.panna.halves import RawHalves, settle_opta_halves
+        def replay(file):
+            halves = defaultdict(RawHalves)
+            load_match_actions(self.db, file, halves=halves)
+            settle_opta_halves(self.db, halves)
+        replay(replacement)
         self.assertEqual(self.db.execute("""SELECT period_code FROM core.match_actions WHERE season_id=2026
                                             AND match_id=%s AND event_id=2605057159""", (mid,)).fetchone(), (2,))
+        self.assertIsNone(self.labels(mid)[2][2])
         self.load(rows, blank_position=True)
         self.assertIsNone(self.labels(mid)[2][2])
         self.assertNotEqual(periods()[2], ("extra_time",))
+        replay(raw_file(replacement, actions))
+        self.assertEqual(self.labels(mid)[2][2], "L. Sinclair")
+        self.assertEqual(periods(), expected)
+
+    def test_reviewed_goal_cannot_override_a_conflict_or_duplicate_with_an_inferred_period(self):
+        from test_panna_halves_e2e import raw_file
+        from vega.panna.ingest import load_match_actions
+        key, team = "2m27tjy1o1v3xz13y7lt3pmok", "7dzfjinlt32jdfda6jn4marhc"
+        mid = self.match(key, score=(3, 1), match_date=date(2023, 10, 17))
+        x = self.db.execute
+        x("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND entity_id=%s", (team, self.team[H]))
+        rows = [(key, 2605057159, 94, 0, team, None, GOAL, "")]
+        x("""INSERT INTO core.match_events(season_id, match_id, team_id, seq, event_type, minute, period)
+                 VALUES (2026,%s,%s,1,'goal',94,'extra_time')""", (mid, self.team[H]))
+        with self.subTest(duplicate_shot=True):
+            self.load(rows * 2, blank_position=True)
+            self.assertFalse(any(r[2] for r in self.labels(mid)))
+        self.load(rows, blank_position=True)
+        self.assertEqual(self.labels(mid)[0][2], "L. Sinclair")
+        event = (key, 2605057159, GOAL, 3, 94, 0, team, None)
+        for actions in [[event, event], [(*event[:3], 2, *event[4:])], [(*event[:2], 1, *event[3:])],
+                        [(*event[:5], 5, team, None)], [(*event[:6], A, None)]]:
+            with self.subTest(actions=actions):
+                load_match_actions(self.db, raw_file(self.dir / "events_Ligue_1.parquet", actions))
+                x("UPDATE core.shots SET reported_player_name=NULL, period='extra_time' WHERE match_id=%s", (mid,))
+                preview = self.command("--dry-run")["shots"]
+                self.load(rows, blank_position=True)
+                self.assertEqual((preview, self.labels(mid)[0][2]), (0, None))
+        # A specific name on the shot itself takes precedence over a stale report.
+        self.load([(*rows[0][:-1], "Different scorer")], blank_position=True)
+        self.assertEqual(self.labels(mid)[0][2], "Different scorer")
 
     def test_two_goals_share_94_but_only_the_second_one_was_in_extra_time(self):
         key = "2m27tjy1o1v3xz13y7lt3pmok"

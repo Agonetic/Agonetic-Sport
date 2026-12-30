@@ -51,11 +51,18 @@ function checkCancelled(signal) {
 async function compress(body, signal) {
   checkCancelled(signal);
   try {
-    const raw = new TextEncoder().encode(body);
-    // Keep an oversized question intact for the site's 2 MiB limit, even
-    // when parsing and re-encoding it would discard whitespace.
-    const packed = raw.length <= 2 * 1024 * 1024 && packPercentiles(body);
-    const source = packed && packed.length < raw.length ? packed : raw;
+    // Each UTF-16 code unit accounts for one to three UTF-8 bytes.
+    // Only measure the original (including whitespace) when the byte limit
+    // or the smaller representation cannot be decided from those bounds.
+    let bytesOfBody;
+    const raw = () => (bytesOfBody ??= new TextEncoder().encode(body));
+    const limit = 2 * 1024 * 1024;
+    const fits = 3 * body.length <= limit || raw().length <= limit;
+    const packed = fits && packPercentiles(body);
+    const source =
+      packed && (packed.length < body.length || packed.length < raw().length)
+        ? packed
+        : raw();
     const stream = uploadChunks(source).pipeThrough(
       new CompressionStream("gzip"),
       { signal },

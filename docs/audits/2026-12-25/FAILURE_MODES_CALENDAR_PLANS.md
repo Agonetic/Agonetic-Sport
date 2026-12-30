@@ -44,4 +44,4 @@ compared the orders in which to join them again at each request: 20 to 60 ms on 
 - The other statements. The home, a club, a player and the search read up to fifty times more with the written order. A match's own statements would
   gain 2 to 6 ms, for a setting to keep right.
 - Plans kept by the connection (named statements): as fast once warm, but each connection of the pool has to meet each statement first, and
-  keeps its plan in memory.
+  keeps its plan in memory. Since 30 December four statements of a match have theirs (`docs/audits/2026-12-30/FAILURE_MODES_KEPT_PLANS.md`).

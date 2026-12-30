@@ -72,6 +72,7 @@
  * GET /api/rankings/award/player?season=&player= — one player's race: his parts and their z, his
  * card points and covered minutes, his rank or the reason he is out of the race, and his honours.
  */
+import { KEPT_PLAN } from "../db.mjs";
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { SETTLING_TTL } from "./matches.mjs";
@@ -643,7 +644,7 @@ async function liveForecasts(read, params) {
     validateParams(params, ["match"]);
     const id = params.get("match");
     if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-    const [row] = await read(LIVE_SQL, [id]);
+    const [row] = await read(LIVE_SQL, [id], KEPT_PLAN);
     const value = await liveProbability(read, id, row);
     if (!value) reject(404, "Donnée indisponible.");
     return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };

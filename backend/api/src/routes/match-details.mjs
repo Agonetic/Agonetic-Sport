@@ -24,7 +24,7 @@
  * computed is null; a match not `not_started`, or with no side computed, is a 404.
  */
 import { createHash } from "node:crypto";
-import { float } from "../db.mjs";
+import { float, KEPT_PLAN } from "../db.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
 import { finishedMatchTtl, SETTLING_TTL, settling } from "./matches.mjs";
@@ -384,12 +384,12 @@ export function createMatchDetailRoute(read, { versioned = createDataVersions(re
     const spec = VERSIONED_FAMILIES[suffix];
     if (spec)
       return versioned(req, params, spec, async (guarded) => {
-        const [f] = await guarded(FIXTURE_SQL, [id]);
+        const [f] = await guarded(FIXTURE_SQL, [id], KEPT_PLAN);
         if (!f) reject(404, "Match introuvable.");
         if (f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
         return { value: await body(guarded, f, suffix, params), ttl: finishedMatchTtl(f.status, f.kickoff_at, f.day, clock()) };
       });
-    const [f] = await read(FIXTURE_SQL, [id]);
+    const [f] = await read(FIXTURE_SQL, [id], KEPT_PLAN);
     if (!f) reject(404, "Match introuvable.");
     if (suffix && f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
     const url = new URL(req.url);

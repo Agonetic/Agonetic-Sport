@@ -21,6 +21,7 @@
  */
 import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
+import { KEPT_PLAN } from "../db.mjs";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { outcomeColumn } from "../match-record.mjs";
 import { currentGeneration, foldSql, generationParam, likeText, versionGate, versionParam } from "../publication.mjs";
@@ -622,7 +623,7 @@ export async function summary(req, mid, read, clock = Date.now) {
     if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag))
       return send(req, null, 200, { etag, ttl });
   }
-  const [r] = await read(summarySql, [mid]);
+  const [r] = await read(summarySql, [mid], KEPT_PLAN);
   if (!r) reject(404, "Match introuvable.");
   const { state, match } = summaryMatch(r);
   match.summaryVersion = 1;

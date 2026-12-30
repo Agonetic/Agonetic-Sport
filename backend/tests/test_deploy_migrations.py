@@ -294,7 +294,8 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 309 takes away the teams of the round made on matches without data, and remembers which (-- vega:online).
          "309_withdrawn_round_teams.sql",
          # 310 drops the sixteen tables of agg that nothing reads, and their two views (not online: they refer to core's).
-         "310_drop_unread_tables.sql"]
+         "310_drop_unread_tables.sql",
+         "311_shot_seconds.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -514,6 +515,12 @@ class DeploymentMigrationsTest(unittest.TestCase):
                                               to_regprocedure('api.data_version(text[],text)') IS NOT NULL""").fetchone(), (True, True))
         friendly = self.read.execute("SELECT match_id, tournament, home_name, away_name FROM api.home_internationals('2026-10-05', '2026-10-11')").fetchall()
         self.assertEqual([r[1:] for r in friendly], [("Friendly", "Brazil", "Japan")])
+
+    def test_shot_seconds_remain_nullable_for_old_and_minute_only_reports(self):
+        self.assertEqual(self.db.execute(
+            """SELECT data_type, is_nullable, column_default FROM information_schema.columns
+               WHERE table_schema='core' AND table_name='shots' AND column_name='second'""").fetchone(),
+            ("smallint", "YES", None))
 
     def test_310_the_unread_tables_are_gone_and_the_versions_still_read(self):
         x = self.db.execute

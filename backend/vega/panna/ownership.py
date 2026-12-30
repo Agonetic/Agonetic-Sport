@@ -224,6 +224,7 @@ def _scan_opta_lineups_verified(
     *,
     return_sub_coverage: bool = False,
     return_starter_coverage: bool = False,
+    coverage_mids: set[int] | None = None,
 ):
     """Stream opta_lineups.parquet once, asserting completeness and returning:
     - attested_mids: vega match_ids with a current Opta match key and >= 11 DISTINCT raw opta_player_ids
@@ -235,7 +236,7 @@ def _scan_opta_lineups_verified(
     - mt_has_sub (when return_sub_coverage or return_starter_coverage): {(vega_mid, vega_tid)} sides where raw Opta
       lineups include substitutes.
     - mt_complete_starters (when return_starter_coverage): {(vega_mid, vega_tid)} sides with >= 11 DISTINCT
-      explicit `is_starter=True` players (complete starting XI proof for Pass 2!).
+      uncontradicted explicit starters. Detailed coverage is needed only for matches with shirt collisions.
     """
     pf = pq.ParquetFile(path)
     expected = pf.metadata.num_rows
@@ -244,7 +245,10 @@ def _scan_opta_lineups_verified(
 
     # Memory-bounded distinct-player attestation: replace set with True sentinel once a side reaches 12 distinct IDs
     mt_distinct: dict[tuple[int, int], set[str] | bool] = {}
-    mt_starters: dict[tuple[int, int], set[str] | bool] = {}
+    mt_starters: dict[tuple[int, int], set[str]] = defaultdict(set)
+    mt_reserves: dict[tuple[int, int], set[str]] = defaultdict(set)
+    shirt_owners: dict[tuple[int, int, int, bool], str] = {}
+    unresolved_mids: set[int] = set()
     mt_has_sub: set[tuple[int, int]] = set()
     match_expected_sides: dict[int, tuple[int, int]] = {}
     for _omid, info in current_opta_matches.items():
@@ -271,21 +275,30 @@ def _scan_opta_lineups_verified(
             otid = safe_str(cols["team_id"][i]) if "team_id" in cols else None
             vtid = opta_teams.get(otid) if otid else None
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
-            if vtid is None or not opid:
+            if not opid:
+                continue
+            watched = opid in watched_okeys
+            if watched:
+                watched_by_mid[vmid].add(opid)
+            if vtid is None:
+                if watched:
+                    unresolved_mids.add(vmid)
                 continue
             mt = (vmid, vtid)
             raw_st = cols["is_starter"][i] if has_st else None
             if raw_st is False:
                 mt_has_sub.add(mt)
-            elif raw_st is True:
-                st_slot = mt_starters.get(mt)
-                if st_slot is not True:
-                    if st_slot is None:
-                        mt_starters[mt] = {opid}
-                    else:
-                        st_slot.add(opid)
-                        if len(st_slot) >= 11:
-                            mt_starters[mt] = True
+            check_role = return_starter_coverage and (coverage_mids is None or vmid in coverage_mids)
+            sh = safe_smallint(cols["shirt_number"][i]) if has_sh and (watched or check_role) else None
+            if check_role and raw_st is not None:
+                (mt_starters if raw_st else mt_reserves)[mt].add(opid)
+                if sh and sh > 0:
+                    owner = shirt_owners.setdefault((vmid, vtid, sh, raw_st), opid)
+                    if owner != opid:
+                        # Another player in the same role can claim this shirt, even without a local ID.
+                        for key in (owner, opid):
+                            if key in watched_okeys:
+                                okey_apps[key][mt] = _CONFLICT_RAW_APP
             cur_slot = mt_distinct.get(mt)
             if cur_slot is not True:
                 if cur_slot is None:
@@ -296,8 +309,7 @@ def _scan_opta_lineups_verified(
                     if len(cur_slot) >= 12:
                         mt_distinct[mt] = True
                         mt_has_sub.add(mt)
-            if opid in watched_okeys:
-                sh = safe_smallint(cols["shirt_number"][i]) if has_sh else None
+            if watched:
                 st = bool(raw_st) if raw_st is not None else None
                 mins = safe_smallint(cols["minutes_played"][i]) if has_min else None
                 fp = safe_smallint(cols["formation_place"][i]) if has_fp else None
@@ -305,25 +317,19 @@ def _scan_opta_lineups_verified(
                 if prev is None:
                     okey_apps[opid][mt] = (sh, st, mins, fp)
                 elif prev != _CONFLICT_RAW_APP:
-                    p_sh, p_st, p_mins, p_fp = prev
-                    # Astra R5 P0-1: Contradictory raw shirts or starter flags on the same (player, match, team)
-                    # mark the slot permanently ambiguous/ineligible regardless of Parquet row order!
-                    if (p_sh is not None and sh is not None and p_sh != sh) or (p_st is not None and st is not None and p_st != st):
+                    incoming = (sh, st, mins, fp)
+                    if any(a is not None and b is not None and a != b for a, b in zip(prev, incoming)):
                         okey_apps[opid][mt] = _CONFLICT_RAW_APP
                     else:
-                        okey_apps[opid][mt] = (
-                            p_sh if p_sh is not None else sh,
-                            p_st if p_st is not None else st,
-                            p_mins if p_mins is not None else mins,
-                            p_fp if p_fp is not None else fp,
-                        )
-                watched_by_mid[vmid].add(opid)
+                        okey_apps[opid][mt] = tuple(a if a is not None else b for a, b in zip(prev, incoming))
 
     if read_rows != expected:
         raise RuntimeError(f"TRUNCATED_OPTA_LINEUPS_PARQUET: read {read_rows} != metadata {expected}")
 
-    mt_complete_starters = {mt for mt, slot in mt_starters.items() if slot is True or len(slot) >= 11}
+    mt_complete_starters = {mt for mt, starters in mt_starters.items() if len(starters.difference(mt_reserves.get(mt, ()))) >= 11}
     mt_starters.clear()
+    mt_reserves.clear()
+    shirt_owners.clear()
 
     attested_sides: dict[int, set[int]] = defaultdict(set)
     for (vmid, vtid), slot in mt_distinct.items():
@@ -333,6 +339,8 @@ def _scan_opta_lineups_verified(
 
     attested_mids: set[int] = set()
     for vmid, tids in attested_sides.items():
+        if vmid in unresolved_mids:
+            continue
         expected_sides = match_expected_sides.get(vmid)
         if expected_sides is not None:
             if expected_sides[0] in tids and expected_sides[1] in tids:
@@ -1037,6 +1045,32 @@ def _move_pass_edges_slices(cur, from_pid: int, to_pid: int, by_season: dict[int
             context=f"retained_rows={retained_conflicts}",
         )
     return changed
+
+
+_APPEARANCE_TEAMS = """
+    SELECT player_id, match_id, team_id FROM core.lineup_players
+    WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s) AND player_id = ANY(%(pids)s)
+    UNION ALL
+    SELECT player_id, match_id, team_id FROM core.player_match_stats
+    WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s) AND player_id = ANY(%(pids)s)
+    UNION ALL
+    SELECT d.player_id, d.match_id, d.team_id FROM core.opta_lineup_details d
+    JOIN unnest(%(mids)s::integer[], %(sources)s::text[]) AS f(mid, match_source)
+      ON f.match_source = 'opta' AND d.match_id = f.mid
+    WHERE 'opta' = ANY(%(sources)s::text[])
+      AND d.season_id = %(sid)s AND d.player_id = ANY(%(pids)s)
+"""
+
+
+def _opposing_appearances(cur, pids, sid_mids, expected_teams, match_sources):
+    """Find player/fixture pairs whose live appearance contradicts the proposed Opta side."""
+    opposing = set()
+    for sid, mids in _group_by_season(sid_mids).items():
+        params = dict(sid=sid, mids=mids, pids=pids, sources=[match_sources.get(mid) for mid in mids])
+        for pid, mid, team in cur.execute(_APPEARANCE_TEAMS, params).fetchall():
+            if team is not None and expected_teams[mid] != {team}:
+                opposing.add((pid, mid))
+    return opposing
 
 
 def _move_match_scoped_player_facts(
@@ -5057,8 +5091,29 @@ def _repair_player_ownership_impl(
         ).fetchall()
         summary["candidate_pairs_scanned"] = len(pair_rows)
 
-        cand_pids = sorted({pid for p1, p2, _s, _q in pair_rows for pid in (p1, p2)})
-        anchors = _load_player_anchors(conn, cand_pids)
+        cand_pids = {pid for p1, p2, _s, _q in pair_rows for pid in (p1, p2)}
+        # Restrict starter and shirt evidence to the matches Pass 2 might repair.
+        okey_col_sql = "o.opta_player_key" if has_opta_player_key else "NULL::text AS opta_player_key"
+        collision_sql = f"""WITH active_old AS (
+                 SELECT o.season_id, o.match_id, o.team_id, o.player_id, lp.shirt_number, lp.is_starter, {okey_col_sql}
+                 FROM core.opta_lineup_details o
+                 JOIN core.lineup_players lp
+                   ON lp.season_id = o.season_id AND lp.match_id = o.match_id AND lp.player_id = o.player_id
+                 JOIN core.players p ON p.id = o.player_id AND p.merged_into IS NULL
+                 WHERE lp.shirt_number > 0 AND o.season_id >= 2021
+               )
+               SELECT a.season_id, a.match_id, a.team_id, a.shirt_number,
+                      a.player_id, a.is_starter, a.opta_player_key,
+                      b.player_id, b.is_starter, b.opta_player_key
+               FROM active_old a
+               JOIN active_old b
+                 ON a.season_id = b.season_id AND a.match_id = b.match_id
+                AND a.team_id = b.team_id AND a.shirt_number = b.shirt_number
+                AND a.player_id < b.player_id"""
+        recheck_rows = conn.execute(collision_sql).fetchall()
+        coverage_mids = {row[1] for row in recheck_rows}
+        coverage_pids = {pid for row in recheck_rows for pid in (row[4], row[7])}
+        anchors = _load_player_anchors(conn, sorted(cand_pids | coverage_pids))
         watched_okeys = {k for rec in anchors.values() for k in rec.get("all_opta_keys", ())}
 
         # Load current Opta match (with actual home/away teams + season_id!) & team maps
@@ -5093,6 +5148,7 @@ def _repair_player_ownership_impl(
 
         attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters = _scan_opta_lineups_verified(
             Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, return_starter_coverage=True,
+            coverage_mids=coverage_mids,
         )
         okey_mids: dict[str, set[int]] = {ok: {vmid for (vmid, _vt) in apps} for ok, apps in okey_apps.items()}
         # PN-65: Independent PitchAPI match membership (current pitchapi match key UNION PitchAPI lineups provenance,
@@ -6089,25 +6145,16 @@ def _repair_player_ownership_impl(
                                 # R2-P0-1 + Astra R6 edges.py #2: Verify DB team_id matches k_h's attested participating team
                                 # AND treat any kh_only_mid where c_pid holds opta_lineup_details.opta_player_key <> k_h as joint!
                                 if outcome is None:
-                                    if eff_kh_only_sid_mids:
-                                        c_db_teams: dict[tuple[int, int], set[int]] = defaultdict(set)
-                                        for r_s, r_m, r_t in cur.execute(
-                                            """SELECT x.season_id, x.match_id, x.team_id
-                                               FROM (
-                                                 SELECT season_id, match_id, team_id FROM core.lineup_players WHERE player_id = %s AND team_id IS NOT NULL
-                                                 UNION
-                                                 SELECT season_id, match_id, team_id FROM core.player_match_stats WHERE player_id = %s AND team_id IS NOT NULL
-                                               ) x
-                                               JOIN unnest(%s::smallint[], %s::integer[]) AS u(sid, mid)
-                                                 ON x.season_id = u.sid AND x.match_id = u.mid""",
-                                            (c_pid, c_pid, [s for s, _m in eff_kh_only_sid_mids], [m for _s, m in eff_kh_only_sid_mids]),
-                                        ).fetchall():
-                                            c_db_teams[(int(r_s), int(r_m))].add(int(r_t))
-                                        eff_kh_only_sid_mids = [
-                                            (s, m)
-                                            for s, m in eff_kh_only_sid_mids
-                                            if not c_db_teams.get((s, m)) or bool(c_db_teams[(s, m)] & live_kh_teams_by_mid.get(int(m), set()))
-                                        ]
+                                    opposing = _opposing_appearances(
+                                        cur, [c_pid] if adopt_cand_pid is None else [c_pid, adopt_cand_pid],
+                                        eff_kh_only_sid_mids + eff_joint_sid_mids, live_kh_teams_by_mid, live_match_source,
+                                    )
+                                    disputed = {
+                                        mid for mid, teams in live_kh_teams_by_mid.items()
+                                        if len(teams) != 1 or (c_pid, mid) in opposing
+                                        or any(kh_apps[(mid, team)] == _CONFLICT_RAW_APP for team in teams)
+                                    }
+                                    eff_kh_only_sid_mids = [sm for sm in eff_kh_only_sid_mids if sm[1] not in disputed]
                                     if eff_kh_only_sid_mids:
                                         reclassified = {
                                             (int(r[0]), int(r[1]))
@@ -6183,7 +6230,8 @@ def _repair_player_ownership_impl(
                                 if outcome is None:
                                     # 1. Re-verify locked adoption target (merged_into, no current opta key, AND live name/DOB/TM/PitchAPI or Reep anchors!)
                                     adopted_reep_meta: tuple[str, str] | None = None
-                                    if adopt_cand_pid is not None and live.get(adopt_cand_pid) is None:
+                                    if (adopt_cand_pid is not None and live.get(adopt_cand_pid) is None
+                                            and not any(pid == adopt_cand_pid for pid, _ in opposing)):
                                         has_opta_now = cur.execute(
                                             "SELECT EXISTS (SELECT 1 FROM core.provider_ids WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current)",
                                             (adopt_cand_pid,),
@@ -6217,14 +6265,16 @@ def _repair_player_ownership_impl(
                                         h_pid_tx = _create_hijacker_row(cur, k_h, bio_h)
 
                                     # 2. Move ONLY hijacker k_h's proven match facts from c_pid -> h_pid (strict provenance + joint guard + P0-3 dual guard + kh_mins=0 guard!)
-                                    if eff_kh_only_sid_mids or eff_joint_sid_mids:
+                                    # Independent event attribution can still succeed when the per-player tables disagree.
+                                    movable_joint = [sm for sm in eff_joint_sid_mids if sm[1] not in disputed]
+                                    if eff_kh_only_sid_mids or movable_joint:
                                         actions_only_mids_tx = {
                                             int(j_m)
                                             for _j_s, j_m, jp in joint_sep_plans
                                             if jp["mode"] == "opta_parquet" and jp["needs_ma"] and not jp["needs_ev"] and not jp["needs_sh"]
                                         }
                                         moved_pms_sm, moved_any_sm = _move_match_scoped_player_facts(
-                                            cur, c_pid, h_pid_tx, eff_kh_only_sid_mids, eff_joint_sid_mids,
+                                            cur, c_pid, h_pid_tx, eff_kh_only_sid_mids, movable_joint,
                                             opta_key=k_h, joint_kh_shirts=eff_joint_kh_shirts,
                                             joint_kh_teams=joint_kh_teams_map, victim_d_pid=d_pid,
                                             victim_okeys=live_victim_okeys, actions_only_mids=actions_only_mids_tx,
@@ -6576,39 +6626,24 @@ def _repair_player_ownership_impl(
         # PASS 2 (Sub-case B): STALE COPIED CONTAMINATION PURGE (ZERO MERGES!)
         # Purge ONLY attested matches where ALL of p's current & historical Opta keys are
         # COMPLETELY ABSENT from EVERY team of the match, witness w owns exact (mid, tid, sh)
-        # on a COMPLETE starting XI (>= 11 explicit starters), AND p's live DB row is a starter
-        # (`is_starter IS TRUE` — NEVER purging substitutes or `is_starter IS NULL`: Astra P0-2)!
+        # on a complete starting XI, or both are confirmed substitutes with distinct identities
+        # and no independent match activity on p.
         # Locks `core.matches FOR NO KEY UPDATE` -> `core.players FOR UPDATE` (Astra P0-3),
         # re-verifies live team/shirt/starter/key/provider bindings + authoritative `ops.family_provenance`
         # under lock (Astra P0-3 & P0-4), and repairs Opta-owned different-shirt collisions!
         # =====================================================================
-        okey_col_sql = "o.opta_player_key" if has_opta_player_key else "NULL::text AS opta_player_key"
-        recheck_rows = conn.execute(
-            f"""WITH active_old AS (
-                 SELECT o.season_id, o.match_id, o.team_id, o.player_id, lp.shirt_number, lp.is_starter, {okey_col_sql}
-                 FROM core.opta_lineup_details o
-                 JOIN core.lineup_players lp
-                   ON lp.season_id = o.season_id AND lp.match_id = o.match_id AND lp.player_id = o.player_id
-                 JOIN core.players p ON p.id = o.player_id AND p.merged_into IS NULL
-                 WHERE lp.shirt_number > 0 AND o.season_id >= 2021
-               )
-               SELECT a.season_id, a.match_id, a.team_id, a.shirt_number,
-                      a.player_id, a.is_starter, a.opta_player_key,
-                      b.player_id, b.is_starter, b.opta_player_key
-               FROM active_old a
-               JOIN active_old b
-                 ON a.season_id = b.season_id AND a.match_id = b.match_id
-                AND a.team_id = b.team_id AND a.shirt_number = b.shirt_number
-                AND a.player_id < b.player_id"""
-        ).fetchall()
+        if summary["hijacks_repaired"] or summary["hijacks_po_detached"]:
+            recheck_rows = conn.execute(collision_sql).fetchall()
 
         recheck_pids = sorted({pid for _s, _m, _t, _sh, p1, _st1, _ok1, p2, _st2, _ok2 in recheck_rows for pid in (p1, p2)})
         recheck_anchors = _load_player_anchors(conn, recheck_pids) if recheck_pids else {}
         missing_okeys = {k for r in recheck_anchors.values() for k in r.get("all_opta_keys", ())} - watched_okeys
-        if missing_okeys:
+        recheck_mids = {row[1] for row in recheck_rows}
+        if missing_okeys or not recheck_mids.issubset(coverage_mids):
             watched_okeys |= missing_okeys
             attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters = _scan_opta_lineups_verified(
                 Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, return_starter_coverage=True,
+                coverage_mids=recheck_mids,
             )
             okey_mids = {ok: {vmid for (vmid, _vt) in apps} for ok, apps in okey_apps.items()}
         recheck_pitch_pids = sorted(pid for pid, rec in recheck_anchors.items() if rec.get("pitch_keys"))
@@ -6832,7 +6867,6 @@ def _repair_player_ownership_impl(
                         )
 
         if not dry_run and purge_by_pid:
-            verified_stamps_by_pid: dict[int, tuple[str, set[tuple[int, int]]]] = {}
             for cpid, entries in sorted(purge_by_pid.items()):
                 sid_mids = sorted(entries.keys())
                 mids = [int(m) for _s, m in sid_mids]
@@ -6936,11 +6970,12 @@ def _repair_player_ownership_impl(
                                            FROM core.lineup_players lp
                                            JOIN unnest(%s::smallint[], %s::integer[]) AS u(sid, mid)
                                              ON lp.season_id = u.sid AND lp.match_id = u.mid
-                                           WHERE lp.player_id = ANY(%s)""",
+                                           WHERE lp.player_id = ANY(%s) FOR NO KEY UPDATE OF lp""",
                                         (sids_all, mids, lock_pids),
                                     ).fetchall()
                                 }
                                 c_live_keys = live_opta_all.get(cpid, set())
+                                sub_aliases = None
                                 # Load authoritative live family_provenance INSIDE match lock BEFORE checking sub Guard 5!
                                 live_fam_prov, live_pitch_mids = _load_match_family_provenance(cur, lock_mids)
                                 active_entries: list[tuple[int, int, int, str]] = []
@@ -7030,20 +7065,9 @@ def _repair_player_ownership_impl(
                                         # Guard 5: Sub-contamination strictly requires Opta-owned lineups BEFORE deleting opta_lineup_details!
                                         if not _is_opta_owned(m, "lineups", live_fam_prov, live_pitch_mids):
                                             continue
-                                        # Guard 6: Zero independent match_actions / match_events / shots on (s, m, cpid)!
-                                        has_sub_act = bool(
-                                            cur.execute(
-                                                """SELECT EXISTS (
-                                                     SELECT 1 FROM core.match_actions WHERE season_id=%s AND match_id=%s AND player_id=%s
-                                                   ) OR EXISTS (
-                                                     SELECT 1 FROM core.match_events WHERE season_id=%s AND match_id=%s AND (player_id=%s OR related_player_id=%s)
-                                                   ) OR EXISTS (
-                                                     SELECT 1 FROM core.shots WHERE season_id=%s AND match_id=%s AND (player_id=%s OR keeper_id=%s)
-                                                   )""",
-                                                (s, m, cpid, s, m, cpid, cpid, s, m, cpid, cpid),
-                                            ).fetchone()[0]
-                                        )
-                                        if has_sub_act:
+                                        if sub_aliases is None:
+                                            sub_aliases = _load_player_opta_aliases(cur, [cpid]).get(cpid, set())
+                                        if _player_has_match_activity(cur, s, m, cpid, sub_aliases):
                                             record_review(
                                                 cur, "player", "opta", f"sub_contam_has_actions:{cpid}:{m}",
                                                 recheck_anchors[cpid]["name"] or str(cpid),
@@ -7066,7 +7090,6 @@ def _repair_player_ownership_impl(
                                         context=f"ckey={c_rev_k};wkey={w_rev_k};tm_keys={','.join(live_c_anc.get('tm_keys') or ())}",
                                     )
 
-                                verified_active_tx = list(active_entries)
                                 active_sids = [x[0] for x in active_entries]
                                 active_mids = [x[1] for x in active_entries]
                                 active_wkeys = [x[3] for x in active_entries]
@@ -7249,6 +7272,16 @@ def _repair_player_ownership_impl(
                                             mutated_tx = True
 
                                 if mutated_tx:
+                                    # Keep the stamp in the same transaction as the verified lineup and purge.
+                                    cur.execute(
+                                        """UPDATE core.opta_lineup_details d SET opta_player_key = u.wkey
+                                           FROM unnest(%s::smallint[], %s::integer[], %s::integer[], %s::text[], %s::integer[])
+                                             AS u(sid, mid, wpid, wkey, tid)
+                                           WHERE d.season_id = u.sid AND d.match_id = u.mid
+                                             AND d.player_id = u.wpid AND d.team_id = u.tid AND d.opta_player_key IS NULL""",
+                                        (active_sids, active_mids, [e[2] for e in active_entries], active_wkeys,
+                                         [entries[(s, m)][3] for s, m, _, _ in active_entries]),
+                                    )
                                     eff_pids_tx = {cpid, *(x[2] for x in active_entries)}
                                     eff_mids_tx = l_mids | set(active_mid_set)
                                     changed_mids_tx = set(active_mid_set)
@@ -7288,8 +7321,7 @@ def _repair_player_ownership_impl(
                                     )
 
                         if mutated_tx:
-                            for s_v, m_v, w_v, wk_v in verified_active_tx:
-                                verified_stamps_by_pid.setdefault(w_v, (wk_v, set()))[1].add((s_v, m_v))
+                            for _s_v, _m_v, _w_v, wk_v in active_entries:
                                 w_dob_v = (bio_by_okey.get(wk_v) or {}).get("dob")
                                 if w_dob_v is not None:
                                     purged_witness_dobs_by_pid[cpid].add(w_dob_v)
@@ -7324,17 +7356,6 @@ def _repair_player_ownership_impl(
                         summary["status"] = "incomplete"
                         break
 
-            # Stamp witness opta_player_key ONLY on verified active rows (WHERE opta_player_key IS NULL only!)
-            if verified_stamps_by_pid:
-                with conn.transaction():
-                    for wpid, (wkey, sm_set) in verified_stamps_by_pid.items():
-                        for sid, mids in _group_by_season(sorted(sm_set)).items():
-                            conn.execute(
-                                """UPDATE core.opta_lineup_details
-                                   SET opta_player_key = %s
-                                   WHERE season_id = %s AND match_id = ANY(%s) AND player_id = %s AND opta_player_key IS NULL""",
-                                (wkey, sid, mids, wpid),
-                            )
             _olog("pass2_decontamination_done", purged=summary["contaminated_rows_purged"], seconds=round(time.monotonic() - t0, 1))
 
         # Astra P2: Different-shirt correction on Opta-owned lineups (e.g. Aapo #8 -> #22 while witness Niilo owns #8)
@@ -8040,8 +8061,8 @@ def _repair_player_ownership_impl(
             missing_g_okeys = {k for r in g_anchors.values() for k in r.get("all_opta_keys", ())} - watched_okeys
             if missing_g_okeys:
                 watched_okeys |= missing_g_okeys
-                attested_mids, okey_apps, raw_colisted_okeys, mt_has_sub, mt_complete_starters = _scan_opta_lineups_verified(
-                    Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys, return_starter_coverage=True,
+                attested_mids, okey_apps, raw_colisted_okeys = _scan_opta_lineups_verified(
+                    Path(opta_lineups_path), current_opta_matches, opta_teams, watched_okeys,
                 )
 
             g_diff: set[tuple[int, int]] = set()

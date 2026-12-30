@@ -3337,6 +3337,87 @@ class PannaDataNativeE2ETest(unittest.TestCase):
         pairs = [[p_sou_p, p_sou_po], [p_gud_p, p_gud_po], [p_lam_c, p_lam_d]]
         return pairs, t_jab, p_players, p_lineups, p_nat, m_ret
 
+    def test_player_split_requires_consistent_minutes_and_team(self):
+        cases = ("single split", "joint split", "away", "zero first", "positive first", "played", "unused")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as td:
+                pairs, home, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+                source = pairs[2][1]
+                x = self.db.execute
+                mid, away = self._joint_fixture()
+                raw = pq.read_table(lineups).to_pylist()
+                if case == "single split":
+                    raw = [r for r in raw if (r["match_id"], r["player_id"]) != ("om_52_sh0", "op_52_lameira")]
+                if case in ("zero first", "positive first", "unused", "played"):
+                    player = next(r for r in raw if r["player_id"] == "op_52_jvictor")
+                    player.update(is_starter=False, minutes_played=0 if case in ("zero first", "unused") else 30)
+                    if case.endswith("first"):
+                        raw.append(dict(player, minutes_played=30 - player["minutes_played"]))
+                    x("""UPDATE core.lineup_players SET is_starter=false
+                         WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (mid, source))
+                pq.write_table(pa.Table.from_pylist(raw), lineups)
+                if case == "away":
+                    x("""UPDATE core.lineup_players SET team_id=%s
+                         WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (away, mid, source))
+                    x("""UPDATE core.opta_lineup_details SET team_id=%s
+                         WHERE season_id=2025 AND match_id=%s AND player_id=%s""", (away, mid, source))
+                team = away if case in ("single split", "joint split", "away") else home
+                x("""INSERT INTO core.player_match_stats(season_id, match_id, team_id, player_id, minutes_played, goals, touches)
+                     VALUES (2025,%s,%s,%s,90,1,55)""", (mid, team, source))
+                owner = self._repair_joint_fixture(players, lineups)
+                if case == "played":
+                    self.assertNotEqual(owner, source)
+                # The two local victim rows may have coalesced without giving their stats to the other player.
+                victim = x("SELECT coalesce(merged_into,id) FROM core.players WHERE id=%s", (source,)).fetchone()[0]
+                expected = owner if case == "played" else victim
+                self.assertEqual(x("""SELECT player_id,team_id,goals,touches FROM core.player_match_stats
+                                  WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), [(expected, team, 1, 55)])
+
+    def _joint_fixture(self):
+        return self.db.execute("""SELECT m.id,m.away_team_id FROM core.matches m JOIN core.provider_ids p
+                           ON p.entity_type='match' AND p.entity_id=m.id
+                           WHERE p.provider='opta' AND p.provider_key='om_52_sh0'""").fetchone()
+
+    def _repair_joint_fixture(self, players, lineups):
+        from vega.panna.ownership import repair_player_ownership
+
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            self.db.execute("SET ROLE vega_collect")
+            try:
+                result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups, calc_conn=calc)
+            finally:
+                self.db.execute("RESET ROLE")
+        self.assertEqual(result["pairs_skipped_on_error"], 0, result)
+        return self.db.execute("""SELECT entity_id FROM core.provider_ids WHERE provider='opta'
+                                AND entity_type='player' AND provider_key='op_52_jvictor' AND is_current""").fetchone()[0]
+
+    def test_dated_namesake_cannot_absorb_opponent_performance(self):
+        for scenario in ("opponent lineup", "opponent stats", "same team"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as td:
+                pairs, home, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+                x = self.db.execute
+                mid, away = self._joint_fixture()
+                namesake = x("""INSERT INTO core.players(name,birth_date,country_code)
+                              VALUES ('João Victor Cunha Borges','1998-07-17','BRA') RETURNING id""").fetchone()[0]
+                x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                     VALUES ('player','pitchapi','p_namesake',%s)""", (namesake,))
+                if scenario == "opponent stats":
+                    x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,touches)
+                         VALUES (2025,%s,%s,%s,49)""", (mid, away, namesake))
+                else:
+                    x("""INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,shirt_number)
+                         VALUES (2025,%s,%s,%s,true,38)""", (mid, home if scenario == "same team" else away, namesake))
+                x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,touches)
+                     VALUES (2025,%s,%s,%s,55)""", (mid, home, pairs[2][1]))
+                owner = self._repair_joint_fixture(players, lineups)
+                self.assertEqual(owner == namesake, scenario == "same team")
+                expected = [(owner, home, 55)]
+                if scenario == "opponent stats":
+                    expected.append((namesake, away, 49))
+                self.assertCountEqual(x("""SELECT player_id,team_id,touches FROM core.player_match_stats
+                                  WHERE season_id=2025 AND match_id=%s""", (mid,)).fetchall(), expected)
+
     def test_pn52_internal_dates_require_agreement_even_when_other_player_undated(self):
         from vega.panna.ownership import repair_player_ownership
 

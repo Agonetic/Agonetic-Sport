@@ -436,7 +436,6 @@ function ClubTechnical({ r }) {
                 wins: rec.wins,
                 draws: rec.draws,
                 losses: rec.losses,
-                points: rec.points,
               }),
             ],
             [

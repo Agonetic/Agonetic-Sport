@@ -393,7 +393,7 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
                 : "—"
             }
             sub={
-              seo.xgFor != null ? `${num(seo.xgFor, 2)} xG / m.` : copy.allComps
+              seo.xgFor != null ? `${num(seo.xgFor, 2)} xG / m.` : copy.season
             }
             color={INK}
           />

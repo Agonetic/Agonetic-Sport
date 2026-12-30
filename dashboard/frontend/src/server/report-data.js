@@ -9,6 +9,7 @@ import { upstreamFetch } from "./bun-proxy.js";
 import { careerMoves } from "../services/career-moves.js";
 import { publicProjection } from "../services/public-half.js";
 import { reportImageUrl, reportUrl } from "../services/report-urls.js";
+import { clubLeagues } from "../services/club-league.js";
 import { SUPPORTED_LANGUAGES } from "../i18n/config.js";
 
 const ID = {
@@ -271,6 +272,10 @@ export function buildPlayerReport(
 
 // Club -----------------------------------------------------------------------
 
+/** The league of the club's page (clubLeagues), or the first competition of a season without a match yet. */
+const reportLeague = (data, id) =>
+  clubLeagues(data || {}, id).league || data?.competitions?.[0] || null;
+
 export function buildClubReport(
   { id, season, read, clubs, projection },
   today = new Date(),
@@ -305,7 +310,6 @@ export function buildClubReport(
     xgGoalsFor: sum(withXg, "scored"),
     xgGoalsAgainst: sum(withXg, "conceded"),
   };
-  record.points = record.wins * 3 + record.draws;
   // The club's players: their season with it (grades of 20 minutes or more, as the site).
   const byPlayer = new Map();
   for (const a of data.appearances || []) {
@@ -394,10 +398,6 @@ export function buildClubReport(
         loss: p(home ? "away" : "home"),
       };
     });
-  const league =
-    (data.competitions || []).find(
-      (c) => !String(c.country || "").startsWith("INT"),
-    ) || null;
   return {
     kind: "club",
     id,
@@ -408,7 +408,7 @@ export function buildClubReport(
       name: team?.name || null,
       imageUrl: team?.imageUrl || null,
       country: team?.country || null,
-      league: league?.name || null,
+      league: reportLeague(data, id)?.name || null,
     },
     power: ranked
       ? {
@@ -740,9 +740,7 @@ export async function loadReport(
       ),
     ]);
     if (!read) return null;
-    const league = (read.data?.competitions || []).find(
-      (c) => !String(c.country || "").startsWith("INT"),
-    );
+    const league = reportLeague(read.data, id);
     const projection = league
       ? await quiet(
           get("/api/forecasts/season", { competition: league.id, season: s }),

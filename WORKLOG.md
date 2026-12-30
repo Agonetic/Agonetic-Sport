@@ -1,3 +1,21 @@
+# Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
+
+- What sums up a club in one line (search result, share image) counts one league, that of the club's page (`services/club-league.js`). Every competition was added under its name: Arsenal had « 49 points » in the Premier League for 38. The season report keeps every competition, says so, and turns none of it into points.
+- Points a league took: its official table alone knows them. The title race, the winning streak and « Forme en championnat » take them off (`services/points-deducted.js`). Without that table, no figure rather than the points won.
+- The players' bar keeps its line, its order and its pills. The league's name comes first: short of room, « Filtres avancés » becomes « Filtres », then its symbol. Under 1140 px in French (1210 in English, 1280 in German) the bar and the search take a second line, as on the clubs' board. A tab added or renamed asks for new widths (`NARROW` in `directory-board-styles.js`), measured with letters at their true width and a scroll bar.
+- A followed player's line leaves out what does not fit: cut, « 65′ » read « 6 ».
+- Weight: the leagues with an official table are listed in the schedule's own module, ids alone. The same 0.4 KB in a module that other pages share added 2 to 16 KB to the site's total: the build copies it, or groups the code another way.
+- Left as it is: the API ranks the race's six clubs on the points they won. Southampton, four points docked, is shown sixth and is tenth.
+
+# A Team of the Round made without data is taken away (30 December 2026, `claude/equipes-journee-20261230`)
+
+- Seen in production: matchdays 8 to 18 of Germany's 3. Liga each show an eleven graded on goals alone. The source had filled those matches with zeros; since 23 December nobody is graded there, but a closed round was never rewritten.
+- Decision taken: a team made without data is not a published result to keep. Every other one still never changes.
+- Rule (FAILURE_MODES.md §100): fewer than 80 % of the round's matches graded today, and players from the others. Read on the 1,033 published teams, it takes those eleven and no other. The share alone would also take two teams of Brazil's Serie B, made from graded matches.
+- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again, and a club's possible minutes are now those of its graded matches: the race was to empty at matchday 19, in January.
+- The « Joueurs » tab says there is no team with the sentence the overview already had.
+- To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
+
 # A sheet of zeros is a missing sheet (30 December 2026, `claude/troisieme-division-20261230`)
 
 - Seen on the site: since 9 October the 110 matches of Germany's 3. Liga read 0 shot, 0 pass and 0 % of possession for both teams, and the averages counted them. SC Verl's page gave 23 % of possession, last of 31 comparable clubs, for 59.1 %, first. 1. FC Saarbrücken read « Comfortable without the ball » with 51.9 % of it.
@@ -5,7 +23,8 @@
 - Decision: a sheet with no shot and no possession for both teams is an absence, in every league and season, without a list. Cards, goals and minutes stay; one team without a shot keeps its zero.
 - Migration 307 empties the 118 stored matches (110, four in Ecuador, four in Brazil), has them calculated again and asks the source once more. Replayed on a copy of 3. Liga: the same rows as a corrected collection, and no other match changed.
 - The pages use the words they already had for missing data. A report and a player's share image say how many matches their expected goals cover; a report writes « — » for a figure the league never gives.
-- Consequence: some figures appear only when they cover all of the matches, in every league. So 313 players of 3. Liga lose their percentiles, goals and assists excepted, and the league's page has no possession, shots or passes for its 20 clubs. Whether to read the measured matches alone there is for the owner to say (D28, D33).
+- Consequence: some figures appear only when they cover all of the matches, in every league. So 313 players of 3. Liga lose their percentiles, goals and assists excepted, and the league's page has no possession, shots or passes for its 20 clubs. So do 116 players of Ecuador's Serie A and Brazil's Serie B, whose percentiles were nearly right, for one or two matches; three of their clubs lose their expected goals and points on the league's page. Whether to read the measured matches alone there is for the owner to say (D28, D33).
+- A review of the branch found a figure the healing would have broken: « S'il signe là » took the penalties of every match off the goals of the followed ones, so ten scorers of 3. Liga lost goals. Both now come from the same matches (D35). Seventeen players leave that page, under 450 followed minutes, and its sentence says so. The same mix was then looked for in the worker, the read API and the site: one more, a list of shots that stopped on the way (D36).
 - Next: the merge, then a Deploy of the worker (the healing is in it).
 
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)

@@ -149,8 +149,8 @@ What cannot be seen from outside: what the source answers today for each match, 
   those of the clubs left. Reading the followed matches alone there is the same decision as D28's: not taken here.
 - **D34 The Team of the Round and the players' grades**: a side nobody followed has not been graded since 23 December
   ([docs/calculs/09-audit-2026-11/FAILURE_MODES.md](calculs/09-audit-2026-11/FAILURE_MODES.md), §93), and its blanks are read as
-  its zeros were. The German matchdays 8 to 18 closed before that, on grades that knew the goals alone: the lowest of each team is
-  20 to 29, against 71 on matchday 7. A closed round is never rewritten (`rounds.py`): they stay, another decision to take.
+  its zeros were. The teams of the German matchdays 8 to 18, closed before that on grades that knew the goals alone, are taken away
+  by migration 309 (§100 there).
 - **D35 Penalties taken off goals that do not hold them** (« S'il signe là », [S15](FAILURE_MODES_SIGNING.md)): the goals of the
   followed matches less the penalties of all of them. Ten scorers of 3. Liga would have lost goals. Both come from the followed ones.
   Seventeen of its players leave that page, under 450 followed minutes in twelve months, and it says that these are needed.

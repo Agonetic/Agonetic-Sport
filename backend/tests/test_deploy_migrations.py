@@ -292,7 +292,9 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # 302 adds one table and its view, the finished matches' pages kept ready for the read API (-- vega:online).
          "302_match_pages.sql", "303_preview_standings.sql",
          # 307 blanks the false zeros of the matches the source did not follow (-- vega:online).
-         "307_unfollowed_matches_blank.sql"]
+         "307_unfollowed_matches_blank.sql",
+         # 309 takes away the teams of the round made on matches without data, and remembers which (-- vega:online).
+         "309_withdrawn_round_teams.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

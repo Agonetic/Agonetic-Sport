@@ -19,6 +19,7 @@ from .catalog import (
     discover_github_assets, retry_download,
 )
 from ..match_reports import apply_reports
+from .clocks import settled_clocks
 from .extra_time import settle_scores
 from .shoot_outs import settle_shoot_outs
 from .goal_figures import load_goal_figures
@@ -802,18 +803,26 @@ def run_sync(
                     )
                     opta_keys_added = True
                 elif handler == "opta_events":
-                    r_proc, r_writ = load_events(
-                        conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff,
-                    )
+                    # Which matches count the minutes gone by: the views the site reads add the missing one.
+                    with settled_clocks(conn, "events", local_path, calc_conn) as clocks:
+                        r_proc, r_writ = load_events(
+                            conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff,
+                        )
+                    details[name] = {"clocks": clocks}
+                    errors += "error" in clocks
+                    _log("clocks_error" if "error" in clocks else "clocks_settled", asset=name, **clocks)
                 elif handler == "opta_shot_events":
-                    r_proc, r_writ = load_shot_events(
-                        conn,
-                        local_path,
-                        calc_conn=calc_conn,
-                        recent_days=asset_recent_days,
-                        sync_started_at=asset_cutoff,
-                    )
-                    details[name] = {"halves_by_order": settle_shots_by_order(conn, local_path)}
+                    with settled_clocks(conn, "shots", local_path, calc_conn) as clocks:
+                        r_proc, r_writ = load_shot_events(
+                            conn,
+                            local_path,
+                            calc_conn=calc_conn,
+                            recent_days=asset_recent_days,
+                            sync_started_at=asset_cutoff,
+                        )
+                    details[name] = {"halves_by_order": settle_shots_by_order(conn, local_path), "clocks": clocks}
+                    errors += "error" in clocks
+                    _log("clocks_error" if "error" in clocks else "clocks_settled", asset=name, **clocks)
                 elif handler == "opta_shots":
                     r_proc, r_writ = load_shot_aggregates(
                         conn, local_path, recent_days=asset_recent_days, sync_started_at=asset_cutoff,

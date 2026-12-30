@@ -395,13 +395,15 @@ export function createMatchDetailRoute(read, { versioned = createDataVersions(re
     if (suffix && f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
     const url = new URL(req.url);
     // Its own tag for a body that changed at the same revision: no 304 for the former one.
-    const tagPrefix = { "/stats": "match-stats-v2", "/events": "match-events-v2" }[suffix] ?? "match-v1";
+    const tagPrefix = { "/stats": "match-stats-v2" }[suffix] ?? "match-v1";
     const etag = `W/"${tagPrefix}-${createHash("sha256").update(`${url.pathname}|${params.get("frame") ?? ""}|${f.revision}`).digest("hex")}"`;
     const ttl = finishedMatchTtl(f.status, f.kickoff_at, f.day, clock());
-    if (suffix === "/territory") {
-      // The actions can arrive after the fixture's last revision: tagged by its content, as /advanced/actions is.
+    if (suffix === "/territory" || suffix === "/events") {
+      // The actions can arrive after the fixture's last revision, and so can what tells the minute of its events (migration
+      // 305): tagged by their content, as /advanced/actions is.
       const serialized = JSON.stringify({ data: await body(read, f, suffix, params) });
-      return send(req, null, 200, { serialized, etag: `W/"territory-${createHash("sha256").update(serialized).digest("hex")}"`, ttl, maxBytes: 64 * 1024 });
+      const etag = `W/"${suffix.slice(1)}-${createHash("sha256").update(serialized).digest("hex")}"`;
+      return send(req, null, 200, { serialized, etag, ttl, maxBytes: (suffix === "/events" ? 2048 : 64) * 1024 });
     }
     if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl });
     return send(req, { data: await body(read, f, suffix, params) }, 200, { etag, ttl, maxBytes: 2 * 1024 * 1024 });

@@ -5,8 +5,7 @@ export const MAX_PLAYERS = 15_000;
 export const MAX_METRICS = 60;
 
 /** Leave other shapes and future, higher-precision scores in ordinary JSON. */
-export function packPercentiles(body) {
-  const question = JSON.parse(body);
+export function packPercentiles(question) {
   const { keys, rows } = question;
   if (
     !Array.isArray(keys) ||

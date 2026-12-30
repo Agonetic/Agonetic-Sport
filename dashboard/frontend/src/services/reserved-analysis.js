@@ -48,7 +48,7 @@ function checkCancelled(signal) {
 }
 
 /** A whole position can cost several seconds of upload. Keep the question and its cache key as JSON. */
-async function compress(body, signal) {
+async function compress(body, signal, question) {
   checkCancelled(signal);
   try {
     // Each UTF-16 code unit accounts for one to three UTF-8 bytes.
@@ -58,7 +58,7 @@ async function compress(body, signal) {
     const raw = () => (bytesOfBody ??= new TextEncoder().encode(body));
     const limit = 2 * 1024 * 1024;
     const fits = 3 * body.length <= limit || raw().length <= limit;
-    const packed = fits && packPercentiles(body);
+    const packed = fits && packPercentiles(question ?? JSON.parse(body));
     const source =
       packed && (packed.length < body.length || packed.length < raw().length)
         ? packed
@@ -79,7 +79,9 @@ async function compress(body, signal) {
   }
 }
 
-export async function askAnalysis(kind, body, signal) {
+// The page already has the rows that produced the JSON cache key. Standalone
+// callers can still send just the serialized question.
+export async function askAnalysis(kind, body, signal, question) {
   const post = (gzip) => {
     checkCancelled(signal);
     return fetch(`/api/analyses/${kind}`, {
@@ -97,7 +99,7 @@ export async function askAnalysis(kind, body, signal) {
     body.length >= 128 * 1024 &&
     performance.now() >= jsonOnlyUntil &&
     typeof CompressionStream === "function"
-      ? await compress(body, signal)
+      ? await compress(body, signal, question)
       : undefined;
   let response = await post(gzip);
   // During a rollback, resend only on that exact refusal. A newer error or a wait must stand.
@@ -129,7 +131,7 @@ export function useReservedAnalysis(kind, question) {
   }, [question]);
   return useResource(
     `analysis:${kind}:${name}`,
-    ({ signal } = {}) => askAnalysis(kind, body, signal),
+    ({ signal } = {}) => askAnalysis(kind, body, signal, question),
     Boolean(body),
   );
 }

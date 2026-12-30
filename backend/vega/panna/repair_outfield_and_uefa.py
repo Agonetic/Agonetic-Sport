@@ -39,7 +39,9 @@ _OUTFIELD_POLLUTED_PREDICATE = """
     OR s.shootout_penalties_saved IS NOT NULL
   )
   AND coalesce(lp.position_id, -1) <> 11
-  AND coalesce(s.position_id, -1) <> 11
+  -- Opta stores a substitute keeper at position zero even if no saves or touches were reported.
+  -- Position zero in a separate lineup alone can also mean an unknown outfield position.
+  AND coalesce(s.position_id, -1) NOT IN (0, 11)
   AND lower(coalesce(old.position, '')) <> 'goalkeeper'
   AND lower(coalesce(old.sub_position, '')) <> 'goalkeeper'
   AND NOT (
@@ -63,8 +65,11 @@ _OUTFIELD_POLLUTED_PREDICATE = """
     AND (
       coalesce(pl.position_id, -1) IN (0, 11)
       OR EXISTS (
-        SELECT 1 FROM core.lineup_players lp2
-        WHERE lp2.player_id = s.player_id AND lp2.position_id = 11
+        SELECT 1 FROM core.seasons hist
+        WHERE EXISTS (
+          SELECT 1 FROM core.lineup_players lp2
+          WHERE lp2.season_id = hist.id AND lp2.player_id = s.player_id AND lp2.position_id = 11
+        )
       )
       OR (
         s.saves IS NOT NULL

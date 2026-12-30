@@ -1460,20 +1460,21 @@ export function parseHomeLocal(params) {
 // Also returns e.season_id so createHomeLocalRoute skips a separate resolveEditions round-trip (PERF-API-3).
 export const LOCAL_COMPETITIONS_SQL = `/*vega:v2:home-local-competitions*/
 SELECT e.league_id id,e.league_name name,e.country,e.kind,e.competition_season_id,
-  (SELECT k.season_id FROM api.season_keys k WHERE k.season=$1) season_id,e.is_current,l.level,e.season<>$1 ahead,e.finished_count>0 started
+  (SELECT k.season_id FROM api.season_keys k WHERE k.season=$1) season_id,e.is_current,l.level,l.universe,e.season<>$1 ahead,e.finished_count>0 started
 FROM api.editions e LEFT JOIN api.league_levels l ON l.competition_id=e.league_id
 WHERE (e.season=$1 OR (e.season=$3 AND e.start_date<$4::date)) AND e.country=$2
 ORDER BY l.level DESC NULLS LAST,${normalizedSql("e.league_name")},e.league_id,coalesce(e.is_current,false) DESC,e.competition_season_id DESC`;
 
 /** The competitions once each, and the edition of the table: the highest league with a level (its current edition; the
- * next season's from its first result, or the short season's that stands for the league: seasonAhead). */
+ * next season's from its first result, or the short season's that stands for the league: seasonAhead). Its kind only
+ * rules a cup out: PitchAPI's leagues have none. A women's league's level is on a scale of its own, so it stands for
+ * the country only without a men's league. */
 export function localCompetitions(rows) {
   const competitions = [];
   for (const r of rows)
     if (!competitions.some((c) => c.id === r.id)) competitions.push({ id: r.id, name: r.name, country: r.country, level: r.level == null ? null : Number(r.level) });
-  const top =
-    rows.find((r) => r.kind === "league" && r.level != null)
-    || rows.find((r) => r.kind == null && r.level != null);
+  const leagues = rows.filter((r) => r.level != null && (r.kind == null || r.kind === "league")),
+    top = leagues.find((r) => r.universe !== "women") || leagues[0];
   const next = top && rows.find((r) => r.ahead && r.started && (r.id === top.id || sprintOf(r.id)?.league === top.id)),
     current = rows.find((r) => !r.ahead && r.id === top?.id);
   return { competitions, tableEdition: top ? Number((next || current || top).competition_season_id) : null };

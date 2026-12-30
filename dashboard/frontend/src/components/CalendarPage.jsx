@@ -159,7 +159,10 @@ function useClock(active, wakeAt, entries) {
           if (clockBoundary(entries.current, previous, next)) {
             clock.boundary = { now: next };
             notify();
-          } else if (!hidden) clock.tick();
+          }
+          // A clock correction can return to the exact timestamp a memoized
+          // row already has, while its minute has moved on in the meantime.
+          if (!hidden) clock.tick();
           return;
         }
         clock.boundary = clock.sample = null;

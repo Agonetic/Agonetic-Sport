@@ -95,6 +95,8 @@ def inspect(conn, path, asset, *, recent_days, started):
                     row[8] in (0, 1)
                     and row[4] in (1, 2, 3, 4)
                     and None not in row[2:7]
+                    and all(isinstance(v, (int, float)) and float(v).is_integer() for v in row[5:7])
+                    and 0 <= row[5] <= 32767 and 0 <= row[6] < 60
                     and all(isinstance(v, (int, float)) and 0 <= v <= 100 for v in row[9:13])
                 ):
                     located.add(key)
@@ -135,6 +137,7 @@ def inspect(conn, path, asset, *, recent_days, started):
                     SELECT match_id,event_id FROM core.match_actions
                     WHERE season_id=%s AND match_id=ANY(%s) AND type_code=1
                       AND period_code BETWEEN 1 AND 4 AND outcome_code IN (0,1)
+                      AND minute >= 0 AND second BETWEEN 0 AND 59
                       AND x BETWEEN 0 AND 100 AND y BETWEEN 0 AND 100
                       AND end_x BETWEEN 0 AND 100 AND end_y BETWEEN 0 AND 100
                     """,

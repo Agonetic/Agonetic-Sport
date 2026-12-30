@@ -529,6 +529,17 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
             run_sync(self.db, assets=[_asset(part_path, updated_at="2026-12-09T01:00:00Z")], scratch_dir=root / "sc_long", recent_days=60)
             before = self.db.execute("SELECT count(*) FROM core.match_actions WHERE match_id=%s", (mids["m_hist_loaded"],)).fetchone()[0]
             self.assertEqual(before, 2)
+            clock_query = "SELECT event_id, minute, second FROM core.match_actions WHERE match_id=%s ORDER BY event_id"
+            previous_clock = self.db.execute(clock_query,(key,)).fetchall()
+            for step, (field, invalid) in enumerate((("minute",-1),("second",65)), start=1):
+                damaged = {name: list(values) for name,values in longer.items()}
+                damaged[field][damaged["match_id"].index("m_hist_loaded")] = invalid
+                bad_clock = _write_parquet(root / ("bad_"+field), "events_Ligue_1.parquet", damaged)
+                run_sync(self.db, assets=[_asset(bad_clock, updated_at=f"2026-12-09T01:0{step}:00Z")],
+                         scratch_dir=root / ("sc_clock_"+field), recent_days=60)
+                with self.subTest(clock=field):
+                    self.assertEqual(self.db.execute(clock_query,(key,)).fetchall(),previous_clock)
+                    self.assertTrue(self.db.execute("SELECT held FROM ops.action_publications WHERE match_id=%s",(key,)).fetchone()[0])
             # A single broken pass among other good passes on this match.
             longer["end_y"][longer["match_id"].index("m_hist_loaded")]=None
             individual = _write_parquet(root / "incomplete_pass", "events_Ligue_1.parquet", longer)

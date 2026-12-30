@@ -167,12 +167,15 @@ export function createPartitionRoute(read) {
             FROM f JOIN api.player_appearances a ON a.season_id=f.season_id AND a.match_id=f.match_id
             WHERE a.season_id=${SEASON_ID} AND a.match_id=ANY(ARRAY(SELECT match_id FROM f))) r) appearances,
          (SELECT coalesce(json_agg(r ORDER BY r.id),'[]'::json) FROM (
-            SELECT k.public_id AS id,k.name,k.image_url,k.country,
-              (SELECT count(*)::int FROM api.fixtures x JOIN api.match_detail_state d ON d.season_id=x.season_id AND d.match_id=x.match_id
-                WHERE (x.home_internal_id=k.team_id OR x.away_internal_id=k.team_id) AND d.detail_collected AND ${SCOPE}
-                  AND d.season_id=${SEASON_ID}) sample_matches
-            FROM api.team_keys k
-            WHERE k.team_id IN (SELECT home_internal_id FROM api.fixtures x WHERE ${SCOPE} UNION SELECT away_internal_id FROM api.fixtures x WHERE ${SCOPE})) r) teams,
+            SELECT k.public_id AS id,k.name,k.image_url,k.country,s.sample_matches
+            FROM (
+              -- The whole edition, even on a later page. Count a club on both sides only once.
+              SELECT side.team_id,count(*) FILTER (WHERE d.detail_collected)::int AS sample_matches
+              FROM api.fixtures x
+              LEFT JOIN api.match_detail_state d ON d.season_id=${SEASON_ID} AND d.match_id=x.match_id
+              CROSS JOIN LATERAL (VALUES (x.home_internal_id),(nullif(x.away_internal_id,x.home_internal_id))) side(team_id)
+              WHERE ${SCOPE} AND side.team_id IS NOT NULL GROUP BY side.team_id
+            ) s JOIN api.team_keys k ON k.team_id=s.team_id) r) teams,
          (SELECT coalesce(json_agg(c),'[]'::json) FROM api.competitions c WHERE c.id=$4) competitions`,
       values,
     );

@@ -60,19 +60,15 @@ function compact(owner, name, maxParts) {
 
   // Materialize the complete ranking before returning it. As with ordinary
   // rows, only the columns have to survive a collection.
-  let live =
-    typeof WeakRef === "function"
-      ? new WeakRef(packed ? restore() : rows)
-      : null;
+  let live;
+  const keep = (result) => {
+    if (typeof WeakRef === "function") live = new WeakRef(result);
+    return result;
+  };
+  keep(packed ? restore() : rows);
   Object.defineProperty(owner, name, {
     enumerable: true,
-    get() {
-      const held = live?.deref();
-      if (held) return held;
-      const result = restore();
-      if (live) live = new WeakRef(result);
-      return result;
-    },
+    get: () => live?.deref() ?? keep(restore()),
   });
 }
 

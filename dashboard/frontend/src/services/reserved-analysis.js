@@ -29,14 +29,13 @@ function uploadChunks(source) {
   let offset = 0;
   return new ReadableStream({
     async pull(controller) {
-      if (offset) {
-        if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
-        else await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      const part = source.subarray(offset, offset + 48 * 1024);
-      offset += part.length;
-      controller.enqueue(part);
-      if (offset === source.length) controller.close();
+      if (offset)
+        await (globalThis.scheduler?.yield?.() ??
+          new Promise((resolve) => setTimeout(resolve, 0)));
+      const end = offset + 48 * 1024;
+      controller.enqueue(source.subarray(offset, end));
+      offset = end;
+      if (end >= source.length) controller.close();
     },
   });
 }
@@ -127,10 +126,11 @@ export async function askAnalysis(kind, body, signal, question) {
 
 export function useReservedAnalysis(kind, question) {
   // Both callers keep the same question while the visitor explores its answer.
-  const { body, name } = useMemo(() => {
-    const body = question ? JSON.stringify(question) : "";
-    return { body, name: nameOf(body) };
-  }, [question]);
+  const body = useMemo(
+    () => (question ? JSON.stringify(question) : ""),
+    [question],
+  );
+  const name = useMemo(() => nameOf(body), [body]);
   return useResource(
     `analysis:${kind}:${name}`,
     ({ signal } = {}) => askAnalysis(kind, body, signal, question),

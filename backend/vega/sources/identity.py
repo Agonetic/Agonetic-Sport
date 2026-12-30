@@ -96,7 +96,8 @@ def _pitch_teams(conn):
            CROSS JOIN LATERAL (SELECT t.name UNION SELECT e.name FROM core.entity_names e
              WHERE e.entity_type = 'team' AND e.entity_id = t.id AND e.kind <> 'source_spelling') n(name)"""
     ):
-        out.setdefault((normalize(name), national), set()).add((team, country))
+        if key := normalize(name):
+            out.setdefault((key, national), set()).add((team, country))
     return out
 
 
@@ -119,12 +120,10 @@ def nation_twins(rows):
     groups = {}
     for team, name, provider in rows:
         english = NATION_TWINS.get(name, name)
-        groups.setdefault(normalize(english), []).append((team, name, provider, name == english))
+        if key := normalize(english):
+            groups.setdefault(key, []).append((team, name, provider, name == english))
     found = []
     for members in groups.values():
-        teams = {team for team, *_ in members}
-        if len(teams) < 2:
-            continue
         keep = min(members, key=lambda m: (not m[3], m[0]))[0]
         seen = set()
         for team, name, provider, _ in sorted(members):
@@ -160,7 +159,7 @@ def match_team(pitch, name, national, country, reviewed=None):
     if not national and name in CLUB_ALIASES:
         names.add(normalize(CLUB_ALIASES[name]))
     found = set()
-    for n in names:
+    for n in names - {""}:
         for team, team_country in pitch.get((n, national), ()):
             if national or not country or not team_country or team_country == country:
                 found.add(team)
@@ -230,9 +229,12 @@ def _pitch_clubs(conn):
            WHERE t.is_national IS NOT TRUE"""
     ):
         key, forms = club_parts(name)
+        full = normalize(name)
         for where in {normalize(country) or None, None}:
-            exact.setdefault((where, normalize(name)), set()).add(team)
-            core.setdefault((where, key), {}).setdefault(team, set()).add(forms)
+            if full:
+                exact.setdefault((where, full), set()).add(team)
+            if key:
+                core.setdefault((where, key), {}).setdefault(team, set()).add(forms)
     return exact, core
 
 
@@ -244,10 +246,10 @@ def _archive_match(clubs, name, country):
     where = None if country == EUROPE else country
     from .curated import CLUB_ALIASES
 
-    found = (exact.get((where, normalize(name)), ()) or exact.get((where, normalize(ARCHIVE_SPELLINGS.get(name, name))), ())
-             or exact.get((where, normalize(CLUB_ALIASES.get(name, name))), ()))
-    if found:
-        return (next(iter(found)), True) if len(found) == 1 else (None, False)
+    for spelling in (name, ARCHIVE_SPELLINGS.get(name), CLUB_ALIASES.get(name)):
+        full = normalize(spelling)
+        if full and (found := exact.get((where, full))):
+            return (next(iter(found)), True) if len(found) == 1 else (None, False)
     key, forms = club_parts(name)
     found = core.get((where, key), {}) if key else {}
     if len(found) != 1:
@@ -364,13 +366,12 @@ def team_columns(conn, teams):
                 (sid, mids, teams),
             ).fetchone()[0]:
                 found.append(("core.match_actions", "team_id"))
-                seen.add(("core.match_actions", "team_id"))
                 break
     return found
 
 
 def merge_teams(conn, found, columns):
-    """Move every fact of each source-only team onto its PitchAPI team, then remove it."""
+    """Move each source-only team's facts and keep its redirect to the surviving team."""
     drops, keeps = [row[0] for row in found], [row[1] for row in found]
     # PN-73: Pre-collect (season_id, match_id) slices BEFORE updating core.matches so core.match_actions
     # updates are strictly partition+PK pruned (never triggering a 150M-row sequential scan!).
@@ -379,17 +380,16 @@ def merge_teams(conn, found, columns):
         compact = [t for t in _existing_mig188_team_tables(conn) if t != "match_actions"]
         ma_slices = _mig188_match_slices_for_teams(conn, drops, compact)
     # PN-77: Collect affected competition_season_ids BEFORE core.matches / core.team_seasons move!
-    dirty_eds = sorted({
-        int(r[0])
-        for r in conn.execute(
-            """SELECT DISTINCT competition_season_id FROM core.matches
+    dirty_eds = [
+        edition for edition, in conn.execute(
+            """SELECT competition_season_id FROM core.matches
                WHERE (home_team_id = ANY(%s) OR away_team_id = ANY(%s)) AND competition_season_id IS NOT NULL
                UNION
-               SELECT DISTINCT competition_season_id FROM core.team_seasons
+               SELECT competition_season_id FROM core.team_seasons
                WHERE team_id = ANY(%s) AND competition_season_id IS NOT NULL""",
             (drops, drops, drops),
-        ).fetchall()
-    })
+        )
+    ]
     for table, column in columns:
         if table == "core.match_actions":
             for sid, mids in ma_slices.items():
@@ -453,15 +453,10 @@ def merge_teams(conn, found, columns):
            WHERE t.id = m.gone OR t.merged_into = m.gone""",
         (drops, keeps),
     )
-    # PN-83 / F07 + P1-2: Keep ops.reep_links continuous across team merges, propagating DB errors cleanly!
-    try:
-        from ..panna import reep as _reep_mod
-    except ImportError:
-        _reep_mod = None
-    _rebind_reep = getattr(_reep_mod, "rebind_reep_links_on_merge", None) if _reep_mod is not None else None
-    if _rebind_reep is not None:
-        for gone_tid, kept_tid in zip(drops, keeps):
-            _rebind_reep(conn, "team", int(gone_tid), int(kept_tid), reason="team_merged")
+    from ..panna.reconcile import _rebind_reep_links_safe
+
+    for gone_tid, kept_tid in zip(drops, keeps):
+        _rebind_reep_links_safe(conn, "team", gone_tid, kept_tid, reason="team_merged")
     record_team_merges(conn, drops, dirty_eds)
 
 

@@ -783,6 +783,7 @@ class Store:
         _, sid, home, away, _, day = current[:6]
         if (current[:2] != (row["competition_season_id"], row["season_id"])
                 or (day is not None and incoming_day is not None and day != incoming_day)
+                or (row.get("status") == "finished" and (day is None or incoming_day is None))
                 or (row.get("home_team_id"), row.get("away_team_id")) != (away, home)):
             return False
         for club, expected in (("home_team_id", away), ("away_team_id", home)):
@@ -807,6 +808,8 @@ class Store:
             left, right = f"home_{phase}", f"away_{phase}"
             h, a = row.get(left), row.get(right)
             if (h is None) != (a is None):
+                return False
+            if phase == "penalty_score" and h is not None and h == a and row.get("status") == "finished":
                 return False
             if h is not None:
                 row[left], row[right] = a, h

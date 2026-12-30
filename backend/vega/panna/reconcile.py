@@ -2560,6 +2560,26 @@ def reconcile_matches(
         if not mday:
             continue
         pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids]
+        # A reversal on this exact day must be decided before the approximate
+        # passes, which otherwise risk claiming the opposite leg a week earlier.
+        if (status == "finished" and htid != atid and hs is not None and as_ is not None
+                and not any(ed == ed_id and day == mday for _, _, ed, day, *_ in pool)):
+            inverted = [c for c in by_teams.get((atid, htid), ())
+                        if c[2] == ed_id and c[3] == mday and c[6] == "finished"]
+            if inverted:
+                # The feeds may also describe different phases. Only a single,
+                # exact and positively neutral result proves a reversed link.
+                mid, season, _, _, home, away, _ = inverted[0]
+                if (len(inverted) == 1 and item["fx"].get("venue_neutral") is True
+                        and mid not in opta_linked_mids and (home, away) == (as_, hs)):
+                    p1_proposals[opta_mid] = [(0, mid, season)]
+                else:
+                    record_review(conn, "match", "opta", opta_mid, f"{item['fx']['home_team']} vs {item['fx']['away_team']}",
+                                  sorted(c[0] for c in inverted), "MATCH_LINK_CONFLICT",
+                                  context=f"reversed home and away on {mday}")
+                    stats["quarantined_match"] += 1
+                    quarantined_opta_mids.add(opta_mid)
+                continue
         cands = [
             (abs((mday - em_day).days), mid, m_sid)
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in pool
@@ -2610,17 +2630,6 @@ def reconcile_matches(
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in by_teams.get((atid, htid), ()):
                 if mid not in opta_linked_mids and em_ed_id == ed_id and em_day and abs((mday - em_day).days) <= 2 and (em_hs, em_as) == (as_, hs):
                     candidates.append((abs((mday - em_day).days), mid, m_sid))
-        # A venue change can leave two reports in opposite orders. Without a positive neutral flag,
-        # neither attach the report backwards nor manufacture a second game for the same day.
-        if not candidates and status == "finished" and htid != atid and hs is not None and as_ is not None:
-            inverted = sorted(mid for mid, _, edition, day, home, away, state in by_teams.get((atid, htid), ())
-                              if (edition, day, state, home, away) == (ed_id, mday, "finished", as_, hs))
-            if inverted:
-                record_review(conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
-                              inverted, "MATCH_LINK_CONFLICT", context=f"reversed home and away on {mday}")
-                stats["quarantined_match"] += 1
-                quarantined_opta_mids.add(opta_mid)
-                continue
         if candidates:
             p2_proposals[opta_mid] = candidates
     _resolve_two_way_match_pass(p2_proposals)

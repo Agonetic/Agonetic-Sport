@@ -85,7 +85,7 @@ export async function askAnalysis(kind, body, signal) {
   const gzip =
     kind === "similar-profiles" &&
     body.length >= 128 * 1024 &&
-    Date.now() >= jsonOnlyUntil &&
+    performance.now() >= jsonOnlyUntil &&
     typeof CompressionStream === "function"
       ? await compress(body, signal)
       : undefined;
@@ -107,7 +107,7 @@ export async function askAnalysis(kind, body, signal) {
   const { data } = await response.json();
   // Only a successful resend confirms the rollback. Spare the next player a
   // double upload in this tab, then give a newer server another chance.
-  if (retryAsJson) jsonOnlyUntil = Date.now() + 60_000;
+  if (retryAsJson) jsonOnlyUntil = performance.now() + 60_000;
   return kind === "similar-profiles" ? compactRankings(data) : data;
 }
 

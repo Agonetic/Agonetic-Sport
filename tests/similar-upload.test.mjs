@@ -208,9 +208,14 @@ test("older cancellation signals still allow comparisons and stop requests when 
   assert.deepEqual(types, [percentilesType, "application/json"]);
 });
 
-test("a confirmed rollback sends JSON directly for a minute, then tries compression again", async (t) => {
-  let now = 1000;
-  t.mock.method(Date, "now", () => now);
+test("a confirmed rollback lasts one minute even if the device clock jumps forward or back", async (t) => {
+  // Give this tab its own clock and rollback window.
+  const { askAnalysis } =
+    await import("../dashboard/frontend/src/services/reserved-analysis.js?rollback");
+  let now = 1000,
+    wall = 10_000_000;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(Date, "now", () => wall);
   const { signal } = new AbortController();
   const types = [];
   t.mock.method(globalThis, "fetch", async (_, options) => {
@@ -222,10 +227,16 @@ test("a confirmed rollback sends JSON directly for a minute, then tries compress
     if (type === "application/json") assert.equal(options.body, percentiles);
     return json("answered");
   });
-  for (now of [1000, 60_999, 61_000])
+  for ([now, wall] of [
+    [1000, 10_000_000],
+    [2000, 13_600_000],
+    [60_999, 6_400_000],
+    [61_000, 6_400_001],
+  ])
     assert.equal(await askAnalysis(kind, percentiles, signal), "answered");
   assert.deepEqual(types, [
     percentilesType,
+    "application/json",
     "application/json",
     "application/json",
     percentilesType,

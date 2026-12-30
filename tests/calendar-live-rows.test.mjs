@@ -199,10 +199,30 @@ test("a time update leaves the team badges alone even on a row with a forecast",
   const matches = inPlay();
   matches[1].forecast = { home: 0.6, draw: 0.3, away: 0.1 };
   matches[1].rates = { home: 1.1, away: 0.9 };
-  const { visibility } = await calendar(t, matches);
+  const { visibility, state, change } = await calendar(t, matches);
+  // A read of the lead factor starts a new probability table. A tick alone
+  // can read a later minute of the same table. A new model must replace it.
+  let builds = 0;
+  const install = async (lead) => {
+    const { football } = state();
+    const inplayModel = {
+      version: "inplay-v3",
+      profile: [0.14, 0.16, 0.16, 0.16, 0.16, 0.16, 0.06],
+      down: 0.72,
+      up: 1.25,
+      get ahead() { builds++; return lead; },
+    };
+    await change({ football: { ...football, manifest: { ...football.manifest, inplayModel } } });
+  };
+  await install(0.9);
+  assert.ok(builds > 0);
+  const initial = builds;
   await visibility("hidden");
   t.mock.timers.setTime(Date.parse(NOW) + 120_000);
   assert.deepEqual(await visibility("visible"), [], "the clock and the probability bar own their updates");
+  assert.equal(builds, initial, "read the next minute without rebuilding the same probability table");
+  await install(0.8);
+  assert.ok(builds > initial, "a different model has its own probabilities");
 });
 
 test("the one-off wake before kick-off still runs in a hidden calendar", async (t) => {

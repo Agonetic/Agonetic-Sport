@@ -152,6 +152,28 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(len(self.schedule()), 3)
         self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
 
+    def test_a_completed_calendar_cannot_replace_the_decided_score_or_date(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        self.read(rows)
+        before = self.snapshot()
+        home, away = (dict(id=key, name=name) for name, key in self.teams[:2])
+        summary = dict(id="m_0pqafD", home_team=home, away_team=away, date="2026-11-02",
+                       status="finished", score_home=2, score_away=2)
+        for update in (dict(score_away=0), dict(date="2026-11-03"), dict(time_utc="2026-11-02T18:00:00Z"),
+                       dict(score_penalty_home=4, score_penalty_away=3), dict(home_team=away, away_team=home)):
+            with self.subTest(fields=list(update)):
+                batch = normalize_family("summary", summary | update, match_id=summary["id"])
+                self.assertEqual(self.store.save_matches(batch, self.ed), [mid])
+                self.read(rows)
+                self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+                self.assertEqual(self.snapshot(), before)
+        # A compatible calendar can still add its own round to the same public fixture.
+        batch = normalize_family("summary", summary | {"round_name": "12"}, match_id=summary["id"])
+        self.assertEqual(self.store.save_matches(batch, self.ed), [mid])
+        self.assertIsNotNone(self.x("SELECT round_id FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+
     def test_domestic_league_without_a_kind_still_needs_the_exact_reviewed_fixture(self):
         self.league(ESP)
         self.x("INSERT INTO core.countries(code) VALUES ('ESP'), ('INT') ON CONFLICT DO NOTHING")

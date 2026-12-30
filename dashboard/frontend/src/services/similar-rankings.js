@@ -45,42 +45,41 @@ function compact(owner, name, maxParts, metrics) {
   const { ids, scores } = columns;
   const keys = packed ? Uint8Array.fromBase64(columns.keys) : columns.keys;
   const stride = 1 + maxParts;
-  // Validate the negotiated columns once. Later reads can trust the private
-  // columns, including after the browser has collected all the visible rows.
-  if (packed) {
-    if (
-      !metrics ||
+  if (
+    packed &&
+    (!metrics ||
       !Array.isArray(ids) ||
       !Array.isArray(scores) ||
       ids.length !== scores.length ||
-      keys.length !== ids.length * stride
-    )
-      throw new Error();
-    for (let i = 0; i < ids.length; i++) {
-      const start = i * stride;
-      const score = scores[i];
-      if (
-        typeof ids[i] !== "string" ||
-        !ids[i] ||
-        !Number.isInteger(score) ||
-        score < 0 ||
-        score > 1e6 ||
-        !keys[start] ||
-        keys[start] > maxParts
-      )
-        throw new Error();
-      for (let j = 1; j <= keys[start]; j++)
-        if (keys[start + j] >= metrics) throw new Error();
-    }
-  }
+      keys.length !== ids.length * stride)
+  )
+    throw new Error();
 
-  const restore = () => {
+  // Validate incoming columns while expanding them. Subsequent reads use
+  // only our private, already checked arrays.
+  const restore = (check) => {
     const result = new Array(ids.length);
     for (let i = 0; i < ids.length; i++) {
       const start = i * stride;
       const parts = new Array(keys[start]);
-      for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
-      result[i] = [ids[i], scores[i] / 1e4, parts];
+      const score = scores[i];
+      if (
+        check &&
+        (typeof ids[i] !== "string" ||
+          !ids[i] ||
+          !Number.isInteger(score) ||
+          score < 0 ||
+          score > 1e6 ||
+          !parts.length ||
+          parts.length > maxParts)
+      )
+        throw new Error();
+      for (let j = 0; j < parts.length; j++) {
+        const part = keys[start + 1 + j];
+        if (check && part >= metrics) throw new Error();
+        parts[j] = part;
+      }
+      result[i] = [ids[i], score / 1e4, parts];
     }
     return result;
   };
@@ -92,7 +91,7 @@ function compact(owner, name, maxParts, metrics) {
     if (globalThis.WeakRef) live = new WeakRef(result);
     return result;
   };
-  keep(packed ? restore() : rows);
+  keep(packed ? restore(true) : rows);
   Object.defineProperty(owner, name, {
     enumerable: true,
     get: () => live?.deref() ?? keep(restore()),

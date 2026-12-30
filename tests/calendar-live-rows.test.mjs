@@ -73,7 +73,11 @@ async function calendar(t, matches, { partialWeek } = {}) {
     "components/ResearchUI.jsx": { ResearchLists: () => null },
     "components/UI.jsx": { Media: () => null },
     "components/CalendarCentre.jsx": {
-      ...byDefault(({ view }) => ((asked.open = view.fixture.id), null)),
+      ...byDefault(({ view }) => {
+        asked.open = view.fixture.id;
+        asked.minute = view.status;
+        return null;
+      }),
       CalendarBadge: () => null,
       ForecastTrack: () => null,
     },
@@ -162,9 +166,33 @@ test("the live clock skips hidden rows and catches up as soon as the calendar is
   assert.deepEqual(await visibility("hidden"), []);
   assert.deepEqual(await tick(30_000), []);
   assert.deepEqual(await tick(30_000), []);
-  const ids = (rows) => rows.map(([id]) => id).sort();
-  assert.deepEqual(ids(await visibility("visible")), PLAYING);
-  assert.deepEqual(ids(await tick(30_000)), PLAYING);
+  assert.deepEqual(await visibility("visible"), [], "only the minute needs a new drawing");
+  assert.deepEqual(await tick(30_000), []);
+});
+
+test("after a suspension only a change of freshness redraws the whole row, and the open score follows the minute", async (t) => {
+  const { asked, click, tick, visibility } = await calendar(t, inPlay());
+  await click("m_a");
+  assert.equal(asked.minute, "50’");
+  await visibility("hidden");
+  t.mock.timers.setTime(Date.parse(NOW) + 120_000);
+  assert.deepEqual(await visibility("visible"), []);
+  assert.equal(asked.minute, "52’");
+  await visibility("hidden");
+  t.mock.timers.setTime(Date.parse(NOW) + 181_000);
+  assert.deepEqual((await visibility("visible")).map(([id]) => id).sort(), PLAYING);
+  assert.equal(asked.minute, "52’", "a stale feed freezes at the last trustworthy minute");
+  assert.deepEqual(await tick(30_000), [], "still stale");
+});
+
+test("a row with a forecast is recomputed on return, even while the other rows only need their clock", async (t) => {
+  const matches = inPlay();
+  matches[1].forecast = { home: 0.6, draw: 0.3, away: 0.1 };
+  matches[1].rates = { home: 1.1, away: 0.9 };
+  const { visibility } = await calendar(t, matches);
+  await visibility("hidden");
+  t.mock.timers.setTime(Date.parse(NOW) + 120_000);
+  assert.deepEqual(await visibility("visible"), [["m_b", 0]]);
 });
 
 test("the one-off wake before kick-off still runs in a hidden calendar", async (t) => {
@@ -213,7 +241,7 @@ test("the day still changes at Paris midnight while the live calendar is hidden"
 test("the rest of what a row shows still draws it again", async (t) => {
   const { asked, change, click, squads, state, tick } = await calendar(t, inPlay());
   const all = (rows) => assert.deepEqual(rows.map(([id]) => id).sort(), PLAYING);
-  all(await tick(30_000));
+  assert.deepEqual(await tick(30_000), [], "a routine tick leaves the teams and badges alone");
   all(await change({ i18n: { ...defaultI18nContext, lang: "en", locale: "en-GB" } }));
   all(await change({ football: { ...state().football } }));
   all(await change({ squads: squads() }));
@@ -236,7 +264,7 @@ test("were there too many matches in play, those of the day shown and the last t
   assert.deepEqual(asked.ids, ["m_c", "m_d", "m_b", "m_a"]);
 });
 
-test("the clock skips only confirmed results, and their other updates still draw them", async (t) => {
+test("a kick-off still updates the list, except confirmed results, whose other updates still draw them", async (t) => {
   const { change, click, state, tick } = await calendar(t, [
     fixture("m_now", "26T15:00", { status: "in_play" }),
     fixture("m_result", "26T12:00", { status: "finished", score_home: 2, score_away: 1 }),
@@ -245,7 +273,8 @@ test("the clock skips only confirmed results, and their other updates still draw
   ]);
   const { scores } = state();
   await change({ scores: { ...scores, m_old: { ...live("m_old", 2, 1), status: "finished" } } });
-  assert.deepEqual((await tick(30_000)).map(([id]) => id).sort(), ["m_next", "m_now", "m_old"]);
+  assert.deepEqual(await tick(30_000), []);
+  assert.deepEqual((await tick(60_000)).map(([id]) => id).sort(), ["m_next", "m_now", "m_old"]);
   assert.deepEqual(await click("m_result"), ["m_result"]);
   assert.deepEqual(await change({ favourites: { clubs: new Set(["t_m_result"]) } }), [["m_result", 0]]);
 });
@@ -257,6 +286,6 @@ test("when the week is cut, the day read separately also keeps its results betwe
     partialWeek: { matches: [result], complete: false, last: "2026-12-26" },
   });
   assert.deepEqual(asked.ids, ["m_now"]);
-  assert.deepEqual(await tick(30_000), [["m_now", 0]]);
+  assert.deepEqual(await tick(30_000), []);
   assert.deepEqual(await change({ scores: { ...state().scores, m_now: live("m_now", 2, 1) } }), [["m_now", 1]]);
 });

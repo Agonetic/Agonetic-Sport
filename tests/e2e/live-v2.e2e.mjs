@@ -480,7 +480,11 @@ try {
     assert.ok(calOverflow <= 0, `Calendar horizontal overflow on ${label}: ${calOverflow}px`);
     // An occluded tab can miss every interval. Resume just before a pending frame,
     // with the score service still holding the same observation. No wall-clock waits.
-    const firstMinute = await page.evaluate(async ({ id, resumeAt }) => {
+    // Updating the score clock must not format the unchanged kick-off again for every row.
+    const { firstMinute, formatted } = await page.evaluate(async ({ id, resumeAt, kickoff }) => {
+      const proto = Intl.DateTimeFormat.prototype;
+      const original = Object.getOwnPropertyDescriptor(proto, "format");
+      let formatted = 0;
       const now = Date.now;
       const visibility = (value) => {
         Object.defineProperty(document, "visibilityState", { configurable: true, value });
@@ -488,19 +492,32 @@ try {
       };
       try {
         visibility("hidden");
+        Object.defineProperty(proto, "format", {
+          configurable: true,
+          get() {
+            const format = original.get.call(this);
+            return (value) => {
+              if (+value === kickoff) formatted++;
+              return format(value);
+            };
+          },
+        });
         Date.now = () => resumeAt;
         return await new Promise((resolve) => {
           requestAnimationFrame(() => visibility("visible"));
-          requestAnimationFrame(() => resolve(
-            document.querySelector(`[data-fixture-id="${id}"] .calendar-live-clock`)?.textContent,
-          ));
+          requestAnimationFrame(() => resolve({
+            firstMinute: document.querySelector(`[data-fixture-id="${id}"] .calendar-live-clock`)?.textContent,
+            formatted,
+          }));
         });
       } finally {
+        Object.defineProperty(proto, "format", original);
         Date.now = now;
         delete document.visibilityState;
       }
-    }, { id: MATCH_ID, resumeAt: NOW_MS + 120_000 });
+    }, { id: MATCH_ID, resumeAt: NOW_MS + 120_000, kickoff: Date.parse(KICKOFF_ISO) });
     assert.equal(firstMinute, "69’", "the first frame after two minutes away must show the current minute");
+    assert.equal(formatted, 0, "resuming the minute must leave the kick-off label alone");
     run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute };
 
     // ---- 2. /matchs/?id=m_v20260001 Live detail, MatchNav 409 recovery, tabs, stats, lineups, win prob ----

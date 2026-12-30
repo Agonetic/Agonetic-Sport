@@ -791,8 +791,15 @@ class Store:
                 return False
         if self.conn.execute(
             """SELECT 1 FROM core.archive_match_attestations WHERE match_id=%s AND season_id=%s
-               UNION ALL SELECT 1 FROM core.team_side_corrections WHERE match_id=%s""",
-            (mid, sid, mid),
+               UNION ALL SELECT 1 FROM core.team_side_corrections WHERE match_id=%s
+               UNION ALL SELECT 1 FROM (
+                   SELECT entity_type,provider_key FROM ops.identity_guard_blocks WHERE provider='pitchapi'
+                   UNION ALL SELECT entity_type,provider_key FROM ops.identity_review
+                             WHERE provider='pitchapi' AND status='ignored'
+               ) blocked WHERE (entity_type='match' AND provider_key=%s)
+                            OR (entity_type='team' AND provider_key IN (%s,%s))
+               LIMIT 1""",
+            (mid, sid, mid, source["id"], source["home_team_id"], source["away_team_id"]),
         ).fetchone():
             return False
         # Do not let half of a score pair combine with an earlier observation.

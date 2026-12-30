@@ -65,6 +65,7 @@ function compact(owner, name, maxParts, metrics) {
         !Number.isInteger(score) ||
         score < 0 ||
         score > 1e6 ||
+        !keys[start] ||
         keys[start] > maxParts
       )
         throw new Error();

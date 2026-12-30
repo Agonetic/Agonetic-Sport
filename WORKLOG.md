@@ -1,3 +1,13 @@
+# A sheet of zeros is a missing sheet (30 December 2026, `claude/troisieme-division-20261230`)
+
+- Seen on the site: since 9 October the 110 matches of Germany's 3. Liga read 0 shot, 0 pass and 0 % of possession for both teams, and the averages counted them. SC Verl's page gave 23 % of possession, last of 31 comparable clubs, for 59.1 %, first. 1. FC Saarbrücken read « Comfortable without the ball » with 51.9 % of it.
+- The zeros are the source's: we store a zero only where its answer writes one. The proof, and what cannot be seen from here, are in `docs/FAILURE_MODES_MISSING_DATA.md`, section 5.
+- Decision: a sheet with no shot and no possession for both teams is an absence, in every league and season, without a list. Cards, goals and minutes stay; one team without a shot keeps its zero.
+- Migration 307 empties the 118 stored matches (110, four in Ecuador, four in Brazil), has them calculated again and asks the source once more. Replayed on a copy of 3. Liga: the same rows as a corrected collection, and no other match changed.
+- The pages use the words they already had for missing data. A report says how many matches its expected goals cover, and « — » for a figure the league never gives.
+- Consequence: some figures appear only when they cover all of the matches, in every league. So 313 players of 3. Liga lose their percentiles, goals and assists excepted, and the league's page has no possession, shots or passes for its 20 clubs. Whether to read the measured matches alone there is for the owner to say (D28, D33).
+- Next: the merge, then a Deploy of the worker (the healing is in it).
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

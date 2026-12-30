@@ -58,3 +58,32 @@ test("a second yellow card and its red card are one dismissal", async () => {
   assert.deepEqual(kinds(card("yellowcard", 50), card("secondyellow", 70), card("redcard", 70)), [["yellow", "50′"], ["red", "70′"]]);
   assert.deepEqual(kinds(card("redcard", 60, "other"), card("redcard", 80)), [["red", "80′"]]);
 });
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D32: his goals, his assists and his minutes are all that is known of him there.
+test("a player's performance names what is missing even when nothing of it was measured", async () => {
+  const { performanceProfile } = await src("services/player-profile.js");
+  const nothing = new Proxy({}, { get: (_, name) => (name === "__esModule" ? true : () => null) });
+  const line = async (row) => {
+    const file = "components/PlayerDetails.jsx", profile = performanceProfile(row, []);
+    const own = {
+      react: React,
+      "../hooks/FootballContext.jsx": { useFootball: () => ({ player: row.id, comparison: [], href: () => "/", performanceData: { appearances: [], matches: [], competitions: [] },
+        performanceSummary: { value: { data: { row, profile, rank: null, match: { id: "m_one", home: { score: 1 }, away: { score: 0 } } } } } }) },
+      "../hooks/useLiveMatch.js": () => null,
+      "../services/match-live.js": { livePerformance: (own, match) => ({ row: own, match }) },
+      "../services/player-profile.js": await src("services/player-profile.js"),
+      "../services/format.js": await src("services/format.js"),
+      "../i18n/I18nProvider.jsx": { useI18n: () => ({ lang: "fr", locale: "fr-FR", t: (key) => key, td: (key, vars) => (key === "player.dialog.missingList" ? `manquent : ${vars.list}` : key) }) },
+      "./UI.jsx": new Proxy({ Modal: ({ children }) => React.createElement("div", null, children) }, { get: (known, name) => known[name] ?? (name === "__esModule" ? true : () => null) }),
+    };
+    const { PlayerDialog } = await compile(file, new Proxy(own, { has: () => true, get: (known, name) => known[name] ?? nothing }));
+    const html = renderToStaticMarkup(React.createElement(PlayerDialog));
+    return [...html.matchAll(/manquent : ([^<]*)</g)].map((m) => m[1].split(", ").length);
+  };
+  const row = { id: "a_one", name: "Ein Spieler", minutes: 90, goals: 1, assists: 0, position: 105, statsReliable: true };
+  const [unfollowed] = await line(row);
+  assert.ok(unfollowed > 10, "the figures nobody has");
+  const [followed] = await line({ ...row, xg: 0.4, shots: 3, shotsOnTarget: 1, touches: 40 });
+  assert.ok(followed > 0 && followed < unfollowed, "the same line under what was measured");
+  assert.deepEqual(await line({ ...row, minutes: 0 }), [], "he did not play: nothing is missing");
+});

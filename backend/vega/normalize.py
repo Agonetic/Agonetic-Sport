@@ -44,6 +44,8 @@ class NormalizedFamily:
     references: list = field(default_factory=list)
     unknown_paths: set = field(default_factory=set)
     coverage: str = "ok"
+    # The rows of a match the source did not follow (unfollowed_period, _unfollowed_players): it answered, and lacks the family.
+    blank: bool = False
     # Kept outside core rows and Store.digest: a new receipt must never
     # invalidate the football data, even when it changes admissibility.
     collector_received_at: datetime | None = None
@@ -411,6 +413,46 @@ def _display(value, fmt):
     if text.endswith("%") and pct is None:
         pct = val
     return val, total, pct
+
+
+# What an answer still knows of a match its source did not follow: the match's events (cards, goals) and line-ups (minutes).
+_KEPT = frozenset({"team_id", "player_id", "period", "position_id", "yellow_cards", "red_cards", "minutes_played", "goals", "assists", "own_goals"})
+
+
+def _blank(rows, *, zeros_only=False):
+    """Blank the figures of these rows but _KEPT; `zeros_only`: those that none of the rows has above zero."""
+    for name in {name for row in rows for name in row} - _KEPT:
+        if zeros_only and any(row.get(name) for row in rows):
+            continue
+        for row in rows:
+            if name in row:
+                row[name] = None
+
+
+def unfollowed_period(rows):
+    """Whether nobody followed this period of the match: no shot and no possession for both teams, whose figures are then blanked.
+
+    The source fills such sheets with zeros (the 3. Liga's since 9 October 2026: docs/FAILURE_MODES_MISSING_DATA.md, 5). Beside
+    real shots, a possession of 0–0 says that some zeros are false, for one of the two had the ball: what both have at zero goes."""
+    shots, possession = ([row.get(name) for row in rows] for name in ("total_shots", "possession_pct"))
+    if any(possession) or 0 not in (possession if any(shots) else possession + shots):
+        return False
+    _blank(rows, zeros_only=any(shots))
+    return not any(shots)
+
+
+def _unfollowed_players(rows):
+    """Whether nobody followed the players of this answer. A side that never touched the ball, in a period, has its figures blanked."""
+    sides = {}
+    for row in rows:
+        sides.setdefault((row["team_id"], row.get("period")), []).append(row)
+    unfollowed = 0
+    for side in sides.values():
+        ball = [row.get(name) for row in side for name in ("touches", "accurate_passes", "accurate_passes_total")]
+        if 0 in ball and not any(ball):
+            _blank(side)
+            unfollowed += 1
+    return 0 < unfollowed == len(sides)
 
 
 def _advanced(out, item, player):
@@ -944,6 +986,7 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                     ),
                     row,
                 )
+        out.blank = _unfollowed_players([row for rows in out.rows.values() for row in rows])
     elif family == "stats":
         obj = _object(data)
         teams = {
@@ -991,6 +1034,9 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                             rows[side][column + "_total"] = number(
                                 total, TEAM_STATS_COLUMNS[column + "_total"]
                             )
+            unfollowed = unfollowed_period(list(rows.values()))
+            if period.get("period") == "All":
+                out.blank = unfollowed
             for row in rows.values():
                 out.add("team_match_stats", row)
     elif family in ("advanced", "advanced_players"):

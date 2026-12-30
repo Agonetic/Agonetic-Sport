@@ -169,7 +169,7 @@ function tilesOf(line, matches) {
       {
         label: "Sans encaisser",
         value: known.length
-          ? `${known.filter((m) => m.goalsConceded === 0 && m.minutes >= CLEAN_SHEET_MINUTES).length} / ${matches.length}`
+          ? `${known.filter((m) => m.goalsConceded === 0 && m.minutes >= CLEAN_SHEET_MINUTES).length} / ${known.length}`
           : "–",
       },
     ];

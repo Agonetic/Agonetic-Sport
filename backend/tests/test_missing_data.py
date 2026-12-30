@@ -10,15 +10,20 @@ from datetime import timedelta
 from pathlib import Path
 import time
 import unittest
+from unittest import mock
 
 import test_worker as base
+from test_normalize import items, real, zeroed_players, zeroed_sheet
 from test_worker import DSN, LIGUE1, details, match, planner
+from vega import normalize
 from vega.jobs import DETAIL_FAMILIES, EXPECTED_FAMILIES
 
 PATHS = {"advanced": "/advanced", "advanced_players": "/advanced/players", "network": "/advanced/network", "heatmaps": "/heatmaps"}
+SHEETS = {"team_stats": "/stats", "player_stats": "/players", "player_halves": "/players/halves"}
 HOUR = timedelta(hours=1)
 PAST = Path(__file__).resolve().parents[1] / "sql/286_missing_match_data_past.sql"
 LATE = PAST.with_name("288_missing_match_data_asked_late.sql")
+BLANK = PAST.with_name("307_unfollowed_matches_blank.sql")
 
 
 @unittest.skipUnless(DSN, "requires dedicated local vega_v2_worker_test DB")
@@ -32,11 +37,11 @@ class MissingDataTest(unittest.TestCase):
         self.at(self.now)
         self.drain()
 
-    def played(self, key="m_aaaaaa", ago=2 * HOUR):
+    def played(self, key="m_aaaaaa", ago=2 * HOUR, sheets=None):
         """A match read whole at its final whistle, `ago` after its kick-off. The source does not have the four analytics yet."""
         item = match(key, self.now - ago, "finished", (3, 1))
         self.api.routes["/matches/" + key] = item
-        self.api.routes.update(details(key))
+        self.api.routes.update(details(key) | (sheets or {}))
         self.refuse(key, *PATHS)
         self.api.routes["/leagues/l_aaaaaa/matches"] = {"league": {"id": "l_aaaaaa", "name": LIGUE1["name"]}, "matches": [item]}
         edition = self.db.execute("SELECT id FROM core.competition_seasons LIMIT 1").fetchone()[0]
@@ -56,12 +61,12 @@ class MissingDataTest(unittest.TestCase):
         self.db.execute("""UPDATE ops.missing_match_data SET first_missing_at=first_missing_at-%(h)s, last_request_at=last_request_at-%(h)s,
                            next_request_at=next_request_at-%(h)s""", {"h": hours * HOUR})
 
-    def round(self):
+    def round(self, families=PATHS):
         """One round of the planner, then the worker: the analytics asked."""
         self.at(self.now)
         self.api.calls.clear()
         self.drain()
-        return sorted(family for family, path in PATHS.items() if any(call.endswith("m_aaaaaa" + path) for call in self.api.calls))
+        return sorted(family for family, path in families.items() if any(call.endswith("m_aaaaaa" + path) for call in self.api.calls))
 
     def missing(self, families=PATHS, key="m_aaaaaa"):
         """{family: (reason, requests, hours until the next one)}"""
@@ -241,6 +246,130 @@ class MissingDataTest(unittest.TestCase):
         self.assertEqual(self.missing(["events"]), {"events": ("unavailable", 1, None)})
         self.db.execute(late)  # twice: nothing more
         self.assertEqual(self.round(), [])
+
+    def sheets(self, kind="real", key="m_aaaaaa"):
+        """A real match (Orenburg – CSKA) as the source's three sheets give it, by what it followed (section 5): {path: body}."""
+        ours = {"t_2Mlwuk": base.HOME, "t_1LtiUA": base.AWAY}
+        stats, players, halves = real("stats"), real("players"), real("players_halves")["players"]
+        stats.update({side: ours[stats[side]["id"]] for side in ("home_team", "away_team")}, match_id=key)
+        for entry in players + halves:
+            entry["team_id"] = ours[entry["team_id"]]["id"]
+        # That match had no goal. One is given to its first player, for a goal is what an empty sheet still knows.
+        next(f for g in players[0]["stats"] for f in g["stats"].values() if f["key"] == "goals")["stat"]["value"] = 1
+        cards, known = ("yellow_cards", "red_cards"), ("minutes_played", "goals", "assists")
+        if kind in ("zeros", "part"):  # not followed; `part`: with the expected goals of the first minutes
+            more = ("expected_goals",) if kind == "part" else ()
+            zeroed_sheet(stats, keep=cards + more), zeroed_players(players, keep=known + more), zeroed_players(halves)
+        elif kind == "ball":  # shots, but nobody had the ball; empty halves
+            zeroed_sheet(stats, periods=("FirstHalf", "SecondHalf")), zeroed_players(halves)
+            for key, figure in (("BallPossesion", "0"), ("aerials_won", "13 (0%)")):
+                for item in items(stats, "All", key):
+                    item.update(home=figure, away=figure)
+        elif kind == "half":  # the second half was not followed
+            zeroed_sheet(stats, periods=("SecondHalf",)), zeroed_players(halves, period="SecondHalf")
+        elif kind == "shotless":  # one side without a shot
+            for key, home, away in (("BallPossesion", "20", "80"), ("total_shots", "0", "28")):
+                for item in items(stats, "All", key):
+                    item.update(home=home, away=away)
+        elif kind == "cards":  # nothing but the cards, the minutes and the goals
+            for group in (g for period in stats["periods"] for g in period["groups"]):
+                group["items"] = [item for item in group["items"] if item["key"] in cards]
+            for group in (g for entry in players + halves for part in entry.get("periods", [entry]) for g in part["stats"]):
+                group["stats"] = {name: f for name, f in group["stats"].items() if f["key"] in known}
+        return {f"/matches/m_aaaaaa{path}": body for path, body in zip(SHEETS.values(), (stats, players, {"players": halves}))}
+
+    def figures(self):
+        """What the base holds: the teams' shots, possession, yellow cards and xG; the players' minutes, goals and touches, match then halves."""
+        return [[tuple(row) for row in self.db.execute(q, (self.mid("m_aaaaaa"),)).fetchall()] for q in (
+            """SELECT total_shots, possession_pct::int, yellow_cards, xg::numeric(4,2)::text FROM core.team_match_stats s JOIN core.matches m
+               ON m.id=s.match_id WHERE match_id=%s AND period='all' ORDER BY team_id=m.home_team_id DESC""",
+            "SELECT sum(minutes_played), sum(goals), sum(touches), count(touches) > 0 FROM core.player_match_stats WHERE match_id=%s",
+            "SELECT sum(touches), count(touches) > 0 FROM core.player_match_half_stats WHERE match_id=%s")]
+
+    ZEROS = [[(None, None, 7, None), (None, None, 4, None)], [(1980, 1, None, False)], [(None, False)]]
+    FOLLOWED = [[(13, 40, 7, "1.09"), (12, 60, 4, "0.62")], [(1980, 1, 1011, True)], [(913, True)]]
+
+    def test_d19_zeros_at_the_whistle_the_figures_two_hours_later(self):
+        self.played(sheets=self.sheets("zeros"))
+        self.assertEqual(self.figures(), self.ZEROS)
+        self.assertEqual(self.missing(SHEETS), dict.fromkeys(SHEETS, ("empty", 1, 2)))
+        # Still zeros two hours later: once more, ten hours after.
+        self.pass_time(2.1)
+        self.assertEqual(self.round(SHEETS), sorted(SHEETS))
+        self.assertEqual((self.figures(), self.missing(SHEETS)), (self.ZEROS, dict.fromkeys(SHEETS, ("empty", 2, 10))))
+        self.api.routes.update(self.sheets())
+        self.pass_time(10.1)
+        self.assertEqual(self.round(SHEETS), sorted(SHEETS))
+        self.assertEqual((self.figures(), self.missing(SHEETS)), (self.FOLLOWED, {}))
+
+    def test_d20_zeros_after_the_figures_are_refused(self):
+        self.played(sheets=self.sheets())
+        before = self.figures(), self.db.execute("SELECT revision FROM core.matches").fetchall()
+        self.assertEqual(before[0], self.FOLLOWED)
+        self.api.routes.update(self.sheets("zeros"))
+        for family in SHEETS:
+            planner.enqueue_or_revive(self.db, "details", family, entity_type="match", entity_id=self.mid("m_aaaaaa"), run_after=self.now)
+        self.assertEqual(self.round(SHEETS), sorted(SHEETS))
+        self.assertEqual((self.figures(), self.db.execute("SELECT revision FROM core.matches").fetchall()), before)
+        self.assertEqual(self.missing(SHEETS), {})
+        refused = self.db.execute("SELECT DISTINCT family::text, error_code FROM ops.parse_failures WHERE family::text=ANY(%s) ORDER BY 1", (list(SHEETS),))
+        self.assertEqual(refused.fetchall(), [(family, "EMPTY_AFTER_OBSERVATION") for family in sorted(SHEETS)])
+
+    def test_d21_d22_the_matches_stored_before_are_healed_and_no_other(self):
+        self.played()
+        kinds = ("zeros", "part", "ball", "half", "real", "shotless", "cards")
+        self.copies(2 * len(kinds), "NULL")
+        # Each kind of answer in two matches: one read by the former collector, which took zeros for figures, one by this one.
+        former, ours = ({kind: 100001 + n + shift for n, kind in enumerate(kinds)} for shift in (0, len(kinds)))
+
+        def read(matches):
+            for kind, mid in matches.items():
+                for family, source, body in zip(SHEETS, ("stats", "players", "players_halves"), self.sheets(kind).values()):
+                    self.worker.store.save_family(mid, family, normalize.normalize_family(source, body))
+
+        def rows(mid):
+            """A match's three sheets, but what names or dates them."""
+            return [self.db.execute(f"SELECT to_jsonb(s) - 'match_id' - 'updated_at' FROM core.{table} s WHERE match_id=%s ORDER BY 1",
+                                    (mid,)).fetchall() for table in ("team_match_stats", "player_match_stats", "player_match_half_stats")]
+
+        def versions():
+            """{table: {match: the versions of its rows}}"""
+            return {table: dict(self.db.execute(f"SELECT {key}, array_agg(xmin::text ORDER BY xmin::text) FROM core.{table} GROUP BY 1").fetchall())
+                    for table, key in (("matches", "id"), *((f"{t}_stats", "match_id") for t in ("team_match", "player_match", "player_match_half")))}
+
+        def queued():
+            return [self.db.execute(q).fetchall() for q in (
+                "SELECT scope_kind::text, count(*), sum(revision) FROM ops.dirty_scopes GROUP BY 1",
+                "SELECT resource_kind::text, count(*), sum(version) FROM ops.resource_versions GROUP BY 1 ORDER BY 1",
+                """SELECT match_id, family::text, reason, requests, round(extract(epoch FROM next_request_at - now()) / 3600)::int
+                   FROM ops.missing_match_data ORDER BY 1, 2""")]
+
+        with mock.patch.multiple(normalize, unfollowed_period=lambda rows: False, _unfollowed_players=lambda rows: False):
+            read(former)
+        self.assertEqual({row[0]["total_shots"] for row in rows(former["zeros"])[0]}, {0})
+        for table in ("missing_match_data", "dirty_scopes"):
+            self.db.execute("DELETE FROM ops." + table)
+        blank, before = BLANK.read_text(encoding="utf-8"), versions()
+        self.db.execute(blank)
+        healed, asked = versions(), queued()
+        four = sorted(kinds[:4])
+        self.assertEqual({table: sorted(kind for kind, mid in former.items() if before[table][mid] != healed[table][mid]) for table in healed},
+                         {"matches": four, "team_match_stats": four, "player_match_stats": ["part", "zeros"], "player_match_half_stats": four})
+        self.assertEqual({mid for table in healed for mid in healed[table] if before[table][mid] != healed[table][mid]}, {former[kind] for kind in four})
+        # The edition is calculated again. The sheets left without a figure are asked for once more, in two hours: until the Deploy
+        # ends, the collector that runs is the former one.
+        self.assertEqual(asked[0], [("competition_season", 1, 1)])
+        self.assertEqual(asked[2], [(former[kind], family, "empty", 1, 2) for kind, families in
+                                    (("zeros", sorted(SHEETS)), ("part", sorted(SHEETS)), ("ball", ["player_halves"])) for family in families])
+        self.db.execute(blank)  # twice: nothing more
+        self.assertEqual((versions(), queued()), (healed, asked))
+        # The same rows as the collector's own.
+        read(ours)
+        for kind in kinds:
+            self.assertEqual(rows(former[kind]), rows(ours[kind]), kind)
+        self.assertEqual({(mid - 100001) % len(kinds) for mid, *_ in queued()[2]}, {0, 1, 2})
+        self.pass_time(2.1)
+        self.assertEqual(self.due(), 2 * len(asked[2]))
 
 
 if __name__ == "__main__":

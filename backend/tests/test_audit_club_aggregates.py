@@ -1036,6 +1036,30 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
                         FROM agg.team_season_stats WHERE competition_season_id=4 ORDER BY team_id""").fetchall()
         self.assertEqual(rows, [(20, 1, 1, 0, 1), (21, 0, 1, 1, 1)])
 
+    def test_1c_a_sheet_nobody_followed_takes_nothing_from_its_cut_list_of_shots(self):
+        """docs/FAILURE_MODES_MISSING_DATA.md, D16: the source stopped listing the shots during the match, so they are not the match's."""
+        from vega.calculator import refresh_competition_season
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(4,2,2024,'2024/2025')")
+            x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+                 VALUES (14,4,2024,'pitchapi','finished',20,21,1,1,'2024-10-05'),
+                        (15,4,2024,'pitchapi','finished',20,21,2,0,'2024-10-12')""")
+            # m14: the cards alone, and two shots listed. m15: one team's expected goals, so its list is whole: the other had no big chance.
+            x("""INSERT INTO core.team_match_stats(season_id,match_id,team_id,period,yellow_cards,xg)
+                 VALUES (2024,14,20,'all',2,NULL), (2024,14,21,'all',3,NULL), (2024,15,20,'all',1,0.9), (2024,15,21,'all',0,NULL)""")
+            x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,outcome,situation,xg,is_own_goal,period,minute)
+                 VALUES (2024,14,1,20,'saved','regular_play',0.40,false,'first_half',4),
+                        (2024,14,2,21,'saved','from_corner',0.09,false,'first_half',7),
+                        (2024,15,1,20,'goal','regular_play',0.50,false,'first_half',10),
+                        (2024,15,2,20,'goal','from_corner',0.40,false,'second_half',60)""")
+            refresh_competition_season(self.db, 4)
+            rows = x("""SELECT team_id, for_yellow_cards_n, for_big_chances_n, for_big_chances_sum, for_xg_open_play_n, for_xg_open_play_sum::numeric(4,2),
+                               for_xg_set_play_n, against_big_chances_n
+                        FROM agg.team_season_stats WHERE competition_season_id=4 ORDER BY team_id""").fetchall()
+        self.assertEqual([(*row[:5], row[5] and float(row[5]), *row[6:]) for row in rows], [(20, 2, 1, 2, 1, 0.5, 1, 1), (21, 2, 1, 0, 0, None, 0, 1)])
+
     def test_2_team_sql_explain_bounds_match_actions_to_target_edition_and_season(self):
         new_select, _ = self._legacy_team_select()
         for label, args, max_action_rows in (

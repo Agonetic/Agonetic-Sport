@@ -549,3 +549,36 @@ test("a stale missing result offers context, without pre-match predictions or a 
   assert.equal(page.seen().status, "Sans résultat");
   assert.equal(page.preview(), false);
 });
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D23: the source did not follow the match. Its cards come from the match's events.
+test("a sheet left with its cards says that the statistics are unavailable", async () => {
+  const unused = ["hooks/useLiveMatch", "hooks/useEarlyLive", "hooks/useFinalRead", "hooks/useLeagueSeason", "hooks/useCrestColours",
+    "services/match-preview", "services/match-grades", "services/forecasts"].map((file) => [`../${file}.js`, parts(file)]);
+  const drawn = async (periods, stats = []) => {
+    const { MatchStatistics } = await compile("components/MatchDetail.jsx", await given("components/MatchDetail.jsx", {
+      "next/link": component("Link"),
+      "next/navigation": { useSearchParams: () => new URLSearchParams() },
+      "../hooks/FootballContext.jsx": { useFootball: () => ({ client: {}, statusKnown: true }) },
+      ...Object.fromEntries(unused),
+      "../services/resources.js": { useResource: () => ({ value: { periods } }) },
+      "./StatRows.jsx": { StatRow: ({ stat }) => h("i", null, `${stat.label} ${stat.home}–${stat.away}`) },
+      "./UI.jsx": new Proxy({
+        AsyncState: ({ resource, children }) => children(resource.value),
+        Card: ({ children }) => children,
+        Empty: ({ children }) => h("p", null, children),
+        Segments: () => null,
+        Media: () => null,
+      }, { get: (own, name) => own[name] ?? component(String(name)) }),
+    }));
+    const html = renderToStaticMarkup(h(MatchStatistics, { match: { id: ID, home: { id: "t_h", name: "Un" }, away: { id: "t_a", name: "Deux" }, stats } }));
+    return [...html.matchAll(/<(?:p|i)>(.*?)<\/(?:p|i)>/g)].map((m) => m[1]);
+  };
+  const sheet = (...items) => [{ period: "All", groups: [{ items: items.map(([key, home, away]) => ({ key, home, away })) }] }];
+  const unavailable = "Statistiques d’équipe indisponibles.";
+  assert.deepEqual(await drawn(sheet(["yellow_cards", "3", "1"], ["red_cards", "0", "1"])), [unavailable, "Cartons jaunes 3–1", "Cartons rouges 0–1"]);
+  assert.deepEqual(await drawn([]), [unavailable]);
+  // A match that was followed, even by its fouls only.
+  assert.deepEqual(await drawn(sheet(["fouls", "9", "0"], ["yellow_cards", "3", "1"])), ["Fautes commises 9–0", "Cartons jaunes 3–1"]);
+  // The period answers did not come: the match's own figures.
+  assert.deepEqual(await drawn([], [{ key: "yellow_cards", home: 3, away: 1 }]), [unavailable, "Cartons jaunes 3–1"]);
+});

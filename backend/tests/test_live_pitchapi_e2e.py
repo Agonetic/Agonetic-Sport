@@ -282,6 +282,18 @@ class PitchApiLivePureContractTest(unittest.TestCase):
         self.assertEqual(by_side["home"], {"possession_pct": 56, "total_shots": 12, "shots_on_target": 5, "corners": 6, "fouls": 9})
         self.assertEqual(by_side["away"], {"possession_pct": 44, "shots_on_target": 3, "corners": 4, "fouls": 11})
 
+        # Zeros for both teams, no shot and no ball: nobody follows the match (docs/FAILURE_MODES_MISSING_DATA.md, D27). Its cards stay.
+        def sheet(**figures):
+            stats = [{"key": key, "home": home, "away": away} for key, (home, away) in figures.items()]
+            read = normalize_live_snapshot(raw | {"stats": stats}, fix, team_resolver=resolver)
+            return {s.side: {key: value for key, value in s.values.items() if value is not None} for s in read.stats}
+
+        zeros = {"BallPossesion": ("0", "0"), "total_shots": ("0", "0"), "corners": ("0", "0"), "yellow_cards": ("2", "0")}
+        self.assertEqual(sheet(**zeros), {"home": {"yellow_cards": 2}, "away": {"yellow_cards": 0}})
+        self.assertEqual(sheet(**zeros | {"total_shots": ("0", "1"), "BallPossesion": ("30", "70")}), {
+            "home": {"possession_pct": 30, "total_shots": 0, "corners": 0, "yellow_cards": 2},
+            "away": {"possession_pct": 70, "total_shots": 1, "corners": 0, "yellow_cards": 0}})
+
         # PL-09: penalty scored ("in off the post" with non-null running score) vs missed penalty.
         pen_raw = _snap_payload(
             "m_2fkSwK",

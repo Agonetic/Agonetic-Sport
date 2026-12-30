@@ -46,8 +46,22 @@ const sum = (rows, key) =>
   rows.reduce((total, row) => total + (num(row[key]) ?? 0), 0);
 const round = (value, digits = 1) =>
   value == null ? null : Math.round(value * 10 ** digits) / 10 ** digits;
-const per90 = (value, minutes) =>
-  minutes > 0 ? round((value * 90) / minutes, 2) : null;
+/**
+ * A figure of a player's season and its rate per 90 minutes, over the matches that have it. Goals and assists count every
+ * minute played: a match that gives a player none had none, since the source names each scorer and passer even where it
+ * measured nothing else.
+ */
+function figure(rows, key) {
+  const known = /^(goals|assists)$/.test(key)
+      ? rows
+      : rows.filter((row) => num(row[key]) != null),
+    minutes = sum(known, "minutes"),
+    total = round(sum(known, key), 2);
+  return {
+    total: known.length || !rows.length ? total : null,
+    per90: minutes > 0 ? round((total * 90) / minutes, 2) : null,
+  };
+}
 /** A grade out of 100 from a standardised score (the Elo's form, four sd for ten to one). */
 export const gradeOf = (z) =>
   z == null ? null : round(100 / (1 + 10 ** (-z / 4)), 1);
@@ -127,8 +141,7 @@ export function buildPlayerReport(
     .sort((a, b) =>
       String(a.match?.date || "").localeCompare(String(b.match?.date || "")),
     );
-  const minutes = sum(apps, "minutes");
-  const totals = Object.fromEntries(
+  const figures = Object.fromEntries(
     [
       "goals",
       "assists",
@@ -143,8 +156,12 @@ export function buildPlayerReport(
       "tackles",
       "interceptions",
       "dribbles",
-    ].map((key) => [key, round(sum(apps, key), 2)]),
+    ].map((key) => [key, figure(apps, key)]),
   );
+  const each = (part) =>
+    Object.fromEntries(
+      Object.entries(figures).map(([key, value]) => [key, value[part]]),
+    );
   const last = apps.at(-1);
   const p = power?.player || null;
   const talents = p?.positions?.find(
@@ -172,9 +189,9 @@ export function buildPlayerReport(
     assists: a.assists ?? 0,
     xg: num(a.xg),
     xa: num(a.xa),
-    shots: a.shots ?? 0,
-    shotsOnTarget: a.shotsOnTarget ?? 0,
-    chancesCreated: a.chancesCreated ?? 0,
+    shots: num(a.shots),
+    shotsOnTarget: num(a.shotsOnTarget),
+    chancesCreated: num(a.chancesCreated),
     passesAccurate: a.passesAccurate ?? null,
     duelsWon: a.duelsWon ?? null,
     touches: a.touches ?? null,
@@ -216,17 +233,18 @@ export function buildPlayerReport(
         }
       : null,
     seasonStats: {
+      // The matches each figure is known in, to say so when it is not all of them: his goals and assists are in every one.
+      known: Object.fromEntries(
+        Object.keys(figures)
+          .filter((key) => !/^(goals|assists)$/.test(key))
+          .map((key) => [key, apps.filter((a) => num(a[key]) != null).length]),
+      ),
       matches: apps.length,
-      minutes,
+      minutes: sum(apps, "minutes"),
       starts: apps.filter((a) => a.minutes >= 60).length,
       ...seasonGrade(apps),
-      totals,
-      per90: Object.fromEntries(
-        Object.entries(totals).map(([key, value]) => [
-          key,
-          per90(value, minutes),
-        ]),
-      ),
+      totals: each("total"),
+      per90: each("per90"),
     },
     appearances: apps.map(appearance),
     last: apps.slice(-10).map(appearance),
@@ -272,6 +290,8 @@ export function buildClubReport(
       leagueId: m.leagueId,
     }))
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  // The season's xG is read beside the goals of the matches that have one.
+  const withXg = played.filter((m) => m.xgFor != null && m.xgAgainst != null);
   const record = {
     matches: played.length,
     wins: played.filter((m) => m.result === "V").length,
@@ -279,8 +299,11 @@ export function buildClubReport(
     losses: played.filter((m) => m.result === "D").length,
     goalsFor: sum(played, "scored"),
     goalsAgainst: sum(played, "conceded"),
-    xgFor: round(sum(played, "xgFor"), 1),
-    xgAgainst: round(sum(played, "xgAgainst"), 1),
+    xgMatches: withXg.length,
+    xgFor: withXg.length ? round(sum(withXg, "xgFor"), 1) : null,
+    xgAgainst: withXg.length ? round(sum(withXg, "xgAgainst"), 1) : null,
+    xgGoalsFor: sum(withXg, "scored"),
+    xgGoalsAgainst: sum(withXg, "conceded"),
   };
   record.points = record.wins * 3 + record.draws;
   // The club's players: their season with it (grades of 20 minutes or more, as the site).
@@ -299,8 +322,8 @@ export function buildClubReport(
       minutes: sum(apps, "minutes"),
       goals: sum(apps, "goals"),
       assists: sum(apps, "assists"),
-      xg: round(sum(apps, "xg"), 2),
-      xa: round(sum(apps, "xa"), 2),
+      xg: figure(apps, "xg").total,
+      xa: figure(apps, "xa").total,
       ...seasonGrade(apps),
     }))
     .sort((a, b) => b.minutes - a.minutes);

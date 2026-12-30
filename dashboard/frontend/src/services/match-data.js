@@ -131,6 +131,9 @@ export function statValue(stat, side) {
     ) + (stat.key === "BallPossesion" ? " %" : "")
   );
 }
+/** What is left of a match its source did not follow: the cards, known from its events. Alone, they are not its statistics. */
+export const onlyCards = (stats) =>
+  stats.every((s) => s.key === "yellow_cards" || s.key === "red_cards");
 export function groupedStats(source) {
   const items = Array.isArray(source) ? source : source?.stats || [];
   const groups = new Map(STAT_GROUPS.map((k) => [k, []])),

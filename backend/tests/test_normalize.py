@@ -1,8 +1,11 @@
+import json
+from pathlib import Path
 import unittest
 from vega.normalize import normalize_family, number, NormalizationError
 
 P = {"id": "p_123456", "name": "Example"}
 T = {"id": "t_123456", "name": "Example Team"}
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "match_m_08LEIz"
 
 
 class NormalizeTest(unittest.TestCase):
@@ -532,3 +535,168 @@ class NewProviderCodesTest(unittest.TestCase):
         shot = batch.rows["core.shots"][0]
         self.assertEqual((shot["outcome"], shot["is_own_goal"]), ("goal", True))
         self.assertEqual(batch.unknown_paths, set())
+
+
+def real(name):
+    """An answer of the source for a match it followed (Orenburg – CSKA)."""
+    return json.loads((FIXTURE / f"{name}.json").read_text(encoding="utf-8"))["data"]
+
+
+def zeroed_sheet(sheet, periods=("All", "FirstHalf", "SecondHalf"), keep=("yellow_cards", "red_cards")):
+    """The same sheet as the source sends it for a match it did not follow: no expected goals, zeros, and the cards."""
+    for period in sheet["periods"]:
+        if period["period"] not in periods:
+            continue
+        for group in period["groups"]:
+            group["items"] = [item for item in group["items"] if item["key"] in keep or not item["key"].startswith("expected_goals")]
+            for item in group["items"]:
+                if item["key"] not in keep:
+                    item.update({side: "0 (0%)" if "%" in item[side] else "0" for side in ("home", "away")})
+    return sheet
+
+
+def zeroed_players(entries, team=None, period=None, keep=("minutes_played", "goals", "assists")):
+    """The same players, who touch no ball any more; of one team, or in one half, only."""
+    for entry in entries:
+        if team and entry["team_id"] != team:
+            continue
+        for part in entry.get("periods", [entry]):
+            if period and part["period"] != period:
+                continue
+            for group in part["stats"]:
+                for figure in group["stats"].values():
+                    if figure["key"] not in keep and figure["stat"]["type"] != "boolean":
+                        figure["stat"].update({name: 0 for name in ("value", "total") if name in figure["stat"]})
+    return entries
+
+
+def items(sheet, period, key):
+    return [i for p in sheet["periods"] if p["period"] == period for g in p["groups"] for i in g["items"] if i["key"] == key]
+
+
+class UnfollowedMatchTest(unittest.TestCase):
+    """A match the source fills with zeros without having followed it (docs/FAILURE_MODES_MISSING_DATA.md, 5)."""
+
+    HOME, AWAY = "t_2Mlwuk", "t_1LtiUA"
+
+    def sheet(self, data):
+        batch = normalize_family("stats", data)
+        rows = batch.rows["core.team_match_stats"]
+        return batch, {(row["period"], row["team_id"]): row for row in rows}
+
+    def known(self, row):
+        return {name for name, value in row.items() if value is not None}
+
+    def test_d14_a_sheet_of_zeros_is_blank_but_its_cards(self):
+        data = real("stats")
+        self.assertEqual((data["home_team"]["id"], data["away_team"]["id"]), (self.HOME, self.AWAY))
+        batch, rows = self.sheet(zeroed_sheet(data))
+        self.assertEqual(len(rows), 6)
+        for key, row in rows.items():
+            self.assertEqual(self.known(row), {"team_id", "period", "yellow_cards", "red_cards"}, key)
+        self.assertEqual([(rows["all", t]["yellow_cards"], rows["all", t]["red_cards"]) for t in (self.HOME, self.AWAY)], [(7, 0), (4, 0)])
+        self.assertTrue(batch.blank)
+
+    def test_d14_players_who_never_touched_the_ball_keep_their_minutes_and_goals(self):
+        before = {row["player_id"]: row for row in normalize_family("players", real("players")).rows["core.player_match_stats"]}
+        batch = normalize_family("players", zeroed_players(real("players")))
+        self.assertTrue(batch.blank)
+        rows = batch.rows["core.player_match_stats"]
+        self.assertEqual(len(rows), len(before))
+        for row in rows:
+            self.assertLessEqual(self.known(row), {"player_id", "team_id", "minutes_played", "goals", "assists"})
+            self.assertEqual([row.get(k) for k in ("minutes_played", "goals", "assists")],
+                             [before[row["player_id"]].get(k) for k in ("minutes_played", "goals", "assists")])
+        self.assertGreater(sum(row.get("minutes_played") or 0 for row in rows), 1900)
+        halves = real("players_halves")
+        zeroed_players(halves["players"])
+        batch = normalize_family("players_halves", halves)
+        self.assertTrue(batch.blank)
+        for row in batch.rows["core.player_match_half_stats"]:
+            self.assertLessEqual(self.known(row), {"player_id", "team_id", "period", "minutes_played", "goals", "assists"})
+
+    def test_d15_a_true_zero_stays_a_zero(self):
+        # The real match: no dribble for the visitors, no offside, no big chance for the hosts, no red card.
+        batch, rows = self.sheet(real("stats"))
+        home, away = rows["all", self.HOME], rows["all", self.AWAY]
+        self.assertEqual((away["dribbles_succeeded"], away["dribbles_pct"], away["offsides"], home["big_chances"], home["red_cards"]), (0, 0, 0, 0, 0))
+        self.assertFalse(batch.blank)
+        # One side without a shot, as in Excelsior – Twente (0–9): 0 shots to 28, 20 % of the ball.
+        data = real("stats")
+        for key, figures in {"total_shots": ("0", "28"), "ShotsOnTarget": ("0", "17"), "corners": ("0", "12"), "BallPossesion": ("20", "80")}.items():
+            for item in items(data, "All", key):
+                item.update(home=figures[0], away=figures[1])
+        batch, rows = self.sheet(data)
+        home = rows["all", self.HOME]
+        self.assertEqual([home[k] for k in ("total_shots", "shots_on_target", "corners", "possession_pct")], [0, 0, 0, 20])
+        self.assertFalse(batch.blank)
+        # A player who came on for a minute and touched nothing, in a side that was followed.
+        entries = real("players")
+        played = [e for e in entries if e["stats"]]
+        zeroed_players(played[:1])
+        batch = normalize_family("players", entries)
+        row = next(r for r in batch.rows["core.player_match_stats"] if r["player_id"] == played[0]["player"]["id"])
+        self.assertEqual((row["touches"], row["accurate_passes"], row["tackles"]), (0, 0, 0))
+        self.assertFalse(batch.blank)
+
+    def test_d16_expected_goals_beside_the_zeros_are_a_part_of_the_match(self):
+        # Barcelona SC – Universidad Católica (1–1), 18 October 2026: two shots listed, the last one in the 7th minute.
+        data = zeroed_sheet(real("stats"), keep=("yellow_cards", "red_cards", "expected_goals"))
+        for item in items(data, "All", "expected_goals"):
+            item.update(home="0.00", away="0.12")
+        batch, rows = self.sheet(data)
+        for team in (self.HOME, self.AWAY):
+            self.assertEqual(self.known(rows["all", team]), {"team_id", "period", "yellow_cards", "red_cards"})
+        self.assertTrue(batch.blank)
+        entries = zeroed_players(real("players"), keep=("minutes_played", "goals", "assists", "expected_goals"))
+        batch = normalize_family("players", entries)
+        self.assertEqual({row.get("xg") for row in batch.rows["core.player_match_stats"]}, {None})
+        self.assertTrue(batch.blank)
+
+    def test_d17_only_what_was_not_followed_is_blank(self):
+        # Hradec Králové – Teplice, 20 September 2026: 16 shots to 10, a possession of 0–0 and both halves at zero.
+        data = zeroed_sheet(real("stats"), periods=("FirstHalf", "SecondHalf"))
+        for item in items(data, "All", "BallPossesion"):
+            item.update(home="0", away="0")
+        for item in items(data, "All", "aerials_won"):
+            item.update(home="13 (0%)", away="8 (0%)")
+        batch, rows = self.sheet(data)
+        for team, shots, aerials in ((self.HOME, 13, 13), (self.AWAY, 12, 8)):
+            row = rows["all", team]
+            self.assertEqual([row[k] for k in ("possession_pct", "aerials_pct", "total_shots", "aerials_won", "red_cards")], [None, None, shots, aerials, 0])
+            self.assertEqual(self.known(rows["first_half", team]), {"team_id", "period", "yellow_cards", "red_cards"})
+        self.assertEqual((rows["all", self.HOME]["dribbles_succeeded"], rows["all", self.AWAY]["dribbles_succeeded"]), (10, 0))
+        self.assertFalse(batch.blank)
+        # One team's players, then one half's: the others keep their zeros.
+        batch = normalize_family("players", zeroed_players(real("players"), team=self.HOME))
+        touches = {team: [r["touches"] for r in batch.rows["core.player_match_stats"] if r["team_id"] == team and r.get("minutes_played")]
+                   for team in (self.HOME, self.AWAY)}
+        self.assertEqual(set(touches[self.HOME]), {None})
+        self.assertGreater(sum(touches[self.AWAY]), 300)
+        self.assertFalse(batch.blank)
+        halves = real("players_halves")
+        zeroed_players(halves["players"], period="FirstHalf")
+        batch = normalize_family("players_halves", halves)
+        touched = {period: [r.get("touches") for r in batch.rows["core.player_match_half_stats"] if r["period"] == period and r.get("minutes_played")]
+                   for period in ("first_half", "second_half")}
+        self.assertEqual(set(touched["first_half"]), {None})
+        self.assertGreater(sum(t or 0 for t in touched["second_half"]), 300)
+        self.assertFalse(batch.blank)
+
+    def test_d18_a_sheet_that_says_nothing_of_shots_nor_possession_is_unchanged(self):
+        data = zeroed_sheet(real("stats"))
+        for period in data["periods"]:
+            for group in period["groups"]:
+                group["items"] = [i for i in group["items"] if i["key"] in ("yellow_cards", "red_cards", "fouls")]
+        batch, rows = self.sheet(data)
+        self.assertEqual((rows["all", self.HOME]["fouls"], rows["all", self.HOME]["yellow_cards"]), (0, 7))
+        self.assertFalse(batch.blank)
+        # Line-ups, minutes and goals without an action (UEFA's qualifying rounds): nothing was at zero, nothing changes.
+        entries = [{"player": P, "team_id": T["id"], "stats": [{"stats": {
+            "Goals": {"key": "goals", "stat": {"type": "integer", "value": 0}},
+            "Minutes played": {"key": "minutes_played", "stat": {"type": "integer", "value": 90}},
+            "Fouls": {"key": "fouls", "stat": {"type": "integer", "value": 0}},
+        }}]}]
+        batch = normalize_family("players", entries)
+        self.assertEqual(batch.rows["core.player_match_stats"][0]["fouls"], 0)
+        self.assertFalse(batch.blank)

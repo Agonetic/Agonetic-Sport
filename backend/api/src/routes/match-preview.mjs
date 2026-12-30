@@ -181,6 +181,13 @@ export function buildMatchup(raw) {
   return { sampleMatches, availableMetrics, attacking, defensive };
 }
 
+// The club figures the style axes read. A style was measured on the matches that have them: the cards, known of every match, say nothing
+// of it (docs/FAILURE_MODES_MISSING_DATA.md, D29).
+const STYLE_METRICS = new Set([
+  "ppda_approx", "duels_pct", "aerials_pct", "field_tilt_pct", "pass_accuracy_pct", "possession_pct", "directness_pct", "xg_per_shot",
+  "box_shots_pct", "crosses_pm", "def_actions_adj", "fouls_pm",
+]);
+
 /** Build 8 bipolar style axes from league cohort percentiles + pre-aggregated advanced metrics. */
 export function buildStyleAndTraits(raw) {
   const m = raw?.match;
@@ -201,6 +208,7 @@ export function buildStyleAndTraits(raw) {
     if (tk == null || p == null) continue;
     if (!pctByTeam.has(tk)) pctByTeam.set(tk, new Map());
     pctByTeam.get(tk).set(r.metric_key, { pct: p, value: num(r.value), covered: num(r.covered_matches) ?? 0 });
+    if (!STYLE_METRICS.has(r.metric_key)) continue;
     if (tk === homeKey) coveredHome = Math.max(coveredHome, num(r.covered_matches) ?? 0);
     if (tk === awayKey) coveredAway = Math.max(coveredAway, num(r.covered_matches) ?? 0);
   }

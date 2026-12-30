@@ -178,3 +178,69 @@ test("too few results to show a change: the club prepares no season replays", (t
   assert.doesNotMatch(html, /id="evo-next"/);
   assert.equal(scenarios.mock.callCount(), 0);
 });
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D24 and D25: matches the source did not follow keep their cards and nothing else.
+test("a club's style is not told from figures nobody has", () => {
+  const { styleTags } = tree(stubs)("components/ClubScoutUI.jsx");
+  const tags = (centile) =>
+    styleTags(
+      {
+        centiles: Object.fromEntries(
+          ["possession", "ppda", "directness", "finishing"].map((key) => [
+            key,
+            centile,
+          ]),
+        ),
+      },
+      (key) => key.replace("club.tag.", ""),
+    );
+  assert.deepEqual(tags(null), []);
+  assert.deepEqual(tags(undefined), []);
+  // The last of its league is told.
+  assert.deepEqual(tags(0), [
+    "withoutBall",
+    "lowBlock",
+    "shortBuildup",
+    "underperformingXg",
+  ]);
+});
+
+test("a match whose sheet only has its cards says that its xG are not published", () => {
+  const load = tree(stubs),
+    { MatchRows } = load("components/ClubScoutUI.jsx"),
+    { teamRows } = load("services/club-scout.js");
+  const played = (day, stats) => ({
+    id: `m_${day}`,
+    date: `2026-10-0${day}`,
+    status: "finished",
+    leagueId: "l_a",
+    coverage: { teamStatsReliable: true },
+    home: { id: "t_a", name: "Nous", score: 1 },
+    away: { id: "t_b", name: "Rival", score: 0 },
+    stats: Object.entries(stats).map(([key, [home, away]]) => ({
+      key,
+      home,
+      away,
+    })),
+  });
+  const rows = teamRows(
+    [
+      played(1, { expected_goals: [2, 0], yellow_cards: [1, 2] }),
+      played(2, { yellow_cards: [3, 4], red_cards: [0, 1] }),
+    ],
+    "t_a",
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.own.yellow, row.own.xg]),
+    [
+      [1, 2],
+      [3, null],
+    ],
+  );
+  const [unfollowed, followed] = renderToStaticMarkup(h(MatchRows, { rows }))
+    .split('class="matchRow')
+    .slice(1);
+  assert.match(followed, /xG 2,00 – 0,00/); // a true zero
+  assert.match(unfollowed, /title="xG non publiés"/);
+  assert.doesNotMatch(unfollowed, /—|xgBar/);
+});

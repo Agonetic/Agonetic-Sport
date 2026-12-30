@@ -326,14 +326,19 @@ team_match_stats_enriched AS MATERIALIZED (
     coalesce(s.big_chances, ss.shot_big_chances, CASE WHEN sm.match_id IS NOT NULL OR s.xg = 0 THEN 0::smallint END) AS big_chances,
     coalesce(s.xg_open_play, ss.shot_xg_open)::real AS xg_open_play,
     coalesce(s.xg_set_play, ss.shot_xg_set)::real AS xg_set_play
-  FROM core.team_match_stats s
+  FROM (
+    -- A sheet that knows neither the shots nor the xG of either team is one the source did not follow, whose list of shots, if any,
+    -- stops during the match (docs/FAILURE_MODES_MISSING_DATA.md, D16): a part of a match is not its total.
+    SELECT t.*, bool_or(coalesce(t.total_shots, t.xg) IS NOT NULL) OVER (PARTITION BY t.match_id) AS followed
+    FROM core.team_match_stats t
+    WHERE t.season_id = %(sid)s
+      AND t.match_id = ANY(ARRAY(SELECT match_id FROM picked_matches))
+      AND t.period = 'all'
+  ) s
   LEFT JOIN picked_action_match_passes pmp ON pmp.match_id = s.match_id
   LEFT JOIN picked_action_teams pa ON pa.match_id = s.match_id AND pa.team_id = s.team_id
-  LEFT JOIN picked_shots_agg ss ON ss.match_id = s.match_id AND ss.team_id = s.team_id
-  LEFT JOIN (SELECT DISTINCT match_id FROM picked_shots_agg) sm ON sm.match_id = s.match_id
-  WHERE s.season_id = %(sid)s
-    AND s.match_id = ANY(ARRAY(SELECT match_id FROM picked_matches))
-    AND s.period = 'all'
+  LEFT JOIN picked_shots_agg ss ON s.followed AND ss.match_id = s.match_id AND ss.team_id = s.team_id
+  LEFT JOIN (SELECT DISTINCT match_id FROM picked_shots_agg) sm ON s.followed AND sm.match_id = s.match_id
 ),
 match_zonal_ppda AS MATERIALIZED (
   SELECT zs.season_id, zs.match_id, zs.team_id,

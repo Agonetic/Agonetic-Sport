@@ -818,6 +818,7 @@ def normalize_live_snapshot(data, fixture, *, team_resolver=None, log=None, seen
                 if log:
                     log(f"live provider=pitchapi fixture={fixture.key} outcome=stat_skipped key={raw_key} side={side_key} reason={err}")
 
+    vega_normalize.unfollowed_period([home_stats, away_stats])  # as in the final sheets: zeros nobody measured are left out
     stats_list = []
     if home_stats:
         stats_list.append(TeamStats(side="home", values=home_stats))

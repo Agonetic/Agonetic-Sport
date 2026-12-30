@@ -60,9 +60,104 @@ A player's profile keeps its own rule: refused, it is asked again after 30 days 
 - **D13 What the match page says**: for 16 hours after the kick-off, a plan that opens the topics reads that the figures are on their
   way. After that, any visitor of the match's analyses reads that some advanced data is not available. Never on a failed read.
 
-## 5. Tests
+## 5. A sheet of zeros is a missing sheet (30 Dec 2026)
+
+### 5.1 What was measured (public API, 30 Dec 2026)
+
+Since 9 October 2026 the German 3. Liga's matches had 0 shots, 0 passes and 0 % of the ball for both teams, on a sheet marked
+reliable: 110 of its 180 finished matches, with 340 goals. The last measured one is of 25 September. Of the 103,707 finished
+matches since 2021/2022 (22,318 have neither shots nor possession), 118 sheets are like that: those 110, four of Ecuador's
+Serie A and four of Brazil's Serie B. A single side without a shot happens too, 5 to 11 times a season (a 0–9, 0 shots to 28,
+20 % of the ball): that zero is true.
+
+The zeros are the source's. A zero is written only when the answer says `0`, never for a missing field. From 20 November these
+sheets hold the pressing figures at zero too, which we read since 12 November only. The source's own page of the league counts
+22,727 shots in 940 matches; we had 22,641 without these 110. Its documentation says that a figure it lacks is left out.
+
+What is true in such a sheet: the cards, zeros included. They are the match events': the red ones in 118 sheets of 118, the yellow
+ones in 104 (in the 14 others, two yellows are missing beside a red: a player sent off for his second one). On the players' side,
+the minutes, the goals and the assists. Nobody touched the ball in any of the players' rows. Three of the 118 also give expected
+goals, but their list of shots stops during the match (after 7 minutes in a 1–1): a part, not the match's.
+
+One more sheet has 0–0 of possession beside real shots (Hradec Králové – Teplice, 20 September), with every percentage at 0 and
+both halves empty. One of 2024/2025 has the same possession.
+
+What cannot be seen from outside: what the source answers today for each match, and why its feed lost the league.
+
+### 5.2 The rule
+
+- **A period without a shot and without possession for both teams was not followed.** The cards, which come from the match's
+  events, stay as they are. Everything else is blank.
+- **A possession of 0–0 beside shots**: one of the two teams had the ball, so the sheet has false zeros. What it gives at zero for
+  both teams is blank, the rest stays.
+- **A side whose players never touched the ball was not followed.** Their minutes, goals, assists and own goals stay as they are.
+  Everything else is blank.
+- **A zero on one side only is a zero.** So is a player's without a touch, in a side that was followed.
+- The rule reads PitchAPI's answer alone (`normalize.py`), for every league and season. open-matchday gives no possession, so the
+  rule would not see its zeros: none of its matches has 0–0 shots today.
+- **An answer nobody was followed in is missing** (`empty`): written down, asked again 2 hours then 10 hours later. It never
+  replaces figures the match has.
+- **What was stored before** (migration 307): the same figures become blanks, the clubs and players are computed again, and each of
+  these matches is asked once more.
+
+### 5.3 Failure modes and expected outcomes
+
+- **D14 The whole sheet at zero**: blanks, the cards kept. The club's averages and ranks stand on its other matches, on its page, in
+  comparisons and in its report. The league's page asks more: D33.
+- **D15 A true zero** (one side without a shot, a player who came on for a minute): unchanged.
+- **D16 Expected goals beside the zeros**: blank too, a part of the match is not its total. Nor are its big chances and its xG by kind,
+  which the clubs' calculation reads in the list of shots when the sheet lacks them: not for a sheet without shots nor xG.
+- **D17 A possession of 0–0 beside real shots, halves at zero in a match that was followed, one side's players at zero**: only
+  those are blanks.
+- **D18 A sheet that says nothing of shots nor possession** (cards alone): unchanged.
+- **D19 The source sends zeros at the whistle, the figures two hours later**: asked again, written, no longer missing.
+- **D20 Zeros after real figures** (a later read): refused, the figures stay. As after any refused answer, the family is asked again
+  once a day (`planner._revive_failed`). One side's zeros alone (never seen after figures) are not refused: they become blanks.
+- **D21 The matches stored before**: healed by the Deploy, without waiting for the source. The German season collected again from
+  nothing gives the same rows as the migration. It reads the players of these matches only: a side's players at zero beside a real
+  team sheet (none in 198 matches) wait for their next reading.
+- **D22 Any other match**: the migration touches none of its rows. Run twice, it changes nothing more.
+- **D23 What the match page says**: that the team statistics are unavailable, above the cards that are left. Never a zero, no
+  « inconsistent » warning.
+- **D24 A club's style**: an unknown rank is neither high nor low, so it gives no label. Real last places keep theirs.
+- **D25 A club's list of matches**: « xG not published » for such a match, never « xG — – — » over empty bars. The image to share gives it
+  « — », and says that they are unavailable when none of the last ten matches has any. The cards still count in the club's averages.
+- **D26 The report to share**: a player's shots, passes or duels are divided by the minutes of the matches that were followed; his
+  goals and assists by all of them. A match nobody followed reads « — », and so does a figure his league never gives: 3. Liga has no
+  shots on target by player, so its scorer of six goals reads « 16 (—) », not « 16 (0) ». His figures and a club's expected goals
+  say how many matches they cover when some have none. A match left with its cards says that its statistics are unavailable.
+- **D27 During the match**: the same rule on the live answer, so its page says that the statistics did not come. Whether the source
+  sends zeros there too could not be seen: the league plays again on 15 January 2027.
+- **D28 A player's percentiles**: he is ranked on a figure only when it covers all of his matches
+  ([docs/calculs/05-joueurs/02](calculs/05-joueurs/02-centiles-et-cohortes.md)), so one sheet nobody followed takes his season's
+  percentiles away, goals and assists excepted. That is 313 players of 3. Liga and those of the eight other matches. The ones they
+  had were wrong: for the 136 players with 450 followed minutes, half were 16 points or more away on touches. Ranking a player on
+  his followed matches alone would change every league's percentiles: not done here.
+- **D29 The style of two clubs before their match**: « 7 matches », not « established · 18 »: the cards, known everywhere, do not say on
+  how many matches a style was measured.
+- **D30 A radar**: an axis nobody knows has no point. At the centre it would read as the worst.
+- **D31 A goalkeeper's clean sheets**: out of the matches that say how many he conceded, « 2 / 2 » and not « 2 / 5 ».
+- **D32 A player's performance in such a match**: the line that names the missing figures, even when there is no other.
+- **D33 The league's page**: a club has an axis (possession, shots…) only when every match of its standings row has the figure
+  (`league-axes.js`), so one sheet nobody followed takes it away: the 20 clubs of 3. Liga, 6 of Brazil's 20, 5 of Ecuador's 16.
+  It is already so elsewhere: 16 of Portugal's 18 clubs have no possession there. The averages and ranks of its chart are then
+  those of the clubs left. Reading the followed matches alone there is the same decision as D28's: not taken here.
+- **D34 The Team of the Round and the players' grades**: a side nobody followed has not been graded since 23 December
+  ([docs/calculs/09-audit-2026-11/FAILURE_MODES.md](calculs/09-audit-2026-11/FAILURE_MODES.md), §93), and its blanks are read as
+  its zeros were. The German matchdays 8 to 18 closed before that, on grades that knew the goals alone: the lowest of each team is
+  20 to 29, against 71 on matchday 7. A closed round is never rewritten (`rounds.py`): they stay, another decision to take.
+
+## 6. Tests
 
 `backend/tests/test_missing_data.py` (`VEGA_V2_WORKER_TEST_DSN`): D1 to D12, the worker, its planner and its base for real,
 the source played by `test_worker.FakeApi`.
 
 `tests/match-analyses-late.test.mjs`: D13.
+
+`backend/tests/test_normalize.py`: D14 to D18, on a real match emptied the way the source does it. `backend/tests/test_missing_data.py`:
+D19 to D22. `backend/tests/test_live_pitchapi_e2e.py`: D27.
+
+`backend/tests/test_audit_club_aggregates.py`: D16, the clubs' calculation. `backend/api/test/match-preview.test.mjs`: D29.
+
+`tests/match-final-page.test.mjs`: D23. `tests/club-page.test.mjs`: D24 and D25. `tests/report-data.test.mjs`: D25's image and D26.
+`tests/radar-axis-tap.test.mjs`: D30. `tests/player-recent.test.mjs`: D31. `tests/player-match-sections.test.mjs`: D32.

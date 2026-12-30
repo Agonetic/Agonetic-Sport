@@ -199,6 +199,18 @@ export function PlayerDialog() {
         ? td("player.dialog.subIn")
         : td("player.dialog.appearance");
   const peersLabel = localizePeerGroup(profile?.line, td);
+  const notGiven = profile?.missing.length > 0 && (
+    <p className="pc-missing">
+      {td("player.dialog.missingList", {
+        list: profile.missing
+          .map((label) => {
+            const k = PROFILE_LABEL_TO_KEY[label];
+            return k ? localizeProfileMetric(k, label, t, td) : label;
+          })
+          .join(", "),
+      })}
+    </p>
+  );
   return (
     <Modal
       title={row.name}
@@ -402,22 +414,11 @@ export function PlayerDialog() {
                   />
                 ))}
               </div>
-              {profile.missing.length > 0 && (
-                <p className="pc-missing">
-                  {td("player.dialog.missingList", {
-                    list: profile.missing
-                      .map((label) => {
-                        const k = PROFILE_LABEL_TO_KEY[label];
-                        return k
-                          ? localizeProfileMetric(k, label, t, td)
-                          : label;
-                      })
-                      .join(", "),
-                  })}
-                </p>
-              )}
+              {notGiven}
             </section>
           )}
+          {/* Nothing measured in his match, its goals apart: the same line, alone. */}
+          {!profile.sections.length && row.minutes > 0 && notGiven}
         </>
       )}
     </Modal>

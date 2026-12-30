@@ -6,8 +6,12 @@ import { formatOrdinal, languageMeta } from "../i18n/engine.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 export const ordinal = (n, lang = "fr") => formatOrdinal(n, lang);
-export const lastName = (name = "") =>
-  String(name).trim().split(/\s+/).at(-1) || name;
+/** Empty for a player the source does not name. */
+export const lastName = (name) =>
+  String(name ?? "")
+    .trim()
+    .split(/\s+/)
+    .at(-1);
 // Short display labels from the Overview design. Links retain their actual club IDs.
 const dayFormatters = new Map();
 const weekdayFormatters = new Map();

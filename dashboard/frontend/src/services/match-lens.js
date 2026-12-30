@@ -1,3 +1,5 @@
+import { minuteOf } from "./match-clock.js";
+
 // Event coordinates are attacking percentages. Retain the true ordering across
 // stoppage time, and assign score context BEFORE the event (especially goals).
 export const sides = ["home", "away"];
@@ -13,6 +15,15 @@ export function clock({ at, period }) {
     ":" +
     String(at % 60).padStart(2, "0")
   );
+}
+/** The minute an action is in, as readers write it: its shot's own, that the rest of the page writes, else the one its clock is in: 17 at
+ * 16:27, « 45+1 » at 45:30 of the first half. */
+export function minuteIn({ at, period, shot, ownGoal }) {
+  const told = minuteOf(shot ?? ownGoal ?? {});
+  if (told != null) return `${told}`;
+  const end = limits[period];
+  const minute = Math.floor(at / 60) + 1;
+  return minute > end ? `${end}+${minute - end}` : `${minute}`;
 }
 const cell = (x, y) =>
   Math.min(11, Math.floor(x * 0.12)) + 12 * Math.min(7, Math.floor(y * 0.08));

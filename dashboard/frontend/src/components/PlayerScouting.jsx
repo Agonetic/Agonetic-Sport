@@ -658,9 +658,7 @@ function Finishing({ games, scope, profile, cohorts, ready, id }) {
         <Classes
           shots={shots}
           classes={["0–15", "16–30", "31–45", "46–60", "61–75", "76+"]}
-          of={(shot) =>
-            Math.min(5, Math.floor(Math.max(0, shot.minute - 1) / 15))
-          }
+          of={(shot) => shot.quarter}
         />
       </Tile>
       <Tile title={w("breakdown")} className={s.filterTile}>

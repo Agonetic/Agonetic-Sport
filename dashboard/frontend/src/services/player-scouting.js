@@ -2,6 +2,7 @@
  * The figures of the Scouting tab of a player's page: his shots, each with the score of the match at that moment,
  * what an average finisher would have scored from the same chances, and his part of his team's chances.
  */
+import { minuteOf, placeOf } from "./match-clock.js";
 import { shotPosition, shotSituation } from "./season-shots.js";
 
 import { shotOnTarget, shotPeriod } from "./match-shots.js";
@@ -25,6 +26,11 @@ const inOrder = (a, b) => {
   const x = time(a),
     y = time(b);
   return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+/** The quarter of an hour of a shot, 0 to 5, within its half: the first one's added time is in 31 to 45. */
+const quarterOf = (shot) => {
+  const [from, to] = { first: [0, 2], second: [3, 5] }[placeOf(shot)] || [5, 5];
+  return Math.min(to, Math.max(from, Math.floor((shot.minute - 1) / 15)));
 };
 const zoneOf = ({ x, y }) => {
   const wide = Math.abs(y - 34);
@@ -66,8 +72,8 @@ export function scoutingGames(matches, rows, playerId) {
             team: shot.teamId === own.id,
             playerId: shot.playerId,
             playerName: shot.playerName,
-            minute: shot.minute,
-            added: shot.minuteAdded || 0,
+            minute: minuteOf(shot),
+            quarter: quarterOf(shot),
             spot,
             zone: spot && zoneOf(spot),
             xg:

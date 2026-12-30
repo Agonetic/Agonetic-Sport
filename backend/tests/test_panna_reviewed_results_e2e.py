@@ -245,6 +245,47 @@ class ReviewedResults(unittest.TestCase):
                                  WHERE season_id=2023 AND match_id=%s AND seq=1""", (mid,)).fetchone(),
                          (51, h, False))
 
+    def test_a_reviewed_shoot_out_supersedes_a_matching_inference(self):
+        mid, *_ = self.game(BRAVO)
+        self.x("""UPDATE core.matches SET home_score_90=0,away_score_90=0,
+                  home_penalty_score=2,away_penalty_score=4,computed_shootout=ARRAY[2,4]::smallint[]
+                  WHERE id=%s""", (mid,))
+        expected = self.read(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["matches"], 1)
+        self.assertFalse(any(preview["phases"].values()))
+        self.assertEqual(self.apply(preview)["updated"], 1)
+        self.assertEqual(self.x("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone(), (None,))
+        after = self.snapshot()
+        self.assertEqual(self.command(mode="repair-opta-extra-time")["matches"], 0)
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.read(mid), expected)
+        self.assertEqual(self.snapshot(), after)
+
+    def test_a_review_preserves_the_period_of_goals_and_cards_when_the_clock_is_ambiguous(self):
+        mid, _, h, a = self.game(BDIN)
+        direct, _, team, _ = self.game(BRAVO)
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES (2023,%s,1,%s,'goal',60,'second_half'),(2023,%s,2,%s,'goal',94,'second_half'),
+                         (2023,%s,3,%s,'goal',96,'extra_time'),(2023,%s,1,%s,'yellow_card',94,'second_half')""",
+               (mid, h, mid, a, mid, a, direct, team))
+        before = self.snapshot()[1]
+        self.apply(self.command("--dry-run"))
+        self.assertEqual(self.snapshot()[1], before)
+        self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
+        self.assertEqual(self.read(direct), (0, 0, 0, 0, None, None, 2, 4))
+
+    def test_the_score_evidence_decides_a_direct_shoot_out_even_after_long_stoppage_time(self):
+        mid, _, h, _ = self.game(BRAVO)
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES (2023,%s,1,%s,'yellow_card',108,'extra_time')""", (mid, h))
+        self.apply(self.command("--dry-run"))
+        self.assertEqual(self.x("SELECT period::text FROM core.match_events WHERE match_id=%s", (mid,)).fetchall(),
+                         [("second_half",)])
+        after = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
+        self.assertEqual(self.snapshot(), after)
+
     def test_an_own_goal_does_not_move_its_author_to_the_opposition(self):
         mid, h, a, p1, p2 = self.bdin_events()
         self.apply(self.command("--dry-run"))

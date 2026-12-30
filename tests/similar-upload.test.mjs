@@ -459,3 +459,31 @@ test("the full ranking travels in fewer bytes only when the comparison reader su
   const bytes = (s) => gzipSync(s, { level: 1 }).length;
   assert.ok(bytes(replies[0]) < bytes(full), "send fewer bytes for the same rankings");
 });
+
+test("an incomplete comparison cannot give one player the next player's metrics", async (t) => {
+  let all;
+  const calls = t.mock.method(globalThis, "fetch", async () =>
+    json({ all, roles: {} }),
+  );
+  const intact = {
+    format: "application/json; rankings=v1",
+    ids: ["one", "two"],
+    scores: [992000, 850000],
+    keys: Buffer.from([1, 7, ...Array(14).fill(0), 1, 5, ...Array(14).fill(0)]).toString("base64"),
+  };
+  all = intact;
+  assert.deepEqual((await askAnalysis(kind, percentiles)).all,
+    [["one", 99.2, [7]], ["two", 85, [5]]]);
+  const tooWide = Buffer.from(intact.keys, "base64");
+  tooWide[0] = 17;
+  for (const change of [
+    { scores: [992000] },
+    { ids: ["one"] },
+    { keys: intact.keys.slice(4) },
+    { keys: tooWide.toString("base64") },
+  ]) {
+    all = { ...intact, ...change };
+    await assert.rejects(askAnalysis(kind, percentiles));
+  }
+  assert.equal(calls.mock.callCount(), 5, "a malformed answer never authorizes a retry");
+});

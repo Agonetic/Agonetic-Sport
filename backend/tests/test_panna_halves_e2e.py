@@ -102,10 +102,12 @@ def figures_file(path, rows):
     text, num = pa.string(), pa.float64()
     return write(path, [
         {"match_id": m, "team_id": team, "player_id": player, "player_name": player, "goals": goals, "ownGoals": own,
-         "minsPlayed": None if thin else 90.0, "touches": None if thin else 40.0, "position": "Defender", "competition": "Ligue_1", "season": "2026-2027"}
+         "minsPlayed": None if thin else 90.0, "touches": None if thin else 40.0, "position": "Defender",
+         "team_formation": seen[1] if len(seen) > 1 else None, "competition": "Ligue_1", "season": "2026-2027"}
         for m, team, player, goals, own, *seen in rows for thin in [seen == [False]]
     ], [("match_id", text), ("team_id", text), ("player_id", text), ("player_name", text), ("position", text), ("minsPlayed", num),
-        ("touches", num), ("goals", num), ("ownGoals", num), ("competition", text), ("season", text)])
+        ("touches", num), ("goals", num), ("ownGoals", num), ("competition", text), ("season", text)]
+        + ([("team_formation", text)] if any(len(r) > 6 for r in rows) else []))
 
 
 def lineups_file(path, rows):
@@ -282,6 +284,13 @@ class LineupSides(OptaFilesCase):
                 JOIN core.lineup_players p USING (season_id,match_id,team_id)
                 WHERE l.season_id=2026 AND l.match_id=%s ORDER BY l.side::text""", (mid,)).fetchall(),
                          [("away", self.team[A], self.player["a1"]), ("home", self.team[H], self.player["h1"])])
+        for _ in range(2):
+            self.sync(figures=[("merged", H, "h1", 1, None, True, "4-3-3"), ("merged", A, "a1", 1, None, True, "4-4-2")])
+            self.assertEqual(x("""SELECT l.team_id, l.formation, s.player_id FROM core.lineups l
+                    JOIN core.player_match_stats s USING (season_id,match_id,team_id)
+                    JOIN core.team_match_stats t USING (season_id,match_id,team_id)
+                    WHERE l.season_id=2026 AND l.match_id=%s AND t.period='all' ORDER BY l.side::text""", (mid,)).fetchall(),
+                             [(self.team[A], "4-4-2", self.player["a1"]), (self.team[H], "4-3-3", self.player["h1"])])
 
     def test_only_a_positive_neutral_venue_flag_allows_a_reversed_fixture_link(self):
         x = self.db.execute

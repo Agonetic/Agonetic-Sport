@@ -143,7 +143,17 @@ test("the roster may already belong to the kept club while the fixture keeps its
     await db.query("INSERT INTO core.lineups(season_id, match_id, team_id, side) VALUES(2025,1,1,'home')");
     assert.deepEqual((await ask(one)).body, expected);
     assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+    // A surviving bench player does not make the older sheet the starting eleven.
+    const bench = await db.query(`INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
+      SELECT 2025,1,1,p.id,false FROM core.players p
+      WHERE NOT EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.season_id=2025 AND l.match_id=1 AND l.player_id=p.id)
+      LIMIT 1 RETURNING player_id`);
+    assert.equal(bench.rowCount, 1);
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
   } finally {
+    await db.query(`DELETE FROM core.lineup_players WHERE season_id=2025 AND match_id=1 AND team_id=1
+      AND EXISTS (SELECT 1 FROM core.lineups WHERE season_id=2025 AND match_id=1 AND team_id=4)`);
     await db.query("DELETE FROM core.lineups WHERE season_id=2025 AND match_id=1 AND team_id=1 AND formation IS NULL");
     await move(4, 1);
     await db.query("UPDATE core.lineups SET side='home' WHERE season_id=2025 AND match_id=1 AND team_id=1");

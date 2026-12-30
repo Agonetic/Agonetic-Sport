@@ -83,6 +83,17 @@ class MissingShotPeriods(OptaFilesCase):
         self.assertEqual(self.command(*args)["updated"], 0)
         self.assertEqual(self.state(final, other), after)
 
+    def test_a_repair_cannot_override_the_timing_conflict_that_blocked_the_import(self):
+        mid = self.match("final", score=(0, 0))
+        shots = [("final", n, 47, sec, H, "h1", MISS) for n, sec in enumerate((19, None, 0, 2), 1)]
+        raw = [("final", n, MISS, 1, 47, 2, H, "h1") for n in range(1, 5)]
+        self.sync(shots=shots, raw=raw)
+        self.db.execute("UPDATE core.shots SET period=NULL WHERE season_id=2026 AND match_id=%s", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 2)
+        self.assertEqual(self.command("--at-most", "2")["updated"], 2)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, {1: None, 2: "first_half", 3: None, 4: "first_half"})
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
     def test_every_match_needs_an_undisputed_owner_and_every_shot_a_unique_witness(self):
         x = self.db.execute
         held = self.seed("held")

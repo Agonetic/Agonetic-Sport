@@ -18,7 +18,7 @@ from .reconcile import _can_delete_agg, _run_tx_with_retry
 _LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 _MAX_SHOTS = 1000
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s AND period IS NULL"""
-SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome::text, x, y, period
+SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome::text, x, y, second, period
                FROM core.shots WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, shot_no"""
 ACTIONS_SQL = """SELECT match_id, event_id::text, team_id, player_id, minute, type_code, period_code, x, y, second
                  FROM core.match_actions WHERE season_id = %s AND match_id = ANY(%s)
@@ -45,6 +45,7 @@ class _Shot(NamedTuple):
     outcome: str
     x: float | None
     y: float | None
+    second: int | None
     action: tuple | None
     period: str
 
@@ -81,21 +82,21 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
             params = sid, sorted({row[0] for row in missing}), sorted({row[2] for row in missing if row[2]})
             for mid, key, *details in conn.execute(ACTIONS_SQL + (" FOR SHARE" if lock else ""), params):
                 raw[mid, key] = None if (mid, key) in raw else tuple(details)
-            for mid, number, key, team, player, minute, outcome, x, y, _ in missing:
+            for mid, number, key, team, player, minute, outcome, x, y, second, _ in missing:
                 owner, home, away = owners[mid][:3]
                 action = raw.get((mid, key))
                 if not key or keys[mid, key] != 1 or team is None or team not in (home, away):
                     continue
                 if (mid, key) not in raw:
                     # A duplicate, a different type, or a contradiction is never missing evidence.
-                    period = reviewed_period(owners[mid], key, team, player, minute, outcome, x, y)
+                    period = reviewed_period(owners[mid], key, team, player, minute, outcome, x, y, second)
                 elif action is not None:
-                    period = supported_period(action, team, player, minute, outcome, x, y)
+                    period = supported_period(action, team, player, minute, outcome, x, y, second)
                 else:
                     continue
                 if period is not None:
                     counts["reviewed"] += int(action is None)
-                    yield _Shot(sid, mid, owner, number, key, team, player, minute, outcome, x, y, action, period)
+                    yield _Shot(sid, mid, owner, number, key, team, player, minute, outcome, x, y, second, action, period)
 
 
 def _pending(conn):

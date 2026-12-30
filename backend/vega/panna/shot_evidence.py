@@ -34,6 +34,10 @@ def _reviews():
     return reviews
 
 
+def has_review(owner, key):
+    return (owner, key) in _reviews()
+
+
 def reviewed_period(fixture, key, team, player, minute, outcome, x, y, second=None):
     owner, home, away, day, h, a = fixture
     review = _reviews().get((owner, key))

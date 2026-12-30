@@ -412,6 +412,63 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertIsNone(replay(34, 93.0))
         self.assertEqual(replay(34, 94.2), "first_half")
 
+    def test_a_reviewed_shot_must_still_match_when_the_game_has_other_actions(self):
+        from vega.panna.ingest import load_match_actions, load_shot_events
+        import pyarrow.parquet as pq
+
+        key, event = "4cw5oqbgauof9nl4rw7t50v10", 2318549551
+        mid = self.match(key, match_date=date(2021, 8, 14), score=(1, 3))
+        path = self.dir / "opta_shot_events.parquet"
+
+        def replay(second, x):
+            shots_file(path, [(key, event, 46, second, H, "h1", SAVED)])
+            data = pq.read_table(path)
+            for name, value in (("x", x), ("y", 29.6)):
+                data = data.set_column(data.schema.get_field_index(name), name, pa.array([value]))
+            pq.write_table(data, path)
+            load_shot_events(self.db, path)
+            return self.shots(mid)[event][1]
+
+        self.sync(raw=[(key, 7, CARD, 1, 8, 2, H, "h1")])
+        for sec, x in ((35, 94.2), (34, 93.0)):
+            with self.subTest(sec=sec, x=x):
+                self.assertEqual(replay(34, 94.2), "first_half")
+                self.assertIsNone(replay(sec, x))
+        # A rolling sync skips settled seasons. Use the complete historical loader.
+        path_raw = raw_file(self.dir / "events_Ligue_1.parquet", [(key, event, 1, 1, 46, 34, H, "h1")])
+        self.assertEqual(load_match_actions(self.db, path_raw), (1, 1))
+        self.assertIsNone(replay(34, 94.2))
+
+    def test_the_same_raw_action_and_shot_agree_in_any_import_order(self):
+        mid = self.match("om", score=(0, 0))
+        shots = [("om", k, 47, sec, H, "h1", MISS) for k, sec in enumerate((19, None, 0, 2, 2), 1)]
+        raw = [("om", k, MISS, 1, 47, 2, H, "h1") for k in range(1, 6)]
+        raw.append(("om", 5, 1, 2, 47, 2, H, "h1"))  # a pass shares one identifier
+        expected = {1: None, 2: "first_half", 3: None, 4: "first_half", 5: None}
+        for stage, files in enumerate((dict(shots=shots, raw=raw), dict(shots=shots), dict(raw=raw))):
+            self.sync(**files)
+            with self.subTest(stage=stage):
+                self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, expected)
+
+    def test_a_raw_file_cannot_use_an_id_that_also_belongs_to_a_pass(self):
+        from vega.panna.halves import repair_opta_halves
+
+        mid = self.match("om", score=(0, 0))
+        self.sync(shots=[("om", i, 47, i, H, "h1", MISS) for i in range(1, 4)])
+        path = raw_file(self.dir / "events_Ligue_1.parquet", [
+            ("om", 1, 1, 1, 46, 1, H, "h1"), ("om", 1, MISS, 1, 47, 1, H, "h1"),
+            ("om", 2, MISS, 2, 47, 2, H, "h1"), ("om", 2, 1, 2, 48, 2, H, "h1"),
+            ("om", 3, MISS, 2, 47, 3, H, "h1")])
+        self.assertEqual(repair_opta_halves(self.db, [path], dry_run=True)["shots"], 1)
+        repair_opta_halves(self.db, [path])
+        self.assertEqual(self.shots(mid), {1: (1, None), 2: (2, None), 3: (3, "second_half")})
+        self.assertEqual(repair_opta_halves(self.db, [path])["shots"], 0)
+
+    def test_a_missing_second_is_not_a_move_back_to_the_start_of_the_minute(self):
+        mid = self.match("om", score=(0, 0))
+        self.sync(shots=[("om", 1, 47, 42, H, "h1", MISS), ("om", 2, 47, None, A, "a1", SAVED)])
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, {1: None, 2: None})
+
     def test_a_partial_action_file_keeps_the_halves_proven_by_the_shots_file(self):
         mid = self.match("om", score=(0, 0))
         shots = [("om", 1, 49, 1, H, "h1", MISS), ("om", 2, 46, 2, A, "a1", MISS)]
@@ -464,6 +521,24 @@ class OptaHalvesTest(OptaFilesCase):
                          ("outcome", 1, 49, 1, H, "h1", SAVED),
                          *((m, 3, 46, 3, A, "a1", MISS) for m in keys), ("duplicate", 1, 70, 2, A, "a1", MISS)])
         self.assertEqual([self.shots(mid)[1][1] for mid in ids], ["first_half", None, None, None])
+
+    def test_archived_order_uses_available_outcome_fields_and_checks_the_clock(self):
+        from vega.panna.halves import settle_shots_by_order
+        import pyarrow.parquet as pq
+
+        mid = self.match("om", score=(0, 0))
+        shots = [("om", 1, 49, 1, H, "h1", MISS), ("om", 2, 49, 2, H, "h2", MISS)]
+        self.sync(shots=shots)
+        path = self.dir / "opta_shot_events.parquet"
+        shots_file(path, [shots[0], ("om", 2, 49, 8, H, "h2", MISS), ("om", 3, 46, 1, A, "a1", MISS)])
+        data = pq.read_table(path)
+        pq.write_table(data.drop(["is_goal", "type_id"]), path)
+        with self.subTest(outcome="unknown"):
+            self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 0)
+        pq.write_table(data.drop(["is_goal"]), path)
+        self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 1)
+        self.assertEqual(self.shots(mid), {1: (1, "first_half"), 2: (2, None)})
+        self.assertEqual(settle_shots_by_order(self.db, path)["shots"], 0)
 
     def test_duplicate_shot_ids_cannot_share_one_raw_period_or_one_order_hint(self):
         one = self.match("one", score=(0, 0))

@@ -1922,7 +1922,7 @@ def load_shot_events(
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             ev_id = _norm_shot_event_id(cols["event_id"][i]) if "event_id" in cols else None
             minute = safe_smallint(cols["minute"][i])
-            second = safe_smallint(cols["second"][i]) or 0
+            second = safe_smallint(cols["second"][i]) if "second" in cols else None
             raw_x = safe_real(cols["x"][i])
             raw_y = safe_real(cols["y"][i])
             xg = safe_real(cols["xg"][i]) if "xg" in cols else None
@@ -1949,7 +1949,7 @@ def load_shot_events(
 
     def _sh_sort_key(s: tuple) -> tuple:
         return (
-            s[0], s[1], _opt_str(s[2]), _opt_num(s[3]), _opt_str(s[4]), _opt_num(s[5]),
+            s[0], s[1] or 0, _opt_str(s[2]), _opt_num(s[3]), _opt_str(s[4]), _opt_num(s[5]),
             _opt_num(s[6]), _opt_num(s[7]), _opt_num(s[8]), _opt_num(s[9]), _opt_num(s[10]),
             bool(s[11]), _opt_num(s[12]), _opt_num(s[13]), _opt_str(s[14]), _opt_str(s[15]),
             _opt_str(s[16]), bool(s[17]), bool(s[18]),
@@ -2000,7 +2000,7 @@ def load_shot_events(
                 for shot_no, s in enumerate(shots, start=1):
                     if shot_no > 32767:
                         break
-                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18]))
+                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), *s[5:], s[1]))
             if not rows:
                 return 0
             marked = _mark_family_opta(conn, touched, ("shots",))
@@ -2008,7 +2008,7 @@ def load_shot_events(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second"],
                 rows,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.

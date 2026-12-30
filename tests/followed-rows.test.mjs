@@ -43,7 +43,10 @@ const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollo
   // As the real one, a read not asked for is waiting (resources.js).
   "../services/resources.js": {
     json: () => assert.fail("no request in this test"),
-    useRowResource: (key, _loader, enabled) => {
+    observers: new Map(),
+    cachedResource: (key) => answers[key]?.value,
+    resourceTime: () => 0,
+    useRead: (key, _loader, enabled) => {
       if (enabled) asked.add(key);
       return (enabled && answers[key]) || { loading: true };
     },

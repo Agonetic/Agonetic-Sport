@@ -262,12 +262,12 @@ test("F14 the shared cache still owns the full five minutes while it has the ans
 test("F14 timestamps live with the rows that actually read something", async (t) => {
   const p = await player(t);
   await p.show(false);
-  assert.deepEqual([...p.cache.trackedKeys()], []);
+  assert.deepEqual([...p.cache.observers.keys()], []);
   await p.show(true);
   await p.leave();
-  assert.deepEqual([...p.cache.trackedKeys()], ALL);
+  assert.deepEqual([...p.cache.observers.keys()], ALL);
   await p.unmount();
-  assert.deepEqual([...p.cache.trackedKeys()], []);
+  assert.deepEqual([...p.cache.observers.keys()], []);
   await p.show(true);
   assert.deepEqual(p.requests, ALL);
 });
@@ -297,7 +297,7 @@ test("F14 changing accounts retires evicted answers even after returning to the 
   p.owner("two");
   await p.show(false);
   assert.equal(p.notes.grades[0].grade, 71, "the same public grade stays on display");
-  assert.deepEqual([...p.cache.trackedKeys()], []);
+  assert.deepEqual([...p.cache.observers.keys()], []);
   p.owner("one");
   await p.show(true);
   assert.deepEqual(p.requests, ALL);

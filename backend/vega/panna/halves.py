@@ -313,14 +313,16 @@ def _without_raw(conn, pairs) -> set[int]:
 
 def _own_goal_evidence(conn, sid: int, mids) -> dict[int, Evidence]:
     """What the stored shots and player figures say of the goals of each match."""
-    out: dict[int, Evidence] = defaultdict(lambda: Evidence([], {}, [], {}, {}))
+    out: dict[int, Evidence] = defaultdict(lambda: Evidence([], {}, [], {}, {}, Counter()))
     # A goal shot the file does not mark is stored as no own goal, known or not; an own goal never has an xG (PN-157).
-    for mid, own, *shot in conn.execute(
-        """SELECT match_id, is_own_goal IS TRUE, team_id, player_id, minute FROM core.shots
+    for mid, own, measured, *shot in conn.execute(
+        """SELECT match_id, is_own_goal IS TRUE, xg IS NOT NULL, team_id, player_id, minute FROM core.shots
            WHERE season_id = %s AND match_id = ANY(%s) AND period IS DISTINCT FROM 'penalties'
-             AND (is_own_goal OR (outcome = 'goal' AND xg IS NOT NULL))""",
+             AND (is_own_goal OR outcome = 'goal')""",
         (sid, list(mids))).fetchall():
-        (out[mid].shots if own else out[mid].goal_shots).append(tuple(shot))
+        out[mid].goal_counts[shot[0], shot[2]] += 1
+        if own or measured:
+            (out[mid].shots if own else out[mid].goal_shots).append(tuple(shot))
     # The first table says all that the file says of its matches (PN-158); the second can keep a row under a wrong player (PN-197).
     for mid, player, team, goals, own in conn.execute(
         """SELECT match_id, player_id, team_id, goals, own_goals FROM ops.opta_goal_figures

@@ -18,6 +18,7 @@ class Evidence(NamedTuple):
     goal_shots: tuple | list = ()
     scored: dict = {}
     totals: dict = {}
+    goal_counts: dict = {}
 
     def side_total(self, team, opponent) -> int:
         """The goals of a side by the players' figures."""
@@ -29,10 +30,19 @@ def other_side(team, facts):
     return facts.away if team == facts.home else facts.home if team == facts.away else team
 
 
-def _named(rows, goals, shots) -> set[int]:
+def _named(rows, goals, evidence) -> set[int]:
     """The goals that the own-goal shots name: same team, player and minute, or one minute away when it leaves one goal."""
     named: set[int] = set()
-    for team, player, minute in sorted(shots, key=lambda s: s[2] or 0):
+    for team, player, minute in sorted(evidence.shots, key=lambda s: s[2] or 0):
+        if team is None or minute is None:
+            continue
+        if player is None:
+            # A thin sheet can omit the actor. Require one goal on each sheet for this exact
+            # team and minute. Never use a nearby event, or remove a competing goal first.
+            exact = [i for i in goals if rows[i].team == team and rows[i].minute == minute]
+            if len(exact) == 1 and evidence.goal_counts.get((team, minute)) == 1:
+                named.add(exact[0])
+            continue
         near = [i for i in goals if i not in named and (rows[i].team, rows[i].player) == (team, player)
                 and None not in (minute, rows[i].minute) and abs(rows[i].minute - minute) <= 1]
         near = [i for i in near if rows[i].minute == minute] or near
@@ -69,7 +79,7 @@ def own_goals(rows, facts, evidence: Evidence) -> tuple[set[int], str | None]:
         return sum((rows[i].team == facts.home) != (i in own) for i in goals) == facts.final[0]
 
     as_filed = None if gives_the_score() else "unproven"
-    for proof, own in (("shots", _named(rows, goals, evidence.shots)), ("known", {i for i in goals if rows[i].own}),
+    for proof, own in (("shots", _named(rows, goals, evidence)), ("known", {i for i in goals if rows[i].own}),
                        ("figures", _by_figures(rows, goals, evidence.figures))):
         if own and gives_the_score(own):
             return own, proof

@@ -18,7 +18,8 @@ export function rankingColumns(rows, maxParts) {
       return;
     ids[i] = row[0];
     const score = row[1];
-    if (!Number.isFinite(score) || score < 0 || score > 100) return;
+    // Only exact unsigned integers round-trip through the typed columns.
+    if (typeof score !== "number" || score > 100) return;
     scores[i] = Math.round(score * 1e4);
     if (!Object.is(scores[i] / 1e4, score)) return;
 
@@ -27,7 +28,7 @@ export function rankingColumns(rows, maxParts) {
     const start = i * stride;
     keys[start] = parts.length;
     for (let j = 0; j < parts.length; j++) {
-      if (!Number.isInteger(parts[j])) return;
+      if (typeof parts[j] !== "number") return;
       keys[start + 1 + j] = parts[j];
       if (!Object.is(keys[start + 1 + j], parts[j])) return;
     }
@@ -52,10 +53,10 @@ function compact(owner, name, maxParts) {
     const result = new Array(ids.length);
     for (let i = 0; i < ids.length; i++) {
       const start = i * stride;
-      const count = keys[start];
-      if (count > maxParts || !Number.isInteger(scores[i])) throw new Error();
-      const parts = new Array(count);
-      for (let j = 0; j < count; j++) parts[j] = keys[start + 1 + j];
+      const parts = new Array(keys[start]);
+      if (parts.length >= stride || !Number.isInteger(scores[i]))
+        throw new Error();
+      for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
       result[i] = [ids[i], scores[i] / 1e4, parts];
     }
     return result;
@@ -65,7 +66,7 @@ function compact(owner, name, maxParts) {
   // rows, only the columns have to survive a collection.
   let live;
   const keep = (result) => {
-    if (typeof WeakRef === "function") live = new WeakRef(result);
+    if (globalThis.WeakRef) live = new WeakRef(result);
     return result;
   };
   keep(packed ? restore() : rows);

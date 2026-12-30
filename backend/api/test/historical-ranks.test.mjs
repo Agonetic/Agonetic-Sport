@@ -111,6 +111,23 @@ test("Spain never substitutes a semifinal for an identical missing league fixtur
   assert.ok((await get({ ...data, fixtures: [...regular.slice(0, -1), playoff] })).tables[0].incomplete);
   const renamed = regular.map((f) => ({ ...f, round_name: "Regular Season - " + f.round_name }));
   assert.deepEqual((await get({ ...data, fixtures: renamed })).tables, (await get(data)).tables);
+  const numeric = regular.map((f) => ({ ...f, round_name: Number(f.round_name) }));
+  assert.deepEqual((await get({ ...data, fixtures: numeric })).tables, (await get(data)).tables);
+  assert.ok((await get({ ...data, fixtures: [...regular.slice(0, -1), { ...playoff, round_name: "43" }] })).tables[0].incomplete);
+});
+
+test("the Bulgarian European group uses away goals in a two-club tie before overall goal difference", async () => {
+  const sample = find(BULGARIA, 2025);
+  const data = edition({ ...sample, season: "2031/2032" });
+  const [arda, cherno] = sample.published.europe.slice(1, 3).map(([i]) => sample.clubs[i][0]);
+  // Keep the 54-point tie and the four direct scores, but give Cherno More
+  // the greater overall GD by making a win over another club more emphatic.
+  const win = data.fixtures.find((g) => g.home_team_id === cherno && g.away_team_id !== arda && g.score_home > g.score_away);
+  win.score_home += 10;
+  const { tables } = await get(data);
+  const [, sixth, seventh] = tables[1].rows;
+  assert.ok(sixth.difference < seventh.difference);
+  assert.deepEqual([sixth.id, seventh.id], [arda, cherno]);
 });
 
 test("current and supplied official tables keep their original order in all three competitions", async () => {

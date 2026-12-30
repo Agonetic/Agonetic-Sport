@@ -145,6 +145,27 @@ class WriterReplay(unittest.TestCase):
         self.observed[step] = plain(state)
 
 
+class PlayerSnapshotReplayTest(WriterReplay):
+    def test_blank_club_evidence_cannot_transfer_biography_and_market_history(self):
+        from vega.sources import market_value_snapshot, player_fact_snapshot
+
+        self.x("UPDATE core.players SET name='Sam Example' WHERE id=12")
+        self.x("UPDATE core.teams SET name='---' WHERE id=1")
+        self.x("UPDATE core.matches SET match_date=match_date - 365 WHERE id IN (500,501)")
+        self.as_collector()
+        days = [date(2025, 9, 1), date(2025, 10, 1)]
+        source = dict(id="1234", names={"samexample"}, birth=date(1998, 3, 5), foot="left",
+                      url="https://www.transfermarkt.com/-/profil/spieler/1234", club=None, expires=None,
+                      evidence={("", day) for day in days})
+        values = [("1234", day, 125000) for day in days]
+        with patch.object(player_fact_snapshot, "load", return_value=[source]), patch.object(market_value_snapshot, "load", return_value=values):
+            player_fact_snapshot.run(self.db, None, "transfermarkt:2026-07-06", NOW)
+            market_value_snapshot.run(self.db, None, "transfermarkt-values:2026-07-06", NOW)
+        self.assertEqual(self.x("SELECT birth_date, preferred_foot FROM core.players WHERE id=12").fetchone(), (None, None))
+        self.assertEqual(self.rows("core.player_fact_observations", "player_id=12"), [])
+        self.assertEqual(self.rows("core.player_market_values", "player_id=12"), [])
+
+
 class TransfermarktReplayTest(WriterReplay):
     """40a–40l: the Transfermarkt reader's values, injuries, squads and clubs, by Reader.read under vega_collect."""
 

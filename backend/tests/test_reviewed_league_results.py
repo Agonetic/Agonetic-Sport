@@ -42,7 +42,10 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.teams = SIDES[key] + list(extra) + [("Northport", "t_012300"), ("Southport", "t_012301")]
         self.store.season(f"{year}/{year + 1}")
         source = "pitchapi" if key == ESP else "opta"
-        cid = self.x("INSERT INTO core.competitions(name,kind) VALUES ('Test Division','league') RETURNING id").fetchone()[0]
+        # As in production: only the Opta importer writes a competition's kind, PitchAPI's have none.
+        name, kind, country = ("LaLiga2", None, "ESP") if key == ESP else ("Test Division", "league", None)
+        self.x("INSERT INTO core.countries(code) VALUES ('ESP') ON CONFLICT DO NOTHING")
+        cid = self.x("INSERT INTO core.competitions(name,kind,country_code) VALUES (%s,%s,%s) RETURNING id", (name, kind, country)).fetchone()[0]
         self.ed = self.x("""INSERT INTO core.competition_seasons(competition_id, season_id, is_current, native_label)
                             VALUES (%s,%s,true,%s) RETURNING id""", (cid, year, f"{year}/{year+1}")).fetchone()[0]
         link = "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES (%s,%s,%s,%s)"
@@ -151,6 +154,15 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(self.schedule()), 3)
         self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
+
+    def test_a_result_seen_once_then_withdrawn_by_the_source_is_restored(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        seen = datetime(2026, 11, 2, 15, tzinfo=timezone.utc)
+        self.x("UPDATE core.matches SET first_finished_at=%s WHERE id=%s", (seen, mid))
+        self.read(self.widget((0, 1, 2, 2)))
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+        self.assertEqual(self.x("SELECT first_finished_at FROM core.matches WHERE id=%s", (mid,)).fetchone(), (seen,))
 
     def test_tunisia_replay_is_pending_and_later_a_final(self):
         self.league(TUN)

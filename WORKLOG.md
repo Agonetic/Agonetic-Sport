@@ -16,6 +16,13 @@
 - The « Joueurs » tab says there is no team with the sentence the overview already had.
 - To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
 
+# The result of Tenerife – Andorra (30 December 2026, `claude/resultat-tenerife-andorra-20261230`)
+
+- The federation declared this LaLiga2 match finished 2–2 on 4 November. The table counts it; the match page still says « no result », after the reviewed results of 29 December.
+- They were only applied where a competition's kind is `league`. Only the Opta importer writes that field: PitchAPI's competitions have none, so LaLiga2 was never read. The test wrote `league` itself.
+- The shared league test (`models._is_league`) decides now, and the test creates the competition as in production. A result seen once, then withdrawn by the source, is restored with its first date.
+- Next: the merge, then a Deploy of the worker. The next reading of the LaLiga2 table writes the score.
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

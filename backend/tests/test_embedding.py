@@ -5,6 +5,7 @@ from pathlib import Path
 import random
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vega import embedding
@@ -31,6 +32,19 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(embedding.per90(10, 450), 2.0)
         self.assertIsNone(embedding.per90(10, 0))
         self.assertIsNone(embedding.per90(None, 450))
+
+    def test_goals_and_assists_are_over_all_his_minutes(self):
+        """GP8 (docs/audits/2026-12-30/FAILURE_MODES_GOALS_PER_90.md): one goal in 937 minutes is not 7.5 per 90."""
+        keys = embedding.statistics()
+        season = {"goals": (1, 12), "assists": (2, 90), "touches": (300, 540)}  # the rest was never measured
+        row = (7, 937, False, False, *(value for key in keys for value in season.get(key, (None, None))))
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = [row]
+        with mock.patch.object(embedding, "embed_by_subspace", return_value={}) as placed:
+            embedding.refresh(conn, 2026)
+        rates = dict(zip(keys, placed.call_args.args[0][0]))
+        self.assertEqual({key: rate for key, rate in rates.items() if rate is not None},
+                         {"goals": 90 / 937, "assists": 180 / 937, "touches": 50.0})
 
     def test_columns_are_standardised_and_the_unusable_ones_left_out(self):
         rows = [[1.0, 5.0, None, 7.0], [2.0, 5.0, None, None], [3.0, 5.0, 1.0, 9.0], [4.0, 5.0, None, 8.0], [50.0, 5.0, None, 8.0]]

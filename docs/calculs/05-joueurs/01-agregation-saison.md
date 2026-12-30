@@ -65,6 +65,13 @@ Exemple : 3 matchs de 90, 45 et 90 minutes ; xG observé 0,4 et 0,3 sur les deux
 - Total = 0,7 ; par match = 0,7 / 2 = **0,35** ;
 - par 90 = 90 × 0,7 / 135 = **0,47** (et non 90 × 0,7 / 225 = 0,28).
 
+**Les buts et les passes décisives se divisent par toutes les minutes, et par tous les matchs joués** (`isNamed`, [named-figures.js](../../../dashboard/shared/named-figures.js), 30 décembre 2026). Dans un match qu'elle ne suit pas, la source nomme les buteurs et les passeurs et ne donne aucun nombre aux autres : ce vide est un match sans but, pas une mesure absente. Exemple : 937 minutes en 15 matchs, 1 but, marqué dans un match de 12 minutes, le seul à porter un nombre.
+- Par 90 = 90 × 1 / 937 = **0,10** (et non 90 × 1 / 12 = 7,50) ; par match = 1 / 15 = **0,07** (et non 1).
+- `count` et `minutes` gardent le match qui a donné le nombre (1 match, 12 minutes) : ils décident toujours d'un centile ou d'un rang.
+- Un joueur sans aucun nombre de buts garde « — ».
+
+La liste des joueurs, « Fiabilité », le duel, la comparaison de deux contextes et le panneau du Ballon d'Or suivent cette règle ([modes de panne](../../audits/2026-12-30/FAILURE_MODES_GOALS_PER_90.md)).
+
 ## Zones de présence
 
 La lecture AWS additionne les actions localisées dans les cellules des cartes PitchAPI du joueur sur les matchs terminés du périmètre. La grille de 16 × 12 est orientée pour que l’équipe du joueur attaque vers la droite. La fiche indique le nombre de cartes exploitables sur les matchs examinés. La couleur représente le volume d’actions par cellule parmi les matchs couverts.

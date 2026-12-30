@@ -16,6 +16,7 @@ import {
   MIN_SEASON_MINUTES,
   seasonMetric,
 } from "../services/season-player.js";
+import { isNamed } from "../../../shared/named-figures.js";
 import { Skeleton } from "./UI.jsx";
 import SelectPill from "./SelectPill.jsx";
 import s from "./PlayerScout.module.css";
@@ -142,7 +143,8 @@ function RateTable({ titles, samples, keys }) {
                     )}
                     {count !== groups[i].matches && (
                       <small>
-                        {count}/{groups[i].matches} · {fmt(minutes, 0)} min
+                        {count}/{groups[i].matches} ·{" "}
+                        {fmt(isNamed(key) ? groups[i].minutes : minutes, 0)} min
                       </small>
                     )}
                   </td>

@@ -1,3 +1,4 @@
+import { isNamed } from "../../../shared/named-figures.js";
 import { isNumber } from "../model.js";
 import { positionOf } from "./player-profile.js";
 import { GRADE_SEASON_MINUTES, gradeOf } from "./grades.js";
@@ -330,7 +331,11 @@ export function contributionRate(profile) {
   return { minutes: minutes / (goals + assists), count: goals + assists };
 }
 
-/** Missing observations stay missing; per-90 uses only their observed minutes. */
+/**
+ * Missing observations stay missing; a rate uses only their observed minutes and matches. A goal or an
+ * assist has no missing one (named-figures.js): its rates are over all he has played, while `count` and
+ * `minutes` still say what gave the number, which decides a rank.
+ */
 export function seasonMetric(profile, key, mode = "total") {
   if (SEASON_METRICS[key]?.ratio) {
     const ratio = profile.ratios[key];
@@ -344,11 +349,13 @@ export function seasonMetric(profile, key, mode = "total") {
   }
   const stat = profile.stats[key];
   if (!stat?.count) return { value: null, count: 0, minutes: 0 };
+  const { count, minutes } = stat,
+    over = isNamed(key) ? profile : { matches: count, minutes };
   const value =
     mode === "perMatch"
-      ? stat.sum / stat.count
+      ? stat.sum / over.matches
       : mode === "per90"
-        ? (90 * stat.sum) / stat.minutes
+        ? (90 * stat.sum) / over.minutes
         : stat.sum;
-  return { value, count: stat.count, minutes: stat.minutes };
+  return { value, count, minutes };
 }

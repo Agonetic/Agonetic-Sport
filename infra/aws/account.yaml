@@ -159,8 +159,9 @@ Resources:
       Architectures: [arm64]
       Handler: index.handler
       MemorySize: 1024
-      # The daily run reads every subscription at Stripe; a request answers or gives up well before.
-      Timeout: 60
+      # The daily run reads every subscription at Stripe. A request answers or gives up well before, but for a withdrawal: with
+      # Stripe at its slowest it can take a minute and a half, and cut short after the refund it would leave the plan renewing.
+      Timeout: 120
       # No connection of its own, but a public URL: the cap of the copies bounds abuse (a Function
       # URL takes no web ACL).
       ReservedConcurrentExecutions: 10

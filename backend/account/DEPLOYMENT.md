@@ -46,7 +46,7 @@ own permissions. It is deployed by the owner; the Deploy only reads its output.
 
 | Resource | What it is |
 |---|---|
-| `vega-v2-account-front` | Node 24 arm64, **no VPC** (it reaches Neon for its key set and for deletions, and the Lambda API). Function URL `AuthType: NONE` (the Neon session is the proof), CORS answered by the code from `SiteOrigins`. Reserved concurrency 10. 1024 MB, 60 s. |
+| `vega-v2-account-front` | Node 24 arm64, **no VPC** (it reaches Neon for its key set and for deletions, and the Lambda API). Function URL `AuthType: NONE` (the Neon session is the proof), CORS answered by the code from `SiteOrigins`. Reserved concurrency 10. 1024 MB, 120 s. |
 | `vega-v2-account-store` | Node 24 arm64, **in the VPC** (security group `vega-v2-account-sg`), no URL. The only code with a connection to schema `account` (login `vega_v2_account`, group `vega_account`, one connection per copy). Reserved concurrency 8. 1024 MB, 10 s. |
 | Roles | The front's role may invoke the store (`lambda:InvokeFunction` on its ARN) and write its log; the store's role writes its log and manages its ENIs. No other role of the stack can invoke the store. Account administrators still can (IAM in one account cannot exclude them). |
 | Log groups | `/aws/lambda/vega-v2-account-front`, `/aws/lambda/vega-v2-account-store`, 14 days. One line per request or command; never a token, an account id, an IP or a body. |
@@ -350,7 +350,7 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 
 **4. The Deploy** (`all`). Its log shows `account: payments open in Stripe's test mode`.
 
-**4b. Seven settings of the Stripe account**, which the script does not change (names read on docs.stripe.com, 24 Dec 2026).
+**4b. Eight settings of the Stripe account**, which the script does not change (names read on docs.stripe.com, 24 and 30 Dec 2026).
 
 - Billing, Revenue recovery, Retries: when recovery fails, « Cancel the subscription ».
 - Billing, Revenue recovery, Emails: « Send emails when card payments fail » off, since the account API sends its own in 8
@@ -364,6 +364,11 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 - Settings, Business, Customer emails, Payments: « Successful payments » on (the receipt of each payment).
 - Settings, Business, Business details, Public details: the legal business name, an address and an e-mail for support, and the
   privacy policy (`https://app.agonetic.com/confidentialite`). Stripe sends no receipt without them, nor in test mode.
+- Settings, Payouts: « Minimum Balance » on, at the price of the dearest plan at least (Pro for a year: €199). Stripe takes
+  refunds from the available balance. While that is too low it holds a card's refund as `pending`, for 45 days at most, then
+  the refund fails. Meanwhile the person who withdrew reads that we are checking, and the team that it is to be done by hand:
+  do not make that refund again, it goes out by itself. The minimum fills from the payments that come in. Until it has,
+  « Add funds » on the Balances page gives the same cover (« Future refunds or disputes balance »).
 
 The destination listens for the events listed in `BILLING_EVENTS`. Enable additional events only after deploying
 their handler. A `billing_review` warning in the account logs includes the Stripe event type and references to look

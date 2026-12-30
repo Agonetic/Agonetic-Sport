@@ -158,9 +158,10 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   const list = (path, params) => stripeList(call, path, params);
   const pause = () => new Promise((resolve) => setTimeout(resolve, pauseMs));
   /**
-   * Once money moves, what fails for the moment is asked again a second later: the next statement may never come. Once, or
-   * up to four times while Stripe is still at work on the same key (409, error-low-level). Only for what cannot count
-   * twice: `act`, told which try it is, sends a key or first reads what is done.
+   * Before the day of a statement is written, and once money moves, what fails for the moment is asked again a second
+   * later: the next statement may come too late, or never. Once, or up to four times while Stripe is still at work on the
+   * same key (409, error-low-level). Only for what cannot count twice: `act`, told which try it is, sends a key or first
+   * reads what is done.
    */
   async function insist(act) {
     for (let tries = 1; ; tries += 1) {
@@ -345,7 +346,8 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
    * to it. So it is for a contract already stopped, which pays nothing more by itself, for one billed again since its
    * credit went back, for a bill never settled: it keeps the credit it took until somebody voids it
    * (billing/customer/balance), and when Stripe refuses or keeps failing. That last one still throws for an event
-   * (`isStatement` false): Stripe sends it again by itself, while a statement may never be.
+   * (`isStatement` false): Stripe sends it again by itself, while a statement may never be. Both throw for a contract
+   * already stopped: its ledger was only read again, which tells nothing against what was settled.
    */
   async function restoreCredit(sub, bills, left, isStatement) {
     const paid = bills.filter(({ status }) => status === "paid");
@@ -365,7 +367,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     };
     const restored = amount <= 0 ? 0 : await insist(putBack).catch((error) => {
       // An error of Stripe's own is kept under the key for a day (error-low-level): an event would only meet it again.
-      if (!isStatement && !isRefusal(error) && !(error.status >= 500)) throw error;
+      if (sub.status === "canceled" || (!isStatement && !isRefusal(error) && !(error.status >= 500))) throw error;
       return null;
     });
     if (restored !== null && !bills.some(({ status, total, amount_due }) => (status === "open" || status === "uncollectible") && total > amount_due)) return restored;
@@ -727,7 +729,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     async withdraw({ accountId }) {
       const { customerId } = await store.call("getCustomer", { accountId });
       if (!customerId) return { outcome: "none" };
-      const at = now(), all = await subscriptionsOf(customerId);
+      const at = now(), all = await insist(() => subscriptionsOf(customerId));
       const held = all.filter(({ status }) => HELD.has(status));
       const ids = held.filter((one) => canWithdraw(one, at)).map((sub) => sub.id);
       const statement = await store.call("beginWithdrawal", { accountId, customerId, ids, at });

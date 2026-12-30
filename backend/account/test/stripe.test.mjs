@@ -595,6 +595,19 @@ test("R3: after the 14 days nothing is refunded and the plan goes on; three days
   assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
 });
 
+test("R3: a statement made in time is not lost with Stripe's first answer, before its day is written: sent again after the 14 days, it would be late", { skip }, async () => {
+  for (const answer of [409, 424, 429, 500, "none"]) {
+    const s = await open(), sub = await s.buy({ plan: "pro", interval: "year" });
+    s.at.offset = 13 * DAY;
+    let times = 0;
+    const isFirst = (method, path) => method === "GET" && path === "subscriptions" && ++times === 1;
+    if (answer === "none") s.stripe.travel = async (method, path, isDone) => { if (!isDone && isFirst(method, path)) throw new Error("no answer"); };
+    else s.stripe.refuse = (method, path) => isFirst(method, path) && answer;
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, s.held(sub).status, times], ["done", 19192, "canceled", 2], `${answer}`); // 352 of 365 days of 199.00 EUR
+  }
+});
+
 async function twoPaid() {
   const s = await open(), first = await s.buy({ plan: "pro" }), page = s.session();
   page.status = "open";
@@ -955,7 +968,7 @@ test("R5: once the card has its money back, no request on a credit keeps the sub
     else s.stripe.refuse = (method, path) => isHeld(method, path) && answer;
     const { balance } = owner, { code, body } = await s.ask("POST", "/account/withdrawal");
     s.stripe.refuse = s.stripe.travel = null;
-    assert.equal(asked, answer === 409 ? 5 : 2, `${name}: once more, or while the key is in use; no longer, for the account API has 60 s`);
+    assert.equal(asked, answer === 409 ? 5 : 2, `${name}: once more, or while the key is in use; no longer, for the account API has 120 s`);
     assert.deepEqual([s.held(sub).status, await s.level(), s.refunds(), owner.balance], ["canceled", 1, refunded ? [refunded] : [], balance], name);
     assert.match(s.logs.join("\n"), /"billing_review","type":"withdrawal_credit"/, name);
     // The older credit is still owed: never « done », and nothing more by itself. The other is ours to take back: the card had it.
@@ -1342,6 +1355,22 @@ test("R8: whichever request of a withdrawal fails, or loses its answer: nothing 
     assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done", `${name}, then again`);
     assert.deepEqual(state(), over, `${name}, then again`);
   });
+});
+
+test("R8: sent again once all is settled, while Stripe fails: that statement is not « done », the next one is, and nobody is called", { skip }, async () => {
+  for (const [credit, days] of [[1200, 10], [4901, 0]]) for (const answer of [400, 403, 409, 424, 429, 500, "none"]) {
+    const s = await open(), { owner } = await buyWithCredit(s, credit), name = `${credit}, ${answer}`;
+    s.at.offset = days * DAY;
+    const { body } = await s.ask("POST", "/account/withdrawal"), { balance } = owner;
+    const isHeld = (method, path) => method === "GET" && path.endsWith("/balance_transactions");
+    if (answer === "none") s.stripe.travel = async (method, path) => { if (isHeld(method, path)) throw new Error("no answer"); };
+    else s.stripe.refuse = (method, path) => isHeld(method, path) && answer;
+    assert.deepEqual([body.outcome, (await s.ask("POST", "/account/withdrawal")).code], ["done", "PAYMENTS_FAILED"], name);
+    s.stripe.refuse = s.stripe.travel = null;
+    assert.deepEqual((await s.ask("POST", "/account/withdrawal")).body, { ...body, again: true }, name);
+    assert.equal(owner.balance, balance, name);
+    assert.doesNotMatch(s.logs.join("\n"), /billing_review/, name);
+  }
 });
 
 test("R8: once money moves, an answer that asks for another try gets one: « done » at the first statement, and nobody is called", { skip }, async () => {

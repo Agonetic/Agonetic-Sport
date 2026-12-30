@@ -2606,10 +2606,21 @@ def reconcile_matches(
                 and em_st in unplayed_statuses and _scores_ok(hs, as_, em_hs, em_as)
             ]
         # Tier 4 (PN-43): neutral-venue swapped home/away within ±2 days with exact reversed scores
-        if not candidates and fx.get("venue_neutral") and hs is not None and as_ is not None:
+        if not candidates and fx.get("venue_neutral") is True and hs is not None and as_ is not None:
             for mid, m_sid, em_ed_id, em_day, em_hs, em_as, _em_st in by_teams.get((atid, htid), ()):
                 if mid not in opta_linked_mids and em_ed_id == ed_id and em_day and abs((mday - em_day).days) <= 2 and (em_hs, em_as) == (as_, hs):
                     candidates.append((abs((mday - em_day).days), mid, m_sid))
+        # A venue change can leave two reports in opposite orders. Without a positive neutral flag,
+        # neither attach the report backwards nor manufacture a second game for the same day.
+        if not candidates and status == "finished" and htid != atid and hs is not None and as_ is not None:
+            inverted = sorted(mid for mid, _, edition, day, home, away, state in by_teams.get((atid, htid), ())
+                              if (edition, day, state, home, away) == (ed_id, mday, "finished", as_, hs))
+            if inverted:
+                record_review(conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
+                              inverted, "MATCH_LINK_CONFLICT", context=f"reversed home and away on {mday}")
+                stats["quarantined_match"] += 1
+                quarantined_opta_mids.add(opta_mid)
+                continue
         if candidates:
             p2_proposals[opta_mid] = candidates
     _resolve_two_way_match_pass(p2_proposals)

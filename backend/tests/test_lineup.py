@@ -16,17 +16,14 @@ def poisson(rng, mean):
 
 
 class LineupTest(unittest.TestCase):
-    def setUp(self):
-        self.addCleanup(setattr, lineup, "STARTERS", lineup.STARTERS)
-        self.addCleanup(setattr, lineup, "MIN_HISTORY", lineup.MIN_HISTORY)
-        self.addCleanup(setattr, lineup, "MIN_FIT", lineup.MIN_FIT)
-
     def test_a_rate_is_drawn_towards_zero_while_a_player_has_played_little(self):
         self.assertAlmostEqual(lineup.rate(3.0, 260), 0.38028169014084506)
         self.assertAlmostEqual(lineup.rate(4.5, 1760), 0.1832579185520362)
         self.assertEqual(lineup.rate(0.0, 0), 0.0)
 
     def test_a_line_up_is_compared_with_the_clubs_earlier_ones_from_rates_known_before_the_match(self):
+        self.addCleanup(setattr, lineup, "STARTERS", lineup.STARTERS)
+        self.addCleanup(setattr, lineup, "MIN_HISTORY", lineup.MIN_HISTORY)
         lineup.STARTERS, lineup.MIN_HISTORY = 2, 1
         previous = {1: (4.5, 450.0, "winger"), 9: (9.0, 900.0, "goalkeeper")}
         matches = [(1, "A", "B", 0.15, 2, 0), (2, "B", "A", 0.1, 1, 1), (3, "A", "B", 0.15, 0, 0), (4, "B", "A", 0.1, 3, 0)]
@@ -67,6 +64,28 @@ class LineupTest(unittest.TestCase):
         eleven = [("A", "goalkeeper", 9.0, 900.0)] + [("A", "winger", 4.5, 450.0)] * 2 + [("A", None, 0.0, 0.0)] * 8
         ten = [("B", "winger", 4.5, 450.0)] * 10
         self.assertEqual(lineup.side_sums(eleven + ten), {"A": 0.9})
+
+    def test_an_unchanged_confirmed_lineup_is_retried_after_a_database_error(self):
+        from datetime import datetime, timezone
+        from unittest.mock import MagicMock, Mock
+
+        now = datetime(2031, 10, 1, tzinfo=timezone.utc)
+        due, model, coefficients, starters, usual = (Mock() for _ in range(5))
+        due.fetchall.return_value = [(71, 2031, now.date(), 1, 2, False, 1510, 1490, 8, now)]
+        model.fetchone.return_value = (35.0,)
+        coefficients.fetchone.return_value = (0.26, 0.93, 0.32, 0.91, -0.03)
+        starters.fetchall.return_value = [(team, "winger", 0, 900) for team in (1, 2) for _ in range(11)]
+        usual.fetchall.return_value = [(1, 15, 0.0), (2, 15, 0.0)]
+        reads = [due, model, coefficients, starters, usual]
+        for failure, completed in (("read coefficients", reads[:2]), ("save forecast", reads)):
+            with self.subTest(failure=failure):
+                conn, seen = MagicMock(), {}
+                conn.execute.side_effect = [*completed, ConnectionError(failure)]
+                with self.assertRaises(ConnectionError):
+                    lineup.forecast_matches(conn, now, seen)
+                conn.execute.side_effect = [*reads, None]
+                self.assertEqual(lineup.forecast_matches(conn, now, seen), 1)
+                self.assertEqual(conn.execute.call_args.args[1][:2], (71, 2031))
 
     def test_the_worth_of_a_line_up_is_found_again_in_scores_drawn_from_it(self):
         rng = random.Random(7)

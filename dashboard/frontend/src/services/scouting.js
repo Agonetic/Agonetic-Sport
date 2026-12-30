@@ -147,6 +147,12 @@ function sortedMedian(ordered) {
     : null;
 }
 
+// A zero measured in every match is a value. A partial measure is not.
+export const completeMetric = (profile, metric) =>
+  isNumber(metric.value) &&
+  metric.count === profile.matches &&
+  metric.minutes === profile.minutes;
+
 /** One shared, unfiltered-by-statistical-threshold cohort for all research views. */
 export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
   const groups = new Map();
@@ -160,12 +166,7 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
     cohort.profiles.push(profile);
     for (const [key, definition] of metrics) {
       const metric = seasonMetric(profile, key, "per90");
-      if (
-        definition.rankable &&
-        isNumber(metric.value) &&
-        metric.count === profile.matches &&
-        metric.minutes === profile.minutes
-      )
+      if (definition.rankable && completeMetric(profile, metric))
         (cohort.distributions[key] ||= []).push(metric.value);
     }
   }
@@ -193,15 +194,17 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
   };
 }
 
-export function rankMetric(profile, key, cohorts) {
+export function rankMetric(
+  profile,
+  key,
+  cohorts,
+  values = cohorts.groups.get(profile.role?.group)?.distributions[key] || [],
+) {
   const value = seasonMetric(profile, key, "per90");
-  const cohort = cohorts.groups.get(profile.role?.group);
-  const values = cohort?.distributions[key] || [];
   const available =
     SCOUT_METRICS[key]?.rankable &&
     profile.minutes >= cohorts.minMinutes &&
-    value.count === profile.matches &&
-    value.minutes === profile.minutes &&
+    completeMetric(profile, value) &&
     values.length >= cohorts.minPeers;
   return {
     ...value,
@@ -226,7 +229,7 @@ export function advancedMetric(profile, key, cohorts) {
   const definition = SCOUT_METRICS[key];
   const values = cohorts.groups.get(profile.role?.group)?.distributions[key];
   if (!definition?.rankable || !values?.length) return null;
-  const ranked = rankMetric(profile, key, cohorts);
+  const ranked = rankMetric(profile, key, cohorts, values);
   if (ranked.percentile == null) return null;
   const inverted = Boolean(definition.lowerIsBetter);
   // The same sorted bounds as the percentile, excluding all ties.

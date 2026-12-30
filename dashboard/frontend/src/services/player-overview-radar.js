@@ -1,4 +1,4 @@
-import { rankMetric, SCOUT_METRICS } from "./scouting.js";
+import { completeMetric, rankMetric, SCOUT_METRICS } from "./scouting.js";
 import { percentile } from "./player-profile.js";
 
 const OUTFIELD = [
@@ -18,34 +18,31 @@ const KEEPER = [
   "touches",
 ];
 export function overviewRadarValues(profile, cohorts) {
-  const axes = profile?.role?.group === "G" ? KEEPER : OUTFIELD;
+  const group = profile.role?.group;
+  const axes = group === "G" ? KEEPER : OUTFIELD;
+  const distributions = cohorts.groups.get(group)?.distributions;
   return axes.map((key) => {
-    const rank = rankMetric(profile, key, cohorts);
-    const values =
-      cohorts.groups.get(profile?.role?.group)?.distributions[key] || [];
-    const enoughPeers = values.length >= cohorts.minPeers;
-    const hasPeers = values.length > 0;
-    const ownAvailable =
-      Number.isFinite(rank.value) &&
-      profile.minutes >= cohorts.minMinutes &&
-      rank.count === profile.matches &&
-      rank.minutes === profile.minutes;
-    const value = ownAvailable ? rank.value : null;
-    const mean = hasPeers
-      ? values.reduce((sum, item) => sum + item, 0) / values.length
+    const values = distributions?.[key] || [];
+    const rank = rankMetric(profile, key, cohorts, values);
+    const value =
+      profile.minutes >= cohorts.minMinutes && completeMetric(profile, rank)
+        ? rank.value
+        : null;
+    const peers = values.length;
+    const mean = peers
+      ? values.reduce((sum, item) => sum + item, 0) / peers
       : null;
-    const minimum = hasPeers ? Math.min(0, values[0], value ?? 0) : null;
-    const maximum = hasPeers ? Math.max(0, values.at(-1), value ?? 0) : null;
     return {
       key,
       label: SCOUT_METRICS[key].label,
       value,
       mean,
       percentile: rank.percentile,
-      meanPercentile: enoughPeers ? percentile(values, mean) : null,
-      minimum,
-      maximum,
-      peers: rank.peers,
+      meanPercentile:
+        peers >= cohorts.minPeers ? percentile(values, mean) : null,
+      minimum: peers ? Math.min(0, values[0], value ?? 0) : null,
+      maximum: peers ? Math.max(0, values[peers - 1], value ?? 0) : null,
+      peers,
     };
   });
 }

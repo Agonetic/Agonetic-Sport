@@ -90,6 +90,9 @@ test("a minimum of minutes is asked of the minutes behind the figure a list is o
     appearance("quiet", 1, 0.5, { touches: 20, passesAccurate: 5, passesAttempted: 10, duelsWon: 1, duelsLost: 1 }),
     appearance("quiet", 0, 0, { minutes: 45, touches: 1, passesAccurate: 0, passesAttempted: 0, duelsWon: 0, duelsLost: 0 }),
     appearance("short", 1, 0.5, { touches: 40 }),
+    // 150 minutes, 60 of them measured.
+    appearance("half", 1, 0.5, { minutes: 60, touches: 30, passesAccurate: 20, passesAttempted: 30 }),
+    appearance("half", undefined, undefined),
   ]);
   const kept = (key, basis, minimum = 130) => Object.values(p).filter((profile) => playedEnough(profile, minimum, { key }, basis)).map(({ id }) => id).sort();
   for (const basis of ["perMatch", "per90"])
@@ -98,8 +101,14 @@ test("a minimum of minutes is asked of the minutes behind the figure a list is o
   assert.deepEqual(kept("passAccuracy", "total"), ["all", "none", "quiet"]);
   assert.equal(p.quiet.ratios.passAccuracy.minutes, 90);
   for (const [key, basis] of [["touches", "total"], ["finishingDelta", "total"], ["goals", "per90"], ["assists", "perMatch"], ["score", "per90"], ["name", "per90"], ["minutes", "per90"], ["grade", "per90"]])
-    assert.deepEqual(kept(key, basis), ["all", "none", "one", "quiet"], `${key} ${basis}`);
-  assert.deepEqual(kept("touches", "per90", 0), ["all", "none", "one", "quiet", "short"]);
+    assert.deepEqual(kept(key, basis), ["all", "half", "none", "one", "quiet"], `${key} ${basis}`);
+  assert.deepEqual(kept("touches", "per90", 0), ["all", "half", "none", "one", "quiet", "short"]);
+  // Half of the minimum is enough for the measured minutes, and all of it is asked of the minutes played.
+  for (const key of ["touches", "xg", "finishingDelta", "passAccuracy"]) {
+    assert.deepEqual(kept(key, "per90", 120), ["all", "half", "none", "quiet"], `${key} 120`);
+    assert.deepEqual(kept(key, "per90", 121), ["all", "none", "quiet"], `${key} 121`);
+    assert.deepEqual(kept(key, "per90", 136), ["all", "none"], `${key} 136`);
+  }
   assert.equal(playedEnough({ minutes: 0, stats: {} }, 1, { key: "touches" }, "per90"), false);
 });
 

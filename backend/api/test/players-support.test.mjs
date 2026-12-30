@@ -192,7 +192,7 @@ const listed = async (query) => {
 };
 // (what is asked with 130 minutes or more; the five players expected, in order)
 const ASKED = [
-  // MM1. Per 90 minutes or per match: whoever has fewer measured minutes than asked is out, whoever has none stays last.
+  // MM1. Per 90 minutes or per match: whoever has less than half of them measured is out, whoever has none stays last.
   ["sort=touches&basis=per90", ["measured", "everywhere", "never"]],
   ["sort=touches&basis=per90&direction=asc", ["everywhere", "measured", "never"]],
   ["sort=touches&basis=perMatch", ["measured", "everywhere", "never"]],
@@ -208,7 +208,7 @@ const ASKED = [
   // MM4. « Efficaces » reads the gap on the matches that know both goals and xG.
   ["ranking=clinical&basis=per90", ["measured"]],
   ["ranking=clinical&basis=perMatch", ["measured"]],
-  // MM5. The season's grade is of the matches graded. A match too short for a grade is not a missing one.
+  // MM5. The season's grade is of the matches graded, 125 minutes of the 135 of one of them.
   ["sort=grade", ["measured", "everywhere", "never", "one minute"]],
   ["sort=name&direction=asc&gmin=10", ["everywhere", "measured"]],
   // MM6. Totals, goals and assists keep the minimum on every minute played.
@@ -238,6 +238,23 @@ for (const [label, query] of [["rollup", ""], ["appearances", "&from=2025-08-01"
     // The count goes with the list: those two alone are out.
     const count = async (basis) => (await listed(`&minTotalMinutes=130&sort=touches&basis=${basis}${query}`)).total;
     assert.equal(await count("per90"), (await count("total")) - 2);
+  });
+
+  // MM13. A source that followed seven matchdays of eighteen gives nobody 900 measured minutes: half of the minimum is enough, on every rate.
+  test(`half of the minimum is enough for the measured minutes (${label})`, { skip }, async () => {
+    const wrong = [];
+    for (const asked of [
+      "sort=touches&basis=per90", "sort=xg&basis=perMatch", "sort=finishingDelta&basis=per90", "sort=passAccuracy&basis=total", "sort=duelRate&basis=per90", "sort=grade",
+      "ranking=clinical&basis=per90", "sort=name&stats=touches:30&basis=per90", "sort=name&stats=passAccuracy:50&basis=total", "sort=name&gmin=10",
+    ])
+      for (const [minutes, kept] of [[90, true], [90.5, false], [91, false]]) {
+        const { names } = await listed(`&minTotalMinutes=${minutes}&${asked}${query}`);
+        if (names.includes("one half") !== kept) wrong.push(`${asked}, ${minutes} minutes: ${names.join(", ")}`);
+      }
+    assert.deepEqual(wrong, []);
+    // The minutes played are asked for in full: 135 are not 136, all of them measured or not.
+    assert.deepEqual((await listed(`&minTotalMinutes=135&sort=touches&basis=per90${query}`)).names, ["measured", "everywhere", "never"]);
+    assert.deepEqual((await listed(`&minTotalMinutes=136&sort=touches&basis=per90${query}`)).names, ["measured", "never"]);
   });
 
   // MM7. 30, 60 or 90 minutes a match on average: the measured matches' own average, one minute for him and not 60.3.

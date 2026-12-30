@@ -75,7 +75,7 @@ La note Agonetic de la saison : la note du z moyen des matchs de 20 minutes ou p
 
 ## Annuaire des joueurs
 
-`playerAverage` ([player-directory.js](../../../dashboard/frontend/src/services/player-directory.js#L33)) expose chaque mesure dans la base choisie, et la colonne **minutes** en minutes **par match** (`minutes / matchs`). Les filtres « minutes min. », « note min. » et les conditions (« xG ≥ 0,3 ») s'appliquent à ces valeurs affichées ; les minutes demandées le sont aussi à celles qui ont donné la valeur triée ou filtrée ([Classements joueurs](05-classements-joueurs.md)). Le tri place les valeurs absentes en dernier.
+`playerAverage` ([player-directory.js](../../../dashboard/frontend/src/services/player-directory.js#L33)) expose chaque mesure dans la base choisie, et la colonne **minutes** en minutes **par match** (`minutes / matchs`). Les filtres « minutes min. », « note min. » et les conditions (« xG ≥ 0,3 ») s'appliquent à ces valeurs affichées ; les minutes demandées portent aussi, pour moitié, sur celles qui ont donné la valeur triée ou filtrée ([Classements joueurs](05-classements-joueurs.md)). Le tri place les valeurs absentes en dernier.
 
 ## Côté base : agrégats par partition
 

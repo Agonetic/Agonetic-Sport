@@ -349,10 +349,12 @@ export function appearanceWhere(filters, params, values, editions, alias = "a") 
 /**
  * The figures whose own minutes a minimum of play is asked of (docs/audits/2026-12-30/FAILURE_MODES_MEASURED_MINUTES.md): those behind the
  * rates the list is ordered or filtered by. A rate divides by the matches that gave it, and a source can have followed one minute of the
- * 1,470 a player has played: 540 touches per 90 minutes, first of the 11,245 with 900 minutes or more (30 December 2026). A percentage
- * and the season's grade are rates on every basis. A percentage has the minutes of its two numbers: a match without a duel is known too.
- * Totals, goals and assists keep every minute played. No match is measured on less than a minute: an average of one a match, which the
- * directory opens on, asks nothing of them.
+ * 1,470 a player has played: 540 touches per 90 minutes, first of the 11,245 with 900 minutes or more (30 December 2026). Half of a minimum
+ * in total is asked of them (`twice`), as for a signing's chance (signing.py): the source had followed 7 of the 18 matchdays of a league,
+ * where nobody has 900 measured minutes and everybody would leave. An average per match is asked of theirs in full. A percentage and the
+ * season's grade are rates on every basis. A percentage has the minutes of its two numbers: a match without a duel is known too. Totals,
+ * goals and assists keep every minute played. No match is measured on less than a minute: an average of one a match, which the directory
+ * opens on, asks nothing of them.
  */
 function measuredFigures({ minTotalMinutes, minutes, ranking, sort, basis, conditions, grade }) {
   if (!minTotalMinutes && minutes <= 1) return [];
@@ -361,8 +363,8 @@ function measuredFigures({ minTotalMinutes, minutes, ranking, sort, basis, condi
   return [...read].filter((key) => key === "grade" || Object.hasOwn(ratioDefinitions, key)
     || (basis !== "total" && !["goals", "assists"].includes(key) && (key === "finishing" || PLAYER_COUNT_METRICS.includes(key))));
 }
-/** The minutes behind a season's grade: a match of less than 20 minutes has none, so that each match without one counts for 20. */
-const gradedPlay = (minutes, matches, graded) => `${minutes}+20*(${matches}-${graded})`;
+/** A figure's measured minutes, counted twice: half of a minimum in total is enough. */
+const twice = (minutes) => `2*${minutes}`;
 /** The least of what a player has played and of what each figure was measured on (`of`): least() passes over one he has no measure of. */
 const leastPlay = (played, figures, of) => (figures.length ? `least(${[played, ...figures.map(of)].join(",")})` : played);
 
@@ -437,7 +439,7 @@ function playerSelection(filters, values, nameSort) {
     thresholds.push(`${comparisonNumberSql(average)}>=${comparisonNumberSql(b(filters.minutes))}`);
   }
   if (filters.minTotalMinutes) {
-    const minutes = leastPlay("d.total_minutes", measured, (key) => key === "grade" ? gradedPlay("d.grade_minutes", "d.matches", "d.grade_count") : `d."${key}_minutes"`);
+    const minutes = leastPlay("d.total_minutes", measured, (key) => twice(`d."${key}_minutes"`));
     thresholds.push(`${comparisonNumberSql(minutes)}>=${comparisonNumberSql(b(filters.minTotalMinutes))}`);
   }
   const graded = filters.grade !== null ? [`${comparisonNumberSql("d.grade")}>=${comparisonNumberSql(b(filters.grade))}`] : [];
@@ -1047,7 +1049,7 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   };
   const play = (key) => known(key, "minutes"), games = (key) => known(key, "count");
   if (filters.minTotalMinutes) {
-    const minutes = leastPlay("sum(r.total_minutes)", measured, (key) => key === "grade" ? gradedPlay(play(key), "sum(r.matches)", "sum(r.grade_count)") : play(key));
+    const minutes = leastPlay("sum(r.total_minutes)", measured, (key) => twice(play(key)));
     earlyHaving.push(
       whole(filters.minTotalMinutes)
         ? `${minutes}>=${bindValue(values, filters.minTotalMinutes)}::bigint`

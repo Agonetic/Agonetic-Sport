@@ -63,7 +63,7 @@ def pair(rows, players, played, existing):
     """Return source IDs mapped to players; every edge must be mutually unique.
 
     Existing associations are immutable, and names on both sides must be unique for
-    the fallback. Evidence is an exact club/date match to two distinct line-ups.
+    the fallback. Require a known club match on two distinct dates.
     """
     by_name = defaultdict(set)
     for pid, name, short, birth in players:
@@ -85,7 +85,7 @@ def pair(rows, players, played, existing):
         else:
             options = {pid for pid in possible if (birth is None or info[pid] is None)
                        and any(by_name[n] == {pid} and by_source_name[n] == {sid} for n in row['names'])
-                       and len(row['evidence'] & played.get(pid, set())) >= 2}
+                       and len({day for club, day in row['evidence'] & played.get(pid, set()) if club}) >= 2}
         # A prior link is never moved, and an already linked player is never claimed again.
         options = {pid for pid in options if existing.get(sid, pid) == pid and owned.get(pid, sid) == sid}
         candidates[sid] = options

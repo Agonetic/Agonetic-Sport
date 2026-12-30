@@ -131,6 +131,8 @@ export default function YourPlayers({ players, period, now }) {
 }
 
 // Only readers with followed players need this table.
+// On one line (from 641 px) the opponent gives way first: the day and the score stay whole. Then the goals go, then the
+// minutes, each whole, to a second line that is not shown: cut, « 65′ » read « 6 ». The last sign's margin may go too.
 const styles = /* CSS */ `
 :root .home-page .home-list {
   display: grid;
@@ -235,8 +237,6 @@ const styles = /* CSS */ `
 :root .home-page .home-list-group > span {
   flex: none;
 }
-/* On one line the opponent gives way first: the day and the score stay whole. Then the goals go, then the minutes, each
-   whole, to a second line that is not shown: cut, « 65′ » read « 6 ». The last sign's own margin may go too. */
 @media (min-width: 641px) {
   :root .home-page .home-list-group:has(> .home-list-score) {
     display: grid;

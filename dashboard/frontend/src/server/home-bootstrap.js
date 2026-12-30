@@ -33,8 +33,9 @@ let lastDefaultEuropeScope = "";
 const quiet = (promise) => promise.catch(() => null);
 
 /**
- * The points each of these leagues took from its clubs, `{ league: { club: points } }`, for the home's cards. A league
- * that no table says them of within `ms` is left out: the browser reads it (hooks/usePointsTaken.js).
+ * The points each of these leagues took from its clubs, `{ league: { club: points } }`, for the home's cards: none for a
+ * league without an official table. One whose table does not say them within `ms` is left out: the browser reads it
+ * (hooks/usePointsTaken.js).
  */
 async function takenByLeague(fetchJson, leagues, season, current, ms) {
   const answers = await Promise.all(
@@ -43,7 +44,7 @@ async function takenByLeague(fetchJson, leagues, season, current, ms) {
         current,
         revalidate: TABLES_READ_S,
       });
-      const taken = table && (await pointsTaken(table, ms));
+      const taken = await pointsTaken(table, ms);
       return [id, taken && Object.fromEntries(taken)];
     }),
   );

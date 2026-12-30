@@ -50,6 +50,7 @@ ${between(noWord, oneWord + 60)}{
 }`;
 }).join("");
 
+// `:placeholder-shown`: empty, the search has no cross to clear it, and its words take that room (« Spieler oder Verein »).
 export const directoryStyles = `
 .pd-root{
  --pd-blue:light-dark(#2262aa,#8bbdff);--pd-green:light-dark(#087250,#6bd5b5);--pd-red:light-dark(#af3924,#fa8d7e);
@@ -168,7 +169,6 @@ export const directoryStyles = `
 }
 .players-bar .pd-short-label{display:none}
 :root .directory-page .players-bar [aria-pressed=true]>.advanced-count{color:inherit}
-/* Empty, the search has no cross to clear it: its words take that room (« Spieler oder Verein »). */
 .players-search input:placeholder-shown::-webkit-search-cancel-button{display:none}
 @media(min-width:641px){
  :root .players-bar>.pd-scope{display:contents}

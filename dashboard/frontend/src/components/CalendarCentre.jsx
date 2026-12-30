@@ -21,7 +21,7 @@ import { WORLD_CUP_ID } from "../services/competition-artwork.js";
 import { useResource } from "../services/resources.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { shiftDay } from "../services/fixtures.js";
-import { calendarForm } from "../services/calendar-form.js";
+import { calendarForm, OFFICIAL_LEAGUES } from "../services/calendar-form.js";
 import {
   matchForecastReading,
   share,
@@ -268,7 +268,9 @@ function Form({ fixture, competition, today, day, teams, finished }) {
     info?.source ||
     fixture.has_playoff ||
     matches?.some((m) => m.round?.playoff);
-  const taken = usePointsTaken(cup ? null : league, season);
+  // Nothing above tells a national cup from a league: without an official table, there is nothing to read.
+  const official = !cup && OFFICIAL_LEAGUES.has(league);
+  const taken = usePointsTaken(official ? league : null, season);
   const rows = useMemo(
     () => calendarForm(matches || [], fixture, through, taken),
     [matches, fixture, through, taken],

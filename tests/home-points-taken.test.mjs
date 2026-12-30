@@ -123,9 +123,9 @@ async function home(standings, { kept = {}, cards = 0, timeoutMs } = {}) {
   return { bootstrap, asked };
 }
 
-test("HP-3: the points taken come with the page, for each league that has an official table", async () => {
+test("HP-3: the points taken come with the page, none for a league without an official table, which is not asked", async () => {
   const { bootstrap, asked } = await home(async (league) => TABLES[league] ?? null);
-  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {}, l_0ALvwF: {} } });
+  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {}, l_0ALvwF: {}, l_999999: {} } });
   assert.deepEqual(asked.sort(), [["l_0ALvwF", SEASON], [LEAGUE, SEASON], ["l_4WFCIZ", SEASON]]);
 });
 
@@ -135,7 +135,7 @@ test("HP-4: a table that fails or is late neither holds the page nor makes it ol
   assert.ok(Date.now() - from < 900, `${Date.now() - from} ms`);
   assert.equal(bootstrap.homeReady, true);
   assert.equal(bootstrap.createdAt, now);
-  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 } } });
+  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 }, l_999999: {} } });
 });
 
 test("HP-5: a winning streak's points are the official ones", async () => {
@@ -151,8 +151,8 @@ test("HP-6: the API's own table does not say what was taken: the last official o
   const own = (league) => ({ source: "Vega", tables: [{ rows: TABLES[league].tables[0].rows.map((r) => ({ ...r, points: 3 * r.wins + r.draws })) }] });
   const answers = async (league) => (TABLES[league] ? own(league) : null);
   const taken = async (options) => (await home(answers, options)).bootstrap.pointsTaken[SEASON];
-  assert.deepEqual(await taken({ kept: TABLES }), { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {}, l_0ALvwF: {} });
-  assert.deepEqual(await taken(), { l_0ALvwF: {} });
+  assert.deepEqual(await taken({ kept: TABLES }), { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {}, l_0ALvwF: {}, l_999999: {} });
+  assert.deepEqual(await taken(), { l_0ALvwF: {}, l_999999: {} });
   assert.deepEqual((await home(async (league) => TABLES[league] ?? null, { kept: { [LEAGUE]: own(LEAGUE) } })).bootstrap.pointsTaken[SEASON][LEAGUE], { t_docked: 1 });
 });
 
@@ -160,7 +160,7 @@ test("HP-7: a slow page keeps the time it ends with: the tables take what is kep
   const from = Date.now();
   const { bootstrap } = await home(() => new Promise(() => {}), { kept: TABLES, cards: 480, timeoutMs: 500 });
   assert.ok(Date.now() - from < 700, `${Date.now() - from} ms`);
-  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {} } });
+  assert.deepEqual(bootstrap.pointsTaken, { [SEASON]: { [LEAGUE]: { t_docked: 1 }, l_4WFCIZ: {}, l_999999: {} } });
 });
 
 test("HP-8: a block tells a table that has not answered from a league that took nothing", () => {
@@ -174,7 +174,6 @@ test("HP-8: a block tells a table that has not answered from a league that took 
   assert.equal(told(LEAGUE), undefined);
   assert.deepEqual(told(LEAGUE, { t_docked: 1 }), { t_docked: 1 });
   assert.deepEqual(told(LEAGUE, {}), {});
-  // No official table, or no league: nothing to wait for.
-  assert.deepEqual(told("l_999999"), {});
+  // No league, or a cup: nothing to wait for.
   assert.deepEqual(told(null), {});
 });

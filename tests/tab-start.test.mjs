@@ -12,7 +12,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openPage } from "./support/drive-component.mjs";
 import { React, src } from "./support/render-component.mjs";
-import { TAB_START, holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
+import { TAB_START } from "../dashboard/frontend/src/services/secondary-nav.js";
+import { holdStart, showFromStart } from "../dashboard/frontend/src/services/tab-start.js";
 
 function page(t, { bar, panel }) {
   const kept = ["window", "document", "getComputedStyle"].map((name) => [name, globalThis[name]]);

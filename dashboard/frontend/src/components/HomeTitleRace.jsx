@@ -9,7 +9,6 @@ import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { ChartTip, clubLabel, FormDots, Kicker } from "./HomeCommon.jsx";
 import { shortCompetition } from "../services/home-insights.js";
-import { officialRace } from "../services/points-deducted.js";
 const RACE_COLORS = [
   "var(--home-c1)",
   "var(--home-c2)",
@@ -22,6 +21,28 @@ const RACE_SIZE = 6;
 const P = { l: 26, r: 30, t: 12, b: 22 };
 const playedOf = (team) =>
   Number.isFinite(team?.played) ? team.played : (team?.cumulative?.length ?? 0);
+
+/**
+ * A race's clubs (`points`, and `cumulative` after each match) at their official points, `taken` by club. The table
+ * does not say when the league took them: they leave the last match, what a club had before it stays.
+ */
+function officialRace(rows, taken = new Map()) {
+  if (!rows.some((row) => taken.get(row.id))) return rows;
+  return rows
+    .map((row) => {
+      const points = row.points - (taken.get(row.id) ?? 0);
+      return points === row.points
+        ? row
+        : {
+            ...row,
+            points,
+            cumulative: row.cumulative.map((before, i, all) =>
+              i === all.length - 1 ? points : before,
+            ),
+          };
+    })
+    .sort((a, b) => b.points - a.points);
+}
 
 /** Points after every matchday; hovering shows the table at that matchday. */
 function RaceChart({ teams, played, focus, onFocus }) {
@@ -375,6 +396,7 @@ export default function TitleRace({ tables, competitions, initial }) {
 }
 
 // Keep the league chart and its responsive table together when the season has standings.
+// --points-width: « 17 m. » under the points, and the column's title, are longer in some languages.
 const styles = /* CSS */ `
 .home-tabs {
   overflow: hidden;
@@ -530,7 +552,6 @@ const styles = /* CSS */ `
   .home-race-legend {
     gap: 0;
     --form-width: 84px;
-    /* « 17 m. » under the points, and the column's title, are longer in some languages. */
     --points-width: minmax(30px, auto);
     --table-gap: 8px;
   }

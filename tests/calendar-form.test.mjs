@@ -6,6 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calendarForm } from "../dashboard/frontend/src/services/calendar-form.js";
+import { defaultI18nContext, React, renderToStaticMarkup } from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
 
 const game = (id, day, a, b, x = null, y = null, home = "a", away = "b") => ({
   id,
@@ -90,4 +92,23 @@ test("Schedule gives the points of the official table, and none to a docked club
   // The match shown is one of those played since.
   assert.deepEqual(points(11, [["a", 1]], "three"), [null, 0]);
   assert.deepEqual(points(11, [], "three"), [6, 0]);
+});
+
+test("Schedule reads the table of a league that has an official one, and none for a cup", () => {
+  // The page takes a national cup for a league. The FA Cup's table has 614 clubs, and no point taken from any.
+  const reads = (id) => {
+    const asked = [];
+    const load = tree({
+      "next/link": { __esModule: true, default: () => null },
+      "i18n/I18nProvider.jsx": { useI18n: () => defaultI18nContext },
+      "hooks/FootballContext.jsx": { useFootball: () => ({ season: "2026/2027", statusKnown: true, allCompetitions: [{ id, country: "ENG" }] }) },
+      "services/resources.js": { useResource: (key, read, enabled) => (enabled && asked.push(key.split(/[:?]/).slice(0, 2).join(" ")), {}) },
+      "components/UI.jsx": { Media: () => null, Modal: () => null },
+    });
+    const view = { fixture: { ...selected, season: "2026/2027" }, day: "2026-12-12", home: { name: "A" }, away: { name: "B" }, href: "/", rowState: "over", scores: [3, 0] };
+    renderToStaticMarkup(React.createElement(load("components/CalendarCentre.jsx").default, { view, competition: { id, name: "" }, today: "2026-12-13", onClose() {} }));
+    return asked;
+  };
+  assert.deepEqual(reads("l_4WFCIZ"), ["match-nav l_4WFCIZ", "points-taken /api/standings"]);
+  assert.deepEqual(reads("l_v0000292"), ["match-nav l_v0000292"]);
 });

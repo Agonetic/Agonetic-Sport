@@ -444,6 +444,8 @@ export default function SeasonTables({
 }
 
 // These tables load as a group when the selected season has player or club statistics.
+// Short of room, the longer club of the streak's next match takes a second line: « Lens » stays whole beside « Paris
+// Saint-Germain ». The scorers' rows leave the title of their last column its room (`data-column`): « Passes déc. ».
 const styles = /* CSS */ `
 .home-dumbbells,
 .home-scorers-list {
@@ -577,7 +579,6 @@ const styles = /* CSS */ `
   color: var(--muted);
   font-size: var(--text-xs);
 }
-/* Short of room, the longer name takes a second line: « Lens » stays whole beside « Paris Saint-Germain ». */
 .home-streak-next > span:last-child {
   display: grid;
   grid-template-columns: minmax(0, max-content) auto minmax(0, max-content);
@@ -695,7 +696,6 @@ const styles = /* CSS */ `
   .home-season-scorers {
     --leader-cols: 44px 39px minmax(43px, auto);
   }
-  /* The rows leave the title of their last column its room: « Passes déc. », « Doelpunten ». */
   .home-scorers-list b::before {
     content: attr(data-column);
     display: block;

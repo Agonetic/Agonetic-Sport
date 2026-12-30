@@ -1,5 +1,4 @@
-/** Sent with each jump below, for the header that hides and comes back with the scroll (hooks/useSecondaryNavTakeover.js). */
-export const TAB_START = "vega:tab-start";
+import { TAB_START } from "./secondary-nav.js";
 
 function jump(top) {
   window.scrollBy({ top, behavior: "instant" });

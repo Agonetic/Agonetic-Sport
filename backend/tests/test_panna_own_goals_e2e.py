@@ -127,7 +127,6 @@ class OwnGoalsTest(OptaFilesCase):
     def test_what_proves_nothing_changes_nothing(self):
         """PN-141, PN-143."""
         cases = {
-            # The shot names the goal at 40, the score refuses it and would have taken another.
             "refused": ((0, 1), [goal("refused", 40, H, "h1"), ("refused", "yellow_card", 41, 0, A, "a1", None)], [shot("refused", 1, 40, H, "h1")], {}),
             "quarrel": ((1, 1), [goal("quarrel", 40, H, "h1"), goal("quarrel", 60, A, "a1")], [shot("quarrel", 2, 40, H, "h1", True)], {}),
             "awarded": ((0, 1), [goal("awarded", 40, H, "h1")], [], {"status": "awarded"}),

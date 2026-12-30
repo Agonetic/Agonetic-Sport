@@ -44,7 +44,6 @@ def _parse_yaml11_command(block):
 
 ROOT = Path(__file__).resolve().parents[2]
 AWS = ROOT / "infra/aws"
-MIGRATE = (ROOT / "backend/vega/migrate.py").read_text()
 
 
 def tpl(name):

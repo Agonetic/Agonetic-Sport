@@ -2683,7 +2683,6 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             )
 
             # 3 Liverpool matches (PitchAPI on p_salah_pa + Opta on p_salah_dup, exact same shirt #11, starter, 90 min!)
-            liv_mids = []
             for d_off in (1, 8, 15):
                 mid = self.db.execute(
                     """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
@@ -2713,10 +2712,8 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     "INSERT INTO core.opta_player_xmetrics(season_id, match_id, team_id, player_id, xg) VALUES (2025, %s, %s, %s, 0.72)",
                     (mid, t_liv, p_salah_dup),
                 )
-                liv_mids.append(mid)
 
             # 2 Al Masry SC Opta-only CAF matches currently polluting p_salah_pa!
-            masry_mids = []
             for d_off in (3, 10):
                 mid = self.db.execute(
                     """INSERT INTO core.matches(competition_season_id, season_id, match_date, status, home_team_id, away_team_id, source)
@@ -2748,7 +2745,6 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                     "INSERT INTO core.match_actions(season_id, match_id, ordinal, team_id, player_id, event_id, type_code, minute, x, y) VALUES (2025, %s, 1, %s, %s, %s, 1, 10, 50.0, 50.0)",
                     (mid, t_masry, p_salah_pa, 9000 + d_off),
                 )
-                masry_mids.append(mid)
 
             # 2) Transliteration duplicate: Ali Youssef (PitchAPI) vs Ali Youssif (Opta) on 2 Nantes matches #24
             p_yous_pa = self.db.execute("INSERT INTO core.players(name) VALUES ('Ali Youssef') RETURNING id").fetchone()[0]

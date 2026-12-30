@@ -5231,7 +5231,6 @@ def _repair_player_ownership_impl(
         fact_changed_pm: set[tuple[int, int, int]] = set()
         fact_migrated_pm: set[tuple[int, int, int, int]] = set()
         fact_changed_pid_seasons: set[tuple[int, int]] = set()
-        fact_changed_pid_seasons_full: set[tuple[int, int]] = set()
         editionless_full_pid_seasons: set[tuple[int, int]] = set()
         fact_changed_pid_eds_full: set[tuple[int, int]] = set()
         fact_changed_pid_mids: set[tuple[int, int]] = set()
@@ -6430,7 +6429,6 @@ def _repair_player_ownership_impl(
                             fact_touched_shot_sid_mids.update(changed_shot_sid_mids_tx)
                             fact_migrated_pm.update(migrated_pm_tx)
                             fact_changed_pid_seasons.update(pid_seasons_tx)
-                            fact_changed_pid_seasons_full.update(pid_seasons_tx)
                             if not eff_eds_tx:
                                 editionless_full_pid_seasons.update(pid_seasons_tx)
                             for _fp in (c_pid, d_pid, h_pid_tx):
@@ -6741,15 +6739,6 @@ def _repair_player_ownership_impl(
                     try:
                         purged_lp_tx = 0
                         mutated_tx = False
-                        eff_pids_tx: set[int] = set()
-                        eff_mids_tx: set[int] = set()
-                        changed_mids_tx: set[int] = set()
-                        changed_seasons_tx: set[int] = set()
-                        changed_recent_tx: set[tuple[int, int]] = set()
-                        changed_pm_tx: set[tuple[int, int, int]] = set()
-                        pid_seasons_tx: set[tuple[int, int]] = set()
-                        pid_mids_tx: set[tuple[int, int]] = set()
-                        verified_active_tx: list[tuple[int, int, int, str]] = []
                         with conn.transaction():
                             with conn.cursor() as cur:
                                 # Astra P0-3 + Fable P2: Consistent mutually-conflicting lock order:
@@ -7206,7 +7195,6 @@ def _repair_player_ownership_impl(
                             fact_touched_recent_sid_mids.update(changed_recent_tx)
                             fact_changed_pm.update(changed_pm_tx)
                             fact_changed_pid_seasons.update(pid_seasons_tx)
-                            fact_changed_pid_seasons_full.update(pid_seasons_tx)
                             if not l_eds:
                                 editionless_full_pid_seasons.update(pid_seasons_tx)
                             for _fp in eff_pids_tx:
@@ -7896,7 +7884,6 @@ def _repair_player_ownership_impl(
                                 fact_touched_seasons.update(changed_seasons_tx)
                                 fact_touched_recent_sid_mids.update(changed_recent_tx)
                                 fact_changed_pid_seasons.update(pid_seasons_tx)
-                                fact_changed_pid_seasons_full.update(pid_seasons_tx)
                                 if not l_eds:
                                     editionless_full_pid_seasons.update(pid_seasons_tx)
                                 for _fp in (l_pid, s_pid):
@@ -8175,7 +8162,6 @@ def _repair_player_ownership_impl(
                                 fact_touched_seasons.update(changed_seasons_tx)
                                 fact_touched_recent_sid_mids.update(changed_recent_tx)
                                 fact_changed_pid_seasons.update(pid_seasons_tx)
-                                fact_changed_pid_seasons_full.update(pid_seasons_tx)
                                 if not l_eds:
                                     editionless_full_pid_seasons.update(pid_seasons_tx)
                                 for _fp in (o_pid, po_pid):
@@ -8811,8 +8797,6 @@ def _repair_player_ownership_impl(
                         rp_ps = int(merged_root_map.get(ps_pair[0], ps_pair[0]))
                         if rp_ps != ps_pair[0]:
                             fact_changed_pid_seasons.add((rp_ps, ps_pair[1]))
-                    if not is_scoped_asset:
-                        fact_changed_pid_seasons_full.add(ps_pair)
                 if not is_scoped_asset and row_ps:
                     # R11-P1-1: Only mark (pid, season) as genuinely edition-less when either j_eds is
                     # empty OR every edition in j_eds still exists in core.competition_seasons and none
@@ -10168,14 +10152,6 @@ def repair_stranded_merged_pfo(conn, *, dry_run: bool = False) -> dict:
 
     db_merged = dict(conn.execute("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall())
 
-    def _root(pid: int) -> int:
-        cur_p = int(pid)
-        seen = set()
-        while cur_p in db_merged and cur_p not in seen:
-            seen.add(cur_p)
-            cur_p = int(db_merged[cur_p])
-        return cur_p
-
     for src, dup_spid, dup_pid, raw_surv in merged_rows:
         dup_pid = int(dup_pid)
         is_tm_src = "transfermarkt" in (src or "").lower()
@@ -10468,7 +10444,6 @@ def merge_reep_zero_fact_stubs(
 
     bio_by_okey = _read_opta_players_verified(Path(opta_players_path)) if opta_players_path else {}
 
-    # Load active Opta-only players (current opta key, NO current pitchapi or transfermarkt key)
     opta_only_rows = conn.execute(
         """SELECT p.id, po.provider_key
            FROM core.players p
@@ -10495,7 +10470,6 @@ def merge_reep_zero_fact_stubs(
     if not tm_keys_wanted:
         return summary
 
-    # Load active Opta-key-less PitchAPI+TM candidates holding those tm_keys
     stub_by_tm: dict[str, list[int]] = defaultdict(list)
     for stub_pid, tm_key in conn.execute(
         """SELECT DISTINCT p.id, pi_tm.provider_key
@@ -11860,7 +11834,6 @@ def purge_phantom_pms(
             )
             summary["actions_replayed_matches"] = len(replay_out["replayed_actions_mids"])
 
-        # Dry-run exact parity!
         if dry_run:
             for (sid_i, mid_i), (att_oms, p_entries) in sorted(phantoms_by_match.items()):
                 if not _is_opta_owned(mid_i, "player_stats", fam_prov_pre, pitch_mids_pre):
@@ -12375,7 +12348,6 @@ def repair_false_dob_merges(
                 if pk:
                     loser_cur_opta[int(eid)].add(str(pk))
 
-        # Build strict zero-FP separation plan per pair
         raw_plans: list[dict] = []
         for lid, lname, ldob, sid_p, sname, sdob in pairs:
             lid_i, sid_pi = int(lid), int(sid_p)
@@ -12557,7 +12529,6 @@ def repair_false_dob_merges(
                     if not movable_triples:
                         continue
 
-                    # 1. Unmerge loser
                     cur.execute("UPDATE core.players SET merged_into = NULL, updated_at = now() WHERE id = %s", (lid_i,))
                     # 2. Bind loser_okey cleanly as is_current=true on lid_i (removing only non-current copy on sid_pi)
                     cur.execute(

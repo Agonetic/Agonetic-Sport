@@ -883,8 +883,6 @@ def _reconcile_players_two_pass(
         has_team = "team_id" in cols
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
             if native and protected_lineups is not None and match_map[omid][0] in pitch_mids:
                 # Provenance belongs to the whole fixture. Record missing
@@ -1049,8 +1047,6 @@ def load_lineups(
         obs = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vega_mid, sid = match_map[omid]
             otid = safe_str(cols["team_id"][i]) if "team_id" in cols else None
             vtid = team_map.get(otid) if otid else None
@@ -1408,8 +1404,6 @@ def load_events(
         has_ev_id = "event_id" in cols
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
             ev_type, is_og, is_pen = _map_event_type(safe_str(cols["event_type"][i]))
             if not ev_type:
@@ -1916,8 +1910,6 @@ def load_shot_events(
         n = batch.num_rows
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
@@ -2679,11 +2671,7 @@ def load_shot_aggregates(
         raw_rows = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
-            if checked_present.get(vmid):
-                continue
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             if not vpid:
                 continue
@@ -2850,8 +2838,6 @@ def load_player_stats(
         eligible_idx = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if "team_id" in cols else None
             opid = safe_str(cols["player_id"][i]) if "player_id" in cols else None
@@ -3350,11 +3336,7 @@ def load_xmetrics(
         raw_xm = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
-            if checked_present.get(vmid):
-                continue
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             if not vpid:
                 continue
@@ -3402,8 +3384,6 @@ def load_xmetrics(
                     returning_col=("season_id", "match_id"),
                     changed_out=changed,
                 )
-                # PN-39: UPDATE ONLY existing played core.player_match_stats rows (never insert phantom bench rows,
-                # and preserve calibrated non-NULL PitchAPI xg/xa values).
                 with conn.cursor() as cur:
                     cur.execute("DROP TABLE IF EXISTS pg_temp._panna_xm_pms")
                     cur.execute(
@@ -3863,11 +3843,7 @@ def load_match_actions(
         batch_matches: set[tuple[int, int]] = set()
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
-            if not omid or omid not in match_map:
-                continue
             vmid, sid = match_map[omid]
-            if checked_present.get(vmid):
-                continue
             ord_no = ordinals[vmid]
             ordinals[vmid] = ord_no + 1
             starts.setdefault((sid, vmid), ord_no)

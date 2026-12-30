@@ -5,7 +5,6 @@ Written BEFORE implementing Phase 2 changes, directly from docs/FAILURE_MODES_GH
 
 from datetime import date, timedelta
 from pathlib import Path
-import random
 import sys
 import unittest
 
@@ -18,7 +17,6 @@ class ForecastV4Test(unittest.TestCase):
         # Construct symmetric league where team 1 is strong attack/weak defense, team 2 weak attack/strong defense
         today = date(2026, 5, 1)
         matches = []
-        rng = random.Random(42)
         for day_off in range(0, 300, 10):
             d = today - timedelta(days=day_off)
             for h, a, hg, ag in ((1, 2, 3, 1), (2, 1, 1, 2), (1, 3, 4, 2), (3, 1, 2, 3), (2, 3, 1, 0), (3, 2, 0, 1)):

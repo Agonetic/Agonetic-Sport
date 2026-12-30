@@ -4085,11 +4085,6 @@ def _new_precision_bucket() -> dict:
         "independent_cohort_total": 0,
         "excluded_reep_created_count": 0,
         "excluded_quarantined_count": 0,
-        "precision_pct": None,
-        "coverage_pct": None,
-        "ambiguity_rate_pct": None,
-        "missing_rate_pct": None,
-        "precision_gate_passed": False,
     }
 
 

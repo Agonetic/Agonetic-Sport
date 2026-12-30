@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { handleReservedAnalysis } from "../dashboard/frontend/src/server/reserved-analyses.js";
-import { askAnalysis } from "../dashboard/frontend/src/services/reserved-analysis.js";
+import { askAnalysis, useReservedAnalysis } from "../dashboard/frontend/src/services/reserved-analysis.js";
+import { openPage } from "./support/drive-component.mjs";
+import { React } from "./support/render-component.mjs";
 import {
   ROLE_PROFILES,
   STYLE_KEYS,
@@ -371,4 +373,132 @@ test("leaving before or during compression, or while the old site's refusal arri
     name: "AbortError",
   });
   assert.equal(calls.mock.callCount(), 1);
+});
+
+test("upload a whole position without copying its JSON and rereading each chunk as a file", async (t) => {
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: percentiles,
+  });
+  const expected = await (await handleReservedAnalysis(request, kind)).json();
+  const encode = t.mock.method(TextEncoder.prototype, "encode");
+  const slice = t.mock.method(Blob.prototype, "slice");
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(contentType(options), percentilesType);
+    return handleReservedAnalysis(new Request(url, options), kind);
+  });
+  assert.deepEqual(await askAnalysis(kind, percentiles), expected.data);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(slice.mock.callCount(), 0, "use the in-memory scores directly");
+  assert.ok(!encode.mock.calls.some((call) => call.arguments[0] === percentiles),
+    "a compact position known to fit does not need another full UTF-8 copy");
+});
+
+test("the comparison page packs its own rows without parsing the same large question again", async (t) => {
+  const request = JSON.parse(percentiles);
+  const expected = await (await handleReservedAnalysis(
+    new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: percentiles }),
+    kind,
+  )).json();
+  const ready = Promise.withResolvers();
+  let current, parsed = 0;
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (text, ...rest) => {
+    if (text === percentiles) parsed++;
+    return parse(text, ...rest);
+  });
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    const response = await handleReservedAnalysis(new Request(url, options), kind);
+    ready.resolve();
+    return response;
+  });
+  await openPage(t).mount(() => {
+    current = useReservedAnalysis(kind, request);
+    return null;
+  });
+  await React.act(async () => { await ready.promise; });
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(contentType(calls.mock.calls[0].arguments[1]), percentilesType);
+  assert.deepEqual(current.value, expected.data);
+  assert.equal(parsed, 0, "reuse the rows held by the page");
+});
+
+test("the full ranking travels in fewer bytes only when the comparison reader supports it", async (t) => {
+  const full = await (await handleReservedAnalysis(new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: percentiles,
+  }), kind)).text();
+  const expected = JSON.parse(full).data;
+  const replies = [];
+  let previousServer = false;
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    const request = new Request(url, options);
+    if (previousServer) request.headers.delete("accept");
+    const response = await handleReservedAnalysis(request, kind);
+    replies.push(await response.clone().text());
+    return response;
+  });
+  const result = await askAnalysis(kind, percentiles);
+  assert.deepEqual(result, expected);
+  assert.deepEqual(result, expected, "reopen all roles without fetching");
+  previousServer = true;
+  assert.deepEqual(await askAnalysis(kind, percentiles), expected);
+  previousServer = false;
+  const native = Uint8Array.fromBase64;
+  try {
+    Uint8Array.fromBase64 = undefined;
+    assert.deepEqual(await askAnalysis(kind, percentiles), expected);
+  } finally {
+    Uint8Array.fromBase64 = native;
+  }
+  assert.equal(calls.mock.callCount(), 3);
+  assert.equal(replies[1], full);
+  assert.equal(replies[2], full);
+  const bytes = (s) => gzipSync(s, { level: 1 }).length;
+  assert.ok(bytes(replies[0]) < bytes(full), "send fewer bytes for the same rankings");
+});
+
+test("an incomplete comparison cannot give one player the next player's metrics", async (t) => {
+  let all;
+  const calls = t.mock.method(globalThis, "fetch", async () =>
+    json({ all, roles: {} }),
+  );
+  const intact = {
+    format: "application/json; rankings=v1",
+    ids: ["one", "two"],
+    scores: [992000, 850000],
+    keys: Buffer.from([1, 7, ...Array(14).fill(0), 1, 5, ...Array(14).fill(0)]).toString("base64"),
+  };
+  all = intact;
+  assert.deepEqual((await askAnalysis(kind, percentiles)).all,
+    [["one", 99.2, [7]], ["two", 85, [5]]]);
+  const tooWide = Buffer.from(intact.keys, "base64");
+  tooWide[0] = 17;
+  const wrongKey = Buffer.from(intact.keys, "base64");
+  wrongKey[1] = keys.length;
+  const empty = Buffer.from(intact.keys, "base64");
+  empty[0] = 0;
+  const corrupt = [
+    { keys: empty.toString("base64") },
+    { scores: [992000] },
+    { ids: ["one"] },
+    { keys: intact.keys.slice(4) },
+    { keys: tooWide.toString("base64") },
+    { scores: [-50000, 850000] },
+    { scores: [992000, 1000001] },
+    { scores: [992000.25, 850000] },
+    { ids: [null, "two"] },
+    { ids: "ab" },
+    { keys: wrongKey.toString("base64") },
+  ];
+  const accepted = [];
+  for (const change of corrupt) {
+    all = { ...intact, ...change };
+    const response = await askAnalysis(kind, percentiles).catch(() => null);
+    if (response) accepted.push(change);
+  }
+  assert.deepEqual(accepted, []);
+  assert.equal(calls.mock.callCount(), 1 + corrupt.length, "a malformed answer never authorizes a retry");
 });

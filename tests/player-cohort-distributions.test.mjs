@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildCohorts,
+  advancedMetric,
   rankMetric,
 } from "../dashboard/frontend/src/services/scouting.js";
 
@@ -77,4 +78,20 @@ test("stable signed zeros, eligibility and role membership survive large cohorts
   assert.equal(rank.peers, players.length);
   assert.equal(rank.median, 0);
   assert.equal(rank.percentile, 50);
+});
+
+test("axis ranks count strict wins in each direction and preserve ties", () => {
+  const players = Array.from({ length: 256 }, (_, i) => ({
+    ...player(i, i % 9),
+    stats: { goals: stat(i % 9), fouls: stat(i % 9) },
+  }));
+  const cohorts = buildCohorts(players);
+  for (const n of [-1, 0, 0.5, 1, 4, 8, 10]) {
+    const target = { ...player(500, n), stats: { goals: stat(n), fouls: stat(n) } };
+    for (const key of ["goals", "fouls"]) {
+      const expected = players.filter((p) => key === "goals"
+        ? p.stats[key].sum > n : p.stats[key].sum < n).length + 1;
+      assert.equal(advancedMetric(target, key, cohorts).rank, expected);
+    }
+  }
 });

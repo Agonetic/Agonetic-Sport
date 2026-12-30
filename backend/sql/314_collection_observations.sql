@@ -130,6 +130,21 @@ CREATE TABLE agg.pass_link_rechecks (
     season_id smallint NOT NULL, match_id integer NOT NULL,
     PRIMARY KEY (season_id,match_id)
 );
+-- All new match references use the same tombstone guard as provider_games.
+-- This also covers a delayed response arriving after archive cleanup commits.
+CREATE INDEX action_publications_match ON ops.action_publications(match_id) WHERE match_id IS NOT NULL;
+CREATE INDEX weekly_fixtures_match ON ops.weekly_fixtures(match_id) WHERE match_id IS NOT NULL;
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON ops.action_publications FOR EACH ROW
+WHEN (NEW.match_id IS NOT NULL) EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON ops.weekly_fixtures FOR EACH ROW
+WHEN (NEW.match_id IS NOT NULL) EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON ops.match_observations FOR EACH ROW
+EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON ops.stat_observations FOR EACH ROW
+EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+CREATE TRIGGER archive_removed_match_id BEFORE INSERT OR UPDATE OF match_id ON agg.pass_link_rechecks FOR EACH ROW
+EXECUTE FUNCTION ops.reject_removed_archive_reference('match', 'match_id');
+
 INSERT INTO agg.pass_link_rechecks(season_id,match_id)
 SELECT season_id,match_id FROM agg.opta_pass_links WHERE teams IS NOT NULL;
 GRANT SELECT, DELETE, UPDATE ON agg.pass_link_rechecks TO vega_calc;

@@ -106,6 +106,42 @@ class ReportedShotNames(OptaFilesCase):
         self.assertTrue(self.labels(mid)[0][1])
         self.assertEqual(self.db.execute("SELECT reported_player_name FROM core.shots WHERE provider_shot_key='1'").fetchone(), (None,))
 
+    def test_full_replay_recovers_only_a_valid_reported_label(self):
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+        mid = self.match("final", score=(0, 0))
+        names = ["  A. McEneff  ", "stray", "123", "https://example.org", "A\nB", "nAn"]
+        rows = [("final", i, 98, i, H, "h1" if i == 2 else None, MISS, label)
+                for i, label in enumerate(names, 1)]
+        self.sync(shots=[r[:-1] for r in rows])
+        path = self.file(rows)
+        result = _replay_opta_match_facts_from_parquets(
+            self.db, [(2026, mid, "final")], replay_actions=False, replay_events=False, replay_shots=True,
+            allow_remote=False, opta_shot_events_path=path)
+        self.assertIn(mid, result["replayed_shots_mids"])
+        self.assertEqual([r[2] for r in self.labels(mid)], ["A. McEneff", "h1", None, None, None, None])
+        self.assertEqual(self.labels(mid)[0][1::2], (None, None))
+        before = self.snapshot()[0]
+        self.load(rows)
+        self.assertEqual(self.snapshot()[0], before)
+
+    def test_the_plan_covers_the_source_and_the_verified_current_shot(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 123, 98, 1, H, "outside", MISS, "A. McEneff")]
+        self.sync(shots=[r[:-1] for r in rows])
+        self.file(rows)
+        plan = self.command("--dry-run")
+        self.assertEqual(plan["shots"], 1)
+        args = ("--at-most", "1", "--plan-sha256", plan["plan"])
+        self.file([(*rows[0][:5], "different", MISS, "A. McEneff")])
+        self.command(*args, status="changed")
+        self.file(rows)
+        self.db.execute("UPDATE core.shots SET period='extra_time' WHERE match_id=%s", (mid,))
+        self.command(*args, status="changed")
+        self.assertIsNone(self.labels(mid)[0][2])
+        self.db.execute("UPDATE core.shots SET reported_player_name='Reviewed' WHERE match_id=%s", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.assertEqual(self.labels(mid)[0][2], "Reviewed")
+
     def test_new_provider_file_and_count_must_match_the_reviewed_plan(self):
         mid, other = self.match("final", score=(0, 0)), self.match("other", days=14)
         rows = [("final", 11, 98, 28, H, "outside", SAVED, "A. McEneff"),

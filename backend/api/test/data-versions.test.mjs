@@ -228,6 +228,20 @@ test("GH137A-f, g, h: committed changes build again; rollbacks and changes that 
   assert.deepEqual(await held(path, changed.etag), { status: 304, fast: true, etag: changed.etag }, "usable again");
 });
 
+test("a Team of the Round taken away: whoever holds the answer gets it again without the team, its race kept", { skip }, async () => {
+  const path = "/api/rankings/round?competition=l_3FJFUl&season=2025/2026";
+  const published = await fresh().ask(path);
+  await owner.query("CREATE TEMP TABLE taken AS SELECT * FROM agg.round_teams");
+  await owner.query("DELETE FROM agg.round_teams");
+  try {
+    const { status, text } = await fresh().ask(path, { "if-none-match": published.etag });
+    assert.deepEqual([status, JSON.parse(text)], [200, { ...JSON.parse(published.text), team: null }]);
+  } finally {
+    await owner.query("INSERT INTO agg.round_teams SELECT * FROM taken");
+  }
+  assert.equal((await fresh().ask(path)).text, published.text, "and with the team the day it comes back");
+});
+
 test("GH137A-i, z: another migration recorded: unknown until it is tracked, then another check; the same base, the same", { skip }, async () => {
   const path = "/api/competitions";
   const before = await fresh().ask(path);

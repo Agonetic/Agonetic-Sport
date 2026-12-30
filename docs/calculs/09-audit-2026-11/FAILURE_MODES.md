@@ -7242,3 +7242,85 @@ Against the forecasts published since 29 Nov: leagues −0.0025 [−0.0088 ; +0.
 | `test_forecast_inputs.py`, `test_a_cup_match_between_two_leagues_leans_on_the_elo` | 99a, 99b, 99c, 99f, 99g |
 
 Each piece of the change was undone in turn: at least one test failed every time.
+
+---
+
+## 100. A Team of the Round made without data is taken away (30 Dec 2026; written before the tests)
+
+### 100.1 What was measured (public API, 30 Dec 2026)
+
+Since 9 October the source fills the matches of Germany's 3. Liga with zeros. Until §93, on 23 December, the run graded their
+players on goals alone, and matchdays 8 to 18 closed with eleven of those grades each: the lowest between 20 and 29, for 71 on
+matchday 7. §93 took the grades away, but nothing rewrites a closed round, so the eleven teams stayed.
+
+Every closed round of 2026/2027 was read, 1,625 in 101 competitions, 1,033 of them with a team:
+
+| Closed rounds with a team | Number | Players of the eleven whose match has no grade today |
+|---|---:|---|
+| 3. Liga, matchdays 8 to 18: no match graded, of ten | 11 | all eleven |
+| Brazil's Serie B, matchdays 33 and 37: seven matches graded, of ten | 2 | none |
+| Every other | 1,020 | none |
+
+One of the others, a week of MLS, is announced with two matches and lists one: its share is not known from outside.
+
+The Player of the Season race beside the team counted the same grades. Made with today's, it is empty: half of the minutes of 18
+matches is 810, and seven graded matches give 630. It would have emptied at matchday 19, in January 2027.
+
+### 100.2 The rule
+
+- **A team goes** when fewer than `GRADED_SHARE` (80 %) of the matches played before its round closed are graded today, **and**
+  some of its players come from a match without a grade. The share alone would also take the two Brazilian teams, whose eleven
+  players are all graded today: they were made with data, and stay. Every other published team is still never rewritten.
+- **It comes back by itself** the night the share is reached, made from the new grades as at a closure, then never rewritten.
+  `agg.withdrawn_round_teams` lists the rounds concerned; a round that never had a team is not one of them.
+- **The race of that round is made again** both times.
+- `rounds.withdraw_unfounded` does this at the end of each region's nightly pass, and `worker.rounds_due` starts that pass for it:
+  outside Europe nothing else would, on a night without a round to close. Migration 309 does the first part once, at the Deploy
+  (100k). Neither touches `agg.league_rounds`, so no projection is made again.
+
+### 100.3 Failure modes and expected outcomes
+
+- **100a A team made on matches without data**: gone, the round and its counts as they were; the next pass writes nothing.
+- **100b Too few matches graded, but the eleven all from graded ones**: the team stays.
+- **100c Four matches graded in five**: the team stays, even if some of its players were in the fifth. Three in four: gone.
+- **100d A postponed match played after the closure, without a grade**: not counted, the team never stood on it.
+- **100e A region's pass**: its own leagues only.
+- **100f The data comes back**: a team again at four matches in five, from their grades; the fifth match changes nothing after.
+- **100g A round that closed without a team, graded since**: still none.
+- **100j The race of a round whose team goes**: made again without the lost grades; the other rounds' races are not touched.
+- **100k The data comes back on the day of the Deploy**: the night grades the matches before it looks at the rounds, finds them all
+  graded and would keep the false team. The migration has taken it before, so the night makes a new one.
+- **100l The race the migration left**: made again by the next night, once, whether or not it is dated.
+- **100m The migration and the nightly pass**: the same answer for each of the 32 ways to leave five matches without a grade.
+- **100n A match called off**: not played, so not counted.
+- **100o A match known by its date alone, without an hour**: counted from that date.
+- **100p The pass of another season**: does not touch the round, whose grades it does not read.
+- **100q A pass cut short**: the team, its race and the mark change together or not at all.
+- **100r A match that gains or loses its grades during the pass**: the mark follows what was published, so a round never has both a
+  team and a mark. With both, every later pass would have failed on the mark.
+- **100s The share is back but makes no eleven** (no goalkeeper graded): no team yet, the mark stays, nothing is written each night;
+  the team comes when an eleven can be made.
+- **100t The night's task**: started for these rounds alone when nothing else is due, in their region, and not again once they are
+  done. It is asked for every five minutes.
+
+### 100.4 Not covered
+
+- 123 closed rounds have no team though 80 % of their matches are graded today, their grades having come after the closure
+  (Allsvenskan 28, Copa Sudamericana 24, Copa Libertadores 16, Women's Super League 11, and one matchday each of the Bundesliga,
+  the Championship and Brazil's Serie A). Whether to give them one is another decision.
+- The « Joueurs » tab now says there are not enough rated matches for five of them, as the overview did: true when they closed.
+- When data comes back for some of the rounds only, the race of the others takes it in at the league's next closure, as it does a
+  postponed match.
+- A team made with data goes too when one of its matches loses its grades later and that takes the round under 80 % (one match is
+  enough in a round of four). When they are back, the team is made from the new grades: it can differ from the one published. None
+  of the 1,022 others is in that case.
+- A round whose every match stops being « finished » after the closure (awarded, called off) keeps its team: it was made with data.
+
+### 100.5 Tests
+
+| Test | Case |
+|---|---|
+| `test_models.py`, `RoundWithoutDataTest` | 100a to 100t |
+| `test_deploy_migrations.py` | migration 309, once |
+| `api/test/data-versions.test.mjs`, « a Team of the Round taken away » | the answer without its team, its race kept |
+| `tests/league-rounds.test.mjs`, « a league's « Joueurs » tab » | the page says so in the team's place |

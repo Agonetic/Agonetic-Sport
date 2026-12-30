@@ -57,7 +57,8 @@ async function compress(body, signal, question) {
     const raw = () => (bytesOfBody ??= new TextEncoder().encode(body));
     const limit = 2 * 1024 * 1024;
     const fits = 3 * body.length <= limit || raw().length <= limit;
-    const packed = fits && packPercentiles(question ?? JSON.parse(body));
+    if (fits) question ??= JSON.parse(body);
+    const packed = fits && packPercentiles(question);
     const source =
       packed && (packed.length < body.length || packed.length < raw().length)
         ? packed
@@ -71,6 +72,7 @@ async function compress(body, signal, question) {
       return {
         type: source === packed ? PERCENTILES : "application/gzip",
         bytes,
+        metrics: source === packed ? question.keys.length : undefined,
       };
   } catch {
     // An unavailable encoder costs no request. A cancelled read must not start one.
@@ -121,7 +123,9 @@ export async function askAnalysis(kind, body, signal, question) {
   // Only a successful resend confirms the rollback. Spare the next player a
   // double upload in this tab, then give a newer server another chance.
   if (retryAsJson) jsonOnlyUntil = performance.now() + 60_000;
-  return kind === "similar-profiles" ? compactRankings(data) : data;
+  return kind === "similar-profiles"
+    ? compactRankings(data, gzip?.metrics)
+    : data;
 }
 
 export function useReservedAnalysis(kind, question) {

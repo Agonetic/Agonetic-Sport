@@ -37,7 +37,7 @@ export function rankingColumns(rows, maxParts) {
   return { ids, scores, keys };
 }
 
-function compact(owner, name, maxParts) {
+function compact(owner, name, maxParts, metrics) {
   const rows = owner[name];
   const packed = rows?.format === RANKINGS;
   const columns = packed ? rows : rankingColumns(rows, maxParts);
@@ -45,17 +45,39 @@ function compact(owner, name, maxParts) {
   const { ids, scores } = columns;
   const keys = packed ? Uint8Array.fromBase64(columns.keys) : columns.keys;
   const stride = 1 + maxParts;
-  // Check row boundaries before a damaged ranking can show the next player's
-  // metrics or give a missing score to a valid player.
-  if (ids.length !== scores.length || keys.length !== ids.length * stride)
-    throw new Error();
+  // Validate the negotiated columns once. Later reads can trust the private
+  // columns, including after the browser has collected all the visible rows.
+  if (packed) {
+    if (
+      !metrics ||
+      !Array.isArray(ids) ||
+      !Array.isArray(scores) ||
+      ids.length !== scores.length ||
+      keys.length !== ids.length * stride
+    )
+      throw new Error();
+    for (let i = 0; i < ids.length; i++) {
+      const start = i * stride;
+      const score = scores[i];
+      if (
+        typeof ids[i] !== "string" ||
+        !ids[i] ||
+        !Number.isInteger(score) ||
+        score < 0 ||
+        score > 1e6 ||
+        keys[start] > maxParts
+      )
+        throw new Error();
+      for (let j = 1; j <= keys[start]; j++)
+        if (keys[start + j] >= metrics) throw new Error();
+    }
+  }
+
   const restore = () => {
     const result = new Array(ids.length);
     for (let i = 0; i < ids.length; i++) {
       const start = i * stride;
       const parts = new Array(keys[start]);
-      if (parts.length >= stride || !Number.isInteger(scores[i]))
-        throw new Error();
       for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
       result[i] = [ids[i], scores[i] / 1e4, parts];
     }
@@ -76,12 +98,12 @@ function compact(owner, name, maxParts) {
   });
 }
 
-export function compactRankings(answer) {
+export function compactRankings(answer, metrics) {
   if (answer?.roles && typeof answer.roles === "object") {
     // The full profile compares up to fifteen metrics and a role up to three.
-    compact(answer, "all", 15);
+    compact(answer, "all", 15, metrics);
     for (const role of Object.keys(answer.roles))
-      compact(answer.roles, role, 3);
+      compact(answer.roles, role, 3, metrics);
   }
   return answer;
 }

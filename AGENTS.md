@@ -61,6 +61,12 @@ The Bash tool runs `/bin/bash`, version 3.2 on a Mac: no `mapfile`, no associati
 - A list or screen shows only what it loaded: check where the full data lives before you search or count in it.
 - Read the last entries of `WORKLOG.md` on the screen you touch: the owner's earlier choices there still hold.
 
+**Foresee the owner's complaints** (not for a question or a one-line change; steps and past complaints in `docs/EXPECTED_COMPLAINTS.md`)
+- Before you start, during long work and before you deliver, write down what the owner is most likely to complain about. Start from what they already refused or asked for, not from general taste.
+- Turn each one into a yes-or-no check on the real result: the rendered page, the e-mail received, the message as sent. Fix what fails, then check again.
+- When the work is visible, long or risky, let a reviewer who did not do it look for what is wrong. Your own opinion of it is not a check.
+- A complaint that comes back becomes a test, or a line of that guide when no test can hold it, in the same PR as its fix.
+
 **Visible changes**: a new page, block or layout starts with a mock-up (image or static page, not the app's files) and the owner's choice. Do the invisible part meanwhile. A text, a colour the owner named or a bug fix needs no mock-up.
 
 **Go-aheads**

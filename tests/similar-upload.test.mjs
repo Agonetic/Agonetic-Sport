@@ -181,6 +181,33 @@ test("small comparisons, other analyses and browsers without working compression
   assert.equal(calls.mock.callCount(), 7);
 });
 
+test("older cancellation signals still allow comparisons and stop requests when leaving", async (t) => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  Object.defineProperties(signal, {
+    throwIfAborted: { value: undefined },
+    reason: { value: undefined },
+  });
+  const original = globalThis.CompressionStream;
+  t.after(() => {
+    globalThis.CompressionStream = original;
+  });
+  const types = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    types.push(contentType(options));
+    return handleReservedAnalysis(new Request(url, options), kind);
+  });
+  const compressed = await askAnalysis(kind, percentiles, signal);
+  assert.ok(compressed.all.length);
+  globalThis.CompressionStream = undefined;
+  assert.deepEqual(await askAnalysis(kind, percentiles, signal), compressed);
+  controller.abort();
+  await assert.rejects(askAnalysis(kind, percentiles, signal), {
+    name: "AbortError",
+  });
+  assert.deepEqual(types, [percentilesType, "application/json"]);
+});
+
 test("a confirmed rollback sends JSON directly for a minute, then tries compression again", async (t) => {
   let now = 1000;
   t.mock.method(Date, "now", () => now);

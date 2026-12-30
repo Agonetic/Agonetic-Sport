@@ -38,9 +38,15 @@ function uploadChunks(source) {
   });
 }
 
+// Some browsers can cancel fetch but lack AbortSignal.throwIfAborted().
+function checkCancelled(signal) {
+  if (signal?.aborted)
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
 /** A whole position can cost several seconds of upload. Keep the question and its cache key as JSON. */
 async function compress(body, signal) {
-  signal?.throwIfAborted();
+  checkCancelled(signal);
   try {
     const raw = new Blob([body]);
     // Keep an oversized question intact for the site's 2 MiB limit, even
@@ -59,13 +65,13 @@ async function compress(body, signal) {
       };
   } catch {
     // An unavailable encoder costs no request. A cancelled read must not start one.
-    signal?.throwIfAborted();
+    checkCancelled(signal);
   }
 }
 
 export async function askAnalysis(kind, body, signal) {
   const post = (gzip) => {
-    signal?.throwIfAborted();
+    checkCancelled(signal);
     return fetch(`/api/analyses/${kind}`, {
       method: "POST",
       headers: {

@@ -163,7 +163,7 @@ def repair_opta_own_goals(conn, *, dry_run: bool = False, chunk_size: int = 500)
                     changed = {mid: match for mid, match in seated.items() if match.changes}
                     for proof in ("unproven", "miscounted"):
                         found[proof] = sum(match.proof == proof for match in seated.values())
-                    for proof in ("shots", "figures", "score"):
+                    for proof in ("shots", "figures", "score", "reviewed_own_goal"):
                         found[f"by_{proof}"] = sum(match.proof == proof for match in changed.values())
                     found.update(matches=len(changed), own_goals=sum(
                         new.own and not old.own for match in changed.values() for old, new in match.changes if new.kind == "goal"))

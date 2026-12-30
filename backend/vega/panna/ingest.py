@@ -39,6 +39,7 @@ from .catalog import (
     safe_smallint,
     safe_str,
 )
+from . import reviewed_own_goals
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
@@ -1491,10 +1492,12 @@ def _ev_sort_key(x: tuple) -> tuple:
         _opt_num(x[6]), _opt_num(x[7]), bool(x[8]), bool(x[9]),
     )
 
-def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tuple]:
+def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tuple] | None:
     """The event rows of a match in the order of play, with the half stored for them, else the one that is certain (PN-126,
     PN-134), and their proven own goals credited (PN-144)."""
     told = kept.events(vmid, [Row(r[3], r[4], r[1], r[2], r[6], own=r[8]) for r in evs])
+    if told is None:
+        return None  # never replace a verified list with an incomplete or conflicting replay
     # In the file's order: a side credited must not move two goals of one second.
     order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), _ev_sort_key((*t[0][:5], t[1][0], *t[0][6:]))))
     ordered = [(*r[:2], team, *r[3:5], half, *r[6:8], own, *r[9:]) for r, (half, team, own) in order]
@@ -1521,6 +1524,7 @@ def load_events(
     pf = pq.ParquetFile(path)
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
+    observed_goals = defaultdict(list)
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         total_rows += batch.num_rows
@@ -1532,6 +1536,8 @@ def load_events(
             vmid, sid = match_map[omid]
             event = _opta_event(cols, i, team_map, player_map)
             if event is not None:
+                if event[3] == "goal":
+                    reviewed_own_goals.observe(observed_goals, omid, cols, i)
                 by_match[(sid, vmid, omid)].append(event)
 
     selected_entries = list(by_match.items())
@@ -1545,11 +1551,14 @@ def load_events(
             live_cur_pairs = _lock_and_verify_current_opta_matches(
                 conn, {(omid, vmid) for (_sid, vmid, omid), _events in chunk},
             )
-            kept = KeptHalves(conn, [(s, m) for (s, m, o), _evs in chunk if (o, m) in live_cur_pairs], "match_events")
+            kept = KeptHalves(conn, [(s, m) for (s, m, o), _evs in chunk if (o, m) in live_cur_pairs],
+                              "match_events", incoming_goals=observed_goals)
             for (sid, vmid, omid), evs in chunk:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
                 evs = _with_kept_halves(evs, kept, vmid)
+                if evs is None:
+                    continue
                 touched.add((vmid, sid))
                 for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
                     if seq > 32767:
@@ -1568,7 +1577,8 @@ def load_events(
                 written += count
                 changed |= marked
                 # The goals say what extra time added to the file's 90-minute score (PN-150).
-                settle_extra_time(conn, {(sid_t, mid_t) for mid_t, sid_t in touched}, changed_out=changed)
+                settle_extra_time(conn, {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t not in kept.own_reviews},
+                                  changed_out=changed)
                 # PN-92B / PN-94: On Opta-owned >11 teams lacking formation_place, flip substitution ev.related_player_id
                 # (subbed-on players) to is_starter=false automatically when remaining starters stay >= 11!
                 # Check over11_teams FIRST from core.lineup_players so 99.9% of daily matches skip scanning match_events (P2 #3),
@@ -5587,7 +5597,7 @@ def repair_opta_events(
         want_cols = [
             "match_id", "event_type", "minute", "second", "team_id",
             "player_id", "player_off_id", "player_on_id",
-        ] + (["event_id"] if has_ev_id else [])
+        ] + (["event_id"] if has_ev_id else []) + [c for c in ("competition", "season") if c in schema_names]
 
         # Bound peak RAM on 4 GiB Fargate by partitioning large backfills into waves of <= 30,000 matches
         # ordered by (season_id, match_id) so each 500-match chunk also prunes core.match_events partitions!
@@ -5598,6 +5608,7 @@ def repair_opta_events(
             wave_map = {k: opta_matches[k] for k in wave_omids}
 
             by_match: dict[tuple[int, int, str, int | None], list[tuple]] = defaultdict(list)
+            observed_goals = defaultdict(list)
             for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=want_cols):
                 cols = batch.to_pydict()
                 n = batch.num_rows
@@ -5608,6 +5619,8 @@ def repair_opta_events(
                     vmid, sid, ed_id = wave_map[omid]
                     event = _opta_event(cols, i, team_map, player_map)
                     if event is not None:
+                        if event[3] == "goal":
+                            reviewed_own_goals.observe(observed_goals, omid, cols, i)
                         by_match[(sid, vmid, omid, ed_id)].append(event)
 
             wave_keys = sorted(by_match.keys(), key=lambda k: (k[0], k[1], k[2]))
@@ -5630,12 +5643,15 @@ def repair_opta_events(
                         (r[3], r[4], r[5], r[6], r[7], r[8], bool(r[9]), bool(r[10]))
                     )
 
-                kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events")
+                kept = KeptHalves(conn, [(k[0], k[1]) for k in chunk_keys], "match_events", incoming_goals=observed_goals)
                 diff_entries: list[tuple[int, int, str, int | None, list[tuple], set[int]]] = []
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
-                    evs_sorted = _with_kept_halves(raw_evs, kept, vmid)[:32767]
+                    evs_sorted = _with_kept_halves(raw_evs, kept, vmid)
+                    if evs_sorted is None:
+                        continue
+                    evs_sorted = evs_sorted[:32767]
                     want_sig = [
                         (vtid, ev_type, minute, period, pid, rel, bool(is_og), bool(is_pen))
                         for _, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid in evs_sorted

@@ -1,26 +1,17 @@
-"""What a starting eleven changes to a match, and what replacing one player would.
+"""How a starting eleven changes a match forecast.
 
 A club's Elo is its strength with the players it usually fields. A player's own rate is
 what the ranking measures of him per 90 minutes, without the level of his club (power.py,
 § 8):
   r = 90 × Σ own contributions / (minutes + LAMBDA)
 read before a match on his previous award year and on the present one up to that match.
-A line-up is the sum of the rates of its outfield starters; its deviation D is that sum
-less the mean of the club's earlier line-ups of the year. The forecast (forecast.py) then
-reads the two strengths as
+A line-up sums the starters' rates, counting measured goalkeepers at half weight and
+unmeasured goalkeepers at zero. Its deviation D compares that sum with an exponentially
+weighted mean of the club's earlier line-ups, all evaluated at the same pre-match rates.
+The forecast (forecast.py) reads the two strengths as
   Δ' = Δ + ELO × (D_home − D_away) / 400
 with ELO, the Elo points one unit of rate is worth, fitted by maximum likelihood on the
 finished club matches, the forecast's own coefficients held as they are.
-
-Goalkeepers are left out of a line-up's sum and have no "what if": measured apart, their
-rate changes nothing to a match's result. The measures, and the judgement on a season not
-seen, are in docs/calculs/05-joueurs/12-et-si-un-joueur-en-remplacait-un-autre.md.
-
-The "what if" follows: a player of rate r_in in the place of a team-mate of rate r_out
-moves the club by ELO × (r_in − r_out) points, and its expected points per league match
-by what the forecast gives for that move against its league's other clubs (replace()).
-It is an estimate from how line-ups relate to results. It knows nothing of how a player
-adapts to another club, league or system.
 
 The same reading corrects a match's forecast once both clubs have confirmed their eleven
 (forecast_matches()): each side's deviation from its usual line-up of the year
@@ -39,7 +30,6 @@ STARTERS = 11  # a side's line-up is read only when it lists them all
 MIN_HISTORY = 5  # earlier line-ups of the year a club needs before one is compared with them
 MIN_FIT = 2000  # matches with two comparable line-ups, below which nothing is fitted
 REFIT_GROWTH = 1.25  # the base rates this many times the matches of the last fit: fit again
-EXCLUDED_ROLES = ()
 GK_WEIGHT = 0.5  # measured goalkeeper rate weight relative to outfield players
 EWMA_DECAY = 0.85  # exponential decay across a club's earlier line-ups (evaluated at current player rates)
 # A match's confirmed line-ups are looked for from this long before its kick-off to this
@@ -333,7 +323,7 @@ def side_sums(starters):
         if role == "goalkeeper":
             if measured:
                 total[team] += GK_WEIGHT * rate(float(own), float(minutes))
-        elif role not in EXCLUDED_ROLES:
+        else:
             total[team] += rate(float(own), float(minutes))
     return {team: total[team] for team, n in count.items() if n == STARTERS}
 
@@ -352,11 +342,12 @@ def forecast_matches(conn, now, seen=None):
     if not due:
         return 0
     worth = conn.execute("SELECT elo_per_unit FROM agg.lineup_models WHERE version = %s ORDER BY fitted_at DESC, id DESC LIMIT 1", (MODEL_VERSION,)).fetchone()
+    if worth is None:
+        return 0
     written = 0
     for match, season, day, home, away, neutral, home_elo, away_elo, model_id, lineups_written, *terms in due:
-        seen[match] = lineups_written
         coefficients = conn.execute("SELECT home_base, home_slope, away_base, away_slope, rho FROM agg.forecast_models WHERE id = %s", (model_id,)).fetchone()
-        if worth is None or coefficients is None:
+        if coefficients is None:
             continue
         year = year_of(day)
         sums = side_sums(conn.execute(MATCH_STARTERS, {"year": year, "season": season, "match": match}).fetchall())
@@ -364,6 +355,8 @@ def forecast_matches(conn, now, seen=None):
             "SELECT team_id, lineups, total FROM agg.lineup_usuals WHERE season_id = %s AND team_id = ANY(%s) AND lineups >= %s", (year, [home, away], MIN_HISTORY)
         ).fetchall()}
         if not all(team in sums and team in usual for team in (home, away)):
+            # Only a completed check can rule out a forecast for this lineup.
+            seen[match] = lineups_written
             continue
         deviation_home, deviation_away = sums[home] - usual[home], sums[away] - usual[away]
         model = {"home": (coefficients[0], coefficients[1]), "away": (coefficients[2], coefficients[3]), "rho": coefficients[4]}

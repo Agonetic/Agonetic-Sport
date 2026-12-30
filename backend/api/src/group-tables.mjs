@@ -3,6 +3,7 @@
  * (docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md). A season whose calendar misses one match of a phase gives nothing.
  */
 import { byMeetings, clubsOf, ranked, roundRobin, settled } from "./split-tables.mjs";
+import { tunisianFormat, tunisianTables } from "./tunisian-tables.mjs";
 
 const TITLE = "Championship Round", EUROPE = "Europe Play-offs", DOWN = "Relegation Round";
 const half = { up: (n) => Math.ceil(n / 2), down: (n) => Math.floor(n / 2) };
@@ -196,7 +197,7 @@ const TAKEN = {
 };
 
 /** Whether the seasons of `league` are played in groups, the season of label `season` for a European cup. */
-export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${league}|${String(season).slice(0, 4)}` in LETTERS;
+export const playedInGroups = (league, season) => league in GROUP_LEAGUES || !!tunisianFormat(league, season) || `${league}|${String(season).slice(0, 4)}` in LETTERS;
 
 /**
  * The tables of a finished season of `league`, the groups first; null when its matches do not follow a format it had. `season`: its
@@ -205,6 +206,8 @@ export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${
 export function groupTables(league, season, matches, ids) {
   const played = matches.filter(settled).sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id))), edition = `${league}|${String(season).slice(0, 4)}`;
   if (!played.length || matches.some((m) => m.status !== "canceled" && !settled(m))) return null;
+  const tunisia = tunisianFormat(league, season);
+  if (tunisia) return tunisianTables(tunisia, played, ids);
   if (LETTERS[edition]) {
     // All eight groups are played together, six rounds of sixteen games. The
     // knockout rounds that follow may contain exactly the same home/away pairing.

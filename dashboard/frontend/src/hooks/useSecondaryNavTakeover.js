@@ -2,10 +2,10 @@
 import { useEffect } from "react";
 import {
   SECONDARY_NAV_GAP,
+  TAB_START,
   createSecondaryNavState,
   stepSecondaryNavState,
 } from "../services/secondary-nav.js";
-import { TAB_START } from "../services/tab-start.js";
 
 const DESKTOP = "(min-width: 641px)";
 

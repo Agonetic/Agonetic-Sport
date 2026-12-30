@@ -1,3 +1,14 @@
+# Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
+
+- What sums up a club in one line (search result, share image) counts one league, that of the club's page (`services/club-league.js`). Every competition was added under its name: Arsenal had « 49 points » in the Premier League for 38. The season report keeps every competition, says so, and turns none of it into points.
+- Points a league took: its official table alone knows them. The title race, the winning streak and « Forme en championnat » take them off (`services/points-deducted.js`). Without that table, no figure rather than the points won.
+- The players' bar keeps its line, its order and its pills. The league's name comes first: short of room, « Filtres avancés » becomes « Filtres », then its symbol. Under 1140 px in French (1210 in English, 1280 in German) the bar and the search take a second line, as on the clubs' board. A tab added or renamed asks for new widths (`NARROW` in `directory-board-styles.js`), measured with letters at their true width and a scroll bar.
+- A followed player's line leaves out what does not fit: cut, « 65′ » read « 6 ».
+- Weight: the leagues with an official table are listed in the schedule's own module, ids alone. The same 0.4 KB in a module that other pages share added 2 to 16 KB to the site's total: the build copies it, or groups the code another way.
+- Left as it is: the API ranks the race's six clubs on the points they won. Southampton, four points docked, is shown sixth and is tenth.
+
+---
+
 # The figures PannaData never measured are stored as missing (30 December 2026, `claude/xg-base-20261230`)
 
 - PannaData writes 0 for what it has no events for: the xG, the xA and every other advanced figure of 1,264 matches since the season 2021/2022, a third of this season's European ones. The import stored them as measures, so every average, the expected points and the forecasts counted them.

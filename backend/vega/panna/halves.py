@@ -630,7 +630,7 @@ def _write_events(conn, sid, matches: dict[int, list[tuple[Event, Event]]]) -> N
 
 
 def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only_own_goals: bool = False,
-                dry_run: bool = False) -> dict[int, Match]:
+                dry_run: bool = False, reviewed_phases: bool = False) -> dict[int, Match]:
     """Put the events of Opta-owned matches in the order of play and credit their own goals, after a repair added some at
     the end (PN-137) or, without `appended`, once their shots or figures may name own goals (PN-144, PN-147).
 
@@ -650,10 +650,19 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
         rows = _with_report(rows, reports.get(mid), facts[mid], over=lambda row, bare=mid in bare: bare and row.period != "penalties")
         extra = any(row.period == "extra_time" for row in rows) or went_to_extra_time(
             [last.get(mid), *(row.minute for row in rows if row.period != "penalties")], facts[mid])
+        if reviewed_phases:
+            # A documented direct shoot-out or interruption outranks the clock.
+            extra = facts[mid].extra
         settled = _seat_goals(reviews, mid, rows, facts[mid], evidence[mid], extra)
         if settled is None:
             out[mid] = Match([], "unproven")
             continue
+        if reviewed_phases:
+            # A minute without a period is no evidence against a known half.
+            # Restore it before sorting so added time stays ahead of extra time.
+            for i, event in enumerate(stored):
+                if settled.halves[i] is None and (event.period != "extra_time" or extra):
+                    settled.halves[i] = event.period
         changes = _seat(stored, settled, appended=appended)
         if only_own_goals and not any((old.team, old.own) != (new.team, new.own) for old, new in changes):
             changes = []

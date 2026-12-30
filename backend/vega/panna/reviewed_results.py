@@ -149,7 +149,7 @@ def _plan(conn, book, lock):
             held[key] = "identity"
         elif scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3]):
             held[key] = "score"
-        elif scores != r["result"] or (not r.get("archive") and computed is None):
+        elif scores != r["result"] or computed is not None or not r.get("archive"):
             # A later file can replace only the list of goals. Recheck that list even if
             # the result is still right, without publishing an unchanged match.
             changes.append(Change(key, mid, sid, ed, h, a, rev, computed, scores, r))
@@ -211,7 +211,7 @@ def _event_plan(conn, changes, *, lock):
         for mid, (final, regular, extra, penalties) in scores.items():
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
                                               extra=extra != _NONE, shoot_out=penalties != _NONE)
-        seats = halves.seat_events(conn, sid, mids, facts=facts, appended=False, dry_run=True)
+        seats = halves.seat_events(conn, sid, mids, facts=facts, appended=False, dry_run=True, reviewed_phases=True)
         permitted = _permitted_credits(conn, sid, seats)
         for mid, match in sorted(seats.items()):
             if not match.changes:
@@ -276,7 +276,10 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key):
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
         events = _event_plan(conn, changes, lock=not dry_run)
-        changes = [c for c in changes if c.before != c.sheet["result"] or c.mid in events.get(c.sid, {})]
+        # A coincidentally correct inference must also be adopted as a reported
+        # shoot-out. Otherwise a later partial list of attempts could remove it.
+        changes = [c for c in changes if c.before != c.sheet["result"] or c.computed is not None
+                   or c.mid in events.get(c.sid, {})]
         receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),
                       events=sum(len(pairs) for group in events.values() for pairs in group.values()),

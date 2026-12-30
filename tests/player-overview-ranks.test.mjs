@@ -195,3 +195,27 @@ test("the comparison opens on the closest peer without rebuilding role weights f
   assert.deepEqual(links.map(({ props }) => props.href), [target.id + "," + first.id]);
   assert.ok(weights.mock.callCount() <= 1, "role weights rebuilt " + weights.mock.callCount() + " times");
 });
+
+test("opening a comparison uses the sorted distribution instead of rereading it per axis", async (t) => {
+  const members = Array.from({ length: 1024 }, (_, i) => ({
+    ...player(i, "M"), name: "Player " + i, teams: ["Team"],
+  }));
+  const counts = t.mock.method(Object, "entries");
+  const cohorts = buildCohorts(members);
+  counts.mock.restore();
+  const values = cohorts.groups.get("M").distributions;
+  let reads = 0;
+  values.goals = new Proxy(values.goals, {
+    get(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return target[key];
+    },
+  });
+  const tab = await openPage(t).mount(PlayerScoutCompare, {
+    profile: members[3], cohorts, ready: true,
+  });
+  assert.equal(tab.all(({ props }) => props.className === "ps-duel").length, 1);
+  const enumerations = counts.mock.calls.filter(({ arguments: [object] }) => object === SCOUT_METRICS).length;
+  assert.ok(enumerations <= 1 && reads < members.length,
+    "metric lists " + enumerations + ", goals read " + reads);
+});

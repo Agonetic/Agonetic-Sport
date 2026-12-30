@@ -409,6 +409,42 @@ class ReviewedResults(unittest.TestCase):
                              UNION ALL (SELECT xmin::text,* FROM core.matches WHERE id<>%s EXCEPT ALL TABLE others)""",
                            (mid, mid)).fetchall(), [])
 
+    def test_the_collector_rejects_malformed_evidence_and_unannounced_phase_removal(self):
+        # A normal CLI call can only use the checked-in catalogue. To reproduce
+        # a broken build, give a separate collector process a temporary copy.
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from vega.panna import reviewed_results
+
+        self.game(BRAVO)
+        row = next(r for r in json.loads(reviewed_results._SOURCE.read_text()) if r["match"] == BRAVO[0])
+        before = self.snapshot()
+        script = """from vega.panna import reviewed_results, __main__
+import sys, pathlib
+reviewed_results._SOURCE = pathlib.Path(sys.argv[1])
+raise SystemExit(__main__.main(["--mode", "repair-reviewed-results", "--dry-run"]))
+"""
+        reports = [
+            row | {"sources": ["https://"]},
+            row | {"before": row["result"], "result": ["0-0", "0-0", None, None]},
+            row | {"before": ["0-0", "0-0", "0-0", None]},
+            row | {"before": ["0-0", "0-0", "0-0", None], "correction": "no_extra_time"},
+            row | {"before": ["0-0", "1-1", None, None]},
+            row | {"result": ["0-0", "0-0", None, "8-1"]},
+        ]
+        with TemporaryDirectory() as work:
+            path = Path(work) / "reports.json"
+            for entry in [row, *reports]:
+                with self.subTest(entry=entry):
+                    path.write_text(json.dumps([entry]))
+                    proc = subprocess.run([sys.executable, "-c", script, str(path)], capture_output=True,
+                                          env=dict(os.environ, V2_DATABASE_URL=DSN+"?options=-c%20role%3Dvega_collect",
+                                                   PGOPTIONS="-c default_transaction_read_only=on"),
+                                          text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 0 if entry == row else 1)
+                    self.assertEqual(json.loads(proc.stdout)["status"], "ok" if entry == row else "invalid_evidence")
+        self.assertEqual(self.snapshot(), before)
+
     def test_immune_to_a_later_unproven_score_but_not_to_a_different_fixture(self):
         mid, _, h, a = self.game(BDIN)
         self.x("""UPDATE core.matches SET home_score=1,away_score=2,home_score_90=1,away_score_90=1,

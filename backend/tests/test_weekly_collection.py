@@ -642,6 +642,65 @@ class Weekly(unittest.TestCase):
             self.x("SELECT problem FROM ops.weekly_fixtures WHERE match_id=70").fetchone(), ("INVALID_STAT",)
         )
 
+    def test_a_weekly_refresh_cannot_reinstate_a_period_rejected_by_the_raw_shot(self):
+        self._protected_lists()
+        self.x("""UPDATE core.shots SET provider_shot_key='51', period=NULL, second=6
+                  WHERE season_id=2027 AND match_id=70;
+                  INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,
+                                                type_code,minute,second,period_code)
+                  VALUES(2027,70,1,51,35,81,13,55,28,2)""")
+        query = "SELECT period,is_inside_box FROM core.shots WHERE season_id=2027 AND match_id=70"
+        self.run_batch()
+        self.assertEqual(self.x(query).fetchone(), (None, None))
+        self.assertGreater(self.x("SELECT conflicts FROM ops.weekly_fixtures WHERE match_id=70").fetchone()[0], 0)
+        self.now += timedelta(days=7)
+        self.x("UPDATE core.match_actions SET second=6,period_code=1 WHERE match_id=70 AND season_id=2027")
+        self.run_batch()
+        self.assertEqual(self.x(query).fetchone(), (None, None))
+        self.now += timedelta(days=7)
+        self.x("UPDATE core.match_actions SET period_code=2 WHERE match_id=70 AND season_id=2027")
+        self.run_batch()
+        self.assertEqual(self.x(query).fetchone(), ("second_half", True))
+
+    def test_conflicting_positions_cannot_form_a_new_point_in_a_shared_shot(self):
+        self._protected_lists()
+        shot = self.api.routes["/matches/" + A + "/shots"]["periods"][0]["shots"][0]
+        self.x("UPDATE core.shots SET x=88,blocked_y=50 WHERE season_id=2027 AND match_id=70")
+        query = "SELECT x,y,blocked_x,blocked_y FROM core.shots WHERE season_id=2027 AND match_id=70"
+        shot.update(x=103, y=34, blocked_x=105, blocked_y=52)
+        self.run_batch()
+        self.assertEqual(self.x(query).fetchone(), (88, None, None, 50))
+        self.now += timedelta(days=7)
+        shot.update(x=88, blocked_y=50)
+        self.run_batch()
+        self.assertEqual(self.x(query).fetchone(), (88, 34, 105, 50))
+
+    def test_conflicting_lineup_axes_do_not_invent_a_position(self):
+        self._protected_lists()
+        self.x("UPDATE core.lineup_players SET pitch_x=0.25 WHERE season_id=2027 AND match_id=70")
+        self.run_batch()
+        self.assertEqual(self.x("SELECT pitch_x,pitch_y FROM core.lineup_players WHERE season_id=2027 AND match_id=70").fetchone(),
+                         (0.25, None))
+
+    def test_duplicate_keys_cannot_identify_two_separate_shots_even_at_different_minutes(self):
+        self._protected_lists()
+        self.x("""UPDATE core.shots SET provider_shot_key='51' WHERE season_id=2027 AND match_id=70;
+                  INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,outcome,minute,period,provider_shot_key)
+                  VALUES(2027,70,2,35,81,'miss',56,'second_half','51')""")
+        shots = self.api.routes["/matches/" + A + "/shots"]["periods"][0]["shots"]
+        shots[0].update(id="s_abc001")
+        shots.append(dict(shots[0], minute=56, id="s_abc002"))
+        query = "SELECT count(is_inside_box) FROM core.shots WHERE season_id=2027 AND match_id=70"
+        self.run_batch()
+        with self.subTest("the publication"):
+            self.assertEqual(self.x(query).fetchone(), (0,))
+        self.now += timedelta(days=7)
+        self.x("UPDATE core.shots SET provider_shot_key=shot_no::text,is_inside_box=NULL WHERE season_id=2027 AND match_id=70")
+        shots[1]["id"] = shots[0]["id"]
+        self.run_batch()
+        with self.subTest("the new response"):
+            self.assertEqual(self.x(query).fetchone(), (0,))
+
     def test_goal_area_coordinates_and_blocked_shots_are_measured_in_metres(self):
         self._protected_lists()
         shot = self.api.routes["/matches/" + A + "/shots"]["periods"][0]["shots"][0]

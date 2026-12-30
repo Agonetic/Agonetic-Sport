@@ -12,7 +12,7 @@ from psycopg import sql
 
 
 _FIELDS = {
-    "shots": ("minute_added", "period", "keeper_id", "x", "y", "xg", "xgot", "is_on_target",
+    "shots": ("minute_added", "period", "second", "keeper_id", "x", "y", "xg", "xgot", "is_on_target",
               "goal_crossed_y", "goal_crossed_z", "is_inside_box", "situation", "body_part",
               "is_blocked", "blocked_x", "blocked_y", "is_saved_off_line"),
     "match_events": ("minute_added", "period", "source_minute"),
@@ -22,6 +22,33 @@ _FIELDS = {
 def _key(table, row):
     kind = "outcome" if table == "shots" else "event_type"
     return tuple(row.get(col) for col in ("match_id", "team_id", "player_id", "minute", kind))
+
+
+def _compatible_point(old, row, axes):
+    # When each supplier has just one different axis, there is no observed
+    # position. If the two agree on one axis, it is safe to add the other.
+    left = {col for col in axes if old.get(col) is not None}
+    right = {col for col in axes if row.get(col) is not None}
+    return not left or not right or (not left.isdisjoint(right) and all(
+        abs(old[col] - row[col]) <= 0.00011 for col in left & right
+    ))
+
+
+def _same_shot(old, row):
+    prior, current = old.get("provider_shot_key"), row.get("provider_shot_key")
+    if prior and current and prior != current and (
+        (str(prior).isdigit() and str(current).isdigit())
+        or (str(prior).startswith("s_") and str(current).startswith("s_"))
+    ):
+        return False
+    return all(_compatible_point(old, row, axes) for axes in (
+        ("x", "y"), ("blocked_x", "blocked_y"), ("goal_crossed_y", "goal_crossed_z")
+    ))
+
+
+def _reused_ids(values):
+    counts = Counter((mid, key) for mid, key in values if key)
+    return {entry for entry, count in counts.items() if count > 1}
 
 
 def previous(conn, table, pairs):
@@ -45,6 +72,8 @@ def previous(conn, table, pairs):
     fields = (*_FIELDS[table], "is_own_goal")
     if table == "match_events":
         fields += ("related_player_id", "is_penalty")
+    else:
+        fields += ("provider_shot_key",)
     query = sql.SQL("""SELECT match_id, team_id, player_id, minute, {kind}, {details} FROM core.{table}
                        WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number} FOR UPDATE""").format(
         table=sql.Identifier(table),
@@ -53,37 +82,51 @@ def previous(conn, table, pairs):
         details=sql.SQL(", ").join(map(sql.Identifier, fields)))
     known = {}
     for sid, mids in sorted(by_season.items()):
-        for row in conn.execute(query, (sid, sorted(mids))).fetchall():
+        rows = conn.execute(query, (sid, sorted(mids))).fetchall()
+        if table == "shots":
+            at = 5 + fields.index("provider_shot_key")
+            reused = _reused_ids((r[0], r[at]) for r in rows)
+        for row in rows:
             key = row[:5]
             if None not in key:
-                known[key] = dict(zip(fields, row[5:])) if key not in known else None
+                ambiguous = key in known or (table == "shots" and (row[0], row[at]) in reused)
+                known[key] = None if ambiguous else dict(zip(fields, row[5:]))
     return known
 
 
-def enrich(table, known, rows):
+def enrich(table, known, rows, *, rejects_joined_shot=None):
     """Fill omitted details only for a unique match. Never use a name or the clock alone."""
     keys = [_key(table, row) for row in rows]
     counts = Counter(keys)
+    if table == "shots":
+        reused = _reused_ids((r["match_id"], r.get("provider_shot_key")) for r in rows)
     for key, row in zip(keys, rows):
         old = known.get(key)
         if not old or counts[key] != 1:
             continue
         if any(old.get(col) is not None and row.get(col) is not None and old[col] != row[col]
-               for col in ("period", "minute_added", "is_own_goal", "related_player_id", "is_penalty")):
+               for col in ("period", "minute_added", "second", "is_own_goal", "related_player_id", "is_penalty")):
             continue
+        if table == "shots":
+            if (row["match_id"], row.get("provider_shot_key")) in reused or not _same_shot(old, row):
+                continue
+            # An explicit rejection by the raw action or the historical review
+            # is different from a feed that never supplied the period.
+            if rejects_joined_shot and rejects_joined_shot(row, old):
+                continue
         for col in _FIELDS[table]:
             if old[col] is not None and row.get(col) is None:
                 row[col] = old[col]
 
 
-def supplement(conn, table, columns, rows):
+def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
     """Adapt the fixed-column batches the file loaders use. Leave ordinary files untouched."""
     known = previous(conn, table, {r[:2] for r in rows})
     if not known:
         return columns, rows
     selected = {key[0] for key in known}
     enriched = {i: dict(zip(columns, row)) for i, row in enumerate(rows) if row[1] in selected}
-    enrich(table, known, enriched.values())
+    enrich(table, known, enriched.values(), rejects_joined_shot=rejects_joined_shot)
     extra = [c for c in _FIELDS[table] if c not in columns and any(c in row for row in enriched.values())]
     fields = [*columns, *extra]
     empty = (None,) * len(extra)
@@ -136,12 +179,24 @@ def fill_verified(store, mid, sid, family, batch, clubs):
         or any(None in key or key[0] not in clubs for key in published)
     ):
         return False, 1
+    if table == "shots":
+        from .panna.halves import KeptHalves
+
+        if any(_reused_ids((mid, r.get("provider_shot_key")) for r in rows) for rows in (before, source)):
+            return False, 1
+        # The published list carries the Opta action keys. Consult the same
+        # independent evidence as a file replay, in this direction as well.
+        evidence = KeptHalves(db, [(sid, mid)], table)
     changes = []
     for row in source:
         target = published[identity(row)]
+        if table == "shots" and (not _same_shot(target, row) or evidence.rejects_joined_shot(target, row)):
+            return False, 1
+        if table == "lineup_players" and not _compatible_point(target, row, ("pitch_x", "pitch_y")):
+            return False, 1
         if any(
             target.get(c) is not None and row.get(c) is not None and target[c] != row[c]
-            for c in ("is_own_goal", "is_penalty", "related_player_id", "period", "minute_added")
+            for c in ("is_own_goal", "is_penalty", "related_player_id", "period", "minute_added", "second")
         ):
             return False, 1
         patch = {
@@ -187,18 +242,20 @@ def preserve_played_lists(conn, family, rows, touched):
             by_match[row[1]].append(row)
         shared = conn.execute(
             sql.SQL("""
-            SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score, old.n
+            SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score, old.n, old.goals
             FROM core.matches m
             JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='pitchapi'
                 AND p.entity_id=m.id AND p.is_current
             CROSS JOIN LATERAL (
-                SELECT count(*) AS n FROM core.{} a WHERE a.season_id=%s AND a.match_id=m.id
+                SELECT count(*) AS n,
+                       count(*) FILTER (WHERE a.{}='goal' AND a.period IS DISTINCT FROM 'penalties') AS goals
+                FROM core.{} a WHERE a.season_id=%s AND a.match_id=m.id
             ) old
             WHERE m.id=ANY(%s) AND m.season_id=%s AND m.status='finished' AND old.n>0
-        """).format(sql.Identifier(table)),
+        """).format(sql.Identifier("event_type" if events else "outcome"), sql.Identifier(table)),
             (sid, sorted(by_match), sid),
         )
-        for mid, home, away, hs, aws, previous_count in shared:
+        for mid, home, away, hs, aws, previous_count, previous_goals in shared:
             incoming = by_match[mid]
             if len(incoming) < previous_count or any(r[3] not in (home, away) for r in incoming):
                 held.add(mid)
@@ -206,6 +263,11 @@ def preserve_played_lists(conn, family, rows, touched):
             if hs is None or aws is None:
                 continue
             goals = [r for r in incoming if r[kind] == "goal" and r[period] != "penalties"]
+            # A report with just cards or non-scoring shots cannot prove
+            # the score. Do not freeze those rows when neither list carries
+            # a goal: a correction can invalidate a previously inferred half.
+            if not goals and not previous_goals:
+                continue
             tally = Counter(r[3] for r in goals)
             if len(goals) != hs + aws or (
                 (events or not any(r[own] for r in goals)) and (tally[home], tally[away]) != (hs, aws)

@@ -55,7 +55,7 @@ const routed = async (page) => {
   return (match) => props.children(match).key;
 };
 
-async function open(t, { minutes = 113, feed = null, base = baseOf("in_play"), shown = base } = {}) {
+async function open(t, { endpoints = false, minutes = 113, feed = null, base = baseOf("in_play"), shown = base } = {}) {
   const page = openPage(t);
   const pageKey = await routed(page);
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: KICKOFF + minutes * MINUTE });
@@ -74,13 +74,18 @@ async function open(t, { minutes = 113, feed = null, base = baseOf("in_play"), s
         return { data: enabled ? say.feed : null, settling: false };
       },
     },
+    "../hooks/useEarlyLive.js": { __esModule: true, default: () => null },
     "../hooks/useFinalRead.js": await compile("hooks/useFinalRead.js", {}),
     "../hooks/useLeagueSeason.js": { __esModule: true, default: () => ({ loading: true }) },
     "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },
     "../services/resources.js": {
-      useResource: () => ({}), useResourceState: () => ({}),
+      useResource: () => ({}), useResourceState: () => say.curve || ({}),
       updateResource: (key, value) => (say.published.push(value), publish(value)),
-      rereadResources: (test) => say.reread.push([`match:statistics:["${ID}"]`, "match-grades:m_bbbbbb", summaryKey].map(test)),
+      rereadResources: (test) => {
+        if (test("match-win-probability:" + ID)) say.curves++;
+        if (test(matchResourceKey(football.client, "section", ID, "events", "snapshot", 0))) say.timelines++;
+        say.reread.push([`match:statistics:["${ID}"]`, "match-grades:m_bbbbbb", summaryKey].map(test));
+      },
       json: async (url) => {
         if (url === `/api/matches/${ID}/events`) {
           if (!say.events) throw Object.assign(new Error("HTTP 404"), { status: 404 });
@@ -92,8 +97,8 @@ async function open(t, { minutes = 113, feed = null, base = baseOf("in_play"), s
         return { data: { state: say.base.summaryState || "ready", match: say.base } };
       },
     },
-    "../services/match-preview.js": { useCompetitionTable: () => null, tableRow: () => null, place: String, countdown: () => null },
-    "../services/match-reserve.js": { holdsOverviewRest: () => false, useHoldWindow: () => false, winProbabilityKey: () => "" },
+    "../services/match-preview.js": { useCompetitionTable: (_, enabled) => (say.preview = enabled, null), tableRow: () => null, place: String, countdown: () => null },
+    "../services/match-reserve.js": { holdsOverviewRest: () => false, useHoldWindow: () => false, winProbabilityKey: (id) => "match-win-probability:" + id },
     "../services/match-grades.js": { useMatchGrades: () => new Map(), leadingPlayers: () => [], playerOf: () => null },
     "../services/forecasts.js": { useMatchWinProbability: () => null },
     "./MatchSummary.jsx": { __esModule: true, default: component("MatchSummary"), SummaryBanner: component("SummaryBanner"), useSummaryReview: (match, on) => (on ? {} : null) },
@@ -102,6 +107,22 @@ async function open(t, { minutes = 113, feed = null, base = baseOf("in_play"), s
     data: { appearances: [] }, allCompetitions: [], season: "2026/2027", statusKnown: true, href: (to) => to,
     client: { payloads: new Map(), manifest: {}, forgetAbsent: () => say.forgotten++ },
   };
+  say.curves = 0;
+  say.timelines = 0;
+  if (endpoints) {
+    const { FootballDataClient } = await src("services/football-client.js");
+    const client = new FootballDataClient({ data: {}, manifest: { publicationVersion: "1" } });
+    client.fetcher = () => { throw new Error("unexpected outside request"); };
+    say.requests = [];
+    client.endpointResponse = async (_, section) => {
+      assert.equal(section, "events");
+      say.requests.push(Math.round((Date.now() - opened) / 1000));
+      if (say.events) return { data: { events: [GOAL] }, source: "api" };
+      throw Object.assign(new Error("HTTP 404"), { status: 404, code: "NOT_COLLECTED" });
+    };
+    say.getEvents = () => client.ensureEndpoint({ id: ID }, "events");
+    football.client = client;
+  }
   const opened = Date.now(), summaryKey = matchResourceKey(football.client, "summary", ID);
   const Shown = ({ match }) => {
     React.useState(() => (mounts += 1));
@@ -147,6 +168,7 @@ async function open(t, { minutes = 113, feed = null, base = baseOf("in_play"), s
     },
     note: () => text("scoreboard-shootout"),
     mounts: () => mounts,
+    preview: () => say.preview,
     /** What a visitor sees: the view, the score, the state in words, and the feed's blocks. */
     seen: () => ({
       view: all((e) => e.type?.name === "MatchViewTabs")[0].props.view,
@@ -440,4 +462,90 @@ test("extra time, then a shoot-out: the score of the shoot-out stays with the li
   assert.match(page.note(), /4\D+3/);
   await page.tell({ base: baseOf("finished", FULL), feed: feedOf("finished", ["score", "events", "stats"], shootout) });
   isFinal(page);
+});
+
+test("FW2 direct visit with statistics recovers a cached 404 and the probability curve without refreshing the page", async (t) => {
+  const page = await open(t, { endpoints: true, base: baseOf("finished", FULL) });
+  await page.wait(2);
+  assert.equal((await page.say.getEvents()).code, "NOT_COLLECTED");
+  await page.wait(28);
+  page.say.events = true;
+  await page.wait(180);
+  isFinal(page);
+  assert.deepEqual((await page.say.getEvents()).data?.events, [GOAL]);
+  assert.ok(page.say.requests.some((s) => s >= 30 && s < 210));
+  assert.equal(page.say.timelines, 1);
+  assert.equal(page.say.curves, 1);
+  assert.equal(page.mounts(), 1);
+  assert.equal(page.say.reads.length, 0, "the summary is already ready");
+  const count = page.say.requests.length;
+  await page.wait(1200);
+  assert.equal(page.say.requests.length, count);
+});
+
+test("FW2 no events, a hidden tab and a disconnected browser never start an unbounded retry", async (t) => {
+  const page = await open(t, { endpoints: true, base: baseOf("finished", FULL) });
+  await page.say.getEvents();
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  t.after(() => (before ? Object.defineProperty(globalThis, "navigator", before) : delete globalThis.navigator));
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: false }, configurable: true });
+  document.visibilityState = "hidden";
+  await page.wait(90);
+  assert.equal(page.say.requests.length, 1);
+  navigator.onLine = true;
+  await React.act(async () => page.window.emit("online"));
+  await page.wait(5);
+  assert.equal(page.say.requests.length, 1);
+  document.visibilityState = "visible";
+  await React.act(async () => document.emit("visibilitychange"));
+  await page.wait(1200);
+  const count = page.say.requests.length;
+  assert.ok(count > 1 && count <= 19, String(count));
+  await page.wait(1200);
+  assert.equal(page.say.requests.length, count);
+  assert.equal(page.say.curves, 0);
+});
+
+test("FW17 the curve can arrive after the events and include extra time and penalties", async (t) => {
+  const page = await open(t, { endpoints: true, minutes: 144, base: baseOf("finished", FULL) });
+  page.say.events = true;
+  await page.say.getEvents();
+  await page.tell({ curve: { value: { status: "not_started", points: [{}] } } });
+  await page.wait(80);
+  assert.ok(page.say.curves > 0);
+  await page.tell({ curve: { value: { status: "finished", points: [{}, {}], extraTime: true, penalties: [5, 4] } } });
+  const count = page.say.curves;
+  await page.wait(300);
+  assert.equal(page.say.curves, count);
+  assert.equal(page.say.timelines, 0);
+  assert.equal(page.say.requests.length, 1);
+});
+
+test("FW2 an old match and its absent timeline are left alone", async (t) => {
+  const page = await open(t, { endpoints: true, minutes: 360, base: baseOf("finished", FULL) });
+  await page.say.getEvents();
+  await page.wait(300);
+  assert.equal(page.say.requests.length, 1);
+  assert.deepEqual(page.say.reread, []);
+});
+
+test("FW2 statistics arrive before a late goal on an open page with no event feed", async (t) => {
+  const page = await open(t, { endpoints: true, base: baseOf("finished", FULL), shown: baseOf("finished") });
+  await page.wait(20);
+  assert.equal((await page.say.getEvents()).code, "NOT_COLLECTED");
+  // Even the first refresh past the edge's cache can still be early.
+  await page.wait(80);
+  assert.equal((await page.say.getEvents()).code, "NOT_COLLECTED");
+  page.say.events = true;
+  await page.wait(110);
+  assert.ok(page.say.requests.some((s) => s >= 100 && s < 210));
+  assert.deepEqual((await page.say.getEvents()).data?.events, [GOAL]);
+  assert.equal(page.mounts(), 1);
+});
+
+test("a stale missing result offers context, without pre-match predictions or a countdown", async (t) => {
+  const base = baseOf("not_started", { home: { id: "t_h", name: "Un" }, away: { id: "t_a", name: "Deux" } });
+  const page = await open(t, { minutes: 4 * 24 * 60, base });
+  assert.equal(page.seen().status, "Sans résultat");
+  assert.equal(page.preview(), false);
 });

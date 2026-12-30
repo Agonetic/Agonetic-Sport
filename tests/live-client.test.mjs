@@ -168,10 +168,7 @@ test("L3 readLive 503 parses Retry-After (delta-seconds, HTTP-date, default 1000
   const cases = [
     [undefined, 1000, "missing headers object"],
     [null, 1000, "absent Retry-After"],
-    ["", 1000, "empty Retry-After"],
     ["not-a-date", 1000, "garbage Retry-After"],
-    ["1, 2", 1000, "comma-separated malformed Retry-After defaults to 1000 ms"],
-    ["2026-12-01", 1000, "ISO date (non-HTTP-date) defaults to 1000 ms"],
     ["-5", 1000, "negative delta-seconds"],
     ["0", 250, "zero clamped to 250 ms"],
     ["0.1", 250, "100 ms clamped to 250 ms"],

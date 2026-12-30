@@ -41,15 +41,6 @@ const money = (eur, lang = "fr") => {
     ? copy.moneyM.replace("{value}", fr(eur / 1e6, tenth ? 1 : 0, lang))
     : copy.moneyK.replace("{value}", fr(eur / 1e3, 0, lang));
 };
-/** A probability in percent as shown: never 0 or 100 when it is not exactly so. */
-const chance = (x, lang = "fr") =>
-  x == null
-    ? "—"
-    : x > 0 && x < 0.5
-      ? "< 1 %"
-      : x >= 99.5 && x < 100
-        ? "> 99 %"
-        : `${fr(x, 0, lang)} %`;
 /** A gap to the average, with its sign (the fonts of the images have no σ). */
 const gap = (value, lang) => {
   const tenth = Math.round(value * 10) / 10;
@@ -1037,11 +1028,22 @@ function clubCard(r, n, images, lang = "fr") {
               : copy.clubOutsideTop200}
           </div>
         </div>
+        {/* The league's own figures are the place and the points above. */}
+        <div
+          style={{
+            display: "flex",
+            fontSize: 28,
+            color: MUTED,
+            marginTop: 36,
+          }}
+        >
+          {copy.allComps}
+        </div>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
-            marginTop: 36,
+            marginTop: 22,
           }}
         >
           {[
@@ -1286,18 +1288,15 @@ function clubCard(r, n, images, lang = "fr") {
                 position: o.position,
               }),
             },
-            {
-              label: copy.champion,
-              value: chance(o.title, lang),
-              color: ACCENT,
-            },
-            { label: copy.top4, value: chance(o.top4, lang) },
-            {
-              label: copy.relegation,
-              value: chance(o.relegation, lang),
-              color: o.relegation >= 20 ? WARM : INK,
-              sub: copy.bottom3,
-            },
+            ...(o.place
+              ? [
+                  {
+                    label: copy.likeliestPlace,
+                    value: cardOrdinal(o.place, lang),
+                    color: ACCENT,
+                  },
+                ]
+              : []),
           ]}
         />
       </Frame>

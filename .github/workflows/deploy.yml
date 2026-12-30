@@ -172,7 +172,7 @@ jobs:
           role-duration-seconds: 7200
       # Skip bun setup when verified CI lambda-packages are reused or on worker/alerts deploys (D10-6).
       - if: inputs.components != 'worker' && inputs.components != 'alerts' && steps.prebuilt.outputs.ready != 'true'
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with: {bun-version: '1.4.4'}
       - name: Deploy (infra/aws/deploy.sh)
         env:

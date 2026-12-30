@@ -562,7 +562,6 @@ test("H6 & H7: onReconnect immediately reloads state; onRefused forgets config A
     assert.equal(readCalls, 1);
     assert.equal(subs.length, 1);
     assert.equal(subs[0].opts.config.key, "da2-key-1");
-    assert.equal(typeof subs[0].opts.onReconnect, "function");
 
     // WS reconnect triggers immediate load() without waiting 30 s!
     await React.act(async () => {

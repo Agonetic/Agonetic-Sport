@@ -42,12 +42,26 @@ class OwnGoalsTest(OptaFilesCase):
         mid = self.match("om", score=(2, 1))
         self.sync(events=self.EVENTS)
         self.assertEqual((self.goals(mid), self.settled()), (self.as_filed(*self.EVENTS[:3]), 0))
-        self.sync(events=self.EVENTS, shots=self.SHOTS)
-        self.assertEqual((self.goals(mid), self.settled()), (self.CREDITED, 1))
+        # One file covers a goal proved by a shot, one by the score, and two that cancel out.
+        score = self.match("score", score=(0, 1), days=11)
+        hidden = self.match("hidden", score=(1, 1), days=12)
+        events = [*self.EVENTS, goal("score", 30, H, "h1"), goal("hidden", 10, A, "a1"), goal("hidden", 80, H, "h1")]
+        shots = [*self.SHOTS, shot("hidden", 8, 10, A, "a1", True), shot("hidden", 9, 80, H, "h1", True)]
+        self.sync(events=events, shots=shots)
+        self.assertEqual(self.goals(mid), self.CREDITED)
+        self.assertEqual(self.goals(score), [(30, A, "h1", True)])
+        self.assertEqual(self.goals(hidden), [(10, H, "a1", True), (80, A, "h1", True)])
+        self.assertEqual(self.settled(), 3)
         # The own goal and the absence of penalties are now established too (132_match_scoring.sql).
         self.assertEqual(self.db.execute("SELECT own_goals_for_home, own_goals_for_away FROM agg.match_scoring WHERE match_id = %s", (mid,)).fetchone(), (1, 0))
         # A card of the same player keeps his team.
         self.assertEqual(self.db.execute("SELECT team_id FROM core.match_events WHERE match_id = %s AND event_type = 'yellow_card'", (mid,)).fetchone()[0], self.team[A])
+
+        # PN-144: partial and full reimports must leave the credited sides and order alone.
+        first = [self.events(m) + self.goals(m) for m in (mid, score, hidden)]
+        for files in ({"events": events}, {"events": events, "shots": shots}, {"shots": shots}, {"events": events}):
+            self.sync(**files)
+            self.assertEqual([self.events(m) + self.goals(m) for m in (mid, score, hidden)], first, list(files))
 
     def test_the_shots_of_a_new_match_queue_its_teams(self):
         """PN-144: the calculation runs after the goals are right."""
@@ -56,13 +70,6 @@ class OwnGoalsTest(OptaFilesCase):
         self.db.execute("DELETE FROM ops.dirty_scopes")
         self.sync(shots=self.SHOTS)
         self.assertEqual({t for t, in self.db.execute("SELECT team_id FROM ops.dirty_scopes WHERE scope_kind = 'team_season'")}, set(self.team.values()))
-
-    def test_two_opposite_own_goals_hide_each_other(self):
-        """PN-141: 1-1 either way, and the home side scored first."""
-        mid = self.match("om", score=(1, 1))
-        self.sync(events=[goal("om", 10, A, "a1"), goal("om", 80, H, "h1")],
-                  shots=[shot("om", 1, 10, A, "a1", True), shot("om", 2, 80, H, "h1", True)])
-        self.assertEqual(self.goals(mid), [(10, H, "a1", True), (80, A, "h1", True)])
 
     def test_a_shot_one_minute_away_names_a_goal_when_it_can_only_be_that_one(self):
         """PN-141."""
@@ -132,18 +139,6 @@ class OwnGoalsTest(OptaFilesCase):
         self.assertEqual(self.goals(mids.pop("refused")), [(40, A, "h1", True)])  # an ordinary shot does not contradict the score
         for key, mid in mids.items():
             self.assertEqual(self.goals(mid), self.as_filed(*(r for r in cases[key][1] if r[1] == "goal")), key)
-
-    def test_the_next_nights_change_nothing(self):
-        """PN-144: the file is read again whole, with or without the shots."""
-        mid, score, hidden = self.match("om", score=(2, 1)), self.match("score", score=(0, 1), days=11), self.match("hidden", score=(1, 1), days=12)
-        events = [*self.EVENTS, goal("score", 30, H, "h1"), goal("hidden", 10, A, "a1"), goal("hidden", 80, H, "h1")]
-        shots = [*self.SHOTS, shot("hidden", 8, 10, A, "a1", True), shot("hidden", 9, 80, H, "h1", True)]
-        self.sync(events=events, shots=shots)
-        first = [self.events(m) + self.goals(m) for m in (mid, score, hidden)]
-        self.assertEqual(self.goals(mid), self.CREDITED)
-        for files in ({"events": events}, {"events": events, "shots": shots}, {"shots": shots}, {"events": events}):
-            self.sync(**files)
-            self.assertEqual([self.events(m) + self.goals(m) for m in (mid, score, hidden)], first, list(files))
 
     def test_two_goals_of_one_second_keep_their_order(self):
         """PN-144: the side credited must not enter the order of the file."""

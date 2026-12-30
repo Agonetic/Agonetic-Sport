@@ -32,6 +32,47 @@ def written(conn, label, data, provider):
 
 
 class PureTest(unittest.TestCase):
+    def test_manual_defaults_and_explicit_worker_paths_for_each_builder(self):
+        import argparse
+        import runpy
+        from unittest.mock import patch
+
+        class Parsed(Exception):
+            pass
+
+        def arguments(parser, *args, **kwargs):
+            defaults.update({flag: parser.get_default(flag) for flag in ("source", "source_dir", "output")})
+            raise Parsed
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = Path(td)
+            sources, work = paths / "separate-inputs", paths / "separate-outputs"
+            make_sources(sources)
+            (sources / "engsoccerdata").mkdir()
+            (sources / "engsoccerdata/manifest.json").touch()
+            (sources / "worldclub/scotland-manifest.json").touch()
+            for group in ("england", "deutschland", "europe", "soccerdata"):
+                (sources / f"openfootball/footballcsv-{group}-fixture.zip").touch()
+            with patch.object(archives, "_run") as run:
+                archives.build_sources(sources, work)
+            commands = {Path(c.args[0][1]).stem: c.args[0][2:] for c in run.call_args_list}
+            self.assertEqual(len(commands), 5)
+            for name, command in commands.items():
+                with self.subTest(builder=name):
+                    defaults = {}
+                    with (patch.object(argparse.ArgumentParser, "parse_args", arguments),
+                          patch.object(sys, "path", [str(archives.SCRIPTS), *sys.path]), self.assertRaises(Parsed)):
+                        runpy.run_path(str(archives.SCRIPTS / f"{name}.py"), run_name="__main__")
+                    goals = name == "build_historical_goals"
+                    self.assertEqual(defaults["output"], ROOT.parent / "data/raw" / ("historical-goals" if goals else "openfootball"))
+                    self.assertEqual(Path(command[command.index("--output") + 1]), work / ("goals" if goals else "results"))
+                    for flag, value in zip(command[::2], command[1::2]):
+                        if flag != "--output":
+                            self.assertTrue(Path(value).is_relative_to(sources))
+                        if flag in ("--source", "--source-dir"):
+                            self.assertEqual(defaults[flag[2:].replace("-", "_")],
+                                             ROOT.parent / "data/sources" / Path(value).relative_to(sources))
+
     def test_family_minute_and_notes(self):
         self.assertEqual(archives.family("2015-16/en.1"), "en.1")
         self.assertEqual(archives.family("england/1990-91/eng.1"), "england/eng.1")

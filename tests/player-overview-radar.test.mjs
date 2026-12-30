@@ -37,6 +37,15 @@ test("six metrics use same-position per-90 ranks and preserve missing values", (
   assert.equal(values.length, 6);
   assert.ok(values[0].percentile > 50);
   assert.equal(values.find((v) => v.key === "recoveries").percentile, null);
+  // Partial observations are unavailable on the target, while the complete peer distribution
+  // still reports its arithmetic mean; an observed zero remains a value.
+  const peers = Array.from({ length: 40 }, () => profile("O", 0));
+  const partial = profile("O", 0);
+  partial.stats.shotsOnTarget.count = 4;
+  const axes = overviewRadarValues(partial, buildCohorts(peers));
+  const missing = axes.find((v) => v.key === "shotsOnTarget");
+  assert.deepEqual([missing.value, missing.percentile, missing.mean, missing.maximum], [null, null, 0, 0]);
+  assert.equal(axes.find((v) => v.key === "goals").value, 0);
 });
 test("goalkeepers receive keeper axes; small cohorts yield unavailable", () => {
   const target = profile("G", 8),
@@ -63,19 +72,6 @@ test("arithmetic peer mean and its rank use the same asymmetric distribution", (
   assert.ok(axis.meanPercentile > 50);
   assert.notEqual(axis.meanPercentile, 50);
 });
-test("partial observations do not become a plotted value and zero remains observed", () => {
-  const peers = Array.from({ length: 40 }, () => profile("O", 0));
-  const target = profile("O", 0);
-  target.stats.shotsOnTarget.count = 4;
-  const axes = overviewRadarValues(target, buildCohorts(peers));
-  const missing = axes.find((v) => v.key === "shotsOnTarget");
-  assert.equal(missing.value, null);
-  assert.equal(missing.percentile, null);
-  assert.equal(missing.mean, 0);
-  assert.equal(missing.maximum, 0);
-  assert.equal(axes.find((v) => v.key === "goals").value, 0);
-});
-
 test("a small complete sample has a descriptive mean without invented percentile", () => {
   const target = profile("O", 4);
   const axes = overviewRadarValues(

@@ -1,4 +1,7 @@
 // The scene beside the sign-in form (docs/COMPTES_SITE.md, section 13), loaded with the page's own code.
+/** Nothing moves for who asked so, nor on a phone held sideways (upright, the match is not played at all: SignInPage). */
+export const STILL =
+  "(prefers-reduced-motion: reduce), (max-height: 500px) and (pointer: coarse)";
 export const sceneStyles = `
 .scene{--a:var(--home);--b:var(--away);position:absolute;inset:0;display:flex;flex-direction:column;animation:scene-in 0.4s cubic-bezier(0.2,0.8,0.2,1)}
 .scene [data-side="0"]{--c:var(--a)}
@@ -45,6 +48,7 @@ export const sceneStyles = `
 .scene-club header p{margin-top:5px;font-size:14px}
 .scene-club header button{flex:none;height:38px;margin-left:auto;padding:0 15px;border-radius:19px;background:color-mix(in srgb,var(--ink) 9%,var(--surface));color:var(--ink-strong);font-weight:600}
 .scene-club dl{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;border-block:1px solid var(--ring)}
+.scene-club .scene-held{visibility:hidden}
 .scene-club dl div{display:flex;flex-direction:column-reverse;justify-content:flex-end;padding:13px 18px}
 .scene-club dl div + div{border-left:1px solid var(--ring)}
 .scene-club dl div:first-child{padding-left:2px}
@@ -66,10 +70,10 @@ export const sceneStyles = `
 @keyframes scene-hit{0%{scale:0.6;color:var(--c)}
 40%{scale:1.16;color:var(--c)}}
 @keyframes scene-pop{from{scale:0}}
-@media (prefers-reduced-motion:reduce){.scene,.scene *{animation:none !important}}
+@media ${STILL}{.scene,.scene *{animation:none !important}}
 @media (max-width:1080px){.scene-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .scene-reel button{padding:0 9px}}
-@media (max-width:820px){.scene{position:static}
+@media (max-width:820px){.scene{position:static;animation:none}
 .scene-score{gap:14px;margin-top:58px;padding:0 20px}
 .scene-score>span{display:flex;align-items:center;justify-content:flex-end;gap:9px;font-size:14px}
 .scene-score>span:last-child{flex-direction:row-reverse}
@@ -95,7 +99,7 @@ export const sceneStyles = `
 .scene-club header .crest{width:42px;height:42px}
 .scene-club h2{font-size:22px}
 .scene-club header p{margin-top:2px;font-size:12.5px}
-.scene .scene-mark{top:-20px;width:230px;height:230px}
+.scene .scene-mark{display:none}
 .scene-club dl div{padding:9px 10px}
 .scene-club dd{font-size:21px}
 .scene-club dt{font-size:11.5px}}

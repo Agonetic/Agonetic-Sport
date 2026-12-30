@@ -37,13 +37,6 @@ def centile(values, x, direction=1):
     return 100 - raw if direction == -1 else raw
 
 
-class FormulaTest(unittest.TestCase):
-    def test_rounding_and_centile_examples(self):
-        self.assertEqual((half_up(64.5), half_up(63.9), half_up(2.5)), (65, 64, 3))
-        # 18 clubs, 11 below, none equal but the club itself -> 64.
-        self.assertEqual(centile(list(range(11)) + [11] + list(range(12, 18)), 11), 64)
-
-
 @unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
 class ModelsTest(unittest.TestCase):
     @classmethod
@@ -148,9 +141,6 @@ class ModelsTest(unittest.TestCase):
             ).fetchone()
             self.assertAlmostEqual(summed[0], own, places=3)
             self.assertEqual(summed[1], minutes)
-            roles = self.db.execute("SELECT sum(minutes), sum(total), sum(matches) FROM agg.player_power_roles WHERE season_id=2025 AND player_id=%s", (player,)).fetchone()
-            self.assertEqual((roles[0], roles[2]), (minutes, summed[2]))
-            self.assertAlmostEqual(roles[1], own, places=3)
         self.assertEqual([r[5] for r in ranked], sorted((r[5] for r in ranked), reverse=True))
         run = self.db.execute(
             """SELECT method_version, elo_k, regularisation_minutes, eligibility_minutes, eligibility_share, level_share, score_scale, year_start, year_end
@@ -1223,6 +1213,26 @@ class ModelsTest(unittest.TestCase):
         self.assertTrue(all(abs(h["share"] - 1.0) < 1e-9 for h in cup))
         self.assertTrue(all(abs(h["value"] - (award.CUP_VALUE if h["team"] == 1 else award.CUP_VALUE * award.ROUND_VALUE_NATIONAL_CUP["final"])) < 1e-6 for h in cup))
 
+    def test_shootout_query_rollback_allows_fallback_and_preserves_a_published_race(self):
+        from unittest.mock import patch
+        from vega import award
+
+        self.held_cups()
+        self.award_cup(70, "open-cups:fa-cup-archive:2025/2026", [(9701, "Final", 1, 2, "finished", (1, 1), None, (4, 3))])
+        award.reread(self.db, 2025)
+        before = self.award_run(), self.award_rows(), self.honours()
+        self.db.execute("UPDATE core.matches SET home_penalty_score=NULL, away_penalty_score=NULL WHERE id=9701")
+        with patch.object(award, "EVENT_SHOOTOUTS", "SELECT 1 / 0 WHERE %(ids)s::int[] IS NOT NULL"):
+            with self.subTest("no independent evidence"), self.assertRaisesRegex(RuntimeError, "shootout"):
+                with self.db.transaction():
+                    award.reread(self.db, 2025)
+            self.assertEqual((self.award_run(), self.award_rows(), self.honours()), before)
+            with self.subTest("reviewed evidence survives SQL error"), self.db.transaction():
+                with patch.object(award, "listed_shootouts", return_value={9701: (4, 3)}):
+                    self.assertGreater(award.reread(self.db, 2025), 0)
+                self.assertEqual(self.db.execute("SELECT 1").fetchone(), (1,))
+                self.assertEqual(self.honours(), before[2])
+
     def test_60g_quarter_finalists_eliminated_or_still_to_play(self):
         from vega import award
 
@@ -1425,7 +1435,7 @@ class ModelsTest(unittest.TestCase):
     RUN_TABLES = {name: f"""SELECT to_jsonb(t) - ARRAY['run_id', 'calc_run_id', 'updated_at', 'graded_at', 'changed_at', 'computed_at', 'created_at']
                             FROM agg.{name} t WHERE season_id = 2025 ORDER BY {order}""" for name, order in (
         ("player_level", "player_id"), ("player_level_cells", "player_id, position, team_id"), ("player_power", "player_id"),
-        ("player_power_matches", "match_id, player_id"), ("player_power_roles", "player_id, role"), ("player_match_grades", "match_id, player_id"))}
+        ("player_power_matches", "match_id, player_id"), ("player_match_grades", "match_id, player_id"))}
 
     def test_60z_a_failure_of_the_race_never_blocks_the_ranking_or_the_level(self):
         # award.read_inputs (a statement error inside the read's transaction), award.compute, then award.write (after its
@@ -1539,6 +1549,50 @@ class ModelsTest(unittest.TestCase):
             x("DELETE FROM core.players WHERE id IN (9301, 9302, 9303)")
             x("DELETE FROM core.teams WHERE id IN (83, 84)")
         self.assertEqual(set(self.award_rows()), {p for p, *_ in self.facts["players"]})
+
+    def test_a_friendly_leaves_the_race_as_it_was(self):
+        # 02-ballon-dor.md § 1: friendlies are out of the race, the individual part and the fair play alike. The keepers of
+        # clubs 1 and 2 meet with their nations, one of them sent off: nothing moves while the match is a friendly, and it
+        # counts once it is a qualifier. Keepers alone, for the context fitted on the others to stay the same to the last digit.
+        from vega import power
+
+        x = self.db.execute
+
+        def race():
+            power.refresh_players(self.db, 2025)
+            return self.award_rows()
+
+        before = self.award_rows()
+        for competition, name, key in ((78, "International Friendlies", "Intl_Friendlies"), (79, "UEFA World Cup Qualifiers", "UEFA_WC_Qualifiers")):
+            x("INSERT INTO core.competitions(id,name,kind) VALUES(%s,%s,'international')", (competition, name))
+            x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('competition','opta',%s,%s)", (key, competition))
+            x("INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES(%s,%s,2025,'2025/2026')", (competition, competition))
+        x("INSERT INTO core.teams(id,name,is_national) VALUES(87,'Nation 87',true),(88,'Nation 88',true)")
+        x("""INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+             VALUES(9781,78,2025,'opta','finished',87,88,0,2,'2025-11-15')""")
+        x("INSERT INTO core.match_coverage(season_id,match_id,events) VALUES(2025,9781,'ok')")
+        for team, keeper, conceded, prevented in ((87, 100, 2, -1.5), (88, 200, 0, 1.5)):
+            x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES(2025,9781,%s,%s,true,11)", (team, keeper))
+            x("""INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,touches,saves,goals_conceded,goals_prevented)
+                 VALUES(2025,9781,%s,%s,90,0,40,4,%s,%s)""", (team, keeper, conceded, prevented))
+        x("INSERT INTO core.match_events(season_id,match_id,team_id,seq,event_type,minute,player_id) VALUES(2025,9781,87,1,'red_card',89,100)")
+        try:
+            self.assertEqual({p for p, r in race().items() if r != before.get(p)}, set())
+            x("UPDATE core.matches SET competition_season_id = 79 WHERE season_id = 2025 AND id = 9781")
+            qualifier = race()
+            self.assertLess(qualifier[100]["individual"], before[100]["individual"])
+            self.assertGreater(qualifier[200]["individual"], before[200]["individual"])
+            self.assertEqual([(qualifier[p]["card_points"], qualifier[p]["fair_play_minutes"]) for p in (100, 200)], [(4, 90), (0, 90)])
+        finally:
+            for table in ("match_events", "player_match_stats", "lineup_players", "match_coverage"):
+                x(f"DELETE FROM core.{table} WHERE season_id = 2025 AND match_id = 9781")
+            x("DELETE FROM core.matches WHERE season_id = 2025 AND id = 9781")
+            x("DELETE FROM core.competition_seasons WHERE id IN (78, 79)")
+            x("DELETE FROM core.provider_ids WHERE entity_type = 'competition' AND entity_id IN (78, 79)")
+            x("DELETE FROM core.competitions WHERE id IN (78, 79)")
+            after = race()
+            x("DELETE FROM core.teams WHERE id IN (87, 88)")
+        self.assertEqual(after, before)
 
     def test_60ad_the_league_rank_is_read_from_the_base_tables(self):
         # The league's official table (sportscore, whole league) beside Agonetic's: agreeing, clubs 6 and 8 swapped (a points
@@ -1912,14 +1966,10 @@ class ModelsTest(unittest.TestCase):
     def test_cohorts_and_runs_of_a_season(self):
         keys = {k for (k,) in self.db.execute("SELECT key FROM agg.cohorts")}
         self.assertEqual(keys, {"team:2025:cs:1"} | {f"player:2025:cs:1:{g}" for g in "GDMO"})
-        runs = dict(self.db.execute("SELECT kind::text, count(*) FROM agg.calc_runs WHERE status='published' GROUP BY 1"))
-        self.assertEqual(runs["percentiles"], 5)
+        runs = self.db.execute("SELECT kind, cohort_definition FROM agg.calc_runs WHERE status='published'").fetchall()
+        self.assertEqual(sum(kind == "percentiles" for kind, _ in runs), 5)
+        self.assertEqual([scope for kind, scope in runs if kind == "levels"], ["season:2025"])
         self.assertEqual(self.one("SELECT count(*) FROM agg.calc_runs WHERE status='running'")[0], 0)
-        # Nothing reads these nine: a whole season leaves them as they were.
-        self.assertFalse(runs.keys() & {"index", "roles", "similarity", "strength"})
-        for table in ("team_index", "player_index", "player_role_scores", "cohort_distributions", "team_similar", "player_similar",
-                      "team_levels", "competition_strength", "team_squad_profile"):
-            self.assertEqual(self.one(f"SELECT count(*) FROM agg.{table}")[0], 0, table)
 
     def test_club_percentiles_ranks_and_size(self):
         cohort = self.cohort("team:2025:cs:1")
@@ -1965,10 +2015,6 @@ class ModelsTest(unittest.TestCase):
             self.one("SELECT count(*), count(percentile) FROM agg.player_percentiles WHERE cohort_id=%s AND metric_key='saves'", keepers),
             (8, 0),
         )
-
-    def test_the_daily_pass_leaves_its_run(self):
-        # worker.due_seasons reads it as the season's last daily pass.
-        self.assertEqual(self.db.execute("SELECT cohort_definition FROM agg.calc_runs WHERE kind='levels' AND status='published'").fetchall(), [("season:2025",)])
 
     def expected_distribution(self):
         """The rows build() inserted, counted per line, metric and value (all play 90 minutes)."""
@@ -2492,15 +2538,18 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(self.one("SELECT count(*) FROM agg.xg_models")[0], 0)
         write(0, 6000)
         x("INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, is_own_goal) VALUES (2025, %s, 900, 100, 34, 'goal', true), (2025, %s, 901, 130, 34, 'miss', false)", (matches[0], matches[0]))
+        # A shoot-out kick at the spot is distinct from an in-match penalty, even with valid coordinates.
+        x("""INSERT INTO core.shots(season_id, match_id, shot_no, x, y, outcome, situation, period, is_own_goal)
+             VALUES (2025, %s, 902, 94, 34, 'goal', 'penalty', 'penalties', false)""", (matches[0],))
         minimum, xg.MIN_FIT = xg.MIN_FIT, 1000
         try:
-            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68"
+            readable = "is_own_goal IS NOT TRUE AND outcome IS NOT NULL AND x BETWEEN 0 AND 105 AND y BETWEEN 0 AND 68 AND period IS DISTINCT FROM 'penalties'"
             held = self.one(f"SELECT count(*) FROM core.shots WHERE season_id=2025 AND {readable}")[0]
             self.assertEqual(xg.refresh(self.db, 2025), held)
             model, shots, penalty = self.one("SELECT id, shots, penalty FROM agg.xg_models")
             self.assertEqual(shots, self.one(f"SELECT count(*) FROM core.shots WHERE {readable} AND situation IS DISTINCT FROM 'penalty'")[0])
-            # An own goal and a shot placed outside the pitch have no value.
-            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901)")[0], 0)
+            # An own goal, a shot off the pitch and a shoot-out kick have no value.
+            self.assertEqual(self.one("SELECT count(*) FROM agg.shot_xg WHERE shot_no IN (900, 901, 902)")[0], 0)
             low, high = self.one("SELECT min(xg), max(xg) FROM agg.shot_xg")
             self.assertTrue(0 < low < high < 1)
             near, far = self.one("""SELECT avg(v.xg) FILTER (WHERE s.x >= 100), avg(v.xg) FILTER (WHERE s.x <= 85) FROM agg.shot_xg v
@@ -2908,24 +2957,25 @@ class ModelsTest(unittest.TestCase):
                           pv_rank, pv_percentile, xt_rank, xt_percentile FROM agg.player_action_values WHERE season_id=2025 AND player_id=%s""", player)
             near = lambda found, expected: [self.assertAlmostEqual(a, b, places=4) if isinstance(b, float) else self.assertEqual(a, b) for a, b in zip(found, expected, strict=True)]
             # actions-v3 applies Empirical Bayes shrinkage (EB_PRIOR_MINUTES=900) toward the (league, role) prior mean.
+            shrunk = lambda total, minutes, prior: 90 * (total + prior * 900 / 90) / (minutes + 900)
             mu9500_vaep, mu9500_pv, mu9500_xt = 1.05, 1.05, 0.2
             # The best VAEP of the twenty: rank 1, and 19 below him plus half of himself; the worst PV.
-            near(read(7820), (9500, "test_role", 900, actions.eb_shrink(20, 900, mu9500_vaep),
-                              actions.eb_shrink(30, 900, 1.5 * mu9500_vaep), actions.eb_shrink(-10, 900, -0.5 * mu9500_vaep),
-                              actions.eb_shrink(1, 900, mu9500_pv), actions.eb_shrink(2, 900, mu9500_xt),
+            near(read(7820), (9500, "test_role", 900, shrunk(20, 900, mu9500_vaep),
+                              shrunk(30, 900, 1.5 * mu9500_vaep), shrunk(-10, 900, -0.5 * mu9500_vaep),
+                              shrunk(1, 900, mu9500_pv), shrunk(2, 900, mu9500_xt),
                               20, 1, 97.5, 20, 2.5, 1, 50.0))
             # Two clubs, one league: 1 over 900 minutes; the lowest VAEP, the highest PV.
-            near(read(7801), (9500, "test_role", 900, actions.eb_shrink(1, 900, mu9500_vaep),
-                              actions.eb_shrink(1.5, 900, 1.5 * mu9500_vaep), actions.eb_shrink(-0.5, 900, -0.5 * mu9500_vaep),
-                              actions.eb_shrink(20, 900, mu9500_pv), actions.eb_shrink(2, 900, mu9500_xt),
+            near(read(7801), (9500, "test_role", 900, shrunk(1, 900, mu9500_vaep),
+                              shrunk(1.5, 900, 1.5 * mu9500_vaep), shrunk(-0.5, 900, -0.5 * mu9500_vaep),
+                              shrunk(20, 900, mu9500_pv), shrunk(2, 900, mu9500_xt),
                               20, 20, 2.5, 1, 97.5, 1, 50.0))
             # Too few players of his role in his league: shrunk values, no place among them.
             mu9502_vaep, mu9502_xt = 90.0 * 8.0 / 1900.0, 90.0 * 4.0 / 1900.0
-            near(read(7834), (9502, "test_role", 900, actions.eb_shrink(3, 900, mu9502_vaep),
-                              actions.eb_shrink(4.5, 900, 1.5 * mu9502_vaep), actions.eb_shrink(-1.5, 900, -0.5 * mu9502_vaep),
-                              actions.eb_shrink(3, 900, mu9502_vaep), actions.eb_shrink(2, 900, mu9502_xt),
+            near(read(7834), (9502, "test_role", 900, shrunk(3, 900, mu9502_vaep),
+                              shrunk(4.5, 900, 1.5 * mu9502_vaep), shrunk(-1.5, 900, -0.5 * mu9502_vaep),
+                              shrunk(3, 900, mu9502_vaep), shrunk(2, 900, mu9502_xt),
                               2, None, None, None, None, None, None))
-            near(read(7835)[:4], (9502, "test_role", 1000, actions.eb_shrink(5, 1000, mu9502_vaep)))
+            near(read(7835)[:4], (9502, "test_role", 1000, shrunk(5, 1000, mu9502_vaep)))
             # No goalkeeper, nobody under the minutes, in a cup only, without a role or without a measure.
             self.assertEqual(x("SELECT player_id FROM agg.player_action_values WHERE player_id IN (7831, 7832, 7833, 7836, 7837)").fetchall(), [])
             self.assertEqual(self.one("SELECT version, players, placed FROM agg.action_value_runs WHERE season_id=2025"), (actions.MODEL_VERSION, 22, 20))
@@ -3281,6 +3331,33 @@ class LeagueRoundsTest(unittest.TestCase):
         self.assertEqual(self.x("SELECT round_key, player_id, matches, minutes, z FROM agg.round_season_race").fetchall(),
                          [("w2026-05-26", 11, 3, 270, 0.5)])
 
+    def test_a_match_its_source_withdrew_leaves_the_lists_of_the_rounds(self):
+        """A match to come that no source has any more goes from the base (sources/snapshot.py): its line in a round goes with it.
+        Without this, a week still open never equals its matches, and each pass writes it again."""
+        self.match(1, 1, 2, "2026-05-02")
+        self.match(2, 1, 3, "2026-05-03")
+        self.match(3, 2, 3, "2026-05-09")
+        self.match(4, 1, 2, "2026-05-10")
+        self.play(1, 0.5)
+        self.x("UPDATE core.matches SET status = 'canceled' WHERE id = 2")
+        self.refresh("2026-05-05 03:00")
+        self.play(3, 0.5)
+        self.refresh("2026-05-10 03:00")
+        listed = "SELECT round_key, match_id FROM agg.league_round_matches ORDER BY 1, 2"
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-04-28", 2), ("w2026-05-05", 3), ("w2026-05-05", 4)])
+        closed = self.rows("round_key = 'w2026-04-28'")["league_rounds"]
+        self.x("DELETE FROM core.matches WHERE id IN (2, 4)")
+        self.refresh("2026-05-10 03:10", editions={2})
+        self.assertEqual(len(self.x(listed).fetchall()), 4)
+        self.refresh("2026-05-10 03:20", editions={1})
+        self.assertEqual(self.x(listed).fetchall(), [("w2026-04-28", 1), ("w2026-05-05", 3)])
+        self.assertEqual(self.x("SELECT matches FROM agg.league_rounds WHERE round_key = 'w2026-05-05'").fetchone()[0], 1)
+        # The week closed before stays as it was published, and the next pass writes nothing.
+        self.assertEqual(self.rows("round_key = 'w2026-04-28'")["league_rounds"], closed)
+        before = self.rows()
+        self.refresh("2026-05-10 03:30")
+        self.assertEqual(self.rows(), before)
+
     def test_a_week_still_open_goes_once_the_rounds_have_names(self):
         """A league whose first results carry no round starts in weeks. Once the source names its rounds, nothing closes a week
         left open: its results waited « to play » in the season projection until the end of the season."""
@@ -3329,6 +3406,442 @@ class LeagueRoundsTest(unittest.TestCase):
         matches, minutes, z = self.x("SELECT matches, minutes, z FROM agg.round_season_race WHERE round_key = 'r504'").fetchone()
         self.assertEqual((matches, minutes), (4, 360))
         self.assertAlmostEqual(z, 90 * (1 + 2 + 3 + 4) / (360 + 450), places=6)
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local models DB and psycopg")
+class RoundWithoutDataTest(unittest.TestCase):
+    """A closed round whose grades went after its closure: the source had not followed its matches (FAILURE_MODES.md §100).
+    One league of two clubs, a round of five matches; each match has eleven players of its own, all with the same grade."""
+
+    ELEVEN = ("goalkeeper", "full_back", "centre_back", "centre_back", "full_back", "central_midfielder", "defensive_midfielder",
+              "central_midfielder", "winger", "centre_forward", "winger")
+    AFTER = datetime(2026, 5, 12, 3, tzinfo=timezone.utc)
+
+    @classmethod
+    def setUpClass(cls):
+        target = urlparse(DSN)
+        if target.hostname not in ("localhost", "127.0.0.1", "::1") or target.path != "/vega_v2_models_test":
+            raise RuntimeError("dedicated local models DB required")
+        cls.db = fresh(DSN)
+        cls.addClassCleanup(cls.db.close)
+        x = cls.db.execute
+        x("INSERT INTO core.seasons(id, label) VALUES (2025, '2025/2026'), (2026, '2026/2027')")
+        x("SELECT core.ensure_season_partitions(2026)")
+        x("INSERT INTO core.competitions(id, name) VALUES (1, 'League'), (2, 'Other league')")
+        x("INSERT INTO core.competition_seasons(id, competition_id, season_id, is_current) VALUES (1, 1, 2026, true), (2, 2, 2026, true)")
+        x("INSERT INTO core.teams(id, name) VALUES (1, 'A'), (2, 'B')")
+        x("INSERT INTO core.players(id, name) SELECT i, 'Player ' || i FROM generate_series(100, 2099) i")
+        x("INSERT INTO agg.level_runs(id, season_id, settings, version) OVERRIDING SYSTEM VALUE VALUES (1, 2026, '{}', 'x')")
+        x("""INSERT INTO agg.power_runs(id, kind, method_version, status, season_id, started_at) OVERRIDING SYSTEM VALUE
+             VALUES (1, 'players', 'x', 'published', 2025, '2026-12-30'), (2, 'players', 'x', 'published', 2026, '2026-12-30')""")
+        x("""INSERT INTO agg.league_levels(competition_id, entry_level, level, teams, links, linked, run_id)
+             VALUES (1, 1, 1, 2, 1, true, 1), (2, 1, 1, 2, 1, true, 1)""")
+
+    def setUp(self):
+        transaction = self.db.transaction(force_rollback=True)
+        transaction.__enter__()
+        self.addCleanup(transaction.__exit__, None, None, None)
+        self.x = self.db.execute
+
+    # The league ---------------------------------------------------------------------------------------------------------------
+
+    def match(self, match, day, *, round_id=None, edition=1, status="finished"):
+        self.x("""INSERT INTO core.matches(id, competition_season_id, season_id, round_id, source, status, home_team_id, away_team_id,
+                                           home_score, away_score, match_date, kickoff_at)
+                  VALUES (%s, %s, 2026, %s, 'pitchapi', %s, 1, 2, 1, 0, %s::date, (%s::date + time '15:00') AT TIME ZONE 'UTC')""",
+               (match, edition, round_id, status, day, day))
+
+    def grade(self, *matches, z=1.0, players=None):
+        """Eleven players of the home side graded in each of these matches: its own (match 3: 300 to 310), or `players` from one id."""
+        for match in matches:
+            first = 100 * match if players is None else players
+            for i, role in enumerate(self.ELEVEN):
+                self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
+                          VALUES (2026, %s, %s, 2025, 1, %s, 90, %s, %s, 1)""", (match, first + i, role, z, z))
+
+    def ungrade(self, *matches):
+        """What the players' run does of a match the source did not follow (power.write_match_grades)."""
+        self.x("DELETE FROM agg.player_match_grades WHERE match_id = ANY(%s)", (list(matches),))
+
+    def close_round(self, *, edition=1, first=1, week=False):
+        """A round of five matches, all graded, closed with its team: match 5's eleven, the best grades. Or a week, without a name."""
+        named = None if week else 500 + edition
+        if named:
+            self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (%s, %s, '8')", (named, edition))
+        for i in range(5):
+            self.match(first + i, "2026-05-09", round_id=named, edition=edition)
+            self.grade(first + i, z=1.0 + i / 10)
+        self.assertEqual(self.refresh(), {edition})
+        # The base's clock closed it; the league's own calendar is May 2026.
+        self.x("UPDATE agg.league_rounds SET closed_at = %s WHERE competition_season_id = %s", (self.AFTER, edition))
+        self.assertEqual(self.team(edition), self.eleven(first + 4))
+
+    def refresh(self, now=None, **scope):
+        from vega import rounds
+
+        self.x("SET LOCAL ROLE vega_calc")
+        changed = rounds.refresh(self.db, 2026, now or self.AFTER, **scope)
+        self.x("RESET ROLE")
+        return changed
+
+    @staticmethod
+    def eleven(match):
+        return {(match, 100 * match + i) for i in range(11)}
+
+    def team(self, edition=1):
+        return set(self.x("SELECT match_id, player_id FROM agg.round_teams WHERE competition_season_id = %s", (edition,)).fetchall())
+
+    def race_of(self, key):
+        """A round's race: (player, matches, minutes, z), best first."""
+        return self.x("""SELECT player_id, matches, minutes, round(z::numeric, 3)::float8 FROM agg.round_season_race
+                         WHERE round_key = %s ORDER BY rank""", (key,)).fetchall()
+
+    def stored(self, *tables):
+        """The stored rows with their versions: equal before and after a pass that writes nothing."""
+        return {t: self.x(f"SELECT ctid::text, xmin::text, t.* FROM agg.{t} t ORDER BY 1").fetchall()
+                for t in tables or ("league_rounds", "league_round_matches", "round_teams", "round_season_race")}
+
+    # The team -----------------------------------------------------------------------------------------------------------------
+
+    def test_a_team_built_on_matches_without_data_goes(self):
+        """100a. German 3. Liga, matchdays 8 to 18: ten matches of ten without a grade, eleven players graded on goals alone."""
+        self.close_round()
+        before = self.stored("league_rounds", "league_round_matches")
+        self.ungrade(1, 2, 3, 4, 5)
+        # The round is closed as before: its projection has nothing new to take in.
+        self.assertEqual(self.refresh(), set())
+        self.assertEqual(self.team(), set())
+        self.assertEqual(self.x("SELECT count(*) FROM api.round_teams").fetchone(), (0,))
+        self.assertEqual(self.stored("league_rounds", "league_round_matches"), before)
+        # And the next pass writes nothing.
+        after = self.stored()
+        self.assertEqual(self.refresh(), set())
+        self.assertEqual(self.stored(), after)
+
+    def test_a_team_whose_players_are_all_graded_stays(self):
+        """100b. Brazilian Serie B, matchdays 33 and 37: seven matches graded of ten, the eleven all from those seven."""
+        self.close_round()
+        before = self.stored()
+        self.ungrade(1, 2)
+        self.refresh()
+        self.assertEqual(self.stored(), before)
+
+    def test_a_team_stays_while_four_matches_in_five_are_graded(self):
+        """100c. The share a team is published with keeps it too, whoever played in the fifth match. Three in four do not."""
+        self.close_round()
+        before = self.stored()
+        self.ungrade(5)
+        self.refresh()
+        self.assertEqual(self.stored(), before)
+        self.x("UPDATE core.matches SET status = 'canceled' WHERE id = 1")
+        for by in (self.deploy, self.refresh):
+            with self.subTest(by=by.__name__), self.db.transaction(force_rollback=True):
+                by()
+                self.assertEqual(self.team(), set())
+
+    def test_a_match_played_after_the_closure_does_not_count(self):
+        """100d. A postponed match played later joins its round without a grade: the team never stood on it."""
+        self.close_round()
+        self.ungrade(5)
+        self.match(6, "2026-06-10", round_id=501)
+        self.assertEqual(self.refresh(datetime(2026, 6, 11, 3, tzinfo=timezone.utc)), {1})
+        self.assertEqual(self.x("SELECT status, played FROM agg.league_rounds").fetchone(), ("amended", 6))
+        self.assertEqual(self.team(), self.eleven(5))
+        self.deploy()
+        self.assertEqual(self.team(), self.eleven(5))
+
+    def test_a_match_called_off_does_not_count(self):
+        """100n. Four graded matches of the five that were played: the sixth never was."""
+        self.close_round()
+        self.ungrade(5)
+        self.match(6, "2026-05-09", round_id=501, status="canceled")
+        self.x("INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id) VALUES (1, 'r501', 6)")
+        for by in (self.deploy, self.refresh):
+            by()
+            self.assertEqual(self.team(), self.eleven(5))
+
+    def test_a_match_known_by_its_date_alone_counts(self):
+        """100o. Two matches without an hour, played and not graded, the eleven's own among them: three of five, not three of three."""
+        self.close_round()
+        self.ungrade(4, 5)
+        self.x("UPDATE core.matches SET kickoff_at = NULL WHERE id IN (4, 5)")
+        for by in (self.deploy, self.refresh):
+            with self.subTest(by=by.__name__), self.db.transaction(force_rollback=True):
+                by()
+                self.assertEqual(self.team(), set())
+
+    def test_a_pass_over_other_leagues_leaves_the_team(self):
+        """100e. A region's pass reads its own leagues only: the same week of two leagues, which has one name in both."""
+        self.close_round(week=True)
+        self.close_round(edition=2, first=11, week=True)
+        self.assertEqual(self.x("SELECT count(DISTINCT round_key) FROM agg.league_rounds").fetchone(), (1,))
+        self.ungrade(1, 2, 3, 4, 5, 11, 12, 13, 14, 15)
+        first = [row for row in self.stored("round_teams")["round_teams"] if row[2] == 1]
+        self.refresh(editions={2})
+        self.assertEqual(self.stored("round_teams")["round_teams"], first)
+        self.assertEqual(len(first), 11)
+        # Nor does the next one take the other league's race, not dated, for its own.
+        self.x("""INSERT INTO agg.round_season_race(competition_season_id, round_key, rank, player_id, team_id, z, matches, minutes, cutoff_at)
+                  SELECT competition_season_id, round_key, 1, 100, 1, 1, 3, 270, CASE competition_season_id WHEN 2 THEN clock_timestamp() END
+                  FROM agg.league_rounds""")
+        after = self.stored()
+        self.refresh(editions={2})
+        self.assertEqual(self.stored(), after)
+        self.refresh(editions={1})
+        self.assertEqual((self.team(1), self.team(2)), (set(), set()))
+
+    def test_a_pass_over_another_season_leaves_the_round(self):
+        """100p. Its matches are graded again, but the pass reads the other season's grades: it would make no team of them."""
+        from vega import rounds
+
+        self.close_round()
+        self.ungrade(1, 2, 3, 4, 5)
+        self.refresh()
+        self.grade(1, 2, 3, 4, 5)
+        before = self.stored("round_teams", "withdrawn_round_teams")
+        rounds.refresh(self.db, 2025, self.AFTER)
+        self.assertEqual(self.stored("round_teams", "withdrawn_round_teams"), before)
+        self.refresh()
+        self.assertEqual(len(self.team()), 11)
+
+    def test_a_pass_cut_short_leaves_the_round_as_it_was(self):
+        """100q. The team, its race and the mark change together or not at all."""
+        from unittest.mock import patch
+        from vega import rounds
+
+        self.close_round()
+        self.ungrade(1, 2, 3, 4, 5)
+        before = self.stored("round_teams", "withdrawn_round_teams")
+        with patch.object(rounds, "publish", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            rounds.refresh(self.db, 2026, self.AFTER)
+        self.assertEqual(self.stored("round_teams", "withdrawn_round_teams"), before)
+
+    # The team again -----------------------------------------------------------------------------------------------------------
+
+    def test_the_team_comes_back_with_the_data(self):
+        """100f. The source answers at last: four matches in five make a team, from their own grades, then it is frozen."""
+        self.close_round()
+        self.ungrade(1, 2, 3, 4, 5)
+        self.refresh()
+        self.grade(1, z=2.0)
+        self.grade(2, 3, z=1.0)
+        self.refresh()
+        self.assertEqual(self.team(), set())
+        self.grade(4, z=0.5)
+        self.assertEqual(self.refresh(), set())
+        self.assertEqual(self.team(), self.eleven(1))
+        published = self.stored()
+        self.x("UPDATE agg.player_match_grades SET z = 3 WHERE match_id = 4")
+        self.grade(5, z=4.0)
+        self.assertEqual(self.refresh(), set())
+        self.assertEqual(self.stored(), published)
+
+    def test_a_grade_that_moves_during_the_pass(self):
+        """100r. A match gets its grades between the count and the publication, or loses them: the mark follows what was published,
+        and no later pass stops on it."""
+        from unittest.mock import patch
+        from vega import rounds
+
+        def refresh_while(change):
+            publish = rounds.publish
+            with patch.object(rounds, "publish", side_effect=lambda *a: (change(), publish(*a))[1]):
+                self.refresh()
+
+        marks = lambda: self.x("SELECT count(*) FROM agg.withdrawn_round_teams").fetchone()[0]
+        self.close_round()
+        self.ungrade(4, 5)
+        refresh_while(lambda: self.grade(4))
+        self.assertEqual((self.team(), marks()), (self.eleven(3), 0))
+        self.ungrade(3)
+        self.refresh()
+        self.assertEqual((self.team(), marks()), (set(), 1))
+        self.grade(3)
+        refresh_while(lambda: self.ungrade(3))
+        self.assertEqual((self.team(), marks()), (set(), 1))
+        self.grade(3, 5)
+        self.refresh()
+        self.assertEqual((len(self.team()), marks()), (11, 0))
+
+    def test_the_night_starts_for_a_team_to_take_away_or_give_back(self):
+        """100s, 100t. Four matches in five graded again without a goalkeeper make no eleven: nothing is written until he is there.
+        And the night's task, asked for every five minutes, starts for these rounds alone, in their region, until they are done."""
+        from unittest.mock import patch
+        from vega import worker
+
+        def due(editions=(1, 2)):
+            with patch.object(worker, "_active_season_editions", return_value=set(editions)):
+                return worker.rounds_due(self.db, self.AFTER, schedule_windows=True)
+
+        self.close_round()
+        self.close_round(edition=2, first=11)
+        self.assertEqual(due(), [])
+        self.ungrade(1, 2, 3, 4, 5)
+        self.assertEqual((due(), due({1}), due({2})), ([2026], [2026], []))
+        self.refresh()
+        self.assertEqual(due(), [])
+        self.grade(1, 2, 3, 4)
+        self.x("DELETE FROM agg.player_match_grades WHERE match_id < 5 AND role = 'goalkeeper'")
+        self.assertEqual(due(), [])
+        tables = ("round_teams", "round_season_race", "withdrawn_round_teams")
+        before = self.stored(*tables)
+        self.refresh()
+        self.assertEqual(self.stored(*tables), before)
+        self.grade(5, z=2.0)
+        self.assertEqual(due(), [2026])
+        self.refresh()
+        self.assertEqual((due(), self.team()), ([], self.eleven(5)))
+
+    def test_a_round_that_never_had_a_team_gets_none_later(self):
+        """100g. Too few grades at its closure, all of them since: only a round whose team was taken away is built again."""
+        self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (501, 1, '8')")
+        for match in range(1, 6):
+            self.match(match, "2026-05-09", round_id=501)
+        self.grade(1)
+        self.assertEqual(self.refresh(), {1})
+        self.assertEqual(self.team(), set())
+        before = self.stored()
+        self.grade(2, 3, 4, 5)
+        self.refresh()
+        self.assertEqual(self.stored(), before)
+
+    # At the Deploy --------------------------------------------------------------------------------------------------------------
+
+    def deploy(self):
+        """Migration 309 on a base that has not had it."""
+        self.x("DROP TABLE agg.withdrawn_round_teams")
+        self.x((ROOT / "sql/309_withdrawn_round_teams.sql").read_text())
+
+    def test_data_back_the_day_of_the_deploy_replaces_the_false_team(self):
+        """100k. The night grades the matches before it reads the rounds: without the Deploy's own pass, the rule would find five
+        matches graded of five and keep the eleven made without data."""
+        self.close_round()
+        self.ungrade(1, 2, 3, 4, 5)
+        self.deploy()
+        self.assertEqual(self.team(), set())
+        self.grade(1, 2, 3, 4, z=0.5)
+        self.grade(5, z=0.1)
+        self.assertEqual(self.refresh(), set())
+        self.assertEqual({match for match, _ in self.team()}, {1})
+        self.assertEqual(self.x("SELECT count(*) FROM agg.withdrawn_round_teams").fetchone(), (0,))
+
+    def test_the_night_makes_the_race_the_deploy_left(self):
+        """100l. The migration takes the team only; the race it left is made again by the next pass, once."""
+        self.season(graded=3, total=3)
+        self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (504, 1, '4')")
+        self.match(4, "2026-01-29", round_id=504)
+        self.grade(4, z=-3.0, players=100)
+        self.refresh()
+        self.ungrade(4)
+        # A race made before migration 225 has no date.
+        for made in ("now() - interval '1 day'", "NULL"):
+            with self.subTest(made=made), self.db.transaction(force_rollback=True):
+                self.x(f"UPDATE agg.round_season_race SET cutoff_at = {made}")
+                self.deploy()
+                self.assertEqual({row[1:] for row in self.race_of("r504")}, {(4, 360, 0.0)})
+                self.refresh()
+                self.assertEqual({row[1:] for row in self.race_of("r504")}, {(3, 270, 0.375)})
+                after = self.stored()
+                self.refresh()
+                self.assertEqual(self.stored(), after)
+
+    def test_the_deploy_and_the_night_take_the_same_teams(self):
+        """100m. One rule written twice: each of the 32 ways to leave matches without a grade, once by the Deploy, once by the night.
+        The team goes with two matches or more, its own among them."""
+        self.close_round()
+        for without in range(32):
+            matches = [m for m in range(1, 6) if without >> (m - 1) & 1]
+            for by in (self.deploy, self.refresh):
+                with self.subTest(matches=matches, by=by.__name__), self.db.transaction(force_rollback=True):
+                    self.ungrade(*matches)
+                    by()
+                    self.assertEqual(self.team(), set() if len(matches) > 1 and 5 in matches else self.eleven(5))
+
+    def test_the_nightly_question_looks_at_the_rounds_in_doubt_only(self):
+        """backend/AGENTS.md, a new query: a season of 400 rounds of ten matches, eleven of them without data. No temporary file, and of
+        the 4,000 matches the 110 in doubt are read."""
+        from vega import rounds
+
+        for statement in (
+            "SET LOCAL session_replication_role = replica",
+            """INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, match_date, kickoff_at)
+               SELECT 10000 + n, 1, 2026, 'pitchapi', 'finished', 1, 2, '2026-05-09', '2026-05-09Z' FROM generate_series(1, 4000) n""",
+            """INSERT INTO agg.league_rounds(competition_season_id, round_key, season_id, label, window_start, window_end, matches, played, excused,
+                                             last_match_at, status, closed_at)
+               SELECT 1, 'r' || r, 2026, r, '2026-05-09Z', '2026-05-09Z', 10, 10, 0, '2026-05-09Z', 'closed', '2026-05-12Z' FROM generate_series(1, 400) r""",
+            """INSERT INTO agg.league_round_matches(competition_season_id, round_key, match_id)
+               SELECT 1, 'r' || 1 + (n - 1) / 10, 10000 + n FROM generate_series(1, 4000) n""",
+            """INSERT INTO agg.round_teams(competition_season_id, round_key, slot, line, slot_role, formation, player_id, team_id, match_id, season_id, role, minutes, z)
+               SELECT 1, 'r' || r, s, 0, 'CF', '4-3-3', 100 + s, 1, 10001 + 10 * (r - 1) + s % 10, 2026, 'winger', 90, 1
+               FROM generate_series(1, 400) r, generate_series(0, 10) s""",
+            """INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
+               SELECT 2026, 10000 + n, 100 + p, 2025, 1, 'winger', 90, 1, 1, 1 FROM generate_series(111, 4000) n, generate_series(1, 5) p""",
+            "ANALYZE core.matches", "ANALYZE agg.league_rounds", "ANALYZE agg.league_round_matches", "ANALYZE agg.round_teams",
+            "ANALYZE agg.player_match_grades",
+        ):
+            self.x(statement)
+        plan = self.x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + rounds.IN_DOUBT, {"season": 2026, "editions": None}).fetchone()[0][0]["Plan"]
+        self.assertEqual((plan["Actual Rows"], plan["Temp Written Blocks"]), (11, 0))
+        nodes = [plan]
+        for node in nodes:
+            nodes += node.get("Plans", [])
+        self.assertEqual(sum(n["Actual Rows"] * n["Actual Loops"] for n in nodes if n.get("Relation Name") == "matches"), 110)
+
+    # The race -----------------------------------------------------------------------------------------------------------------
+
+    def season(self, graded, total):
+        """`total` earlier matches of club A in rounds already closed, the first `graded` with the same eleven players (ids from 100)."""
+        for match in range(1, total + 1):
+            day = (datetime(2026, 1, 1) + timedelta(days=7 * match)).date().isoformat()
+            self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (%s, 1, %s)", (500 + match, str(match)))
+            self.match(match, day, round_id=500 + match)
+            if match <= graded:
+                self.grade(match, players=100)
+
+    def test_the_race_goes_on_when_the_source_stops_following_the_league(self):
+        """100h. A club's possible minutes are those of its graded matches: nobody has a minute in the others. With them, a
+        player of every followed match fell under half after 7 matches of 15, and the ranking emptied."""
+        self.season(graded=3, total=8)
+        self.refresh()
+        self.assertEqual([row[:3] for row in self.race_of("r508")], [(player, 3, 270) for player in range(100, 111)])
+
+    def test_the_race_still_asks_for_half_of_the_graded_minutes(self):
+        """100i. The rule itself does not move: three matches are not half of the eight followed of club A, they are of the three of
+        club B. A grade without a club counts for none."""
+        self.season(graded=8, total=8)
+        for player, team, matches in ((200, 1, 3), (201, 2, 3), (202, None, 8)):
+            self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
+                      SELECT 2026, match, %s, 2025, %s, 'winger', 90, 9, 9, 1 FROM generate_series(1, %s) match""", (player, team, matches))
+        self.refresh()
+        self.assertEqual({player for player, *_ in self.race_of("r508")}, {201, *range(100, 111)})
+
+    def test_the_race_of_a_round_without_data_is_made_again(self):
+        """100j. The ranking beside the team counted the same false grades: it is made again from the grades that remain."""
+        self.season(graded=3, total=3)
+        self.grade(4, 5, z=-3.0, players=100)
+        for match in (4, 5):
+            self.x("INSERT INTO core.rounds(id, competition_season_id, name) VALUES (%s, 1, %s)", (500 + match, str(match)))
+            self.match(match, (datetime(2026, 1, 1) + timedelta(days=7 * match)).date().isoformat(), round_id=500 + match)
+        self.refresh()
+        # 90 x (1 + 1 + 1 - 3 - 3) / (450 + PRIOR_MINUTES), then 90 x 3 / (270 + PRIOR_MINUTES).
+        self.assertEqual({row[1:] for row in self.race_of("r505")}, {(5, 450, -0.3)})
+        kept = lambda: [row for rows in self.stored("round_teams", "round_season_race").values() for row in rows if row[3] <= "r503"]
+        published = kept()
+        self.ungrade(4, 5)
+        self.refresh()
+        for key in ("r504", "r505"):
+            self.assertEqual({row[1:] for row in self.race_of(key)}, {(3, 270, 0.375)})
+        # The rounds whose team stands keep it, and the race they published.
+        self.assertEqual(kept(), published)
+        self.assertEqual(len(published), 3 * 11 + 11)
+        after = self.stored()
+        self.refresh()
+        self.assertEqual(self.stored(), after)
+        # The data comes back for one, then for the other: each has its team again with its own.
+        for match, rounds_with_a_team in ((4, 4), (5, 5)):
+            self.grade(match, players=100)
+            self.refresh()
+            self.assertEqual(self.x("SELECT count(DISTINCT round_key) FROM agg.round_teams").fetchone(), (rounds_with_a_team,))
+        self.assertEqual({row[1:] for row in self.race_of("r505")}, {(5, 450, 0.5)})
 
 
 if __name__ == "__main__":

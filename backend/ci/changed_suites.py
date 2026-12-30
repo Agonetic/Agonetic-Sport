@@ -50,8 +50,9 @@ def is_panna_module(module):
 # Changes to the CI workflow or its Python scripts run everything; timing refreshes (durations.json) run suites only.
 EVERYTHING = (r"\.github/workflows/ci\.yml$", r"backend/ci/(?!durations\.json$)")
 
-# Curated dashboard/shared/ inputs read by vega.sources.curated / template_base (consumed by panna tests as well).
+# Inputs to vega.forecast and vega.sources.curated / template_base used by the Panna suites.
 PANNA_SHARED_DASHBOARD = frozenset({
+    "dashboard/shared/club-projections.json",
     "dashboard/shared/competition-scope.js",
     "dashboard/shared/cup-logos.json",
     "dashboard/shared/league-rules.json",
@@ -78,7 +79,7 @@ ZONES = {
         r"backend/sql/",
         r"backend/requirements\.txt$",
         r"backend/vega/__init__\.py$",
-        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
+        r"backend/vega/(?:calculator|dated_players|fixture_results|forecast|jobs|joined_details|league_meetings|level|match_reports|migrate|models|normalize|opta_pass_links|power|rounds|scope|seasons|store|transfermarkt|worker|xg)\.py$",
         r"backend/vega/sources/",
         r"backend/tests/(?:test_panna(?!_deploy\.py$|_infra\.py$|_fargate_infra\.py$)|test_reep)",
         r"backend/tests/(?:template_base|test_deploy_migrations|prerequisites)\.py$",
@@ -89,7 +90,7 @@ ZONES = {
         r"infra/aws/", r"backend/sql/", r"backend/panna/sql/", r"backend/api/(?!test/)", r"backend/account/(?!test/)",
         r"backend/Dockerfile", r"backend/requirements\.txt$", r"backend/vega/migrate\.py$",
         r"\.github/workflows/deploy\.yml$",
-        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_repo|prerequisites)\.py$",
+        r"backend/tests/(" + "|".join(DEPLOY_MODULES) + r"|deploy_fakes|deploy_programs|deploy_repo|prerequisites)\.py$",
         r"backend/tests/fixtures/",
         r"backend/ci/durations\.json$",
     ),
@@ -112,13 +113,8 @@ ZONES = {
     "package": (r"backend/api/(?!test/)", r"backend/account/(?!test/)", r"infra/aws/package_api\.py$", r"infra/aws/[^/]+\.mjs$"),
 }
 SUITES = ("python", "panna", "deploy", "api")
-# Each suite's entries in the « Suites » matrix, each on its own runner and run there in four lanes side by side, one per
-# core (lanes.py). The seconds are durations.json's sums, measured on arm64 on 25 December 2026, one test after the other;
-# the longest lane of a part is what counts, and no lane is shorter than its longest unit (api/directory-search.test.mjs).
-# - python-1..4: non-Panna, non-Deploy Python suites (~980 s, longest lane 78 s)
-# - panna-1: PannaData/REEP suites (~235 s, longest lane 59 s)
-# - deploy-1..2: Deploy end-to-end and grant suites (~470 s, longest lane 59 s)
-# - api-1..2: Read API + Account API Node suites (~550 s, longest lane 130 s)
+# Each part gets a runner with four lanes (lanes.py). The longest lane determines the part's time.
+# Refresh durations.json from full CI runs after changing an expensive test or its setup (durations.py).
 PARTS = {"python": 4, "panna": 1, "deploy": 2, "api": 2}
 FLAGS = ("site", "infra", "image", "package")
 
@@ -335,6 +331,47 @@ def shared_dashboard_zones(root=ROOT):
     return {rel: frozenset(z) for rel, z in mapping.items()}
 
 
+@lru_cache(maxsize=None)
+def api_seed_modules(root=ROOT):
+    """The API fixture builder's imports and their module-level dependencies.
+
+    The seed imports inside build_seed itself. In the imported modules, only
+    follow imports made when the module loads, so an unrelated optional job
+    in the worker does not make every one of its tools a fixture dependency.
+    """
+    base = Path(root) / "backend"
+    seed = base / "api/test/seed.py"
+    if not seed.is_file():
+        return frozenset()
+    pending, visited = [seed], set()
+    while pending:
+        source = pending.pop()
+        if source in visited:
+            continue
+        visited.add(source)
+        try:
+            tree = ast.parse(source.read_text())
+        except SyntaxError:
+            continue  # select the API for this file, letting its tests report the error
+        for node in ast.walk(tree) if source == seed else tree.body:
+            if isinstance(node, ast.Import):
+                names = [entry.name for entry in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                relative = source.relative_to(base).parts[:-node.level] if node.level else ()
+                module = ".".join((*relative, node.module or "")).rstrip(".")
+                names = [module, *(f"{module}.{entry.name}" for entry in node.names)]
+            else:
+                continue
+            for name in names:
+                if name.split(".")[0] != "vega":
+                    continue
+                path = base.joinpath(*name.split("."))
+                for candidate in (path.with_suffix(".py"), path / "__init__.py"):
+                    if candidate.is_file() and candidate not in visited:
+                        pending.append(candidate)
+    return frozenset(p.relative_to(root).as_posix() for p in visited)
+
+
 def zones(paths, full=False, root=ROOT):
     """The set of zones the changed paths need."""
     paths = [p.strip() for p in paths if p.strip()]
@@ -344,8 +381,10 @@ def zones(paths, full=False, root=ROOT):
     needed = set()
     for path in paths:
         found = named_by(path, root)
-        if not note(path):
+        if not note(path) and path != ".claude/settings.json":
             found |= {zone for zone, rules in ZONES.items() if any(re.match(rule, path) for rule in rules)}
+            if path.startswith("backend/vega/") and path in api_seed_modules(root):
+                found.add("api")
             if path in shared_dash:
                 found |= shared_dash[path]
             if not found:

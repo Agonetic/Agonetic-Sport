@@ -120,10 +120,8 @@ export default {
   "signin.resetLinkInvalid": "Este link é inválido ou expirou. Peça um novo.",
   "account.save": "Salvar",
   "account.exportFailed": "Falha na exportação. Tente novamente.",
-  "account.deleteConfirmPrompt":
-    "Digite {word} para excluir a conta e suas preferências",
+  "account.deleteConfirmPrompt": "Digite {word} para confirmar",
   "account.deletePermanent": "Excluir permanentemente",
-  "account.erased": "Sua conta foi excluída.",
   "account.showMore_one": "Mostrar mais 1",
   "account.showMore_other": "Mostrar mais {count}",
   "account.sync.failed": "Falha na sincronização",

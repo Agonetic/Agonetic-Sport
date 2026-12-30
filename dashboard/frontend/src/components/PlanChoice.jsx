@@ -46,12 +46,16 @@ function remember(plan, interval) {
 export default function PlanChoice({ copy, title, drawings }) {
   const { t, lang, locale } = useI18n();
   const level = useLevel();
-  const { status, purchase } = useAccount();
+  const { status, purchase, user } = useAccount();
   // The period asked for, by the address or by a click; until then a subscriber sees the prices of their own.
   const [chosen, setChosen] = useState(null);
   // The plan the visitor came for (?offre=), read after the first render: the page is static.
   const [asked, setAsked] = useState("plus");
   const [state, setState] = useState(null);
+  // An earlier subscription under another account may be known only at
+  // checkout. Retrying or closing the dialog cannot make a trial available.
+  const [refusedFor, setRefusedFor] = useState(null);
+  const isTrialUsed = !!user && user.id === refusedFor;
   // The plan whose order is being read, and the page whose lock led here, once the plan is open.
   const [ordering, setOrdering] = useState(null);
   const [from, setFrom] = useState(null);
@@ -88,7 +92,7 @@ export default function PlanChoice({ copy, title, drawings }) {
     return () => {
       isHere = false;
     };
-  }, [isSignedIn, level]);
+  }, [isSignedIn, level, user?.id]);
   const euros = (cents) =>
     new Intl.NumberFormat(locale, {
       style: "currency",
@@ -136,9 +140,10 @@ export default function PlanChoice({ copy, title, drawings }) {
     // A subscriber changes plan in the customer portal: a second checkout would be a second subscription.
     if (code === "ALREADY_SUBSCRIBED")
       ({ ok, code } = await openPayment(null, back, { change }));
-    if (code === "TRIAL_USED")
-      setState({ plan, isTrialUsed: true, message: copy.order.trialUsed });
-    else if (!ok)
+    if (code === "TRIAL_USED") {
+      setRefusedFor(user?.id);
+      setState({ plan, message: copy.order.trialUsed });
+    } else if (!ok)
       setState({
         plan,
         message:
@@ -328,6 +333,7 @@ export default function PlanChoice({ copy, title, drawings }) {
             ) : (
               plan === "plus" &&
               TRIAL_DAYS > 0 &&
+              !isTrialUsed &&
               !isOpening &&
               // Once ever: whoever had a subscription, even ended, pays from the first day.
               (level === 0 ||
@@ -357,7 +363,7 @@ export default function PlanChoice({ copy, title, drawings }) {
           euros={euros}
           busy={state?.busy}
           message={state?.message}
-          isTrialUsed={state?.isTrialUsed}
+          isTrialUsed={isTrialUsed}
           onPay={(order, hasTrial) =>
             pay(ordering, { ...order, locale: lang }, { hasTrial })
           }

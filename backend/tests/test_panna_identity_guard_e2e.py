@@ -61,6 +61,93 @@ class Preservation(unittest.TestCase):
               VALUES ('player','opta','private_hold','N','AMBIGUOUS','ignored')
         """)
 
+    def _legacy_players(self, *, new_batch=False, simple=False):
+        self.x("""
+            INSERT INTO core.seasons(id,label) VALUES (2026,'2026/2027') ON CONFLICT DO NOTHING;
+            SELECT core.ensure_season_partitions(2026);
+            INSERT INTO core.competitions(id,name) VALUES (7,'Cup');
+            INSERT INTO core.competition_seasons(id,competition_id,season_id) VALUES (7,7,2026);
+            INSERT INTO core.teams(id,name) VALUES(7,'Blue'),(8,'Green');
+            INSERT INTO core.matches(id,season_id,competition_season_id,home_team_id,away_team_id,match_date,source)
+            VALUES (7,2026,7,7,8,'2026-09-10','pitchapi');
+            INSERT INTO core.players(id,name) VALUES (72001,'Jean Simon'), (72002,'Jean Simon');
+            INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES
+                ('player','pitchapi','p_a362fg',72001),('player','opta','private_second',72002);
+            INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,shirt_number)
+            VALUES (2026,7,7,72001,true,7),(2026,7,7,72002,true,7);
+        """)
+        if new_batch:
+            baseline_report(self.db, create=True)
+            require_preserved(self.db)
+        if not simple:
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES ('player','opta','private_original',72001)""")
+        if new_batch:
+            self.x("RESET vega.native_identity_batch")
+        else:
+            baseline_report(self.db, create=True)
+
+    def _legacy(self, *extra):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        from vega.panna.__main__ import main
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = main(["--database-url", DSN, "--mode", "repair-duplicate-players", *extra])
+        return rc, json.loads(out.getvalue()), err.getvalue()
+
+    def _decline_reclaim(self):
+        query = """SELECT provider_key, entity_id, is_current, xmin::text FROM core.provider_ids ORDER BY 1"""
+        initial = self.x(query).fetchall()
+        rc, preview, _ = self._legacy("--dry-run")
+        self.assertEqual((rc, preview["by_reclaim"]), (0, 1))
+        self.assertEqual(self.x(query).fetchall(), initial)
+        for _ in range(2):
+            rc, result, err = self._legacy()
+            # A correction cannot promote itself to an approved operation. Validate
+            # with exactly the preservation check used at the start of native sync.
+            with self.subTest("next native import"):
+                report = require_preserved(self.db)
+                self.assertEqual((report["opta_keys_lost"], report["batch_keys_lost"]), (0, 0))
+            self.x("RESET vega.native_identity_batch")
+            self.assertEqual(rc, 1)
+            self.assertEqual(result["status"], "identity_approval_required")
+            self.assertNotIn("private_", json.dumps(result) + err)
+            self.assertEqual(self.x(query).fetchall(), initial)
+            self.assertEqual(self.x("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
+            self.assertEqual(self.x("SELECT count(*) FROM core.lineup_players WHERE season_id=2026 AND match_id=7").fetchone(), (2,))
+            self.assertEqual(self.x("SELECT merged_into FROM core.players WHERE id=72002").fetchone(), (None,))
+
+    def test_legacy_reclaim_cannot_demote_an_original_key(self):
+        self._legacy_players()
+        self._decline_reclaim()
+
+    def test_legacy_reclaim_cannot_demote_a_native_batch_key(self):
+        self._legacy_players(new_batch=True)
+        self._decline_reclaim()
+
+    def test_unavailable_preservation_check_keeps_legacy_corrections_read_only(self):
+        self._legacy_players()
+        # A manual repair can run from a newer checkout than the local database.
+        self.x("RESET ROLE; ALTER TABLE core.provider_ids DISABLE TRIGGER legacy_identity_preservation; SET ROLE vega_collect")
+        query = "SELECT provider_key, entity_id, is_current, xmin::text FROM core.provider_ids ORDER BY 1"
+        initial = self.x(query).fetchall()
+        rc, preview, _ = self._legacy("--dry-run")
+        self.assertEqual((rc, preview["by_reclaim"]), (0, 1))
+        rc, result, _ = self._legacy()
+        self.assertEqual(self.x(query).fetchall(), initial)
+        self.assertEqual((rc, result["status"]), (1, "identity_guard_unavailable"))
+        self.assertEqual(require_preserved(self.db)["opta_keys_lost"], 0)
+
+    def test_a_legacy_merge_that_preserves_current_keys_can_follow_the_redirect(self):
+        self._legacy_players(simple=True)
+        rc, result, _ = self._legacy()
+        self.assertEqual((rc, result["merged"]), (0, 1))
+        self.assertEqual(self.x("SELECT merged_into FROM core.players WHERE id=72002").fetchone(), (72001,))
+        self.assertEqual(self.x("SELECT count(*) FROM ops.identity_corrections").fetchone(), (0,))
+        self.assertEqual(require_preserved(self.db)["opta_keys_lost"], 0)
+
     def test_require_snapshot_before_write_and_check_the_original_on_every_run(self):
         self.assertFalse(baseline_report(self.db, create=False)["ok"])
         with self.assertRaises(RuntimeError):

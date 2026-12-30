@@ -37,7 +37,7 @@ import {
 } from "../publication.mjs";
 import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
 import { FORECAST_COLUMN, fixture } from "./matches.mjs";
-import { playerScoreJoinSql } from "./rankings.mjs";
+import { fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import { appearanceRecord } from "./performance.mjs";
 
 const ACTOR = { player: /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/, club: /^t_(?:[A-Za-z0-9]{6}|v\d{7})$/ };
@@ -52,22 +52,22 @@ const clubScoresFreshness = (season) =>
       ORDER BY r.finished_at DESC NULLS LAST LIMIT 1)
   )`;
 
-/** The club's matches to come in the scope and their forecasts, as one value. forecast.refresh
- * rewrites them without an edition's version or a publication (GH139): the club's validators
- * read them. The rates found with the line-ups (FORECAST_COLUMN prefers them) are written the same way.
- * `season`, `club`, `editions` (null: the season's every edition): bound parameters. */
+/** The worker can replace a forecast between publications, even after kick-off.
+ * Use the same effective odds, scoring rates and fallbacks as the fixtures in
+ * the response. Restrict both index scans to the requested club and scope. */
 const clubForecasts = (season, club, editions) => {
   const scopeFilter = editions ? ` AND x.competition_season_id=ANY(${editions})` : "";
-  return `SELECT coalesce(json_agg(json_build_array(x.match_id,mf.home_win,mf.draw,mf.away_win,mlf.home_goals,mlf.away_goals) ORDER BY x.match_id),'[]'::json)
-   FROM (
-     SELECT x.match_id FROM api.home_match_dates x
-     WHERE x.home_internal_id=${club} AND x.season_id=${season}${scopeFilter} AND x.status='not_started'
-     UNION ALL
-     SELECT x.match_id FROM api.home_match_dates x
-     WHERE x.away_internal_id=${club} AND x.home_internal_id IS DISTINCT FROM ${club} AND x.season_id=${season}${scopeFilter} AND x.status='not_started'
-   ) x
-   JOIN api.match_forecasts mf ON mf.match_key=x.match_id
-   LEFT JOIN api.match_lineup_forecasts mlf ON mlf.match_key=x.match_id`;
+  const eligible = `x.season_id=${season}${scopeFilter} AND x.status IN ('not_started','in_play','suspended')`;
+  return `SELECT coalesce(json_agg(json_build_array(match_id,status,forecast) ORDER BY match_id),'[]'::json)
+    FROM (SELECT f.match_id,f.status,${FORECAST_COLUMN}
+      FROM (
+        SELECT x.match_id,x.status FROM api.home_match_dates x
+        WHERE x.home_internal_id=${club} AND ${eligible}
+        UNION ALL
+        SELECT x.match_id,x.status FROM api.home_match_dates x
+        WHERE x.away_internal_id=${club} AND x.home_internal_id IS DISTINCT FROM ${club} AND ${eligible}
+      ) f
+    ) current_forecasts`;
 };
 
 /** A club's match to come says it has no forecast (null); an answer before GH139 has no such field. */
@@ -216,10 +216,12 @@ export function actorQuery(kind, scope, actor, includes, pagination, generation,
 // club-3: the matches to come's forecasts (GH139): a read cached before has none to show.
 // club-4: squad player season Score Agonetic map (`playerScores`, GH #441) on club reads with appearances.
 // club-5: the goals of a match without a shot, on club reads with shots.
-// club-6, club-played-4, league-3: each match's expected result (match-record.mjs, outcomeColumn).
+// club-6, club-played-4 (now club-7, club-played-5), league-3: each match's expected result (match-record.mjs, outcomeColumn).
 // A field taken away that nothing reads (teams[].leagueIds and sampleMatches, December 2026) keeps the version: an older
 // copy with it is still right, and a new version would refuse (409) the next pages of a list being read during a Deploy.
-const SHAPE = { league: "league-3", club: "club-6", player: "player-2" };
+// The one exception: the players' figures that a plan opens left these answers without `depth=full` (club-7, club-played-5,
+// player-3), so an older copy is no longer right.
+const SHAPE = { league: "league-3", club: "club-7", player: "player-3" };
 
 /**
  * The version of an actor's read that names no publication. A league's is its edition's.
@@ -247,7 +249,7 @@ function actorVersion(read, kind, scope, actor, resolved, now, { played = false,
            SELECT m.competition_season_id FROM api.home_match_dates m
            WHERE m.away_internal_id=$2::int AND m.home_internal_id IS DISTINCT FROM $2::int AND m.season_id=$1::smallint${editionFilter}
          ) x`;
-  const shape = kind === "club" && played ? "club-played-4" : SHAPE[kind];
+  const shape = kind === "club" && played ? "club-played-5" : SHAPE[kind];
   const clubExtra =
     kind === "club"
       ? !played && withAppearances
@@ -279,9 +281,10 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
       kind === "league"
         ? ["season", "league", "generation", "page", "limit", "detail", "played", "v"]
         : kind === "club"
-          ? ["season", "leagues", "league", "generation", "v", actorKey, "page", "limit", "include", "detail", "played"]
-          : ["season", "leagues", "league", "generation", "v", actorKey, "page", "limit", "include", "detail"],
+          ? ["season", "leagues", "league", "generation", "v", actorKey, "page", "limit", "include", "detail", "played", "depth"]
+          : ["season", "leagues", "league", "generation", "v", actorKey, "page", "limit", "include", "detail", "depth"],
     );
+    const core = !fullDepth(params);
     // `played=1`: finished matches alone (league and club). Avoids paging through upcoming
     // matches before reaching played form & appearances on upcoming match pages (GH #394 SP-5).
     const played = params.get("played");
@@ -327,7 +330,7 @@ export function createActorRoute(read, { clock = Date.now } = {}) {
     const request = actorQuery(kind, scope, actor, includes, pagination, params.get("generation"), resolved, { played: playedOnly, detail });
     const [snapshot] = await read(request.sql, request.values);
     checkReadGeneration(params, snapshot?.generation);
-    const appearances = (snapshot.appearances || []).map((a) => appearanceRecord(a, { omitNulls: true }));
+    const appearances = (snapshot.appearances || []).map((a) => appearanceRecord(a, { omitNulls: true, core }));
     const ids = new Map();
     for (const a of appearances) ids.set(a.matchId, [...(ids.get(a.matchId) || []), a.id]);
     const matches = (snapshot.records || [])

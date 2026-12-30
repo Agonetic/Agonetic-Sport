@@ -379,6 +379,7 @@ export default {
   "calendar.canceled": "Отменён",
   "calendar.abandoned": "Прерван",
   "calendar.suspended": "Приостановлен",
+  "calendar.withoutResult": "Нет результата",
   "calendar.awarded": "Тех. победа",
   "calendar.tbd": "Уточняется",
   "calendar.timeTbd": "Время уточняется",
@@ -890,7 +891,7 @@ export default {
   "report.outsideTop200": "Вне топ-200",
   "report.recordCol": "Баланс",
   "report.clubRecordLine":
-    "Матчей: {matches} · {wins} В, {draws} Н, {losses} П · {points} очк.",
+    "Матчей: {matches} · {wins} В, {draws} Н, {losses} П",
   "report.clubGoalsLine": "{forGoals} забито, {againstGoals} пропущено",
   "report.clubXgLine": "{xgFor} за, {xgAgainst} против",
   "report.resultCol": "Исход",
@@ -901,9 +902,6 @@ export default {
   "report.endOfSeasonProjection": "Прогноз на конец сезона",
   "report.projectionNote":
     "Сыграно матчей: {played}. Набрано {points} очк., {position}. Прогноз очков: {projected}.",
-  "report.placeOddsCaption": "Шансы по местам",
-  "report.placeCol": "Место",
-  "report.chanceCol": "Шанс",
   "report.nextMatches": "Ближайшие матчи",
   "report.theMatch": "Матч",
   "report.roundWord": "{round}-й тур",
@@ -966,6 +964,10 @@ export default {
   "account.cancel": "Отмена",
   "account.signOutAnyway": "Всё равно выйти",
   "research.defaultList": "Моя подборка",
+  "research.listFull":
+    "Избранное не добавлено. Список заполнен. Выберите другой список или удалите одну из записей.",
+  "research.listsFull":
+    "Достигнут лимит списков. Выберите существующий список или удалите один из них.",
   "research.storageUnavailable":
     "Локальное хранилище недоступно. Ваши поиски сохранятся в этой вкладке.",
   "research.compareMax4": "В сравнении уже выбрано четыре игрока или сезона.",
@@ -1050,4 +1052,8 @@ export default {
   "broadcast.note.singleMatch": "Полный матч",
   "broadcast.note.konferenz": "Конференция",
   "broadcast.otherCountries": "Доступно в других странах",
+  "research.plan.account": "Бесплатный аккаунт хранит ваше избранное и списки.",
+  "research.plan.lists": "Ваш тариф хранит списков: {lists}.",
+  "research.plan.players": "Ваш тариф хранит игроков в списке: {players}.",
+  "account.signUp": "Создать аккаунт",
 };

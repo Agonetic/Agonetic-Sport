@@ -444,6 +444,38 @@ test("each club can play for its own goal", () => {
   assert.ok(odds.get("t_c").win > odds.get("t_c").loss);
 });
 
+test("fixed club draws use the calibrated season spread for all three results", () => {
+  const games = [];
+  const team = (i) => "t_" + String(i + 1).padStart(6, "0");
+  for (let h = 0; h < 20; h++) {
+    for (let a = 0; a < 20; a++) {
+      if (h === a) continue;
+      const played = (h + 3 * a) % 20 < 5;
+      games.push({
+        id: "m" + games.length,
+        status: played ? "finished" : "not_started",
+        home: { id: team(h), score: played ? (h + 2 * a) % 4 : null },
+        away: { id: team(a), score: played ? (2 * a + h + 2) % 3 : null },
+        rates: { home: 1.45 + (a - h) * 0.035, away: 1.15 + (h - a) * 0.035 },
+      });
+    }
+  }
+  const options = {
+    targets: ["m2"],
+    reaches: (place) => place < 3,
+    runs: 4000,
+    seed: 17,
+    official: [{ id: team(0), points: 7 }],
+  };
+  const odds = leagueStakes(games, options).get("m2").get(team(3));
+  const reference = plainStakes(games, options).get("m2").get(team(3));
+  assert.deepEqual(odds, reference);
+  const atHalf = anchored(odds, 0.5);
+  near(atHalf.win, 0.60672033552);
+  near(atHalf.draw, 0.50997033552);
+  near(atHalf.loss, 0.43947033552);
+});
+
 test("simulated odds are moved onto the published ones", () => {
   const moved = anchored({ now: 0.5, win: 0.6, draw: 0.45, loss: 0.4 }, 0.48);
   near(moved.now, 0.48);
@@ -560,7 +592,7 @@ for (const [name, matches] of Object.entries(SEASONS))
       );
     const options = { club: "t_1", runs: 700 };
     const scenarios = outlookScenarios(matches, options);
-    for (const shift of [0, 0.7, -3, 0.7]) {
+    for (const shift of [0, 0.7, -3]) {
       const expected = plainOutlook(matches, { ...options, shift });
       assert.deepEqual(outlook(matches, { ...options, shift }), expected);
       assert.deepEqual(scenarios.at(shift), expected, `scenario ${shift}`);
@@ -621,16 +653,13 @@ test("any season gives the plain replays' figures, digit for digit", () => {
       plainStakes(matches, options),
       `season ${k}`,
     );
-    assert.deepEqual(
-      outlook(matches, future),
-      plainOutlook(matches, future),
-      `season ${k}, outlook`,
-    );
+    const expected = plainOutlook(matches, future);
+    assert.deepEqual(outlook(matches, future), expected, `season ${k}, outlook`);
     const scenarios = outlookScenarios(matches, { club, official, runs, seed });
-    for (const shift of [future.shift, -future.shift, 0])
+    for (const shift of new Set([future.shift, -future.shift, 0]))
       assert.deepEqual(
         scenarios.at(shift),
-        outlook(matches, { ...future, shift }),
+        shift === future.shift ? expected : outlook(matches, { ...future, shift }),
         `season ${k}, scenario ${shift}`,
       );
   }

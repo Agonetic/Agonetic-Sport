@@ -9,6 +9,13 @@
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
 import { withdrawalCopy } from "../i18n/subscription-server.js";
 import { legalSale } from "../content/legal-identity.js";
+import { resolveSiteUrl } from "../brand-config.js";
+import {
+  rows,
+  footLines,
+  mailPage,
+  paragraph,
+} from "../../../shared/mail-page.js";
 import { handleAccountRequest } from "./account-proxy.js";
 import {
   RATE_MAX_PER_IP,
@@ -99,6 +106,7 @@ async function stop(request, account) {
       { timeoutMs: STOP_TIMEOUT, ...account },
     );
     const result = await response.json();
+    if (result?.unresolved) return { outcome: "manual", isUnsure: true };
     if (response.ok && OUTCOMES.has(result?.outcome)) return result;
     console.error("[withdrawal] left to a person", {
       status: response.status,
@@ -225,6 +233,23 @@ export async function handleWithdrawal(
             to: [receipt],
             reply_to: legalSale.supportEmail,
             subject,
+            html: mailPage({
+              lang,
+              subject,
+              title: subject,
+              site: resolveSiteUrl(env),
+              contact: legalSale.supportEmail,
+              inner:
+                paragraph(thanks) +
+                paragraph(copy.statement) +
+                rows([
+                  [copy.name, name],
+                  [copy.account, subscriber],
+                  [receivedOn, date],
+                ]) +
+                paragraph(next) +
+                paragraph(keep, true),
+            }),
             text: [
               thanks,
               "",
@@ -236,6 +261,8 @@ export async function handleWithdrawal(
               next,
               "",
               keep,
+              "",
+              ...footLines(lang, legalSale.supportEmail),
               "",
               "Agonetic Sport",
             ].join("\n"),

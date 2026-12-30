@@ -151,7 +151,7 @@ function TeamForm({ club, match, side }) {
                   </span>
                   <span className="context-opponent">
                     <Media name={opponent.name} url={opponent.imageUrl} />
-                    {opponent.name}
+                    <span>{opponent.name}</span>
                   </span>
                   <span className="context-score" data-result={form.result}>
                     {form.scoreFor}–{form.scoreAgainst}

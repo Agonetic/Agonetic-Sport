@@ -1,0 +1,64 @@
+// The Scouting tab of a player (services/player-scouting.js): his shots in their match, and what an average finisher does.
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  averageFinisher,
+  finishingRun,
+  passes,
+  scoutingGames,
+  teamShooters,
+  totalsOf,
+} from "../dashboard/frontend/src/services/player-scouting.js";
+
+const shot = (id, over) => ({ id, teamId: "t", playerId: "p", playerName: "P", period: "first_half", minute: 10, x: 95, y: 34, xg: 0.2, isGoal: false, isOnTarget: false, situation: "RegularPlay", shotType: "left_foot", ...over });
+const match = (id, date, shots, score = [1, 1]) => ({ id, date, home: { id: "t", score: score[0] }, away: { id: "o", score: score[1] }, shots });
+const row = (matchId, minutes = 90) => ({ matchId, minutes, teamId: "t" });
+
+test("his matches in order, each shot with the score of that moment; no shoot-out, no match he did not play", () => {
+  const games = scoutingGames([
+    match("m2", "2026-09-02", []),
+    match("m1", "2026-09-01", [
+      shot("4", { minute: 70, period: "second_half" }), shot("1", { minute: 5 }), shot("2", { minute: 20, teamId: "o", playerId: "x", isGoal: true }),
+      shot("3", { minute: 30 }), shot("5", { minute: 60, period: "second_half", isGoal: true }), shot("9", { period: "penalty_shootout", isGoal: true }),
+    ]),
+    match("m3", "2026-09-03", []),
+  ], [row("m1"), row("m2"), row("m3", 0)], "p");
+  assert.deepEqual(games.map((g) => g.id), ["m1", "m2"]);
+  const mine = games[0].shots.filter((s) => s.mine);
+  assert.deepEqual(mine.map((s) => [s.id, s.lead]), [["1", 0], ["3", -1], ["5", -1], ["4", 0]]);
+});
+
+test("a score that the shots do not add up to: when it was reached is unknown", () => {
+  const [game] = scoutingGames([match("m1", "2026-09-01", [shot("1", { isGoal: true })], [3, 0])], [row("m1")], "p");
+  assert.equal(game.shots[0].lead, null);
+});
+
+test("every filter but its own leaves the penalties out", () => {
+  const penalty = { situation: "penalty", body: "left", zone: "box", lead: 0 };
+  for (const key of ["all", "left", "box", "level"]) assert.equal(passes(key)(penalty), false, key);
+  assert.equal(passes("penalty")(penalty), true);
+});
+
+const some = (count, goals, xg = 0.1) => Array.from({ length: count }, (_, i) => ({ goal: i < goals, xg, framed: i < goals }));
+
+test("an average finisher: how often he does as well from the same shots, or as badly", () => {
+  assert.equal(averageFinisher(some(9, 3)), null, "too few shots");
+  const good = averageFinisher(some(10, 1, 0.1)), bad = averageFinisher(some(10, 0, 0.1));
+  assert.ok(good.above && Math.abs(good.share - (1 - 0.9 ** 10)) < 1e-9);
+  assert.ok(!bad.above && Math.abs(bad.share - 0.9 ** 10) < 1e-9);
+});
+
+test("goals minus xG, shot after shot, inside the band of eight average finishers in ten", () => {
+  const run = finishingRun(some(20, 2, 0.1));
+  assert.equal(run.length, 21);
+  assert.ok(Math.abs(run.at(-1).value) < 1e-9);
+  for (const point of run) assert.ok(point.low <= point.high);
+  assert.deepEqual(finishingRun([]), [{ value: 0, low: 0, high: 0 }]);
+});
+
+test("his team's shooters, the most xG first, penalties left out", () => {
+  const by = (playerId, xg, over) => ({ team: true, playerId, playerName: playerId, mine: playerId === "p", xg, ...over });
+  const rows = teamShooters([{ shots: [by("p", 0.1), by("q", 0.5), by("p", 0.76, { situation: "penalty" }), by("z", 0.9, { team: false })] }]);
+  assert.deepEqual(rows.map((r) => [r.id, r.shots, r.mine]), [["q", 1, false], ["p", 1, true]]);
+  assert.deepEqual(totalsOf([]), { shots: 0, goals: 0, xg: 0, each: null, framed: 0 });
+});

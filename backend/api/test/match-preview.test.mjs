@@ -7,7 +7,6 @@ import {
   buildMatchup,
   buildPlayerInsights,
   buildPreviewPayload,
-  buildStyleAndTraits,
   buildXPos,
 } from "../src/routes/match-preview.mjs";
 
@@ -182,36 +181,12 @@ function makeFixtureBundle(overrides = {}) {
   };
 }
 
-test("buildMatchup normalizes shares to 100 and hides xT when uncollected", () => {
-  const m = buildMatchup(makeFixtureBundle());
-  assert.ok(m);
-  assert.equal(m.attacking.home.channels.left.share + m.attacking.home.channels.centre.share + m.attacking.home.channels.right.share, 100);
-  assert.equal(m.attacking.away.channels.left.share + m.attacking.away.channels.centre.share + m.attacking.away.channels.right.share, 100);
-  assert.deepEqual(m.availableMetrics, ["gi", "xg"]);
-  assert.equal(m.defensive.home.xt, null);
-  assert.equal(m.defensive.away.xt, null);
-});
-
 test("buildMatchup exposes xT only when both sides have >= 3 xT matches", () => {
   const bundle = makeFixtureBundle();
   bundle.defensive_weak_spots = bundle.defensive_weak_spots.map((r) => ({ ...r, xt: 0.85, xt_matches: 6 }));
   const m = buildMatchup(bundle);
   assert.deepEqual(m.availableMetrics, ["gi", "xg", "xt"]);
   assert.ok(m.defensive.home.xt.LW > 0);
-});
-
-test("buildStyleAndTraits builds 8 axes and non-empty vsSimilarSides", () => {
-  const { style, similarSides } = buildStyleAndTraits(makeFixtureBundle());
-  assert.ok(style);
-  assert.equal(style.axes.length, 8);
-  assert.equal(style.settled, true);
-  assert.ok(similarSides);
-  assert.ok(similarSides.home.length >= 1);
-  assert.ok(similarSides.away.length >= 1);
-  for (const row of [...similarSides.home, ...similarSides.away]) {
-    assert.ok(row.matches >= 2);
-    assert.ok(row.ppg >= 0 && row.ppg <= 3);
-  }
 });
 
 test("buildPlayerInsights computes rotation, EB probabilities, and excludes absent/departed players", () => {
@@ -343,22 +318,50 @@ test("GET /api/matches/{id}/preview serves payload with ETag and 304 support", a
       return [];
     },
   });
-  const res = await handle(new Request("https://api.test/api/matches/m_2FVfvL/preview"));
+  const res = await handle(new Request("https://api.test/api/matches/m_2FVfvL/preview?depth=full"));
   assert.equal(res.status, 200);
   const etag = res.headers.get("etag");
   assert.match(etag, /^W\/"match-preview-v1-[a-f0-9]{64}"$/);
   const json = await res.json();
   assert.equal(json.data.match_id, "m_2FVfvL");
   assert.ok(json.data.matchup);
+  const matchup = json.data.matchup;
+  assert.equal(matchup.attacking.home.channels.left.share + matchup.attacking.home.channels.centre.share + matchup.attacking.home.channels.right.share, 100);
+  assert.equal(matchup.attacking.away.channels.left.share + matchup.attacking.away.channels.centre.share + matchup.attacking.away.channels.right.share, 100);
+  assert.deepEqual(matchup.availableMetrics, ["gi", "xg"]);
+  assert.equal(matchup.defensive.home.xt, null);
+  assert.equal(matchup.defensive.away.xt, null);
   assert.ok(json.data.style);
+  assert.equal(json.data.style.axes.length, 8);
+  assert.equal(json.data.style.settled, true);
+  assert.ok(json.data.similarSides.home.length >= 1);
+  assert.ok(json.data.similarSides.away.length >= 1);
+  for (const row of [...json.data.similarSides.home, ...json.data.similarSides.away]) {
+    assert.ok(row.matches >= 2);
+    assert.ok(row.ppg >= 0 && row.ppg <= 3);
+  }
   assert.ok(json.data.players["home:p_000001"]);
 
   const res304 = await handle(
-    new Request("https://api.test/api/matches/m_2FVfvL/preview", {
+    new Request("https://api.test/api/matches/m_2FVfvL/preview?depth=full", {
       headers: { "If-None-Match": etag },
     }),
   );
   assert.equal(res304.status, 304);
+});
+
+test("D7: without its depth the preview keeps what everyone reads, and says nothing of the styles", async () => {
+  const handle = createHandler({ read: async (sql) => (sql.includes("api.match_preview_bundle") ? [{ bundle: makeFixtureBundle() }] : []) });
+  const ask = async (query) => {
+    const res = await handle(new Request(`https://api.test/api/matches/m_2FVfvL/preview${query}`));
+    return { status: res.status, etag: res.headers.get("etag"), data: res.status === 200 ? (await res.json()).data : null };
+  };
+  const open = await ask(""), full = await ask("?depth=full");
+  assert.notEqual(open.etag, full.etag);
+  const { matchup, style, similarSides, ...rest } = full.data;
+  assert.ok(matchup && style && similarSides);
+  assert.deepEqual(open.data, rest);
+  for (const query of ["?depth=1", "?depth=", "?x=1"]) assert.equal((await ask(query)).status, 400, query);
 });
 
 test("GET /api/matches/{id}/preview returns 404 when match missing", async () => {

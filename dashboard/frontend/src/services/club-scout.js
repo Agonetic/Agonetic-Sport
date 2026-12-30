@@ -9,7 +9,11 @@
  * wear a « Données fictives » badge.
  */
 import { clubGround } from "./club-season.js";
-import { matchChances } from "../../../shared/match-outcome.js";
+import { shotOnTarget } from "./match-shots.js";
+import {
+  matchChances,
+  rankExpectedPoints,
+} from "../../../shared/match-outcome.js";
 import { gameStates } from "./club-game-states.js";
 import { minuteOf } from "./match-clock.js";
 // By its namespace: the site's server ranks leagues with this file too (src/server/kept-list.js), where React has
@@ -24,17 +28,22 @@ import {
   supportsCompactRead,
 } from "./compact-reads.js";
 import { apiUrl } from "../data-url.js";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import {
   PUBLICATION_UNAVAILABLE,
   isExplicitPublication,
 } from "./publication-change.js";
 import { publicApiFetch } from "./public-api-fetch.js";
-import { pointsDeducted } from "./points-deducted.js";
+import {
+  INTERNATIONAL,
+  UEFA_LEAGUE_PHASE_IDS,
+  clubLeagues,
+  isUefaLeaguePhaseMatch,
+  shouldFilterUefaLeaguePhase,
+} from "./club-league.js";
+import { deductionsOf } from "./points-deducted.js";
 import { SPORTSCORE_LEAGUES } from "./sportscore-standings.js";
 import {
-  clubCompetitions,
   clubMatchIndex,
   clubSquad,
   clubSummary,
@@ -43,39 +52,7 @@ import {
   upcomingClubMatches,
 } from "./club-analysis.js";
 
-const INTERNATIONAL = new Set(["INT", "INT-2", "UEFA", "FIFA", "EUR", "WORLD"]);
-const UEFA_LEAGUE_PHASE_IDS = new Set(
-  EUROPE_FOCUS.filter((c) => c.country === "UEFA").map((c) => c.id),
-);
-const LEAGUE_PHASE_ROUND = /^(?:league stage - round )?[0-9]+$/i;
-const hasRoundMeta = (match) =>
-  match?.roundName != null || match?.hasPlayoff != null;
-
-/**
- * Whether a match belongs to the league/group phase of a UEFA club competition
- * (Champions League, Europa League, Conference League). Mirrors the backend
- * standings predicate (`NOT has_playoff AND round_name ~* '^(league stage - round )?[0-9]+$'`)
- * so summer qualifying rounds and knock-out ties are excluded from single-competition
- * UEFA cohorts and expected standings tables. Non-UEFA competitions pass through.
- */
-export function isUefaLeaguePhaseMatch(match) {
-  if (!match || !UEFA_LEAGUE_PHASE_IDS.has(match.leagueId)) return true;
-  if (match.hasPlayoff === true) return false;
-  return LEAGUE_PHASE_ROUND.test(String(match.roundName ?? "").trim());
-}
-
-/**
- * Apply the UEFA league-phase filter only when the match set carries round
- * metadata (`roundName` / `hasPlayoff`), matching published API payloads while
- * preserving minimal synthetic fixtures that omit round fields.
- */
-function shouldFilterUefaLeaguePhase(leagueId, matches) {
-  if (!leagueId || !UEFA_LEAGUE_PHASE_IDS.has(leagueId)) return false;
-  for (const match of matches) {
-    if (match?.leagueId === leagueId && hasRoundMeta(match)) return true;
-  }
-  return false;
-}
+export { clubLeagues, deductionsOf, isUefaLeaguePhaseMatch };
 
 function competitionRows(allRows, leagueId) {
   const rows = (allRows || []).filter(
@@ -228,10 +205,19 @@ export function leagueCohort(league, publication) {
   const { generation, season } = publication;
   const key = `${generation}|${season}|league:${league.id}`;
   return cachedLoad(key, async (progress) => {
-    const [read, taken] = await Promise.all([
+    const sanctioned = isExplicitPublication(generation)
+      ? []
+      : (lastRead(key)?.value.clubs.filter((club) => club.record.deducted) ??
+        []);
+    const [read, deductions] = await Promise.all([
       readLeague(league, publication, progress),
-      readDeductions(league.id, season),
+      readDeductions(league.id, season, sanctioned),
     ]);
+    // Let the dossier's existing same-season retention and retry handle an outage.
+    // A computed fallback cannot confirm that a sanction was lifted either.
+    if (deductions === null && sanctioned.length)
+      throw new Error("Standings unavailable");
+    const taken = deductions ?? new Map();
     return fromAnswers(
       key,
       [...read.versions, JSON.stringify([...taken])],
@@ -240,8 +226,8 @@ export function leagueCohort(league, publication) {
   });
 }
 
-/** The points the league took from its clubs, off its official table; none where it cannot be read. */
-async function readDeductions(league, season) {
+/** A missing or unverified answer is distinct from a confirmed absence of sanctions. */
+async function readDeductions(league, season, sanctioned) {
   if (!SPORTSCORE_LEAGUES[league]) return new Map();
   try {
     const response = await publicApiFetch(
@@ -250,18 +236,34 @@ async function readDeductions(league, season) {
       ),
       { signal: AbortSignal.timeout(4000) },
     );
-    return deductionsOf(response.ok ? await response.json() : null);
+    if (!response.ok) return null;
+    const body = await response.json();
+    const rows = body?.tables?.length === 1 && body.tables[0]?.rows;
+    if (
+      !body?.source ||
+      (body.season &&
+        String(body.season).slice(0, 4) !== String(season).slice(0, 4)) ||
+      !rows?.length ||
+      body.tables[0].incomplete ||
+      sanctioned.some((club) => !rows.some((row) => row.id === club.id)) ||
+      !rows.every(
+        (row) =>
+          [row.wins, row.draws, row.losses, row.points].every(
+            Number.isInteger,
+          ) && row.wins + row.draws + row.losses === row.played,
+      )
+    )
+      return null;
+    const taken = deductionsOf(body);
+    if (
+      body.source === "Vega" &&
+      (!taken.size || sanctioned.some((club) => !taken.has(club.id)))
+    )
+      return null;
+    return taken;
   } catch {
-    return new Map();
+    return null;
   }
-}
-
-/** The points taken from each club, by the answer of the league's official table (null: none known). */
-export function deductionsOf(body) {
-  const { source, tables } = body || {};
-  return source !== "Vega" && tables?.length === 1
-    ? pointsDeducted(tables[0].rows)
-    : new Map();
 }
 
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
@@ -362,28 +364,6 @@ async function readLeague(
     });
   });
   return { league, cohortClubs, summaries, versions };
-}
-
-/**
- * A club's competitions of the season, and the league it is ranked in: its first
- * domestic competition (the one with most matches played), else its first competition.
- * `data` holds the club's matches and their competitions.
- */
-export function clubLeagues(data, id) {
-  const competitionById = new Map(
-    (data.competitions || []).map((c) => [c.id, c]),
-  );
-  const competitions = clubCompetitions(data, id).map((c) => ({
-    ...c,
-    country: competitionById.get(c.id)?.country,
-    imageUrl: competitionById.get(c.id)?.imageUrl,
-  }));
-  return {
-    competitions,
-    league:
-      competitions.find((c) => c.country && !INTERNATIONAL.has(c.country)) ||
-      competitions[0],
-  };
 }
 
 const isClubSummaryFor = (data, clubId, season) =>
@@ -1928,6 +1908,20 @@ export const FAMILIES = {
   discipline: "Discipline",
   physical: "Physique",
 };
+/** The figures of a club's season that everyone reads; the others go with `clubStats` (dashboard/shared/plan-access.js). */
+export const CLUB_CORE = [
+  "ppm",
+  "goalsFor",
+  "goalsAgainst",
+  "cleanSheets",
+  "xg",
+  "xga",
+  "shots",
+  "shotsAgainst",
+  "shotsOnTarget",
+  "possession",
+  "passAccuracy",
+];
 /** Twelve performance axes for the pizza: one good/bad reading each. */
 export const PERFORMANCE_KEYS = [
   "xg",
@@ -2035,14 +2029,13 @@ export const SITUATION_LABELS = {
   freeKick: "Coup franc direct",
   penalty: "Penalty",
 };
-const shotOutcome = (shot) =>
-  shot.isGoal
-    ? "goal"
-    : shot.isBlocked
-      ? "blocked"
-      : shot.isOnTarget
-        ? "saved"
-        : "off";
+function shotOutcome(shot) {
+  if (shot.isGoal) return "goal";
+  if (shot.isBlocked || shot.type === "BlockedShot" || shot.type === "Blocked")
+    return "blocked";
+  const framed = shotOnTarget(shot);
+  return framed == null ? null : framed ? "saved" : "off";
+}
 
 /**
  * The club's shots for and against, by situation, and their points on the map (VI-23 stage 3,
@@ -2265,25 +2258,7 @@ function rankCohort(clubs, { perMatch = false } = {}) {
       a.name.localeCompare(b.name, "fr"),
   );
   clubs.forEach((club, i) => (club.position = i + 1));
-  // xPts ranks on totals only in one league whose every club is covered on every match; else on
-  // xPts per covered match (a club covered less is not ranked lower for it). Clubs without xPts
-  // come last (VI-23 B6, N7).
-  const covered =
-    !perMatch &&
-    clubs.every((club) => club.pairedMatches === club.record.matches);
-  const xptsKey = (club) =>
-    club.pairedMatches > 0
-      ? covered
-        ? club.pairedExpectedPoints
-        : club.pairedExpectedPoints / club.pairedMatches
-      : null;
-  [...clubs]
-    .sort((a, b) => {
-      const x = xptsKey(a),
-        y = xptsKey(b);
-      return x === null || y === null ? (x === null) - (y === null) : y - x;
-    })
-    .forEach((club, i) => (club.xptsPosition = i + 1));
+  rankExpectedPoints(clubs, perMatch);
   const distributions = Object.fromEntries(
     Object.keys(METRICS).map((key) => [
       key,

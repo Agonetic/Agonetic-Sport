@@ -4,6 +4,7 @@ import useImageIntent from "../hooks/useImageIntent.js";
 import ApiImage from "./ApiImage.jsx";
 import DirectMediaImage from "./DirectMediaImage.jsx";
 import { directMediaCopy } from "../services/resolved-media.js";
+import { dialogOpener } from "../services/dialog-opener.js";
 import { useHydrated } from "../hooks/useStaticRender.js";
 import mediaStyles from "./Media.module.css";
 import React, { useEffect, useRef, useState } from "react";
@@ -403,7 +404,7 @@ export function Modal({
   useEffect(() => {
     const dialog = ref.current;
     const previous = document.body.style.overflow;
-    const opener = document.activeElement;
+    const opener = dialogOpener();
     document.body.style.overflow = "hidden";
     dialog.showModal();
     return () => {

@@ -11,11 +11,11 @@ Un seul objet, versionné, décrit tout ce que le visiteur a choisi sur le site.
 | `theme` | `"light"` \| `"dark"` \| `null` | `null` (sombre affiché) | `statarena.theme` |
 | `leagues` | identifiants `l_…`, dans l'ordre, 200 au plus | `[]` | `favoriteLeagueIds` |
 | `country` | trois capitales \| `"none"` \| `null` | `null` : la détection s'applique ; `"none"` : « Aucun pays » choisi | `homeCountry` (`""` = `null`) |
-| `homePriority` | `"location"` \| `"importance"` \| `null` | `null` : `HOME_PRIORITY` du code | `homePriority` (`""` = `null`) — transporté, pas encore appliqué |
+| `homePriority` | `"location"` \| `"importance"` \| `null` | `null` : `HOME_PRIORITY` du code | `homePriority` (`""` = `null`) — transporté et appliqué à l'accueil ; aucun écran ne l'écrit |
 | `defaultSeason` | `"AAAA/AAAA"` \| `null` | `null` (aucun écran ne l'écrit) | `defaultSeason` |
 | `onboarded` | `true` \| `false` | `false` | `onboardingComplete` |
 | `competition` | identifiant de compétition \| `null` | `null` : règle du pays | `statarena.preferred-competition.v1` |
-| `lists` | 1 à 50 listes `{ id, name, entries }`, 5000 entrées chacune | une liste « Ma sélection » vide | `statarena.research.v1` |
+| `lists` | 1 à 100 listes `{ id, name, entries }`, 5000 entrées chacune | une liste « Ma sélection » vide | `statarena.research.v1` |
 | `activeList` | l'id d'une des listes | la première | idem |
 | `views` | recherches de joueurs enregistrées, 50 au plus | `[]` | idem |
 | `templates` | indices de recrutement, 50 au plus | `[]` | idem |

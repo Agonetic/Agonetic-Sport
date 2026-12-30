@@ -2,7 +2,7 @@
 // 2020/2021 … 2010/2011 after their own seasons, no other competition does; matchday labels.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isHistorySeason, matchdayLabel, shortClub, withHistorySeasons } from "../dashboard/frontend/src/services/league-history.js";
+import { isHistorySeason, matchdayLabel, withHistorySeasons } from "../dashboard/frontend/src/services/league-history.js";
 
 test("the five leagues offer their archived seasons after their own; others nothing more", () => {
   const l1 = { id: "l_3FJFUl", seasons: ["2026/2027", "2021/2022"] };
@@ -16,11 +16,8 @@ test("the five leagues offer their archived seasons after their own; others noth
   assert.equal(isHistorySeason("l_other", "2015/2016"), false);
 });
 
-test("matchday and month labels; short club names", () => {
+test("matchday and month labels", () => {
   assert.equal(matchdayLabel({ number: 1 }), "1ʳᵉ journée");
   assert.equal(matchdayLabel({ number: 38 }), "38ᵉ journée");
   assert.equal(matchdayLabel({ month: "2010-08" }), "Août 2010");
-  assert.equal(shortClub("Gazélec FC Ajaccio"), "Ajaccio");
-  assert.equal(shortClub("Stade de Reims"), "Reims");
-  assert.equal(shortClub("Troyes"), "Troyes");
 });

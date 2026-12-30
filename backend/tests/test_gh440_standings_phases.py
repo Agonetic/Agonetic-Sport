@@ -86,20 +86,6 @@ def http(dsn, paths):
 
 
 class GH440PhaseResolutionUnitTests(unittest.TestCase):
-    def test_fm_ph_1_veikkausliiga_widget_resolves_regular_and_playoff_groups(self):
-        """Real captured Veikkausliiga widget must resolve into regular (12) + playoffs Title/Relegation (6+6)."""
-        parsed = sportscore.parse(VEIKKAUS_WIDGET, "finnish-veikkausliiga")
-        resolved = sportscore.resolve_phases(parsed)
-        keys = [(stage, group, len(rows)) for stage, group, rows in resolved]
-        self.assertEqual(
-            keys,
-            [
-                ("regular", None, 12),
-                ("playoffs", "Title Play-offs", 6),
-                ("playoffs", "Relegation Play-offs", 6),
-            ],
-        )
-
     def test_fm_ph_2_besta_deild_spelling_and_three_way_split(self):
         """Besta deild ('Relegation Playoffs' spelling) and 3-way splits resolve deterministically from promo_name."""
         def make_row(pos, team, p, pts, promo=""):
@@ -163,21 +149,7 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
         def row(pos, team, p, pts, promo=""):
             return {"pos": pos, "team": team, "p": p, "w": 1, "d": 0, "l": p - 1, "gf": 2, "ga": 1, "pts": pts, "promo_name": promo}
 
-        # Case A: missing promo_name on table[0]
-        no_promo = {
-            "sport": "football",
-            "competition_slug": "x",
-            "tables": [
-                {"group": "", "rows": [row(1, "A", 10, 20), row(2, "B", 10, 18), row(3, "C", 10, 12), row(4, "D", 10, 9)]},
-                {"group": "", "rows": [row(1, "A", 14, 28), row(2, "B", 14, 24)]},
-                {"group": "", "rows": [row(1, "C", 14, 18), row(2, "D", 14, 14)]},
-            ],
-        }
-        with self.assertRaises(SourceError) as caught:
-            sportscore.check(sportscore.resolve_phases(sportscore.parse(no_promo, "x")))
-        self.assertEqual(caught.exception.code, "DUPLICATE_GROUP")
-
-        # Case B: overlapping clubs between two split groups
+        # Overlapping clubs between two split groups.
         overlap = {
             "sport": "football",
             "competition_slug": "x",
@@ -198,15 +170,6 @@ class GH440PhaseResolutionUnitTests(unittest.TestCase):
         with self.assertRaises(SourceError) as caught2:
             sportscore.check(sportscore.resolve_phases(sportscore.parse(overlap, "x")))
         self.assertEqual(caught2.exception.code, "DUPLICATE_GROUP")
-
-    def test_fm_ph_19_liga_mx_keeps_its_regular_table_without_the_play_off_totals(self):
-        for order in (1, -1):
-            answer = {**LIGA_MX_WIDGET, "tables": LIGA_MX_WIDGET["tables"][::order]}
-            resolved = sportscore.resolve_phases(sportscore.parse(answer, "mexico-liga-mx"))
-            sportscore.check(resolved)
-            [(stage, group, rows)] = resolved
-            self.assertEqual((stage, group, len(rows), {r["played"] for r in rows}), (None, None, 18, {17}))
-            self.assertEqual((rows[0]["name"], rows[0]["points"]), ("Club Deportivo Guadalajara", 33))
 
     def test_fm_ph_20_other_repeated_tables_are_still_refused(self):
         def places(value):

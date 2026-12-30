@@ -104,14 +104,14 @@ export function bench({
   };
 }
 
-/** The minute from which the best plan is to open up, and stays so to the end; null if never. */
-export function opening(game, diff, plan = "open") {
-  let from = null;
-  for (let minute = game.last; minute >= 0; minute--) {
-    if (game.plan(minute, diff) !== plan) break;
-    from = minute;
+/** The next minute of the ninety where the best plan at this score is another one: { minute, plan }, or null. */
+export function nextPlan(game, minute, diff) {
+  const now = game.plan(minute, diff);
+  for (let m = minute + 1; m < 90; m++) {
+    const plan = game.plan(m, diff);
+    if (plan !== now) return { minute: m, plan };
   }
-  return from;
+  return null;
 }
 
 /** The model's minute of an event: first-half stoppage time stays at 45, 90+4 is 94. */

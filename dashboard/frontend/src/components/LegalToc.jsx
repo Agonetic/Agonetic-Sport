@@ -67,7 +67,7 @@ export default function LegalToc({ items }) {
       aria-label={tocLabel}
       data-open={open ? "true" : "false"}
     >
-      <h2 className="legal-toc-title">{tocLabel}</h2>
+      <h2 className="legal-toc-title legal-label">{tocLabel}</h2>
       <button
         type="button"
         className="legal-toc-toggle"
@@ -75,7 +75,7 @@ export default function LegalToc({ items }) {
         aria-controls="legal-toc-list"
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="legal-toc-toggle-label">{tocLabel}</span>
+        <span className="legal-label">{tocLabel}</span>
         <span className="legal-toc-toggle-current">
           <span className="legal-num">{current?.number}</span>
           <span className="legal-toc-toggle-title">{current?.title}</span>

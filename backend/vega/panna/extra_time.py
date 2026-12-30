@@ -7,10 +7,10 @@ score, the others come after it. A match they do not prove keeps the file's scor
 from collections import Counter
 from typing import NamedTuple
 
-from .halves import (Row, _by_season, _events, _kicks, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
+from .halves import (Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
-from .shoot_outs import played_extra_time, shoot_out_score
+from .shoot_outs import kicks_by_match, played_extra_time, score_from_kicks
 
 LATE_PLAY = 112  # from this minute, a row of a cup match proves extra time by itself (PN-194)
 
@@ -96,8 +96,10 @@ def goalless_extra_time(rows, facts, evidence, shoot_out: ShootOut, last: int, r
 # Opta's own finished matches whose rows may say more than the score: as the file gave it, or with scores deduced already.
 _ALONE = """m.source = 'opta' AND NOT EXISTS (
            SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.provider = 'pitchapi' AND o.entity_id = m.id)"""
+# The 90-minute score alone does not establish who supplied the shoot-out (PN-192).
 _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
-     m.home_penalty_score, m.away_penalty_score
+     m.home_penalty_score, m.away_penalty_score,
+     m.computed_shootout = ARRAY[m.home_penalty_score, m.away_penalty_score] AS still_computed
    FROM core.matches m
    JOIN ops.family_provenance p ON p.match_id = m.id AND p.family = 'events' AND p.provider = 'opta'
    WHERE m.id = ANY(%(mids)s) AND m.season_id = %(sid)s AND m.status = 'finished' AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
@@ -112,6 +114,7 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
              OR (m.home_score = m.away_score AND EXISTS (
                SELECT 1 FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND (e.period = 'extra_time' OR e.minute >= {LATE_PLAY})))))
          ELSE num_nulls(m.home_score_90, m.away_score_90) = 0
+           AND num_nulls(m.home_penalty_score, m.away_penalty_score) <> 1
            AND (num_nulls(m.home_score_et, m.away_score_et) = 0
                 OR (num_nulls(m.home_score_et, m.away_score_et) = 2 AND num_nulls(m.home_penalty_score, m.away_penalty_score) = 0))
            AND {_ALONE} END
@@ -119,22 +122,15 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
 
 
 def _shoot_outs(conn, sid: int, mids, facts) -> dict[int, ShootOut]:
-    late = {}
-    for mid, player, minute, period, penalty, goal, team in conn.execute(
-        """SELECT match_id, player_id, minute, period::text, situation = 'penalty', outcome = 'goal', team_id FROM core.shots
-           WHERE season_id = %s AND match_id = ANY(%s) AND (minute >= 90 OR period = 'penalties') ORDER BY match_id, shot_no""", (sid, mids)).fetchall():
-        # A deduced second half says nothing here: the run of penalties does (PN-135).
-        late.setdefault(mid, []).append((period == "penalties", Row("shot", minute, None, team, player, None, bool(penalty), bool(goal))))
+    kicks = kicks_by_match(conn, sid, mids, fallback=True)
     out = {}
     for mid in mids:
-        shots = late.get(mid, [])
-        kicks = {i for i, (named, _row) in enumerate(shots) if named} or _kicks([row for _named, row in shots])
-        taken, sides = [shots[i][1] for i in sorted(kicks)], (facts[mid].home, facts[mid].away)
+        taken = kicks.get(mid, [])
         minutes = [row.minute for row in taken]
         out[mid] = ShootOut(
             frozenset((row.player, row.minute) for row in taken if row.player is not None and row.minute is not None),
-            bool(kicks) or facts[mid].shoot_out,
-            shoot_out_score([(row.team == sides[0], row.goal) for row in taken]) if all(row.team in sides for row in taken) else None,
+            bool(taken) or facts[mid].shoot_out,
+            score_from_kicks(taken, facts[mid].home, facts[mid].away),
             None if None in minutes else min(minutes, default=None))
     return out
 
@@ -151,8 +147,9 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     found: Counter = Counter(matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
     moved: set[tuple[int, int]] = set()
     for sid, mids in _by_season(pairs).items():
-        stored = {mid: (tuple(row[:2]), tuple(row[2:4]), tuple(row[4:6]), tuple(row[6:])) for mid, *row in
-                  conn.execute(_TO_READ, {"sid": sid, "mids": mids}).fetchall()}
+        read = conn.execute(_TO_READ, {"sid": sid, "mids": mids}).fetchall()
+        stored = {mid: (tuple(row[:2]), tuple(row[2:4]), tuple(row[4:6]), tuple(row[6:8])) for mid, *row in read}
+        supplied = {mid for mid, *_, same in read if not same and stored[mid][3] != (None, None)}
         if not stored:
             continue
         ids = list(stored)
@@ -177,7 +174,9 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             home, away = facts[mid].home, facts[mid].away
             if score and (evidence[mid].side_total(home, away) > score[0] or evidence[mid].side_total(away, home) > score[1]):
                 score = None  # a goal the events do not have
-            given = before[3] if before[1] == none and before[3] != none else None  # by another source (PN-192)
+            given = before[3] if mid in supplied else None
+            if given and before[1] != none and not score:
+                continue  # no new evidence about extra time, retain the supplied score line
             shoot_out = given or kicks.score or none
             # The file's score is the one after 90 minutes, and a match whose shoot-out is deduced says so (PN-195).
             new = (score, regular, score, shoot_out) if score else (regular, regular if kicks.score and not given else none, none, shoot_out)
@@ -193,11 +192,13 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
         conn.execute(
             """UPDATE core.matches m
                SET home_score = n.h, away_score = n.a, home_score_90 = n.h90, away_score_90 = n.a90, home_score_et = n.het, away_score_et = n.aet,
-                   home_penalty_score = n.hp, away_penalty_score = n.ap
+                   home_penalty_score = n.hp, away_penalty_score = n.ap,
+                   computed_shootout = CASE WHEN n.computed THEN ARRAY[n.hp, n.ap] END
                FROM unnest(%s::integer[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[], %s::smallint[],
-                           %s::smallint[], %s::smallint[]) AS n(id, h, a, h90, a90, het, aet, hp, ap)
+                           %s::smallint[], %s::smallint[], %s::boolean[]) AS n(id, h, a, h90, a90, het, aet, hp, ap, computed)
                WHERE m.id = n.id""",
-            (list(changed), *map(list, zip(*(sum(new, ()) for new in changed.values())))))
+            (list(changed), *map(list, zip(*(sum(new, ()) for new in changed.values()))),
+             [mid not in supplied and None not in new[3] for mid, new in changed.items()]))
         seat_events(conn, sid, list(changed), appended=False)
         moved.update((sid, mid) for mid in changed)
     if changed_out is not None:

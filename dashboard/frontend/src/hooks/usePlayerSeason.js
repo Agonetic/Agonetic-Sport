@@ -1,4 +1,4 @@
-import { useResource } from "../services/resources.js";
+import { cachedResource, useResource } from "../services/resources.js";
 import { actorReadKey, actorReadParams } from "../services/actor-reads.js";
 import { mayPlayAhead, playsAhead } from "../services/club-season.js";
 
@@ -17,11 +17,17 @@ export function usePlayerSeason(manifest, { id, season, known, read }) {
     return [actorReadKey("player", params), (options) => read(params, options)];
   };
   const current = useResource(...of(site), asks);
+  const later = of(ahead);
   const doubt =
     asks &&
     Boolean(current.value) &&
-    mayPlayAhead(manifest, current.value.appearances);
-  const next = useResource(...of(ahead), doubt);
+    mayPlayAhead(
+      manifest,
+      current.value.appearances,
+      Date.now(),
+      Boolean(cachedResource(later[0])?.appearances?.length),
+    );
+  const next = useResource(...later, doubt);
   if (!finds) return undefined;
   if (known) return known;
   if (current.error || (current.value && !doubt) || next.error) return site;

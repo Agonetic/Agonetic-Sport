@@ -162,15 +162,7 @@ ODDS_CASES = (
 
 
 class StaticDbGuardrailsTest(unittest.TestCase):
-    """Offline tests covering M1..M6, W1..W6, and A1..A3 against live repo + synthetic regressions."""
-
-    def test_01_live_repository_passes_all_static_guardrails(self):
-        violations = db_guardrails.run_all(ROOT)
-        self.assertEqual(violations, [], "\n".join(v.format() for v in violations))
-
-    def test_02_ci_workflow_and_agent_docs_wire_db_guardrails(self):
-        ci_yml = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn("python3 backend/ci/db_guardrails.py", ci_yml)
+    """Offline tests covering M1..M6, W1..W6, and A1..A3 against synthetic regressions. CI runs the live scan in lint."""
 
     def test_03_m1_migration_requires_positive_bounded_lock_timeout(self):
         for label, bad_sql in (

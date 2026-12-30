@@ -23,7 +23,9 @@ base = Path("/reports")
 pending = Path("/inbox")
 inbox = modal.Volume.from_name("vega-sport-inbox", create_if_missing=True)
 reports = modal.Volume.from_name("vega-sport-private-reports", create_if_missing=True)
-image = modal.Image.debian_slim(python_version="3.12")
+image = modal.Image.debian_slim(python_version="3.12").env(
+    {"VEGA_SHARED_DIR": "/root/shared"}
+)
 if modal.is_local():
     from modal.workspace import Workspace
 
@@ -37,6 +39,11 @@ if modal.is_local():
     image = image.add_local_file(
         "vega/ml_modal.py", remote_path="/root/vega/ml_modal.py"
     ).add_local_file(index, remote_path="/root/opta.json")
+    # forecast.py opens it as soon as it is imported.
+    image = image.add_local_file(
+        "../dashboard/shared/club-projections.json",
+        remote_path="/root/shared/club-projections.json",
+    )
 
     for module in (
         "sport_stream",

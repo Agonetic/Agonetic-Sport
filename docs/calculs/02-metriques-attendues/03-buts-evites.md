@@ -1,6 +1,6 @@
 # Buts évités (gardien)
 
-Il existe deux mesures distinctes : celle du **gardien** (fournie par PitchAPI) et celle de l'**équipe** (calculée par Agonetic).
+Il existe deux mesures distinctes : celle du **gardien** (fournie par la source) et celle de l'**équipe** (calculée par Agonetic).
 
 ## Gardien : `goalsPrevented` (fournisseur)
 
@@ -21,22 +21,23 @@ Ce n'est pas le champ `goals_prevented` du fournisseur : les deux peuvent diffé
 
 ## Équipe : « Buts évités par le gardien / match » (Agonetic)
 
-Calculé match par match dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L771) (`keeper`) :
+Calculé match par match dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1655) (`keeper`) :
 
 $$
 \text{Buts évités / match} = \frac{1}{n}\sum_{m} \left(\text{xGOT concédés}_m - \text{buts encaissés}_m\right)
 $$
 
 - `xGOT concédés` = statistique d'équipe `expected_goals_on_target` **de l'adversaire**.
-- Seulement sur les matchs où les deux xG d'équipe sont connus.
+- `buts encaissés` = sans les contre son camp de l'équipe, qui n'ont pas de xGOT (depuis le 17 novembre 2026).
+- Seulement sur les matchs où ce xGOT est connu et où les contre son camp sont classés.
 - Positif : les arrêts ont empêché des buts ; négatif : l'équipe encaisse plus que la qualité des tirs cadrés subis.
 
 Exemple : l'adversaire cadre pour 1,6 xGOT et marque 1 but → +0,6 ce match-là.
 
 Cette mesure entre dans la phase « Finition et gardien » de l'indice Agonetic club et dans le graphique finition / gardien de la page club.
 
-Limite : les buts encaissés comprennent les contre son camp, qui n'ont pas de xGOT (voir [points d'attention](../07-limites/02-points-d-attention.md)).
+Limite : les penalties comptent des deux côtés (voir [points d'attention](../07-limites/02-points-d-attention.md), point 4).
 
 ## Origine de la méthode
 
-La formule « PSxG ou xGOT subis − buts encaissés » est aussi celle retenue pour les gardiens dans la méthode Ballon d'Or proposée ([METHODE_CLASSEMENT_BALLON_D_OR.md](../../METHODE_CLASSEMENT_BALLON_D_OR.md), § 7), qui n'est pas encore implémentée.
+La formule « PSxG ou xGOT subis − buts encaissés » est aussi celle retenue pour les gardiens dans la méthode Ballon d'Or proposée en octobre 2026 ([METHODE_CLASSEMENT_BALLON_D_OR.md](../../METHODE_CLASSEMENT_BALLON_D_OR.md), § 7) ; les modèles en service sont décrits au [chapitre 8](../08-modeles-agonetic/01-score-agonetic.md).

@@ -1,4 +1,5 @@
 "use client";
+import { withoutResult } from "../services/fixtures.js";
 import React, { useId, useState } from "react";
 import Link from "next/link";
 import ClubSkeleton from "./ClubSkeleton.jsx";
@@ -10,6 +11,7 @@ import { PercentileBar } from "./PlayerScoutCharts.jsx";
 import { RankingTrigger } from "./RankingDialog.jsx";
 import { Hint, Term } from "./Hint.jsx";
 import { explain } from "../services/glossary.js";
+import { clubLabel } from "../services/club-names.js";
 import {
   METRICS,
   SITUATION_LABELS,
@@ -1858,7 +1860,7 @@ export function SituationTable({ profile }) {
  */
 export function MatchRowLink({ match, className, children }) {
   const f = useFootballData();
-  const upcoming = match.status === "not_started";
+  const upcoming = match.status === "not_started" && !withoutResult(match);
   if (!match.id || String(match.id).startsWith("uefa:"))
     return <div className={className}>{children}</div>;
   return (
@@ -2178,7 +2180,7 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
                       {i + 1}
                     </span>
                     <Crest club={club} />
-                    {club.name}
+                    <span title={club.name}>{clubLabel(club.name)}</span>
                   </ClubCell>
                 </th>
                 <td className={s.muted}>
@@ -2313,8 +2315,8 @@ export function ExpectedGapTable({ dossier }) {
                       {i + 1}
                     </span>
                     <Crest club={club} />
-                    <span>
-                      {club.name}
+                    <span title={club.name}>
+                      {clubLabel(club.name)}
                       <small className={s.muted}> · {club.league?.name}</small>
                     </span>
                   </ClubCell>

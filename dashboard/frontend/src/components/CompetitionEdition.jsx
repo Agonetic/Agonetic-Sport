@@ -181,8 +181,10 @@ export default function CompetitionEdition({
   const needsFullCalendar =
     !previewEnabled || view !== "standings" || fallbackScope === fixtureScope;
   const publication = compactGeneration(f.manifest);
+  const day = parisDay(Date.now());
+  const mode = embedded ? ":match" : leaguePage ? ":analytics" : "";
   const preview = useResource(
-    `competition-preview:${fixtureScope}:${publication}:${parisDay(Date.now())}:${pastSeason ? "past" : "cur"}`,
+    `competition-preview:${fixtureScope}:${publication}:${day}:${pastSeason ? "past" : "cur"}`,
     ({ signal }) =>
       competitionFixturePreview(
         {
@@ -197,7 +199,16 @@ export default function CompetitionEdition({
         throw error;
       }),
     previewEnabled && view === "standings",
-    { publication },
+    {
+      publication,
+      subject: [
+        "competition-preview",
+        competition?.id,
+        season,
+        day,
+        pastSeason,
+      ],
+    },
   );
   const resource = useResource(
     "fixtures:" +
@@ -209,7 +220,7 @@ export default function CompetitionEdition({
       ":" +
       publication +
       // The match's tab may read the season's partition (below): its value is kept apart from the page's.
-      (embedded ? ":match" : leaguePage ? ":analytics" : ""),
+      mode,
     async ({ signal }) => {
       if (
         leaguePage &&
@@ -256,7 +267,10 @@ export default function CompetitionEdition({
       return scoped.fixtures.get(competition.id + ":" + season);
     },
     f.statusKnown && needsFullCalendar && !archived,
-    { publication },
+    {
+      publication,
+      subject: ["fixtures", competition?.id, season, f.configured, mode],
+    },
   );
   const showHighlights =
     !leaguePage && !embedded && view === "matches" && !archived;
@@ -329,7 +343,7 @@ export default function CompetitionEdition({
         .then((body) => standingsOfSeason(body, season))
         .catch(() => null),
     needBracketStandings,
-    { publication },
+    { publication, subject: ["bracket-standings", competition?.id, season] },
   );
   const effectiveStandings = scopedStandings || bracketStandings.value || null;
   const bracketStandingsLoading =

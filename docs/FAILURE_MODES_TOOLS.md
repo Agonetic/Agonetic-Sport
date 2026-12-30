@@ -10,13 +10,15 @@ A tool starts from a question the site's models can answer, shows how sure the a
 | « Styles de jeu » | clubs, `clubsView=styles` |
 | « Recruter » | a club, « Analyse », `clubView=signing` |
 | « Précision » | calendar, `tab=record` |
-| « Banc de touche » | a coming match, `preview=bench`; a finished one, « Analyses », `#bench` |
+| « Attaquer ou défendre » | a coming match, `preview=bench`; a finished one, « Analyses », `#bench` |
+| « Prévu et réel » | a finished match, « Analyses », `#models` |
+| « Agonetic face aux bookmakers » | a coming match with odds, « Pronostic » |
 
 ## 1. What a figure is worth
 
 Used by « Fiabilité », « Comparer » and « Pépites »: `docs/FAILURE_MODES_RELIABILITY.md`.
 
-## 2. « Banc de touche »: when to open the game up (`services/bench.js`, `tests/bench.test.mjs`)
+## 2. « Attaquer ou défendre »: when to open the game up (`services/bench.js`, `tests/bench.test.mjs`)
 
 At each minute and score a side can close the game, play its game or open it up. Each plan multiplies both sides' goal rates; the reader sets by how much. The best plan is found backwards from the final whistle, minute by minute, with the site's live model (`inplay-v3`): the same hazards, the same stoppage time.
 
@@ -26,6 +28,7 @@ At each minute and score a side can close the game, play its game or open it up.
 - **BT-4. Points and a knockout tie confused.** In a league a draw is worth 1 of 3; in a tie it is worth half, for extra time.
 - **BT-5. A side sent down to nine.** Dismissals change the rates as in the live model.
 - **BT-6. Chances past 100 %.** The three chances add up to 1 for every plan.
+- **BT-7. Advice nobody understands.** Seen by the owner on 29 December 2026, when the tool was called « Banc de touche »: three figures without a subject, « Fermer » and « Ouvrir » unexplained, settings before the answer. The page now opens with the moment, the advice and what it is worth; the settings follow. The minute it gives for a change of advice is the first where the best plan is another one.
 
 ## 3. « Précision »: can our percentages be believed? (`services/forecast-record.js`, `tests/forecast-record.test.mjs`)
 
@@ -106,7 +109,7 @@ Seven style axes, the club page's own, standardised within each league, on the t
 
 - **GP-1. A column that stops short.** Seen on 24 December 2026: 333 px of nothing under the « Pépites » chart, 522 px beside the comparison's nineteen rows, 317 px beside the match video. In a row of columns the shorter one is filled: its chart grows (`fill` on `Chart`), its rows share the height, or it receives content of its own. The journey measures every page and fails over 60 px.
 - **GP-2. A hole filled with air.** Rows are stretched only while they stay readable; further, the column gets something to read: the ranking beside the impact cloud, the six busiest pass links, both sides' costliest absences, the four analyses beside the video.
-- **GP-3. A second table that repeats the first.** Without odds, « Vega et le marché » had a right-hand table with the same three figures: it is shown only when it says something else.
+- **GP-3. A second table that repeats the first.** Without odds, « Agonetic et le marché » showed the forecast a second time beside empty columns. That block is gone: section 13.
 - **GP-4. A chart that chases its own height.** A chart that fills is taken out of the flow: its height comes from the block beside it, never from its own drawing.
 
 ## 11. Tools that open slowly (`proxy.js`, `services/finds-list.js`, `services/club-scout.js`, `tests/tool-speed.test.mjs`)
@@ -127,6 +130,7 @@ Measured in production on 24 December 2026 (a simulated iPhone on 4G, nothing in
 - **SP-12. A chart drawn for another screen.** Seen on 24 December 2026: every chart was painted once at 640 pixels before it was measured. On a phone the whole page widened, its bars moved, then came back (0.51). A chart is measured before it is painted.
 - **SP-13. A tool that waits for the directory.** Seen on 24 December 2026: « Précision » was made with the calendar's week of matches, which it does not show. When that read was slow, the page was made without its season and stayed on the site's loading screen. The page of a tool is made with the season alone; the comparison, which shows the directory's players, keeps them.
 - **SP-14. An address that makes the site hammer the API.** Found by the security review of 24 December 2026: `/api/styles/2098-2099` was a season as written, failed, was never stored, and cost ten reads at each request, sent with the key that lifts the API's limit per address. A season is read only if the API publishes it. What cannot exist, or holds nobody, is an answer kept five minutes like the others. After an API failure the same address waits a minute before it reads again. These reads never carry the key: the limit applies to them.
+- **SP-16. A list for the plans given to all.** Since 29 December 2026 « Pépites » is Pro and « Styles de jeu » is Plus: `/api/finds` and `/api/styles` ask the account's level before they answer (docs/COMPTES_SITE.md, section 16, R11). A visitor sees one real player as an example, with that player's figures and nobody else's name.
 
 ## 12. A connection that drops (`services/again.js`, `i18n/tools.js`, `components/ToolView.jsx`, `tests/tool-retry.test.mjs`, `tests/e2e/tool-retry.e2e.mjs`)
 
@@ -141,3 +145,20 @@ Reproduced in production on 24 December 2026 by cutting one request at a time: �
 - **CN-7. « Réessayer » that cannot work.** When the tool's own code does not come, the site's error page takes over; its button must bring the page back once the connection is there.
 - **CN-8. A figure worked out on half of the matches.** « Fiabilité » took a failed read of last season for a player without one, and showed other figures without a word. Only an answer of the API says that he has none.
 - **CN-9. The menus go with the page.** Seen on 25 December 2026: when a page's first read failed, one line and « Réessayer » were left on an empty screen, in English when the connection was cut. The site's header and footer stay around the notice (`hooks/FootballContext.jsx`, `components/LoadingPage.jsx`), and the browser's own words are not shown.
+
+## 13. « Prévu et réel » and « Agonetic face aux bookmakers » (`services/forecast-check.js`, `services/market.js`, `components/tools/ForecastCheck.jsx`, `components/tools/Market.jsx`, `tests/forecast-check.test.mjs`)
+
+They replace « Agonetic et le marché ». On 29 December 2026 none of the 244 matches to come had odds, so that block compared the forecast with dashes, and the owner could not tell what it was for. A finished match, which never has odds, now shows its forecast beside what happened. A coming match shows our chances beside the bookmakers' as soon as `/api/forecasts/odds` answers, and nothing before.
+
+- **CK-1. The favourite's chance given to the result.** The sentence and the bar mark the result that happened, with its own chance.
+- **CK-2. « As expected » said of a toss-up.** A result is expected only if it was the likeliest and the match had a favourite, at 45 % or more. Under one chance in five it is a surprise.
+- **CK-3. Goals from another model.** Expected goals, exact score, over 2.5 and both sides scoring come from the same rates as the three chances.
+- **CK-4. A goal told from the wrong side.** The change is that of the side that scores. A goal in stoppage time, after the model's last minute, shows one figure, not a fall.
+- **CK-5. Extra time judged as the ninety minutes.** The forecast speaks of the 90th minute: the result, the score and the goals stop there, and the row says so.
+- **CK-6. A verdict without a forecast.** No starting chances, or no score: one line says that there is no forecast.
+- **CK-7. A certain result.** A chance reads « 6 times in 10 » or « 1 in 7 », never 10 in 10 or none.
+- **CK-8. A gap that is noise.** Under three points, Agonetic and the bookmakers agree.
+- **CK-9. An old price taken for today's.** Odds are read every other night: the block gives the date of the oldest reading on show, and no date when one is unknown.
+- **CK-10. Our forecast missing.** The prices stay, and the sentence says that there is nothing to compare. The prevention message is always there.
+
+The chances are worked out today with the present model, not archived before the match. The page says so, with the model's date.

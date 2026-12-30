@@ -15,7 +15,8 @@ Sources et conditions :
 - Le paquet engsoccerdata indique GPL-2.0 ou ultérieure ; son auteur précise un
   usage gratuit non commercial et demande une attribution. Les fichiers source,
   révisions, empreintes, licences et attribution sont conservés dans
-  `data/sources/openfootball/` et `data/sources/engsoccerdata/`.
+  `data/sources/openfootball/` et `data/sources/engsoccerdata/`, hors du dépôt
+  (`/data/` est ignoré par Git).
 
 La FA Cup remonte à 1871/1872, sans les tours préliminaires. Les divisions
 anglaises disponibles remontent à 1888/1889 ; les championnats espagnol, italien,
@@ -35,7 +36,8 @@ matchs concernés, le score à 90 minutes, celui après prolongation et les tirs
 but sont conservés séparément lorsque la source les fournit. Les CSV d’origine
 restent disponibles pour permettre l’audit.
 
-Pour reconstruire les fichiers et leurs empreintes :
+Pour reconstruire les fichiers et leurs empreintes (le worker lance ces scripts sur
+les mêmes sources et écrit les saisons en base, [archives.py](../backend/vega/archives.py)) :
 
 ```sh
 python backend/archives/builders/build_openfootball_history.py --archive data/sources/openfootball/football-json-e6744429.zip
@@ -44,8 +46,7 @@ python backend/archives/builders/build_engsoccerdata_history.py
 python backend/archives/builders/build_scottish_history.py
 ```
 
-Le manifeste `data/raw/openfootball/index.json` détaille, pour chaque saison, le
+L’index des archives (`/api/archives/index`) détaille, pour chaque saison, le
 nombre de compétitions, rencontres, résultats renseignés, rencontres non
-jouées et dates absentes ou non vérifiées. Dans le dashboard, ouvrir
-« Compétitions », puis « Archives de résultats » ; les résultats peuvent être
-filtrés par saison, compétition ou équipe et exportés en CSV.
+jouées et dates non vérifiées. Sur le site, ouvrir « Compétitions », puis
+« Archives » ; les résultats peuvent être filtrés par saison, compétition ou équipe.

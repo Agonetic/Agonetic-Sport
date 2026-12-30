@@ -2,23 +2,40 @@
  * The tables of the finished seasons that are played in groups and have no official table, worked out from their matches
  * (docs/audits/2026-12-28/FAILURE_MODES_GROUP_TABLES.md). A season whose calendar misses one match of a phase gives nothing.
  */
-import { clubsOf, ranked, roundRobin, settled } from "./split-tables.mjs";
+import { byMeetings, clubsOf, ranked, roundRobin, settled } from "./split-tables.mjs";
+import { tunisianFormat, tunisianTables } from "./tunisian-tables.mjs";
 
 const TITLE = "Championship Round", EUROPE = "Europe Play-offs", DOWN = "Relegation Round";
 const half = { up: (n) => Math.ceil(n / 2), down: (n) => Math.floor(n / 2) };
 
 // Between clubs level on points: more wins, or the matches between them. The goal difference comes after, and is the rule without either.
 const byWins = (a, b) => b.wins - a.wins;
-function byMeetings(a, b, rows, matches) {
-  const level = new Map([...rows.values()].filter((row) => row.points === a.points).map((row) => [row.id, row]));
-  const mini = ranked(matches.filter((m) => level.has(m.home.id) && level.has(m.away.id)), level);
-  const [x, y] = [a, b].map((row) => mini.find((r) => r.id === row.id));
-  return y.points - x.points || y.difference - x.difference || y.goalsFor - x.goalsFor;
+function byMeetingsThenAwayGoals(a, b, rows, matches) {
+  const awayGoals = (club) => matches.reduce((goals, m) =>
+    goals + (m.away.id === club.id && rows.get(m.home.id)?.points === club.points ? m.away.score : 0), 0);
+  return byMeetings(a, b, rows, matches) || awayGoals(b) - awayGoals(a);
 }
-const byDifference = () => 0;
 const byPlace = "place"; // in a group: the place after the first phase
 
-const two = (meetings, first, second, rules, group) => [{ meetings, ...rules, groups: [{ size: first, name: TITLE, ...group }, { size: second, name: DOWN, ...group }] }];
+// BFU art. 4. Away goals separate a pair, not a mini-league of three or more.
+// In a single-leg group the head-to-head comparison stops at the regular
+// season, even though all results contribute to the final points.
+// https://bfunion.bg/uploads/2022-09-01/Naredba_Parvenstva_Turniri-2022.pdf#page=12
+// https://bfunion.bg/uploads/2024-08-15/final-naredba-15082024.pdf#page=13
+function bulgarianTie(a, b, rows, matches) {
+  const pair = [...rows.values()].filter((r) => r.points === a.points).length === 2;
+  return (pair ? byMeetingsThenAwayGoals : byMeetings)(a, b, rows, matches);
+}
+const bulgarianGroup = (name, size) => ({ name, size, legs: size === 4 ? 2 : 1, regularTie: size !== 4 });
+const bulgarian = (title, down) => ({
+  meetings: 2, tie: bulgarianTie,
+  groups: [bulgarianGroup(TITLE, title), bulgarianGroup(EUROPE, 4), bulgarianGroup(DOWN, down)],
+});
+
+const two = (meetings, first, second, legs, rules, group) => [{ meetings, ...rules, groups: [
+  { size: first, name: TITLE, legs: legs[0], ...group },
+  { size: second, name: DOWN, legs: legs[1], ...group },
+] }];
 
 /**
  * By league, its formats, the latest first. `meetings`: how often every pair meets before the groups, which follow the places.
@@ -26,22 +43,22 @@ const two = (meetings, first, second, rules, group) => [{ meetings, ...rules, gr
  * top of those points; a group without a name plays ties and has no table. `tie`, `groupTie`: between clubs level on points.
  */
 export const GROUP_LEAGUES = Object.freeze({
-  l_1LMdEO: two(3, 6, 6), // Scotland
-  l_49Zmno: two(2, 6, 6), // Denmark
-  l_3zsMpo: two(2, 6, 6, { tie: byMeetings }, { half: "down" }), // Austria
-  l_4d6Bwl: [...two(3, 6, 6), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
-  l_16Sq13: two(2, 6, 8), // Israel
-  l_2xBPKk: two(2, 8, 8, { groupTie: byPlace }), // Serbia
-  l_4MU9Yh: two(2, 6, 6, { tie: byMeetings }), // Slovakia
-  l_3Ci5Cg: two(2, 6, 6), // Finland
-  l_0kSJLz: two(2, 6, 10, { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania
-  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE }, { size: 4 }, { size: 6, name: DOWN }] }], // Czechia
+  l_1LMdEO: two(3, 6, 6, [1, 1]), // Scotland
+  l_49Zmno: two(2, 6, 6, [2, 2]), // Denmark
+  l_3zsMpo: two(2, 6, 6, [2, 2], { tie: byMeetingsThenAwayGoals }, { half: "down" }), // Austria
+  l_4d6Bwl: [...two(3, 6, 6, [1, 1]), { meetings: 4, groups: [] }], // Switzerland, ten clubs and no group before 2023/24
+  l_16Sq13: two(2, 6, 8, [2, 1]), // Israel
+  l_2xBPKk: two(2, 8, 8, [1, 1], { tie: byMeetings, groupTie: byPlace }), // Serbia
+  l_4MU9Yh: two(2, 6, 6, [2, 2], { tie: byMeetings }), // Slovakia
+  l_3Ci5Cg: two(2, 6, 6, [(year) => year >= 2025 ? 2 : 1, 1]), // Finland expanded its title group in 2025
+  l_0kSJLz: two(2, 6, 10, [2, 1], { tie: byMeetings, groupTie: byPlace }, { half: "up", own: true }), // Romania
+  l_0F4I4F: [{ meetings: 2, tie: byMeetings, groups: [{ size: 6, name: TITLE, legs: 1 }, { size: 4 }, { size: 6, name: DOWN, legs: 1 }] }], // Czechia
   l_2L6d1F: [ // Belgium
-    { meetings: 2, tie: byWins, groupTie: byDifference, groups: [{ size: 6, name: TITLE, half: "up", own: true }, { size: 6, name: EUROPE, half: "up", own: true }, { size: 4, name: DOWN }] },
-    { meetings: 2, tie: byWins, groupTie: byDifference, groups: [{ size: 4, name: TITLE, half: "up", own: true }, { size: 4, name: EUROPE, half: "up", own: true }] },
+    { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 6, name: TITLE, half: "up", own: true }, { size: 6, name: EUROPE, half: "up", own: true }, { size: 4, name: DOWN }] },
+    { meetings: 2, tie: byWins, groupTie: byPlace, groups: [{ size: 4, name: TITLE, half: "up", own: true }, { size: 4, name: EUROPE, half: "up", own: true }] },
   ],
   l_3xwVF2: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE, half: "up" }, { size: 6, name: DOWN }] }], // Greece
-  l_v0000270: [{ meetings: 2, tie: byMeetings, groups: [{ size: 4, name: TITLE }, { size: 4, name: EUROPE }, { size: 8, name: DOWN }] }], // Bulgaria
+  l_v0000270: [bulgarian(4, 8), bulgarian(6, 6), bulgarian(6, 4)], // Bulgaria
   l_1dmt9H: [{ meetings: 2, groups: [{ size: 6, name: TITLE }, { size: 6, name: "Group 2" }, { size: 4, name: DOWN }] }], // Ecuador
   l_1xXulJ: [{ tournaments: ["apertura", "clausura"] }], // Colombia
 });
@@ -57,41 +74,74 @@ function groupOf(seed, size, matches) {
   return ids;
 }
 
-/** The matches of a group: every pair twice, else once, when a few play-offs are all that comes on top; null when one is missing. */
-function allMeet(matches, ids) {
-  const inside = matches.filter((m) => ids.has(m.home.id) && ids.has(m.away.id));
-  const once = roundRobin(inside, 1, ids.size);
-  return roundRobin(inside, 2, ids.size) ?? (once && 2 * inside.length < 3 * once.length ? once : null);
-}
-
 /** One championship: a first phase, then its groups. `taken`: {club: [points taken in the first phase, after it]}. */
-function championship({ meetings, groups, tie, groupTie = tie }, matches, taken) {
+function championship({ meetings, groups, tie, groupTie = tie }, matches, taken, year) {
   const first = roundRobin(matches, meetings);
   if (!first) return null;
   const clubs = clubsOf(first), before = new Set(first), rest = matches.filter((m) => !before.has(m));
   const whole = ranked(first, clubs, 1, (row) => -(taken[row.id]?.[0] ?? 0), tie);
-  if (!groups.length) return [{ name: "", rows: whole }];
+  if (!groups.length) return !rest.length && whole.length === 10 ? [{ name: "", rows: whole }] : null;
+  if (groups.reduce((n, group) => n + group.size, 0) > whole.length) return null;
+  let counted = first.length;
   const at = new Map(whole.map((row) => [row.id, row])), alone = new Map(ranked(first, clubs).map((row) => [row.id, row.points]));
   const tables = [], free = new Set(at.keys());
   let from = 0;
-  for (const [n, { size, name, half: rounded, own }] of groups.entries()) {
+  for (const [n, { size, name, half: rounded, own, legs = 2, regularTie }] of groups.entries()) {
     if (name) {
       // The best club still free leads this group, and the last club of all is in the last one. Between level clubs, the calendar says.
       const last = n > 0 && from + size === whole.length;
       const ids = groupOf(last ? whole.at(-1).id : whole.find((row) => free.has(row.id)).id, size, rest);
-      const phase = ids.size === size && [...ids].every((id) => free.delete(id)) && allMeet(rest, ids);
+      if (ids.size !== size || ![...ids].every((id) => free.delete(id))) return null;
+      const inside = rest.filter((m) => ids.has(m.home.id) && ids.has(m.away.id));
+      const phase = roundRobin(inside, typeof legs === "function" ? legs(year) : legs, size);
       if (!phase) return null;
+      // When the feed omits round labels, an isolated game after the last
+      // weekend may be a European decider between two members of this group.
+      // Count it only with evidence from another game of that last round.
+      const lastGame = phase.at(-1), previous = phase.at(-2);
+      if (!lastGame.round && previous && Date.parse(lastGame.day) - Date.parse(previous.day) > 2 * 86400000 &&
+          rest.some((m) => m.day >= lastGame.day && !phase.includes(m) && (ids.has(m.home.id) || ids.has(m.away.id)))) return null;
+      counted += phase.length;
       const kept = (id) => (rounded ? half[rounded](at.get(id).points) : at.get(id).points);
       // The half point that the rounding took, or gave, comes first between level clubs.
       const lost = (row) => (rounded ? at.get(row.id).points / 2 - kept(row.id) : 0);
-      const level = (a, b, rows, of) => lost(b) - lost(a) || (groupTie === byPlace ? at.get(a.id).position - at.get(b.id).position : (groupTie?.(a, b, rows, of) ?? 0));
+      const level = (a, b, rows, of) => {
+        const rounding = lost(b) - lost(a);
+        if (rounding) return rounding;
+        if (groupTie === byPlace) return at.get(a.id).position - at.get(b.id).position;
+        // A club already separated by half a point is outside the direct comparison.
+        const peers = rounded ? new Map([...rows].filter(([, row]) => lost(row) === lost(a))) : rows;
+        return groupTie?.(a, b, peers, regularTie ? first : of) ?? 0;
+      };
       const more = (row) => kept(row.id) - (own ? 0 : alone.get(row.id)) - (taken[row.id]?.[1] ?? 0);
       const among = new Map([...ids].map((id) => [id, clubs.get(id)]));
       tables.push({ name, rows: ranked(own ? phase : [...first, ...phase], among, from + 1, more, level), stage: "playoffs", ...(rounded && { halved: true }) });
     }
     from += size;
   }
-  return [...tables, { name: "", rows: whole, stage: "regular" }];
+  return [...tables.map((table) => ({ ...table, matchesCounted: counted })),
+    { name: "", rows: whole, stage: "regular", matchesCounted: first.length }];
+}
+
+// Bulgaria has had two different splits with sixteen clubs. Prove that the
+// groups partition exactly the corresponding places in the regular table.
+// The only allowed unlabelled extra is a later European qualification match.
+function completeBulgarian(tables, matches, ids) {
+  const [title, europe, down, regular] = tables;
+  const clubs = regular.rows.map((r) => r.id);
+  if (ids && (ids.size !== clubs.length || clubs.some((id) => !ids.has(id)))) return false;
+  const groups = [title, europe, down];
+  if (groups.flatMap((g) => g.rows).length !== clubs.length) return false;
+  for (const group of groups) {
+    const members = new Set(group.rows.map((r) => r.id));
+    if (group.rows.some((r) => !members.has(clubs[r.position - 1]))) return false;
+  }
+  const n = title.matchesCounted;
+  if (matches.length === n) return true;
+  const final = matches[n], winner = europe.rows[0].id;
+  return matches.length === n + 1 && final.day > matches[n - 1].day &&
+    title.rows.some((r) => (r.id === final.home.id && winner === final.away.id) ||
+      (r.id === final.away.id && winner === final.home.id));
 }
 
 /** Two championships a year: every club plays as many matches, then two groups of four from zero, then a final in two legs. */
@@ -113,6 +163,10 @@ function tournaments(stages, matches) {
     // Between clubs level in a group, the one that leads it by its place in the first phase, then the goal difference.
     const leads = end.groups.map((ids) => end.whole.find((row) => ids.has(row.id)).id), better = (a, b) => leads.includes(b.id) - leads.includes(a.id);
     const groups = end.groups.map((ids, n) => ({ name: `Group ${"AB"[n]}`, rows: ranked(end.next.filter((m) => ids.has(m.home.id)), new Map([...ids].map((id) => [id, clubs.get(id)])), 1, undefined, better), stage }));
+    const [leg, reverse] = rest.slice(end.i + 25, end.i + 27);
+    const finalists = new Set(groups.map((group) => group.rows[0].id));
+    if (!leg || !reverse || leg.home.id === leg.away.id || !finalists.has(leg.home.id) || !finalists.has(leg.away.id)
+        || reverse.home.id !== leg.away.id || reverse.away.id !== leg.home.id) return null;
     found.unshift(...groups, { name: "Regular Season", rows: end.whole, stage });
     rest = rest.slice(end.i + 25 + 2);
   }
@@ -143,7 +197,7 @@ const TAKEN = {
 };
 
 /** Whether the seasons of `league` are played in groups, the season of label `season` for a European cup. */
-export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${league}|${String(season).slice(0, 4)}` in LETTERS;
+export const playedInGroups = (league, season) => league in GROUP_LEAGUES || !!tunisianFormat(league, season) || `${league}|${String(season).slice(0, 4)}` in LETTERS;
 
 /**
  * The tables of a finished season of `league`, the groups first; null when its matches do not follow a format it had. `season`: its
@@ -151,16 +205,25 @@ export const playedInGroups = (league, season) => league in GROUP_LEAGUES || `${
  */
 export function groupTables(league, season, matches, ids) {
   const played = matches.filter(settled).sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id))), edition = `${league}|${String(season).slice(0, 4)}`;
-  if (!played.length) return null;
+  if (!played.length || matches.some((m) => m.status !== "canceled" && !settled(m))) return null;
+  const tunisia = tunisianFormat(league, season);
+  if (tunisia) return tunisianTables(tunisia, played, ids);
   if (LETTERS[edition]) {
-    const inside = played.filter((m) => ids.has(m.home.id) && ids.has(m.away.id)), clubs = clubsOf(inside);
-    const groups = LETTERS[edition].split(" ").map((seed) => groupOf(seed, 4, inside)), phases = groups.map((group) => group.size === 4 && allMeet(inside, group));
-    if (phases.some((phase) => phase?.length !== 12)) return null;
+    // All eight groups are played together, six rounds of sixteen games. The
+    // knockout rounds that follow may contain exactly the same home/away pairing.
+    if (ids?.size !== 32) return null;
+    const inside = played.filter((m) => ids.has(m.home.id) && ids.has(m.away.id) && !m.playoff &&
+      (!m.round || /^[1-6]$/.test(m.round))).slice(0, 96), clubs = clubsOf(inside);
+    if (inside.length !== 96 || inside.some((m, n) => n > 0 && Date.parse(m.day) - Date.parse(inside[n-1].day) > 28 * 86400000)) return null;
+    const groups = LETTERS[edition].split(" ").map((seed) => groupOf(seed, 4, inside)), phases = groups.map((group) => group.size === 4 && roundRobin(inside.filter((m) => group.has(m.home.id) && group.has(m.away.id)), 2, 4));
+    if (phases.some((phase) => phase?.length !== 12) || new Set(groups.flatMap((group) => [...group])).size !== 32) return null;
     return groups.map((group, n) => ({ name: `Group ${"ABCDEFGH"[n]}`, rows: ranked(phases[n], new Map([...group].map((id) => [id, clubs.get(id)])), 1, undefined, byMeetings) }));
   }
   for (const format of GROUP_LEAGUES[league] ?? []) {
-    const tables = format.tournaments ? tournaments(format.tournaments, played) : championship(format, played, TAKEN[edition] ?? {});
-    if (tables) return tables;
+    const leagueGames = played.filter((m) => !m.playoff && (!m.round || /^\d+$/.test(m.round)));
+    const tables = format.tournaments ? tournaments(format.tournaments, played)
+      : championship(format, leagueGames, TAKEN[edition] ?? {}, Number(String(season).slice(0, 4)));
+    if (tables && (league !== "l_v0000270" || completeBulgarian(tables, leagueGames, ids))) return tables;
   }
   return null;
 }

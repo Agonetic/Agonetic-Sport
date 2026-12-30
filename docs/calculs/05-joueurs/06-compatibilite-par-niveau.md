@@ -17,7 +17,7 @@ Aucun fichier de démo ni valeur fictive n'entre dans ce calcul.
 
 ## Indice comparé
 
-L'**indice Agonetic** de chaque joueur est son meilleur indice de rôle ([Indices Agonetic et profils de rôle](03-indices-agonetic-et-roles.md)), calculé sur **toute la cohorte**, sans le filtre « Clubs de niveau comparable » : le joueur et les effectifs doivent être mesurés contre le même groupe. L'indice affiché dans la colonne d'identité peut donc différer quand ce filtre est actif.
+L'**indice Agonetic** de chaque joueur est son meilleur indice de rôle ([Indices Agonetic et profils de rôle](03-indices-agonetic-et-roles.md)), calculé sur **toute la cohorte**, sans le filtre « Clubs de niveau comparable » : le joueur et les effectifs doivent être mesurés contre le même groupe. La colonne d'identité montre un autre chiffre, le [Score Agonetic](../08-modeles-agonetic/01-score-agonetic.md).
 
 Un joueur sans indice (moins de 450 minutes, ou indicateur non renseigné sur un match) n'est pas compté.
 
@@ -53,4 +53,4 @@ Le bandeau « Échantillon encore court » apparaît si le joueur a moins de **9
 - **Pas d'ajustement au niveau du championnat** : un indice se lit de la même façon en Premier League et en Eredivisie. Le niveau des clubs (leur Elo : [Référentiels](../04-clubs/03-referentiels-et-niveau-europeen.md)) n'est pas utilisé ici.
 - Le meilleur rôle de chacun est comparé : un milieu créateur et un milieu récupérateur sont jugés chacun sur son point fort.
 - Les clubs absents de la cohorte (périmètre de compétitions réduit) apparaissent en « Effectif non mesurable ».
-- **Compatibilité athlétique** : non affichée, aucune source de suivi physique n'est branchée.
+- **Compatibilité athlétique** : non affichée ; le suivi physique de l'onglet « Physique » ne couvre que certaines compétitions.

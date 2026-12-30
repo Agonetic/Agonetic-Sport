@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Afgelast",
   "calendar.abandoned": "Gestaakt",
   "calendar.suspended": "Gestaakt",
+  "calendar.withoutResult": "Geen uitslag",
   "calendar.awarded": "Toegekend",
   "calendar.tbd": "Nog onbekend",
   "calendar.timeTbd": "Aanvang nog onbekend",
@@ -889,7 +890,7 @@ export default {
   "report.outsideTop200": "Buiten de top 200",
   "report.recordCol": "Balans",
   "report.clubRecordLine":
-    "{matches} wedstrijden · {wins} W, {draws} G, {losses} V · {points} pnt",
+    "{matches} wedstrijden · {wins} W, {draws} G, {losses} V",
   "report.clubGoalsLine": "{forGoals} voor, {againstGoals} tegen",
   "report.clubXgLine": "{xgFor} voor, {xgAgainst} tegen",
   "report.resultCol": "Resultaat",
@@ -900,9 +901,6 @@ export default {
   "report.endOfSeasonProjection": "Eindstandprognose",
   "report.projectionNote":
     "Na {played} wedstrijden: {points} punten, {position}. Verwachte punten: {projected}.",
-  "report.placeOddsCaption": "Kansen per positie",
-  "report.placeCol": "Plaats",
-  "report.chanceCol": "Kans",
   "report.nextMatches": "Komende wedstrijden",
   "report.theMatch": "De wedstrijd",
   "report.roundWord": "speelronde {round}",
@@ -961,6 +959,10 @@ export default {
   "account.cancel": "Annuleren",
   "account.signOutAnyway": "Toch uitloggen",
   "research.defaultList": "Mijn selectie",
+  "research.listFull":
+    "Favoriet niet toegevoegd. Deze lijst is vol. Kies een andere lijst of verwijder een favoriet.",
+  "research.listsFull":
+    "Je hebt het maximumaantal lijsten bereikt. Gebruik een bestaande lijst of verwijder er een.",
   "research.storageUnavailable":
     "Lokale opslag niet beschikbaar. Je zoekopdrachten blijven bruikbaar in dit tabblad.",
   "research.compareMax4": "De vergelijking bevat al vier spelers of seizoenen.",
@@ -1046,4 +1048,9 @@ export default {
   "broadcast.note.singleMatch": "Volledig duel",
   "broadcast.note.konferenz": "Schakelprogramma",
   "broadcast.otherCountries": "Beschikbaar in andere landen",
+  "research.plan.account":
+    "Een gratis account bewaart je favorieten en lijsten.",
+  "research.plan.lists": "Je abonnement bewaart {lists} lijsten.",
+  "research.plan.players": "Je abonnement bewaart {players} spelers per lijst.",
+  "account.signUp": "Account aanmaken",
 };

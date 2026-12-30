@@ -45,7 +45,8 @@ ROLES = (ROOT / "infra/aws/deploy-roles.yaml").read_text()
 WORKER_STACK = (ROOT / "infra/aws/worker.yaml").read_text()
 PILOT_KEY = "/vega/v2/pitchapi-pilot-key"
 PRODUCTION_KEY = "/vega/v2/pitchapi-key"
-MAIN = "repo:Agonetic@188998341/Vega-Sport@1441213700:ref:refs/heads/main"
+# The repository's name is part of the subject: the one it has and the one it is to take, under the same two ids.
+SUBJECTS = [f"repo:Agonetic@188998341/{name}@1441213700" for name in ("Vega-Sport", "Agonetic-Sport")]
 
 
 def top_level(name):
@@ -217,7 +218,8 @@ class RoleTest(unittest.TestCase):
     def test_GH194_n_trusted_from_main_and_reads_the_pilot_key_only(self):
         self.assertNotIn("StringLike", self.role)
         self.assertNotIn("claude/v2", self.role)
-        self.assertIn(f"token.actions.githubusercontent.com:sub: '{MAIN}'", self.role)
+        trusted = re.search(r"token\.actions\.githubusercontent\.com:sub:\n((?: +- '[^']+'\n)+)", self.role)
+        self.assertEqual(re.findall(r"'([^']+)'", trusted.group(1)), [f"{subject}:ref:refs/heads/main" for subject in SUBJECTS])
         self.assertIn("token.actions.githubusercontent.com:workflow: 'Isolated pilot'", self.role)
         self.assertIn("token.actions.githubusercontent.com:repository_id: '1441213700'", self.role)
         self.assertIn("token.actions.githubusercontent.com:aud: sts.amazonaws.com", self.role)
@@ -227,6 +229,20 @@ class RoleTest(unittest.TestCase):
         self.assertNotIn(PRODUCTION_KEY + "'", self.role)
         # The worker keeps the production key; the pilot's is another parameter.
         self.assertIn(f"PitchApiKeyParameter: {{Type: String, Default: {PRODUCTION_KEY}}}", WORKER_STACK)
+
+
+class DeployTrustTest(unittest.TestCase):
+    """A renamed repository still deploys, and no other name, branch or environment does."""
+
+    def test_the_deploy_role_trusts_this_repository_under_its_two_names_only(self):
+        parameter = re.search(r"\n  GitHubSubjects:\n    Type: CommaDelimitedList\n    Default: '([^']+)'", ROLES)
+        self.assertEqual(parameter.group(1).split(","), [f"{subject}:environment:v2-production" for subject in SUBJECTS])
+        role = re.search(r"\n  DeployRole:\n((?:    .*\n|\n)+?)(?=\n?  \S)", ROLES).group(1)
+        trust = role[:role.index("Policies:")]
+        self.assertIn("token.actions.githubusercontent.com:sub: !Ref GitHubSubjects\n", trust)
+        self.assertIn("token.actions.githubusercontent.com:repository_id: '1441213700'", trust)
+        self.assertIn("token.actions.githubusercontent.com:workflow: 'Deploy'", trust)
+        self.assertNotIn("StringLike", trust)
 
 
 def answers(*replies):

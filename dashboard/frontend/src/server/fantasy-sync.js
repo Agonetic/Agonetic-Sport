@@ -185,7 +185,7 @@ async function fetchJson(
     const res = await fetchImpl(url, {
       headers: {
         accept: "application/json",
-        "user-agent": `VegaSport/1.0 (+${SITE_URL})`,
+        "user-agent": `AgoneticSport/1.0 (+${SITE_URL})`,
       },
       cache: "no-store",
       signal: controller.signal,
@@ -244,7 +244,7 @@ function vegaSearchQuery(value) {
  */
 function searchHealth() {
   const health = {
-    answered: false,
+    unresolved: 0,
     failures: 0,
     failingSince: 0,
     down: false,
@@ -275,27 +275,33 @@ async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
     }),
     health.over,
   ]);
+  // A refused query is local to the name. An invalid 200 says nothing
+  // about the roster and must never be cached as a successful empty search.
+  const valid = (rows) =>
+    Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        typeof row?.id === "string" &&
+        row.id &&
+        typeof row.name === "string" &&
+        row.name.trim(),
+    );
   const body =
-    res.ok &&
-    res.data &&
-    Array.isArray(res.data.players) &&
-    Array.isArray(res.data.clubs)
+    res.ok && valid(res.data?.players) && valid(res.data?.clubs)
       ? res.data
-      : { players: [], clubs: [] };
-  // A question the API refuses (400) is an answer: the other names may be fine.
-  if (!res.ok && res.status !== 400) {
+      : null;
+  if (!body && res.status !== 400) {
     if (!health.failures++) health.failingSince = asked;
     if (
       health.failures >= SEARCH_CONCURRENCY &&
       Date.now() - health.failingSince >= SEARCH_PATIENCE_MS
     )
       health.stop();
-    return { ...body, failed: true };
+    return { players: [], clubs: [], failed: true };
   }
-  health.answered = true;
   health.failures = 0;
-  if (res.ok) cacheSet(key, body, CACHE_TTL_MS);
-  return body;
+  if (body) cacheSet(key, body, CACHE_TTL_MS);
+  return body ?? { players: [], clubs: [] };
 }
 
 /** Scores how well an Agonetic /api/search player candidate matches an external fantasy player. */
@@ -398,11 +404,13 @@ async function resolveOnePlayer(player, season, deps, health) {
   if (cleanWeb) pushQuery(cleanWeb);
   if (lastOnly && lastOnly.length >= 3) pushQuery(lastOnly);
 
+  let interrupted = false;
   let best = null;
   let bestScore = -100;
 
   for (const q of queries.slice(0, 4)) {
     const res = await searchVega(q, season, deps, health);
+    if (res.failed) interrupted = true;
     for (const cand of res.players) {
       const score = scorePlayerCandidate(cand, player);
       if (score > bestScore) {
@@ -415,6 +423,9 @@ async function resolveOnePlayer(player, season, deps, health) {
 
   const minThreshold = normalizeClub(player.clubName) ? 28 : 26;
   if (!best || bestScore < minThreshold) {
+    // Count names once, after trying the alternative spellings. A later
+    // healthy response (including a club search) cannot clear this gap.
+    if (interrupted) health.unresolved += 1;
     return {
       ...player,
       vegaPlayerId: "",
@@ -450,14 +461,24 @@ async function matchRoster(players, season, deps) {
     (player) => resolveOnePlayer(player, safeSeason, deps, health),
   );
 
+  // Accept one isolated miss in an otherwise recognized squad. Stop before
+  // the optional club lookups when it would be unsafe to replace the saved list.
+  const unavailable =
+    !safeSeason ||
+    health.down ||
+    health.unresolved > 1 ||
+    (health.unresolved > 0 && !resolved.some((player) => player.matched));
+  health.failures = 0;
   // Resolve unique matched Agonetic club names -> Agonetic team IDs (t_...) for fixture highlighting.
-  const uniqueClubNames = [
-    ...new Set(
-      resolved
-        .map((p) => p.vegaTeamName)
-        .filter((name) => typeof name === "string" && name.length >= 2),
-    ),
-  ];
+  const uniqueClubNames = unavailable
+    ? []
+    : [
+        ...new Set(
+          resolved
+            .map((p) => p.vegaTeamName)
+            .filter((name) => typeof name === "string" && name.length >= 2),
+        ),
+      ];
   const clubIdByName = new Map();
   await mapConcurrent(uniqueClubNames, SEARCH_CONCURRENCY, async (clubName) => {
     const key = `vega:club:${safeSeason}:${foldText(clubName)}`;
@@ -487,10 +508,7 @@ async function matchRoster(players, season, deps) {
   return {
     players: matched,
     unavailable:
-      !safeSeason ||
-      health.down ||
-      health.failures >= SEARCH_CONCURRENCY ||
-      (health.failures > 0 && !health.answered),
+      unavailable || health.down || health.failures >= SEARCH_CONCURRENCY,
   };
 }
 

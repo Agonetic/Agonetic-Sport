@@ -62,12 +62,3 @@ export function matchdayLabel(group) {
   const name = MONTHS[Number(month) - 1];
   return name ? `${name[0].toUpperCase()}${name.slice(1)} ${year}` : "";
 }
-
-/** A club's short name in the season's summary line (« Reims, Ajaccio, Troyes »): the archive's prefixes dropped. */
-export const shortClub = (name) =>
-  String(name || "")
-    .replace(
-      /^(?:Stade de |ESTAC |Gazélec FC |AC |AS |SC |FC |SM |EA |OGC |US |CF |RCD |UD |SD |CD )/,
-      "",
-    )
-    .replace(/ (?:FC|CF|SC|AC|Calcio|1846|1907|1909|96|98|04|05)$/, "") || name;

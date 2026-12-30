@@ -106,6 +106,7 @@ async function imageComponent(
       safeResolvedMedia: () => "",
       directMediaCopy: () => resolved,
     },
+    "../services/dialog-opener.js": {},
     "../hooks/useStaticRender.js": { useHydrated: hydrated },
     "./DirectMediaImage.jsx": { __esModule: true, default: () => null },
     "./Icon.jsx": { __esModule: true, default: () => null },

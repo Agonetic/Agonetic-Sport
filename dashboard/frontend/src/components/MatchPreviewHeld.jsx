@@ -24,6 +24,7 @@ import {
   useHoldWindow,
 } from "../services/match-reserve.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { useDepth } from "../hooks/useAccess.js";
 
 /**
  * The preview's reads, asked here as the preview asks them and shared with it: all leave together, as they
@@ -31,12 +32,13 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
  */
 function usePreviewReads(match) {
   useMatchForecast(match.id);
+  const { depth } = useDepth("matchScores");
   useUpcomingAbsences(match);
   // Nothing waits for these two: their blocks are lower in the preview, or in its own code's next piece.
   useMatchWinProbability(match.id);
-  useMatchOdds(match.id, isUpcomingForOdds(match));
+  useMatchOdds(match, isUpcomingForOdds(match));
   return {
-    forecast: useResourceState(forecastKey(match.id)),
+    forecast: useResourceState(forecastKey(match.id, depth)),
     context: useMatchContext(match),
     insights: useMatchPreviewInsights(match.id),
     open: useHoldWindow(match.id),

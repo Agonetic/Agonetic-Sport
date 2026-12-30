@@ -18,6 +18,8 @@ function dialog(measure = seasonMetric) {
     "components/SettingsPicker.jsx": {},
     "services/scouting.js": { SCOUT_METRICS },
     "services/season-player.js": { seasonMetric: measure },
+    "hooks/useAccess.js": { useAccess: () => "open" },
+    "components/PlanGate.jsx": { PlanPill: () => null },
   })("components/PlayerRanking.jsx").PlayerRankingDialog;
 }
 

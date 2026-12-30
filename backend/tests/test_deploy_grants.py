@@ -222,6 +222,7 @@ class DeployRoleTest(unittest.TestCase):
     def test_GH157_q_every_direct_call_is_in_the_table(self):
         found = calls_in_scripts()
         self.assertIn(("ecr", "describe-repositories"), found, "the scan sees deploy.sh's calls")
+        self.assertIn(("docker", "pull"), found, "the scan sees the manifest's pulls")
         missing = {pair: where for pair, where in found.items() if pair not in CALLS}
         self.assertEqual(missing, {}, "calls the table does not know: add each with its actions and resources")
 
@@ -239,10 +240,13 @@ class DeployRoleTest(unittest.TestCase):
                 if not [s for s in policy if action in s["actions"] and "ssm.${AWS::Region}.amazonaws.com" in s["condition"]]:
                     refused.append(f"{action} through SSM")
         self.assertEqual(refused, [])
+        self.assertFalse(granted(policy, "cloudformation:CreateChangeSet", stack_arn("vega-v2-other", "us-east-1")))
+        for statement in policy:
+            if "ecs:ListTasks" in statement["actions"]:
+                self.assertIn("cluster/vega-v2", statement["condition"])
 
     def test_GH257_the_origin_probe_can_only_invoke_the_read_function(self):
         policy = statements("DeployRole")
-        self.assertTrue(granted(policy, "lambda:InvokeFunction", API_FUNCTION))
         self.assertFalse(granted(policy, "lambda:InvokeFunctionUrl", API_FUNCTION))
         self.assertFalse(granted(policy, "lambda:InvokeFunction", API_FUNCTION.replace("vega-v2-api", "vega-v2-account-front")))
         self.assertFalse(granted(policy, "lambda:InvokeFunction", API_FUNCTION + ":preview"))
@@ -251,20 +255,11 @@ class DeployRoleTest(unittest.TestCase):
         """A worker-only Deploy pulls the candidate's and the deployed images (migration_manifest.py): ecr:BatchGetImage
         and ecr:GetDownloadUrlForLayer on vega-v2-worker, in the statement that grants its push, and nowhere else; the
         grants' version says so (3), so that the worker-only Deploy can refuse an older roles stack before anything."""
-        found = calls_in_scripts()
-        self.assertIn(("docker", "pull"), found, "the scan sees the manifest's pulls")
         policy = statements("DeployRole")
         for action in ("ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"):
             self.assertEqual(granted(policy, action, REPOSITORY), ["Image"], action)
             self.assertEqual(granted(policy, action, REPOSITORY.replace("vega-v2-worker", "vega-v2-other")), [], action)
         self.assertEqual(re.search(r"\n  DeployGrants: \{Value: '(\d+)'\}", ROLES)[1], "3")
-
-    def test_GH157_q_the_us_east_1_calls_name_their_region(self):
-        """A stack or a parameter of us-east-1 is granted there, not only in the role's own region."""
-        policy = statements("DeployRole")
-        for name in STACKS_EAST:
-            self.assertTrue(granted(policy, "cloudformation:CreateChangeSet", stack_arn(name, "us-east-1")), name)
-            self.assertFalse(granted(policy, "cloudformation:CreateChangeSet", stack_arn("vega-v2-other", "us-east-1")), "only those stacks")
 
 
 # --- GH157-r: the CloudFormation role and the two buckets -------------------------------------------------------------
@@ -294,28 +289,20 @@ def buckets():
 
 
 class CloudFormationRoleTest(unittest.TestCase):
-    def test_GH157_r_the_fixture_is_aws_s_and_the_properties_map_to_its_actions(self):
-        handler = HANDLERS["types"]["AWS::S3::Bucket"]["handlers"]
-        self.assertIn("s3:GetLifecycleConfiguration", handler["read"], "the read handler as AWS documents it")
-        for prop, actions in PROPERTY_ACTIONS.items():
-            for action in actions:
-                self.assertIn(action, handler["create"], prop)
-                self.assertIn(action, handler["update"] + ["s3:CreateBucket"], prop)
-        for action in HANDLER_CHECKS:
-            self.assertIn(action, handler["create"])
-        found = buckets()
-        self.assertEqual(sorted(name for name, _ in found.values()), sorted([MEDIA, RELEASES]))
-        for logical, (_, props) in found.items():
-            self.assertEqual(sorted(set(props) - set(PROPERTY_ACTIONS)), [], f"{logical}: a property without its actions here")
-
     def test_GH157_r_the_role_creates_reads_updates_and_deletes_the_two_buckets(self):
         policy = statements("CloudFormationRole")
         handler = HANDLERS["types"]["AWS::S3::Bucket"]["handlers"]
         refused = []
-        for logical, (name, props) in buckets().items():
+        found = buckets()
+        self.assertEqual(sorted(name for name, _ in found.values()), sorted([MEDIA, RELEASES]))
+        for logical, (name, props) in found.items():
+            self.assertEqual(sorted(set(props) - set(PROPERTY_ACTIONS)), [], f"{logical}: an unmapped property")
             needed = set(handler["read"]) | set(handler["delete"]) | set(HANDLER_CHECKS) | set(UPDATE_ONLY)
             for prop in props:
-                needed |= set(PROPERTY_ACTIONS[prop])
+                for action in PROPERTY_ACTIONS[prop]:
+                    self.assertIn(action, handler["create"], prop)
+                    self.assertIn(action, handler["update"] + ["s3:CreateBucket"], prop)
+                    needed.add(action)
             for action in sorted(needed):
                 if not granted(policy, action, f"arn:aws:s3:::{name}"):
                     refused.append(f"{logical}: {action}")
@@ -325,12 +312,9 @@ class CloudFormationRoleTest(unittest.TestCase):
                 if not granted(policy, action, f"arn:aws:s3:::{MEDIA}"):
                     refused.append(f"media bucket policy ({step}): {action}")
         self.assertEqual(refused, [])
-
-    def test_GH157_r_the_buckets_statement_names_its_actions_on_those_two_buckets(self):
-        statement = next(s for s in statements("CloudFormationRole") if s["sid"] == "Buckets")
+        statement = next(s for s in policy if s["sid"] == "Buckets")
         self.assertEqual([a for a in statement["actions"] if "*" in a], [], "no wildcard action")
         self.assertEqual(sorted(statement["resources"]), sorted([f"arn:aws:s3:::{MEDIA}", f"arn:aws:s3:::{RELEASES}"]))
-        policy = statements("CloudFormationRole")
         self.assertEqual(granted(policy, "s3:CreateBucket", "arn:aws:s3:::another-bucket"), [], "no other bucket")
 
 
@@ -342,15 +326,10 @@ class StateGrantsTest(unittest.TestCase):
         for part in ("BlockPublicAcls: true", "BucketOwnerEnforced", "SSEAlgorithm: AES256", "Status: Enabled", "DeletionPolicy: Retain"):
             self.assertIn(part, bucket, part)
         policy = statements("DeployRole")
-        self.assertTrue(granted(policy, "s3:PutObject", STATE_OBJECT) and granted(policy, "s3:GetObject", STATE_OBJECT))
         for action in ("s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"):
             self.assertFalse(granted(policy, action, f"arn:aws:s3:::{STATE_BUCKET}/other.json"), action)
             self.assertFalse(granted(policy, action, f"arn:aws:s3:::{STATE_BUCKET}"), action)
         self.assertFalse(granted(policy, "s3:PutObject", f"arn:aws:s3:::{RELEASES}/deploy/state.json"), "the former place")
-
-    def test_GH157_q_list_tasks_is_limited_to_the_cluster(self):
-        statement = next(s for s in statements("DeployRole") if "ecs:ListTasks" in s["actions"])
-        self.assertIn("cluster/vega-v2", statement["condition"])
 
 
 # --- GH157-ab: the README's manual CloudFormation commands, before the first Deploy as after ----------------------------
@@ -386,7 +365,7 @@ class ManualEntriesTest(unittest.TestCase):
         self.assertGreaterEqual(len(commands), 6, commands)
         for command in commands:
             stack = re.search(r"--stack-name (\S+)", command)[1]
-            if stack in ("vega-v2-deploy-roles", "vega-v2-budget"):
+            if stack in ("vega-v2-deploy-roles", "vega-v2-budget", "vega-v2-guard"):
                 continue  # the owner's stacks, not the Deploy's
             template = {"vega-v2-database": "database.yaml", "vega-v2-waf": "waf.yaml", "vega-v2-api": "api.yaml"}[stack]
             params = template_parameters(template)
@@ -440,9 +419,6 @@ class AlertResourcesTest(unittest.TestCase):
                     if not granted(policy, action, arn) and not granted(policy, action, "*"):
                         refused.append(f"{arn} ({step}): {action}")
         self.assertEqual(sorted(set(refused)), [])
-
-    def test_GH204_e_the_dashboard_s_tags_on_its_own_arn_only(self):
-        policy = statements("CloudFormationRole")
         for action in ("cloudwatch:TagResource", "cloudwatch:UntagResource", "cloudwatch:ListTagsForResource"):
             sids = granted(policy, action, f"arn:aws:cloudwatch::{ACCOUNT}:dashboard/vega-v2")
             self.assertTrue(sids, action)

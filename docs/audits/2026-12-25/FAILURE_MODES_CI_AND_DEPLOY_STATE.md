@@ -48,6 +48,8 @@ Vercel runs `ignoreCommand` before the build: 0 cancels it, 1 builds, any other 
 - **C6.** A file moved out of the site: build.
 - **C7.** The site starts to read a file of `backend/`, `infra/`, `docs/` or `tests/`: a test fails before the site goes stale.
 - **C8.** `.vercelignore` removes `.git` before the command runs: it would build every time. A test forbids it.
+- **C9.** A pushed branch gets a preview that nobody opens (`deploymentEnabled` lets through every branch it does not name, and `*` does not
+  match a name with a `/`): four builds in five, 24 to 27 December. `main` is built, and a branch named `preview/…`, no other. A test forbids it.
 
 ## D. The parts of the CI
 

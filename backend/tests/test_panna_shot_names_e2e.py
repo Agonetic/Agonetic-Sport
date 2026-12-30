@@ -1,0 +1,176 @@
+"""An unlinked shot may still have the reporter's name. Never use that label to choose a profile."""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import date
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from test_panna_halves_e2e import A, DSN, GOAL, H, MISS, SAVED, OptaFilesCase, shots_file
+
+
+class ReportedShotNames(OptaFilesCase):
+    def file(self, rows, *, blank_position=False):
+        path = self.dir / "opta_shot_events.parquet"
+        shots_file(path, [r[:-1] for r in rows])
+        data = pq.read_table(path)
+        fields = {"player_name": [r[-1] for r in rows]}
+        if blank_position:
+            fields.update(x=[0.] * len(rows), y=[0.] * len(rows), thin_feed=[True] * len(rows))
+        for field, column in fields.items():
+            idx = data.schema.get_field_index(field)
+            data = data.set_column(idx, field, pa.array(column, type=data.schema.field(idx).type))
+        pq.write_table(data, path)
+        return path
+
+    def load(self, rows, **kwargs):
+        from vega.panna.sync import run_sync
+        self.run += 1
+        path = self.file(rows, **kwargs)
+        asset = dict(release_tag="opta-latest", name=path.name, path=str(path), size=path.stat().st_size,
+                     sha256=None, updated_at=f"2026-11-{self.run:02d}T00:00:00Z")
+        result = run_sync(self.db, assets=[asset], scratch_dir=self.dir / f"load-{self.run}", recent_days=0)
+        self.assertEqual((result["status"], result["errors"]), ("ok", 0), result)
+
+    def labels(self, mid):
+        return self.db.execute("""SELECT s.id,s.player_id,s.player_name,x.player_public_id,x.player_name
+            FROM api.match_shot_rows s JOIN api.match_shots x USING(season_id, match_id, shot_no)
+            WHERE s.season_id=2026 AND s.match_id=%s ORDER BY s.shot_no""", (mid,)).fetchall()
+
+    def snapshot(self):
+        return [self.db.execute("SELECT xmin::text,* FROM " + table + " ORDER BY " + order).fetchall()
+                for table, order in (("core.shots", "match_id,shot_no"), ("core.matches", "id"),
+                                     ("core.provider_ids", "entity_type,provider,provider_key"),
+                                     ("core.players", "id"), ("ops.resource_versions", "resource_kind,resource_id"))]
+
+    def command(self, *args, status="ok"):
+        env = dict(os.environ, V2_DATABASE_URL=DSN + "?options=-c%20role%3Dvega_collect")
+        if "--dry-run" in args:
+            env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        proc = subprocess.run([sys.executable, "-m", "vega.panna", "--mode", "repair-shot-names",
+                               "--opta-shot-events", str(self.dir / "opta_shot_events.parquet"), *args],
+                              env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotIn(DSN, proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0 if status == "ok" else 1, proc.stderr[-370:])
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["status"], status, result)
+        return result
+
+    def test_other_match_sheet_keeps_the_reported_name_even_without_a_profile_key(self):
+        from vega.normalize import normalize_family
+        from vega.store import Store
+        mid = self.match("other", source="pitchapi", score=(0, 0))
+        self.key("match", "m_aaaaa1", mid, provider="pitchapi")
+        self.key("team", "t_aaaaa1", self.team[H], provider="pitchapi")
+        names = ["  A. McEneff  ", "", "NULL", "N/A", "unknown", "\x00", 123, "X" * 150]
+        rows = [dict(id=f"s_{n:06}", player=dict(id="", name=name), team_id="t_aaaaa1", minute=98, event_type="AttemptSaved")
+                for n, name in enumerate(names)]
+        body = {"match_id": "m_aaaaa1", "periods": [{"period": "ExtraTime", "shots": rows}]}
+        store = Store(self.db)
+        store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
+        self.assertEqual(self.labels(mid)[0], ("s_000000", None, "A. McEneff", None, "A. McEneff"))
+        self.assertTrue(all(r[1:] == (None,) * 4 for r in self.labels(mid)[1:]))
+        before = self.snapshot()
+        store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
+        self.assertEqual(before, self.snapshot())
+
+    def test_import_only_gives_an_unlinked_attempt_a_label_never_an_identity(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", 1, 98, 28, H, "away-from-roster", SAVED, "  A. McEneff  "),
+                ("final", 2, 99, 4, H, "away-from-roster", SAVED, "A. McEneff"),
+                ("final", 3, 101, 2, H, "h1", MISS, "Wrong label"),
+                ("final", 4, 107, 6, A, None, MISS, None),
+                ("final", 5, 116, 22, A, "new", MISS, "unknown"),
+                ("final", 6, 117, 1, A, None, MISS, "  Zoë O’Neil ")]
+        before = self.snapshot()
+        self.load(rows)
+        got = self.labels(mid)
+        self.assertEqual(got[0], ("1", None, "A. McEneff", None, "A. McEneff"))
+        self.assertEqual(got[1][1:], got[0][1:])
+        self.assertTrue(got[2][1])
+        self.assertEqual(got[2][1], got[2][3])
+        self.assertEqual((got[2][2], got[2][4]), ("h1", "h1"))
+        self.assertEqual(got[3][1:], (None,) * 4)
+        self.assertEqual(got[4][1:], (None,) * 4)
+        self.assertEqual(got[5][1:], (None, "Zoë O’Neil", None, "Zoë O’Neil"))
+        stored = self.snapshot()
+        self.assertEqual(before[2:4], stored[2:4])
+        self.load(rows)
+        self.assertEqual(self.snapshot(), stored)
+        self.db.execute("UPDATE core.provider_ids SET provider_key='away-from-roster' WHERE entity_type='player' AND provider_key='h2'")
+        self.load(rows)
+        self.assertEqual(self.labels(mid)[0][2], "h2")
+        self.assertTrue(self.labels(mid)[0][1])
+        self.assertEqual(self.db.execute("SELECT reported_player_name FROM core.shots WHERE provider_shot_key='1'").fetchone(), (None,))
+
+    def test_new_provider_file_and_count_must_match_the_reviewed_plan(self):
+        mid, other = self.match("final", score=(0, 0)), self.match("other", days=14)
+        rows = [("final", 11, 98, 28, H, "outside", SAVED, "A. McEneff"),
+                ("final", 12, 99, 4, H, "outside", SAVED, "A. McEneff"),
+                ("other", 11, 98, 28, A, "a1", MISS, "Not a1")]
+        self.sync(shots=[r[:-1] for r in rows])
+        x = self.db.execute
+        x("UPDATE core.shots SET period='extra_time' WHERE match_id=%s", (mid,))
+        x("DELETE FROM ops.dirty_scopes")
+        self.file(rows)
+        before = self.snapshot()
+        first = self.command("--dry-run")
+        self.assertEqual((first["shots"], first["matches"], first["updated"]), (2, 1, 0))
+        self.assertEqual(first["periods"], {"extra_time": 2})
+        self.assertEqual(self.command("--dry-run"), first)
+        token = ("--plan-sha256", first["plan"])
+        self.command("--at-most", "1", *token, status="too_many")
+        self.command("--at-most", "2", status="invalid_scope")
+        self.command(*token, status="invalid_scope")
+        self.command("--dry-run", "--season", "2026", status="invalid_scope")
+        self.file([(*r[:-1], "Different player") for r in rows])
+        self.command("--at-most", "2", *token, status="changed")
+        self.assertEqual(self.snapshot(), before)
+        self.file(rows)
+        self.assertEqual(self.command("--at-most", "2", *token)["updated"], 2)
+        self.assertEqual([r[2] for r in self.labels(mid)], ["A. McEneff"] * 2)
+        self.assertEqual(self.labels(other)[0][2], "a1")
+        self.assertFalse(x("SELECT 1 FROM ops.dirty_scopes").fetchall())
+        self.assertFalse(x("SELECT 1 FROM core.shots WHERE match_id=%s AND player_id IS NOT NULL", (mid,)).fetchall())
+        after = self.snapshot()
+        self.assertEqual(before[2:4], after[2:4])
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.load(rows)
+        self.assertEqual([r[2] for r in self.labels(mid)], ["A. McEneff"] * 2)
+
+    def test_unmatched_duplicate_reassigned_or_changed_shots_keep_their_original_state(self):
+        mid = self.match("final", score=(0, 0))
+        rows = [("final", i, 98, i, H, None, MISS, "M. Example") for i in range(1, 10)]
+        self.sync(shots=[r[:-1] for r in rows])
+        x = self.db.execute
+        for num, change in [(1, "minute=97"), (2, "second=45"), (3, "outcome='goal'"), (4, "x=3"),
+                            (5, f"team_id={self.team[A]}"), (6, "is_own_goal=true")]:
+            x("UPDATE core.shots SET " + change + " WHERE match_id=%s AND provider_shot_key=%s", (mid, str(num)))
+        self.file(rows[:-2] + [rows[6], (*rows[7][:-1], "   ")])
+        stored = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        self.file(rows)
+        x("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND entity_id=%s", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+        x("UPDATE core.provider_ids SET is_current=true WHERE entity_type='match' AND entity_id=%s", (mid,))
+        self.assertEqual(self.snapshot()[0], stored[0])
+        x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='shots'", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 0)
+
+    def test_two_goals_share_94_but_only_the_second_one_was_in_extra_time(self):
+        key = "2m27tjy1o1v3xz13y7lt3pmok"
+        mid = self.match(key, score=(3, 1), match_date=date(2023, 10, 17))
+        self.db.execute("UPDATE core.provider_ids SET provider_key='7dzfjinlt32jdfda6jn4marhc' WHERE entity_type='team' AND entity_id=%s", (self.team[H],))
+        team = "7dzfjinlt32jdfda6jn4marhc"
+        rows = [(key, 2605055899, 94, 0, team, None, GOAL, "K. Murphy"), (key, 2605057159, 94, 0, team, None, GOAL, "")]
+        self.load(rows, blank_position=True)
+        self.assertEqual([r[2] for r in self.labels(mid)], ["K. Murphy", "L. Sinclair"])
+        self.db.execute("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (mid,))
+        self.load(rows, blank_position=True)
+        self.assertEqual([r[2] for r in self.labels(mid)], ["K. Murphy", None])
+        self.db.execute("UPDATE core.matches SET match_date=match_date-1 WHERE id=%s", (mid,))
+        self.load([rows[0], (*rows[1][0:2], 96, *rows[1][3:])], blank_position=True)
+        self.assertIsNone(self.labels(mid)[1][2])

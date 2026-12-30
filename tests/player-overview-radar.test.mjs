@@ -97,3 +97,14 @@ test("the axis scale includes negative goalkeeper observations and a zero baseli
   assert.equal(axis.maximum, 3.8);
   assert.ok(axis.mean < 0);
 });
+
+test("the comparison keeps the same six labels for a keeper and an outfield player", () => {
+  for (const [group, labels] of [
+    ["G", ["Arrêts", "Buts évités", "Passes réussies", "Récupérations", "Dégagements", "Ballons touchés"]],
+    ["D", ["Buts", "Passes décisives", "Occasions créées", "Tirs cadrés", "Duels gagnés", "Récupérations"]],
+  ]) {
+    const target = profile(group, 1);
+    const axes = overviewRadarValues(target, buildCohorts([target]));
+    assert.deepEqual(axes.map(({ label }) => label), labels);
+  }
+});

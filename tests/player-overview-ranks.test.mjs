@@ -9,6 +9,9 @@ const details = [];
 const stubs = {
   "./ClubScoutUI.jsx": { clubStyles: {} },
   react: React,
+  "../hooks/FootballContext.jsx": { useFootball: () => ({ href: (_, { duel }) => duel }) },
+  "../hooks/usePreviousSeason.js": () => ({}),
+  "../services/format.js": await src("services/format.js"),
   "../services/player-cohort.js": await src("services/player-cohort.js"),
   "../services/scouting.js": {
     ...scouting,
@@ -19,7 +22,7 @@ const stubs = {
   },
   "../services/season-player.js": await src("services/season-player.js"),
 };
-const { default: Overview, scoutFamilies } = await compile(
+const { default: Overview, PlayerScoutCompare, scoutFamilies } = await compile(
   "components/PlayerScoutOverview.jsx",
   new Proxy(stubs, {
     has: (own, name) => name in own || !name.startsWith("../i18n/"),
@@ -164,4 +167,31 @@ test("every role and family keeps its score, order, ties and eligible total", as
       }
     }
   }
+});
+
+test("the comparison opens on the closest peer without rebuilding role weights for every player", async (t) => {
+  const members = Array.from({ length: 80 }, (_, i) => ({
+    ...player(i, "M"),
+    name: "Player " + i,
+    teams: ["Team"],
+  }));
+  const cohorts = buildCohorts(members);
+  const target = members[7];
+  const best = roleAssessments(target, cohorts)[0];
+  const peers = members.filter((p) => p !== target).map((p) => ({
+    id: p.id,
+    value: roleAssessments(p, cohorts).find((item) => item.id === best.id).value,
+  })).filter((p) => p.value !== null);
+  const distance = (p) => Math.abs(p.value - best.value);
+  const first = peers.sort((a, b) => distance(a) - distance(b))[0];
+  const keys = scouting.ROLE_PROFILES.find((role) => role.id === best.id).keys;
+  const weights = t.mock.fn(keys.map.bind(keys));
+  Object.defineProperty(keys, "map", { value: weights, configurable: true });
+  t.after(() => delete keys.map);
+  const tab = await openPage(t).mount(PlayerScoutCompare, {
+    profile: target, cohorts, ready: true,
+  });
+  const links = tab.all(({ props }) => props.className === "ps-duel");
+  assert.deepEqual(links.map(({ props }) => props.href), [target.id + "," + first.id]);
+  assert.ok(weights.mock.callCount() <= 1, "role weights rebuilt " + weights.mock.callCount() + " times");
 });

@@ -232,24 +232,28 @@ const ratioDefinitions = {
     parts: ["passesAccurate", "passesAttempted"],
     numerator: "p.passes_accurate",
     denominator: "p.passes_attempted",
+    known: `${finiteSql("p.passes_accurate")} AND ${finiteSql("p.passes_attempted")}`,
     valid: `${finiteSql("p.passes_accurate")} AND ${finiteSql("p.passes_attempted")} AND p.passes_attempted>0`,
   },
   duelRate: {
     parts: ["duelsWon", "duelsLost"],
     numerator: "p.duels_won",
     denominator: "(p.duels_won+p.duels_lost)",
+    known: `${finiteSql("p.duels_won")} AND ${finiteSql("p.duels_lost")}`,
     valid: `${finiteSql("p.duels_won")} AND ${finiteSql("p.duels_lost")} AND p.duels_won+p.duels_lost>0`,
   },
 };
-const ratioProjectionFor = (keys) =>
+// `counted`: the matches its count and its minutes are of. A profile shows those with an attempt ("valid"). A selection's sums, which
+// a minimum of play reads and nothing shows, count every match that gives both numbers ("known"; measuredFigures).
+const ratioProjectionFor = (keys, counted = "valid") =>
   keys
     .flatMap((key) => {
       const ratio = ratioDefinitions[key];
       return [
         `sum(${ratio.numerator}) FILTER(WHERE ${ratio.valid}) AS "${key}_numerator"`,
         `sum(${ratio.denominator}) FILTER(WHERE ${ratio.valid}) AS "${key}_denominator"`,
-        `count(*) FILTER(WHERE ${ratio.valid})::int AS "${key}_count"`,
-        `sum(p.minutes) FILTER(WHERE ${ratio.valid}) AS "${key}_minutes"`,
+        `count(*) FILTER(WHERE ${ratio[counted]})::int AS "${key}_count"`,
+        `sum(p.minutes) FILTER(WHERE ${ratio[counted]}) AS "${key}_minutes"`,
       ];
     })
     .join(",\n");
@@ -353,9 +357,9 @@ export function appearanceWhere(filters, params, values, editions, alias = "a") 
 function measuredFigures({ minTotalMinutes, minutes, ranking, sort, basis, conditions, grade }) {
   if (!minTotalMinutes && minutes <= 1) return [];
   const order = ranking || sort, gap = ["clinical", "wasteful", "finishingDelta"].includes(order);
-  const read = [gap ? "finishing" : order, ...conditions.map(({ key }) => key), ...(grade === null ? [] : ["grade"])];
-  const rate = (key) => key === "grade" || (basis !== "total" && !["goals", "assists"].includes(key) && (key === "finishing" || PLAYER_COUNT_METRICS.includes(key)));
-  return [...new Set(read.flatMap((key) => ratioDefinitions[key]?.parts ?? (rate(key) ? [key] : [])))];
+  const read = new Set([gap ? "finishing" : order, ...conditions.map(({ key }) => key), ...(grade === null ? [] : ["grade"])]);
+  return [...read].filter((key) => key === "grade" || Object.hasOwn(ratioDefinitions, key)
+    || (basis !== "total" && !["goals", "assists"].includes(key) && (key === "finishing" || PLAYER_COUNT_METRICS.includes(key))));
 }
 /** The minutes behind a season's grade: a match of less than 20 minutes has none, so that each match without one counts for 20. */
 const gradedPlay = (minutes, matches, graded) => `${minutes}+20*(${matches}-${graded})`;
@@ -415,12 +419,11 @@ function playerSelection(filters, values, nameSort) {
         ? [filters.sort]
         : [])
     requiredMetrics.add(key);
-  const measured = measuredFigures(filters);
-  for (const key of measured) if (PLAYER_COUNT_METRICS.includes(key)) requiredMetrics.add(key);
   const earlyCounts = PLAYER_COUNT_METRICS.filter((key) => requiredMetrics.has(key));
   const earlyRatios = Object.keys(ratioDefinitions).filter((key) => requiredMetrics.has(key));
   const sourceMetrics = new Set(earlyCounts);
-  for (const key of earlyRatios.flatMap((ratio) => ratioDefinitions[ratio].parts)) sourceMetrics.add(key);
+  if (requiredMetrics.has("passAccuracy")) sourceMetrics.add("passesAccurate").add("passesAttempted");
+  if (requiredMetrics.has("duelRate")) sourceMetrics.add("duelsWon").add("duelsLost");
   const earlyProfile = [
     ...earlyCounts.flatMap((key) => ["sum", "count", "minutes"].map((suffix) => `a."${key}_${suffix}"`)),
     ...earlyRatios.flatMap((key) => ["numerator", "denominator", "count", "minutes"].map((suffix) => `a."${key}_${suffix}"`)),
@@ -428,7 +431,7 @@ function playerSelection(filters, values, nameSort) {
     ...(finishingRequired ? [...FINISHING.map((key) => `a."${key}"`), `${metricValue("finishingDelta")} AS "finishingDelta"`] : []),
   ].join(",\n");
   const averageMetrics = metricKeys.map((key) => `${metricValue(key)} AS "${key}"`).join(",\n");
-  const thresholds = ["true"];
+  const thresholds = ["true"], measured = measuredFigures(filters);
   if (filters.minutes) {
     const average = leastPlay("d.minutes", filters.minutes > 1 ? measured : [], (key) => `d."${key}_minutes"/nullif(d."${key}_count",0)`);
     thresholds.push(`${comparisonNumberSql(average)}>=${comparisonNumberSql(b(filters.minutes))}`);
@@ -543,7 +546,7 @@ export function playerReadQuery(filters, params, editions, { includePower = fals
   );
   const decimal = datedTotals(filters);
   const finishing = finishingProjectionFor("p", { decimal });
-  const earlyAggregates = [countProjectionFor(earlyCounts, decimal), ratioProjectionFor(earlyRatios), finishingRequired ? finishing : ""]
+  const earlyAggregates = [countProjectionFor(earlyCounts, decimal), ratioProjectionFor(earlyRatios, "known"), finishingRequired ? finishing : ""]
     .filter(Boolean)
     .join(",\n");
   const gradePlay = measuredFigures(filters).includes("grade");
@@ -660,12 +663,12 @@ const listRatios = (keys) =>
   keys.flatMap((key) => {
     const ratio = ratioDefinitions[key],
       on = (text) => text.replaceAll("p.", "f."),
-      valid = `f.minutes>0 AND ${on(ratio.valid)}`;
+      [known, valid] = [ratio.known, ratio.valid].map((condition) => `f.minutes>0 AND ${on(condition)}`);
     return [
       `sum(${on(ratio.numerator)}) FILTER(WHERE ${valid}) ${snake(key)}_numerator`,
       `sum(${on(ratio.denominator)}) FILTER(WHERE ${valid}) ${snake(key)}_denominator`,
-      `count(*) FILTER(WHERE ${valid})::int ${snake(key)}_count`,
-      `sum(f.minutes) FILTER(WHERE ${valid}) ${snake(key)}_minutes`,
+      `count(*) FILTER(WHERE ${known})::int ${snake(key)}_count`,
+      `sum(f.minutes) FILTER(WHERE ${known}) ${snake(key)}_minutes`,
     ];
   });
 // A date or a kick-off that is not known comes last.
@@ -1035,9 +1038,14 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // surviving players whenever minTotalMinutes, minutes, or teamIds narrows the candidate pool.
   // The season's rows count whole minutes and matches: against a whole number, they are compared as they are. A quotient of
   // two of them is never within a rounding of a whole number it does not reach.
-  // A figure's own minutes go in the same comparison as all of his: the planner expects as many players as without them.
+  // A figure's own minutes go in the same comparison as all of his: the planner expects as many players as without them. The season's rows
+  // keep the minutes of a percentage without the matches where he tried nothing: there, the least of its two numbers' is read.
   const earlyHaving = [], whole = (value) => !fromAppearances && Number.isInteger(value);
-  const play = (key) => `nullif(sum(r.${snake(key)}_minutes),0)`, games = (key) => `nullif(sum(r.${snake(key)}_count),0)`;
+  const known = (key, of) => {
+    const parts = !fromAppearances && ratioDefinitions[key]?.parts;
+    return `nullif(${parts ? `least(${parts.map((part) => `coalesce(sum(r.${snake(part)}_${of}),0)`).join(",")})` : `sum(r.${snake(key)}_${of})`},0)`;
+  };
+  const play = (key) => known(key, "minutes"), games = (key) => known(key, "count");
   if (filters.minTotalMinutes) {
     const minutes = leastPlay("sum(r.total_minutes)", measured, (key) => key === "grade" ? gradedPlay(play(key), "sum(r.matches)", "sum(r.grade_count)") : play(key));
     earlyHaving.push(

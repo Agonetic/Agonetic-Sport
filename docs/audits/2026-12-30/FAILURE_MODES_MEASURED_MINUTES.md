@@ -12,8 +12,9 @@ on one the source had followed for a single minute of his 1,470: six touches, 54
 
 - A percentage and the season's grade are rates on every basis. The finishing gap is one per 90 minutes and per match, « Efficaces » and
   « Maladroits » included.
-- A percentage has the minutes of its two numbers, passes completed and attempted, duels won and lost. Its own leave out the matches without a pass
-  or a duel: a player followed for all of his 904 minutes, with 149 duels, would leave at 900.
+- A percentage has the minutes of the matches that give its two numbers, passes completed and attempted, duels won and lost. Its own leave out the
+  matches without a pass or a duel: a player followed for all of his 904 minutes, with 149 duels, would leave at 900. One number without the other
+  gives no percentage: he stays, as one it was never measured for.
 - An appearance of less than 20 minutes is never graded. In total, each match without a grade counts for 20 minutes.
 - Totals, goals and assists keep every minute played.
 - A player the figure was never measured for stays, after the others: nothing false is shown of him.
@@ -47,7 +48,7 @@ the same plan before and after, no temporary block, and 102 to 151 ms before for
 
 - **MM1.** A player measured on fewer minutes than asked is ordered by the figure, per 90 minutes or per match, in either direction.
 - **MM2.** A percentage escapes the rule because the page is on totals: it has no total. Or a match without a pass or a duel counts as one nobody
-  measured, and a player followed everywhere leaves.
+  measured, and a player followed everywhere leaves. Or his attempted passes, known alone, count as a measure of his percentage.
 - **MM3.** A condition on a figure (« 50 touches or more ») is not the order: each one asks for its own minutes.
 - **MM4.** « Efficaces » and « Maladroits » read the gap on the matches that know both goals and xG, fewer than those of either.
 - **MM5.** The season's grade is of the matches of 20 minutes or more that were graded: a first place with 2 graded matches of 6. Or a player graded in

@@ -83,7 +83,9 @@ test("a minimum of minutes is asked of the minutes behind the figure a list is o
     ...repeat(2, () => appearance("one", undefined, undefined)),
     appearance("one", 1, 0.5, { minutes: 1, touches: 6, passesAccurate: 2, passesAttempted: 2 }),
     ...repeat(2, () => appearance("all", 1, 0.5, { touches: 40, passesAccurate: 30, passesAttempted: 40 })),
-    ...repeat(2, () => appearance("none", undefined, undefined, nothing)),
+    // His passes of one match, without those that arrived: no percentage.
+    appearance("none", undefined, undefined, { ...nothing, passesAttempted: 40 }),
+    appearance("none", undefined, undefined, nothing),
     // Followed for all of his 135 minutes, the last 45 of them without a pass or a duel.
     appearance("quiet", 1, 0.5, { touches: 20, passesAccurate: 5, passesAttempted: 10, duelsWon: 1, duelsLost: 1 }),
     appearance("quiet", 0, 0, { minutes: 45, touches: 1, passesAccurate: 0, passesAttempted: 0, duelsWon: 0, duelsLost: 0 }),

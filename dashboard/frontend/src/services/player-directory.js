@@ -79,17 +79,15 @@ const PERCENTAGES = {
 /**
  * Whether a player reaches a minimum of minutes, in a list ordered by `sort` (the API's rule, measuredFigures in players.mjs): a
  * rate is asked it of the minutes that gave it too, a percentage of those of its two numbers. Totals, goals and assists keep every
- * minute played.
+ * minute played. A player it was never measured for stays, after the others.
  */
 export function playedEnough(profile, minimum, sort, basis) {
   const key = sort?.key === "finishingDelta" ? "finishing" : sort?.key;
   const total = basis === "total" || key === "goals" || key === "assists";
   const figures = PERCENTAGES[key] || (total ? [] : [key]);
   const { minutes, stats } = profile;
-  return (
-    Math.min(minutes, ...figures.map((f) => stats[f]?.minutes || minutes)) >=
-    minimum
-  );
+  const measured = Math.min(...figures.map((f) => stats[f]?.minutes || 0));
+  return Math.min(minutes, measured || minutes) >= minimum;
 }
 
 export function searchPlayerAverages(rows, query) {

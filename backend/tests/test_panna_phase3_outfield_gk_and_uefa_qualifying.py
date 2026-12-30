@@ -32,6 +32,25 @@ def _write_parquet(directory: Path, name: str, data: dict) -> Path:
 class TestOutfieldGkAndUefaQualifyingPure(unittest.TestCase):
     """Pure unit/contract checks for FM-1D and FM-2B."""
 
+    def test_only_the_last_active_row_supplies_coverage(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "stats.parquet", {
+                "match_id": ["unknown", "a", "b", "a", "a"], "team_id": ["team"] * 5,
+                "player_id": ["first", "first", "first", "alias", "first"],
+                "minsPlayed": [10, 10, 30, 20, 0], "touches": [1, 1, 3, 2, None],
+                "successfulFinalThirdEntries": [1, 1, 3, None, None],
+                "progressiveCarries": [1, 1, 3, None, None],
+            })
+            for size in (1, 3, 5):
+                with self.subTest(batch_size=size), patch.object(ingest, "BATCH_SIZE", size):
+                    old, carries, entries = ingest._player_stat_plan(
+                        pq.ParquetFile(path), {"a": (1, 2026), "b": (2, 2026)}, {"team": 3}, {"first": 5, "alias": 5},
+                    )
+                    self.assertEqual([i for i, stale in enumerate(old) if stale], [0])
+                    self.assertEqual((carries, entries), ({2}, {2}))
+
     def test_fm1d_level_and_power_ignore_zero_goals_prevented_sentinel(self):
         # An outfield player mis-filed at pos=0 with polluted goals_prevented=0.0 must NOT be dropped as GK.
         rows = [
@@ -192,6 +211,78 @@ class TestOutfieldGkAndUefaQualifyingE2E(unittest.TestCase):
                 (m_pitch, t_home, p_pedri),
             )
         return m_pitch, t_home, (p_pedri, p_ferran, p_gk, p_subgk, p_emerg)
+
+    def test_repeated_player_has_one_contribution_to_the_team(self):
+        from unittest.mock import patch
+
+        mid, team, (_, ferran, *_) = self._seed_match_and_players()
+        self.conn.execute("DELETE FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s", (mid,))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"] * 2, "team_id": ["ot_barca"] * 2,
+                "player_id": ["op_ferran"] * 2, "player_name": ["Ferran Torres"] * 2,
+                "minsPlayed": [20, 20], "touches": [18, 30], "totalPass": [10, 20],
+                "successfulFinalThirdEntries": [1, 2],
+            })
+            for size in (2, 1):
+                with self.subTest(batch_size=size), self.conn.transaction(force_rollback=True), patch.object(ingest, "BATCH_SIZE", size):
+                    ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+                    self.assertEqual(self.conn.execute(
+                        """SELECT t.passes, a.passes, s.passes_into_final_third
+                           FROM core.player_match_stats s JOIN core.player_match_advanced a
+                           USING (season_id, match_id, team_id, player_id)
+                           JOIN core.team_match_stats t USING (season_id, match_id, team_id)
+                           WHERE s.season_id=2026 AND s.match_id=%s AND s.team_id=%s AND s.player_id=%s""",
+                        (mid, team, ferran)
+                    ).fetchall(), [(20, 20, 2)])
+
+    def test_match_coverage_survives_parquet_batch_boundaries(self):
+        from unittest.mock import patch
+
+        mid, _team, (_, ferran, keeper, *_) = self._seed_match_and_players()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"] * 2,
+                "team_id": ["ot_barca"] * 2,
+                "player_id": ["op_ferran", "op_gk"],
+                "player_name": ["Ferran Torres", "Joan Garcia"],
+                "minsPlayed": [20, 75], "touches": [18, 35], "totalPass": [12, 25],
+                "successfulFinalThirdEntries": [None, 2], "progressiveCarries": [None, 3],
+            })
+            for size in (1, 2):
+                with self.subTest(batch_size=size), self.conn.transaction(force_rollback=True), patch.object(ingest, "BATCH_SIZE", size):
+                    ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+                    self.assertEqual(self.conn.execute(
+                        """SELECT s.player_id, s.passes_into_final_third, a.progressive_carries
+                           FROM core.player_match_stats s JOIN core.player_match_advanced a
+                           USING (season_id, match_id, team_id, player_id)
+                           WHERE s.season_id=2026 AND s.match_id=%s ORDER BY s.player_id""", (mid,)
+                    ).fetchall(), [(ferran, 0, 0), (keeper, 2, 3)])
+
+    def test_concession_of_a_substitute_keeper_without_touches_survives_repair(self):
+        from vega.panna.repair_outfield_and_uefa import repair_outfield_keeper_pollution
+
+        mid, _team, (*_, keeper) = self._seed_match_and_players()
+        self.conn.execute("DELETE FROM core.lineup_players WHERE season_id=2026 AND match_id=%s AND player_id=%s",
+                          (mid, keeper))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_parquet(Path(tmp), "opta_player_stats.parquet", {
+                "match_id": ["om_barca_atleti"], "team_id": ["ot_barca"],
+                "player_id": ["op_emerg"], "player_name": ["Olivier Giroud"],
+                "position": ["Substitute"], "sub_position": ["Goalkeeper"],
+                "minsPlayed": [15], "touches": [None], "goalsConceded": [1],
+            })
+            ingest.load_player_stats(self.conn, path, {}, {"ESP"})
+
+        def stats():
+            return self.conn.execute(
+                """SELECT position_id, minutes_played, goals_conceded FROM core.player_match_stats
+                   WHERE season_id=2026 AND match_id=%s AND player_id=%s""", (mid, keeper)
+            ).fetchone()
+
+        self.assertEqual(stats(), (0, 15, 1))
+        repair_outfield_keeper_pollution(self.conn, apply=True, chunk_matches=2)
+        self.assertEqual(stats(), (0, 15, 1))
 
     def test_fm1b_1c_load_player_stats_and_xmetrics_never_pollute_outfielders(self):
         m_pitch, _t_home, (p_pedri, p_ferran, p_gk, p_subgk, p_emerg) = self._seed_match_and_players()

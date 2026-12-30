@@ -196,6 +196,40 @@ class OwnGoalsTest(OptaFilesCase):
         self.sync(events=events, shots=shots)
         self.assertEqual(([m for _t, m, _p, _w in self.events(mid)], self.goals(mid)[-1]), (order, (106, H, "a1", True)))
 
+    def test_repair_credits_explicit_own_goals_the_same_way_as_import(self):
+        from vega.panna.ingest import repair_opta_events
+
+        against = self.match("against", score=(0, 1))
+        credited = self.match("credited", score=(1, 0), days=11)
+        rows = [(key, "own_goal", 30, 0, H, "h1", None) for key in ("against", "credited")]
+        self.sync(events=rows)
+        path = self.dir / "run1/opta_events.parquet"
+        want = ([(30, A, "h1", True)], [(30, H, "h1", True)])
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        initial = self.state(against, credited)
+        self.assertEqual(repair_opta_events(self.db, path, dry_run=True)["matches_needing_repair"], 0)
+        self.assertEqual(self.state(against, credited), initial)
+        done = repair_opta_events(self.db, path)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        self.assertEqual((done["matches_repaired"], self.state(against, credited)), (0, initial))
+        self.db.execute("UPDATE core.match_events SET team_id=%s WHERE season_id=2026 AND match_id=%s",
+                        (self.team[H], against))
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 1)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 0)
+
+        self.sync(events=rows)
+        self.assertEqual((self.goals(against), self.goals(credited)), want)
+
+    def test_awarded_score_is_not_evidence_for_reversing_a_goal(self):
+        from vega.panna.ingest import repair_opta_events
+
+        mid = self.match("awarded", score=(0, 1), status="awarded")
+        self.sync(events=[("awarded", "own_goal", 30, 0, H, "h1", None)])
+        self.assertEqual(self.goals(mid), [(30, H, "h1", True)])
+        path = self.dir / "run1/opta_events.parquet"
+        self.assertEqual(repair_opta_events(self.db, path)["matches_repaired"], 0)
+
     def test_every_other_writer_keeps_the_credit(self):
         """PN-146: the comparison with the file, the replay of a match's facts, the repair of the halves."""
         from vega.panna.halves import repair_opta_halves

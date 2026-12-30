@@ -1,5 +1,6 @@
 """Streaming Parquet -> PostgreSQL COPY loaders for PannaData blocs A, B, C, and D."""
 
+from array import array
 from collections import Counter, defaultdict
 from datetime import timedelta
 from functools import wraps
@@ -39,7 +40,7 @@ from .catalog import (
     safe_str,
 )
 from .extra_time import settle_extra_time
-from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
+from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, facts_of, order_halves
 from .shot_evidence import shot_outcome as _map_shot_outcome
 from .reconcile import (
     _in_transaction,
@@ -83,7 +84,9 @@ def _only_matches(batch, wanted):
     """The rows of `batch` whose match `wanted(key)` accepts, in their order. The consolidated files hold every match since
     2021 (9.7 million rows, 293 columns at most): a row must be known to be of use before it becomes Python objects."""
     keys = _match_column(batch)
-    kept = [key for key in _match_keys(batch) if wanted(safe_str(key))]
+    kept = [key for key in pc.unique(keys).to_pylist() if wanted(safe_str(key))]
+    if not kept:
+        return batch.slice(0, 0)
     return batch.filter(pc.is_in(keys, value_set=pa.array(kept, type=keys.type)))
 
 
@@ -1377,13 +1380,42 @@ def _opt_str(v) -> tuple[int, str]:
     return (0, "") if v is None else (1, str(v))
 
 
-def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int, sort_key) -> list[tuple]:
+def _opta_event(cols: dict, i: int, team_map: dict, player_map: dict) -> tuple | None:
+    kind, own, penalty = _map_event_type(safe_str(cols["event_type"][i]))
+    if not kind:
+        return None
+    minute = safe_smallint(cols["minute"][i])
+    second = safe_smallint(cols["second"][i]) or 0
+    event_id = safe_str(cols["event_id"][i]) if "event_id" in cols else None
+    team = team_map.get(safe_str(cols["team_id"][i]) or "")
+    # The related player is the substitute coming on, never the player who assisted a goal.
+    if kind == "substitution":
+        player = player_map.get(safe_str(cols["player_off_id"][i]) or "") if "player_off_id" in cols else None
+        related = player_map.get(safe_str(cols["player_on_id"][i]) or "") if "player_on_id" in cols else None
+    else:
+        player = player_map.get(safe_str(cols["player_id"][i]) or "")
+        related = None
+    return (minute if minute is not None else -1, second, team, kind, minute, None, player, related, own, penalty, event_id)
+
+
+def _ev_sort_key(x: tuple) -> tuple:
+    return (
+        x[0], x[1], _opt_str(x[3]), _opt_str(x[10]),
+        _opt_num(x[2]), _opt_num(x[4]), _opt_str(x[5]),
+        _opt_num(x[6]), _opt_num(x[7]), bool(x[8]), bool(x[9]),
+    )
+
+def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tuple]:
     """The event rows of a match in the order of play, with the half stored for them, else the one that is certain (PN-126,
     PN-134), and their proven own goals credited (PN-144)."""
     told = kept.events(vmid, [Row(r[3], r[4], r[1], r[2], r[6], own=r[8]) for r in evs])
     # In the file's order: a side credited must not move two goals of one second.
-    order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), sort_key((*t[0][:5], t[1][0], *t[0][6:]))))
-    return [(*r[:2], team, *r[3:5], half, *r[6:8], own, *r[9:]) for r, (half, team, own) in order]
+    order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), _ev_sort_key((*t[0][:5], t[1][0], *t[0][6:]))))
+    ordered = [(*r[:2], team, *r[3:5], half, *r[6:8], own, *r[9:]) for r, (half, team, own) in order]
+    facts = kept.facts.get(vmid)
+    if facts is None:
+        return ordered
+    return normalize_opta_own_goal_teams(ordered, facts.home, facts.away, *facts.final)
 
 
 @_again_after_deadlock
@@ -1409,37 +1441,14 @@ def load_events(
         batch = _only_matches(batch, match_map.__contains__)
         cols = batch.to_pydict()
         n = batch.num_rows
-        has_ev_id = "event_id" in cols
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
             vmid, sid = match_map[omid]
-            ev_type, is_og, is_pen = _map_event_type(safe_str(cols["event_type"][i]))
-            if not ev_type:
-                continue
-            ev_id = safe_str(cols["event_id"][i]) if has_ev_id else None
-            minute = safe_smallint(cols["minute"][i])
-            second = safe_smallint(cols["second"][i]) or 0
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
-            if ev_type == "substitution":
-                # PN-94: Canonical Agonetic match_events contract (normalize.py / match-families.mjs / PlayerMatchSections.jsx):
-                # player_id = player going OFF (player_off_id), related_player_id = player coming ON (player_on_id).
-                pid = player_map.get(safe_str(cols["player_off_id"][i]) or "") if "player_off_id" in cols else None
-                rel = player_map.get(safe_str(cols["player_on_id"][i]) or "") if "player_on_id" in cols else None
-            else:
-                pid = player_map.get(safe_str(cols["player_id"][i]) or "")
-                # PN-94: Do not store assist_player_id in related_player_id (eventsBody renders related_id as sub_in_player).
-                rel = None
-            row_tup = (minute if minute is not None else -1, second, vtid, ev_type, minute, None, pid, rel, is_og, is_pen, ev_id)
-            by_match[(sid, vmid, omid)].append(row_tup)
+            event = _opta_event(cols, i, team_map, player_map)
+            if event is not None:
+                by_match[(sid, vmid, omid)].append(event)
 
     selected_entries = list(by_match.items())
-
-    def _ev_sort_key(x: tuple) -> tuple:
-        return (
-            x[0], x[1], _opt_str(x[3]), _opt_str(x[10]),
-            _opt_num(x[2]), _opt_num(x[4]), _opt_str(x[5]),
-            _opt_num(x[6]), _opt_num(x[7]), bool(x[8]), bool(x[9]),
-        )
 
     written = 0
     for chunk_start in range(0, len(selected_entries), 1000):
@@ -1447,38 +1456,15 @@ def load_events(
         rows = []
         touched = set()
         with conn.transaction():
-            chunk_mids = sorted({vmid for (_s, vmid, _o), _evs in chunk})
-            match_scores: dict[int, tuple[int | None, int | None, int | None, int | None]] = {}
-            if chunk_mids:
-                for mid_r, h_id, a_id, h_sc, a_sc in conn.execute(
-                    "SELECT id, home_team_id, away_team_id, home_score, away_score FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
-                    (chunk_mids,),
-                ).fetchall():
-                    match_scores[int(mid_r)] = (h_id, a_id, h_sc, a_sc)
-
-            live_cur_pairs = {
-                (r[0], int(r[1]))
-                for r in conn.execute(
-                    """SELECT u.omid, u.vmid
-                       FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                       WHERE EXISTS (
-                         SELECT 1 FROM core.provider_ids pi
-                         WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                           AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                       )""",
-                    ([o for (_s, _m, o), _evs in chunk], [m for (_s, m, _o), _evs in chunk]),
-                ).fetchall()
-            }
-
+            live_cur_pairs = _lock_and_verify_current_opta_matches(
+                conn, {(omid, vmid) for (_sid, vmid, omid), _events in chunk},
+            )
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _evs in chunk if (o, m) in live_cur_pairs], "match_events")
             for (sid, vmid, omid), evs in chunk:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
-                evs = _with_kept_halves(evs, kept, vmid, _ev_sort_key)
+                evs = _with_kept_halves(evs, kept, vmid)
                 touched.add((vmid, sid))
-                ms = match_scores.get(vmid)
-                if ms is not None:
-                    evs = normalize_opta_own_goal_teams(evs, *ms)
                 for seq, (_, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _ev_id) in enumerate(evs, start=1):
                     if seq > 32767:
                         break
@@ -1965,24 +1951,9 @@ def load_shot_events(
         def _write_shots_chunk(chunk_=chunk):
             rows = []
             touched = set()
-            chunk_mids = sorted({vmid for (_s, vmid, _o), _sh in chunk_})
-            if chunk_mids:
-                conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (chunk_mids,))
-
-            live_cur_pairs = {
-                (r[0], int(r[1]))
-                for r in conn.execute(
-                    """SELECT u.omid, u.vmid
-                       FROM unnest(%s::text[], %s::integer[]) AS u(omid, vmid)
-                       WHERE EXISTS (
-                         SELECT 1 FROM core.provider_ids pi
-                         WHERE pi.entity_type = 'match' AND pi.provider = 'opta'
-                           AND pi.provider_key = u.omid AND pi.entity_id = u.vmid AND pi.is_current
-                       )""",
-                    ([o for (_s, _m, o), _sh in chunk_], [m for (_s, m, _o), _sh in chunk_]),
-                ).fetchall()
-            }
-
+            live_cur_pairs = _lock_and_verify_current_opta_matches(
+                conn, {(omid, vmid) for (_sid, vmid, omid), _shots in chunk_},
+            )
             incoming = {
                 m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal",
                                     outcome=s[14], x=s[7], y=s[8])) for s in shots]
@@ -2763,6 +2734,66 @@ def _protect_pending_minutes(conn, match_map, pmap):
     return {key: pair for key, pair in match_map.items() if pair[0] not in protected}
 
 
+def _player_stat_plan(pf, match_map, team_map, pmap):
+    """Select the final appearance per player before computing coverage or any team total.
+
+    Both scans use the same match filter. Offsets count those rows, regardless of record batch boundaries.
+    Only the narrow first pass needs a row index. Release it before reading the full stats columns.
+    """
+    fields = ("match_id", "team_id", "player_id", "minsPlayed", "touches", "progressiveCarries", "successfulFinalThirdEntries")
+    columns = [field for field in fields if field in pf.schema_arrow.names]
+    superseded = bytearray(pf.metadata.num_rows)
+    carries, entries = set(), set()
+    if "team_id" not in columns or "player_id" not in columns:
+        return superseded, carries, entries
+
+    # A match has only a few dozen players. Keep references to the mapped IDs and compact
+    # row offsets, not a tuple and a dictionary entry for each of millions of appearances.
+    last = defaultdict(lambda: ([], array("I")))
+    has_carry, has_entry = bytearray(len(superseded)), bytearray(len(superseded))
+    start = 0
+    for batch in pf.iter_batches(batch_size=BATCH_SIZE, columns=columns):
+        batch = _only_matches(batch, match_map.__contains__)
+        if not batch.num_rows:
+            continue
+        data = batch.to_pydict()
+        for i in range(batch.num_rows):
+            if not team_map.get(safe_str(data["team_id"][i]) or ""):
+                continue
+            player = safe_str(data["player_id"][i])
+            if not player:
+                continue
+            mid, _ = match_map[safe_str(data["match_id"][i])]
+            prog = "progressiveCarries" in data and (safe_smallint(data["progressiveCarries"][i]) or 0) > 0
+            third = "successfulFinalThirdEntries" in data and (safe_smallint(data["successfulFinalThirdEntries"][i]) or 0) > 0
+            pid = pmap.get(player)
+            minutes = safe_smallint(data["minsPlayed"][i]) if "minsPlayed" in data else None
+            if not pid or ((minutes or 0) <= 0 and ("touches" not in data or safe_smallint(data["touches"][i]) is None)):
+                # Evidence of coverage does not require the player to have a public identity.
+                if prog:
+                    carries.add(mid)
+                if third:
+                    entries.add(mid)
+                continue
+            players, offsets = last[mid]
+            offset = start + i
+            has_carry[offset], has_entry[offset] = prog, third
+            if pid in players:
+                slot = players.index(pid)
+                superseded[offsets[slot]] = 1
+                offsets[slot] = offset
+            else:
+                players.append(pid)
+                offsets.append(offset)
+        start += batch.num_rows
+    for mid, (_, offsets) in last.items():
+        if any(has_carry[i] for i in offsets):
+            carries.add(mid)
+        if any(has_entry[i] for i in offsets):
+            entries.add(mid)
+    return superseded, carries, entries
+
+
 def load_player_stats(
     conn,
     path: Path,
@@ -2838,17 +2869,19 @@ def load_player_stats(
     team_agg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
     team_formations: dict[tuple[int, int, int], str] = {}
 
+    superseded, match_has_prog_carries, match_has_f3_entries = _player_stat_plan(pf, match_map, team_map, pmap)
+    offset = 0
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
-        n = batch.num_rows
-        total_rows += n
-        if skip_mids:
-            raw_mids = _match_keys(batch)
-            if not any((omid := safe_str(m)) and omid in match_map for m in raw_mids):
-                continue
+        total_rows += batch.num_rows
         batch = _only_matches(batch, match_map.__contains__)
+        if not batch.num_rows:
+            continue
         cols, n = batch.to_pydict(), batch.num_rows
+        first, offset = offset, offset + n
         eligible_idx = []
         for i in range(n):
+            if superseded[first + i]:
+                continue
             omid = safe_str(cols["match_id"][i])
             vmid, sid = match_map[omid]
             vtid = team_map.get(safe_str(cols["team_id"][i]) or "") if "team_id" in cols else None
@@ -2885,17 +2918,6 @@ def load_player_stats(
             batch_team_agg: dict[tuple[int, int, int], dict[str, int]] = {}
             batch_team_agg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
             batch_team_formations: dict[tuple[int, int, int], str] = {}
-
-            # PC-3 (GH #401): Track per-match support for progressiveCarries and successfulFinalThirdEntries
-            # in this batch so measured Opta appearances with 0 store 0 rather than NULL (while unsupported
-            # matches stay NULL, preserving PN-38!).
-            match_has_prog_carries: set[int] = set()
-            match_has_f3_entries: set[int] = set()
-            for i_chk, _om_chk, vm_chk, _s_chk, _t_chk, _p_chk in elig:
-                if "progressiveCarries" in cols_ and (safe_smallint(cols_["progressiveCarries"][i_chk]) or 0) > 0:
-                    match_has_prog_carries.add(vm_chk)
-                if "successfulFinalThirdEntries" in cols_ and (safe_smallint(cols_["successfulFinalThirdEntries"][i_chk]) or 0) > 0:
-                    match_has_f3_entries.add(vm_chk)
 
             for i, omid, vmid, sid, vtid, opid in elig:
                 if (omid, vmid) not in live_pairs:
@@ -5400,13 +5422,6 @@ def repair_opta_events(
             "player_id", "player_off_id", "player_on_id",
         ] + (["event_id"] if has_ev_id else [])
 
-        def _ev_sort_key(x: tuple) -> tuple:
-            return (
-                x[0], x[1], _opt_str(x[3]), _opt_str(x[10]),
-                _opt_num(x[2]), _opt_num(x[4]), _opt_str(x[5]),
-                _opt_num(x[6]), _opt_num(x[7]), bool(x[8]), bool(x[9]),
-            )
-
         # Bound peak RAM on 4 GiB Fargate by partitioning large backfills into waves of <= 30,000 matches
         # ordered by (season_id, match_id) so each 500-match chunk also prunes core.match_events partitions!
         ordered_omids = sorted(opta_matches.keys(), key=lambda k: (opta_matches[k][1], opta_matches[k][0], k))
@@ -5424,22 +5439,9 @@ def repair_opta_events(
                     if not omid or omid not in wave_map:
                         continue
                     vmid, sid, ed_id = wave_map[omid]
-                    ev_type, is_og, is_pen = _map_event_type(safe_str(cols["event_type"][i]))
-                    if not ev_type:
-                        continue
-                    ev_id = safe_str(cols["event_id"][i]) if has_ev_id else None
-                    minute = safe_smallint(cols["minute"][i])
-                    second = safe_smallint(cols["second"][i]) or 0
-                    vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
-                    if ev_type == "substitution":
-                        pid = player_map.get(safe_str(cols["player_off_id"][i]) or "")
-                        rel = player_map.get(safe_str(cols["player_on_id"][i]) or "")
-                    else:
-                        pid = player_map.get(safe_str(cols["player_id"][i]) or "")
-                        rel = None
-                    by_match[(sid, vmid, omid, ed_id)].append(
-                        (minute if minute is not None else -1, second, vtid, ev_type, minute, None, pid, rel, is_og, is_pen, ev_id)
-                    )
+                    event = _opta_event(cols, i, team_map, player_map)
+                    if event is not None:
+                        by_match[(sid, vmid, omid, ed_id)].append(event)
 
             wave_keys = sorted(by_match.keys(), key=lambda k: (k[0], k[1], k[2]))
             summary["matches_scanned"] += len(wave_keys)
@@ -5466,7 +5468,7 @@ def repair_opta_events(
                 for key in chunk_keys:
                     sid, vmid, omid, ed_id = key
                     raw_evs = by_match.pop(key)
-                    evs_sorted = _with_kept_halves(raw_evs, kept, vmid, _ev_sort_key)[:32767]
+                    evs_sorted = _with_kept_halves(raw_evs, kept, vmid)[:32767]
                     want_sig = [
                         (vtid, ev_type, minute, period, pid, rel, bool(is_og), bool(is_pen))
                         for _, _, vtid, ev_type, minute, period, pid, rel, is_og, is_pen, _eid in evs_sorted
@@ -5492,7 +5494,9 @@ def repair_opta_events(
                     rows_to_ins = []
                     repaired_sm: list[tuple[int, int]] = []
                     ver_pairs: set[tuple[str, int]] = set()
-                    conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (lock_mids,))
+                    current = facts_of(conn, lock_mids, lock=True)
+                    if any(current.get(mid) != kept.facts.get(mid) for mid in lock_mids):
+                        raise ValueError("Match facts changed during event repair. Recompute the repair from current scores.")
                     live_ok = {
                         (str(r[0]), int(r[1]))
                         for r in conn.execute(

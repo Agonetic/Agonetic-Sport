@@ -1590,7 +1590,6 @@ LEGACY_WORKER_SQL_ALLOWLIST: dict[str, dict[str, tuple[str, ...]]] = {
         "W5": ("ad25a90b61e2179d",),  # load_unverified_reep_opta_players
     },
     "backend/vega/panna/repair_outfield_and_uefa.py": {
-        "W3": ("45bfcdd7e976d4aa",),  # _OUTFIELD_POLLUTED_PREDICATE
         "W5": (
             "d9902c96727c5e25", "3ee7f9a855b34ea4",  # repair_outfield_keeper_pollution
             "4ab2c3a20dc2fa9a",  # repair_outfield_keeper_pollution._apply_chunk

@@ -180,3 +180,41 @@ class ReviewedOwnGoals(unittest.TestCase):
                     self.assertEqual(self.state(), before)
                     self.assertEqual(self.x("SELECT count(*) FROM core.match_events WHERE match_id=%s AND is_own_goal",
                                             (mid,)).fetchone()[0], 1)
+
+    def test_a_new_dispute_between_planning_and_repair_blocks_the_credit(self):
+        from unittest.mock import patch
+        import psycopg
+        from vega.panna import ingest
+
+        self.seed(AUSTRIA)
+        path = self.file(AUSTRIA, AUSTRIA["goals"])
+        before = self.state()
+        original = ingest.facts_of
+        contested = []
+
+        def intercept(conn, mids, *, lock=False):
+            if lock and not contested:
+                with psycopg.connect(DSN, autocommit=True) as reviewer:
+                    reviewer.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason)
+                                        VALUES('player','opta',%s,'disputed','conflict')""", (BAUMGARTNER,))
+                contested.append(BAUMGARTNER)
+            return original(conn, mids, lock=lock)
+
+        with patch.object(ingest, "facts_of", intercept):
+            repair = ingest.repair_opta_events(self.db, path)
+        self.assertEqual(contested, [BAUMGARTNER])
+        self.assertEqual(repair["matches_repaired"], 0)
+        self.assertEqual(self.state(), before)
+
+    def test_a_different_existing_own_goal_is_not_rewritten_by_a_fresh_file(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        self.seed(AUSTRIA)
+        path = self.file(AUSTRIA, AUSTRIA["goals"])
+        self.x("""UPDATE core.match_events SET team_id=%s,is_own_goal=true WHERE minute=112""",
+               (self.ids[AUSTRIA["clubs"][0]],))
+        for reader in (load_events, repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                before = self.state()
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)

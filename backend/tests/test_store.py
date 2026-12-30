@@ -250,6 +250,23 @@ class StoreTest(unittest.TestCase):
                                              FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                          (1, 1, None, None))
 
+    def test_active_but_disputed_keys_cannot_vouch_for_a_reversed_shootout(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-01-10", (0, 0), key="m_001010")
+        incoming = self._away_first("m_001010", "2026-01-10", (0, 0), score_penalty_home=4, score_penalty_away=2)
+        x = self.db.execute
+        for kind, key, status in (("team", self.b["id"], "pending"), ("team", self.a["id"], "ignored"),
+                                  ("match", "m_001010", "pending")):
+            with self.subTest(key=key), self.db.transaction(force_rollback=True):
+                x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                     VALUES (%s,'pitchapi',%s,'disputed','prior review',%s)""", (kind, key, status))
+                x("SET LOCAL ROLE vega_collect")
+                self.store.save_matches(self.normalize("summary", incoming), self.edition)
+                self.assertEqual(x("SELECT home_penalty_score,away_penalty_score FROM core.matches WHERE id=%s",
+                                   (mid,)).fetchone(), (None, None))
+                self.assertEqual(x("SELECT status,reason FROM ops.identity_review WHERE provider_key=%s",
+                                   (key,)).fetchone(), (status, "prior review"))
+
     def test_pitchapi_names_follow_current_unmerged_keys_only(self):
         x = self.db.execute
         entity = self.store.entity

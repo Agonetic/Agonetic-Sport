@@ -131,6 +131,8 @@ RETRY_DAILY_AFTER = timedelta(hours=1)
 SIDE_DAILY_EVERY = 300
 SIDE_IDLE_MAX = 600
 CALC_EVERY = 15
+# The rows of the players' lists are read this often, so that the base keeps them in memory (list_rows.py).
+LIST_ROWS_EVERY = 300
 # Seasons ranked again a pass because their ranking is of an older method or their level is to compute (Worker.daily).
 STALE_RANKINGS = 20
 SIDE_MEDIA_EVERY = 300
@@ -1137,6 +1139,16 @@ class Worker:
         except Exception as error:
             emit_metric("match_pages", (time.monotonic() - started) * 1000, outcome="error")
             print(f"match pages error={getattr(error, 'code', None) or error_code(error)}", flush=True)
+
+    def list_rows(self):
+        """The rows every player list reads, kept in the base's memory (list_rows.py). In the calculator's process: the
+        collection never waits for it."""
+        try:
+            from . import list_rows
+
+            list_rows.read(self.calc_conn)
+        except Exception as error:
+            print(f"list rows error={error_code(error)}", flush=True)
 
     def lineup_forecasts(self, *, calc_conn=None):
         """The forecast of the matches about to start, read again with their two confirmed
@@ -2852,7 +2864,7 @@ def media_loop(worker, *, stop, media_every=SIDE_MEDIA_EVERY, sleep=time.sleep, 
 def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.monotonic):
     """Dedicated lightweight aggregate & cohort calculator process (#159, PERF-WRK-3/4)."""
     last_calc = float("-inf")
-    last_ideas = float("-inf")
+    last_ideas = last_rows = float("-inf")
     try:
         while not stop():
             if worker.calc_conn.closed:
@@ -2865,6 +2877,9 @@ def calc_loop(worker, *, stop, every=CALC_EVERY, sleep=time.sleep, clock=time.mo
             if tick - last_ideas >= 300 and hasattr(worker, "signing_ideas"):
                 worker.signing_ideas()
                 last_ideas = tick
+            if tick - last_rows >= LIST_ROWS_EVERY and hasattr(worker, "list_rows"):
+                worker.list_rows()
+                last_rows = clock()
             if tick - last_calc >= every:
                 done = worker.calculate(defer_rollups=True, clock=clock)
                 last_calc = clock()

@@ -402,3 +402,10 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Measured by running this code on the site's own public figures, with and without the change (11 friendlies graded in 2025/2026, 4 in 2026/2027). The replay follows the published individual part at 0.94, so the places are close, not exact. The first ten of both seasons do not move. 2025/2026: Salah 64th to about 55th, Quintero 84th to 77th, Mané 107th to 138th, Amad Diallo 202nd to 251st. 2026/2027: Cavan Sullivan 62nd to about 156th, the only one of the first 100 with a friendly.
 - Deployed that night at 01:08 (Paris); the six years were ranked again from 02:39 to 02:55. The places came as measured. 2025/2026: the first hundred are all within three places of the estimate, Salah 56th, Quintero 77th, Mané 136th, Amad Diallo 258th. 2026/2027: Cavan Sullivan 145th.
 - Missed before the Deploy: the players' ranking compares the day's race with the one saved on 14 December only under the same version. v3.1 therefore hid the choice of date and the places and points gained since. None of the thirty saved players had played a friendly, so their rows hold and the file now carries v3.1. A test stops a later version from hiding them unnoticed.
+
+# The players' lists no longer wait for the disk (30 December 2026, `claude/warm-lists`)
+
+- After a quiet hour the first list of players took 1 to 3 s, the next ones 0.2 to 1.5: the base had to fetch the season from its disk again. Its worker now reads those rows every five minutes, for the two latest seasons. Same answers, no copy, no older figure shown.
+- « S'il signe là » needed nothing more: its example takes 0.25 s since the short list kept on 29 December, 2.8 s before.
+- Left out: longer copies of a list (older figures, and the « rechargez la première page » error lasts as long as the copy), and rewriting the big groups' reads (less than half of their time).
+- To put online: a Deploy of the worker, which stops the live scores for some minutes. Not during matches.

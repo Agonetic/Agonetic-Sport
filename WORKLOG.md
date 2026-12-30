@@ -33,6 +33,14 @@
 
 ---
 
+# The points expected in Fantasy where some matches have no xG (30 December 2026, `claude/fantasy-attendu-20261230`)
+
+- The season's xG and xA were divided by every match played, cups without either included. In UEFA Champions League Fantasy, 2.7 points were expected of Dembélé instead of 3.5: « running hot » when he was « due a haul ».
+- A match without an xG now counts as the mean of those that have one and, while they are few, as what the player did himself (ten matches' worth). Measured on 22,386 player seasons (2023/24 to 2025/26), hiding the xG or the xA of some matches in 30 trials: the mix came closest in all 30, from eight to twelve matches alike. The mean alone, tried first, is further off than the old figure in 20 trials of 24 for the players with three measured matches or fewer.
+- Where a whole championship has no xG (Allsvenskan), what he did is what was expected, and nothing is said of his luck. The sums on show (« xG + xA ») do not change; they read « — » where nobody measured.
+- Left: in the real points as in the expected ones, the duels and shots of a match without statistics count as none.
+- Site only, no Deploy.
+
 # The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
 
 - Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.

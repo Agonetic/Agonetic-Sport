@@ -225,6 +225,31 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(x("SELECT home_penalty_score,away_penalty_score,status::text FROM core.matches WHERE id=%s",
                            (mid,)).fetchone(), (3, 4, "finished"))
 
+    def test_repeated_calendar_key_cannot_bypass_a_conflict_by_reporting_the_other_leg(self):
+        fixture = self._opta_calendar()
+        fixture("2026-01-03", (1, 2), reverse=True)
+        second = fixture("2026-01-10", (2, 1))
+        earlier = self._away_first("m_001010", "2026-01-03", (1, 2))
+        later = self._away_first("m_001010", "2026-01-10", (1, 2))
+        for rows in ([earlier, later], [later, earlier], [earlier]):
+            batch = self.normalize("league_matches", {"matches": rows})
+            self.assertEqual(self.store.save_matches(batch, self.edition, family="league_matches"), [None] * len(rows))
+        x = self.db.execute
+        self.assertEqual(x("SELECT candidate_entity_ids FROM ops.identity_review WHERE provider_key='m_001010'").fetchall(),
+                         [([second],)])
+        self.assertFalse(x("SELECT 1 FROM core.provider_ids WHERE provider_key='m_001010'").fetchone())
+
+    def test_a_reversed_extra_time_score_cannot_contradict_its_own_final_result(self):
+        fixture = self._opta_calendar()
+        mid = fixture("2026-01-10", (1, 1), key="m_001010")
+        incoming = self._away_first("m_001010", "2026-01-10", (3, 2))
+        batch = self.normalize("summary", incoming)
+        batch.rows["core.matches"][0].update(home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=3)
+        self.store.save_matches(batch, self.edition)
+        self.assertEqual(self.db.execute("""SELECT home_score,away_score,home_score_et,away_score_et
+                                             FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
+                         (1, 1, None, None))
+
     def test_pitchapi_names_follow_current_unmerged_keys_only(self):
         x = self.db.execute
         entity = self.store.entity

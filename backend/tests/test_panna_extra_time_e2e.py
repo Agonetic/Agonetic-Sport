@@ -167,12 +167,12 @@ class ReconciledResults(CupFilesCase):
         self.assertEqual(self.state(mid), after)
 
     def test_an_award_survives_an_older_fixture(self):
-        mid = self.match("played", score=(1, 1))
+        mid = self.match("played", score=(1, 1), attendance=501)
         self.reconcile(self.fixture("played", status="Awarded", score=(0, 3)))
         before = self.state(mid)
-        self.reconcile(self.fixture("played", status="Fixture", score=(None, None), days=11))
-        self.assertEqual(self.db.execute("SELECT status, home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(),
-                         ("awarded", 0, 3))
+        self.reconcile(self.fixture("played", status="Fixture", score=(None, None), days=11) | {"attendance": 15})
+        self.assertEqual(self.db.execute("SELECT status, home_score, away_score, attendance FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("awarded", 0, 3, 501))
         self.assertEqual(self.state(mid), before)
 
     def test_dual_source_correction_drops_obsolete_kicks_and_periods(self):

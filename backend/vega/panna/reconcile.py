@@ -2964,10 +2964,11 @@ def reconcile_matches(
             #    an already-finished (or in_play) match back to an earlier status, nor steal source/provenance!
             # 2. Never claim summary authority on unplayed/in_play PitchAPI-linked matches; Opta takes
             #    historical summary authority ONLY once the match is finished (or Opta-only).
-            is_lifecycle_rewind = (
-                (cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"))
-                or (cur[0] == "in_play" and status in ("not_started", "postponed", "suspended"))
-            )
+            # Keep the link for detail imports, but a preliminary report has no authority
+            # over the actual venue, attendance, referee or final result.
+            if cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"):
+                continue
+            is_lifecycle_rewind = cur[0] == "in_play" and status in ("not_started", "postponed", "suspended")
             eff_status = cur[0] if is_lifecycle_rewind else status
             preserve_source = is_lifecycle_rewind or (
                 vega_mid in pitch_mids

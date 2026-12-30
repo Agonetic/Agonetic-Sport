@@ -356,7 +356,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | K1 | The payment page sells something else than the site: price, trial, terms, no box to tick. | Price by lookup key, 7 days for Plus only, the terms of the buyer's region in their language, consent required. |
 | K2 | Events arrive twice, late or out of order. | Each one reads the subscription at Stripe again: the last state wins. |
 | K3 | Somebody else than Stripe sends an event. | `400`, nothing written: signature of the raw body, 5 minutes of tolerance. |
-| K4 | A second subscription: the base missed the first, a page is paid while another is asked for, two are asked for at the same moment. | The open pages are closed, then Stripe is asked too, before a payment page is given: one paid meanwhile is seen. Of two made at the same moment, the last one stays. |
+| K4 | A second subscription: the base missed the first, a page is paid while another is asked for, two are asked for at the same moment. | The open pages are closed, then Stripe is asked too, before a payment page is given: one paid meanwhile is seen. Of two made at the same moment, the last one stays. Check subscriptions again after creation and close that page too if the earlier order was paid. |
 | K5 | A trial taken again, on another plan, after a cancellation, or under another account of the same address. | One per account and per e-mail address, ever. The answer says whether the trial was given (`hasTrial`), so the site never announces free days that Stripe will not give. An address that cannot be looked up does not cost the purchase. |
 | K6 | The price at Stripe is not the one shown. | No payment page. |
 | K7 | A change of plan, or a cancellation. | Up: at once. Down or cancelled: at the end of what is paid. |
@@ -367,7 +367,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | K12 | Half of the configuration. | The payments alone stay closed, and the log names what is missing. |
 | K13 | Half of the parameters, or a wrong value, at the Deploy. | It stops before any change. Resend's two alone are allowed (S14). |
 | K14 | Stripe renews, and says so an hour late or not at all. | The plan stays open two days past its term; the daily run reads what was missed. Not for a subscription that ends. |
-| K15 | « Mon compte » shows a state older than Stripe's. | `POST /account/billing` reads Stripe again, then answers as `GET`. Stripe silent: the last state known. |
+| K15 | « Mon compte » shows a state older than Stripe's. | `POST /account/billing` reads Stripe again, including active contracts behind newer cancellations, then answers as `GET`. Stripe silent: the last state known. |
 | K16 | The portal does not take the change asked for (a payment late, a change already planned). | It opens on its first page. |
 | K17 | Two orders at the same instant, which do not see each other. | The open pages are listed again once made: the last one stays, the others are closed. |
 | K18 | A subscription stops before its term, and the event is lost. | The daily run asks for the cancelled ones too, until their period is over: the plan closes, and the e-mail that tells the end goes if it had failed (for three days). |

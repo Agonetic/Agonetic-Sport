@@ -1897,6 +1897,25 @@ input[type="date"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Keep place, club and points together before scrolling to the other figures. */
+@media (max-width: 420px) {
+  .competition-standings .standings-table th:first-child {
+    width: 2.5rem;
+  }
+  .competition-standings .standings-table th:nth-child(2) {
+    width: calc(100vw - 9.75rem);
+  }
+  .competition-standings .standings-table thead th:nth-child(3) {
+    width: 4rem;
+  }
+  .competition-standings .standings-table :is(th, td):nth-child(-n + 3) {
+    padding-inline: 6px;
+  }
+  .competition-standings .standings-team > span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .standings-scroll {
   overscroll-behavior-inline: contain;
 }

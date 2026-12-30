@@ -157,6 +157,22 @@ try {
               ...[0, 2, 3].map((n) => Number(row.cells[n].textContent)),
             ]),
           );
+        const pointsVisible = await table
+          .locator(".standings-points")
+          .first()
+          .evaluate(
+            (cell) =>
+              cell.getBoundingClientRect().right <=
+              Math.min(
+                innerWidth,
+                cell.closest(".standings-scroll").getBoundingClientRect().right,
+              ) +
+                1,
+          );
+        assert.ok(
+          pointsVisible,
+          label + " points should be visible before scrolling",
+        );
         assert.deepEqual(actual, expected, label);
         if (path.startsWith("/matchs"))
           assert.match(
@@ -171,6 +187,22 @@ try {
               .filter((el) => el.scrollWidth > el.clientWidth + 1)
               .map((el) => el.textContent),
           );
+        const broken = await table
+          .locator(".standings-team > span:last-child")
+          .evaluateAll((names) =>
+            names
+              .filter((el) => {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                return range.getClientRects().length > 2;
+              })
+              .map((el) => el.textContent),
+          );
+        assert.deepEqual(
+          broken,
+          [],
+          label + " club names broken across too many lines",
+        );
         assert.deepEqual(cut, [], label + " truncated names");
         assert.equal(
           await page.evaluate(

@@ -224,7 +224,8 @@ Resources:
         Name: vega-v2-api-ops
         HeadersConfig: {HeaderBehavior: whitelist, Headers: [X-Vega-Ops-Key]}
         CookiesConfig: {CookieBehavior: none}
-        QueryStringsConfig: {QueryStringBehavior: none}
+        # `season`: the players' pages that the worker asks for (backend/vega/player_pages.py).
+        QueryStringsConfig: {QueryStringBehavior: whitelist, QueryStrings: [season]}
   ViewerHeaders:
     Type: AWS::CloudFront::ResponseHeadersPolicy
     Properties:

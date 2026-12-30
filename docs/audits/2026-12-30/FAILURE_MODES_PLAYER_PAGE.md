@@ -31,8 +31,8 @@ each address, as before: a player's page is never older than it was, only faster
 
 ## B. The page and its server
 
-- **B1.** The answer late, refused, empty or without a part: each read goes to its own address, once (PP-4, PP-6). The site's server waits for it half a
-  second at most.
+- **B1.** The answer late, refused, empty or without a part: each read goes to its own address, once (PP-4, PP-6). The site's server waits for it 0.3 s
+  at most, then makes its own reads.
 - **B2.** An API or a site older than the other. The browser asks only when the manifest says the API has it (`playerPage`). The server asks beside the
   manifest, so as not to wait for it: an older API says 404, and the reads follow.
 - **B3.** A season that is over is in no kept page: it is not asked for (PP-3, PP-7).
@@ -46,8 +46,8 @@ each address, as before: a player's page is never older than it was, only faster
 ## C. When a kept page is served
 
 - **C1.** Data that moved under a kept page. The view gives the row only while the marks are the same: his record, honours, values, injuries, level and
-  breakout are the rows themselves; for his season's matches, their revisions, versions and his grades; for his clubs' matches, played or to come, their
-  revisions and versions. Twenty-two kinds of change are made one by one, and none leaves the page served (PK-4).
+  breakout are the rows themselves; for his season's matches, their revisions, versions, blanks that are zeros and his grades; for his clubs' matches, played or to come, their
+  revisions and versions. Twenty-three kinds of change are made one by one, and none leaves the page served (PK-4).
 - **C2. What no mark tells:** a club's or a competition's name, a crest; the forecasts of his club's next matches, which a player's page does not show; and
   a match of a season before corrected later (his caps). A season before is in the answer only once ten days have passed since its last match (PK-5c). Made again
   within a day, whatever the marks say. **Until then the page shows the former value.** Adding a source to one of the addresses asks for its mark in
@@ -64,14 +64,20 @@ each address, as before: a player's page is never older than it was, only faster
   quarter of an hour, all of them in under two hours, 40 % of one of the base's two processors at most. **Until his turn, a player's page is read as before.**
   Kept for the 3,000 best ranked of the ten main competitions' 7,000 or so: the pages nobody opens would cost as much as the others.
 - **D2.** The best ranked are compared again while the others are made: a night that ends in the middle of a turn sends them first again (PK-E2).
-- **D3.** A match's players are ready again within some minutes of what it changes (PK-E3).
+- **D3.** A match's players are ready again within some minutes of what it changes (PK-E3). On a day of many matches the turn is longer: the 300 best ranked
+  are looked at again every two minutes, before the others (PK-E15).
 - **D4.** Nothing due: some 20 marks compared a second, half a millisecond each, and one question an hour to learn the API's shape (PK-E4).
 - **D5.** The API fails: two minutes without a question, then four, up to thirty; four refusals in fifteen minutes at most, of the 25 that raise the alarm
   (PK-E5). One player who always fails, or whom the API does not know, is set aside alone (PK-E6, PK-E7).
-- **D6.** July: the season that starts is the one kept, the former one's pages go (PK-E8).
+- **D6.** July: as on the site, the season before is kept until a main competition of the new one has players; then the former one's pages go (PK-E8).
 - **D7.** The room: some 25 KB a player, about 75 MB. Off without the worker's two settings, which it already has (PK-E11). To stop it: `TRUNCATE agg.player_pages`
   after the worker is off.
-- **D8.** A match of his club under way: its row moves, and the page is read as before until it is made again, within some minutes (D3).
+- **D8.** A match of his club under way: its row moves at the kick-off, at each goal and at each whistle, and the page is read as before until it is made again,
+  within some minutes (D3).
+- **D9.** The worker is put online some minutes before the API, which knows no such address yet: a pause, and nobody is set aside for an hour (PK-E14).
+- **D10.** What the worker asks must reach the API. The distribution hands on to `/api/ops/*` the parameters it names and no other: without `season` among
+  them, every question would be refused and no page ever kept. A test compares the two (`test_api_cache_behaviors.py`); found by a reviewer, no test of either
+  side alone could see it.
 
 ## What is not covered
 

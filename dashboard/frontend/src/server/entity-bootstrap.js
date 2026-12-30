@@ -105,7 +105,7 @@ const MATCH_PAGE_READ = Object.freeze({
   revalidate: 60,
 });
 /** A player's: one light read, or his page makes its own reads after it. */
-const PLAYER_PAGE_WAIT_MS = 500;
+const PLAYER_PAGE_WAIT_MS = 300;
 /** How long a club's text waits for the points its league took, when none are kept. */
 const TAKEN_WAIT_MS = 1000;
 

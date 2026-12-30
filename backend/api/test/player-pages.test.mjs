@@ -186,6 +186,10 @@ test("PK-4 whatever the page is made from moves: it is served to nobody until it
     [`UPDATE agg.breakout_runs SET computed_at=computed_at+interval '1 day' WHERE season_id=${YEAR}`, []],
     [`UPDATE agg.player_match_grades SET z=z+0.01 WHERE ${here} AND match_id=$2`, [ident, match]],
     ["UPDATE core.matches SET revision=revision+1 WHERE id=$1", [match]],
+    // Which of the match's blanks are zeros.
+    [`INSERT INTO agg.match_zeros SELECT (jsonb_populate_record(NULL::agg.match_zeros, (SELECT jsonb_object_agg(attname, true) FROM pg_attribute
+      WHERE attrelid='agg.match_zeros'::regclass AND atttypid='boolean'::regtype AND NOT attisdropped)
+      || jsonb_build_object('season_id', m.season_id, 'match_id', m.id, 'competition_season_id', m.competition_season_id))).* FROM core.matches m WHERE m.id=$1`, [match]],
     ["INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('match', $1) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1", [match]],
     ["INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('player', $1) ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version=ops.resource_versions.version+1"],
     // His club's, that he does not play: one to come is fixed, moved, then given its data.

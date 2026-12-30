@@ -45,12 +45,14 @@ SELECT p.id AS player_id, s.id AS season_id, api.public_id('player', p.id) AS id
       (SELECT k::text FROM api.player_breakouts k WHERE k.season_id = s.id AND k.player_key = p.id),
       (SELECT q.version || q.computed_at::text FROM agg.breakout_runs q WHERE q.season_id = s.id),
     '#version', (SELECT v.version FROM ops.resource_versions v WHERE v.resource_kind = 'player' AND v.resource_id = p.id),
-    '#games', (SELECT concat_ws(':', count(*), sum(m.revision), sum(v.version), sum(m.id), sum(g.z), sum(g.minutes))
+    -- match_zeros: which blanks of a match are zeros.
+    '#games', (SELECT concat_ws(':', count(*), sum(m.revision), sum(v.version), sum(m.id), sum(g.z), sum(g.minutes), sum(hashtext(blanks::text)))
        FROM (SELECT a.match_id FROM core.player_match_stats a WHERE a.player_id = p.id AND a.season_id = s.id
              UNION SELECT u.match_id FROM core.lineup_players u WHERE u.player_id = p.id AND u.season_id = s.id) own
        JOIN core.matches m ON m.id = own.match_id
        LEFT JOIN ops.resource_versions v ON v.resource_kind = 'match' AND v.resource_id = m.id
-       LEFT JOIN agg.player_match_grades g ON g.season_id = s.id AND g.match_id = m.id AND g.player_id = p.id),
+       LEFT JOIN agg.player_match_grades g ON g.season_id = s.id AND g.match_id = m.id AND g.player_id = p.id
+       LEFT JOIN agg.match_zeros blanks ON blanks.season_id = s.id AND blanks.match_id = m.id),
     -- His clubs' matches, his or not, played or to come: his playing time counts them, and the next ones are shown.
     '#clubs', (SELECT concat_ws(':', count(*), sum(m.id), sum(m.revision), sum(v.version))
        FROM (SELECT ARRAY(SELECT DISTINCT a.team_id FROM core.player_match_stats a WHERE a.player_id = p.id AND a.season_id = s.id) AS ids) his

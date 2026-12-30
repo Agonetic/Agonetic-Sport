@@ -5,7 +5,7 @@
 - Done as for finished matches (29 Dec): the calculator has all the answers made once and keeps them in one row (`agg.player_pages`, migration 316); the page and its server take each read from it. What it was made from is written beside it in one line and compared at each read: when anything moved, the page is read as before. A player's page is never older than it was.
 - For the 3,000 best ranked of the main competitions, season in progress. The others, and past seasons, as before.
 - Checked in a real browser on four players, computer and phone: the same text, one request instead of six or seven.
-- Traps: a local site shows what is online only with `VEGA_PAYWALL=preview` and the free plan; a `.next` kept from another build shows the former pages.
+- Traps: the distribution hands on to `/api/ops/*` only the parameters it names, so the worker's `season` had to be added there: every test passed without it, a reviewer saw it. A local site shows what is online only with `VEGA_PAYWALL=preview` and the free plan; a `.next` kept from another build shows the former pages.
 - Not done: the list of the players of his position (0.1 to 0.2 s, shared by players of clubs of one level).
 - To put online: a full Deploy, outside matches and the night's computations. The site can go before or after it.
 

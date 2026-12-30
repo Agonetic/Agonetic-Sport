@@ -32,6 +32,8 @@ KEPT = 3000
 CHUNK = FIRST = 300
 # Between two turns of all the players where nothing was due: a match's players are ready again within some minutes.
 TURN_SECONDS = 300
+# How many wait their turn at most: the best ranked are looked at again after two minutes, while a match day moves many pages.
+QUEUE = 60
 # The players are listed again this often, by rank, and the first one is asked whatever his marks say: only an answer tells that the
 # API's shape is another (a Deploy).
 LIST_SECONDS = 3600
@@ -127,6 +129,7 @@ class Keeper:
         self.aside = {}  # player: until when
         self.failures = 0
         self.form = None  # the API's shape, as its last answer said it
+        self.answered = False  # whether the API ever answered: before a Deploy reaches it, it knows no such address
 
     def step(self, conn):
         """The next page when one is due: "written", "aside" (it cannot be kept now), or None when nothing was. An error is raised
@@ -148,14 +151,14 @@ class Keeper:
         try:
             answer = self.get(url, headers={"X-Vega-Ops-Key": self.key}, max_bytes=MAX_BYTES)
         except SourceError as error:
-            if error.code == "HTTP_404":
+            if error.code == "HTTP_404" and self.answered:
                 self.aside[ident] = now + ASIDE_SECONDS
                 return "aside"  # the API does not know him: nothing is wrong with it
             self.aside[ident] = now + FAILED_SECONDS
             self.failures += 1
             self.next = self.clock() + min(PAUSE_SECONDS * 2 ** (self.failures - 1), MAX_PAUSE_SECONDS)
             raise
-        self.failures = 0
+        self.failures, self.answered = 0, True
         if self.form != answer["form"]:
             # The pages of another shape are due, from the first.
             self.form, self.queue, self.at = answer["form"], [], 0
@@ -172,18 +175,25 @@ class Keeper:
     def _look(self, conn, now):
         """The next players whose page is due: among the best ranked, then in the turn of all of them."""
         season = current_season(self.today())
-        if season != self.season or now - self.listed >= LIST_SECONDS:
+        if now - self.listed >= LIST_SECONDS:
+            # In July, the site stays on the season before until a competition of the new one has started (defaultSeason).
+            order = players(conn, season)
+            if not order:
+                season, order = season - 1, players(conn, season - 1)
             if season != self.season:
                 self.season, self.at = season, 0
-            self.order, self.listed, self.form = players(conn, season), now, None
+            self.order, self.listed, self.form = order, now, None
         self.aside = {ident: until for ident, until in self.aside.items() if until > now}
         if self.form is None:
             self.queue = [ident for ident in self.order[:FIRST] if ident not in self.aside][:1]
             return
         turn = self.order[self.at:self.at + CHUNK]
-        self.at += CHUNK
         ids = [ident for ident in dict.fromkeys((self.order[:FIRST] if self.asked else []) + turn) if ident not in self.aside]
-        self.asked, self.queue = False, due(conn, self.season, self.form, ids)
+        found = due(conn, self.season, self.form, ids)
+        self.asked, self.queue = False, found[:QUEUE]
+        if len(found) > QUEUE:
+            return
+        self.at += CHUNK
         if self.at >= len(self.order):
             self.at = 0
             if self.order:

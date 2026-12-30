@@ -35,6 +35,7 @@ class Base:
     def __init__(self, count):
         self.order = list(range(1, count + 1))
         self.marks = {ident: "a" * 32 for ident in self.order}
+        self.started = {2025, 2026}  # the seasons whose competitions have players
         self.pages = {}  # (season, player): (his marks when read, its form)
         self.compared = self.pruned = 0
 
@@ -55,7 +56,7 @@ class Base:
         def prune(conn, season, ids):
             self.pruned += 1
 
-        return patch.multiple(player_pages, due=due, write=write, prune=prune, players=lambda conn, season: list(self.order),
+        return patch.multiple(player_pages, due=due, write=write, prune=prune, players=lambda conn, season: list(self.order) if season in self.started else [],
                               mark=lambda conn, season, ident: (f"p_v{ident:07d}", self.marks[ident]) if ident in self.marks else None)
 
 
@@ -164,9 +165,10 @@ class KeeperTest(unittest.TestCase):
         base = Base(50)
         seen, asked = self.run_for(base, get, 3500)
         self.assertEqual(base.ready(), 47)
-        self.assertEqual({who: sum(ident == who for _, ident in asked) for who in (1, 2)}, {1: 1, 2: 1})
+        # The first one twice: until the API has answered once, its 404 says nothing about him (PK-E14).
+        self.assertEqual({who: sum(ident == who for _, ident in asked) for who in (1, 2)}, {1: 2, 2: 1})
         self.assertLessEqual(sum(ident == 3 for _, ident in asked), 6)
-        self.assertEqual({done for _, done in seen}, {"written", "aside", "HTTP_503"})
+        self.assertEqual({done for _, done in seen}, {"written", "aside", "HTTP_404", "HTTP_503"})
 
     def test_PK_E7_an_answer_that_cannot_be_written_is_left_aside_too(self):
         base, clock, asked = Base(2), Clock(), []
@@ -193,8 +195,37 @@ class KeeperTest(unittest.TestCase):
         self.run_for(base, self.page, 60)
         self.assertEqual({season for season, _ in base.pages}, {2026})
         self.day = datetime(2027, 7, 1, tzinfo=timezone.utc)
-        self.run_for(base, self.page, 400, on=True)
+        self.run_for(base, self.page, 4000, on=True)
+        self.assertEqual({season for season, _ in base.pages}, {2026}, "none of its competitions has started: the site shows the one before")
+        base.started.add(2027)
+        self.run_for(base, self.page, 4000, on=True)
         self.assertEqual(base.ready(2027), 3)
+
+    def test_PK_E14_a_worker_ahead_of_the_api_sets_nobody_aside_for_an_hour(self):
+        base, seconds = Base(100), 400
+
+        def get(ident):
+            if self.clock.now - 1000 < seconds:
+                raise SourceError("HTTP_404")
+            return self.page()
+
+        _, asked = self.run_for(base, get, 1800)
+        self.assertLessEqual(sum(at < seconds for at, _ in asked), 3)
+        self.assertEqual(base.ready(), 100)
+
+    def test_PK_E15_a_match_day_the_best_ranked_are_ready_again_within_some_minutes(self):
+        base = Base(3000)
+        self.run_for(base, self.page, 6500)
+        self.keeper.listed = self.clock.now
+        # Forty matches change together, then a best ranked player's.
+        for ident in range(301, 1501):
+            base.marks[ident] = "b" * 32
+        self.run_for(base, self.page, 700, on=True)
+        base.marks[7] = "c" * 32
+        _, asked = self.run_for(base, self.page, 200, on=True)
+        self.assertIn(7, [ident for _, ident in asked])
+        self.run_for(base, self.page, 2400, on=True)
+        self.assertEqual(base.ready(), 3000)
 
 
 class WriteTest(unittest.TestCase):

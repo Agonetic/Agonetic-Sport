@@ -191,7 +191,7 @@ const standing = (i) => 1 + Math.sign(i - CTMC_MAX_DIFF);
  * chances [loss, draw, win] of every goal difference. One pass answers every minute and every score; carried forwards,
  * each of them walked to the end again, once per length of stoppage time.
  */
-function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
+function ctmcTable(rateHome, rateAway, homeReds, awayReds, model, scoreCell) {
   const goalsHome = rateHome * (model.down ** homeReds * model.up ** awayReds);
   const goalsAway = rateAway * (model.down ** awayReds * model.up ** homeReds);
   const ahead = Number(model.ahead ?? 1);
@@ -227,7 +227,12 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
             below = now;
           }
         }
-      rows[minute] = row.map((cells) => cells.slice());
+      // The calculation needs all differences. A live row only needs the
+      // three results for its observed difference once this minute is done.
+      rows[minute] =
+        scoreCell === undefined
+          ? row.map((cells) => cells.slice())
+          : row.map((cells) => cells[scoreCell]);
     }
     return rows[from];
   };
@@ -237,7 +242,12 @@ function ctmcTable(rateHome, rateAway, homeReds, awayReds, model) {
  * One match's chances at any minute and state, with what it has worked out kept for the next question: ask it for a
  * curve or a set of scenarios, and `ctmcOutcome` for a single moment. Nothing outlives the reader.
  */
-export function ctmcReader(rateHome, rateAway, model) {
+export function ctmcReader(
+  rateHome,
+  rateAway,
+  model,
+  { singleScore = false } = {},
+) {
   const tables = new Map();
   return (minute, scoreHome, scoreAway, redsHome, redsAway, added = 0) => {
     const diff = Math.trunc(scoreHome) - Math.trunc(scoreAway);
@@ -247,15 +257,26 @@ export function ctmcReader(rateHome, rateAway, model) {
       return diff > 0 ? [1, 0, 0] : diff === 0 ? [0, 1, 0] : [0, 0, 1];
     const homeReds = Math.min(redsHome || 0, MAX_RED);
     const awayReds = Math.min(redsAway || 0, MAX_RED);
-    const key = `${homeReds}|${awayReds}`;
-    let table = tables.get(key);
-    if (!table) {
-      table = ctmcTable(rateHome, rateAway, homeReds, awayReds, model);
-      tables.set(key, table);
-    }
     const cell =
       Math.max(-CTMC_MAX_DIFF, Math.min(CTMC_MAX_DIFF, diff)) + CTMC_MAX_DIFF;
-    const [loss, draw, win] = table(from).map((cells) => cells[cell]);
+    const cards = `${homeReds}|${awayReds}`;
+    const key = singleScore ? `${cards}|${cell}` : cards;
+    let table = tables.get(key);
+    if (!table) {
+      table = ctmcTable(
+        rateHome,
+        rateAway,
+        homeReds,
+        awayReds,
+        model,
+        singleScore ? cell : undefined,
+      );
+      tables.set(key, table);
+    }
+    const row = table(from);
+    const [loss, draw, win] = singleScore
+      ? row
+      : row.map((cells) => cells[cell]);
     // Under 1 once part of the possible whistles are past.
     const total = win + draw + loss;
     return total > 0

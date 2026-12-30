@@ -141,6 +141,8 @@ const FIXTURES_CALENDAR = [
     season: "2026/2027",
     date: TODAY_PARIS,
     time_utc: KICKOFF_ISO,
+    forecast: { home: 0.5, draw: 0.275, away: 0.225 },
+    rates: { home: 1.55, away: 1.12 },
     status: "in_play",
     finished: false,
     round_name: "15",
@@ -385,11 +387,12 @@ try {
     const run = { label, viewport: device.viewport, errors: [], requests: [], checks: {} };
     report.runs.push(run);
 
-    await page.addInitScript((ahead) => {
+    await page.addInitScript(({ ahead, start }) => {
       const now = Date.now.bind(Date);
-      Date.now = () => now() + ahead;
+      const calendar = new URLSearchParams(location.search).has("day");
+      Date.now = calendar ? () => start : () => now() + ahead;
       localStorage.setItem("vega.consent.v1", JSON.stringify({ measurement: false, at: "2026-12-05T00:00:00Z" }));
-    }, AHEAD_MS);
+    }, { ahead: AHEAD_MS, start: NOW_MS });
     page.on("pageerror", (err) => run.errors.push(err.message));
     page.on("request", (req) => {
       const u = req.url();
@@ -404,7 +407,7 @@ try {
     // build under test, keeping the data providers and live transport stubbed.
     await context.route(new URL("/api/analyses/match-plan", base).href, (route) => route.continue());
     await context.route("**/api/status*", (route) => reply(route, { ok: true, storage: "aws-relational", publicationVersion: "e2e-pub-n" }));
-    await context.route("**/api/dashboard/manifest*", (route) => reply(route, MANIFEST));
+    await context.route("**/api/dashboard/manifest*", (route) => reply(route, { ...MANIFEST, inplayModel: WIN_PROB.inplay }));
     await context.route("**/api/read/club?*", (route) =>
       reply(route, clubHistory(new URL(route.request().url()).searchParams.get("team"))),
     );
@@ -480,28 +483,46 @@ try {
     assert.ok(calOverflow <= 0, `Calendar horizontal overflow on ${label}: ${calOverflow}px`);
     // An occluded tab can miss every interval. Resume just before a pending frame,
     // with the score service still holding the same observation. No wall-clock waits.
-    const firstMinute = await page.evaluate(async ({ id, resumeAt }) => {
+    // Returning exactly to the opening time must also clear a stale score.
+    const readings = await page.evaluate(async (id) => {
       const now = Date.now;
+      const start = now();
       const visibility = (value) => {
         Object.defineProperty(document, "visibilityState", { configurable: true, value });
         document.dispatchEvent(new Event("visibilitychange"));
       };
+      const frames = [];
+      const forecasts = [];
       try {
-        visibility("hidden");
-        Date.now = () => resumeAt;
-        return await new Promise((resolve) => {
-          requestAnimationFrame(() => visibility("visible"));
-          requestAnimationFrame(() => resolve(
-            document.querySelector(`[data-fixture-id="${id}"] .calendar-live-clock`)?.textContent,
-          ));
-        });
+        for (const elapsed of [120_000, 0, 210_000, 0]) {
+          visibility("hidden");
+          Date.now = () => start + elapsed;
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => visibility("visible"));
+            requestAnimationFrame(() => {
+              const row = document.querySelector(`[data-fixture-id="${id}"]`);
+              const bar = row.querySelector(".calendar-probability");
+              const described = row.querySelector(".calendar-time").getAttribute("aria-describedby");
+              forecasts.push(bar && bar.id === described && bar.getAttribute("aria-label"));
+              frames.push([row.querySelector(".calendar-live-clock").textContent, row.dataset.liveTone]);
+              resolve();
+            });
+          });
+        }
+        return { frames, forecasts };
       } finally {
         Date.now = now;
         delete document.visibilityState;
       }
-    }, { id: MATCH_ID, resumeAt: NOW_MS + 120_000 });
-    assert.equal(firstMinute, "69’", "the first frame after two minutes away must show the current minute");
-    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute };
+    }, MATCH_ID);
+    const { frames, forecasts } = readings;
+    assert.ok(forecasts.every(Boolean));
+    assert.notEqual(forecasts[0], forecasts[1], "the live forecast follows the time on the first frame back");
+    assert.deepEqual(forecasts.slice(2), forecasts.slice(0, 2), "stale and rewound probabilities match their minutes");
+    assert.deepEqual(frames, [
+      ["69’", "live"], ["67’", "live"], ["69’", "stale"], ["67’", "live"],
+    ], "the first frame must reflect the current minute and freshness, even after clock corrections");
+    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute: frames[0][0], readings };
 
     // ---- 2. /matchs/?id=m_v20260001 Live detail, MatchNav 409 recovery, tabs, stats, lineups, win prob ----
     run.requests.length = 0;

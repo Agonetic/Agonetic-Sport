@@ -13,6 +13,7 @@ AFC Wimbledon
 TSV 1860 München
 FC Schalke 04=Schalke 04
 FK CSKA 1948 Sofia=CSKA 1948
+Banaki Kentronakan Marzakan Akumb=BKMA
 Los Angeles FC=LAFC
 CA Mineiro=Atlético Mineiro
 SK Rapid=Rapid Wien

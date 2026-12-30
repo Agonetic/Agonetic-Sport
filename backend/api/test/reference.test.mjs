@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { get, skip } from "./context.mjs";
+import { context, get, skip } from "./context.mjs";
+import { standingsBody } from "../src/routes/reference.mjs";
 
 test("standings: Agonetic's table when no official one is published", { skip }, async () => {
   const { response, body } = await get("/api/standings?competition=l_3FJFUl");
@@ -118,3 +119,56 @@ test("standings: a finished season played in groups, from its matches, once none
   assert.equal((await get("/api/standings?competition=l_4MU9Yh&season=2019-2020")).response.status, 404);
 });
 
+// Malta before the groups. Two seasons, 36 leagues and 66 matches per edition.
+// A season marked current and a later one without a result must both lose to the latest with a result.
+// The older season has tied scores and names. Insert the same-day games in reverse order.
+test("standings: a split table reads the matches of one edition only", { skip }, async () => {
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    await db.query(`INSERT INTO core.seasons(id,label) VALUES (2024,'2024/2025'),(2026,'2026/2027') ON CONFLICT DO NOTHING;
+      INSERT INTO core.competitions(id,name,kind) SELECT 310+i,'League '||i,'league' FROM generate_series(0,35) i;
+      INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label,is_current)
+        SELECT 31000+i*10+y-2024,310+i,y,'Malta '||y,y=2024 FROM generate_series(0,35) i,generate_series(2024,2025) y;
+      INSERT INTO core.teams(id,name) SELECT 31000+i,'Same name' FROM generate_series(1,12) i;
+      INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,home_score,away_score,match_date)
+        SELECT e.id*200+h*12+a,e.id,e.season_id,'opta','finished',31000+h,31000+a,e.season_id-2024,0,make_date(e.season_id,9,1)
+        FROM core.competition_seasons e,generate_series(1,12) h,generate_series(1,12) a
+        WHERE e.id BETWEEN 31000 AND 31351 AND h<a ORDER BY e.id DESC,h DESC,a DESC;
+      INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label) VALUES (31002,310,2026,'Malta 2026');
+      INSERT INTO core.matches(competition_season_id,season_id,source,status,home_team_id,away_team_id,match_date)
+        VALUES (31002,2026,'opta','not_started',31001,31002,'2026-09-01');
+      SELECT ops.refresh_editions();
+      ANALYZE core.matches; ANALYZE core.competitions; ANALYZE core.competition_seasons; ANALYZE agg.editions;`);
+    const versions = async () => (await db.query("SELECT id,xmin,updated_at FROM core.matches WHERE competition_season_id IN (31000,31001) ORDER BY id")).rows;
+    const before = await versions();
+    for (const [season, edition] of [[undefined, 31001], ["2025/2026", 31001], ["Malta 2024", 31000]]) {
+      const sent = [];
+      const read = (...args) => (sent.push(args), context.reader.read(...args));
+      const body = await standingsBody(read, "l_v0000310", season);
+      assert.equal(sent.length, 1);
+      assert.equal(body.season, season ?? "Malta 2025");
+      assert.deepEqual(body.tables[0].rows.map((r) => r.id), Array.from({ length: 12 }, (_, i) => `t_v00${31001 + i}`));
+      assert.equal(body.tables[0].rows[0].points, edition === 31001 ? 33 : 11);
+      const [[sql, values, options]] = sent;
+      const diff = await context.reader.read(`WITH actual AS (${sql}), expected AS (
+        SELECT e.season,e.native_label,e.league_name,f.id,f.day::text,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
+          f.away_team_id,f.away_internal_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
+        FROM api.editions e JOIN api.edition_keys k USING (competition_season_id)
+        JOIN api.fixtures f USING (season_id,competition_season_id)
+        WHERE e.competition_season_id=$3 AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL)
+        (TABLE actual EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE actual)`, [...values, edition], options);
+      assert.deepEqual(diff, []);
+      const [report] = await context.reader.read("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values, options);
+      const { Plan: plan } = report["QUERY PLAN"][0];
+      assert.equal(plan["Temp Written Blocks"], 0);
+      const walk = (n) => [n, ...(n.Plans ?? []).flatMap(walk)];
+      const scans = walk(plan).filter((n) => n["Relation Name"] === "matches");
+      const visited = scans.reduce((sum, n) => sum + (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)) * n["Actual Loops"], 0);
+      assert.equal(visited, 66, "one edition, including rows filtered out by the scan");
+    }
+    assert.deepEqual(await versions(), before);
+  } finally {
+    await db.end();
+  }
+});

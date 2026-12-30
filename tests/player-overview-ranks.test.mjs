@@ -6,7 +6,12 @@ import { React, compile, src } from "./support/render-component.mjs";
 const scouting = await src("services/scouting.js");
 const { buildCohorts, roleAssessments, rankMetric, SCOUT_METRICS } = scouting;
 const details = [];
+const metricReads = [];
 const stubs = {
+  "../hooks/useAccess.js": { useAccess: () => "open" },
+  "../services/public-half.js": await src("services/public-half.js"),
+  "../services/metric-descriptions.js": { describeMetric: () => null },
+  "../services/glossary.js": { explain: () => null },
   "./ClubScoutUI.jsx": { clubStyles: {} },
   react: React,
   "../hooks/FootballContext.jsx": { useFootball: () => ({ href: (_, { duel }) => duel }) },
@@ -15,6 +20,10 @@ const stubs = {
   "../services/player-cohort.js": await src("services/player-cohort.js"),
   "../services/scouting.js": {
     ...scouting,
+    advancedMetric(profile, key, cohorts) {
+      metricReads.push([profile.id, key]);
+      return scouting.advancedMetric(profile, key, cohorts);
+    },
     roleAssessments(profile, cohorts) {
       details.push(profile.id);
       return roleAssessments(profile, cohorts);
@@ -22,7 +31,7 @@ const stubs = {
   },
   "../services/season-player.js": await src("services/season-player.js"),
 };
-const { default: Overview, PlayerScoutCompare, scoutFamilies } = await compile(
+const { default: Overview, PlayerScoutCompare, PlayerScoutStats, scoutFamilies } = await compile(
   "components/PlayerScoutOverview.jsx",
   new Proxy(stubs, {
     has: (own, name) => name in own || !name.startsWith("../i18n/"),
@@ -218,4 +227,37 @@ test("opening a comparison uses the sorted distribution instead of rereading it 
   const enumerations = counts.mock.calls.filter(({ arguments: [object] }) => object === SCOUT_METRICS).length;
   assert.ok(enumerations <= 1 && reads < members.length,
     "metric lists " + enumerations + ", goals read " + reads);
+});
+
+test("the comparison radar draws the same percentiles without computing detailed tables", async (t) => {
+  const members = Array.from({ length: 60 }, (_, i) => ({
+    ...player(i, "D"), name: "Player " + i, teams: ["Team"],
+  }));
+  const cohorts = buildCohorts(members);
+  metricReads.length = 0;
+  const tab = await openPage(t).mount(PlayerScoutCompare, {
+    profile: members[3], cohorts, ready: true,
+  });
+  const chart = tab.all(({ props }) => props.axes && props.series)[0].props;
+  assert.equal(chart.series.length, 2);
+  assert.ok(chart.axes.length >= 3);
+  for (const { name, values } of chart.series) {
+    const peer = members.find((p) => p.name === name);
+    const expected = chart.axes.map(({ key }) =>
+      [key, scouting.advancedMetric(peer, key, cohorts).percentile]);
+    assert.deepEqual(values, Object.fromEntries(expected));
+  }
+  assert.equal(metricReads.length, 0, "a radar only uses percentiles");
+});
+
+test("the table and its heading share each displayed metric", async (t) => {
+  const members = Array.from({ length: 60 }, (_, i) => player(i, "D"));
+  const cohorts = buildCohorts(members);
+  metricReads.length = 0;
+  const tab = await openPage(t).mount(PlayerScoutStats, {
+    profile: members[3], cohorts, ready: true, mode: "per90",
+  });
+  const keys = scoutFamilies("D").flatMap((f) => f.keys);
+  assert.equal(tab.all(({ type, props }) => type === "th" && props.scope === "row").length, keys.length);
+  assert.equal(metricReads.length, keys.length, "each rank should be computed only once");
 });

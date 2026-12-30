@@ -250,6 +250,20 @@ class StoreTest(unittest.TestCase):
                                              FROM core.matches WHERE id=%s""", (mid,)).fetchone(),
                          (1, 1, None, None))
 
+    def test_undated_or_unfinished_deciders_cannot_settle_a_reversed_finished_match(self):
+        fixture = self._opta_calendar()
+        x = self.db.execute
+        for key, day, kicks in (("m_010001", None, (4, 2)), ("m_010002", "2026-01-10", (3, 3))):
+            with self.subTest(key=key):
+                mid = fixture("2026-01-10", (0, 0), key=key)
+                before = x("SELECT xmin::text,* FROM core.matches WHERE id=%s", (mid,)).fetchone()
+                incoming = self._away_first(key, day, (0, 0), score_penalty_home=kicks[0],
+                                            score_penalty_away=kicks[1])
+                self.store.save_matches(self.normalize("summary", incoming), self.edition)
+                self.assertEqual(x("SELECT xmin::text,* FROM core.matches WHERE id=%s", (mid,)).fetchone(), before)
+                self.assertEqual(x("""SELECT candidate_entity_ids FROM ops.identity_review
+                                       WHERE provider_key=%s AND status='pending'""", (key,)).fetchall(), [([mid],)])
+
     def test_active_but_disputed_keys_cannot_vouch_for_a_reversed_shootout(self):
         fixture = self._opta_calendar()
         mid = fixture("2026-01-10", (0, 0), key="m_001010")

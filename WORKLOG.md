@@ -3,7 +3,7 @@
 - Seen in production: matchdays 8 to 18 of Germany's 3. Liga each show an eleven graded on goals alone. The source had filled those matches with zeros; since 23 December nobody is graded there, but a closed round was never rewritten.
 - Decision taken: a team made without data is not a published result to keep. Every other one still never changes.
 - Rule (FAILURE_MODES.md §100): fewer than 80 % of the round's matches graded today, and players from the others. Read on the 1,033 published teams, it takes those eleven and no other. The share alone would also take two teams of Brazil's Serie B, made from graded matches.
-- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again without the lost grades.
+- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again, and a club's possible minutes are now those of its graded matches: the race was to empty at matchday 19, in January.
 - The « Joueurs » tab says there is no team with the sentence the overview already had.
 - To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
 

@@ -30,7 +30,7 @@ The Team of the Round is never rewritten, but for one built on matches without d
 the grades it stood on are gone, so it goes with them, and comes back if the data does.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 ON_TIME = timedelta(days=4)
@@ -49,8 +49,8 @@ RETRY_MINUTES = 45
 GRADED_SHARE = 0.8
 # Player of the Season: shrunk mean z, Σ m·z / (Σ m + PRIOR_MINUTES), over matches of
 # SEASON_MATCH_MINUTES or more; eligible with RACE_SHARE of his club's possible league
-# minutes and RACE_MATCHES matches. The whole race is kept (VI-44): the card shows its
-# first ten, the competition's « Joueurs » view all of it.
+# minutes, those of its graded matches, and RACE_MATCHES matches. The whole race is kept
+# (VI-44): the card shows its first ten, the competition's « Joueurs » view all of it.
 PRIOR_MINUTES = 450
 SEASON_MATCH_MINUTES = 20
 RACE_SHARE = 0.5
@@ -217,7 +217,7 @@ def team_of_round(candidates, minutes=TEAM_MINUTES):
 
 def season_race(rows, club_matches):
     """The league's Player of the Season race: rows [(player, team, minutes, z)] of its
-    matches in closed rounds; club_matches {team: league matches played}. Each player's
+    matches in closed rounds; club_matches {team: league matches with grades}. Each player's
     shrunk mean z over his matches of SEASON_MATCH_MINUTES or more, Σ m·z / (Σ m + 450),
     eligible with RACE_SHARE of his club's possible minutes and RACE_MATCHES matches; best
     first. [(player, team, z*, matches, minutes)]."""
@@ -668,18 +668,11 @@ def publish(conn, season, edition, key, played):
 
 def _race_after_enriched(conn, edition, key, season):
     """The edition's whole Player of the Season race after round `key` with v11 columns. The grades are read by
-    match, not by round row: a match moved to another round stays listed in the one it left, and counts once."""
-    ids = list(closed_matches(conn, edition, key))
-    rows = [(player, team, minutes, z, role) for _, player, team, role, minutes, z in conn.execute(GRADES, (season, ids)).fetchall()]
-    club_matches = defaultdict(int)
-    for (team, n) in conn.execute(
-        """SELECT t, count(*) FROM (
-             SELECT m.home_team_id t FROM core.matches m WHERE m.season_id = %(s)s AND m.status = 'finished' AND m.id = ANY(%(ids)s)
-             UNION ALL SELECT m.away_team_id FROM core.matches m WHERE m.season_id = %(s)s AND m.status = 'finished' AND m.id = ANY(%(ids)s)) x GROUP BY 1""",
-        {"s": season, "ids": ids},
-    ).fetchall():
-        club_matches[team] = n
-    return season_race_enriched(rows, club_matches)
+    match, not by round row: a match moved to another round stays listed in the one it left, and counts once.
+    A club's possible minutes are those of its graded matches: nobody has a minute in one the source did not follow."""
+    grades = conn.execute(GRADES, (season, list(closed_matches(conn, edition, key)))).fetchall()
+    club_matches = Counter(team for _, team in {(match, team) for match, _, team, *_ in grades if team is not None})
+    return season_race_enriched([(player, team, minutes, z, role) for _, player, team, role, minutes, z in grades], club_matches)
 
 
 def race_after(conn, edition, key, season):

@@ -7274,6 +7274,8 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
 - **It comes back by itself** the night the share is reached, made from the new grades as at a closure, then never rewritten.
   `agg.withdrawn_round_teams` lists the rounds concerned; a round that never had a team is not one of them.
 - **The race of that round is made again** both times.
+- **A club's possible minutes are those of its graded matches** (`_race_after_enriched`), in every league: nobody has a minute in
+  a match the source did not follow. Half of them and three matches are still asked.
 - `rounds.withdraw_unfounded` does this at the end of each region's nightly pass, and `worker.rounds_due` starts that pass for it:
   outside Europe nothing else would, on a night without a round to close. Migration 309 does the first part once, at the Deploy
   (100k). Neither touches `agg.league_rounds`, so no projection is made again.
@@ -7287,6 +7289,8 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
 - **100e A region's pass**: its own leagues only.
 - **100f The data comes back**: a team again at four matches in five, from their grades; the fifth match changes nothing after.
 - **100g A round that closed without a team, graded since**: still none.
+- **100h The source stops during a season**: the race goes on with the matches it followed.
+- **100i Less than half of a club's graded minutes**: still not in the race.
 - **100j The race of a round whose team goes**: made again without the lost grades; the other rounds' races are not touched.
 - **100k The data comes back on the day of the Deploy**: the night grades the matches before it looks at the rounds, finds them all
   graded and would keep the false team. The migration has taken it before, so the night makes a new one.
@@ -7303,7 +7307,15 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
 - **100t The night's task**: started for these rounds alone when nothing else is due, in their region, and not again once they are
   done. It is asked for every five minutes.
 
-### 100.4 Not covered
+### 100.4 What the minutes of graded matches change elsewhere
+
+In 3. Liga: 214 players for none. In the 60 other races of the day, made again both ways: 12 gain players at their next closure and
+none loses any. Greek Cup +14, LaLiga2 +11, Brazil's Serie B +10, Ecuador's Serie A +9, AFC Champions League Elite +8, USL
+Championship +6, 2. Bundesliga +4, Italy's Serie B and Greece's Super League +3, Eerste Divisie +2, Colombia and Russia +1. No leader
+changes; four have someone new in the first ten: 2nd in Greece and in the AFC Champions League Elite, 7th in the Greek Cup, 10th in
+Ecuador.
+
+### 100.5 Not covered
 
 - 123 closed rounds have no team though 80 % of their matches are graded today, their grades having come after the closure
   (Allsvenskan 28, Copa Sudamericana 24, Copa Libertadores 16, Women's Super League 11, and one matchday each of the Bundesliga,
@@ -7316,7 +7328,7 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
   of the 1,022 others is in that case.
 - A round whose every match stops being « finished » after the closure (awarded, called off) keeps its team: it was made with data.
 
-### 100.5 Tests
+### 100.6 Tests
 
 | Test | Case |
 |---|---|

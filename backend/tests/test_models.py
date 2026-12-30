@@ -3799,6 +3799,23 @@ class RoundWithoutDataTest(unittest.TestCase):
             if match <= graded:
                 self.grade(match, players=100)
 
+    def test_the_race_goes_on_when_the_source_stops_following_the_league(self):
+        """100h. A club's possible minutes are those of its graded matches: nobody has a minute in the others. With them, a
+        player of every followed match fell under half after 7 matches of 15, and the ranking emptied."""
+        self.season(graded=3, total=8)
+        self.refresh()
+        self.assertEqual([row[:3] for row in self.race_of("r508")], [(player, 3, 270) for player in range(100, 111)])
+
+    def test_the_race_still_asks_for_half_of_the_graded_minutes(self):
+        """100i. The rule itself does not move: three matches are not half of the eight followed of club A, they are of the three of
+        club B. A grade without a club counts for none."""
+        self.season(graded=8, total=8)
+        for player, team, matches in ((200, 1, 3), (201, 2, 3), (202, None, 8)):
+            self.x("""INSERT INTO agg.player_match_grades(season_id, match_id, player_id, award_season, team_id, role, minutes, z, first_z, run_id)
+                      SELECT 2026, match, %s, 2025, %s, 'winger', 90, 9, 9, 1 FROM generate_series(1, %s) match""", (player, team, matches))
+        self.refresh()
+        self.assertEqual({player for player, *_ in self.race_of("r508")}, {201, *range(100, 111)})
+
     def test_the_race_of_a_round_without_data_is_made_again(self):
         """100j. The ranking beside the team counted the same false grades: it is made again from the grades that remain."""
         self.season(graded=3, total=3)

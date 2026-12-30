@@ -2575,6 +2575,7 @@ def claim_reep_link(
     entity_name: str | None = None,
     check_pn55_match: bool = False,
     check_pn55_team: bool = False,
+    expected_team: tuple[str, str | None, bool] | None = None,
     record_discrepancy_review: bool = True,
     lineup_verified: bool = False,
 ) -> ClaimResult:
@@ -2601,11 +2602,22 @@ def claim_reep_link(
                     return ClaimResult(claimed=False, reason="merged_or_missing")
             elif entity_type == "team":
                 row = conn.execute(
-                    "SELECT merged_into FROM core.teams WHERE id = %s FOR NO KEY UPDATE",
+                    """SELECT merged_into, name, country_code, coalesce(is_national, false)
+                       FROM core.teams WHERE id = %s FOR NO KEY UPDATE""",
                     (entity_id,),
                 ).fetchone()
                 if not row or row[0] is not None:
                     return ClaimResult(claimed=False, reason="merged_or_missing")
+                if expected_team is not None:
+                    if row[1:] != expected_team:
+                        return ClaimResult(claimed=False, reason="team_profile_changed")
+                    anchor = conn.execute(
+                        """SELECT 1 FROM core.provider_ids WHERE entity_type='team' AND provider=%s
+                           AND provider_key=%s AND entity_id=%s AND is_current FOR SHARE""",
+                        (anchor_provider, anchor_key, entity_id),
+                    ).fetchone()
+                    if not anchor:
+                        return ClaimResult(claimed=False, reason="team_anchor_changed")
                 if check_pn55_team and is_team_pn55_protected_live(conn, entity_id):
                     return ClaimResult(claimed=False, reason="archive_boundary_skip")
             elif entity_type == "match":

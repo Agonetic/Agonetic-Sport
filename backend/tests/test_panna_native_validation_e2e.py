@@ -536,6 +536,78 @@ class NativeValidation(unittest.TestCase):
                         family,status,observed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'league_matches','finished',now())""",
                      (key,self.day-timedelta(days=days),home,away,name,rival,hs,vs))
 
+    def test_a_third_copy_cannot_resurrect_a_disputed_calendar_result(self):
+        self.calendar_files()
+        self.sql("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (self.game,))
+        self.sql("INSERT INTO ops.family_state(match_id,family,status) VALUES (%s,'h2h','ok')", (self.game,))
+        self.sql("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'h2h','pitchapi')",
+                 (self.game,))
+        self.sql("""INSERT INTO core.match_h2h_meetings
+                 (season_id,match_id,seq,kickoff_at,home_team_id,away_team_id,finished,home_score,away_score)
+                 VALUES (%s,%s,0,%s,31001,31002,true,3,1)""",
+                 (self.year,self.game,datetime.combine(self.day,datetime.min.time(),timezone.utc)))
+        self.seal()
+        result = self.validate()
+        self.assertEqual(result["club_evidence"]["independent_results"], 2)
+        self.assertEqual(result["teams"]["tested"], 1)
+        self.sql("UPDATE core.match_h2h_meetings SET home_score=2 WHERE season_id=%s AND match_id=%s",
+                 (self.year,self.game))
+        self.assertEqual(self.validate()["teams"]["correct"], 3)
+
+    def test_disputed_calendar_cannot_lend_its_name_to_other_matches(self):
+        self.calendar_files()
+        self.sql("UPDATE core.matches SET source='pitchapi' WHERE id=%s", (self.game,))
+        self.sql("UPDATE ops.independent_fixture_results SET home_score=9, home_name='Rare Alias' WHERE match_key='m_AAAAAA'")
+        evidence = {}
+        _, _, names = self.engine._games(self.db, self.day-timedelta(days=30), self.day, [self.year], evidence)
+        self.assertEqual(evidence["schedule_conflicts"], 1)
+        self.assertNotIn("Rare Alias", names[31001])
+        self.assertIn("North Town", names[31001])
+
+    def test_disputed_opta_score_cannot_supply_a_second_opponent(self):
+        import pyarrow.parquet as pq
+
+        self.seal()
+        rows = pq.read_table(self.paths["fixtures_path"]).to_pydict()
+        rows["match_id"][-1] = "conflicting"
+        rows["home_score"][-1] = 3
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                if reverse:
+                    rows = {k: v[::-1] for k,v in rows.items()}
+                self.paths["fixtures_path"] = _write_parquet(self.root, "opta_fixtures.parquet", rows)
+                result = self.validate()
+                self.assertEqual(result["teams"]["tested"], 0)
+                self.assertEqual(result["players"]["tested"], 0)
+
+    def test_an_alias_or_a_repeated_result_cannot_replace_the_club(self):
+        from vega.panna.reconcile import reconcile_teams
+
+        self.sql("DELETE FROM core.provider_ids WHERE entity_type='team' AND provider='opta' AND entity_id=31001")
+        self.sql("UPDATE core.competitions SET tier=1")
+        fixture = dict(competition="EPL", match_date=self.day, home_team_id="other", away_team_id="private_s",
+                       home_team="Other", away_team="South Town", home_score=2, away_score=1)
+        for case in ("duplicate", "conflict", "women", "reversed", "division", "distinct"):
+            with self.subTest(case=case), self.db.transaction(force_rollback=True):
+                name = "North Town Women" if case == "women" else "North Town"
+                self.sql("UPDATE core.teams SET name=%s WHERE id=31001", (name,))
+                rows = [fixture, dict(fixture, home_score=3 if case == "conflict" else 2)]
+                if case == "women":
+                    rows = [dict(fixture, home_team="North Town")]
+                if case == "division":
+                    rows = [dict(fixture, home_team="North Town", match_date=None, competition=code)
+                            for code in ("League_Two", "FA_Cup")]
+                if case == "reversed":
+                    rows = [dict(fixture, home_team_id="private_s", away_team_id="other",
+                                 home_team="South Town", away_team="North Town")]
+                if case == "distinct":
+                    rows[1] = dict(fixture, match_date=self.day-timedelta(days=3), away_team_id="private_w",
+                                   away_team="West Town", home_score=1, away_score=0)
+                linked, _ = reconcile_teams(self.db, rows, set())
+                self.assertEqual(linked.get("other") == 31001, case == "distinct")
+                expected = "Other" if case == "distinct" else name
+                self.assertEqual(self.sql("SELECT name FROM core.teams WHERE id=31001").fetchone()[0], expected)
+
     def test_calendar_recovery_is_masked_with_no_export_or_writes(self):
         from vega.panna import native_schedule as history
 
@@ -573,8 +645,8 @@ class NativeValidation(unittest.TestCase):
             "UPDATE core.provider_ids SET is_current=false WHERE provider_key IN ('m_BBBBBB','m_CCCCCC')",
             "UPDATE ops.independent_fixture_results SET away_key='t_DDDDDD' WHERE away_key='t_CCCCCC'",
             "UPDATE ops.independent_fixture_results SET status='withdrawn' WHERE away_key='t_CCCCCC'",
-            "UPDATE ops.independent_fixture_results SET match_date=current_date-540 WHERE away_key='t_CCCCCC'",
-            "UPDATE ops.independent_fixture_results SET match_date=current_date+1 WHERE away_key='t_CCCCCC'",
+            "UPDATE ops.independent_fixture_results SET match_date=(now() AT TIME ZONE 'UTC')::date-540 WHERE away_key='t_CCCCCC'",
+            "UPDATE ops.independent_fixture_results SET match_date=(now() AT TIME ZONE 'UTC')::date+1 WHERE away_key='t_CCCCCC'",
             """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
                 VALUES ('team','pitchapi','t_CCCCCC','N','AMBIGUOUS','ignored')""",
             """INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)

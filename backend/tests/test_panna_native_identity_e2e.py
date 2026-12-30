@@ -108,8 +108,8 @@ class NativeRoster(unittest.TestCase):
         eid = sql("INSERT INTO core.competition_seasons(competition_id,season_id) VALUES (%s,%s) RETURNING id",
                   (cid, self.year)).fetchone()[0]
         mid = sql("""INSERT INTO core.matches(competition_season_id,season_id,match_date,home_team_id,away_team_id,
-                    status,source,home_score,away_score) VALUES (%s,%s,current_date,%s,%s,'finished','pitchapi',2,1) RETURNING id""",
-                  (eid, self.year, team, away)).fetchone()[0]
+                    status,source,home_score,away_score) VALUES (%s,%s,%s,%s,%s,'finished','pitchapi',2,1) RETURNING id""",
+                  (eid, self.year, self.now.date(), team, away)).fetchone()[0]
         for kind, entity, op, pitch, tm in (("team", team, "north", "t_AAAAAA", "111"), ("player", player, "first", "p_AAAAAA", "222"),
                                              ("match", mid, "game", "m_AAAAAA", None)):
             for provider, key in (("opta", op), ("pitchapi", pitch), ("transfermarkt", tm)):

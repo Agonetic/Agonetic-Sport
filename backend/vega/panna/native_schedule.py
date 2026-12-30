@@ -116,7 +116,51 @@ def _calendar(conn, start, end, matches, counts):
             yield (day, home, away, hs, vs), (home_key, away_key, home_name, away_name)
 
 
-def historical_schedule(conn, end, *, metrics=None, spellings=None):
+def meeting_key(day, home, away):
+    return day, min(home, away), max(home, away)
+
+
+def add_result(results, row):
+    """Keep one exact result or a permanent veto, regardless of report order."""
+    key = meeting_key(*row[:3])
+    results[key] = row if results.get(key, row) == row else None
+
+
+def confirmed_schedule(conn, end, *, spellings, metrics=None, direct=(), vote_days=()):
+    """Settle all independent reports before using a result or its calendar spellings."""
+    from .reconcile import direct_pitch_results
+
+    results = {}
+    aliases = {}
+    for row in direct:
+        add_result(results, row)
+    for row in historical_schedule(conn, end, metrics=metrics, spellings=spellings,
+                                   disputes=results, names_by_result=aliases):
+        add_result(results, row)
+    # A name can come from a different day than the deciding fixtures.
+    # Check those days too, without turning unrelated direct matches into votes.
+    days = set(vote_days) | {row[0] for row in aliases}
+    if days:
+        held = _identity_holds(conn, "match")
+        for season in sorted({s for day in days for s in (day.year - 1, day.year) if s >= 2021}):
+            selected = {day for day in days if day.year in (season, season + 1)}
+            for _, day, home, away, hs, vs in direct_pitch_results(conn, season, days=selected, holds=held):
+                if day in vote_days or meeting_key(day, home, away) in results:
+                    add_result(results, (day, home, away, hs, vs))
+    allowed = [r for r in results.values() if r is not None]
+    named = set()
+    for row in allowed:
+        for tid, name in aliases.get(row, ()):
+            if name:
+                spellings.setdefault(tid, set()).add(name)
+                named.add(tid)
+    if metrics is not None:
+        metrics.update(schedule_conflicts=len(results) - len(allowed), independent_results=len(allowed),
+                       calendar_named_clubs=len(named))
+    return allowed
+
+
+def historical_schedule(conn, end, *, metrics=None, spellings=None, disputes=None, names_by_result=None):
     """Return one uncontroversial (UTC day, home, away, home goals, away goals) per pair.
 
     Consumers count distinct anchored opponents, never meetings. A second
@@ -142,7 +186,7 @@ def historical_schedule(conn, end, *, metrics=None, spellings=None):
             for row in conn.execute(MEETING_SQL, (season, group, start, end)):
                 day, home, away, _, _ = row
                 counts["h2h_rows"] += 1
-                key = day, min(home,away), max(home,away)
+                key = meeting_key(day, home, away)
                 if key not in pairs:
                     pairs[key] = row
                     sides.update((home,away))
@@ -178,7 +222,7 @@ def historical_schedule(conn, end, *, metrics=None, spellings=None):
         if trusted.get(home) != home_key or trusted.get(away) != away_key:
             counts["calendar_untrusted_sides"] += 1
             continue
-        key = day, min(home,away), max(home,away)
+        key = meeting_key(day, home, away)
         if key in pairs and pairs[key] != row:
             if pairs[key] is not None:
                 counts["calendar_conflicts"] += 1
@@ -192,12 +236,19 @@ def historical_schedule(conn, end, *, metrics=None, spellings=None):
     # Defer every name until the full schedule is known. A contradicted
     # result cannot lend its spelling to a different successful proposal.
     rows = tuple(row for row in pairs.values() if row and row[1] in trusted and row[2] in trusted)
+    if disputes is not None:
+        for key, row in pairs.items():
+            if row is None:
+                disputes[key] = None
     named = set()
     for row in rows:
         counts["h2h_eligible"] += int(row in h2h)
         if row not in aliases:
             continue
         counts["calendar_eligible"] += 1
+        if names_by_result is not None:
+            names_by_result[row] = aliases[row]
+            continue
         for tid, name in aliases[row]:
             if name:
                 named.add(tid)

@@ -822,6 +822,34 @@ class ReepBridgeE2ETest(unittest.TestCase):
             },
         ]
         country_cache = {r[0] for r in self.db.execute("SELECT code FROM core.countries")}
+        # An approved forward proposal may lose its authority before acquiring the team lock.
+        key = fixtures[0]["home_team_id"]
+        claim = reep.claim_reep_link
+        for change in ("retired", "renamed", "held", "same"):
+            with self.subTest(change=change), self.db.transaction(force_rollback=True):
+                def intervene(conn, **options):
+                    self.assertEqual(options["entity_id"], t_wol)
+                    if change == "retired":
+                        conn.execute("""UPDATE core.provider_ids SET is_current=false
+                                        WHERE entity_type='team' AND provider='transfermarkt' AND provider_key='543'""")
+                    elif change == "renamed":
+                        conn.execute("UPDATE core.teams SET name='Wolves U19' WHERE id=%s", (t_wol,))
+                    elif change == "held":
+                        conn.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                                      VALUES ('team','opta',%s,'Wolves','AMBIGUOUS','ignored')""", (key,))
+                    else:
+                        conn.execute("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                                        VALUES ('team','opta',%s,%s)""", (key, t_wol))
+                    return claim(conn, **options)
+
+                with patch.object(reep, "claim_reep_link", side_effect=intervene) as attempt:
+                    mapping, changes = reconcile_teams(self.db, [dict(fixtures[0], home_team="Wolves FC")],
+                                                       country_cache, reep_index=idx)
+                attempt.assert_called_once()
+                self.assertEqual(mapping.get(key), t_wol if change == "same" else None)
+                self.assertEqual(changes["newly_linked"], 0)
+                self.assertEqual(self.db.execute("SELECT name FROM core.teams WHERE id=%s", (t_wol,)).fetchone()[0],
+                                 "Wolves U19" if change == "renamed" else "Wolves")
         with self.db.transaction():
             linked, stats = reconcile_teams(self.db, fixtures, country_cache, reep_index=idx)
 

@@ -51,12 +51,12 @@ export async function standings(req, p, read) {
 export async function seasonMatches(read, competition, season) {
   const played = await read(
     `WITH edition AS MATERIALIZED (
-       SELECT e.season,e.native_label,e.league_name,e.competition_season_id,
+       SELECT e.season,e.native_label,e.league_name,e.competition_season_id,e.has_archive_matches,e.team_count,
          (SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id) AS season_id
        FROM api.editions e
        WHERE e.league_id=$1 AND e.finished_count>0 AND ($2::text IS NULL OR e.season=$2 OR e.native_label=$2)
        ORDER BY e.season DESC LIMIT 1)
-     SELECT e.season,e.native_label,e.league_name,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
+     SELECT e.season,e.native_label,e.league_name,e.has_archive_matches,e.team_count,f.id,f.day::text AS day,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
        f.away_team_id,f.away_internal_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
      FROM api.fixtures f CROSS JOIN edition e
      WHERE f.season_id=(SELECT season_id FROM edition) AND f.competition_season_id=(SELECT competition_season_id FROM edition)
@@ -158,7 +158,14 @@ export async function standingsBody(read, competition, season) {
     if (competition !== "l_1dmt9H" || Number(String(edition).slice(0, 4)) >= 2025)
       for (const table of body.tables) table.incomplete = true;
   } else if (body.tables.length === 1) {
-    body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures);
+    // A native aggregate can omit entire clubs when a match remained in the archive.
+    if (competition === "l_214sqK") {
+      const calendar = await seasonMatches(read, competition, edition);
+      body.tables[0] = await historicalTable(competition, edition, body.tables[0], () => calendar.matches,
+        calendar.label?.has_archive_matches ? Number(calendar.label.team_count) : null);
+    } else {
+      body.tables[0] = await historicalTable(competition, edition, body.tables[0], fixtures);
+    }
   }
   return body;
 }

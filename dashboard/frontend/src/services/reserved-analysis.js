@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import { useResource } from "./resources.js";
 import { compactRankings } from "./similar-rankings.js";
+import { packPercentiles, PERCENTILES } from "./similar-upload.js";
 
 // Frozen response from the JSON-only site when it refused application/gzip before reading.
 const OLD_MEDIA_REFUSAL =
@@ -41,13 +42,21 @@ function uploadChunks(source) {
 async function compress(body, signal) {
   signal?.throwIfAborted();
   try {
-    const source = new Blob([body]);
+    const raw = new Blob([body]);
+    // Keep an oversized question intact for the site's 2 MiB limit, even
+    // when parsing and re-encoding it would discard whitespace.
+    const packed = raw.size <= 2 * 1024 * 1024 && packPercentiles(body);
+    const source = packed && packed.size < raw.size ? packed : raw;
     const stream = uploadChunks(source).pipeThrough(
       new CompressionStream("gzip"),
       { signal },
     );
     const bytes = await new Response(stream).arrayBuffer();
-    if (bytes.byteLength && bytes.byteLength < source.size) return bytes;
+    if (bytes.byteLength && bytes.byteLength < source.size)
+      return {
+        type: source === packed ? PERCENTILES : "application/gzip",
+        bytes,
+      };
   } catch {
     // An unavailable encoder costs no request. A cancelled read must not start one.
     signal?.throwIfAborted();
@@ -60,9 +69,9 @@ export async function askAnalysis(kind, body, signal) {
     return fetch(`/api/analyses/${kind}`, {
       method: "POST",
       headers: {
-        "content-type": gzip ? "application/gzip" : "application/json",
+        "content-type": gzip?.type ?? "application/json",
       },
-      body: gzip ?? body,
+      body: gzip?.bytes ?? body,
       cache: "no-store",
       signal,
     });

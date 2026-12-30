@@ -226,3 +226,42 @@ test("R12 a list that is missing, or that cannot be read, says which", async () 
   assert.equal(await ask(async () => null), 404);
   assert.equal(await ask(async () => { throw new Error("down"); }), 503);
 });
+
+test("the compact comparison checks access before decoding and refuses corrupt or expanded questions", async () => {
+  const headers = { "content-type": "application/gzip; format=percentiles-v1" };
+  const header = { keys: SIMILAR.keys, target: SIMILAR.target, rows: SIMILAR.rows.map(([id]) => id) };
+  const scores = Buffer.from(SIMILAR.rows.flatMap((row) => row.slice(1)));
+  const pack = (meta, data) => gzipSync(Buffer.concat([Buffer.from(JSON.stringify(meta) + "\n"), data]));
+  const valid = pack(header, scores);
+  for (const level of [null, 0, 1, 2, 3, 4, "down"]) {
+    const request = postGzip(valid, headers);
+    const response = await handleReservedAnalysis(request, "similar-profiles", { mode: "on", account: visitor(level) });
+    const status = level === "down" ? 503 : level === null ? 401 : level < FEATURES.similar.level ? 403 : 200;
+    assert.equal(response.status, status);
+    assert.equal(request.bodyUsed, status === 200);
+    assert.deepEqual((await response.json()).data, status === 200 ? similarProfiles(SIMILAR) : undefined);
+    assert.match(response.headers.get("cache-control"), /no-store/);
+  }
+  const ask = (body, kind = "similar-profiles") => handleReservedAnalysis(postGzip(body, headers), kind);
+  for (const kind of ["match-plan", "shot-zones-file"])
+    assert.equal((await ask(valid, kind)).status, 400);
+  const invalid = Buffer.from(scores);
+  invalid[0] = 101;
+  for (const body of [
+    gzipSync(JSON.stringify(header)), gzipSync("{\n"), pack(header, invalid),
+    pack(header, scores.subarray(1)), pack(header, Buffer.concat([scores, Buffer.from([0])])),
+    pack({ ...header, rows: ["", "p_b", "p_c"] }, scores),
+    pack({ ...header, rows: Array(15_001).fill("a"), keys: [] }, Buffer.alloc(0)),
+    pack({ ...header, keys: Array(61).fill("k") }, Buffer.alloc(183)),
+    pack({ ...header, keys: "x" }, scores),
+  ]) {
+    const response = await ask(body);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "INVALID_GZIP_REQUEST");
+  }
+  // 450,000 missing values fit the wire limit but exceed it as the original JSON.
+  assert.equal((await ask(pack(
+    { keys: Array(60).fill("k"), target: "x", rows: Array(7500).fill("x") },
+    Buffer.alloc(450_000, 255),
+  ))).status, 413);
+});

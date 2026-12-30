@@ -22,6 +22,21 @@ const rows = Array.from({ length: 2_000 }, (_, i) => [
 // Repeated targets and ties, including metric order and missing values.
 rows.push(rows[0], ["p_é", ...rows[1].slice(1)], rows[1]);
 const question = JSON.stringify({ keys, rows, target: rows[0][0] });
+const percentilesType = "application/gzip; format=percentiles-v1";
+let seed = 794;
+const scores = Array.from({ length: 2400 }, (_, i) => [
+  "p_" + String(i).padStart(6, "0"),
+  ...keys.map(() => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % 9 ? seed % 101 : null;
+  }),
+]);
+scores.push(scores[0], ["p_é\n", ...scores[1].slice(1)], scores[1]);
+const percentiles = JSON.stringify({
+  keys,
+  target: scores[0][0],
+  rows: scores,
+});
 const oldRefusal = {
   ok: false,
   error: { code: "INVALID_REQUEST", message: "Requête invalide." },
@@ -54,6 +69,75 @@ test("a large comparison uploads the original JSON in gzip and gets the same com
     await askAnalysis(kind, question, controller.signal),
     expected.data,
   );
+  assert.equal(calls.mock.callCount(), 1);
+});
+
+test("integer percentiles and gaps travel in one byte each with identical complete rankings", async (t) => {
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: percentiles,
+  });
+  const expected = await (await handleReservedAnalysis(request, kind)).json();
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(contentType(options), percentilesType);
+    assert.ok(options.body.byteLength < gzipSync(percentiles).length);
+    const decoded = gunzipSync(options.body);
+    const end = decoded.indexOf(10);
+    assert.deepEqual(JSON.parse(decoded.subarray(0, end)), {
+      keys,
+      target: scores[0][0],
+      rows: scores.map(([id]) => id),
+    });
+    assert.deepEqual(
+      decoded.subarray(end + 1),
+      Buffer.from(scores.flatMap((row) => row.slice(1).map((v) => v ?? 255))),
+    );
+    return handleReservedAnalysis(new Request(url, options), kind);
+  });
+  assert.deepEqual(await askAnalysis(kind, percentiles), expected.data);
+  assert.equal(calls.mock.callCount(), 1);
+});
+
+test("the position and any additional request fields survive the compact upload", async (t) => {
+  const hints = {
+    rolesFor: "D",
+    context: { season: "next", label: "défense" },
+  };
+  const input = { ...JSON.parse(percentiles), ...hints };
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(contentType(options), percentilesType);
+    const bytes = gunzipSync(options.body);
+    const header = JSON.parse(bytes.subarray(0, bytes.indexOf(10)));
+    assert.deepEqual(header, { ...input, rows: scores.map(([id]) => id) });
+    return json(header.rolesFor);
+  });
+  assert.equal(await askAnalysis(kind, JSON.stringify(input)), "D");
+});
+
+test("future or out-of-range values are never rounded or dropped to fit a byte", async (t) => {
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    assert.equal(contentType(options), "application/gzip");
+    return json(gunzipSync(options.body).toString());
+  });
+  for (const extra of [0.25, -1, 101, 255]) {
+    const body = JSON.stringify({
+      keys,
+      target: scores[0][0],
+      rows: [...scores, ["extra", extra, ...scores[0].slice(2)]],
+    });
+    assert.equal(await askAnalysis(kind, body), body);
+  }
+  assert.equal(calls.mock.callCount(), 4);
+});
+
+test("a question over the original byte limit cannot be made valid by packing it", async (t) => {
+  const oversized = percentiles.padEnd(2 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(oversized) > oversized.length);
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) =>
+    handleReservedAnalysis(new Request(url, options), kind),
+  );
+  await assert.rejects(askAnalysis(kind, oversized), { status: 413 });
   assert.equal(calls.mock.callCount(), 1);
 });
 
@@ -108,16 +192,16 @@ test("a confirmed rollback sends JSON directly for a minute, then tries compress
     types.push(type);
     if (type !== "application/json" && now < 61_000)
       return Response.json(oldRefusal, { status: 400 });
-    if (type === "application/json") assert.equal(options.body, question);
+    if (type === "application/json") assert.equal(options.body, percentiles);
     return json("answered");
   });
   for (now of [1000, 60_999, 61_000])
-    assert.equal(await askAnalysis(kind, question, signal), "answered");
+    assert.equal(await askAnalysis(kind, percentiles, signal), "answered");
   assert.deepEqual(types, [
-    "application/gzip",
+    percentilesType,
     "application/json",
     "application/json",
-    "application/gzip",
+    percentilesType,
   ]);
 });
 

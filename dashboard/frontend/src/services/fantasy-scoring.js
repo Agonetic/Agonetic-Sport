@@ -209,9 +209,10 @@ const DONE_WEIGHT = 10;
 function expectedTotal(row, key, did, matches) {
   const sum = statTotal(row, key);
   const done = statTotal(row, did);
-  const known = matchesWith(row, key, matches);
   const counted = matchesWith(row, did, matches);
-  if (!known || !counted) return done;
+  // An xG where the goals are unknown is a 0 nobody measured (European qualifiers).
+  const known = Math.min(matchesWith(row, key, matches), counted);
+  if (!known) return done;
   const mean = (sum + (DONE_WEIGHT * done) / counted) / (known + DONE_WEIGHT);
   return sum + (counted - known) * mean;
 }

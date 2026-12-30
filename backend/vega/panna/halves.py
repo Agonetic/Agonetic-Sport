@@ -339,7 +339,7 @@ class KeptHalves:
     Read it before the delete. A match without raw actions keeps nothing: its stored halves are deduced again.
     """
 
-    def __init__(self, conn, pairs, table: str, *, incoming_keys=None):
+    def __init__(self, conn, pairs, table: str, *, incoming_shots=None):
         bare = _without_raw(conn, pairs)
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
@@ -355,17 +355,18 @@ class KeptHalves:
             if table == "shots":
                 self.attested.update(mid for mid, in conn.execute(
                     "SELECT match_id FROM core.archive_match_attestations WHERE match_id = ANY(%s)", (mids,)))
-                for mid, key, period in conn.execute(
-                    "SELECT match_id, provider_shot_key, period::text FROM core.shots WHERE season_id = %s AND match_id = ANY(%s)",
+                for mid, key, *shot in conn.execute(
+                    """SELECT match_id, provider_shot_key, team_id, player_id, minute, outcome = 'goal', period::text
+                       FROM core.shots WHERE season_id = %s AND match_id = ANY(%s)""",
                     (sid, stored)).fetchall():
-                    self.known[(mid, key)].append(period)
+                    self.known[(mid, key)].append(shot)
                 # The consolidated file can arrive after raw actions, including after a
                 # match merge. Unchanged action files are skipped on the next import.
-                # Read only matches with missing keys or periods, in one batch per season.
-                # Single-match ownership replays have no complete list of incoming keys.
+                # Only request actions for new, changed or unsettled shots. An ownership
+                # replay may have no complete list of incoming shots.
                 missing = [mid for mid in stored if mid not in self.attested and (
-                    incoming_keys is None or any(key is not None and self._stored(mid, key) is None
-                                                 for key in incoming_keys.get(mid, ())))]
+                    incoming_shots is None or any(key is not None and self._stored_shot(mid, key, row) is None
+                                                  for key, row in incoming_shots.get(mid, ())))]
                 if missing:
                     for (_, mid), raw in _stored_actions(conn, sid, missing).items():
                         self.raw_shots[mid] = raw
@@ -431,8 +432,17 @@ class KeptHalves:
                           max((seq for seq, key in stored if key[1] <= minute), default=0)) / 100_000
         return place
 
+    def _stored_shot(self, mid, key, row) -> str | None:
+        seen = self.known.get((mid, key), ())
+        if key is None or len(seen) != 1:
+            return None
+        team, player, minute, goal, period = seen[0]
+        if (team, player, minute, goal) == (row.team, row.player, row.minute, row.goal):
+            return period
+        return None
+
     def _shot_period(self, mid, key, row) -> str | None:
-        period = self._stored(mid, key) if key is not None else None
+        period = self._stored_shot(mid, key, row)
         raw = self.raw_shots.get(mid)
         if not period and raw is not None:
             return raw.shot(key, row.team, row.player, row.minute, row.goal)
@@ -444,7 +454,9 @@ class KeptHalves:
 
     def shots(self, mid, rows) -> list[str | None]:
         """The halves of all the shots of a match rewritten whole: `rows` of (event id, Row)."""
-        return settle_shots([row._replace(period=self._shot_period(mid, key, row)) for key, row in rows], self.facts.get(mid, Facts()),
+        keys = Counter(key for key, _ in rows)
+        return settle_shots([row._replace(period=self._shot_period(mid, key, row) if keys[key] == 1 else None)
+                             for key, row in rows], self.facts.get(mid, Facts()),
                             self.goals.get(mid, {}), last=self.last.get(mid))
 
 
@@ -593,7 +605,11 @@ def order_halves(clocks: list[tuple]) -> dict:
     """{key: half} of the shots from 45 to 57 of a match, in the file's order, when their clock steps back once (PN-182)."""
     window = [(key, minute * 60 + (second or 0)) for key, minute, second in clocks if minute is not None and 45 <= minute <= 57]
     steps = [i for i in range(1, len(window)) if window[i][1] < window[i - 1][1]]
-    return {key: "first_half" if i < steps[0] else "second_half" for i, (key, _clock) in enumerate(window)} if len(steps) == 1 else {}
+    if len(steps) != 1:
+        return {}
+    keys = Counter(key for key, _, _ in clocks)
+    return {key: "first_half" if i < steps[0] else "second_half"
+            for i, (key, _clock) in enumerate(window) if key is not None and keys[key] == 1}
 
 
 def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
@@ -612,7 +628,8 @@ def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
                 clocks[match].append((safe_bigint(event, strict_exact=True), safe_smallint(minute), safe_smallint(second)))
     for match, rows in clocks.items():
         mid, sid = match_map[match]
-        found[sid].extend((mid, str(key), half) for key, half in order_halves(rows).items() if key is not None)
+        halves = order_halves(rows)
+        found[sid].extend((mid, str(key), minute, halves[key]) for key, minute, _ in rows if key in halves)
     total: Counter = Counter(matches=0, shots=0)
     for sid, rows in found.items():
         for start in range(0, len(rows), 20_000):
@@ -621,8 +638,12 @@ def settle_shots_by_order(conn, path: Path) -> dict[str, int]:
             def _write(sid=sid, chunk=chunk) -> Counter:
                 changed = conn.execute(
                     """UPDATE core.shots s SET period = n.period::core.period, updated_at = now()
-                       FROM unnest(%s::integer[], %s::text[], %s::text[]) AS n(mid, key, period)
-                       WHERE s.season_id = %s AND s.match_id = n.mid AND s.provider_shot_key = n.key AND s.period IS NULL
+                       FROM unnest(%s::integer[], %s::text[], %s::smallint[], %s::text[]) AS n(mid, key, minute, period)
+                       WHERE s.season_id = %s AND s.match_id = n.mid AND s.provider_shot_key = n.key
+                         AND s.minute = n.minute AND s.period IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM core.shots other WHERE other.season_id = s.season_id
+                                         AND other.match_id = s.match_id AND other.provider_shot_key = s.provider_shot_key
+                                         AND other.shot_no <> s.shot_no)
                          AND EXISTS (SELECT 1 FROM ops.family_provenance p WHERE p.match_id = n.mid AND p.family = 'shots' AND p.provider = 'opta')
                          AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = n.mid)
                        RETURNING s.match_id, s.player_id""", (*map(list, zip(*chunk)), sid)).fetchall()
@@ -651,7 +672,9 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
         teams = [e.scorer(facts[mid]) for e in stored]
         codes = [raw.event(e.kind, team, e.player, e.related, e.minute) for e, team in zip(stored, teams)]
         rows = [Row(e.kind, e.minute, None, team, e.player, PERIODS.get(code), own=bool(e.own)) for e, team, code in zip(stored, teams, codes)]
-        taken = [Row("shot", minute, None, team, player, raw.shot(key, team, player, minute, outcome == "goal" if outcome else None),
+        keys = Counter(shot[1] for shot in shots[mid])
+        taken = [Row("shot", minute, None, team, player,
+                     raw.shot(key, team, player, minute, outcome == "goal" if outcome else None) if keys[key] == 1 else None,
                      situation == "penalty", outcome == "goal")
                  for _no, key, player, minute, _old, situation, outcome, team in shots[mid]]
         rows = _with_report(rows, reports.get(mid), facts[mid])

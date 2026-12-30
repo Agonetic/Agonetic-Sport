@@ -1991,8 +1991,12 @@ def load_shot_events(
                 ).fetchall()
             }
 
+            incoming = {
+                m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal")) for s in shots]
+                for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
+            }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
-                              incoming_keys={m: [shot[2] for shot in shots] for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs})
+                              incoming_shots=incoming)
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
@@ -2000,8 +2004,7 @@ def load_shot_events(
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
-                    told.pop(None, None)  # shots without an id
-                halves = kept.shots(vmid, [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal")) for s in shots])
+                halves = kept.shots(vmid, incoming[vmid])
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))
                 for shot_no, s in enumerate(shots, start=1):

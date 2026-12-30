@@ -368,6 +368,55 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
                          {1: None, 2: None, 3: None, 4: None, 5: "extra_time", 6: None})
 
+    def test_reload_checks_the_shot_again_when_a_settled_key_is_reused(self):
+        mid = self.match("final", score=(0, 0), home_penalty_score=2, away_penalty_score=4)
+        shots = [("final", key, 93, key, H, "h1", MISS) for key in range(1, 6)]
+        raw = [("final", key, MISS, 3, 93, key, H, "h1") for key in range(1, 6)]
+        self.sync(shots=shots, raw=raw)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, dict.fromkeys(range(1, 6), "extra_time"))
+        changed = [("final", 1, 93, 1, H, "h2", MISS), ("final", 2, 93, 2, A, "h1", MISS),
+                   ("final", 3, 94, 3, H, "h1", MISS), ("final", 4, 93, 4, H, "h1", GOAL), shots[-1]]
+        self.sync(shots=changed)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()},
+                         {1: None, 2: None, 3: None, 4: None, 5: "extra_time"})
+        # A later file can put the true shot back even if the raw file never changes.
+        self.sync(shots=shots)
+        self.assertEqual({k: p for k, (_, p) in self.shots(mid).items()}, dict.fromkeys(range(1, 6), "extra_time"))
+        before = self.state(mid)
+        self.sync(shots=shots)
+        self.assertEqual(self.state(mid), before)
+
+    def test_duplicate_shot_ids_cannot_share_one_raw_period_or_one_order_hint(self):
+        one = self.match("one", score=(0, 0))
+        two = self.match("two", score=(0, 0), days=11)
+        three = self.match("three", score=(0, 0), days=12)
+        shots = [("one", 1, 47, 2, H, "h1", MISS), ("one", 1, 47, 8, H, "h1", MISS),
+                 ("two", 2, 49, 1, H, "h1", MISS), ("two", 2, 46, 21, A, "a1", MISS),
+                 ("three", 1, 47, 2, H, "h1", MISS)]
+        raw = [("one", 1, MISS, 1, 47, 2, H, "h1"), ("three", 1, MISS, 2, 47, 2, H, "h1")]
+
+        def periods():
+            return self.db.execute("""SELECT match_id, period::text FROM core.shots WHERE season_id=2026
+                                      AND match_id=ANY(%s) ORDER BY match_id, shot_no""", ([one, two, three],)).fetchall()
+        expected = [(one, None)] * 2 + [(two, None)] * 2 + [(three, "second_half")]
+        self.sync(shots=shots, raw=raw)
+        self.assertEqual(periods(), expected)
+        self.sync(shots=shots)
+        self.assertEqual(periods(), expected)
+        self.db.execute("UPDATE core.matches SET match_date=match_date-400")
+        # A truncated file leaves one occurrence of an ID which the stored fixture uses twice.
+        self.sync(shots=[shots[2], ("two", 3, 46, 21, H, "h1", MISS)])
+        self.assertEqual(periods(), expected)
+
+    def test_archive_order_does_not_time_a_different_shot_with_the_same_number(self):
+        mid = self.match("old", score=(0, 0))
+        shots = [("old", 1, 46, 1, H, "h1", MISS), ("old", 2, 47, 21, A, "a1", MISS)]
+        self.sync(shots=shots)
+        self.assertEqual(self.shots(mid), {1: (1, None), 2: (2, None)})
+        self.db.execute("UPDATE core.matches SET match_date=match_date-400 WHERE id=%s", (mid,))
+        self.sync(shots=[("old", 1, 49, 1, H, "h1", MISS), shots[1]])
+        self.assertEqual(self.shots(mid), {1: (1, None), 2: (2, "second_half")})
+
     def test_a_reload_drops_an_old_guess_when_no_raw_action_backs_it(self):
         """PN-126: before this section every row of the window held a guess."""
         mid = self.match("om")

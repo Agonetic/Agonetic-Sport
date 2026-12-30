@@ -112,7 +112,20 @@ function useTheme() {
 function useFantasyLinks(season) {
   const fantasySquads = useFantasySquads();
   const [links, setLinks] = useState(() => ({}));
-  const [syncingId, setSyncingId] = useState("");
+  const pending = useRef(new Map());
+  const activeSeason = useRef(season);
+  const [syncing, setSyncing] = useState(() => new Set());
+  const cancelSync = useCallback((providerId) => {
+    if (pending.current.delete(providerId))
+      setSyncing(new Set(pending.current.keys()));
+  }, []);
+
+  useEffect(() => {
+    activeSeason.current = season;
+    const requests = pending.current;
+    setSyncing((current) => (current.size ? new Set() : current));
+    return () => requests.clear();
+  }, [season]);
 
   useEffect(() => {
     const syncLocal = () => setLinks(readFantasyLinks() || {});
@@ -136,7 +149,10 @@ function useFantasyLinks(season) {
       const parsed = parseFantasyInput(providerId, raw);
       if (!parsed.ok)
         return { ok: false, code: "INVALID_ID", reason: parsed.reason };
-      setSyncingId(providerId);
+      const previous = readFantasyLinks()?.[providerId];
+      const request = Symbol();
+      pending.current.set(providerId, request);
+      setSyncing(new Set(pending.current.keys()));
       try {
         const result = await syncFantasyProvider({
           providerId,
@@ -144,8 +160,12 @@ function useFantasyLinks(season) {
           subTeamId,
           season: season || "",
         });
-        if (!result.ok) return result;
-        if (result.needsTeamSelection) return result;
+        if (
+          pending.current.get(providerId) !== request ||
+          readFantasyLinks()?.[providerId] !== previous
+        )
+          return { ok: false, cancelled: true };
+        if (!result.ok || result.needsTeamSelection) return result;
         const storedId = result.teamId || parsed.id;
         const next = { ...(readFantasyLinks() || {}), [providerId]: storedId };
         const clean = writeFantasyLinks(next) || {};
@@ -153,10 +173,10 @@ function useFantasyLinks(season) {
         fantasySquads.saveSquad(providerId, result, season || "");
         return { ...result, id: storedId };
       } finally {
-        setSyncingId((current) => (current === providerId ? "" : current));
+        if (pending.current.get(providerId) === request) cancelSync(providerId);
       }
     },
-    [fantasySquads, season],
+    [cancelSync, fantasySquads, season],
   );
 
   const saveManualSquad = useCallback(
@@ -166,9 +186,13 @@ function useFantasyLinks(season) {
         rawId || teamName || providerId,
       );
       if (!parsed.ok) return parsed;
-      const next = { ...(readFantasyLinks() || {}), [providerId]: parsed.id };
-      const clean = writeFantasyLinks(next) || {};
-      setLinks(clean);
+      // A bookmarklet or builder can finish after a disconnect or a different team selection.
+      const current = readFantasyLinks() || {};
+      if (
+        current[providerId] !== links[providerId] ||
+        activeSeason.current !== season
+      )
+        return { ok: false, cancelled: true };
       const saved = fantasySquads.saveSquad(
         providerId,
         {
@@ -181,26 +205,32 @@ function useFantasyLinks(season) {
         },
         season || "",
       );
+      if (!saved) return { ok: false };
+      const next = { ...current, [providerId]: parsed.id };
+      const clean = writeFantasyLinks(next) || {};
+      setLinks(clean);
       return { ok: true, id: parsed.id, squad: saved };
     },
-    [fantasySquads, season],
+    [fantasySquads, links, season],
   );
 
   const removeLink = useCallback(
     (providerId) => {
+      cancelSync(providerId);
       const current = { ...(readFantasyLinks() || {}) };
       delete current[providerId];
       const clean = writeFantasyLinks(current) || {};
       setLinks(clean);
       fantasySquads.removeSquad(providerId);
     },
-    [fantasySquads],
+    [cancelSync, fantasySquads],
   );
 
   return {
     links,
     squads: fantasySquads.squads,
-    syncingId,
+    syncing,
+    cancelSync,
     saveLink,
     syncLive,
     saveManualSquad,

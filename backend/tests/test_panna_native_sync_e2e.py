@@ -495,6 +495,8 @@ class NativeSync(unittest.TestCase):
                                    only={"opta_fixtures", "opta_players", "opta_lineups", "opta_player_stats"})
         self.assertEqual(result["errors"], 0)
         self.db.execute("UPDATE core.matches SET updated_at=now()-interval '1 day'")
+        # As a night leaves it: a file last read without a batch is read once more by the next night (PN-209).
+        self.db.execute("UPDATE ops.panna_sync_state SET checkpoint=%s WHERE asset_name='opta_player_stats.parquet'", (sync._HELD_LINKS,))
 
     def test_pending_native_recovery_only_reconciles_identity_once(self):
         from vega.panna import ingest

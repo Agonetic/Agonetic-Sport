@@ -65,6 +65,13 @@ _NATIVE_IDENTITY = "complete:native_identity=v1"
 _NATIVE_EVIDENCE = "complete:native_identity=v2:"
 _NATIVE_DEFERRED = {"opta_fixtures", "opta_lineups"}
 _NATIVE_PREREQUISITES = _IDENTITY_HANDLERS | {"opta_players", "squads"}
+# The files that write the rows of the matches, after the line-ups. From 21 December 2026 to this version, each night wrote sixty
+# days of them again without the players and the clubs on hold. A file read that way says "complete": the next night reads it once
+# more, back to the first of those days (PN-209).
+_MATCH_FILES = {"opta_events", "opta_shot_events", "opta_shots", "opta_player_stats", "opta_xmetrics_bymatch", "opta_match_actions"}
+_HELD_LINKS = "complete:held_links=v1"
+_PLAIN = {"complete", _HELD_LINKS}  # neither says anything of the identities
+_LEFT_OUT = datetime(2026, 12, 21, tzinfo=timezone.utc)
 _REQUIRED_ASSETS = {
     "opta-latest": OPTA_CORE_ASSETS,
     "fbref-latest": FBREF_ASSETS,
@@ -414,7 +421,7 @@ def _asset_is_current(
         return False
     # Older tasks recorded plain "complete" during an outage. A verified replay
     # replaces that checkpoint with the release stamp and is therefore one-shot.
-    if scheduled and reep_stamp and row[3] == "complete" and _uses_identity(release_tag, classify_asset(release_tag, name)):
+    if scheduled and reep_stamp and row[3] in _PLAIN and _uses_identity(release_tag, classify_asset(release_tag, name)):
         return False
     # PN-62 / P1-5: Allow targeted replay of frozen FBref/Understat assets when a newer Reep pin unlocks skipped rows.
     # Parse exact token (avoiding substring prefix collisions like reep=2026-11-23.1 matching reep=2026-11-23.10!).
@@ -451,6 +458,18 @@ def _asset_is_current(
         except ValueError:
             pass
     return False
+
+
+def _read_without_the_held(conn, tag: str, name: str, handler: str | None) -> bool:
+    """Whether a night that left out who was on hold was the last to read this file (PN-209). The checkpoint of the line-ups
+    tells their evidence, so they go with the events, which every night reads after them."""
+    if handler == "opta_lineups":
+        name = "opta_events.parquet"
+    elif handler not in _MATCH_FILES:
+        return False
+    return conn.execute(
+        """SELECT EXISTS (SELECT 1 FROM ops.panna_sync_state WHERE release_tag = %s AND asset_name = %s
+             AND coalesce(checkpoint, 'complete') = 'complete' AND completed_at >= %s)""", (tag, name, _LEFT_OUT)).fetchone()[0]
 
 
 def _set_state(conn, asset: dict, status: str, *, rows_processed: int = 0, rows_written: int = 0, checkpoint: str | None = None, error_code: str | None = None, error_detail: str | None = None):
@@ -657,6 +676,9 @@ def run_sync(
         total_written = 0
         details = {}
         squad_asset = None
+        # Only a run with --native-identity, at night or by hand, holds anybody back: it runs under a batch.
+        holds = conn.execute("SELECT nullif(current_setting('vega.native_identity_batch', true), '') IS NOT NULL").fetchone()[0]
+        widest = eff_recent_days
 
         for asset in assets:
             tag = asset["release_tag"]
@@ -670,7 +692,11 @@ def run_sync(
             evidence_checkpoint = None
             if native_squads:
                 squad_asset = asset
-            current = not dry_run and not force and not replay_squads and _asset_is_current(
+            once_more = holds and _read_without_the_held(conn, tag, name, handler)
+            if once_more and eff_recent_days:
+                # The first of those days, and one more: midnight may pass before the file is read.
+                widest = max(eff_recent_days, 61 + (sync_started_at.date() - _LEFT_OUT.date()).days)
+            current = not dry_run and not force and not replay_squads and not once_more and _asset_is_current(
                 conn,
                 tag,
                 name,
@@ -711,10 +737,12 @@ def run_sync(
                     "SELECT status, checkpoint FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s",
                     (tag, name),
                 ).fetchone()
-                if (eff_recent_days is not None and not dry_run)
+                if not dry_run
                 else None
             )
             asset_recent_days = eff_recent_days if (eff_recent_days is not None and prev_row and prev_row[0] == "ok") else None
+            if asset_recent_days and once_more:
+                asset_recent_days = widest
             # A changed pending file still needs the old identity evidence.
             # The second pass remains limited to unsettled facts. Plain stats
             # checkpoints are normal after a native import, not a replay flag.
@@ -722,7 +750,7 @@ def run_sync(
             if asset_recent_days and (native_identity or reep_index is not None):
                 recover_plain = native_reconcile if native_identity else scheduled
                 recover_identities = (late_evidence or prev_row[1] == _IDENTITY_PENDING
-                                      or (recover_plain and prev_row[1] == "complete"))
+                                      or (recover_plain and prev_row[1] in _PLAIN))
             asset_cutoff = sync_started_at
 
             _log("asset_start", release=tag, asset=name, handler=handler, dry_run=dry_run, identity_only=identity_only)
@@ -862,6 +890,8 @@ def run_sync(
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
                         ckpt = evidence_checkpoint
+                    elif handler in _MATCH_FILES and ckpt == "complete" and (holds or prev_row and prev_row[1] == _HELD_LINKS):
+                        ckpt = _HELD_LINKS
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
                 processed += 1
                 total_written += r_writ
@@ -884,10 +914,11 @@ def run_sync(
                 if should_delete and local_path is not None:
                     local_path.unlink(missing_ok=True)
 
-        # The shoot-outs of the first source's matches, whose kicks come with its shots and not with a file (PN-190).
+        # The shoot-outs of the first source's matches, whose kicks come with its shots and not with a file (PN-190). They look
+        # back as far as the files did: a kick may have its club again (PN-209).
         if not dry_run and not squads_only and not conn.closed:
             try:
-                details["shoot_outs"] = settle_shoot_outs(conn, recent_days=eff_recent_days)
+                details["shoot_outs"] = settle_shoot_outs(conn, recent_days=widest)
                 _log("shoot_outs", **details["shoot_outs"])
             except Exception as exc:
                 errors += 1

@@ -4041,8 +4041,9 @@ def reconcile_players_for_appearances(
 
     # Load quarantined and active Reep Opta player keys (PN-61: quarantined keys halt fact writes & never spawn duplicates!)
     quarantined_reep_opids = load_quarantined_reep_keys(conn, "player", "opta")
-    if native:
-        quarantined_reep_opids.update(key for key,pid in linked.items() if native.blocked(key,pid))
+    on_hold = {key for key, pid in linked.items() if native.blocked(key, pid)} if native else set()
+    # A link on hold gives nothing. One that no line-up has confirmed yet is compared first: the line-ups may deny it (PN-205).
+    quarantined_reep_opids.update(on_hold - load_unverified_reep_opta_players(conn))
     for q_opid in quarantined_reep_opids:
         linked.pop(q_opid, None)
 
@@ -4232,6 +4233,9 @@ def reconcile_players_for_appearances(
             for opid in linked_apps_by_opid:
                 if opid in reep_unverified_opids:
                     reep_unverified_skip_enrich.add(opid)
+
+    for opid in on_hold:
+        linked.pop(opid, None)
 
     # Enrich already-linked players once per sync in strictly ascending core.players.id order (PN-85; skip unverified Reep links!)
     if bio_map and native is None:

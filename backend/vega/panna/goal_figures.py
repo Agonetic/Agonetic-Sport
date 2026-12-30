@@ -15,7 +15,7 @@ _GONE = """FROM ops.opta_goal_figures f JOIN _file_matches m USING (season_id, m
    WHERE NOT EXISTS (SELECT 1 FROM _figures n WHERE (n.season_id, n.match_id, n.player_id) = (f.season_id, f.match_id, f.player_id))"""
 
 
-def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list[tuple], set[tuple[int, int]]]:
+def _read(path: Path, match_map: dict, club, players: dict) -> tuple[list[tuple], set[tuple[int, int]]]:
     """The figures above zero of the whole file, and every match it has."""
     import pyarrow.compute as pc
     import pyarrow.dataset as ds
@@ -35,17 +35,18 @@ def _read(path: Path, match_map: dict, teams: dict, players: dict) -> tuple[list
         for row in batch.filter(scored).to_pylist():
             pair, player = match_map.get(safe_str(row["match_id"])), players.get(safe_str(row["player_id"]) or "")
             if pair and player:
-                rows.append((pair[1], pair[0], player, teams.get(safe_str(row.get("team_id")) or ""),
+                rows.append((pair[1], pair[0], player, club(safe_str(row.get("team_id")), pair[0]),
                              safe_smallint(row.get("goals")) or 0, safe_smallint(row.get("ownGoals")) or 0))
     return rows, {(sid, mid) for mid, sid in matches}
 
 
 def load_goal_figures(conn, path: Path, *, dry_run: bool = False) -> tuple[dict[str, int], set[tuple[int, int]]]:
     """Make ops.opta_goal_figures say what the whole file says; returns the counts and the matches that changed."""
-    from .ingest import _opta_match_map_with_status, _opta_player_map, _opta_team_map
+    from .ingest import _opta_clubs, _opta_match_map_with_status, _opta_players
 
     match_map, retired = _opta_match_map_with_status(conn)
-    rows, matches = _read(Path(path), {key: pair for key, pair in match_map.items() if key not in retired}, _opta_team_map(conn), _opta_player_map(conn))
+    rows, matches = _read(Path(path), {key: pair for key, pair in match_map.items() if key not in retired},
+                          _opta_clubs(conn), _opta_players(conn))
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("CREATE TEMP TABLE _figures (LIKE ops.opta_goal_figures) ON COMMIT DROP")
         cur.execute("CREATE TEMP TABLE _file_matches (season_id smallint, match_id integer, PRIMARY KEY (season_id, match_id)) ON COMMIT DROP")

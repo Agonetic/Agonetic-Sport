@@ -97,6 +97,22 @@ class Proof(Base):
         self.plays(other, self.stays, 20)
         self.assertLeft(unsure=1)
 
+    def test_pd4_a_match_held_twice_is_one_match(self):
+        twin = self.match(self.cup, self.home, self.away, TODAY - timedelta(days=5), (2, 0), "pitchapi")
+        self.plays(twin, self.stays, 20)
+        done = self.settle()
+        self.assertEqual((done["joined"], done["unsure"], self.merged()), (1, [], {self.gone: self.stays}), done)
+
+    def test_pd5_a_match_held_twice_gives_them_two_numbers_or_two_clubs(self):
+        """Or no number: what one of its rows does not say proves nothing."""
+        for worn, shirt, club in ((20, 8, "home"), (20, 0, "home"), (None, None, "home"), (20, 20, "away")):
+            with self.subTest(worn=worn, shirt=shirt, club=club):
+                self.setUp()
+                self.plays(self.match(self.cup, self.home, self.away, TODAY - timedelta(days=12), (0, 0), "opta"), self.gone, 20)
+                self.x("UPDATE core.lineup_players SET shirt_number = %s WHERE match_id = %s", worn, self.tie)
+                self.plays(self.match(self.cup, self.home, self.away, TODAY - timedelta(days=5), (2, 0), "pitchapi"), self.stays, shirt, getattr(self, club))
+                self.assertLeft(unsure=1)
+
     def test_pd5_two_numbers_in_one_match(self):
         self.plays(self.tie, self.stays, 21)
         self.assertLeft(unsure=1)

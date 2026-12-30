@@ -518,7 +518,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         from vega.panna import ingest
 
         repair, source, target, mid, _ = self._stub_repair()
-        original = ingest._opta_player_map
+        original = ingest._opta_players
         results = []
         def after_read(conn):
             ids = original(conn)
@@ -534,7 +534,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                 "match_id": ["om_race"], "team_id": ["ot_h"], "player_id": ["op_stub_race"], "event_id": [20],
                 "type_id": [1], "period_id": [1], "minute": [14], "second": [2], "outcome": [1],
             })
-            with patch.object(ingest, "_opta_player_map", after_read):
+            with patch.object(ingest, "_opta_players", after_read):
                 self.assertEqual(ingest.load_match_actions(importer, raw), (1, 1))
             self.assertTrue(importer.execute("SELECT pg_advisory_unlock(hashtextextended('vega_v2_panna_sync', 0))").fetchone()[0])
         def actor():

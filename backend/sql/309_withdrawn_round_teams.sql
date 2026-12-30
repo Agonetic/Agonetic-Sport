@@ -6,13 +6,15 @@
 SET LOCAL lock_timeout = '3s';
 
 -- The closed rounds whose team was taken away, the only ones a later pass may give a team again. Without a foreign key, which
--- would lock agg.league_rounds.
+-- would lock the table it names: an edition removed by a reviewed plan is refused (141_archive_removal_guards.sql).
 CREATE TABLE agg.withdrawn_round_teams (
   competition_season_id integer NOT NULL,
   round_key text NOT NULL,
   withdrawn_at timestamptz NOT NULL,
   PRIMARY KEY (competition_season_id, round_key)
 );
+CREATE TRIGGER archive_removed_competition_season_id BEFORE INSERT OR UPDATE OF competition_season_id ON agg.withdrawn_round_teams FOR EACH ROW
+  WHEN (NEW.competition_season_id IS NOT NULL) EXECUTE FUNCTION ops.reject_removed_archive_reference('edition', 'competition_season_id');
 GRANT SELECT, INSERT, DELETE ON agg.withdrawn_round_teams TO vega_calc;
 
 INSERT INTO agg.withdrawn_round_teams

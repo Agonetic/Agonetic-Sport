@@ -225,6 +225,17 @@ class OptaFilesCase(unittest.TestCase):
 
 
 class LineupSides(OptaFilesCase):
+    def test_a_merged_club_keeps_the_lineup_on_the_club_named_by_the_match(self):
+        x = self.db.execute
+        mid = self.match("merged")
+        kept = x("INSERT INTO core.teams(name,country_code) VALUES ('Renamed','FRA') RETURNING id").fetchone()[0]
+        x("UPDATE core.teams SET merged_into=%s WHERE id=%s", (kept, self.team[H]))
+        self.sync(lineups=[("merged", H, "h1", True, 1, 120), ("merged", A, "a1", True, 1, 120)])
+        self.assertEqual(x("""SELECT l.side::text,l.team_id,p.player_id FROM core.lineups l
+                JOIN core.lineup_players p USING (season_id,match_id,team_id)
+                WHERE l.season_id=2026 AND l.match_id=%s ORDER BY l.side::text""", (mid,)).fetchall(),
+                         [("away", self.team[A], self.player["a1"]), ("home", self.team[H], self.player["h1"])])
+
     def test_only_a_positive_neutral_venue_flag_allows_a_reversed_fixture_link(self):
         x = self.db.execute
         rows, other = [], {}
@@ -243,6 +254,14 @@ class LineupSides(OptaFilesCase):
                 matched = x("""SELECT entity_id FROM core.provider_ids WHERE provider='opta' AND entity_type='match'
                                AND provider_key=%s AND is_current""", (f"remote{i}",)).fetchone()
                 self.assertEqual(matched == (mid,), flag == "True", (flag, matched, mid))
+                self.assertEqual(x("""SELECT count(*) FROM core.matches WHERE competition_season_id=%s
+                                     AND match_date=(SELECT match_date FROM core.matches WHERE id=%s)""",
+                                   (self.ed, mid)).fetchone(), (1,))
+                if flag != "True":
+                    self.assertIsNone(matched)
+                    self.assertEqual(x("""SELECT candidate_entity_ids FROM ops.identity_review
+                          WHERE entity_type='match' AND provider='opta' AND provider_key=%s
+                          AND reason='MATCH_LINK_CONFLICT'""", (f"remote{i}",)).fetchone(), ([mid],))
 
     def test_import_uses_the_two_teams_of_the_fixture_when_a_source_has_them_in_reverse_order(self):
         swapped = self.match("swapped", home_team_id=self.team[A], away_team_id=self.team[H])

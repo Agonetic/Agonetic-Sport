@@ -530,7 +530,8 @@ const styles = /* CSS */ `
   .home-race-legend {
     gap: 0;
     --form-width: 84px;
-    --points-width: 30px;
+    /* « 17 m. » under the points, and the column's title, are longer in some languages. */
+    --points-width: minmax(30px, auto);
     --table-gap: 8px;
   }
   .home-race-table-head {
@@ -608,7 +609,6 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 5px;
       --form-width: 68px;
-      --points-width: 25px;
     }
     .home-race-row .home-form {
       gap: 2px;
@@ -628,7 +628,6 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 8px;
       --form-width: 84px;
-      --points-width: 30px;
     }
     .home-race-row {
       min-height: 42px;
@@ -671,7 +670,7 @@ const styles = /* CSS */ `
       margin-top: 24px;
     }
     .home-race-body {
-      grid-template-columns: minmax(0, 1fr) minmax(235px, 0.91fr);
+      grid-template-columns: minmax(0, 1fr) minmax(240px, 0.95fr);
     }
     .home-race-legend {
       --table-gap: 4px;
@@ -697,7 +696,7 @@ const styles = /* CSS */ `
     .home-race-legend {
       --table-gap: 5px;
       --form-width: 72px;
-      --points-width: 26px;
+      --points-width: minmax(26px, auto);
     }
   }
 }

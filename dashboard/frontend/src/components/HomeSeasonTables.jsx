@@ -134,6 +134,7 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
   const heading = goals
     ? t("home.seasonScorersTitle")
     : t("home.seasonAssistersTitle");
+  const column = t(goals ? "home.goals" : "home.assistsShort");
   return (
     <article
       className="card home-trend home-season-scorers"
@@ -155,7 +156,7 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
         <span>{t("home.colPlayer")}</span>
         <span title={t("home.matchesPlayed")}>{t("home.apps")}</span>
         <span>{goals ? "xG" : "xA"}</span>
-        <span>{t(goals ? "home.goals" : "home.assistsShort")}</span>
+        <span>{column}</span>
       </div>
       <ol className="home-scorers-list">
         {list.map((p, i) => (
@@ -181,7 +182,7 @@ function SeasonScorers({ leaders, scopeIds, favourites = null }) {
               </strong>
               <small>{number(p.apps)}</small>
               <small>{number(goals ? p.xg : p.xa, 1)}</small>
-              <b>{number(goals ? p.goals : p.assists)}</b>
+              <b data-column={column}>{number(goals ? p.goals : p.assists)}</b>
             </Link>
           </li>
         ))}
@@ -262,11 +263,15 @@ function WinStreak({ streak, competitions, next, now }) {
                 url={next.fixture.home_team.image_url}
                 className="crest"
               />
-              <strong>{next.fixture.home_team.name}</strong>
+              <strong title={next.fixture.home_team.name}>
+                {clubLabel(next.fixture.home_team.name)}
+              </strong>
             </span>
             <span>–</span>
             <span>
-              <strong>{next.fixture.away_team.name}</strong>
+              <strong title={next.fixture.away_team.name}>
+                {clubLabel(next.fixture.away_team.name)}
+              </strong>
               <Media
                 defer
                 name={next.fixture.away_team.name}
@@ -572,7 +577,10 @@ const styles = /* CSS */ `
   color: var(--muted);
   font-size: var(--text-xs);
 }
+/* Short of room, the longer name takes a second line: « Lens » stays whole beside « Paris Saint-Germain ». */
 .home-streak-next > span:last-child {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, max-content);
   margin-top: 8px;
 }
 .home-streak-next > span > span {
@@ -585,8 +593,8 @@ const styles = /* CSS */ `
   overflow: hidden;
   color: var(--ink-strong);
   font-size: var(--text-md);
+  line-height: 1.25;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .home-defence:hover {
   border-color: var(--border-strong);
@@ -685,7 +693,19 @@ const styles = /* CSS */ `
     letter-spacing: -0.02em;
   }
   .home-season-scorers {
-    --leader-cols: 44px 39px 43px;
+    --leader-cols: 44px 39px minmax(43px, auto);
+  }
+  /* The rows leave the title of their last column its room: « Passes déc. », « Doelpunten ». */
+  .home-scorers-list b::before {
+    content: attr(data-column);
+    display: block;
+    height: 0;
+    visibility: hidden;
+    font-size: var(--column-title, 10px);
+    font-weight: 570;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    white-space: nowrap;
   }
   .home-leaders-head {
     grid-template-columns: minmax(0, 1fr) var(--leader-cols);
@@ -791,7 +811,7 @@ const styles = /* CSS */ `
 @media (max-width: 1180px) {
   :root main.workspace.home-page {
     .home-season-scorers {
-      --leader-cols: 37px 32px 38px;
+      --leader-cols: 37px 32px minmax(38px, auto);
     }
     .home-scorers-list a,
     .home-leaders-head {
@@ -802,8 +822,13 @@ const styles = /* CSS */ `
       font-size: 12px;
     }
     .home-finishing {
-      --diff-width: 40px;
+      --diff-width: 44px;
     }
+  }
+}
+@media (min-width: 980px) and (max-width: 1279px) {
+  .home-streak-next {
+    padding-inline: 0;
   }
 }
 @media (min-width: 641px) and (max-width: 979px) {
@@ -823,7 +848,8 @@ const styles = /* CSS */ `
 @media (max-width: 359px) {
   :root main.workspace.home-page {
     .home-season-scorers {
-      --leader-cols: 33px 30px 35px;
+      --leader-cols: 33px 30px minmax(35px, auto);
+      --column-title: 9px;
     }
   }
 }

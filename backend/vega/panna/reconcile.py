@@ -2305,8 +2305,10 @@ def reconcile_matches(
             continue
         seen_opta_mids.add(opta_mid)
         status = _map_status(fx["match_status"])
-        if status == "awarded" and None in (fx["home_score"], fx["away_score"]):
-            # A decision must arrive as a pair. The score on the pitch cannot supply the missing side.
+        score = fx["home_score"], fx["away_score"]
+        if (status == "awarded" and None in score) or (status == "finished" and score.count(None) == 1):
+            # A result must arrive as a pair. Mixing the old and new sides can
+            # reverse the winner and leave a different score after extra time.
             stats["quarantined_match"] += 1
             continue
         sid = fx["season_id"]

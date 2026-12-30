@@ -10949,13 +10949,9 @@ def merge_reep_zero_fact_stubs(
 
 def _existing_shot_credits(conn, sid, mid, attempts, players, holds):
     """A replay may keep an existing credit on a disputed key. Never create one."""
-    disputed = {r[2] for r in attempts if r[6] and holds.blocked(r[6], players.get(r[6]))}
-    if not disputed:
-        return {}
-    return {key: (pid, team, minute, second, result) for key, pid, team, minute, second, result in conn.execute(
-        """SELECT provider_shot_key,player_id,team_id,minute,second,outcome::text FROM core.shots
-           WHERE season_id=%s AND match_id=%s AND provider_shot_key=ANY(%s)""",
-        (sid, mid, sorted(disputed))).fetchall()}
+    from .shot_evidence import prior_credits
+    disputed = any(r[6] and holds.blocked(r[6], players.get(r[6])) for r in attempts)
+    return prior_credits(conn, sid, [mid]) if disputed else {}
 
 
 def _replay_opta_match_facts_from_parquets(
@@ -11408,7 +11404,7 @@ def _replay_opta_match_facts_from_parquets(
             }
             if sh_omids:
                 from .native_identity import _identity_holds
-                from .shot_evidence import goal_action, taker_label
+                from .shot_evidence import goal_action, same_credit, taker_label
                 holds = _identity_holds(conn, "player")
                 sh_rows_by_omid: dict[str, list[tuple]] = {}
                 missing_names = False
@@ -11443,8 +11439,7 @@ def _replay_opta_match_facts_from_parquets(
                             vtid = opta_teams.get(otid) if otid else None
                             vpid = opta_players.get(op_p) if op_p else None
                             if op_p and holds.blocked(op_p, vpid):
-                                prior = credits.get(eid)
-                                if not prior or prior[:3] != (vpid, vtid, mn) or prior[3] not in (sec, None) or prior[4] != out_v:
+                                if not same_credit(credits.get((mid_i, eid)), vpid, vtid, mn, sec, out_v):
                                     vpid = None
                             if vpid is not None:
                                 sim_pids.add(vpid)

@@ -21,6 +21,22 @@ def shot_outcome(is_goal: bool, type_id: int | None) -> str | None:
     return None
 
 
+def prior_credits(conn, sid, mids):
+    """Unambiguous provider shot credits before a replay, even on a match with no raw actions."""
+    credits = {}
+    for mid, key, *facts in conn.execute(
+        """SELECT match_id,provider_shot_key,player_id,team_id,minute,second,outcome::text
+           FROM core.shots WHERE season_id=%s AND match_id=ANY(%s) AND provider_shot_key IS NOT NULL""",
+        (sid, sorted(mids))):
+        credits[mid, key] = None if (mid, key) in credits else tuple(facts)
+    return credits
+
+
+def same_credit(prior, pid, team, minute, second, result):
+    return bool(prior and pid is not None and prior[:3] == (pid, team, minute)
+                and prior[3] in (second, None) and prior[4] == result)
+
+
 @cache
 def _reviews():
     path = Path(__file__).parents[1] / "sources" / "data" / "reviewed_shot_periods.json"

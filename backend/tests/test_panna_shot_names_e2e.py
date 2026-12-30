@@ -117,10 +117,36 @@ class ReportedShotNames(OptaFilesCase):
                 pq.write_table(pq.read_table(path).drop(["player_name"]), path)
                 self.replay(mid, path) if replay else load_shot_events(self.db, path)
                 self.assertEqual([r[2] for r in self.labels(mid)], [None, "One"])
+        self.load([existing])
         path = self.file([existing, existing])
         pq.write_table(pq.read_table(path).drop(["player_name"]), path)
         load_shot_events(self.db, path)
         self.assertEqual([r[2] for r in self.labels(mid)], [None, None])
+
+    def test_a_partial_file_cannot_reassign_a_name_to_another_unresolved_actor_or_drop_a_shot(self):
+        from vega.panna.ingest import load_shot_events
+        mid = self.match("final", score=(0, 0))
+        shots = [("final", 571, 66, 12, H, "external-a", MISS, "One"),
+                 ("final", 572, 68, 0, A, "external-c", MISS, "Two")]
+        def partial(rows):
+            path = self.file(rows)
+            pq.write_table(pq.read_table(path).drop(["player_name"]), path)
+            return path
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                self.load(shots)
+                path = partial([(*shots[0][:5], "external-b", MISS, ""), shots[1]])
+                self.replay(mid, path) if replay else load_shot_events(self.db, path)
+                self.assertEqual([r[2] for r in self.labels(mid)], [None, "Two"])
+                self.assertTrue(all(not r[1] for r in self.labels(mid)))
+                self.file(shots)
+                self.assertEqual(self.command("--dry-run")["shots"], 0)
+        for rows in [shots[:-1], [shots[0], ("final", 573, 71, 0, H, None, MISS, "Three")]]:
+            with self.subTest(truncated=rows):
+                self.load(shots)
+                original = self.snapshot()
+                load_shot_events(self.db, partial(rows))
+                self.assertEqual(original, self.snapshot())
 
     def file(self, rows, *, blank_position=False):
         path = self.dir / "opta_shot_events.parquet"

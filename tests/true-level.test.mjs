@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ahead, CARRY, atLeastNext, belief, exposure, LEVELS, path, place, sampleOf, sampleOfTotals, STATS, toSettle } from "../dashboard/frontend/src/services/true-level.js";
+import { aggregateSeason } from "../dashboard/frontend/src/services/season-player.js";
 
 const near = (a, b, by = 1e-9) => assert.ok(Math.abs(a - b) <= by, `${a} is not within ${by} of ${b}`);
 const rows = (n, stats, minutes = 90) => Array.from({ length: n }, (_, i) => ({ date: `2026-09-${String(i + 1).padStart(2, "0")}`, minutes, ...(typeof stats === "function" ? stats(i) : stats) }));
@@ -63,8 +64,14 @@ test("TL-7 no belief for a goalkeeper, nor for an unknown role", () => {
 test("TL-8 a match without the statistic counts for nothing", () => {
   const s = sampleOf("touches", [...rows(4, { touches: 50 }), { minutes: 90, touches: null }, { minutes: 0, touches: 0 }]);
   assert.deepEqual([s.sum, s.exposure, s.matches], [200, 4, 4]);
-  // The feed leaves xA empty when there is none: a match with other figures is a zero.
-  assert.equal(sampleOf("xa", [{ minutes: 90, touches: 40, xa: null }]).exposure, 1);
+  // An xG or an xA left empty beside other figures was never measured: the API writes itself the zero of a player whose
+  // match has the measure.
+  for (const key of ["xg", "xa"]) {
+    assert.deepEqual(sampleOf(key, [{ minutes: 90, touches: 40, [key]: null }]), { sum: 0, exposure: 0, matches: 0 }, key);
+    assert.deepEqual(sampleOf(key, [{ minutes: 90, touches: 40, [key]: 0 }]), { sum: 0, exposure: 1, matches: 1 }, key);
+  }
+  // A goal or an assist left empty beside other figures is none: the source names whoever has one.
+  for (const key of ["goals", "assists"]) assert.equal(sampleOf(key, [{ minutes: 90, touches: 40, [key]: null }]).exposure, 1, key);
   assert.equal(exposure("shots", { minutes: 45 }), 0.5);
 });
 
@@ -92,6 +99,22 @@ test("TL-10 totals and matches give the same belief", () => {
     near(a.sd, b.sd);
   }
   assert.equal(sampleOfTotals("tackles", stats).exposure, 0);
+});
+
+test("TL-10 a cup without xG: one answer on the page, in the list and in the comparison", () => {
+  const played = (n, stats, from) => rows(n, { touches: 40, goals: 0, ...stats }).map((row, i) => ({ ...row, playerId: "p", matchId: `m_${from + i}` }));
+  const league = played(11, { xg: 0.87, xa: 0.4 }, 0), cup = played(4, { xg: null, xa: null }, 11), noXa = played(3, { xg: 0.87, xa: null }, 15);
+  const { rows: page, stats } = aggregateSeason([...league, ...cup, ...noXa], "p");
+  for (const [key, shown, known] of [["xg", 0.87, 14], ["xa", 0.4, 11]]) {
+    const a = belief(key, "O", sampleOf(key, page)), b = belief(key, "O", sampleOfTotals(key, stats));
+    near(a.raw, shown);
+    near(a.raw, b.raw);
+    near(a.value, b.value);
+    near(a.sd, b.sd);
+    assert.equal(path(key, "O", page).length, known, key);
+  }
+  // Where nobody measures it, the page has no figure to show, not a 0.
+  assert.equal(sampleOf("xg", aggregateSeason(cup, "p").rows).matches, 0);
 });
 
 test("TL-11 the matches needed to settle a comparison", () => {

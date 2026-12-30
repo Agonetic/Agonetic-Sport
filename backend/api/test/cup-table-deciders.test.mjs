@@ -64,6 +64,23 @@ test("a shoot-out correction reaches every cup table and advances the winner in 
       assert.deepEqual([semi.score, semi.penalties, bracketWinner(semi)], [[3, 3], [4, 3], "aster"]);
       assert.deepEqual([final.score, final.penalties, bracketWinner(final)], [[0, 0], [0, 3], "cobalt"]);
     }
+    // Regulation alone is not proof of extra time. Neither is an incomplete pair
+    // or a numerical contradiction. Kicks can follow the 90 minutes directly.
+    const previous = await Promise.all(paths.map((path) => get(path)));
+    await owner.query(
+      `UPDATE core.matches SET home_score_90 = 1, away_score_90 = 1, home_score_et = k.h, away_score_et = k.a
+       FROM (VALUES ($1::int, 2, NULL), ($2::int, 2, 1), ($3::int, 2, 1), ($4::int, 0, 0)) k(mid, h, a)
+       WHERE id = k.mid`, [game(1), game(2), game(3), game(4)]);
+    for (const [i, path] of paths.entries()) {
+      const { response, body } = await get(path, { "if-none-match": previous[i].response.headers.get("etag") });
+      assert.equal(response.status, 200, path);
+      const results = body.results ?? body;
+      assert.deepEqual(results.filter((r) => r.extra_time).map((r) => [r.home, r.regulation, r.extra_time, r.penalties]),
+        [["Boreal", [1, 1], [2, 1], [3, 4]]], path);
+      const matches = normalizeSupplementalCup(results.slice(-5), []);
+      assert.deepEqual(matches.find((r) => r.home === "Boreal").notes, ["après prolongation", "tirs au but 3 – 4"]);
+      assert.deepEqual(matches.find((r) => r.home === "Aster" && r.away === "Cobalt").notes, ["tirs au but 0 – 3"]);
+    }
   } finally {
     await owner.end();
   }

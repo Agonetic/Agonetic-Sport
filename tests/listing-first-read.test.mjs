@@ -272,6 +272,10 @@ test("OP-4, OP-5, NF-2: a slow nation uses the last answer for a day, within the
     budgetMs: 500,
     revalidate: 300,
     keep: unstable_cache,
+    store: {
+      get: async (key) => store.get(key)?.value ?? null,
+      set: async (key, value) => void store.set(key, { value, at: clock }),
+    },
   });
   const make = () =>
     workAsyncStorage.run(
@@ -362,6 +366,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "./NationalFlag.jsx": { __esModule: true, default: Nothing },
       "./Hint.jsx": { Term: Nothing },
       "../services/national-flags.js": { nationalFlagCode: Nothing },
+      "../services/club-names.js": { clubLabel: String },
       "../services/league-fates.js": { useLeagueFates: () => ({}) },
       "../services/cup-worker-client.js": { cupWorkerSnapshot: Nothing },
       "../services/cup-catalog.js": { WORLD_CUP_ID: "l_1XLtP0" },

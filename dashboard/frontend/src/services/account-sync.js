@@ -149,6 +149,7 @@ export function createAccountApi({
   }
   return {
     session: () => call("POST", "/session"),
+    openMatch: (match) => call("POST", "/match", { body: { match } }),
     completeOnboarding: () => call("POST", "/onboarding"),
     /** `fresh`: read again at Stripe first; an account API that cannot yet answers as usual. */
     getBilling: (fresh) =>

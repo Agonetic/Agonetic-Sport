@@ -74,6 +74,7 @@ async function open(t, { endpoints = false, minutes = 113, feed = null, base = b
         return { data: enabled ? say.feed : null, settling: false };
       },
     },
+    "../hooks/useEarlyLive.js": { __esModule: true, default: () => null },
     "../hooks/useFinalRead.js": await compile("hooks/useFinalRead.js", {}),
     "../hooks/useLeagueSeason.js": { __esModule: true, default: () => ({ loading: true }) },
     "../hooks/useCrestColours.js": { __esModule: true, default: () => ({}) },

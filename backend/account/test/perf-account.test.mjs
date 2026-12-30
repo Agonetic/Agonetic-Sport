@@ -118,14 +118,14 @@ test("PERF-ACC-2: session executes in 1 post-lock CTE (<=4 SQL incl. BEGIN/lock/
   // First session creates account with 1 post-lock work statement (<=4 total incl. BEGIN/lock/COMMIT; was 8).
   queries.length = 0;
   const first = await store.handle({ command: "session", accountId: "perf-1" });
-  assert.deepEqual(first, { ok: true, value: { created: true, level: 1, isOnboarded: false } });
+  assert.deepEqual(first, { ok: true, value: { created: true, level: 1, isOnboarded: false, weekly: null } });
   assert.ok(queries.length <= 4, `session ran ${queries.length} SQL statements (expected <=4): ${queries.join(" | ")}`);
 
   // Repeat session same day returns created:false without rewriting xmin.
   const xminBefore = (await db.query("SELECT xmin::text FROM account.accounts WHERE account_id = 'perf-1'")).rows[0].xmin;
   queries.length = 0;
   const second = await store.handle({ command: "session", accountId: "perf-1" });
-  assert.deepEqual(second, { ok: true, value: { created: false, level: 1, isOnboarded: false } });
+  assert.deepEqual(second, { ok: true, value: { created: false, level: 1, isOnboarded: false, weekly: null } });
   assert.ok(queries.length <= 4);
   const xminAfter = (await db.query("SELECT xmin::text FROM account.accounts WHERE account_id = 'perf-1'")).rows[0].xmin;
   assert.equal(xminAfter, xminBefore, "same-day repeat session must not rewrite row");

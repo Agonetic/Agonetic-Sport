@@ -1380,12 +1380,13 @@ def recentre(cells):
     return taken
 
 
-def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=True, stakes=None, league_elos=None):
+def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=True, stakes=None, league_elos=None, friendlies=frozenset()):
     """A season's player-matches as Score Agonetic v10 reads them.
     Separates pre-match `league_level` = (league_elo - R_REF) / 400 and
     `dominance` = (own_elo - league_elo) / 400, fits pre-match context expectations across
     all 5 blocks, records per-component sufficient statistics in `components`, and (when
-    `stakes` is passed) records unshrunk match-level inputs for Award v2 cumulative VOR."""
+    `stakes` is passed) records unshrunk match-level inputs for Award v2 cumulative VOR, without
+    the matches of `friendlies` (award.friendlies()): the race alone leaves them out."""
     rows = sorted(rows, key=lambda r: (r.get("match_id") or 0, r.get("team_id") or 0, r.get("player_id") or 0))
     judged = judge(rows, main_roles(rows), faced)
     situations(rows, judged, team_passes)
@@ -1506,11 +1507,12 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
     for idx, r in enumerate(judged):
         national = bool(r.get("national"))
         scores = None if r["position"] == GOALKEEPER else next(block_values[r["group"]])
-        if national and award_matches is None:
+        in_race = award_matches is not None and r.get("competition_id") not in friendlies
+        if national and not in_race:
             continue
         player, position, minutes = r["player_id"], r["position"], r["minutes_played"]
         key = (player, position, r["team_id"])
-        weight = stakes.get(r["match_id"], 1.0) if award_matches is not None else 1.0
+        weight = stakes.get(r["match_id"], 1.0) if in_race else 1.0
         if position == GOALKEEPER:
             prevented = r.get("goals_prevented")
             r_gp = None
@@ -1534,7 +1536,7 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
                 if r_gp is not None:
                     c[KEEPER_MINUTES] += minutes
                     c[KEEPER_GOALS] += r_gp
-            if award_matches is not None:
+            if in_race:
                 award_matches.append({
                     "player_id": player,
                     "position": GOALKEEPER,
@@ -1563,7 +1565,7 @@ def read(rows, *, centre=R_REF, faced=frozenset(), team_passes=None, samples=Tru
                     c[BLOCK_SUMS + b] += x
                     if samples and minutes >= FULL_MATCH:
                         values[(position, b)][player].append(x * 90 / minutes)
-        if award_matches is not None:
+        if in_race:
             award_matches.append({
                 "player_id": player,
                 "position": position,
@@ -1757,24 +1759,20 @@ def season_players(matches, *, linked, top, women, clubs, eligibility=power.ELIG
         if contribution is None:
             continue
         if player not in players:
-            players[player] = {"minutes": 0, "amounts": [], "teams": defaultdict(int), "roles": {}}
+            players[player] = {"minutes": 0, "amounts": [], "teams": defaultdict(int), "roles": defaultdict(int)}
         row = players[player]
-        amount = contribution * stakes
         row["minutes"] += minutes
-        row["amounts"].append(amount)
+        row["amounts"].append(contribution * stakes)
         row["teams"][team] += minutes
-        role_row = row["roles"].setdefault(role, [0, 0, 0.])
-        role_row[0] += 1
-        role_row[1] += minutes
-        role_row[2] += amount
+        row["roles"][role] += minutes
     threshold = power.eligibility_minutes((r["minutes"] for r in players.values()), eligibility=eligibility)
     for row in players.values():
-        teams = row.pop("teams")
+        teams, roles = row.pop("teams"), row.pop("roles")
         amounts = row.pop("amounts")
         team = max(sorted(teams, key=str), key=teams.get)
         men = team not in women
         row.update(team=team, own=sum(amounts), matches=len(amounts),
-                   role=max(sorted(row["roles"]), key=lambda role: row["roles"][role][1]),
+                   role=max(sorted(roles), key=roles.get),
                    universe="men" if men else "women", eligible=row["minutes"] >= threshold and row["minutes"] > 0,
                    linked=men and team in linked, top_division=men and team in top, club=team in clubs)
     return players, threshold

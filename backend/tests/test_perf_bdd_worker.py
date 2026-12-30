@@ -172,7 +172,6 @@ class PerfBddWorkerDbTests(unittest.TestCase):
             "team_power",
             "player_power",
             "player_power_matches",
-            "player_power_roles",
             "player_match_grades",
             "player_level",
             "player_level_positions",

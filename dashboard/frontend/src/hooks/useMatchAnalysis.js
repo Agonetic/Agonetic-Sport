@@ -37,6 +37,15 @@ export const RESERVED = {
   sequences: "network",
   momentum: "bars",
 };
+/** The whole tab goes with the plan: the others are worked out in the page from the match's public figures. */
+export const TOPIC_ART = {
+  ...RESERVED,
+  turns: "bars",
+  bench: "bars",
+  chances: "orbit",
+  zones: "network",
+  models: "bars",
+};
 
 // The feed uses an attacking frame, so the high y lane is on the
 // attacker's left for both teams. Keep the lanes in that frame here.

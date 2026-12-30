@@ -1,3 +1,56 @@
+/**
+ * The players' bar, its tabs and its search, short of room: the league's name, the season's and the tabs' are never cut.
+ * As the window narrows, the bar gives up a word (« Filters » for « Advanced filters »), then both words and some of its
+ * pills' room, then the tabs some of theirs. Then the tabs keep the line and the bar and the search take a second one.
+ * What a view does not show leaves its room, so that a tab stays where it was when the view changes.
+ *
+ * Each group: its languages, then the width (px) under which each step begins, from the last to the first. The six tabs
+ * take 620 px in French, 712 in English, 754 in German. The widths leave room for a filter in use, for a window's scroll
+ * bar (17 px on Windows) and for letters as wide as on a Mac, where the bar takes 5 px more than in a headless browser.
+ */
+const NARROW = [
+  [["fr", "it"], 1140, 1366, 1536, 1664],
+  [["en", "es", "pt"], 1210, 1500, 1640, 1780],
+  [["de", "nl", "ru"], 1280, 1500, 1704, 1904],
+];
+const between = (from, under) =>
+  `@media(min-width:${from}px) and (max-width:${under - 1}px)`;
+const playersBar = NARROW.map(([langs, twoLines, tabs, noWord, oneWord]) => {
+  const page = `:root:is(${langs.map((lang) => `:lang(${lang})`)})`;
+  const row = `${page} .players-page.directory-page .players-tabs-row`;
+  const bar = `${page} .directory-page .players-bar`;
+  return `
+${between(820, twoLines)}{
+ ${row}{grid-template-columns:minmax(0,1fr) min(320px,100% - 580px);reading-flow:grid-rows}
+ ${row}>.research-tabs{grid-area:1/1/auto/-1}
+ ${row}>.players-bar{grid-area:2/1}
+ ${row}>.players-search{grid-area:2/2}
+ ${page} .directory-page .pd-report{scroll-margin-top:126px}
+ ${row}[data-stuck=true]>.players-filter-body{max-height:calc(100dvh - var(--secondary-nav-top) - 174px)}
+ ${page} .app-shell:has(.directory-page .players-tabs-row>.players-bar)::before{height:calc(var(--header-h) + 58px)}
+}
+${between(twoLines, tabs)}{
+ ${row}>.research-tabs>[role=tab]{padding-inline:8px}
+ ${row}>.players-search{padding-inline:11px}
+}
+${between(twoLines, noWord)}{
+ ${row}{grid-template-columns:minmax(var(--bar,343px),1fr) auto minmax(0,1fr);column-gap:8px}
+ ${bar} .home-settings-segment{padding-inline:8px;gap:5px}
+ ${bar} .advanced-text{display:none}
+ ${bar} .advanced-toggle:has(.advanced-count){padding-inline:6px;gap:3px}
+ ${bar} .advanced-count{min-width:0;padding:0;background:none}
+}
+${between(noWord, oneWord)}{
+ ${row}{column-gap:8px}
+ ${bar} .advanced-text{display:none}
+ ${bar} .pd-short-label{display:block}
+}
+${between(noWord, oneWord + 60)}{
+ ${bar} .advanced-toggle:has(.advanced-count)>.icon{display:none}
+}`;
+}).join("");
+
+// `:placeholder-shown`: empty, the search has no cross to clear it, and its words take that room (« Spieler oder Verein »).
 export const directoryStyles = `
 .pd-root{
  --pd-blue:light-dark(#2262aa,#8bbdff);--pd-green:light-dark(#087250,#6bd5b5);--pd-red:light-dark(#af3924,#fa8d7e);
@@ -106,14 +159,8 @@ export const directoryStyles = `
  .pd-grid .pd-roster{height:100%}
 }
 @media(min-width:1041px) and (max-width:1280px){.pd-root [data-field=role]{display:none}.pd-root table{font-size:11.5px}.pd-root :is(th,td){padding:0 4px}.pd-root .pd-table [data-field=name]{max-width:150px}.pd-root .pd-grid [data-field=club]{max-width:102px}}
-@media(max-width:1320px){
- .directory-page .players-bar .advanced-text{display:none}
-}
-@media(min-width:820px) and (max-width:1100px){
- :root .directory-page .players-bar .home-settings-segment{padding-inline:8px;gap:5px}
- :root .players-page.directory-page .players-tabs-row{grid-template-columns:minmax(0,1.8fr) auto minmax(0,1fr)}
-}
 @media(max-width:819px){
+ .directory-page .players-bar .advanced-text{display:none}
  :root .players-page.directory-page .players-tabs-row{justify-content:center;gap:8px;margin-bottom:8px}
  :root .directory-page .players-bar{width:100%;justify-content:center}
  :root .directory-page .pd-scope>.settings-picker:nth-child(2){flex:1 1 auto}
@@ -121,9 +168,13 @@ export const directoryStyles = `
  :root .directory-page .players-bar>.advanced-toggle{width:auto}
 }
 .players-bar .pd-short-label{display:none}
+:root .directory-page .players-bar [aria-pressed=true]>.advanced-count{color:inherit}
+.players-search input:placeholder-shown::-webkit-search-cancel-button{display:none}
 @media(min-width:641px){
  :root .players-bar>.pd-scope{display:contents}
 }
+:root:lang(ru) .players-tabs-row{--bar:355px}
+${playersBar}
 @media(max-width:640px){
  :root .players-page.directory-page .players-tabs-row{display:grid;grid-template-columns:minmax(0,1fr) auto}
  :root .directory-page .players-tabs-row>.players-bar{display:contents}

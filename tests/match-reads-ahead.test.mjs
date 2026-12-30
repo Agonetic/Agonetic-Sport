@@ -18,7 +18,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { compile } from "./support/render-component.mjs";
+import { compile, React } from "./support/render-component.mjs";
 import { matchReadsAhead, readsAheadScript } from "../dashboard/frontend/src/server/match-reads-ahead.js";
 import { headToHeadFixtures, loadClubSeasonDetail } from "../dashboard/frontend/src/services/scouting-history.js";
 import { matchResourceKey } from "../dashboard/frontend/src/services/match-resources.js";
@@ -49,20 +49,22 @@ test("U1 the addresses are those of the page's own reads", async () => {
   };
   try {
     const json = (url) => (asked.push(url), Promise.resolve({}));
-    const useResource = (key, loader) => (loader({}), { loading: true });
+    const useResource = (key, loader, enabled = true) => (enabled && loader({}), { loading: enabled });
     // The two hooks, their shared cache replaced by one that reads at once.
     const hooks = async (file, ...others) => {
-      const stubs = { "./resources.js": { json, useResource } };
+      const stubs = { react: { ...React, useMemo: (make) => make() }, "./resources.js": { json, useResource } };
+      stubs["../hooks/useHalves.js"] = await compile("hooks/useHalves.js", { react: stubs.react, "../services/resources.js": stubs["./resources.js"] });
       for (const name of others)
         stubs[name] = await import(new URL(name, new URL("../dashboard/frontend/src/services/", import.meta.url)));
       return compile(`services/${file}`, stubs);
     };
     const forecasts = await hooks(
-      "forecasts.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js",
+      "forecasts.js",
+      "./public-half.js", "./fixtures.js", "../model.js", "../../../shared/inplay.js", "./cup-matches.js", "./match-clock.js", "./match-page-reads.js", "./match-live.js",
     );
     forecasts.useMatchForecast(MATCH.id);
     const insights = await hooks(
-      "match-preview-insights.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
+      "match-preview-insights.js", "./public-half.js", "./club-analysis.js", "./match-preview.js", "./format.js", "./grades.js",
     );
     insights.useMatchPreviewInsights(MATCH.id);
     await headToHeadFixtures(MATCH.home.id, MATCH.away.id).catch(() => {});

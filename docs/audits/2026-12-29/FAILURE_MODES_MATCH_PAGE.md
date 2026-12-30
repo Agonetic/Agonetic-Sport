@@ -65,6 +65,19 @@ the row, the answer is read live; without the answer, each part is asked at its 
 - **E7.** Off without the worker's two settings, which it already has (MK-E10). To stop it: `TRUNCATE agg.match_pages` after the worker is off; every page is
   then read live.
 
+## F. What still changed after the first view
+
+On the site in service, 29 December 2026, on a slowed phone: the page was whole at 1.2 to 2.1 s, and its text still changed at 4 to 6 s, once the code
+was there. All of it was in the page already. Tests: `tests/match-first-view.test.mjs`.
+
+- **LD-1. The round.** It was read from the season's list. The match says it itself: it is written at once, by the function that names the list's
+  rounds, and the list only adds the picker. Where a league phase's rows are named in two ways, « 3ᵉ journée » can still become « Phase de ligue ·
+  3ᵉ journée ». A match without a round's name keeps the list's week.
+- **LD-2. Field tilt, entries in the box, xT.** Public, and in the page, but asked for only once the visitor's plan was known. They are drawn from
+  the page's own data meanwhile, and until a plan's own read is there; nothing reserved is in them.
+- **LD-3. The block under the summary** went away for 0.1 to 0.3 s, then came back: its code was in a file of its own, and React drops what the
+  server drew when the page is drawn again before that file has come. It is with the page's code now, 4 KB more for a match to come or in play.
+
 ## What is not covered
 
 - The load itself: no production load was run on this version. The figures of the crowd come from a simulation with the measured cost of a kept read.

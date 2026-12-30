@@ -2,23 +2,23 @@
 
 ## États de match
 
-`gameStates` dans [club-game-states.js](../../../dashboard/frontend/src/services/club-game-states.js), affiché par `GameState` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L969)).
+`gameStates` dans [club-game-states.js](../../../dashboard/frontend/src/services/club-game-states.js), affiché par `GameState` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L1335)).
 
 **Matchs retenus** : seulement ceux dont la chronologie des buts (tirs `isGoal` + contre son camp) **reproduit exactement le score final** et donne **la minute de chaque but**. Un contre son camp compte pour l'équipe adverse du tireur. Un but sans minute n'est pas un but à la minute 0 : son match n'a pas de chronologie connue (17 novembre 2026, VI-22). Les autres matchs sont ignorés, et la page indique combien de matchs ont une chronologie complète. Un match sans aucun tir est lu dans ses événements de but, que `/api/read/club` joint alors au match (`goals`) et qui nomment l'équipe créditée ; les mêmes conditions s'appliquent (25 décembre 2026, section 94 des [modes de défaillance](../09-audit-2026-11/FAILURE_MODES.md)). Sans aucun match retenu, le temps en tête, à égalité et mené est inconnu (« — »), pas 0 %.
 
-Minute d'un but : `minute + minute ajoutée / 100` (90+3 → 90,03), ce qui ordonne correctement les buts du temps additionnel.
+Les buts sont ordonnés par mi-temps, puis minute, puis minute ajoutée. L'horloge d'un but s'arrête à 45 en première mi-temps, ajoute le temps additionnel en seconde (90+3 → 93), sauf si le match est allé en prolongation (90), et va jusqu'à 120 en prolongation.
 
-**Non corrigé (audit 14, durées).** Ces minutes ordonnent les buts mais ne sont pas des durées : une minute du temps additionnel ou de la prolongation compte comme une fraction de minute, et une durée inconnue devient 0 dans l'affichage. La correction (une horloge réglementaire déclarée : les minutes 0 à 90, le temps additionnel ramené à la fin de sa mi-temps, la prolongation et les tirs au but sans durée) n'est pas livrée : l'affichage appartient au chantier des profils (VI-22). Contrat, cas et tests (en échec sur le code actuel) : [traçabilité](../09-audit-2026-11/TRACEABILITY.md) et section 8 des [modes de défaillance](../09-audit-2026-11/FAILURE_MODES.md). Une saison calculée avec l'une ou l'autre définition ne se compare pas à l'autre avant recalcul.
+**Durées (audit 14, corrigé le 5 décembre 2026, PR #408).** Jusque-là, `minute + minute ajoutée / 100` ordonnait les buts sans donner de durée : une minute du temps additionnel ou de la prolongation comptait comme une fraction de minute. L'horloge retenue n'est pas celle que proposait l'audit (temps additionnel et prolongation sans durée). Contrat et cas : [traçabilité](../09-audit-2026-11/TRACEABILITY.md) et section 8 des [modes de défaillance](../09-audit-2026-11/FAILURE_MODES.md). Une saison calculée avec l'une ou l'autre définition ne se compare pas à l'autre avant recalcul.
 
 | Mesure | Calcul |
 | --- | --- |
-| Temps en tête / à égalité / mené | somme des durées entre buts selon l'écart au score ; fin du match = `max(93, dernière minute de but + 1)` ; affiché en % du total |
+| Temps en tête / à égalité / mené | somme des durées entre buts selon l'écart au score ; fin du match = `max(93, dernière minute de but + 1)`, 120 au moins après une prolongation ; affiché en % du total |
 | Ouvre le score | matchs où le premier but est pour le club : V / N / D et points par match |
 | Encaisse le premier | idem quand le premier but est adverse |
 | Points pris après avoir été mené | somme des points des matchs où le club a été mené à un moment et a pris au moins 1 point |
 | Points perdus après avoir mené | somme de `3 − points` des matchs où le club a mené à un moment sans gagner |
 
-| 1re et 2e mi-temps | buts marqués et encaissés dans chaque mi-temps, et leur différence ; la mi-temps est celle que donne la source pour le tir, sinon la minute (jusqu'à 45, temps additionnel compris, puis jusqu'à 90) ; un but en prolongation n'appartient à aucune des deux. Un but après la 90e sans période de la source peut être du temps additionnel ou de la prolongation : son match sort des mi-temps (`halfMatches` compte ceux qui restent, et la note le dit quand ils sont moins nombreux) |
+| 1re et 2e mi-temps | buts marqués et encaissés dans chaque mi-temps, et leur différence ; la mi-temps est celle que donne la source pour le tir, sinon la minute quand elle suffit (avant la 45e ou avec du temps additionnel, puis de la 61e à la 90e) ; un but en prolongation n'appartient à aucune des deux. Sans période de la source, un but de la 45e à la 60e peut être de l'une ou de l'autre, un but après la 90e du temps additionnel ou de la prolongation : son match sort des mi-temps (`halfMatches` compte ceux qui restent, et la note le dit quand ils sont moins nombreux) |
 | Points à la pause | 3, 1 ou 0 point par match selon le score à la mi-temps, à côté des points réellement pris sur ces matchs |
 
 Un club dont la différence chute en seconde période, ou qui prend moins de points à la fin qu'à la pause, finit moins bien qu'il ne commence ; l'inverse dit un club qui finit fort.
@@ -39,7 +39,7 @@ Un match n'est retenu que si les événements de but de chaque équipe donnent s
 
 ## Buts par tranche de 15 minutes
 
-Calculé en SQL par l'annuaire ([clubs.mjs](../../../backend/api/src/routes/clubs.mjs)) et dans `clubSummary` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L242)) :
+Calculé dans `clubSummary` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L157)), sans sortir de la mi-temps du but (`quarterOf`) :
 
 $$
 \text{tranche} = \min\!\left(5,\; \max\!\left(0,\; \left\lfloor \frac{\text{minute} - 0{,}01}{15} \right\rfloor\right)\right)
@@ -74,13 +74,13 @@ Auparavant, seule la graphie du fournisseur était lue : un code normalisé, un 
 - **Situation inconnue ou absente :** le tir n'est dans aucune catégorie (jamais « Jeu placé ») ; il est compté à part (`unclassified`, pour et contre) et garde son point sur la carte, avec la situation « — ». Le tableau ne montre pas encore cet écart (présentation du chantier VI-22).
 - **Équipe :** un tir est du club ou de son adversaire selon les deux équipes réelles du match ; un tir d'une autre équipe, ou sans équipe, n'est d'aucun côté.
 - **Séance de tirs au but :** ses tirs (`period` « penalties » ou « Penalties ») ne sont ni dans les catégories ni sur la carte ; un penalty du match reste dans « Penalty » (17 novembre 2026, étape 5).
-- **xG :** le xG d'une catégorie est la somme des xG connus, inconnu (« — ») dès qu'un de ses tirs n'en a pas ; un xG nul connu reste 0, sur le tableau comme sur la carte. Sur la carte, un xG **absent** vaut encore 0,01 : l'en-tête de la carte (`ShotPair`, chantier VI-22) additionne les xG des points et lirait une valeur absente comme 0. Ce xG fabriqué reste ouvert, transmis au chantier VI-22 (un xG absent devrait rendre l'en-tête « — » tout en gardant le point).
+- **xG :** le xG d'une catégorie est la somme des xG connus, inconnu (« — ») dès qu'un de ses tirs n'en a pas ; un xG nul connu reste 0, sur le tableau comme sur la carte. Sur la carte, un xG **absent** reste absent depuis le 17 novembre 2026 (VI-22) : son point est dessiné petit, « xG indisponible », et l'en-tête de la carte (`ShotPair`) rend un total inconnu.
 
-Contre son camp exclus. Sur la carte des tirs du club, l'abscisse est retournée (`105 − x`) pour que le club attaque toujours du même côté. La carte « Coups de pied arrêtés » additionne corner + autre CPA + coup franc direct (penalties exclus). **Non corrigé, chantier VI-22** : cette addition (`setXg`, et la phrase « Contre-attaques et CPA réunis ») lit un xG de catégorie inconnu comme 0. Une contre-attaque à 0,4 avec un tir sans xG, à côté de corners à 1,2, s'affiche 1,2 ; des catégories toutes inconnues s'affichent 0. Le total devrait être indisponible dès qu'une catégorie l'est, et un 0 observé rester 0.
+Contre son camp exclus. Sur la carte des tirs du club, l'abscisse est retournée (`105 − x`) pour que le club attaque toujours du même côté. La carte « Coups de pied arrêtés » additionne corner + autre CPA + coup franc direct (penalties exclus). Cette addition (`setXg`, et la phrase « Contre-attaques et CPA réunis ») est inconnue dès qu'une catégorie l'est, et un 0 observé reste 0 (`sumKnown`, VI-22).
 
 ## Effectif
 
-`clubSquad` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L359)) et `SquadTable` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L1274)) :
+`clubSquad` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L283)) et `SquadTable` ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L1957)) :
 
 | Mesure | Calcul |
 | --- | --- |

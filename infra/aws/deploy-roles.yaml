@@ -10,10 +10,12 @@ Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
 Parameters:
-  GitHubSubject:
-    Type: String
-    Default: 'repo:Agonetic@188998341/Vega-Sport@1441213700:environment:v2-production'
-    Description: OIDC subject (immutable ids, as the current roles use them)
+  # The subject holds the repository's name: a rename changes it, and the old one alone would refuse every Deploy.
+  # A new parameter, not a new default: an update of the stack keeps the value a known parameter already has.
+  GitHubSubjects:
+    Type: CommaDelimitedList
+    Default: 'repo:Agonetic@188998341/Vega-Sport@1441213700:environment:v2-production,repo:Agonetic@188998341/Agonetic-Sport@1441213700:environment:v2-production'
+    Description: OIDC subjects (immutable ids), under the repository's name and the one it is to take
   ReleaseBucket:
     Type: String
     Default: vega-v2-releases-361769570630-us-east-2
@@ -446,7 +448,7 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:repository_id: '1441213700'
                 token.actions.githubusercontent.com:workflow: 'Deploy'
-                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubjects
       Policies:
         - PolicyName: DeployV2
           PolicyDocument:
@@ -573,7 +575,9 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:repository_id: '1441213700'
                 token.actions.githubusercontent.com:workflow: 'Isolated pilot'
-                token.actions.githubusercontent.com:sub: 'repo:Agonetic@188998341/Vega-Sport@1441213700:ref:refs/heads/main'
+                token.actions.githubusercontent.com:sub:
+                  - 'repo:Agonetic@188998341/Vega-Sport@1441213700:ref:refs/heads/main'
+                  - 'repo:Agonetic@188998341/Agonetic-Sport@1441213700:ref:refs/heads/main'
       Policies:
         - PolicyName: PilotKeyOnly
           PolicyDocument:

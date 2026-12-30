@@ -1,14 +1,14 @@
 # Et si un joueur en remplaçait un autre ?
 
-Une **estimation** de ce que deviendraient les résultats d'un club en championnat si un joueur jouait à la place d'un autre ([lineup.py](../../../backend/vega/lineup.py), `/api/forecasts/swap`). Sur le site : onglet « Comparaison » de la fiche d'un joueur, bloc « Et s'il jouait à sa place ? », une ligne par joueur comparé. Version du modèle : `lineup-v1` (13 novembre 2026).
+Une **estimation** de ce que deviendraient les résultats d'un club en championnat si un joueur jouait à la place d'un autre ([lineup.py](../../../backend/vega/lineup.py), `/api/forecasts/swap`). Sur le site : onglet « Comparaison » de la fiche d'un joueur, bloc « Et s'il jouait à sa place ? », une ligne par joueur comparé. Version du modèle en service : `lineup-v2` (5 décembre 2026) ; les mesures de cette page sont celles de la première version (13 novembre 2026).
 
 ## Le principe
 
 L'Elo d'un club est sa force avec les joueurs qu'il aligne d'habitude. Pour savoir ce que vaut un joueur de plus ou de moins, on mesure ce que les **compositions de départ** changent aux résultats, au-delà de cet Elo.
 
 1. **Rendement propre d'un joueur.** Ce que le classement mesure de lui par 90 minutes, sans le niveau de son club : r = 90 × somme de ses contributions propres / (minutes + 450) (§ 8 de la [méthode](../../METHODE_CLASSEMENT_BALLON_D_OR.md) ; les 450 minutes ramènent vers 0 un joueur qui a peu joué). Avant un match, il est lu sur l'année précédente du trophée et sur l'année en cours **jusqu'à ce match, exclu**.
-2. **Composition.** La somme des rendements des titulaires de champ (onze titulaires connus, gardien exclu).
-3. **Écart à l'habitude.** Cette somme moins la moyenne des compositions précédentes du club dans l'année (au moins cinq).
+2. **Composition.** La somme des rendements des titulaires de champ (onze titulaires connus) ; depuis la version 2, un gardien dont les tirs subis sont mesurés y entre pour la moitié du sien, un autre pour rien.
+3. **Écart à l'habitude.** Cette somme moins la moyenne des compositions précédentes du club dans l'année (au moins cinq) ; depuis la version 2, les plus récentes comptent davantage (× 0,85 d'une composition à la précédente).
 4. **Pronostic corrigé.** Le [pronostic](../06-accueil-et-matchs/03-pronostics-et-projections.md) lit l'écart de force Δ ; on lui ajoute E × (écart domicile − écart extérieur) / 400, où E, les **points Elo que vaut une unité de rendement**, est ajusté par maximum de vraisemblance sur les matchs de clubs terminés, les coefficients du pronostic restant ceux de la base.
 
 ## Ce que la base montre
@@ -34,7 +34,7 @@ Un coefficient par rôle, sur les 18 269 matchs de 2025/2026 (en points Elo par 
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 ± 12 | 70 ± 14 | 63 ± 11 | 31 ± 12 | 54 ± 9 | 44 ± 8 | 29 ± 10 |
 
-- **Gardiens : aucun effet mesuré.** Leur rendement ne change rien au résultat d'un match dans ces données : ils sont exclus de la composition, et il n'y a pas d'estimation pour un gardien.
+- **Gardiens : aucun effet mesuré.** Leur rendement ne changeait rien au résultat d'un match dans ces données : la version 1 les excluait de la composition. La version 2 compte à moitié ceux dont les tirs subis sont mesurés.
 - **Joueurs de champ : un seul coefficient.** Tous sont positifs ; leurs écarts tiennent en partie au bruit, et sur les matchs non vus un coefficient par rôle ne fait presque pas mieux qu'un seul (perte 1,01719 contre 1,01736).
 
 ### Le rendement suit-il le joueur quand il change de club ?
@@ -56,7 +56,7 @@ Pour un joueur B à la place d'un joueur A, au club de A :
 
 - écart de rendement : r(B) − r(A), chacun lu sur la saison et la précédente (au moins 450 minutes sur les deux) ;
 - en points Elo : E × cet écart, ajouté à la force du club ;
-- en points : ce que le pronostic donne en plus par match contre un adversaire du niveau moyen des autres clubs de son championnat, moitié à domicile, moitié à l'extérieur ; puis sur le nombre de matchs du club dans ce championnat.
+- en points : ce que le pronostic donne en plus par match contre les autres clubs de son championnat (leur niveau moyen, quand leurs forces ne sont pas connues), moitié à domicile, moitié à l'extérieur ; puis sur le nombre de matchs du club dans ce championnat.
 
 Ordres de grandeur, pour un club au niveau de son championnat :
 
@@ -68,7 +68,7 @@ Ordres de grandeur, pour un club au niveau de son championnat :
 
 Pour situer un écart : parmi les joueurs à 900 minutes sur deux saisons, le rendement d'un ailier va de −0,19 (dixième le plus faible) à +0,27 (dixième le plus fort), +0,54 pour le premier centième ; celui d'un défenseur central de −0,15 à +0,15, +0,29 pour le premier centième.
 
-Pas d'estimation quand les deux joueurs n'ont pas le même rôle au classement, quand l'un est gardien, ou quand l'un a trop peu joué.
+Pas d'estimation quand les deux joueurs n'ont pas le même rôle au classement, quand l'un des deux gardiens n'a pas de tirs subis mesurés, ou quand l'un a trop peu joué.
 
 ### En service
 

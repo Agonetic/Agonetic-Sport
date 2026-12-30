@@ -1,3 +1,61 @@
+# Sixteen tables nobody reads go (30 December 2026, `claude/drop-unread-tables`)
+
+- Question (owner, 29 Dec): « now that we precompute each page in a way some table might become obsolete no ? ». No: a kept page is made from the tables and made again when they change. The search found sixteen others, unread before that already. His choice the same day: remove them after the crowd test, shown before it goes online.
+- Gone (migration 310): the old indices, roles, similarities, club levels, squad profiles, game states, first Ballon d'Or list and projections, plus two tables the night's computations still filled, `player_power_roles` and `player_opta_xmetrics`, with their two unused views. About 370 MB of 57 GB: tidier, neither faster nor cheaper.
+- Stays: the `levels` line of `agg.calc_runs` (without it every night would compute every season again) and the source rows (`core.opta_player_xmetrics`, read by the goalkeepers' page).
+- Checked in production on 29 Dec by PostgreSQL's own counters. Trap: the restore test of 28 Dec read 180 tables whole, so `last_seq_scan` makes an abandoned table look used; the index reads and the code decide.
+- Tried on a full schema with 4 connections always reading players and clubs: no read slower than usual (406 ms for a 400 ms read), the drop waited 4 s for a gap.
+- To put online: a full Deploy, which stops the collection and the live for some ten minutes. Not during matches, nor between 01:00 and 02:30 UTC (the night's computations).
+
+# Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
+
+- What sums up a club in one line (search result, share image) counts one league, that of the club's page (`services/club-league.js`). Every competition was added under its name: Arsenal had « 49 points » in the Premier League for 38. The season report keeps every competition, says so, and turns none of it into points.
+- Points a league took: its official table alone knows them. The title race, the winning streak and « Forme en championnat » take them off (`services/points-deducted.js`). Without that table, no figure rather than the points won.
+- The players' bar keeps its line, its order and its pills. The league's name comes first: short of room, « Filtres avancés » becomes « Filtres », then its symbol. Under 1140 px in French (1210 in English, 1280 in German) the bar and the search take a second line, as on the clubs' board. A tab added or renamed asks for new widths (`NARROW` in `directory-board-styles.js`), measured with letters at their true width and a scroll bar.
+- A followed player's line leaves out what does not fit: cut, « 65′ » read « 6 ».
+- Weight: the leagues with an official table are listed in the schedule's own module, ids alone. The same 0.4 KB in a module that other pages share added 2 to 16 KB to the site's total: the build copies it, or groups the code another way.
+- Left as it is: the API ranks the race's six clubs on the points they won. Southampton, four points docked, is shown sixth and is tenth.
+
+# A Team of the Round made without data is taken away (30 December 2026, `claude/equipes-journee-20261230`)
+
+- Seen in production: matchdays 8 to 18 of Germany's 3. Liga each show an eleven graded on goals alone. The source had filled those matches with zeros; since 23 December nobody is graded there, but a closed round was never rewritten.
+- Decision taken: a team made without data is not a published result to keep. Every other one still never changes.
+- Rule (FAILURE_MODES.md §100): fewer than 80 % of the round's matches graded today, and players from the others. Read on the 1,033 published teams, it takes those eleven and no other. The share alone would also take two teams of Brazil's Serie B, made from graded matches.
+- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again, and a club's possible minutes are now those of its graded matches: the race was to empty at matchday 19, in January.
+- The « Joueurs » tab says there is no team with the sentence the overview already had.
+- To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
+
+# Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
+
+- romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.
+- `clubLabel` already did it for the home page and the calendar. The standings, projections, cups, brackets, archived seasons, the clubs' ranking and the club page's two tables now use it too, with the full name on hover. `shortClub` is gone. Titles and the club's own page keep the full name.
+- Every page downloads that file and the size budget is nearly used up: the rules do most of the work, a line is only for a name they leave wrong. The first draft, one line a club, was 4.6 KB over.
+- Checked on the names of the tables the API serves: no two clubs of one league under one label. In national cups a few amateur clubs still share one (Rayo Majadahonda, Kolding, Roeselare, Vilkhivtsi, Excelsior).
+
+# The legal pages without the former look (29 December 2026, `claude/legal-pages-design`)
+
+- Goal (owner, 29 Dec, listing the terms of sale by region, the terms of use, the privacy page, `/retractation` and the presentation site's legal notice): « leurs design est basé sur vegasport refait les [...] simple epuré et classe ».
+- Decision: the night banner with its pitches, EB Garamond, the asterisk, the icons, the pills, the blue links and the framed tables go. Title, key points and text start on one vertical axis, in Inter; the margin on its left holds the date, the regional versions and the Sommaire; a dot of the logo marks the current one. `/retractation` keeps its sentence (his choice of 24 December) and takes the same head, with square fields and button.
+- The words are the same, compared page by page in French, English and Russian. The links to the other texts moved from the banner to the end of the page. The marks the confirmation e-mail reads (`backend/account/src/mails.mjs`) stay.
+- Same layout on agonetic.com's three static pages, in Geist (`Agonetic-Business`, branch of the same name).
+- Next: the owner's go-ahead on the screenshots, then the two merges. `/offres` and the locks (`PlanGate`) still use EB Garamond.
+
+---
+
+# The choices of « Attaquer ou défendre » on a phone (29 December 2026, `claude/selecteurs-telephone`)
+
+- Seen by hugo on his iPhone: « ce design ça va pas c'est degeulasse ». Two bars as wide as the screen, one above the other, their choices packed on the left and the rest empty.
+- The two teams share one bar in equal halves, with their crests. A long name takes a second line. « Championnat / Coupe » is a setting: it moves beside the minute and the score, as « Type de match ».
+- The empty end came from a rule common to the tools: on a phone the bar was widened, its choices were not. They now fill it in « Pépites », « Styles de jeu » and « Précision » too.
+
+# What each plan opens (29 December 2026, `claude/offres-xgstat`)
+
+- hugo, not signed in: « i have access to 90% of the website so it doesnt incite people on to take subscirptions ». Checked: 56 tabs of 60 were free, and a free account opened nothing more. He asked for xG Stat's way of limiting, and chose the split on a card: the season's figures and percentiles free, digging is Plus, recruiting and exports are Pro.
+- The figures were in public reads, so a lock alone would have protected nothing. Six reads now have a public half and `depth=full`, refused at the edge below Plus. The two lists the site keeps are refused by the site. What the browser works out from public facts is hidden only, and said so (docs/COMPTES_SITE.md, section 16).
+- A free account now has a reason to exist: favourites, three lists, and one match's whole analysis a week, which its pass names.
+- Each lock is on the block, in place, with its name and its plan. A line at the foot of a page counts what is free and what is not.
+- To put online: the site, then a Deploy of `all` right after (backend/account/DEPLOYMENT.md, section 6).
+
 # League results, match previews and the periods of shots (29 December 2026)
 
 ## Decisions
@@ -335,3 +393,12 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Hugo: « il faut changer dans aws tout les statarena, c'est plus possible ». Nothing in service carried it: two labels, the AWS profile of the Mac, and five files of the backend.
 - The profile is now `agonetic`, in every command of the docs and in `scripts/agent/read-source`. The calculation runs written before keep the old mark in `agg.calc_runs`.
 - Left as they are: the history in `infra/aws/README.md` (names of deleted resources), the audits, and the site's own keys in the browser (`statarena.theme`…), where a plain rename would lose what visitors chose.
+
+# The Ballon d'Or race leaves the friendlies out (30 December 2026, `claude/amicaux-ballon-dor`)
+
+- The method said « matchs amicaux exclus »; only the trophies did it. A friendly between national teams counted as an ordinary match in the individual part, and its minutes and cards in the fair play. `award.friendlies` now names these competitions, by their family, and the three parts leave them out.
+- Unchanged: Score Agonetic, the match grades, the qualifiers, the Nations League and the super cups. The minutes bar is the Score's and still counts a friendly's minutes: six ranked players pass it only with them, none in the first 800.
+- Version `vega-award-v3.1`, or the finished years, 2025/2026 first of all since 2026/2027 is placed on it, would have kept their friendlies. Every year is ranked again, the oldest first, in the night after the Deploy (01:00–05:00 UTC); the page serves the races of before until then.
+- Measured by running this code on the site's own public figures, with and without the change (11 friendlies graded in 2025/2026, 4 in 2026/2027). The replay follows the published individual part at 0.94, so the places are close, not exact. The first ten of both seasons do not move. 2025/2026: Salah 64th to about 55th, Quintero 84th to 77th, Mané 107th to 138th, Amad Diallo 202nd to 251st. 2026/2027: Cavan Sullivan 62nd to about 156th, the only one of the first 100 with a friendly.
+- Deployed that night at 01:08 (Paris); the six years were ranked again from 02:39 to 02:55. The places came as measured. 2025/2026: the first hundred are all within three places of the estimate, Salah 56th, Quintero 77th, Mané 136th, Amad Diallo 258th. 2026/2027: Cavan Sullivan 145th.
+- Missed before the Deploy: the players' ranking compares the day's race with the one saved on 14 December only under the same version. v3.1 therefore hid the choice of date and the places and points gained since. None of the thirty saved players had played a friendly, so their rows hold and the file now carries v3.1. A test stops a later version from hiding them unnoticed.

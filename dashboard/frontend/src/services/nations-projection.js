@@ -136,10 +136,10 @@ const inLeague = (group, league) =>
   league === "A"
     ? /^\d+$/.test(group || "")
     : String(group || "").startsWith(league);
+const byPoints = (a, b) =>
+  b.points - a.points || String(a.name).localeCompare(String(b.name));
 const byShares = (keys) => (a, b) =>
-  keys.reduce((d, k) => d || b.stages[k] - a.stages[k], 0) ||
-  b.points - a.points ||
-  String(a.name).localeCompare(String(b.name));
+  keys.reduce((d, k) => d || b.stages[k] - a.stages[k], 0) || byPoints(a, b);
 const any = (rows, keys) => rows.some((r) => keys.some((k) => r.stages[k] > 0));
 
 /** League `league`'s rows (League A: the likeliest winner first; B to D: group by group) and its columns. */
@@ -159,6 +159,16 @@ export function nationsProjectionRows(projection, league) {
       ),
     }));
   if (!rows.length) return { rows: [], columns: [] };
+  // Without the chances, which a plan opens: the points of each group.
+  if (!projection.teams.some((t) => t.stages))
+    return {
+      rows: rows.sort(
+        (a, b) =>
+          a.group.localeCompare(b.group, "fr", { numeric: true }) ||
+          byPoints(a, b),
+      ),
+      columns: [],
+    };
   const season = any(rows, ["next_a", "next_b", "next_c"]);
   if (league === "A")
     return {

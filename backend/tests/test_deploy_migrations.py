@@ -290,7 +290,12 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "296_odds_credits.sql", "297_quoted_fixture.sql", "298_quoted_market.sql", "299_eligible_match_odds.sql",
          "300_signing_inputs.sql", "301_signing_freshness.sql",
          # 302 adds one table and its view, the finished matches' pages kept ready for the read API (-- vega:online).
-         "302_match_pages.sql", "303_preview_standings.sql"]
+         "302_match_pages.sql", "303_preview_standings.sql",
+         # 309 takes away the teams of the round made on matches without data, and remembers which (-- vega:online).
+         "309_withdrawn_round_teams.sql",
+         # 310 drops the sixteen tables of agg that nothing reads, and their two views (not online: they refer to core's).
+         "310_drop_unread_tables.sql",
+         "312_computed_shootout.sql", "313_shot_seconds.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -510,6 +515,30 @@ class DeploymentMigrationsTest(unittest.TestCase):
                                               to_regprocedure('api.data_version(text[],text)') IS NOT NULL""").fetchone(), (True, True))
         friendly = self.read.execute("SELECT match_id, tournament, home_name, away_name FROM api.home_internationals('2026-10-05', '2026-10-11')").fetchall()
         self.assertEqual([r[1:] for r in friendly], [("Friendly", "Brazil", "Japan")])
+
+    def test_shot_seconds_remain_nullable_for_old_and_minute_only_reports(self):
+        self.assertEqual(self.db.execute(
+            """SELECT data_type, is_nullable, column_default FROM information_schema.columns
+               WHERE table_schema='core' AND table_name='shots' AND column_name='second'""").fetchone(),
+            ("smallint", "YES", None))
+
+    def test_existing_shootout_scores_are_not_assigned_an_invented_origin(self):
+        self.assertEqual(self.db.execute(
+            """SELECT udt_name, is_nullable, column_default FROM information_schema.columns
+               WHERE table_schema='core' AND table_name='matches' AND column_name='computed_shootout'""").fetchone(),
+            ("_int2", "YES", None))
+
+    def test_310_the_unread_tables_are_gone_and_the_versions_still_read(self):
+        x = self.db.execute
+        dropped = ("team_index", "player_index", "player_role_scores", "cohort_distributions", "team_similar", "player_similar",
+                   "team_levels", "competition_strength", "team_squad_profile", "team_game_states", "player_award_ranking",
+                   "player_projections", "role_weights", "role_definitions", "player_opta_xmetrics", "player_power_roles")
+        left = x("SELECT name FROM unnest(%s::text[]) name WHERE to_regclass(name) IS NOT NULL",
+                 ([*(f"agg.{name}" for name in dropped), "api.player_opta_xmetrics", "api.power_player_roles"],)).fetchall()
+        self.assertEqual(left, [])
+        # The map of what each read's version counts was made again without them (182): a reader still has a version.
+        self.assertFalse(x("SELECT ops.data_tracking_stale()").fetchone()[0])
+        self.assertIsNotNone(self.read.execute("SELECT api.data_version(ARRAY['api.power_players'], NULL)").fetchone()[0])
 
     def test_54l_the_level_rows_have_their_measured_flag(self):
         # §54: 169 adds the flag to the level's rows (true until a run says otherwise) and serves it last.

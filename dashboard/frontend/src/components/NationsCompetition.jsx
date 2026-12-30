@@ -12,7 +12,7 @@ import { cupWorkerSnapshot } from "../services/cup-worker-client.js";
 import { nationsStandings } from "../services/nations-standings.js";
 import NationalFlag from "./NationalFlag.jsx";
 import { Term } from "./Hint.jsx";
-import { Heat } from "./SeasonProjection.jsx";
+import { ChancesLock, Heat } from "./SeasonProjection.jsx";
 import {
   nationsProjectionRows,
   useNationsProjection,
@@ -193,6 +193,7 @@ function Projection({ projection, league }) {
           </tbody>
         </table>
       </div>
+      {!columns.length && <ChancesLock />}
       <p className="standings-note">
         {td("comp.nations.noteBase", {
           replays: number(projection.model?.replays || 0),

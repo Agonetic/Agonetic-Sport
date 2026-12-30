@@ -48,14 +48,6 @@ export const matchDay = (record) => {
       : "";
 };
 
-/** Time of a match or fixture: an explicit UTC timestamp, else noon on its date. */
-export function kickoffTime(record) {
-  const time = explicitKickoff(record);
-  if (Number.isFinite(time)) return time;
-  const day = matchDay(record);
-  return validDay(day) ? Date.parse(day + "T12:00:00Z") : NaN;
-}
-
 const periodFormatters = new Map();
 const PERIOD_LOCALES = {
   fr: "fr-FR",
@@ -572,21 +564,6 @@ export function shotMapPoints(match) {
     });
 }
 
-const INTERNATIONAL = new Set(["INT", "INT-2", "UEFA", "WORLD"]);
-/**
- * A season shows its own games. Calendar-year leagues keep their year label,
- * but an international tournament of another label, such as the World Cup
- * played before a split season, belongs to the previous season.
- */
-export function inSeason(row, season) {
-  return (
-    !season ||
-    !row?.season ||
-    row.season === season ||
-    !INTERNATIONAL.has(row.country)
-  );
-}
-
 /** Within a day, personal European games precede personal domestic games. */
 export const upcomingDayOrder = (a, b) =>
   a.day.localeCompare(b.day) ||
@@ -594,17 +571,3 @@ export const upcomingDayOrder = (a, b) =>
   b.europePriority - a.europePriority ||
   a.time - b.time ||
   a.fixture.id.localeCompare(b.fixture.id);
-
-/** Agonetic grades of a player's last games of the season, oldest first. */
-export function recentGrades(appearances, playerId, season, count = 6) {
-  return (appearances || [])
-    .filter(
-      (row) =>
-        row.playerId === playerId &&
-        row.minutes > 0 &&
-        Number.isFinite(row.grade) &&
-        inSeason(row, season),
-    )
-    .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
-    .slice(-count);
-}

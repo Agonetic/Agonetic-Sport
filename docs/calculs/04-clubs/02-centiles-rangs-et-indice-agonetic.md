@@ -1,6 +1,6 @@
 # Centiles, rangs et indice Agonetic club
 
-Code : `centile`, `rankCohort`, `PHASES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1120).
+Code : `centile`, `rankCohort`, `PHASES` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L2067).
 
 ## La cohorte
 
@@ -67,8 +67,8 @@ Exemple : attaque 80, défense 60, contrôle 70, pressing 50, finition 40, CPA 5
 
 ## Forces et faiblesses
 
-`readings` ([ClubScoutTabs.jsx](../../../dashboard/frontend/src/components/ClubScoutTabs.jsx#L199)) trie les centiles du club, hors indicateurs de style et de résultats : les **4 plus hauts** sont les forces, les **3 plus bas** les faiblesses.
+`readings` ([ClubScoutTabs.jsx](../../../dashboard/frontend/src/components/ClubScoutTabs.jsx#L435)) trie les centiles du club, hors indicateurs de style et de résultats : les **4 plus hauts** sont les forces, les **3 plus bas** les faiblesses.
 
 ## Force d'un adversaire (calendrier)
 
-`opponentStrength` : centile de la **différence de xG par match** (xG − xG concédés) de l'adversaire dans la cohorte du club. Sans centile, c'est-à-dire avec moins de 5 clubs dont la différence appariée est connue, il n'y a pas de force (17 novembre 2026, étape 7). Avant, ce cas donnait le niveau le plus faible. La liste des matchs à venir (chantier VI-22) écrit alors « hors référentiel » et cache la position, même pour un club du référentiel trop peu mesuré : ce libellé reste transmis.
+`opponentStrength` : centile de la **différence de xG par match** (xG − xG concédés) de l'adversaire dans la cohorte du club. Sans centile, c'est-à-dire avec moins de 5 clubs dont la différence appariée est connue, il n'y a pas de force (17 novembre 2026, étape 7). Avant, ce cas donnait le niveau le plus faible. La liste des matchs à venir écrit alors « données insuffisantes ». Un adversaire hors du référentiel (en coupe) est situé depuis le 20 novembre 2026 par le centile de son Elo de club parmi ceux des clubs du championnat (`opponentEloStrength`), ou « sans Elo ».

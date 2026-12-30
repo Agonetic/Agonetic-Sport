@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
 import { compileSource } from "./support/compile.mjs";
+import { clubLabel } from "../dashboard/frontend/src/services/club-names.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(path.join(root, "dashboard/package.json"));
@@ -47,6 +48,7 @@ const football = () => ({
 /** CompetitionStandings with its real services; reads are recorded, never sent. */
 async function standings(table, reads, source = "SportScore", season, more) {
   const stubs = {
+    "../services/club-names.js": { clubLabel },
     // The « i » beside a value (Hint.jsx) renders its name alone here.
     "./Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
     "../components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
@@ -103,7 +105,7 @@ test("a past season's table is read from the API, and its rows link to their clu
   );
   assert.deepEqual(reads.filter((r) => r.url).map((r) => r.url), ["/api/standings?competition=l_1Isor4&season=2025%2F2026"]);
   assert.equal(reads.find((r) => r.key).enabled, true);
-  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span>Alpha<\/span><\/a>/);
+  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span[^>]*>Alpha<\/span><\/a>/);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Bravo/s);
   assert.doesNotMatch(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Alpha/s);
   assert.match(html, />89</);

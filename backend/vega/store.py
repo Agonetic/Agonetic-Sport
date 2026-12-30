@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import joined_details, ml_observations
+from .league_meetings import ReviewedMeetings
 from .normalize import NormalizedFamily, number
 from .seasons import LAST_ARCHIVE_SEASON, season_id, sporting_season
 
@@ -1608,6 +1609,7 @@ class Store:
                 (competition_season_id,),
             ).fetchone()
             locked_mids = set()
+            reviewed = None
             if match_keys:
                 # Astra R4 P1-2 + R5 P1-1: Resolve BOTH existing provider-key bindings AND natural-match
                 # candidates (Opta-only & existing PitchAPI duplicates) BEFORE acquiring ANY core.matches row lock,
@@ -1624,6 +1626,11 @@ class Store:
                 ).fetchall():
                     resolved_mids.add(mid_b)
                     bound_keys.add(pkey)
+                if self._has_provenance and len(bound_keys) < len(match_keys):
+                    # The edition lock covers new keys. Include its reviewed meetings
+                    # even when the provider has yet to supply its first team references.
+                    reviewed = ReviewedMeetings(self.conn, competition_season_id)
+                    resolved_mids.update(reviewed.ids)
                 ref_teams = {}
                 for ref in batch.references:
                     if ref.entity_type == "team":
@@ -1796,8 +1803,17 @@ class Store:
                     mid = None
                 linked_opta_match = False
                 if mid is None:
-                    matched_mid = self._match_opta_only_match(competition_season_id, sid, row)
+                    sheet = None
+                    if reviewed:
+                        sheet, conflicts = reviewed.find(
+                            competition_season_id, row.get("match_date"), row.get("home_team_id"),
+                            row.get("away_team_id"), row.get("status"), row.get("home_score"), row.get("away_score"))
+                        if conflicts or (sheet and not reviewed.permits(self.conn, "pitchapi", key, sheet)):
+                            raise StoreError("MATCH_KEY_CONFLICT")
+                    matched_mid = sheet or self._match_opta_only_match(competition_season_id, sid, row)
                     if matched_mid is not None:
+                        if reviewed and matched_mid in reviewed.ids and sheet is None:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                         if can_relock and matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock the candidate Opta match and atomically claim its PitchAPI slot so concurrent keys cannot collide.
@@ -1806,10 +1822,25 @@ class Store:
                             (matched_mid,),
                         ).fetchone()
                         locked_mids.add(matched_mid)
-                        if locked and not self.conn.execute(
-                            "SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s",
+                        active = self.conn.execute(
+                            """SELECT bool_or(is_current) FROM core.provider_ids
+                               WHERE entity_type='match' AND provider='pitchapi' AND entity_id=%s""",
                             (matched_mid,),
-                        ).fetchone():
+                        ).fetchone()[0]
+                        if sheet and active:
+                            # A new key for the exact result only adds an alias. Keep the
+                            # first active link, including the public URL of a corrected fixture.
+                            if not self.conn.execute(
+                                """INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                                   VALUES('match','pitchapi',%s,%s,false) ON CONFLICT DO NOTHING RETURNING entity_id""",
+                                (key, sheet),
+                            ).fetchone():
+                                raise StoreError("MATCH_KEY_CONFLICT")
+                            self._cache_set("resolve", ("match", key), sheet)
+                            self._cache_set("key_current", ("match", key), False)
+                            ids_out[orig_idx] = sheet
+                            continue
+                        if locked and active is None:
                             claimed = self.conn.execute(
                                 "INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','pitchapi',%s,%s) ON CONFLICT DO NOTHING RETURNING entity_id",
                                 (key, matched_mid),
@@ -1819,11 +1850,16 @@ class Store:
                                 linked_opta_match = True
                                 self._cache_set("resolve", ("match", key), mid)
                                 self._cache_set("key_current", ("match", key), True)
-                                self._cache_set("opta", ("match", mid), True)
+                                if not sheet:
+                                    self._cache_set("opta", ("match", mid), True)
+                        if sheet and mid is None:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                 if mid is None:
                     pa_match = self._match_existing_pitchapi_match(competition_season_id, sid, row)
                     if pa_match is not None:
                         matched_mid, existing_status = pa_match
+                        if reviewed and matched_mid in reviewed.ids:
+                            raise StoreError("MATCH_KEY_CONFLICT")
                         if can_relock and matched_mid not in locked_mids:
                             raise _RelockMatches(locked_mids | {matched_mid})
                         # Lock parent match row first (honoring 151_snapshot_match_ownership.sql).
@@ -1894,17 +1930,31 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
-                    # A league decision can close an abandoned fixture while the primary
-                    # calendar still lists it as upcoming. Keep its original public key.
-                    if (current[4] == "vega" and live_status == "finished"
-                            and self.conn.execute(
-                                """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
-                                   AND entity_id=%s AND is_current AND provider_key LIKE 'league-sheet:%%'""", (mid,)
-                            ).fetchone()):
-                        if incoming_status not in ("finished", "awarded") or None in (row.get("home_score"), row.get("away_score")):
+                    # The reviewed sheet owns the fixture and its scores until that decision is retired.
+                    # A later calendar may supply other details, but a completed stale result is still stale.
+                    if current[4] == "vega" and live_status in ("finished", "awarded") and (decided := self.conn.execute(
+                        """SELECT m.home_score,m.away_score,m.has_playoff FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
+                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
+                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                    ).fetchone()):
+                        if (incoming_status != live_status or (row.get("home_score"), row.get("away_score")) != decided[:2]
+                                or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
+                                or incoming_day is not None and incoming_day != live_date):
                             ids_out[orig_idx] = mid
                             continue
-                        row.pop("source", None)
+                        for column in ("source", "status", "kickoff_at", "match_date", "home_score", "away_score",
+                                       "home_score_ht", "away_score_ht", "home_score_90", "away_score_90",
+                                       "home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score"):
+                            row.pop(column, None)
+                        # A missing regular matchday can be supplied later, but a
+                        # provider's "Final" must never take a league win out of the table.
+                        playoff = row.pop("has_playoff", None)
+                        row.pop("leg", None)
+                        if (decided[2] or playoff or not row.get("round_id") or not self.conn.execute(
+                                """SELECT 1 FROM core.rounds WHERE id=%s AND competition_season_id=%s
+                                     AND stage='regular' AND name ~ '^[0-9]+$'""",
+                                (row["round_id"], competition_season_id)).fetchone()):
+                            row.pop("round_id", None)
                     # PN-56j / PN-56p: Reject stale earlier-dated or undated in_play/finished rewind over a dated
                     # postponed match, while permitting an explicit earlier-dated not_started reschedule (Fable R3 P2).
                     if (

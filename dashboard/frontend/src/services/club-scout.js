@@ -28,17 +28,22 @@ import {
   supportsCompactRead,
 } from "./compact-reads.js";
 import { apiUrl } from "../data-url.js";
-import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { buildEuropePoolFromSummary } from "../../../shared/europe-pool.js";
 import {
   PUBLICATION_UNAVAILABLE,
   isExplicitPublication,
 } from "./publication-change.js";
 import { publicApiFetch } from "./public-api-fetch.js";
-import { pointsDeducted } from "./points-deducted.js";
+import {
+  INTERNATIONAL,
+  UEFA_LEAGUE_PHASE_IDS,
+  clubLeagues,
+  isUefaLeaguePhaseMatch,
+  shouldFilterUefaLeaguePhase,
+} from "./club-league.js";
+import { deductionsOf } from "./points-deducted.js";
 import { SPORTSCORE_LEAGUES } from "./sportscore-standings.js";
 import {
-  clubCompetitions,
   clubMatchIndex,
   clubSquad,
   clubSummary,
@@ -47,39 +52,7 @@ import {
   upcomingClubMatches,
 } from "./club-analysis.js";
 
-const INTERNATIONAL = new Set(["INT", "INT-2", "UEFA", "FIFA", "EUR", "WORLD"]);
-const UEFA_LEAGUE_PHASE_IDS = new Set(
-  EUROPE_FOCUS.filter((c) => c.country === "UEFA").map((c) => c.id),
-);
-const LEAGUE_PHASE_ROUND = /^(?:league stage - round )?[0-9]+$/i;
-const hasRoundMeta = (match) =>
-  match?.roundName != null || match?.hasPlayoff != null;
-
-/**
- * Whether a match belongs to the league/group phase of a UEFA club competition
- * (Champions League, Europa League, Conference League). Mirrors the backend
- * standings predicate (`NOT has_playoff AND round_name ~* '^(league stage - round )?[0-9]+$'`)
- * so summer qualifying rounds and knock-out ties are excluded from single-competition
- * UEFA cohorts and expected standings tables. Non-UEFA competitions pass through.
- */
-export function isUefaLeaguePhaseMatch(match) {
-  if (!match || !UEFA_LEAGUE_PHASE_IDS.has(match.leagueId)) return true;
-  if (match.hasPlayoff === true) return false;
-  return LEAGUE_PHASE_ROUND.test(String(match.roundName ?? "").trim());
-}
-
-/**
- * Apply the UEFA league-phase filter only when the match set carries round
- * metadata (`roundName` / `hasPlayoff`), matching published API payloads while
- * preserving minimal synthetic fixtures that omit round fields.
- */
-function shouldFilterUefaLeaguePhase(leagueId, matches) {
-  if (!leagueId || !UEFA_LEAGUE_PHASE_IDS.has(leagueId)) return false;
-  for (const match of matches) {
-    if (match?.leagueId === leagueId && hasRoundMeta(match)) return true;
-  }
-  return false;
-}
+export { clubLeagues, deductionsOf, isUefaLeaguePhaseMatch };
 
 function competitionRows(allRows, leagueId) {
   const rows = (allRows || []).filter(
@@ -293,26 +266,6 @@ async function readDeductions(league, season, sanctioned) {
   }
 }
 
-/** The points taken from each club, by the answer of the league's official table (null: none known). */
-export function deductionsOf(body) {
-  const { source, tables } = body || {};
-  if (tables?.length !== 1 || tables[0].incomplete) return new Map();
-  const rows = tables[0].rows || [];
-  if (source !== "Vega") return pointsDeducted(rows);
-  // Only sanctions the API explicitly confirmed against a published table.
-  return new Map(
-    rows
-      .filter(
-        (r) =>
-          Number.isInteger(r.deducted) &&
-          r.deducted > 0 &&
-          r.wins + r.draws + r.losses === r.played &&
-          3 * r.wins + r.draws - r.points === r.deducted,
-      )
-      .map((r) => [r.id, r.deducted]),
-  );
-}
-
 /** A league's cohort at its official points: the totals and the places, not what each match gave. */
 export function officialCohort(cohort, taken) {
   const short = cohort.clubs.filter((club) => taken.has(club.id));
@@ -411,28 +364,6 @@ async function readLeague(
     });
   });
   return { league, cohortClubs, summaries, versions };
-}
-
-/**
- * A club's competitions of the season, and the league it is ranked in: its first
- * domestic competition (the one with most matches played), else its first competition.
- * `data` holds the club's matches and their competitions.
- */
-export function clubLeagues(data, id) {
-  const competitionById = new Map(
-    (data.competitions || []).map((c) => [c.id, c]),
-  );
-  const competitions = clubCompetitions(data, id).map((c) => ({
-    ...c,
-    country: competitionById.get(c.id)?.country,
-    imageUrl: competitionById.get(c.id)?.imageUrl,
-  }));
-  return {
-    competitions,
-    league:
-      competitions.find((c) => c.country && !INTERNATIONAL.has(c.country)) ||
-      competitions[0],
-  };
 }
 
 const isClubSummaryFor = (data, clubId, season) =>
@@ -1977,6 +1908,20 @@ export const FAMILIES = {
   discipline: "Discipline",
   physical: "Physique",
 };
+/** The figures of a club's season that everyone reads; the others go with `clubStats` (dashboard/shared/plan-access.js). */
+export const CLUB_CORE = [
+  "ppm",
+  "goalsFor",
+  "goalsAgainst",
+  "cleanSheets",
+  "xg",
+  "xga",
+  "shots",
+  "shotsAgainst",
+  "shotsOnTarget",
+  "possession",
+  "passAccuracy",
+];
 /** Twelve performance axes for the pizza: one good/bad reading each. */
 export const PERFORMANCE_KEYS = [
   "xg",

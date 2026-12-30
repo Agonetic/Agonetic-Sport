@@ -6,7 +6,7 @@ Les étapes 1 et 2 du schéma v2 sont validées sur une nouvelle base PostgreSQL
 
 - Code exécuté : `dafd695b51c6ff4c3fa632fd17b100132ab95516`.
 - [Pilote complet réussi](https://github.com/VegaInteligence/Vega-Sport/actions/runs/42522162962), PostgreSQL 16.15 sur le runner GitHub.
-- [Rapport complet](verification/ligue1-2025-26-20261108.md) et [quatre cas de régression](verification/regressions-20261108.md), copiés de l'artefact de ce run.
+- [Rapport complet](https://github.com/Agonetic/Vega-Sport/blob/eccb85689f50c91cc608f0e733e76709edcee0e9/backend/verification/ligue1-2025-26-20261108.md) et [quatre cas de régression](https://github.com/Agonetic/Vega-Sport/blob/eccb85689f50c91cc608f0e733e76709edcee0e9/backend/verification/regressions-20261108.md), copiés de l'artefact de ce run.
 - 50 tests locaux, dont les contraintes PostgreSQL/pgvector, passent. En CI, 49 passent et le cas pgvector est sauté car l'extension n'est pas installée dans le service standard ; il a été exécuté localement sur PostgreSQL 16.10 et pgvector 0.8.1.
 - [Contrôles d'ingestion existants réussis sur ce commit](https://github.com/VegaInteligence/Vega-Sport/actions/runs/42522167545).
 
@@ -56,7 +56,7 @@ La PR #54 reprend la PR #53 et l'aligne sur le document validé : saisons, ident
 ## Preuves
 
 - [Passage CI complet réussi](https://github.com/VegaInteligence/Vega-Sport/actions/runs/42552580375) sur `117b80271a` : 91 tests Python, 8 tests de contrat de l'API (exécutés avec le rôle `vega_read`), pilote Ligue 1, puis 700 travaux du worker sur les vrais calendriers.
-- [Rapport du worker](verification/worker-calendars-20261109.md), copié de l'artefact de ce run.
+- [Rapport du worker](https://github.com/Agonetic/Vega-Sport/blob/eccb85689f50c91cc608f0e733e76709edcee0e9/backend/verification/worker-calendars-20261109.md), copié de l'artefact de ce run.
 
 ## Ce que les passages réels ont montré, et ce qui a été corrigé
 

@@ -1,7 +1,7 @@
 "use client";
 import React, { useMemo, useState } from "react";
 import useMatchSection from "../hooks/useMatchSection.js";
-import useMatchTeams from "../hooks/useMatchTeams.js";
+import { useSummaryTeams } from "../hooks/useMatchTeams.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { teamStatsByPeriod, teamStatsFlagged } from "../services/match-tabs.js";
 import {
@@ -99,7 +99,7 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
   const { match } = review;
   const { td, t } = useI18n();
   const stats = useMatchSection(match, "stats");
-  const advanced = useMatchTeams(match);
+  const teams = useSummaryTeams(match);
   const heat = useMatchSection(match, "heatmaps");
   const [open, setOpen] = useState(false);
   const counts = useMemo(
@@ -120,7 +120,7 @@ export function MatchReading({ review, chart, onNetwork, onStats, active }) {
   const data = Object.fromEntries(
     sides.map((side) => [
       side,
-      advanced.data?.teams?.find((r) => r.team?.id === match[side].id),
+      teams?.find((r) => r.team?.id === match[side].id),
     ]),
   );
   const cells = useMemo(() => sharedActivity(heat.data), [heat.data]);

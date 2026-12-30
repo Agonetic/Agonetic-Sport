@@ -251,12 +251,12 @@ test("session: the pass carries the account's level and onboarding flag, the sam
   const out = plain(await handler(event("POST", "/account/session", { headers: auth({ sub: "acc-7" }) })));
   assert.equal(out.statusCode, 200);
   const body = json(out);
-  assert.deepEqual(Object.keys(body).sort(), ["accountId", "created", "isOnboarded", "level", "pass", "passExpiresAt"]);
+  assert.deepEqual(Object.keys(body).sort(), ["accountId", "created", "isOnboarded", "level", "pass", "passExpiresAt", "weekly"]);
   assert.equal(body.accountId, "acc-7");
   assert.equal(body.level, 2);
   assert.equal(body.isOnboarded, false);
   assert.equal(body.passExpiresAt, NOW - (NOW % 600) + 900);
-  assert.deepEqual(verifyPass(body.pass, keyring, NOW), { ok: true, accountId: "acc-7", level: 2, expiresAt: body.passExpiresAt });
+  assert.deepEqual(verifyPass(body.pass, keyring, NOW), { ok: true, accountId: "acc-7", level: 2, match: null, expiresAt: body.passExpiresAt });
   assert.deepEqual(calls, [{ command: "session", accountId: "acc-7" }]);
 });
 
@@ -469,4 +469,30 @@ test("H14: a concurrent success has no failure reason and a known refusal keeps 
   ]);
   assert.deepEqual(lines.map((line) => JSON.parse(line)).sort((a, b) => a.status - b.status)
     .map(({ status, reason }) => [status, reason]), [[200, undefined], [409, "CHECKOUT_SUPERSEDED"]]);
+});
+
+test("W7: the match a free account opens comes back with a pass that names it, never one that outlives the week", async () => {
+  const until = new Date((NOW + 200) * 1000).toISOString();
+  const { handler, calls, keyring, auth } = setup({ answer: ({ command, match }) => ({ ok: true, value: command === "openMatch" ? { level: 1, weekly: { match, until } } : { created: false, level: 1, isOnboarded: true, weekly: { match: "m_AbC123", until } } }) });
+  const post = (body, path = "/account/match") => handler(event("POST", path, { headers: { ...auth({ sub: "acc-7" }), "content-type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) }));
+  for (const out of [await post({ match: "m_AbC123" }), await post(undefined, "/account/session")]) {
+    const body = json(plain(out));
+    assert.deepEqual(body.weekly, { match: "m_AbC123", until });
+    assert.equal(verifyPass(body.pass, keyring, NOW).match, "m_AbC123");
+    assert.ok(body.passExpiresAt <= NOW + 200);
+  }
+  calls.length = 0;
+  for (const bad of [{}, { match: "p_AbC123" }, { match: "m_AbC123", level: 4 }, [], null, "m_AbC123"]) assert.equal((await post(bad)).statusCode, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("W8: a second match in the week is a 409 that says when; a plan's pass names none", async () => {
+  const used = setup({ answer: () => ({ ok: false, code: "WEEKLY_USED", message: "x", until: "2027-01-05T00:00:00.000Z" }) });
+  const ask = ({ handler, auth }) => handler(event("POST", "/account/match", { headers: { ...auth(), "content-type": "application/json" }, body: JSON.stringify({ match: "m_AbC123" }) }));
+  const out = await ask(used);
+  assert.deepEqual([out.statusCode, json(out).error.code, json(out).until], [409, "WEEKLY_USED", "2027-01-05T00:00:00.000Z"]);
+  const plus = setup({ answer: () => ({ ok: true, value: { level: 2, weekly: null } }) });
+  const body = json(await ask(plus));
+  assert.equal(verifyPass(body.pass, plus.keyring, NOW).match, null);
+  assert.equal(body.weekly, null);
 });

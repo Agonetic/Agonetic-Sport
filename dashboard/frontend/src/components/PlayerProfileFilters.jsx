@@ -3,6 +3,8 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useFootball } from "../hooks/FootballContext.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
 import Icon from "./Icon.jsx";
+import { PlanPill } from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { formatShortIsoDate } from "../i18n/formatters.js";
 import {
@@ -71,6 +73,7 @@ export default function PlayerProfileFilters({
       setLeft(Math.max(0, Math.min(button.left - bar.left, bar.width - 300)));
     setOpen((value) => !value);
   };
+  const locked = useAccess("playerStats") !== "open";
   if (!period && !after) return null;
   const seasons = (f.manifest?.seasons || []).map((season) => season.id);
   // § 87: the bar on the title's line is one track of the home (Saison · Période · Compétitions · Comparer à). A
@@ -103,7 +106,19 @@ export default function PlayerProfileFilters({
               }}
             />
           ))}
-        {period && (
+        {period && locked && (
+          <PlanPill
+            feature="playerStats"
+            label={td("player.filter.period")}
+            className={
+              track ? `home-settings-segment ${styles.period}` : styles.pill
+            }
+          >
+            <span>{td("player.filter.period")}</span>
+            <b>{td("player.filter.fullSeason")}</b>
+          </PlanPill>
+        )}
+        {period && !locked && (
           <button
             ref={buttonRef}
             type="button"

@@ -5,7 +5,7 @@ const identity = (value) => normalizeText(value).trim().replace(/\s+/g, " ");
 const options = () => ({
   headers: {
     "User-Agent":
-      "Agonetic/1.0 (https://github.com/Agonetic/Vega-Sport)",
+      "Agonetic/1.0 (https://github.com/Agonetic/Agonetic-Sport)",
   },
   signal: AbortSignal.timeout(10000),
 });

@@ -22,8 +22,9 @@ The HTML of `/clubs?id=…` had the name and six figures. The league rank, the t
 | CP-14 | A ranking asked for by a tap before the reads | it opens with them; not over another tab chosen since |
 | CP-15 | The first view must be taken away without a new version of the code | `VEGA_CLUB_FIRST=off` in the site's settings, then the same version published again: the page is made as before |
 | CP-16 | After each publication of the site, a club's first visitor got a page without its rank or its card, which came once the page's code had started and read the same addresses: 5.3 s on a slow phone, 2.2 s on a computer (29 December, 250 ms a read) | the page waits for them, 1.2 s at most, once per page and publication: 2.1 s and 1.5 s. Later than that, today's page |
-| CP-17 | What is kept was used only once the API had been late | used at once, an hour old at most |
+| CP-17 | What is kept was used only once the API had been late | used at once, an hour old at most (CP-20: longer while nobody has played) |
 | CP-18 | « Made again » was read from the club's own answer, which outlives a publication of the site | a mark per page and per publication (`madeBefore`, `VERCEL_DEPLOYMENT_ID`): made again, a page prefers the API's answer to the one kept; without this variable, what is kept comes first |
 | CP-19 | The league kept is older than the club's own read: a place that lacks its last match, beside figures that count it | today's page |
+| CP-20 | A club not opened for hours: what is kept was over an hour old, so refused, and the API's first answers come too late: the page went without its rank and its card (29 December in the evening, on the site in service, a club and a player out of six pages) | what is kept is used up to six hours, as long as no match of the league has ended or been counted since it was read; past a match, an hour as before. The place is shown twelve hours at most from that reading, not from the page's making. An API at 1.5 s a read still leaves today's page |
 
 A league or Europe's clubs that the API answers too late, or refuses, give today's page for a minute or more, until the page is made again.

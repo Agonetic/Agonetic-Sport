@@ -27,8 +27,10 @@ import { createHash } from "node:crypto";
 import { float } from "../db.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { finishedMatchTtl, SETTLING_TTL, settling } from "./matches.mjs";
 import { serveMatchPreview } from "./match-preview.mjs";
+import { fullDepth } from "./rankings.mjs";
 import { serveMatchActions } from "../match-actions.mjs";
 import * as F from "../match-families.mjs";
 
@@ -374,8 +376,8 @@ export function createMatchDetailRoute(read, { versioned = createDataVersions(re
     const [, id, suffix = ""] = m;
     // One address a family: a parameter accepted and not used would be as many reads of the base as it has values, each
     // kept by the distribution under its own key (the site names none of them).
-    validateParams(params, suffix === "/heatmaps" ? ["frame"] : []);
-    if (suffix === "/preview") return serveMatchPreview(read, req, id, clock);
+    validateParams(params, suffix === "/heatmaps" ? ["frame"] : suffix === "/preview" ? ["depth"] : []);
+    if (suffix === "/preview") return serveMatchPreview(read, req, id, { clock, full: fullDepth(params) });
     if (suffix === "/highlights") return highlights(read, req, id, clock);
     if (suffix === "/lineups/probable") return probable(read, req, id);
     if (params.has("frame") && !/^(acting_ltr|home_ltr)$/.test(params.get("frame"))) reject(400, "Paramètre invalide.");
@@ -383,12 +385,12 @@ export function createMatchDetailRoute(read, { versioned = createDataVersions(re
     const spec = VERSIONED_FAMILIES[suffix];
     if (spec)
       return versioned(req, params, spec, async (guarded) => {
-        const [f] = await guarded(FIXTURE_SQL, [id]);
+        const [f] = await guarded(FIXTURE_SQL, [id], KEPT_PLAN);
         if (!f) reject(404, "Match introuvable.");
         if (f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
         return { value: await body(guarded, f, suffix, params), ttl: finishedMatchTtl(f.status, f.kickoff_at, f.day, clock()) };
       });
-    const [f] = await read(FIXTURE_SQL, [id]);
+    const [f] = await read(FIXTURE_SQL, [id], KEPT_PLAN);
     if (!f) reject(404, "Match introuvable.");
     if (suffix && f[FAMILY[suffix]] !== "ok") uncollected(f, clock());
     const url = new URL(req.url);

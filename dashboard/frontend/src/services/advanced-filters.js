@@ -65,6 +65,17 @@ export const EMPTY_ADVANCED = Object.freeze({
   conditions: [],
 });
 
+/**
+ * The filters anyone may use on the players: a position, a grade, a score. The others go with every figure
+ * (backend/api/src/routes/players.mjs, refuseReserved): an address that holds one shows the whole season without the plan.
+ */
+export const publicFilters = (advanced) => ({
+  ...EMPTY_ADVANCED,
+  positions: advanced.positions,
+  grade: advanced.grade,
+  minScore: advanced.minScore,
+});
+
 export function parseAdvanced(params) {
   const grade = Number.parseFloat(params.get("gmin") ?? "");
   const minScore = Number.parseFloat(params.get("smin") ?? "");

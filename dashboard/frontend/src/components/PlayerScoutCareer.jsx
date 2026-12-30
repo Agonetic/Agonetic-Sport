@@ -40,6 +40,7 @@ import {
 } from "../i18n/details-client.js";
 import s from "./PlayerScout.module.css";
 import { Term } from "./Hint.jsx";
+import { useAccess } from "../hooks/useAccess.js";
 
 const total = (profile, key) => {
   const metric = seasonMetric(profile, key, "total");
@@ -95,6 +96,7 @@ function SeasonComparison({ seasons, current }) {
   const [left, setLeft] = useState(null);
   const [right, setRight] = useState(null);
   const [byRole, setByRole] = useState(false);
+  const everyFigure = useAccess("playerStats") === "open";
   const clubs = seasons.filter((r) => r.kind === "club"),
     national = seasons.filter((r) => r.kind === "selection");
   const rows =
@@ -132,8 +134,14 @@ function SeasonComparison({ seasons, current }) {
   const metrics =
     {
       G: ["saves", "goalsPrevented", "passAccuracy"],
-      D: ["duelsWon", "interceptions", "passesFinalThird"],
-      M: ["passesFinalThird", "chancesCreated", "recoveries"],
+      D: [
+        "duelsWon",
+        "interceptions",
+        everyFigure ? "passesFinalThird" : "passesAccurate",
+      ],
+      M: everyFigure
+        ? ["passesFinalThird", "chancesCreated", "recoveries"]
+        : ["passesAccurate", "chancesCreated", "tackles"],
       O: ["shots", "dribbles", "chancesCreated"],
     }[b.profile.role?.group] || [];
   const volume = ([label, values]) => (

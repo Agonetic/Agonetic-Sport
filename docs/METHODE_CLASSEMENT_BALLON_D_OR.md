@@ -11,7 +11,7 @@ La discussion contient deux versions successives :
 1. Un **barème offensif**, conservé en annexe A pour retrouver toutes les formules initiales.
 2. Une **méthode d’excellence relative par rôle**, proposée ensuite par GPT pour permettre une comparaison entre attaquants, milieux, défenseurs et gardiens. Elle constitue le fil directeur des sections 2 à 9.
 
-La section 10 présente l’alternative fondée sur la valeur des actions. Les coefficients proposés sont des réglages initiaux, sans validation empirique dans cette discussion. Aucun classement n’a été calculé.
+La section 10 présente l’alternative fondée sur la valeur des actions. Les coefficients proposés sont des réglages initiaux, sans validation empirique dans cette discussion. Aucun classement n’y a été calculé ; ceux du site suivent leurs propres modèles, décrits dans [Modèles Agonetic](calculs/08-modeles-agonetic/01-score-agonetic.md).
 
 Les équations sont réorganisées avec une notation commune. Les précisions ajoutées lors de cette mise en ordre sont signalées dans la section 12 ; elles ne constituent pas des décisions prises dans la discussion.
 

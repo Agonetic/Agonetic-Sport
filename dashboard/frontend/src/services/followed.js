@@ -151,6 +151,7 @@ export function clubFigures(id, { matches, table, projection } = {}) {
     rank: row?.position ?? null,
     points: row?.points ?? null,
     places,
+    place: team?.place ?? null,
     title: places ? places[0] : null,
     top4: places?.length > 4 ? sum(places.slice(0, 4)) : null,
     projected: team?.projectedPoints ?? null,

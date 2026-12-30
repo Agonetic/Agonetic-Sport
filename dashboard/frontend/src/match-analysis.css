@@ -371,6 +371,25 @@
 .match-shot-shootout-head {
   margin-bottom: 12px;
 }
+/* Keep extra time, the shootout and both clubs in view. Wrap whole
+   buttons first and let a long name grow taller than a single line. */
+.match-shots-card .card-header {
+  flex-wrap: wrap;
+}
+.match-shots-card .card-actions {
+  max-width: 100%;
+}
+:root .match-detail .match-shots-card .segmented-control {
+  flex-wrap: wrap;
+  border-radius: var(--match-radius);
+}
+:root .match-detail .match-shots-card .segmented-control button {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: var(--pill-segment-h);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .match-shot-legend {
   display: flex;
   flex-wrap: wrap;
@@ -411,18 +430,22 @@
   .match-flow-card .card-actions,
   .match-flow-card .segmented-control,
   .match-shots-card .card-actions,
-  .match-shots-card .card-actions .segmented-control {
+  :root .match-detail .match-shots-card .segmented-control {
     width: 100%;
   }
   .match-flow-card .segmented-control,
-  .match-shots-card .card-actions .segmented-control {
+  .match-shots-card .segmented-control {
     display: flex;
   }
-  .match-flow-card .segmented-control button,
-  .match-shots-card .card-actions .segmented-control button {
+  .match-flow-card .segmented-control button {
     flex: 1 1 auto;
     padding: 4px 6px;
     white-space: normal;
+    line-height: 1.2;
+  }
+  :root .match-detail .match-shots-card .segmented-control button {
+    min-height: 40px;
+    padding: 4px;
     line-height: 1.2;
   }
 }

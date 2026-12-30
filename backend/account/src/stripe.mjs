@@ -231,15 +231,15 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     return new BillingError("PAYMENTS_FAILED");
   }
 
-  /** A refund can fail after acceptance. A repeat must not promise it again, or pay it out twice. */
+  /**
+   * The refunds of a payment: those that stand, and `ours`, made for this withdrawal, whatever became of them. `problem`:
+   * one of ours failed after its acceptance. A repeat must not promise it again, or pay it out twice.
+   */
   async function refundsOf(payment, subscription) {
-    const refunds = await list("refunds", { payment_intent: payment });
-    for (const refund of refunds) {
-      if (refund.metadata?.vega_withdrawal !== subscription) continue;
-      const problem = refundProblem(refund, subscription);
-      if (problem) throw problem;
-    }
-    return refunds.filter(({ status }) => status !== "failed" && status !== "canceled");
+    const all = await list("refunds", { payment_intent: payment });
+    const ours = all.filter(({ metadata }) => metadata?.vega_withdrawal === subscription);
+    const [problem = null] = ours.map((refund) => refundProblem(refund, subscription)).filter(Boolean);
+    return { refunds: all.filter(({ status }) => status !== "failed" && status !== "canceled"), ours, problem };
   }
 
   /**
@@ -315,6 +315,44 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     };
   }
 
+  /** Whether one of these bills was made after `at`, or paid after it. */
+  const isBilledSince = (bills, at) => bills.some(({ created, status_transitions }) => (status_transitions?.paid_at ?? created) > at);
+
+  /**
+   * The unused days that the card did not pay, `left` cents: an older credit of the customer did. They go back to the
+   * balance, once, and only what the balance is seen to have paid: a discount, or a credit note, is no credit. False: a
+   * person sees to it. So it is for a contract already stopped, which pays nothing more by itself, for one billed again
+   * since its credit went back, and for a bill never settled: it keeps the credit it took until somebody voids it
+   * (billing/customer/balance).
+   */
+  async function restoreCredit(sub, bills, left) {
+    const paid = bills.filter(({ status }) => status === "paid");
+    const gaps = new Map(paid.filter(({ total, amount_paid }) => total > amount_paid).map(({ id, total, amount_paid }) => [id, total - amount_paid]));
+    const amount = Math.min(left, [...gaps.values()].reduce((sum, gap) => sum + gap, 0));
+    let isBack = amount <= 0;
+    if (!isBack) {
+      const path = `customers/${sub.customer.id}/balance_transactions`;
+      try {
+        const rows = (await list(path)).filter(({ currency }) => currency === sub.currency);
+        const before = rows.find(({ metadata }) => metadata?.vega_restored === sub.id);
+        // Spent on the payment page, a credit is written under the page, not under the invoice that follows
+        // (changelog/basil/2025-03-31/new-customer-transaction-types).
+        const isOurs = ({ invoice, type, created }) => (invoice ? gaps.has(invoice) : /^checkout_session_subscription_payment/.test(type) && created > sub.start_date - DAY);
+        const spent = rows.filter(isOurs).reduce((sum, row) => sum + row.amount, 0);
+        isBack = before ? !isBilledSince(paid, before.created) : sub.status !== "canceled" && spent >= amount;
+        if (isBack && !before) await call("POST", path, { amount: -amount, currency: sub.currency, metadata: { vega_restored: sub.id } }, `vega-credit-${sub.id}-restore`);
+      } catch (error) {
+        // An error of Stripe's own is kept under the key for a day (error-low-level): to ask again would only keep the
+        // subscription renewing. A person looks whether the credit went back.
+        if (!isRefusal(error) && !(error.status >= 500)) throw error;
+        isBack = false;
+      }
+    }
+    if (isBack && !bills.some(({ status, total, amount_due }) => (status === "open" || status === "uncollectible") && total > amount_due)) return true;
+    log(JSON.stringify({ alert: "billing_review", type: "withdrawal_credit", object: sub.id }));
+    return false;
+  }
+
   /** Stops a subscription at once, for good. The answer may be all that was lost: read again before it is a failure. */
   async function stop({ id, schedule }, reason) {
     // One held by a schedule cannot be stopped as the others are. Not released, it is the cancellation that fails.
@@ -328,18 +366,21 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
   /**
    * Stops a subscription at once and gives back what was not used: { refunded, paid }, in cents. Asked again after a
    * try that stopped halfway, it pays what that try owed, not a day less, and nothing twice. `refusal`: Stripe said no
-   * to a refund (a payment disputed at the bank). It stops all the same, and a person sees to the money.
+   * to a refund (a payment disputed at the bank), or the bank has sent one back since, or an older credit could not be
+   * put back, or Stripe has billed it again since that try. It stops all the same, and a person sees to the money.
    */
   async function settle(sub, reason, requestedAt = now(), accountId) {
-    const invoices = (await list("invoices", { subscription: sub.id, status: "paid", expand: ["data.payments"] })).sort((a, b) => b.created - a.created);
+    const bills = (await list("invoices", { subscription: sub.id, expand: ["data.payments"] })).sort((a, b) => b.created - a.created);
+    const invoices = bills.filter(({ status }) => status === "paid");
     // Even a trial has its zero-value invoice. A vanished payment history
     // must not turn a receipt for two subscriptions into one for half.
     if (!invoices.length && reason === "withdrawal") throw new BillingError("PAYMENTS_FAILED");
     const payments = [];
-    for (const { id, amount_paid, payments: made, lines } of invoices) {
+    let refusal = null;
+    for (const { id, total, amount_paid, payments: made, lines } of invoices) {
       // An expanded list can be truncated. Do not cancel against a partial
       // receipt, or attribute a split payment to one of its cards.
-      if (!Number.isSafeInteger(amount_paid) || amount_paid < 0 || !Array.isArray(lines?.data) || !lines.data.length || lines.has_more || made?.has_more
+      if (!Number.isSafeInteger(total) || !Number.isSafeInteger(amount_paid) || amount_paid < 0 || !Array.isArray(lines?.data) || !lines.data.length || lines.has_more || made?.has_more
           || lines.data.some(({ amount, period }) => !Number.isSafeInteger(amount) || !Number.isSafeInteger(period?.start)
             || !Number.isSafeInteger(period?.end) || period.end < period.start))
         throw new BillingError("PAYMENTS_FAILED");
@@ -348,14 +389,16 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       const intent = settled[0]?.payment;
       if (settled.length !== 1 || intent?.type !== "payment_intent" || !intent.payment_intent)
         throw new BillingError("PAYMENTS_FAILED");
-      const payment = intent.payment_intent;
-      payments.push({ invoice: id, payment, left: amount_paid, refunds: await refundsOf(payment, sub.id) });
+      const payment = intent.payment_intent, { refunds, ours, problem } = await refundsOf(payment, sub.id);
+      refusal ??= problem;
+      payments.push({ invoice: id, payment, left: amount_paid, refunds, ours });
     }
     const paid = payments.reduce((sum, { left }) => sum + left, 0);
-    const before = payments.flatMap(({ refunds }) => refunds), ours = before.filter(({ metadata }) => metadata?.vega_withdrawal === sub.id);
+    // One the bank sent back still tells what the first try owed.
+    const before = payments.flatMap(({ refunds }) => refunds), ours = payments.flatMap((payment) => payment.ours);
     const total = (refunds) => refunds.reduce((sum, { amount }) => sum + amount, 0);
-    const unused = invoices.reduce((sum, invoice) => sum + unusedPart(invoice, requestedAt), 0);
-    const ordinary = Math.min(paid, Math.max(0, Math.ceil(unused - 1e-9)));
+    const unused = Math.max(0, Math.ceil(invoices.reduce((sum, invoice) => sum + unusedPart(invoice, requestedAt), 0) - 1e-9));
+    const ordinary = Math.min(paid, unused);
     const ledger = changeCredit(sub, invoices);
     const credit = ours.length ? Number(ours[0].metadata.vega_credit ?? 0)
       : Math.min(paid - ordinary, (await ledger?.remaining()) ?? 0);
@@ -363,11 +406,20 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     if (!Number.isSafeInteger(due) || due < 0 || due > paid || !Number.isSafeInteger(credit) || credit < 0 || credit > due)
       throw new BillingError("PAYMENTS_FAILED");
     const obligation = { accountId, customerId: sub.customer.id, subscriptionId: sub.id, currency: sub.currency, paid, due };
+    let isStale = false;
     if (accountId) {
-      const confirmed = await store.call("recordWithdrawalAmount", obligation);
-      if (!confirmed?.matches || confirmed.refused) throw new BillingError("PAYMENTS_FAILED");
+      const confirmed = await store.call("recordWithdrawalAmount", obligation), last = Math.max(0, ...ours.map(({ created }) => created));
+      // Billed again between two tries (a renewal, the end of the trial, a change of plan), or charged at last: the sums
+      // of the first one no longer hold. To wait for them would leave the subscription renewing, so it stops, and a
+      // person settles what came since.
+      isStale = confirmed?.matches ? last > 0 && isBilledSince(invoices, last) : isBilledSince(bills, requestedAt);
+      if (confirmed?.refused || (!confirmed?.matches && !isStale)) throw new BillingError("PAYMENTS_FAILED");
+      if (isStale) {
+        log(JSON.stringify({ alert: "billing_review", type: "withdrawal_refund", object: sub.id, subscription: sub.id }));
+        refusal ??= new BillingError("PAYMENTS_FAILED");
+      }
     }
-    let owed = Math.max(0, due - total(before)), refunded = total(before), refusal = null;
+    let owed = refusal ? 0 : Math.max(0, due - total(before)), refunded = total(before);
     // A canceled contract has already been processed. Verify each refund
     // at its source, even on a later retry after a provider rejection.
     if (sub.status === "canceled" && owed > 0) throw new BillingError("PAYMENTS_FAILED");
@@ -401,6 +453,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         }
       }
     }
+    if (!isStale && !(await restoreCredit(sub, bills, unused - paid))) refusal ??= new BillingError("PAYMENTS_FAILED");
     // A refused request can leave no refund at Stripe and cancellation
     // can fail too. Keep its disposition before attempting the cancellation.
     // If the store is down, still stop renewal and leave Stripe the note.
@@ -672,10 +725,16 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
           refusedBefore = true;
           continue; // R9: a permanent refusal stays with support. Do not retry the charge.
         }
-        const one = await settle(sub, "withdrawal", statement.at, accountId);
-        refunded += one.refunded;
-        paid += one.paid;
-        refusal ??= one.refusal;
+        try {
+          const one = await settle(sub, "withdrawal", statement.at, accountId);
+          refunded += one.refunded;
+          paid += one.paid;
+          refusal ??= one.refusal;
+        } catch (error) {
+          // This contract waits for the next try; the other one does not wait for it.
+          refusal ??= error;
+          continue;
+        }
         if (sub.status !== "canceled") await refresh(sub.id).catch(() => {});
       }
       if (refusal) throw refusal;

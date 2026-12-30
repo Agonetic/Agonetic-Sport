@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Empty, Media } from "./UI.jsx";
 import { normalizeText } from "../model.js";
+import { clubLabel } from "../services/club-names.js";
 import {
   bracketSides,
   bracketTeamLabel,
@@ -47,7 +48,9 @@ function MatchCard({ match, view }) {
   ];
   const label = (name) =>
     bracketTeamLabel(
-      nationalTeams ? localizeCountry(nationalTeamLabel(name), lang) : name,
+      nationalTeams
+        ? localizeCountry(nationalTeamLabel(name), lang)
+        : clubLabel(name),
     );
   const canceled = match.status === "canceled";
   const tag = canceled
@@ -117,7 +120,12 @@ function MatchCard({ match, view }) {
                 className="knockout-crest"
               />
             ) : null}
-            <span className="knockout-team-name" title={label(team.name)}>
+            <span
+              className="knockout-team-name"
+              title={
+                nationalTeams ? label(team.name) : bracketTeamLabel(team.name)
+              }
+            >
               {label(team.name)}
             </span>
             {match.score ? (
@@ -240,7 +248,7 @@ function GroupCard({ table, view }) {
       {table.rows.map((row) => {
         const displayName = nationalTeams
           ? localizeCountry(nationalTeamLabel(row.name), lang)
-          : row.name;
+          : clubLabel(row.name);
         return (
           <div
             key={row.name}
@@ -257,7 +265,10 @@ function GroupCard({ table, view }) {
             {nationalTeams && nationalFlagCode(row.name, season) ? (
               <NationalFlag name={row.name} season={season} />
             ) : null}
-            <span className="knockout-team-name" title={displayName}>
+            <span
+              className="knockout-team-name"
+              title={nationalTeams ? displayName : row.name}
+            >
               {displayName}
             </span>
             <strong>{row.points ?? "—"}</strong>

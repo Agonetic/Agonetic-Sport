@@ -99,17 +99,21 @@ const DRAWN = [
   "heatmaps",
   "territory",
 ];
+/** `depth`: the plan's own read, with the exact scores. */
+export const forecastKey = (matchId, depth) =>
+  `match-forecast:${matchId || "none"}${depth ? `:${depth}` : ""}`;
 export const winProbabilityKey = (id) =>
   `match-win-probability:${id || "none"}`;
 
 /** The page's first view from its one answer, as its hooks keep it (useMatchSection, match-grades.js, forecasts.js): what the
- * page's HTML is drawn with. A part that is missing, or that the match does not have, is left to them. */
-export function matchPageResources(manifest, match, parts) {
+ * page's HTML is drawn with. A part that is missing, or that the match does not have, is left to them. `drawn`: the
+ * families of the match among them. */
+export function matchPageResources(manifest, match, parts, drawn = DRAWN) {
   const { id } = match,
     resources = {};
   const body = (part) =>
     parts?.[part]?.status === 200 ? parts[part].body : null;
-  for (const section of DRAWN) {
+  for (const section of drawn) {
     const answer = body(`/api/matches/${id}/${section}`);
     if (answer)
       resources[

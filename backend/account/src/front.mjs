@@ -6,6 +6,7 @@
  *
  * Routes, all requiring a valid Neon session in X-Vega-Session but the preflight:
  *   POST   /account/session            the account ensured, its level and a fresh pass
+ *   POST   /account/match              { match }: the one a free account opens this week; the session's answer, its new pass
  *   GET    /account/preferences        { contract, revision }: the document as sent, or nulls
  *   PUT    /account/preferences        stores the body's document; { revision }; If-Match optional
  *   GET    /account/export             everything the AWS side holds about the account
@@ -17,7 +18,7 @@
  *   DELETE /account                    AWS rows, then the Neon user
  * Without a session, signed by their sender instead: POST /account/stripe (section 14), POST /account/auth-mail (section 15).
  */
-import { createKeyring, passTimes, signPass } from "./pass.mjs";
+import { createKeyring, MATCH_ID, passTimes, signPass } from "./pass.mjs";
 import { checkContract, ContractError } from "./contract.mjs";
 import { createSessionVerifier } from "./session.mjs";
 import { createStoreClient, lambdaInvoker, StoreRefusal, StoreUnavailable } from "./store-client.mjs";
@@ -34,6 +35,7 @@ const MAX_EVENT = 512 * 1024;
 const ROUTES = {
   "/account/session": { POST: "session" },
   "/account/onboarding": { POST: "completeOnboarding" },
+  "/account/match": { POST: "openMatch" },
   "/account/billing": { GET: "getBilling", POST: "syncBilling" },
   "/account/checkout": { POST: "checkout" },
   "/account/portal": { POST: "portal" },
@@ -42,7 +44,7 @@ const ROUTES = {
   "/account/export": { GET: "export" },
   "/account": { DELETE: "erase" },
 };
-const WITH_BODY = new Set(["putPreferences", "checkout"]);
+const WITH_BODY = new Set(["putPreferences", "checkout", "openMatch"]);
 /** Stripe's calls: no session, a signature on the body instead (stripe.mjs). */
 export const WEBHOOK = "/account/stripe";
 /** Neon Auth's calls: a code or a link to send (auth-mails.mjs). */
@@ -53,6 +55,8 @@ const isOf = (keys, value) => value !== null && typeof value === "object" && !Ar
 const isOrder = (value) => isOf(["plan", "interval", "locale", "terms"], value);
 /** The change a person asks the portal for. */
 const isChange = (value) => isOf(["plan", "interval"], value);
+const isMatch = (value) => value !== null && typeof value === "object" && Object.keys(value).join() === "match" && typeof value.match === "string" && MATCH_ID.test(value.match);
+const SHAPES = { checkout: isOrder, portal: isChange, openMatch: isMatch };
 // A revision as If-Match gives it: digits, or an entity tag's quotes around them.
 const REVISION = /^"?([1-9][0-9]{0,15})"?$/;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
@@ -73,6 +77,7 @@ const CODES = {
   CONTRACT_VERSION: [422, false, "Version des préférences inconnue."],
   CONTRACT_LIMIT: [413, false, "Préférences trop volumineuses."],
   STALE: [409, false, "Les préférences ont changé depuis cette version."],
+  WEEKLY_USED: [409, false, "Une analyse a déjà été ouverte cette semaine."],
   ACCOUNT_ERASED: [410, false, "Ce compte a été supprimé."],
   SUBSCRIPTION_ACTIVE: [409, false, "Un abonnement est en cours : résiliez-le avant de supprimer le compte."],
   PAYMENTS_UNAVAILABLE: [503, false, "Les paiements ne sont pas encore ouverts."],
@@ -143,12 +148,24 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
     return url.protocol === "https:" ? reply(200, { url: url.href, ...(typeof hasTrial === "boolean" && { hasTrial }) }) : failure("PAYMENTS_FAILED");
   }
 
+  /** What a level holds: its pass, and the match a free account opened this week, which its pass names (a plan needs none). */
+  function holding(accountId, level, weekly) {
+    const times = passTimes(clock()),
+      own = level === 1 && weekly ? weekly : null;
+    // Never past the week: the choice ends when it says so.
+    const lifetime = own ? Math.min(times.lifetime, Math.max(1, Math.floor(Date.parse(own.until) / 1000) - times.now)) : times.lifetime;
+    return { accountId, level, weekly: own, pass: signPass({ accountId, level, match: own?.match, ...times, lifetime }, keyring), passExpiresAt: times.now + lifetime };
+  }
+
   /** The work of one route for a verified account: a reply. */
   const work = {
     async session(accountId) {
-      const { created, level, isOnboarded } = await store.call("session", { accountId });
-      const times = passTimes(clock());
-      return reply(200, { accountId, level, created, isOnboarded, pass: signPass({ accountId, level, ...times }, keyring), passExpiresAt: times.now + times.lifetime });
+      const { created, level, isOnboarded, weekly } = await store.call("session", { accountId });
+      return reply(200, { created, isOnboarded, ...holding(accountId, level, weekly) });
+    },
+    openMatch: async (accountId, { match }) => {
+      const { level, weekly } = await store.call("openMatch", { accountId, match });
+      return reply(200, holding(accountId, level, weekly));
     },
     completeOnboarding: async (accountId) => reply(200, await store.call("completeOnboarding", { accountId })),
     getBilling: async (accountId) => {
@@ -314,8 +331,8 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       } catch {
         return failure("INVALID_JSON", cors);
       }
-      if (command === "checkout" || command === "portal") {
-        if (!(command === "checkout" ? isOrder : isChange)(value)) return failure("INVALID_REQUEST", cors);
+      if (Object.hasOwn(SHAPES, command)) {
+        if (!SHAPES[command](value)) return failure("INVALID_REQUEST", cors);
         input = value;
       } else {
         try {
@@ -338,6 +355,7 @@ export function createFront({ verifier, origins, keyring, store, neon = null, bi
       if (error instanceof StoreRefusal) {
         note.reason = Object.hasOwn(CODES, error.code) ? error.code : "STORE_REFUSED";
         if (["ACCOUNT_ERASED", "SUBSCRIPTION_ACTIVE"].includes(error.code)) return failure(error.code, cors);
+        if (error.code === "WEEKLY_USED") return failure("WEEKLY_USED", cors, { extra: { until: error.details.until ?? null } });
         if (error.code === "STALE") return failure("STALE", cors, { extra: { revision: error.details.revision ?? null } });
         if (error.code.startsWith("CONTRACT_") && CODES[error.code]) return failure(error.code, cors, { message: error.message });
         return failure("INTERNAL", cors);

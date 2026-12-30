@@ -1,4 +1,4 @@
-// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-12).
+// A short failure of the API must not empty a page that was good (docs/FAILURE_MODES_SITE_SPEED.md, KP-1 to KP-14).
 // Written before the code: on main, a page made again during an outage came without its data, and was kept so.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ const { workUnitAsyncStorage } =
   await import("../dashboard/node_modules/next/dist/server/app-render/work-unit-async-storage.external.js");
 const { unstable_cache } =
   await import("../dashboard/node_modules/next/cache.js");
-const { KEPT_GRACE_MS, pageReader, pageReads } =
+const { KEPT_GRACE_MS, pageReader, pageReads, readBeside } =
   await import("../dashboard/frontend/src/server/page-read.js");
 const { runWithDeadline } =
   await import("../dashboard/frontend/src/server/bootstrap-deadline.js");
@@ -25,29 +25,56 @@ const { prepareHomeBootstrap } =
 
 const ORIGIN = "https://api.test";
 
-/** Next's own `unstable_cache`, as a static page being made runs it, over a store kept from one making to the next. */
-function site() {
+/**
+ * Next's own `unstable_cache`, as a static page being made runs it, over a store kept from one making to the next.
+ * `answersIn(n)`: how long the store takes for the nth question of a making. `hosted`: it says itself that an answer is
+ * old, once its own time is past, as the hosting's does. `host`: the store itself, for the reads with `last`; `written`
+ * lists what was put there.
+ */
+function site({ answersIn, hosted } = {}) {
   const store = new Map();
-  let clock = 0;
+  let clock = 0,
+    questions = 0;
   const incrementalCache = {
     generateSimpleCacheKey: async (key) => key,
     get: async (key, { revalidate }) => {
       const entry = store.get(key);
+      if (answersIn)
+        await new Promise((done) => setTimeout(done, answersIn(questions++)));
       return (
         entry && {
           value: entry.value,
-          isStale: clock - entry.at > revalidate * 1000,
+          isStale:
+            clock - entry.at >
+            (hosted ? entry.value.revalidate : revalidate) * 1000,
         }
       );
     },
     set: async (key, value) => void store.set(key, { value, at: clock }),
   };
+  const written = [];
   return {
     store,
+    written,
+    host: {
+      get: async (key) => {
+        if (answersIn)
+          await new Promise((done) => setTimeout(done, answersIn(questions++)));
+        const entry = store.get(key);
+        return entry && clock - entry.at <= entry.ttl * 1000
+          ? JSON.parse(entry.value)
+          : null;
+      },
+      set: async (key, value, { ttl }) => {
+        written.push(key);
+        store.set(key, { value: JSON.stringify(value), at: clock, ttl });
+      },
+    },
     /** Later, by the cache's clock. */
     later: (ms) => (clock += ms),
     make: async (work) => {
       const page = { incrementalCache, route: "/loc/[lang]/matchs/e/[id]" };
+      questions = 0;
       const made = await workAsyncStorage.run(page, () =>
         workUnitAsyncStorage.run(
           { type: "prerender-legacy", revalidate: 300, tags: null },
@@ -386,20 +413,187 @@ test("KP-12: the key names the address and the format, never the code, whose let
   );
 });
 
-test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
-  const next = site(), then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
-  const read = reader({
-    keep: (ask, key, options) => unstable_cache(async () => ({ ...await ask(), at: then }), key, options),
+test("KP-13: a look at what is kept never stands for its renewal, whichever of the two the store answers first", async (t) => {
+  const HOUR = 3600_000;
+  const READ = {
+    waitMs: 60,
+    bareMs: 400,
+    budgetMs: 500,
+    keptS: 3600,
+    revalidate: 300,
+  };
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-29T12:00Z"),
   });
-  const marked = async (response) => withApi(response, () => next.make(async () => {
-    const seen = [];
-    const page = pageReads(read, Date.now());
-    for (const suffix of ["age", "date", "neither"])
-      await page.read("/api/" + suffix, { onReadAt: (at) => seen.push(at) });
-    return seen;
-  }));
-  const first = await marked((url) => Response.json({ n: 1 }, { headers: url.endsWith("/age")
-    ? { age: "3600" } : url.endsWith("/date") ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" } : {} }));
+  // `now`: made for the first time since a publication, a page uses what is kept at once.
+  for (const now of [false, true])
+    for (const readFirst of [true, false]) {
+      const next = site({
+        hosted: true,
+        answersIn: (n) => ((n === 0) === readFirst ? 0 : 20),
+      });
+      const page = (answer, options) =>
+        withApi(answer, () =>
+          next.make(() =>
+            readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+          ),
+        );
+      const later = (ms) => {
+        next.later(ms);
+        t.mock.timers.tick(ms);
+      };
+      const says = `now ${now}, the read first ${readFirst}`;
+      await page(() => Response.json({ n: 1 }));
+      // Older than a page may use: only its renewal gives the page its content back.
+      later(2 * HOUR);
+      assert.deepEqual(
+        await page(() => Response.json({ n: 2 }), { now }),
+        { n: 2 },
+        says,
+      );
+      // Two makings on, a page made while the API is down has it.
+      later(HOUR / 4);
+      await page(() => Response.json({ n: 3 }));
+      later(HOUR / 4);
+      await page(() => Response.json({ n: 4 }));
+      later(HOUR / 4);
+      const down = await page(DOWN, { now });
+      assert.ok(down?.n >= 3, `${says}: ${JSON.stringify(down)}`);
+    }
+});
+
+test("KP-14: an answer a page can take before its renewal is written once, and not again while it is recent", async (t) => {
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300 };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
+  const next = site();
+  let n = 0;
+  const make = (options) =>
+    withApi(
+      () => Response.json({ n: ++n }),
+      () =>
+        next.make(() =>
+          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+        ),
+    );
+  const later = (ms) => {
+    next.later(ms);
+    t.mock.timers.tick(ms);
+  };
+  assert.deepEqual(await make(), { n: 1 });
+  assert.equal(next.store.size, 1, "one copy");
+  later(299_000);
+  assert.deepEqual(await make(), { n: 1 });
+  assert.equal(next.written.length, 1);
+  later(2_000);
+  assert.deepEqual(await make(), { n: 2 });
+  assert.equal(next.written.length, 2);
+  // Made for the first time since a publication: what is kept, at once, and its renewal for the next making.
+  later(400_000);
+  assert.deepEqual(await make({ now: true }), { n: 2 });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(await make(), { n: 3 });
+  assert.deepEqual([next.store.size, next.written.length], [1, 3]);
+});
+
+test("KP-15: an answer that does not say what the page asks of it leaves the last one that does in its place", async (t) => {
+  const says = (body) => body.taken !== undefined;
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600, revalidate: 300, says };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00Z") });
+  const next = site();
+  const asked = [];
+  const make = (body, options) =>
+    withApi(
+      () => (asked.push(body), Response.json(body)),
+      () =>
+        next.make(() =>
+          readBeside(reader({ store: next.host }), "/api/x", READ)(options),
+        ),
+    );
+  const later = (ms) => {
+    next.later(ms);
+    t.mock.timers.tick(ms);
+  };
+  const sure = { sure: true };
+  const SAID = { n: 1, taken: 4 }, MUTE = { n: 2 };
+  assert.deepEqual(await make(SAID, sure), SAID);
+  later(400_000);
+  assert.deepEqual(await make(MUTE, sure), SAID);
+  // Whoever does not need it said has the new answer, and does not put it in the other's place.
+  assert.deepEqual(await make(MUTE), MUTE);
+  assert.deepEqual(await make(MUTE, { now: true, ...sure }), SAID);
+  assert.equal(next.written.length, 1);
+  // Too old for the page: it goes without, and has the first answer that says it.
+  later(2 * 3600_000);
+  assert.equal(await make(MUTE, sure), undefined);
+  assert.deepEqual(await make({ n: 3, taken: 0 }, sure), { n: 3, taken: 0 });
+  assert.equal(next.written.length, 2);
+
+  // None ever said it: the last one is kept, and the API asked again for one that does.
+  const bare = site();
+  const first = (body, options) =>
+    withApi(
+      () => (asked.push(body), Response.json(body)),
+      () => bare.make(() => readBeside(reader({ store: bare.host }), "/api/x", READ)(options)),
+    );
+  assert.equal(await first(MUTE, sure), undefined);
+  assert.deepEqual(await first(MUTE, { now: true }), MUTE);
+  asked.length = 0;
+  assert.deepEqual(await first(SAID, { now: true, ...sure }), SAID);
+  assert.deepEqual(asked, [SAID]);
+});
+
+test("KP-14: a store that fails or says nothing leaves the page its own read", async () => {
+  const broken = {
+    get: () => Promise.reject(new Error("store")),
+    set: () => Promise.reject(new Error("store")),
+  };
+  const READ = { waitMs: 60, budgetMs: 500, keptS: 3600 };
+  await withApi(
+    () => Response.json({ n: 1 }),
+    async () =>
+      assert.deepEqual(
+        await readBeside(reader({ store: broken }), "/api/x", READ)(),
+        { n: 1 },
+      ),
+  );
+});
+
+test("KP-6 the origin time survives a cache hit and an outage, including Age without Date", async () => {
+  const next = site(),
+    then = Math.floor(Date.now() / 1000) * 1000 - 20_000;
+  const read = reader({
+    keep: (ask, key, options) =>
+      unstable_cache(
+        async () => ({ ...(await ask()), at: then }),
+        key,
+        options,
+      ),
+  });
+  const marked = async (response) =>
+    withApi(response, () =>
+      next.make(async () => {
+        const seen = [];
+        const page = pageReads(read, Date.now());
+        for (const suffix of ["age", "date", "neither"])
+          await page.read("/api/" + suffix, {
+            onReadAt: (at) => seen.push(at),
+          });
+        return seen;
+      }),
+    );
+  const first = await marked((url) =>
+    Response.json(
+      { n: 1 },
+      {
+        headers: url.endsWith("/age")
+          ? { age: "3600" }
+          : url.endsWith("/date")
+            ? { date: new Date(then - 86_400_000).toUTCString(), age: "3" }
+            : {},
+      },
+    ),
+  );
   assert.deepEqual(first, [then - 3600_000, then - 86_400_000, then]);
   assert.deepEqual(await marked(DOWN), first);
   next.later(61_000);

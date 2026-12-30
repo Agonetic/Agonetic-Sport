@@ -8,8 +8,6 @@ import { codeOf } from "./part-code.js";
 export const loadMatchDetail = codeOf(
   () => import("../components/MatchDetail.jsx"),
 );
-export const loadMatchHighlights = () =>
-  import("../components/MatchHighlights.jsx");
 export const loadMatchPreview = codeOf(
   () => import("../components/MatchPreviewHeld.jsx"),
 );
@@ -82,7 +80,7 @@ export const readOpenedMatchCode = (tab) =>
   ahead(
     loadMatchesPage,
     loadMatchDetail,
-    tab === "upcoming" ? loadMatchPreview : loadMatchHighlights,
+    ...(tab === "upcoming" ? [loadMatchPreview] : []),
   );
 
 /** How long the reads of a page being opened are held for it: by then it has drawn, and holds them itself. */

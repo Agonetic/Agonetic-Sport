@@ -93,7 +93,7 @@ the followed competitions and the lists. No e-mail, no name, no password, no IP 
 | S3 | An account is deleted (right to erasure). | Deleting the row of `account.accounts` removes every row that names it (cascade), in every account table. |
 | S4 | A level outside 2 or 3 is stored for a subscription. | Refused by a check. An account without a live subscription is level 1, by absence. |
 | S5 | A subscription whose period has ended still gives its level. | `account.level_of(account, at)` returns the highest level among subscriptions that are `active`, `trialing` or `past_due` and whose period ends after `at`; otherwise 1. An unknown account is 0. |
-| S6 | Stripe sends the same event twice, or an older event after a newer one. | The event id is recorded once (`account.stripe_events`); a subscription row is only replaced by an event at least as recent as the one that wrote it. |
+| S6 | Stripe sends the same event twice, or an older event after a newer one. | Each event only makes the account read the subscription again at Stripe (K2): a repeated one changes nothing. No event id is recorded, `account.stripe_events` is not written. A subscription row is only replaced by a reading at least as recent as the one that wrote it. |
 | S7 | Two accounts claim the same Stripe customer or subscription. | Refused by a unique constraint. |
 | S8 | ~~The same entity is added twice to a list, or followed twice.~~ | **Withdrawn 24 Nov 2026**: the typed tables of preferences, follows and lists are replaced by one document per account (S17). |
 | S9 | ~~An identifier that is not a public Vega id (`p_`, `t_`, `m_`, `l_` followed by the id) is stored.~~ | **Withdrawn 24 Nov 2026**: the typed tables of preferences, follows and lists are replaced by one document per account (S17); the ids inside the document are the site's to check. |
@@ -203,8 +203,9 @@ a valid Neon session except the preflight:
 
 | Route | Answer |
 |---|---|
-| `POST /account/session` | `{ accountId, level, created, isOnboarded, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
+| `POST /account/session` | `{ accountId, level, created, isOnboarded, weekly, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
 | `POST /account/onboarding` | `{ isOnboarded, onboardedAt }`: marks the account onboarded (`completeOnboarding`); idempotent, `no-store`, refuses erased accounts (`410 ACCOUNT_ERASED`). |
+| `POST /account/match` | Body `{ match }`: the match a free account opens this week (section 17). `{ accountId, level, weekly, pass, passExpiresAt }`, or `409 WEEKLY_USED` with `until`. |
 | `GET /account/preferences` | `{ contract, revision }`: the stored document as it was sent and its revision, both `null` when the account never saved. |
 | `PUT /account/preferences` | Stores the body's document (section 5); answers `{ revision }`. Optional `If-Match: <revision>` (D14): `409 STALE` with `revision` (the current one) when it differs. |
 | `GET /account/export` | Everything the AWS side holds about the account (section 9). |
@@ -376,10 +377,12 @@ test mode (`DEPLOYMENT.md`, section 7).
 | R4 | The unused part after a change of plan. | Line by line, never more than was paid. |
 | R5 | A withdrawal after a change of plan, planned or made, or after a refund made by hand in Stripe. | The planned change is dropped, the unused days are given back once, less what was already refunded. |
 | R5 | Switching from annual Plus to monthly Pro leaves money on the next invoice. | Refund the unused time and the remaining credit from that subscription to the card, capped at the original payments. Offset the matching credit once after success. Keep unrelated credit intact. Flag uncertain adjustments and unsuccessful refunds for review. |
+| R5 | An older credit of the customer paid for days not used: left by an earlier subscription, or given by support. | The card gets back what it paid, never more; the rest goes back to the balance, once, and only what its ledger shows it paid: a discount or a credit note is no credit. When it cannot be put back, or when a bill that the card never settled keeps some of it, the answer is never « done »: the subscription stops, and a person sees to it. An error of Stripe's own on this credit counts as a refusal: it is repeated for a day under the same key, and the subscription does not wait for it. |
 | R6 | A contract of the United Kingdom, from 1 January 2027. | The 14 days run again after a trial and at each yearly renewal (DMCC Act 2024). |
-| R7 | A person holds two subscriptions by accident, and withdraws. | Both are left: the statement does not say which one. When one is past its 14 days, that one goes on and the answer is « late », with what the other gave back: a person answers. |
+| R7 | A person holds two subscriptions by accident, and withdraws. | Both are left: the statement does not say which one. One that cannot be settled yet does not hold the other. When one is past its 14 days, that one goes on and the answer is « late », with what the other gave back: a person answers. |
+| R8 | A first try stops halfway, and Stripe bills the subscription again before the statement is sent again: the end of the free days, a renewal, a change of plan, a card that pays at last. | The sums of the first try no longer hold. The subscription stops, nothing more goes out by itself, and a person gives back what was taken since. |
 | R8 | The money is given back and the subscription stopped, then Stripe, the base or the last answer fails. | « Done » all the same: a cancellation is read again at Stripe before it is called a failure, and the event or the daily run writes the base. |
-| R9 | Stripe refuses the refund (a payment disputed at the bank). | The subscription stops all the same, and a person sees to the money, however often the statement is sent. An answer that only asks for another try (409, 424, 429) is no refusal: nothing stops before the refund is made. |
+| R9 | Stripe refuses the refund (a payment disputed at the bank), or the bank sends it back after accepting it, before the subscription has stopped. | The subscription stops all the same, and a person sees to the money, however often the statement is sent. An answer that only asks for another try (409, 424, 429) is no refusal: nothing stops before the refund is made. |
 | M1, M2 | An e-mail sent twice, or never. | Each is stamped on the subscription; one that failed goes with the daily run (08:00 UTC). It never stops a plan from opening. |
 | M3 | A reminder the law asks for is missed, or goes to somebody who left. | Trial 3 days before, year 35 days before, month every half year. |
 | M4 | A text missing in a language. | Checked for the 8. |
@@ -439,3 +442,18 @@ Written on 29 December 2026. One page for the codes, the subscription and the re
 | E5 | The page is over 102 KB and Gmail cuts it. | About 28 KB with the terms of sale in full. |
 | E6 | The code is copied with spaces in it. | One word: the space between its figures is drawn. |
 | E7 | A box or a rounded corner comes back. | A test refuses it: the owner turned the first design down for that. |
+
+## 17. The match of the week (`src/store.mjs`, `src/front.mjs`, `src/pass.mjs`, `src/gate.mjs`, `sql/009_weekly_match.sql`)
+
+Written on 29 December 2026. A free account opens the whole analysis of one match a week, of its choice. Tests: `store`, `front`, `pass`, `gate` and `edge-gate`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| W1 | The same match is asked twice (two tabs, a double click). | The same answer, and the week still starts at the first choice. |
+| W2 | A second match before seven days are over. | `409 WEEKLY_USED` with the end of the week; the first one stays open. |
+| W3 | Two choices at the same time. | One row an account: the first wins, the other gets the 409. |
+| W4 | A subscriber spends a choice, or the choice stays after the account. | Nothing is written for a plan, which opens them all. The choice is in the person's export and goes with the account. |
+| W5 | The pass names something that is not a match. | It is not signed, and not read. |
+| W6 | The pass opens another match, or Pro. | At the edge as in `gate.mjs`: what is under `/api/matches/{id}/`, at level 2, for that id alone. |
+| W7 | The pass outlives the week. | It ends with the week when that comes first. |
+| W8 | The pass of a subscriber names a match and is read as a free account's. | It names none. |

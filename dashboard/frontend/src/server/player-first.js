@@ -17,6 +17,8 @@ import {
   profileTeam,
 } from "../services/player-cohort.js";
 import { playerDirectoryScope } from "../services/player-directory.js";
+import { paywallMode } from "../services/plan-access.js";
+import { publicProfile } from "../services/public-half.js";
 import { buildCohorts } from "../services/scouting.js";
 import {
   aggregateSeason,
@@ -24,9 +26,10 @@ import {
   MIN_SEASON_MINUTES,
 } from "../services/season-player.js";
 import { readBeside, within } from "./page-read.js";
-import { shownUntil } from "./shown-until.js";
+import { shownUntil, unchangedS } from "./shown-until.js";
 
-// The API gives up a read after 8 s. The last answer kept, an hour old at most, replaces one later than `waitMs`.
+// The API gives up a read after 8 s. The last answer kept replaces one later than `waitMs`: an hour old at most, and up to
+// `UNCHANGED_S` while his club has not played (club-first.js).
 const READ = Object.freeze({
   waitMs: 250,
   bareMs: 8000,
@@ -34,6 +37,7 @@ const READ = Object.freeze({
   keptS: 3600,
   revalidate: 300,
 });
+const UNCHANGED_S = 6 * 3600;
 // What the page waits for all of it (club-first.js, WAIT_MS).
 const WAIT_MS = 1200;
 // His peers play without him: his ranks move a little without a match of his own.
@@ -75,10 +79,18 @@ async function made({
     FILTERS,
     matches,
   );
-  const subject = aggregateSeason(finishedAppearances(data, rows), id);
+  // The page's HTML is the same for all plans: the ranks on the main figures.
+  const whole = aggregateSeason(finishedAppearances(data, rows), id),
+    subject = paywallMode() ? publicProfile(whole) : whole;
   // Under these minutes the page ranks nobody, and says so by itself.
   if (!(subject.minutes >= MIN_SEASON_MINUTES)) return null;
-  const head = await europe({ now: !again });
+  let oldest = now;
+  const kept = {
+    now: !again,
+    keptS: Math.max(READ.keptS, unchangedS(data.fixtures, now, UNCHANGED_S)),
+    onAt: (at) => (oldest = Math.min(oldest, at)),
+  };
+  const head = await europe(kept);
   if (!head?.data) return null;
   const levels = buildEuropeLevels(head.data);
   const team = profileTeam(subject.rows, data.teams, season);
@@ -102,11 +114,7 @@ async function made({
     parallelPages: true,
     fetcher: async (address) => {
       const { pathname, search } = new URL(address, "http://api");
-      const body = await readBeside(
-        fetchJson,
-        pathname + search,
-        READ,
-      )({ now: !again });
+      const body = await readBeside(fetchJson, pathname + search, READ)(kept);
       if (body == null) throw new Error("No answer");
       return { ok: true, status: 200, json: async () => body };
     },
@@ -125,7 +133,7 @@ async function made({
       peers: cohorts.groups.get(subject.role?.group)?.profiles.length || 0,
       ranks: percentileRanks(subject, cohorts),
     },
-    until: Math.min(shownUntil(data.fixtures, now), now + SHOWN_MS),
+    until: Math.min(shownUntil(data.fixtures, now), oldest + SHOWN_MS),
   };
 }
 

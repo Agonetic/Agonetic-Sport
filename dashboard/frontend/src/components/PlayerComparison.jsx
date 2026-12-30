@@ -57,6 +57,8 @@ import c from "./PlayerComparison.module.css";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
 import SelectPill from "./SelectPill.jsx";
 import SeasonSelect from "./SeasonSelect.jsx";
+import { useAccess } from "../hooks/useAccess.js";
+import { openKeys, publicSample } from "../services/public-half.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   localizeMetricLabel,
@@ -519,6 +521,7 @@ function ComparisonContent({
   onActive,
 }) {
   const { t, td, locale } = useI18n();
+  const everyFigure = useAccess("playerStats") === "open";
   const cohorts = useMemo(() => {
     // The same compact read gives several players the very same profiles.
     const byProfiles = new Map();
@@ -711,7 +714,11 @@ function ComparisonContent({
           samples={samples}
           cohorts={cohorts}
           rank={rank}
-          rankKeys={duel.preset === "overview" ? OVERVIEW_RANKS : keys}
+          rankKeys={
+            duel.preset === "overview"
+              ? openKeys(OVERVIEW_RANKS, everyFigure)
+              : keys
+          }
           rows={rows}
           precision={precision}
           active={active}
@@ -775,9 +782,14 @@ export default function PlayerComparison({ onClose, ids }) {
     { t, td } = useI18n();
   const [preview, setPreview] = useState(null);
   const [previewKeys, setPreviewKeys] = useState(METRIC_PRESETS.overview.keys);
-  const baseEntries = ids
+  const everyFigure = useAccess("playerStats") === "open";
+  const kept = ids
     ? (preview ?? ids.map((id) => playerSelection({ id }, f)))
     : r.data.comparison;
+  // A player saved with a period or a context: his whole season, without the plan that opens them.
+  const baseEntries = everyFigure
+    ? kept
+    : kept.map((entry) => ({ ...entry, scope: publicSample(entry.scope) }));
   const paired = baseEntries.length === 2;
   const [leagues, setLeagues] = useState(null);
   const entries =
@@ -800,7 +812,9 @@ export default function PlayerComparison({ onClose, ids }) {
     [openedAt] = useState(minMinutes),
     [settings, setSettings] = useState(false),
     [active, setActive] = useState(null);
-  const keys = ids ? previewKeys : r.data.settings.comparisonMetrics;
+  const chosen = ids ? previewKeys : r.data.settings.comparisonMetrics,
+    open = openKeys(chosen, everyFigure),
+    keys = open.length ? open : openKeys(OVERVIEW_STATS, everyFigure);
   const setKeys = (comparisonMetrics) => {
     setActive(null);
     if (ids) setPreviewKeys(comparisonMetrics);
@@ -877,8 +891,8 @@ export default function PlayerComparison({ onClose, ids }) {
   };
   const preset = Object.entries(METRIC_PRESETS).find(
     ([, item]) =>
-      item.keys.length === keys.length &&
-      item.keys.every((key, i) => key === keys[i]),
+      item.keys.length === chosen.length &&
+      item.keys.every((key, i) => key === chosen[i]),
   )?.[0];
   const competitionsOf = (i, entry) =>
     (resource.value?.[i]?.available || [entry.scope.league])
@@ -1079,7 +1093,11 @@ export default function PlayerComparison({ onClose, ids }) {
                     }
                   : null
               }
-              keys={paired && preset === "overview" ? OVERVIEW_STATS : keys}
+              keys={
+                paired && preset === "overview"
+                  ? openKeys(OVERVIEW_STATS, everyFigure)
+                  : keys
+              }
               withMedian={withMedian}
               minMinutes={minMinutes}
               active={active}

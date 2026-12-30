@@ -12,12 +12,12 @@ import {
   Skeleton,
 } from "./UI.jsx";
 import { seasonLabel } from "../services/format.js";
+import { clubLabel } from "../services/club-names.js";
 import { parisDay } from "../services/fixtures.js";
 import KnockoutBracket from "./KnockoutBracket.jsx";
 import { cupEditionTable, cupTable } from "../services/catalog-client.js";
 import { useResource } from "../services/resources.js";
 import { editionArtworkUrl } from "../services/competition-artwork.js";
-import { competitionCountryLabel } from "../services/competition-selector.js";
 import {
   normalizeOpenCup,
   normalizeRoundSides,
@@ -121,7 +121,9 @@ function LeagueStandings({ name, matches }) {
               <tr key={row.name}>
                 <td>{row.position}</td>
                 <th scope="row">
-                  <span className="cup-match-team">{row.name}</span>
+                  <span className="cup-match-team" title={row.name}>
+                    {clubLabel(row.name)}
+                  </span>
                 </th>
                 <td>{row.played}</td>
                 <td>{row.wins}</td>

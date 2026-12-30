@@ -7,7 +7,7 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { GradePill, tally } from "./HomeGrade.jsx";
-import { Kicker, shortDay, relativeDay } from "./HomeCommon.jsx";
+import { clubLabel, Kicker, shortDay, relativeDay } from "./HomeCommon.jsx";
 import { weekPeriodLabel } from "../services/home-insights.js";
 const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 /** « Vos joueurs cette semaine » (FAILURE_MODES § 90.3, Variant A): editorial hairline card
@@ -63,7 +63,8 @@ export default function YourPlayers({ players, period, now }) {
                   />
                   <span className="home-list-copy">
                     <span className="home-list-name">
-                      <strong>{p.name}</strong> <small>{p.team}</small>
+                      <strong>{p.name}</strong>{" "}
+                      <small>{clubLabel(p.team)}</small>
                     </span>
                     {p.matches.length ? (
                       p.matches.map((m) => (
@@ -74,7 +75,9 @@ export default function YourPlayers({ players, period, now }) {
                           <span className="home-list-group">
                             <span>{shortDay(m.date, lang)}</span>
                             <span className="home-list-opponent">
-                              {t("common.against", { opponent: m.opponent })}
+                              {t("common.against", {
+                                opponent: clubLabel(m.opponent),
+                              })}
                             </span>
                             <b className="home-list-score">
                               {m.score?.[0] ?? "–"}–{m.score?.[1] ?? "–"}
@@ -104,7 +107,8 @@ export default function YourPlayers({ players, period, now }) {
                               relativeDay(p.next.time, now, lang, t),
                             )}
                           </b>{" "}
-                          · {p.next.home.name} – {p.next.away.name}
+                          · {clubLabel(p.next.home.name)} –{" "}
+                          {clubLabel(p.next.away.name)}
                         </span>
                       </span>
                     )}
@@ -127,6 +131,8 @@ export default function YourPlayers({ players, period, now }) {
 }
 
 // Only readers with followed players need this table.
+// On one line (from 641 px) the opponent gives way first: the day and the score stay whole. Then the goals go, then the
+// minutes, each whole, to a second line that is not shown: cut, « 65′ » read « 6 ». The last sign's margin may go too.
 const styles = /* CSS */ `
 :root .home-page .home-list {
   display: grid;
@@ -230,6 +236,29 @@ const styles = /* CSS */ `
 }
 :root .home-page .home-list-group > span {
   flex: none;
+}
+@media (min-width: 641px) {
+  :root .home-page .home-list-group:has(> .home-list-score) {
+    display: grid;
+    flex: 1 1 0;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    min-width: min-content;
+    max-width: max-content;
+  }
+  :root .home-page .home-list-group + .home-list-group {
+    flex-wrap: wrap;
+    max-height: 1lh;
+    margin-right: -0.5px;
+  }
+  :root .home-page .home-list-group + .home-list-group::before {
+    content: "";
+    height: 1lh;
+    margin: 0;
+  }
+  :root .home-page .home-list-group + .home-list-group > span::before {
+    content: "·";
+    margin: 0 6px;
+  }
 }
 :root .home-page .home-list-group > .home-list-opponent {
   flex: 0 1 auto;

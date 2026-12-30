@@ -19,7 +19,7 @@
 
 ### A. Passage de 6 rôles `v8` à 9 postes unifiés
 - Les 4 postes offensifs sont séparés : `centre_forward`, `attacking_midfielder`, `winger`, `wide_midfielder`, `central_midfielder`, `defensive_midfielder`, `full_back`, `centre_back`, `goalkeeper`.
-- Affectation déterministe issue du **slot du match** (`level.judge`), stockée sur la ligne `agg.player_match_grades.role` (jamais réécrite rétroactivement par le rôle majoritaire de saison). *(Dépendance : mettre à jour `SLOT_ROLES` dans `rounds.py` pour inclure `attacking_midfielder` et `wide_midfielder`.)*
+- Affectation déterministe issue du **slot du match** (`level.judge`), stockée sur la ligne `agg.player_match_grades.role` (jamais réécrite rétroactivement par le rôle majoritaire de saison). *(`SLOT_ROLES` dans `rounds.py` inclut déjà `attacking_midfielder` et `wide_midfielder`.)*
 
 ### B. Bloc 1 — Ledger centré et standardisé en écarts-types du poste *(P0)*
 Soit $t = m/90$, le contexte pré-match borné $\Delta^* = \mathrm{clip}\!\big((R_{\text{own}}^- - R_{\text{opp}}^- + h_m)/400,\; -1.5,\; +1.5\big)$ (sur l'Elo natif du match, avec $h_m = 0$ sur terrain neutre), et $M_k \in \{0, 1\}$ le masque de couverture exact de chaque terme :
@@ -37,7 +37,7 @@ Soit $t = m/90$, le contexte pré-match borné $\Delta^* = \mathrm{clip}\!\big((
      - **Contrat `SoT_faced` (colonne absente de `core.player_match_stats`)** : compter les tirs cadrés sur ce gardien dans `core.shots` (hors `period = 'penalties'`, `is_own_goal = true` et `is_saved_off_line = true`) ; en l'absence de `core.shots`, repli `saves + max(0, goals_conceded - og_on_pitch)`.
      - Un match **couvert** sans aucun tir cadré subi (`saves = 0` et `goals_conceded = 0`) donne exactement **`0,0`** (distinct d'un flux `xGOT` manquant).
 3. **Centrage complet par terme couvert et standardisation en unités-SD 90 min** *(P0)* :
-   - Pour chaque terme non centré $k \in \{\text{npxG}, A, \text{xA}, \text{PW}, \text{PC}, \text{OG}\}$, on ajuste une attente pré-match log-linéaire (incluant un indicateur remplaçant $\gamma_k \mathbb{1}_{\text{sub}}$ car les entrants produisent ~20 % plus par minute — et à terme conditionnable sur la force défensive adverse $D_{\text{opp}}$ dès validation de [Elo v2 §2.B](05-elo-clubs-et-selections.md#2-elo-des-clubs-club-elo-v1--protocole-candidat-v2)) :
+   - Pour chaque terme non centré $k \in \{\text{npxG}, A, \text{xA}, \text{PW}, \text{PC}, \text{OG}\}$, on ajuste une attente pré-match log-linéaire (incluant un indicateur remplaçant $\gamma_k \mathbb{1}_{\text{sub}}$ car les entrants produisent ~20 % plus par minute — et à terme conditionnable sur la force défensive adverse $D_{\text{opp}}$ dès validation de [Elo v2 §2.B](05-elo-clubs-et-selections.md#2-elo-des-clubs-club-elo-v1--club-elo-v2-actif-en-production)) :
      $$\lambda_{k,r}(\Delta^*, \text{sub}) = \exp(\alpha_{k,r} + \beta_{k,r}\Delta^* + \gamma_k \mathbb{1}_{\text{sub}})$$
      $$\mu_{L,r}(t, \Delta^*, \text{sub}) = t \cdot \Big[0.60\,M_{\text{shots}}\lambda_{\text{npxG}} + 0.25\,M_A\lambda_A + 0.30\,M_{\text{xA}}\lambda_{\text{xA}} + 0.55(M_{\text{PW}}\lambda_{\text{PW}} - M_{\text{PC}}\lambda_{\text{PC}}) - 0.65\,M_{\text{OG}}\lambda_{\text{OG}}\Big]$$
      *(Si un terme est `NULL`, on masque conjointement le terme observé **et** son attente ; $(P - Q)$ et $L_{\text{GK}}$ sont déjà d'espérance nulle.)*
@@ -95,7 +95,7 @@ Appliquée **après** la transformation en quantiles (afin qu'un carton rouge co
 $$z_{\text{final}} = \mathrm{clip}\!\big(z_0 - \delta(m),\; -4.5,\; +4.5\big)$$
 - **Carton rouge direct** : $\delta_{\text{red}}(m) = 0.45 + 0.95\,(1 - m/T)$ *(moyenne `~0,75` ; rouge à la 10e $\Rightarrow -1,29\,z$, donc visible même sous 20 min via $|z| \ge 1,0$ ; rouge à la 89e $\Rightarrow -0,46\,z$).*
 - **Deuxième jaune** : $\delta_{2\text{Y}}(m) = 0.33 + 0.70\,(1 - m/T)$ *(moyenne `~0,55`).*
-- **Note finale affichée** :
+- **Note finale** (sur 100 ; le site l'affiche sur 10, `matchGrade10`) :
   $$\text{Note du match} = \frac{100}{1 + 10^{-z_{\text{final}} / 4}}$$
 
 ### D. Parité `arrival_grades.py`, prérequis BDD, seuils d'affichage et Note moyenne de saison
@@ -105,10 +105,10 @@ $$z_{\text{final}} = \mathrm{clip}\!\big(z_0 - \delta(m),\; -4.5,\; +4.5\big)$$
 - **Affichage d'une entrée en jeu** : affichée si `minutes ≥ 20`, ou si `minutes < 20` et $|z_{\text{final}}| \ge 1,0$.
 - **Note moyenne de match sur la saison** *(indicateur descriptif de fiche joueur, explicitement libellé **« Note moyenne »** et jamais classé à côté de [Joueur de la saison](03-joueur-de-la-saison.md))* :
   - Moyenne pondérée par les minutes des $z_{\text{final}}$ sur les matchs de **`20` minutes ou plus** : $\bar z = \sum m_i z_i / \sum m_i$, $\text{Note moyenne} = 100 / (1 + 10^{-\bar z / 4})$.
-  - Seuils conservés : `≥ 60 min` pour Meilleur joueur du match / Équipe de la journée / Joueur de la semaine ; **`Σ minutes ≥ 450` ($\sum t_i \ge 5$)** pour les listes de l'annuaire (remplace `≥ 5 matchs` qui laissait passer 5 entrées de 20 min = 100 min) ; `max(450, arrondi(0,4 × minutes max))` pour les meneurs de l'accueil.
+  - Seuils conservés : `≥ 60 min` pour Meilleur joueur du match / Équipe de la journée / Joueur de la semaine ; `≥ 5 matchs notés` (`MIN_GRADED_MATCHES`, `players.mjs`) pour le classement par note de l'API, que l'annuaire ne propose plus. À venir avec la v2, pas en service : **`Σ minutes ≥ 450` ($\sum t_i \ge 5$)** à la place des 5 matchs, qui laissent passer 5 entrées de 20 min = 100 min. L'accueil n'a pas de meneurs à la note.
 
 ### E. Calculs d'affichage dérivés (rang, forme récente, couleurs)
 - **Rang dans le match** : `1 + #{notes affichées du match avec z > z_joueur}` sur le nombre de notes affichées (`matchGradeRank` côté site & SQL `performance.mjs` / `rankings.mjs`).
 - **Forme récente** : 10 derniers matchs notés, ligne de référence = note du $\bar z$ moyen de ces matchs (un but ou une passe décisive inconnus s'affichent `—`, un zéro observé `0`).
 - **Paliers de couleur (`gradeTone`)** : `≥ 70` ($z \ge 1,47$, top ~`7 %`) · `60–70` (~`17 %`) · `40–60` (match ordinaire) · `30–40` (~`17 %`) · `< 30` (bas ~`7 %`).
-- **Filtre « Note Agonetic minimale »** : porte sur la note moyenne de saison (majorité des joueurs entre `40` et `65`).
+- **Filtre « Score Agonetic minimal » de l'annuaire** : porte sur le Score Agonetic de la saison. L'ancien filtre sur la note moyenne de saison (majorité des joueurs entre `40` et `65`) n'est plus proposé, mais une adresse qui le porte (`gmin`) est encore lue.

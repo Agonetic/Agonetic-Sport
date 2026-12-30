@@ -2034,8 +2034,12 @@ export function localizeReportThread(
         }),
       }),
     );
-    if (o)
-      parts.push(td("report.thread.titleChance", { pct: fmt(o.title, 0) }));
+    if (o?.place)
+      parts.push(
+        td("report.thread.likeliestPlace", {
+          place: formatOrdinal(o.place, lang),
+        }),
+      );
   } else {
     const m = report.match;
     const best = report.playerOfMatch;

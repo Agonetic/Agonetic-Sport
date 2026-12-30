@@ -13,18 +13,11 @@
 
 import {
   BROADCAST_COUNTRY_FLAGS,
-  COUNTRY_ALIASES,
-  LANGUAGE_DEFAULT_COUNTRY,
   isBroadcastEligibleMatch,
   normalizeBroadcastCountry,
 } from "./broadcaster-helpers.js";
 
-export {
-  BROADCAST_COUNTRY_FLAGS,
-  LANGUAGE_DEFAULT_COUNTRY,
-  isBroadcastEligibleMatch,
-  normalizeBroadcastCountry,
-};
+export { isBroadcastEligibleMatch, normalizeBroadcastCountry };
 
 export const RIGHTS_SEASON = "2026/2027";
 export const RIGHTS_REVIEWED_AT = "2026-12-07";

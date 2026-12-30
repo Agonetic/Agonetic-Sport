@@ -10,7 +10,7 @@ import pg from "pg";
 import { createHandler } from "../src/handler.mjs";
 import { context, get, profilesAlone, skip } from "./context.mjs";
 
-const list = "/api/read/players?season=2025/2026&leagues=all&basis=total&sort=name&direction=asc&minutes=0";
+const list = "/api/read/players?depth=full&season=2025/2026&leagues=all&basis=total&sort=name&direction=asc&minutes=0";
 const profiles = list + "&detail=profile";
 const dated = [profiles, list].map(url => url + "&from=2025-09-01&whole=1");
 const queries = (response) => Number(/desc="(\d+) quer/.exec(response.headers.get("server-timing"))[1]);

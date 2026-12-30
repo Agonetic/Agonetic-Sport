@@ -21,6 +21,7 @@ const { default: PlayerDirectory } = await compile(
       default: ({ children }) => React.createElement("a", null, children),
     },
     "next/navigation": { useSearchParams: () => new URLSearchParams() },
+    "../services/public-half.js": await import("../dashboard/frontend/src/services/public-half.js"),
     "../hooks/FootballContext.jsx": {
       useFootball: () => ({
         compactMode: true,

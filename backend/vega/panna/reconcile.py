@@ -15,6 +15,7 @@ import psycopg
 from psycopg import sql
 
 from .. import match_reports
+from ..league_meetings import ReviewedMeetings
 from ..seasons import SPRINTS
 from ..sources import alias_seed, normalize, team_name_key
 from ..sources.curated import CLUB_ALIASES
@@ -2421,6 +2422,9 @@ def reconcile_matches(
     }
 
     # Preload all Agonetic matches (season >= 2021) for O(1) schedule lookup & Tier 5 regularity sweep
+    # A dated ruling owns the result even when a file still has the on-field
+    # score. Do not feed these meetings to the fuzzy date / reversed-side passes.
+    reviewed = ReviewedMeetings(conn)
     by_teams: dict[tuple[int, int], list[tuple[int, int, int, date | None, int | None, int | None, str]]] = defaultdict(list)
     pitch_rows_by_ed: dict[int, list[tuple]] = defaultdict(list)
     for (
@@ -2435,7 +2439,7 @@ def reconcile_matches(
            FROM core.matches WHERE season_id >= 2021"""
     ):
         chtid, catid = _canon_team(htid), _canon_team(atid)
-        if chtid and catid:
+        if mid not in reviewed.ids and chtid and catid:
             by_teams[(chtid, catid)].append((mid, sid, ed_id, mday, hs, as_, status))
             if mid in pitch_mids and ed_id:
                 pitch_rows_by_ed[ed_id].append((
@@ -2534,10 +2538,27 @@ def reconcile_matches(
     p1_proposals: dict[str, list[tuple[int, int, int]]] = {}
     for item in prepared:
         opta_mid = item["opta_mid"]
-        if opta_mid in linked or not item["mday"]:
+        if opta_mid in linked:
             continue
         htid, atid, sid, ed_id = item["htid"], item["atid"], item["sid"], item["ed_id"]
         mday, hs, as_, status = item["mday"], item["hs"], item["as_"], item["status"]
+        sheet, conflicts = reviewed.find(ed_id, mday, htid, atid, status, hs, as_)
+        if sheet is not None and not reviewed.permits(conn, "opta", opta_mid, sheet):
+            # Do not turn a withheld proposal into a second fixture, or reopen a dismissed one.
+            stats["quarantined_match"] += 1
+            quarantined_opta_mids.add(opta_mid)
+            continue
+        if sheet is not None and sheet not in opta_linked_mids:
+            p1_proposals[opta_mid] = [(0, sheet, sid)]
+            continue
+        if sheet is not None or conflicts:
+            record_review(conn, "match", "opta", opta_mid, f"{item['fx']['home_team']} vs {item['fx']['away_team']}",
+                          conflicts or [sheet], "MATCH_LINK_CONFLICT", context=f"reviewed result on {mday}")
+            stats["quarantined_match"] += 1
+            quarantined_opta_mids.add(opta_mid)
+            continue
+        if not mday:
+            continue
         pool = [c for c in by_teams.get((htid, atid), ()) if c[0] not in opta_linked_mids]
         cands = [
             (abs((mday - em_day).days), mid, m_sid)
@@ -2867,6 +2888,9 @@ def reconcile_matches(
         )
         vega_mid = linked[opta_mid][0] if opta_mid in linked else None
 
+        if vega_mid in reviewed.ids:
+            # Keep the link for detail imports without republishing the old calendar.
+            continue
         if vega_mid is not None:
             cur = existing_rows[vega_mid]
             # Normalize score orientation whenever the canonical match stores home/away reversed (neutral venue!)
@@ -13131,23 +13155,16 @@ def purge_merged_team_agg(
         ).fetchall():
             affected_eds.add(int(ed_id))
 
-    table_specs = (
-        ("team_similar", sql.SQL("(a.team_id = ANY(%s) OR a.similar_team_id = ANY(%s))"), True),
-        ("team_percentiles", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("team_index", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("team_season_stats", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("standings", sql.SQL("a.team_id = ANY(%s)"), False),
-    )
+    tables = ("team_percentiles", "team_season_stats", "standings")
 
     if dry_run:
-        for tbl, where_sql, is_dual in table_specs:
+        for tbl in tables:
             if tbl not in existing_agg:
                 continue
-            params = (target_tids, target_tids) if is_dual else (target_tids,)
             cnt = int(
                 agg_target.execute(
-                    sql.SQL("SELECT count(*)::int FROM agg.{t} a WHERE {w}").format(t=sql.Identifier(tbl), w=where_sql),
-                    params,
+                    sql.SQL("SELECT count(*)::int FROM agg.{t} a WHERE a.team_id = ANY(%s)").format(t=sql.Identifier(tbl)),
+                    (target_tids,),
                 ).fetchone()[0]
             )
             if cnt > 0:
@@ -13253,24 +13270,22 @@ def purge_merged_team_agg(
                 summary["status"] = "incomplete"
                 return summary
 
-    for tbl, where_sql, is_dual in table_specs:
+    for tbl in tables:
         if tbl not in existing_agg:
             continue
         tbl_id = sql.Identifier(tbl)
         pk_cols = agg_pks.get(tbl)
         tbl_deleted = 0
         for tid_chunk in _agg_chunked(target_tids, chunk_size):
-            params = (tid_chunk, tid_chunk) if is_dual else (tid_chunk,)
-
-            def _do_del(t_id=tbl_id, pk=pk_cols, w=where_sql, p=params):
+            def _do_del(t_id=tbl_id, pk=pk_cols, tids_=tid_chunk):
                 return _delete_agg_pk_ordered(
                     agg_target,
                     sql.Identifier("agg"),
                     t_id,
                     "a",
                     pk,
-                    w,
-                    p,
+                    sql.SQL("a.team_id = ANY(%s)"),
+                    (tids_,),
                 )
 
             ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del, label=f"merged_team_agg:{tbl}")

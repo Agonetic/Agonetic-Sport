@@ -22,10 +22,10 @@
 
 | State | What the Deploy does |
 |---|---|
-| Nothing prepared (no switch; today) | Exactly what it did before this change (same stacks, same overrides, same task, same uploads, no SSM parameter written; checked against 12e645e's `deploy.sh`), plus one line: `account: off (no SSM parameter /vega/v2/account-deploy): …`. |
+| Nothing prepared (no switch) | Exactly what it did before this change (same stacks, same overrides, same task, same uploads, no SSM parameter written; checked against 12e645e's `deploy.sh`), plus one line: `account: off (no SSM parameter /vega/v2/account-deploy): …`. |
 | The roles updated only, or the Neon values written, without the switch | The same. |
 | Switch `on`, something missing or malformed | The preflight, before step 1, names every problem (the roles' output `AccountGrants`, each SSM value, a generated secret already there but malformed, an account stack CloudFormation cannot update) and stops: **nothing is changed**. The last line says how to deploy without the account: set the switch to `off`. |
-| Switch `on`, everything prepared | Step 1 database with `Account=true` (security group); step 2 creates the account's password, URL and pass key; steps 3 and 6 worker with `Account=true` (the migrate task gets the password); step 5 the migrate task applies `backend/account/sql` then sets the login; steps 6b to 10 as always (the alerts with `Account=true`); step 11, last: both packages, then the stack `vega-v2-account`; the log ends with `account API: <FrontUrl>` and `done`. |
+| Switch `on`, everything prepared | Step 1 database with `Account=true` (security group); step 2 creates the account's password, URL and pass key; steps 4 and 5 worker with `Account=true` (the migrate task gets the password); at step 4 the migrate task applies `backend/account/sql` then sets the login; steps 6 to 10 as always (the alerts with `Account=true`); step 11, last: both packages, then the stack `vega-v2-account`; the log ends with `account API: <FrontUrl>` and `done`. |
 | Switch `off` after `on` | As « nothing prepared »; what exists stays: the stacks keep `Account=true` (a parameter not passed keeps its value), so the security group the account stack imports and the migrate task's password are never removed; the account stack is not updated. |
 
 What each prerequisite does to a Deploy when it is missing, the switch being `on` (when the switch
@@ -46,8 +46,8 @@ own permissions. It is deployed by the owner; the Deploy only reads its output.
 
 | Resource | What it is |
 |---|---|
-| `vega-v2-account-front` | Node 24 arm64, **no VPC** (it reaches Neon for its key set and for deletions, and the Lambda API). Function URL `AuthType: NONE` (the Neon session is the proof), CORS answered by the code from `SiteOrigins`. Reserved concurrency 10. 256 MB, 10 s. |
-| `vega-v2-account-store` | Node 24 arm64, **in the VPC** (security group `vega-v2-account-sg`), no URL. The only code with a connection to schema `account` (login `vega_v2_account`, group `vega_account`, one connection per copy). Reserved concurrency 8. 256 MB, 10 s. |
+| `vega-v2-account-front` | Node 24 arm64, **no VPC** (it reaches Neon for its key set and for deletions, and the Lambda API). Function URL `AuthType: NONE` (the Neon session is the proof), CORS answered by the code from `SiteOrigins`. Reserved concurrency 10. 1024 MB, 60 s. |
+| `vega-v2-account-store` | Node 24 arm64, **in the VPC** (security group `vega-v2-account-sg`), no URL. The only code with a connection to schema `account` (login `vega_v2_account`, group `vega_account`, one connection per copy). Reserved concurrency 8. 1024 MB, 10 s. |
 | Roles | The front's role may invoke the store (`lambda:InvokeFunction` on its ARN) and write its log; the store's role writes its log and manages its ENIs. No other role of the stack can invoke the store. Account administrators still can (IAM in one account cannot exclude them). |
 | Log groups | `/aws/lambda/vega-v2-account-front`, `/aws/lambda/vega-v2-account-store`, 14 days. One line per request or command; never a token, an account id, an IP or a body. |
 | Alarms | `vega-v2-account-5xx`, `vega-v2-account-codes-lost`, `vega-v2-account-mail-limit`, and once Stripe is connected `vega-v2-account-payments`, `vega-v2-account-left-undone` and `vega-v2-account-daily-missing`: e-mails to the topic `vega-v2-alerts` (`infra/aws/README.md`, Alerts, says what to do for each). |
@@ -55,7 +55,8 @@ own permissions. It is deployed by the owner; the Deploy only reads its output.
 Parameters: `FrontReleaseKey`, `StoreReleaseKey` (`releases/v2-account/<sha256>.zip`),
 `AccountDatabaseUrl` (NoEcho), `NeonAuthUrl`, `SiteOrigins`, `PassKeys` (NoEcho), `PassKeyCurrent`,
 `NeonApiKey` (NoEcho, empty: `DELETE /account` answers 503 and erases nothing), `NeonProjectId`,
-`NeonBranchId`. Output: `FrontUrl` (export `vega-v2-account-url`).
+`NeonBranchId`, `StripeSecretKey`, `StripeWebhookSecret`, `ResendApiKey` (NoEcho, empty by default) and
+`MailFrom` (section 7). Output: `FrontUrl` (export `vega-v2-account-url`).
 
 Secrets reach the functions as NoEcho parameters, then environment variables, as for the read API
 (`api.yaml`). The front could read SSM at run time (it has Internet), but that needs an IAM grant,
@@ -84,7 +85,7 @@ anyone allowed `lambda:GetFunctionConfiguration` on it sees the values.
 4. **`backend/vega/migrate.py`**: `LOGINS` gains `account`, `CONNECTION_LIMITS["account"] = 2 × 8 +
    ACCOUNT_MARGIN (2) = 18`; the run of `backend/account/sql` (section 4) after `migrate()` and before
    `ensure_logins()`, only when `V2_ACCOUNT_PASSWORD` is set. Budget on db.t4g.medium (about 400):
-   collect 10 + calc 4 + read 68 + account 18 = 100 (+ panna 4 = 104). `backend/tests/test_account_capacity.py` reads
+   collect 10 + calc 6 + read 68 + account 18 = 102 (+ panna 4 = 106). `backend/tests/test_account_capacity.py` reads
    the 8 copies from `account.yaml`, `max: 1` and `idleSessionMs` from `lambda/store-index.mjs`.
 5. **`infra/aws/worker.yaml`**: parameter `Account`, condition `HasAccount`; under it the migrate
    task's secret `V2_ACCOUNT_PASSWORD` from `${PasswordParameterPrefix}-account` (the execution
@@ -102,16 +103,17 @@ anyone allowed `lambda:GetFunctionConfiguration` on it sees the values.
    `npm ci --prefix backend/account`, both packages uploaded to `releases/v2-account/`, then
    `stack vega-v2-account account.yaml --capabilities CAPABILITY_IAM` with `FrontReleaseKey`,
    `StoreReleaseKey`, `AccountDatabaseUrl`, `NeonAuthUrl`, `SiteOrigins`, `PassKeys=k1:…`,
-   `PassKeyCurrent=k1`, `NeonApiKey` (empty without the parameter), `NeonProjectId`, `NeonBranchId`.
+   `PassKeyCurrent=k1`, `NeonApiKey` (empty without the parameter), `NeonProjectId`, `NeonBranchId`,
+   `StripeSecretKey`, `StripeWebhookSecret`, `ResendApiKey`, `MailFrom` (empty without theirs).
    The secrets are `NoEcho` parameters on the command line, as the read API's URL is, and masked in
    the workflow's log (`::add-mask::`). Last, so that its failure leaves everything else deployed.
 9. **`infra/aws/alerts.yaml`** (not in the first plan: `test_alerts.py` ties the connections alarm
-   to the logins' sum): parameter `Account`; the alarm's threshold is 106 with the account, 88
-   without, as today.
-10. **`infra/aws/api.yaml`**: nothing for this stage. The site reaches the Function URL through
+   to the logins' sum): parameter `Account`; the alarm's threshold is 112 with the account, 94
+   without (4 more with PannaData's login).
+10. **`infra/aws/api.yaml`**: only the paywall's gate (section 6). The site reaches the Function URL through
     its own relay (`dashboard/frontend/app/api/account`, same origin for the browser), never from
     the browser. A later `account/*` behaviour on the distribution (custom domain, cookie pass) is
-    stage 3; the gate's key store must then hold the same pass keys.
+    stage 3; the gate already holds the same pass keys.
 11. **Vercel** (Production and Preview, not wired here; `docs/COMPTES_SITE.md`, section 1):
     `NEON_AUTH_BASE_URL` and `NEON_AUTH_COOKIE_SECRET` (32 characters or more) turn the site's
     sign-in on; `ACCOUNT_API_ORIGIN` = the stack's `FrontUrl` without its final slash turns the
@@ -220,7 +222,7 @@ aws cloudformation describe-stack-events --profile agonetic --region us-east-2 -
 aws cloudformation delete-stack --profile agonetic --region us-east-2 --stack-name vega-v2-account
 ```
 
-Concurrency: reserved today 32 (read API) + 10 (live); with 10 + 8 here, 60 of the account's 1000,
+Concurrency: reserved today 32 (read API) + 10 + 4 (live, its webhook) + 1 (the spend guard); with 10 + 8 here, 65 of the account's 1000,
 well under the 900 that may be reserved.
 
 ## 4. Applying `backend/account/sql`
@@ -241,7 +243,7 @@ They get their own run, in `migrate.py` (`migrate_account`), as the owner, in th
   record (the sha256 of its bytes): a file is applied whole or not at all, and recorded exactly
   when it is applied.
 - **An applied file never changes:** a recorded file whose sha256 differs stops the run with
-  `ACCOUNT_SQL_CHANGED <name>`; the task exits non-zero and the Deploy stops at step 5, before the
+  `ACCOUNT_SQL_CHANGED <name>`; the task exits non-zero and the Deploy stops at step 4, before the
   account stack. No file was applied anywhere on 24 Nov 2026.
 - **No files:** with the password set and no file in the directory, `ACCOUNT_SQL_MISSING` before
   any migration.
@@ -290,6 +292,18 @@ aws ssm put-parameter --profile agonetic --region us-east-2 --name /vega/v2/payw
 Check after the Deploy: `curl -i https://<ApiOrigin>/api/players/<id>/physical` answers `401 PASS_REQUIRED`;
 `/api/read/home` answers `200` as before; the founders' accounts see every block on the site.
 
+**The split of 29 December 2026** (docs/COMPTES_SITE.md, section 16) needs both halves, in this order:
+
+1. The site. It locks the blocks at once. With an API that does not know `depth` it takes the reserved parts out by itself.
+2. A Deploy of `all`: the API's two halves, the gate's new list, the migration `009_weekly_match.sql` and `POST /account/match`.
+
+The other way round, the site of the moment would lose the reserved figures for everyone, subscribers included. Between the two, the
+new locks hide without protecting, and the match of the week cannot be opened (the lock says so): do the second right after the first. To go back, the API
+first, then the site, for the same reason. The table can stay.
+
+Check after the Deploy: `/api/read/player?leagues=all&player=<id>&season=<season>` answers `200` without `recoveries`, the same with `&depth=full` answers
+`401 PASS_REQUIRED`, and the manifest has `capabilities.depth`.
+
 ## 7. Stripe
 
 The code is complete (`src/stripe.mjs`, `src/mails.mjs`); payments answer `503 PAYMENTS_UNAVAILABLE` until the four
@@ -320,8 +334,9 @@ in us-east-2. Keep the three secrets on the server. Never include any of them in
 
 - `/vega/v2/stripe-secret-key` (SecureString) holds the site's [restricted key](https://docs.stripe.com/keys-best-practices)
   for the correct mode. The service creates and updates customers, Checkout sessions, billing portal sessions,
-  subscriptions and refunds. It can release a subscription schedule. A withdrawal after a change of plan can
-  read and offset customer invoice credit through `/v1/customers/{id}/balance_transactions`. This is a customer
+  subscriptions and refunds. It can release a subscription schedule. A withdrawal after a change of plan, or from a
+  subscription that an older credit paid in part, reads and adjusts customer invoice credit through
+  `/v1/customers/{id}/balance_transactions`. This is a customer
   adjustment and needs no access to bank transfers or payouts. It reads prices, portal configurations,
   invoices with their payments, and refunds. Include any dependencies Stripe requires. It never needs to edit
   products, prices, tax settings or webhook destinations. Check purchases, changes and withdrawals in the sandbox
@@ -358,8 +373,27 @@ A partial refund or a warning alone does not remove access. Check the latest sub
 On a `withdrawal_credit` alert, compare the subscription's negative change invoice, the customer's invoice balance
 transactions and the original card refund in Stripe. The customer may have been refunded already. Check whether
 the refund succeeded and how much of that specific credit is still available before reconciling it. Preserve
-unrelated credits. For a `withdrawal_refund` alert, check the refund status and any action Stripe requests before
-answering the customer. A reply to a withdrawal receipt goes to the same support address as the terms of sale.
+unrelated credits.
+
+The same alert also covers an older credit that paid part of the subscription, and that did not go back to the
+customer's balance in full. In this order:
+
+- An invoice still open, or uncollectible, took some of it: void it in Stripe, then look at the balance. Stripe gives
+  that credit back by itself for an invoice it finds eligible (billing/customer/balance); otherwise, add it by hand.
+- An adjustment names the subscription (`vega_restored`): the credit went back. If the subscription was billed again
+  after it, give back what was taken since.
+- No such adjustment, and none made by hand since: add the unused days that the card did not pay to the balance. What
+  a discount or a credit note took off was never paid, and is not owed.
+
+For a `withdrawal_refund` alert, check the refund status and any action Stripe requests before answering the customer.
+What the bank has sent back is owed by another means, and so is the rest of `vega_due`, the whole sum that the
+withdrawal owes, written on each of its refunds: nothing more goes out by itself. It may hold the credit of a change of
+plan: an adjustment that names the subscription (`vega_withdrawal`) says that this credit is off the balance; without
+one it is still there, and is not owed twice. When the alert names a subscription instead of a refund (`sub_…`), Stripe
+billed it again after the statement, before it could be stopped: give back what was taken since.
+
+If the subscription still runs, stop it in Stripe: the service tries again only when the statement is sent again. A
+reply to a withdrawal receipt goes to the same support address as the terms of sale.
 
 **5. The test.** `/offres` exists only while `VEGA_PAYWALL=on` (section 6): turn it on for the time of the test. With an
 account that is not a founder's, buy Plus with the card `4242 4242 4242 4242`, any date to come, any code. Then: the page says

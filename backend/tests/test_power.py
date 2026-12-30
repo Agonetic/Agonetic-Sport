@@ -106,7 +106,6 @@ class StakesTest(unittest.TestCase):
         r = players[7]
         self.assertEqual((r["minutes"], r["matches"], threshold), (180, 2, 90))
         self.assertEqual((r["role"], r["team"]), ("centre_forward", 10))  # ties by role and textual team id
-        self.assertEqual(r["roles"], {"winger": [1, 90, 2.6], "centre_forward": [1, 90, -0.5]})
         self.assertAlmostEqual(r["own"], 2.1)
         self.assertTrue(r["linked"] and r["top_division"] and r["eligible"] and r["club"])
 

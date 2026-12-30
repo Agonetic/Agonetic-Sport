@@ -14,6 +14,7 @@ import { LEAGUE_STATS, PROFILE_STATS } from "../hooks/useLeagueStats.js";
 import { Skeleton } from "./UI.jsx";
 import Icon from "./Icon.jsx";
 import { clubLabel } from "./HomeCommon.jsx";
+import PlanGate from "./PlanGate.jsx";
 import { zoneLabel } from "./CompetitionStandings.jsx";
 import { PlayerDetail } from "./RatingBoard.jsx";
 import TipArea from "./SeasonTip.jsx";
@@ -727,7 +728,25 @@ function Trajectory({ a, b }) {
 
 function Finish({ a, b, replays }) {
   const { td, lang, locale } = useI18n();
-  if (!a.places) return null;
+  if (!a.places)
+    return a.place ? (
+      <Part
+        title={td("league.finalPlace")}
+        legend={
+          <span>
+            {td("comp.proj.likeliestPlace")}{" "}
+            {[a, b]
+              .filter((club) => club?.place)
+              .map((club) => formatOrdinal(club.place, lang))
+              .join(" · ")}
+          </span>
+        }
+      >
+        <PlanGate row feature="finalPlaces" title={td("comp.proj.eachPlace")}>
+          {null}
+        </PlanGate>
+      </Part>
+    ) : null;
   const other = b?.places;
   const max = Math.max(...a.places, ...(other || []));
   const peak = a.places.indexOf(Math.max(...a.places));

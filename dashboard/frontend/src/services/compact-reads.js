@@ -166,6 +166,7 @@ export function playerReadParams(
       directoryScopeIds(f.manifest, f.season, f.focus, filters),
     ),
     generation: profiles || versionedDirectory ? undefined : generation,
+    depth: f.manifest?.depth,
     ...(profiles ? { detail: "profile" } : {}),
     q: cohort ? "" : filters.query,
     minutes: cohort ? 0 : filters.minutes,

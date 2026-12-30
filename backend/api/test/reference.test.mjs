@@ -152,8 +152,8 @@ test("standings: a split table reads the matches of one edition only", { skip },
       assert.equal(body.tables[0].rows[0].points, edition === 31001 ? 33 : 11);
       const [[sql, values, options]] = sent;
       const diff = await context.reader.read(`WITH actual AS (${sql}), expected AS (
-        SELECT e.season,e.native_label,e.league_name,f.id,f.day::text,f.status,f.home_team_id,f.home_name,f.home_image_url,f.score_home,
-          f.away_team_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
+        SELECT e.season,e.native_label,e.league_name,f.id,f.day::text,f.status,f.home_team_id,f.home_internal_id,f.home_name,f.home_image_url,f.score_home,
+          f.away_team_id,f.away_internal_id,f.away_name,f.away_image_url,f.score_away,f.round_name,f.has_playoff
         FROM api.editions e JOIN api.edition_keys k USING (competition_season_id)
         JOIN api.fixtures f USING (season_id,competition_season_id)
         WHERE e.competition_season_id=$3 AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL)

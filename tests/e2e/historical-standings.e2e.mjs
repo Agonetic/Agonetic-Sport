@@ -22,6 +22,34 @@ if (dir) await mkdir(dir, { recursive: true });
 
 const browser = await chromium.launch();
 try {
+  const english = await browser.newPage({ locale: "en-GB" });
+  await english
+    .context()
+    .addCookies([{ name: "vega.lang", value: "en", url: origin }]);
+  await english.goto(
+    new URL("/matchs?id=m_v0816782&view=standings", origin).href,
+  );
+  await english.locator(".standings-table:visible").waitFor({ timeout: 15000 });
+  assert.match(
+    await english.locator(".match-standings-card").innerText(),
+    /· Armenia\b/,
+  );
+  await english.close();
+  // The neighbouring fixtures use the same common club names as the table.
+  const strip = await browser.newPage({
+    viewport: { width: 1280, height: 920 },
+  });
+  await strip.goto(
+    new URL("/matchs?id=m_v0751214&view=standings", origin).href,
+  );
+  const tile = strip.locator('[data-match-tile="m_v0751220"]');
+  await tile.waitFor({ state: "attached", timeout: 15000 });
+  assert.match(await tile.innerText(), /BKMA/);
+  assert.match(
+    await tile.getAttribute("aria-label"),
+    /Banaki Kentronakan Marzakan Akumb/,
+  );
+  await strip.close();
   // A truncated archive can still look like a perfect home-and-away season.
   // Intercept only the local browser's reads, never replace the public checks.
   if (new URL(origin).hostname === "127.0.0.1") {

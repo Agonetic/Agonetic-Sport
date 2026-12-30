@@ -18,6 +18,7 @@ import { useSearchParams } from "next/navigation";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import useLiveScores from "../hooks/useLiveScores.js";
 import { useStaticQuery, useStaticTime } from "../hooks/useStaticRender.js";
+import { clubLabel } from "../services/club-names.js";
 import { useResource } from "../services/resources.js";
 import {
   isLiveWindow,
@@ -330,7 +331,9 @@ const Tile = memo(function Tile({
         {[match.home, match.away].map((side, i) => (
           <span key={i} className={s.tileSide}>
             <ClubCrest club={side} size={16} />
-            <span className={s.tileName}>{side.name}</span>
+            <span className={s.tileName} title={side.name}>
+              {clubLabel(side.name)}
+            </span>
             {showXg && (
               <small className={s.xg}>{number(i ? ax : hx, 2)} xG</small>
             )}
@@ -381,7 +384,7 @@ function Row({
           <span className={s.rowDay}>{day(match, locale, timeZone)}</span>
         )}
         <span className={`${s.rowTeam} ${s.rowHome}`}>
-          <span>{match.home.name}</span>
+          <span title={match.home.name}>{clubLabel(match.home.name)}</span>
           <ClubCrest club={match.home} size={20} />
         </span>
         <strong className={scores ? s.score : s.kickoff}>
@@ -391,7 +394,7 @@ function Row({
         </strong>
         <span className={s.rowTeam}>
           <ClubCrest club={match.away} size={20} />
-          <span>{match.away.name}</span>
+          <span title={match.away.name}>{clubLabel(match.away.name)}</span>
         </span>
       </Link>
     </li>

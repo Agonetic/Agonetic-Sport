@@ -35,7 +35,7 @@ async function matchFixtures(f, competition, season, { signal } = {}) {
 
 export default function MatchStandings({ match, compact = false }) {
   const f = useFootballData();
-  const { t, td } = useI18n();
+  const { t, td, lang } = useI18n();
   const competition = useMemo(() => {
     const catalog = f.catalog.find((c) => c.id === match.leagueId);
     const entries = f.manifest.seasons.flatMap((s) =>
@@ -93,7 +93,7 @@ export default function MatchStandings({ match, compact = false }) {
     );
   return (
     <Card
-      title={competitionLabel(competition)}
+      title={competitionLabel(competition, lang)}
       action={<span className="data-source-tag">{season}</span>}
       className="match-standings-card"
     >

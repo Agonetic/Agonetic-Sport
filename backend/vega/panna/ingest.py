@@ -1496,7 +1496,7 @@ def _with_kept_halves(evs: list[tuple], kept: KeptHalves, vmid: int) -> list[tup
     """The event rows of a match in the order of play, with the half stored for them, else the one that is certain (PN-126,
     PN-134), and their proven own goals credited (PN-144)."""
     told = kept.events(vmid, [Row(r[3], r[4], r[1], r[2], r[6], own=r[8]) for r in evs])
-    if told is None:
+    if told is None or (vmid in kept.own_reviews and len(evs) > 32767):
         return None  # never replace a verified list with an incomplete or conflicting replay
     # In the file's order: a side credited must not move two goals of one second.
     order = sorted(zip(evs, told), key=lambda t: (kept.rank(vmid, t[0][3], t[0][4], t[0][6], t[1][0]), _ev_sort_key((*t[0][:5], t[1][0], *t[0][6:]))))

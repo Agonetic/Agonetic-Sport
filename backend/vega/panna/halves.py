@@ -839,12 +839,12 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
             late = _kicks(taken)
             extra = went_to_extra_time([*(r.minute for r in rows), *(r.minute for i, r in enumerate(taken) if i not in late)], facts[mid])
         match = _seat_goals(own_reviews, mid, rows, facts[mid], evidence[mid], extra)
-        if match is None:
-            continue
-        settled = match.halves
+        # A disputed goal cannot supply a period to a shot. The shot's own
+        # raw action is independent and can still supply its period below.
+        settled = match.halves if match else []
         found["official_goals"] += sum(
             r.kind == "goal" and r.period is None and half is not None and clock_half(r, extra) is None for r, half in zip(rows, settled))
-        for old, new in (() if reviewed_only else _seat(stored, match, codes)):
+        for old, new in (() if reviewed_only or not match else _seat(stored, match, codes)):
             if new.period != old.period:
                 found["events"] += 1
                 found["unknown_events"] += new.period is None

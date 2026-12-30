@@ -61,9 +61,14 @@ def observe(raw, key, columns, i):
 class Review(NamedTuple):
     periods: dict
     own: tuple
+    other_events: Counter
 
     def place(self, rows, evidence):
         """Check all the goals, without relying on sequence or on who scored last."""
+        if self.other_events and not self.other_events <= Counter(
+            (row.kind, row.team, row.minute) for row in rows if row.kind != "goal"
+        ):
+            return None
         seen, placed = set(), list(rows)
         for i, row in enumerate(rows):
             if row.kind != "goal":
@@ -170,5 +175,12 @@ def load(conn, mids, facts, *, incoming=None):
                LIMIT 1""", (sid, mid, own[1], own[2], beneficiary, own[1], own[2]),
         ).fetchone():
             continue
-        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own)
+        # A reviewed list vouches for the goals only. Neither replacing reader
+        # may drop the cards or substitutions that the previous file contained.
+        others = Counter(conn.execute(
+            """SELECT event_type::text,team_id,minute FROM core.match_events
+               WHERE season_id=%s AND match_id=%s AND event_type<>'goal'""",
+            (sid, mid),
+        )) if incoming is not None else Counter()
+        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own, others)
     return out

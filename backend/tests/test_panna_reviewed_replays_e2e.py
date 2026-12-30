@@ -73,6 +73,25 @@ class ReviewedReplays(unittest.TestCase):
         self.review()
         self.untouched(GOALS)
 
+    def test_a_result_does_not_authorise_taking_another_providers_events(self):
+        self.review()
+        self.x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE family='events' AND match_id=%s", (self.mid,))
+        self.untouched([*GOALS, CARD])
+
+    def test_a_changed_fixture_is_not_frozen_by_the_previous_review(self):
+        self.review()
+        self.x("UPDATE core.matches SET match_date=match_date+1 WHERE id=%s", (self.mid,))
+        path = events_file(self.path, [(KEY, "yellow_card", 68, 0, HOME, "home-player", None)])
+        self.assertEqual(ingest.load_events(self.db, path), (1, 1))
+        self.assertEqual(self.x("SELECT event_type::text FROM core.match_events WHERE match_id=%s",
+                                (self.mid,)).fetchall(), [("yellow_card",)])
+
+    def test_a_replay_cannot_erase_a_period_when_the_time_on_the_clock_is_ambiguous(self):
+        self.review()
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,player_id)
+                  VALUES (2023,%s,4,%s,'yellow_card',94,'second_half',%s)""", (self.mid, self.away, self.p2))
+        self.untouched([*GOALS, (*CARD[:2], 94, *CARD[3:])])
+
     def test_a_complete_replay_can_fill_a_gap_and_add_a_card(self):
         self.review()
         self.x("DELETE FROM core.match_events WHERE match_id=%s AND seq=3", (self.mid,))

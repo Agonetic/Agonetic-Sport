@@ -10,7 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vega import actions, club_indicators, embedding, forecast, inplay, models, xg
+from vega import club_indicators, embedding, forecast, inplay, models, xg
 
 
 class ForecastV4Test(unittest.TestCase):
@@ -113,14 +113,7 @@ class XgV3Test(unittest.TestCase):
         self.assertLessEqual(xg.CONSTRAINTS["log_distance"][1], 0.0)
 
 
-class ActionsAndEmbeddingV3Test(unittest.TestCase):
-    def test_p2_6a_actions_eb_shrinkage_and_opta_xmetrics_labelled(self):
-        # EB shrinkage pulls small-minute high outlier toward prior mean more than full-season player
-        low = actions.eb_shrink(sum_val=2.5, minutes=450.0, prior_mean=0.10)
-        high = actions.eb_shrink(sum_val=15.0, minutes=2700.0, prior_mean=0.10)
-        self.assertLess(low, 0.50)
-        self.assertGreater(high, low)
-
+class EmbeddingV3Test(unittest.TestCase):
     def test_p2_6b_embedding_orthonormal_axes_and_gk_outfield_split(self):
         # Orthonormalization produces strictly orthonormal basis
         raw_axes = [[1.0, 0.2, 0.0], [0.3, 1.0, 0.1], [0.1, 0.2, 1.0]]

@@ -2440,7 +2440,8 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     centre = level_centres(rows)
     # The level reads the year's rows before the loop below lets them go.
     reading = None if partial else levels.read(rows, centre=centre[False], faced=level_inputs["faced"], team_passes=level_inputs["team_passes"],
-                                               samples=level_inputs["kept"] is None, stakes=weights, league_elos=level_inputs.get("league_elos"))
+                                               samples=level_inputs["kept"] is None, stakes=weights, league_elos=level_inputs.get("league_elos"),
+                                               friendlies=(award_inputs or {}).get("friendlies", frozenset()))
     matches = []
     graded = []  # (role, competition, minutes, C) of each player-match, for the match grades
     editions = []  # the edition's season of each player-match: where its grade is kept

@@ -379,3 +379,13 @@ Two ideas hugo sent (xG Stat's player report, Vamsi Batchu's match board), built
 - Hugo: « il faut changer dans aws tout les statarena, c'est plus possible ». Nothing in service carried it: two labels, the AWS profile of the Mac, and five files of the backend.
 - The profile is now `agonetic`, in every command of the docs and in `scripts/agent/read-source`. The calculation runs written before keep the old mark in `agg.calc_runs`.
 - Left as they are: the history in `infra/aws/README.md` (names of deleted resources), the audits, and the site's own keys in the browser (`statarena.theme`…), where a plain rename would lose what visitors chose.
+
+# The Ballon d'Or race leaves the friendlies out (30 December 2026, `claude/amicaux-ballon-dor`)
+
+- The method said « matchs amicaux exclus »; only the trophies did it. A friendly between national teams counted as an ordinary match in the individual part, and its minutes and cards in the fair play. `award.friendlies` now names these competitions, by their family, and the three parts leave them out.
+- Unchanged: Score Agonetic, the match grades, the qualifiers, the Nations League and the super cups. The minutes bar is the Score's and still counts a friendly's minutes: six ranked players pass it only with them, none in the first 800.
+- Version `vega-award-v3.1`, or the finished years, 2025/2026 first of all since 2026/2027 is placed on it, would have kept their friendlies. Every year is ranked again, the oldest first, in the night after the Deploy (01:00–05:00 UTC); the page serves the races of before until then.
+- Measured by running this code on the site's own public figures, with and without the change (11 friendlies graded in 2025/2026, 4 in 2026/2027). The replay follows the published individual part at 0.94, so the places are close, not exact. The first ten of both seasons do not move. 2025/2026: Salah 64th to about 55th, Quintero 84th to 77th, Mané 107th to 138th, Amad Diallo 202nd to 251st. 2026/2027: Cavan Sullivan 62nd to about 156th, the only one of the first 100 with a friendly.
+
+## Next
+- Deploy the backend, then compare the race of the next morning with these places.

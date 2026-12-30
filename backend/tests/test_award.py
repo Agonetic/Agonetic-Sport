@@ -80,9 +80,9 @@ def season_rows(*, national=False, seed=3):
     return rows
 
 
-def read(rows, stakes):
+def read(rows, stakes, **kwargs):
     # level.read changes its rows (position, group, situation): each read has its own copy.
-    return level.read([dict(r) for r in rows], centre=CENTRE, faced=frozenset(), team_passes=None, samples=False, stakes=stakes)
+    return level.read([dict(r) for r in rows], centre=CENTRE, faced=frozenset(), team_passes=None, samples=False, stakes=stakes, **kwargs)
 
 
 class StakesTest(unittest.TestCase):
@@ -114,6 +114,28 @@ class StakesTest(unittest.TestCase):
         self.assertEqual(base["club"].keys(), alone["club"].keys())
         for p, x in alone["club"].items():
             self.assertAlmostEqual(base["club"][p], x, places=12)
+
+    def test_a_friendly_changes_neither_the_minutes_nor_the_value_of_the_race(self):
+        # 02-ballon-dor.md § 1: friendlies are out of the race. The two nations meet three times, the last in a friendly;
+        # rows are read in the matches' order, so that the friendly's are the last of the race's.
+        a, friendlies, qualifiers = award(), 74, 75
+        rows = [{**r, "competition_id": friendlies if r["match_id"] == 1003 else qualifiers if r["national"] else 1}
+                for r in season_rows(national=True)]
+        counted, reading = read(rows, {}), read(rows, {}, friendlies={friendlies})
+        self.assertEqual(reading["award_matches"], counted["award_matches"][:-2 * len(SIDE)])
+        refs = references()
+        people = {r["player_id"]: {"universe": "men", "reference": True} for r in rows}
+        with_it, without = (a.individual(refs, people, x["award_matches"]) for x in (counted, reading))
+        keeper = 111  # club 1's
+        for p in (BACK, keeper):
+            self.assertEqual((with_it[p]["minutes"], without[p]["minutes"]), ((12 + 3) * 90.0, (12 + 2) * 90.0))
+            self.assertNotEqual(with_it[p]["individual"], without[p]["individual"])
+        # Whatever it was worth, it no longer weighs; the qualifiers still do.
+        self.assertEqual(read(rows, {1003: 2.0}, friendlies={friendlies})["award_matches"], reading["award_matches"])
+        self.assertNotEqual(read(rows, {1002: 2.0}, friendlies={friendlies})["award_matches"], reading["award_matches"])
+        # Score Agonetic reads the same season as before, friendly included.
+        for part in counted.keys() - {"award_matches"}:
+            self.assertEqual(reading[part], counted[part], part)
 
 
 class HonoursTest(unittest.TestCase):
@@ -685,7 +707,8 @@ class SettingsTest(unittest.TestCase):
 
     def test_60p_60u_the_version_and_the_settings(self):
         a = award()
-        self.assertEqual(a.AWARD_VERSION, "vega-award-v3")
+        self.assertEqual(a.AWARD_VERSION, "vega-award-v3.1")
+        self.assertNotIn("vega-award-v3", a.COMPATIBLE_INDIVIDUAL_VERSIONS)  # its individual parts hold the friendlies
         self.assertEqual(a.SETTINGS["weights"], {"individual": 0.6, "collective": 0.3, "fair_play": 0.1})
         self.assertEqual(a.SETTINGS["collective_scale"], "concave_bounded")
         self.assertEqual(a.SETTINGS["collective_scale_c"], 1.00)

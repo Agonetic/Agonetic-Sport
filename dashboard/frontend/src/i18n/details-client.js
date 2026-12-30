@@ -586,7 +586,8 @@ export function localizeCupNote(note, td) {
   if (!note || !td) return note;
   if (note === "après prolongation") return td("cup.noteExtraTime");
   if (note === "match rejoué") return td("cup.noteReplay");
-  if (note === "tirs au but") return td("cup.noteShootout");
+  if (/^tirs au but(?: \d+ – \d+)?$/.test(note))
+    return td("cup.noteShootout") + note.slice("tirs au but".length);
   return note;
 }
 

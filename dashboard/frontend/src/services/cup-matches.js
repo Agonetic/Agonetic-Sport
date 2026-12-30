@@ -17,6 +17,10 @@ function pair(value) {
   return result.every((number) => number !== null) ? result : null;
 }
 const shootoutNote = ([home, away]) => `tirs au but ${home} – ${away}`;
+function shootout(value) {
+  const kicks = pair(value);
+  return kicks && kicks[0] !== kicks[1] ? kicks : null;
+}
 function identity(date, home, away) {
   return [date, normalizeText(home), normalizeText(away)].join("|");
 }
@@ -257,7 +261,20 @@ export function normalizeSupplementalCup(results, fixtures) {
       away = String(row.away || "").trim();
     const score = [scoreNumber(row.ft_home), scoreNumber(row.ft_away)];
     if (!home || !away || score.some((number) => number === null)) continue;
-    const penalties = row.status === "awarded" ? null : pair(row.penalties);
+    const played = row.status !== "awarded";
+    const penalties = played ? shootout(row.penalties) : null;
+    const extra = played && pair(row.extra_time);
+    const regulation = pair(row.regulation);
+    const notes = [];
+    if (
+      extra &&
+      extra.every(
+        (goals, i) =>
+          goals === score[i] && (!regulation || goals >= regulation[i]),
+      )
+    )
+      notes.push("après prolongation");
+    if (penalties) notes.push(shootoutNote(penalties));
     const day = validDay(row.date) ? row.date : "";
     keys.add(identity(day, home, away));
     const roundName = String(
@@ -270,11 +287,8 @@ export function normalizeSupplementalCup(results, fixtures) {
       home,
       away,
       score,
-      ...(penalties &&
-        penalties[0] !== penalties[1] && {
-          penalties,
-          notes: [shootoutNote(penalties)],
-        }),
+      ...(penalties && { penalties }),
+      ...(notes.length && { notes }),
       roundName,
       round: readableRound(roundName),
       status: "finished",
@@ -342,11 +356,12 @@ export function normalizeOpenCup(matches) {
     const home = String(match.team1 || "").trim(),
       away = String(match.team2 || "").trim();
     if (!home || !away) return [];
-    const regulation = pair(match.score?.ft),
-      extra = pair(match.score?.et),
-      penalties = pair(match.score?.p);
     const canceled = match.status === "canceled";
+    const played = !canceled && match.status !== "awarded";
+    const regulation = pair(match.score?.ft),
+      extra = played ? pair(match.score?.et) : null;
     const score = canceled ? null : extra || regulation;
+    const penalties = played && score ? shootout(match.score?.p) : null;
     const notes = [];
     if (extra) notes.push("après prolongation");
     if (penalties) notes.push(shootoutNote(penalties));
@@ -359,7 +374,7 @@ export function normalizeOpenCup(matches) {
         home,
         away,
         score,
-        penalties: canceled ? null : penalties,
+        penalties,
         notes,
         roundName: String(match.round || ""),
         group: String(match.group || ""),

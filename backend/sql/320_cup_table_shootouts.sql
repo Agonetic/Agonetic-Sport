@@ -1,5 +1,5 @@
 -- vega:online
--- Append the two shoot-out counts to the view from 200. No change to the result on the pitch.
+-- Leave the result columns of 200 in place. The separate phases are cumulative.
 SET LOCAL lock_timeout = '3s';
 
 CREATE OR REPLACE VIEW api.cup_table_rows AS
@@ -16,7 +16,8 @@ SELECT m.competition_season_id, split_part(cs.cup_key, ':', 2) AS competition, c
   api.public_id('team', ak.id) AS away_team_public_id, acr.source_url AS away_image_url,
   coalesce(mk.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS match_public_id,
   coalesce('ok' IN (mc.player_stats::text, mc.team_stats::text, mc.events::text, mc.shots::text, mc.lineups::text), false) AS detail_collected,
-  m.home_penalty_score, m.away_penalty_score
+  m.home_penalty_score, m.away_penalty_score,
+  m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et
 FROM core.matches m
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.cup_key LIKE 'open-matchday:%'
 LEFT JOIN core.provider_ids mk ON mk.entity_type = 'match' AND mk.entity_id = m.id AND mk.provider = 'pitchapi' AND mk.is_current

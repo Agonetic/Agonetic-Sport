@@ -67,14 +67,15 @@ with db.transaction():
 after(() => owner?.end());
 
 /** The manifest on a day, and the statements it ran. */
-async function manifest(day) {
+async function manifest(day, init) {
   const statements = [];
   const handle = createHandler({
     read: (sql, values, ...rest) => (statements.push({ sql, values }), context.reader.read(sql, values, ...rest)), mediaBase: "https://media.test/",
     clock: () => Date.parse(day + "T12:00:00Z"), versions: { strict: true },
   });
-  const response = await handle(new Request("https://api.test" + MANIFEST));
-  return { status: response.status, body: await response.json(), statements };
+  const response = await handle(new Request("https://api.test" + MANIFEST, init));
+  const body = response.status === 304 || init?.method === "HEAD" ? null : await response.json();
+  return { status: response.status, etag: response.headers.get("etag"), body, statements };
 }
 const named = ({ body }) => (body.clubsAhead?.clubs || []).map((id) => id.replace("t_cal00", "")).join("");
 
@@ -104,6 +105,14 @@ test("A8 no field from the day the site opens the next season", { skip }, async 
   const [before, day] = [await manifest("2026-07-06"), await manifest("2026-07-07")];
   assert.deepEqual([before.body.defaultSeason, named(before)], ["2025/2026", "ABFGJ"]);
   assert.deepEqual([day.body.defaultSeason, "clubsAhead" in day.body], ["2026/2027", false]);
+  const headers = { "if-none-match": before.etag };
+  const changed = await manifest("2026-07-07", { headers });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(changed.body, day.body);
+  const head = await manifest("2026-07-07", { headers, method: "HEAD" });
+  assert.deepEqual([head.status, head.etag, changed.etag], [200, day.etag, day.etag]);
+  const same = await manifest("2026-07-07", { headers: { "if-none-match": day.etag } });
+  assert.deepEqual([same.status, same.statements.length], [304, 1]);
 });
 
 test("A9 no temporary block, and the matches of the two seasons only", { skip }, async () => {

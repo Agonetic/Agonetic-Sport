@@ -44,6 +44,12 @@ const strays = ({ sql, values }) => {
   return [...values.keys()].map((i) => i + 1).filter((n) => !written.delete(n)).concat([...written]);
 };
 
+test("full names with nonbreaking spaces bind all values on appearance queries", async () => {
+  for (const q of ["jude\u00a0berrin", "jude\u202fberrin"])
+    for (const filter of ["venue=home", "venue=away", "from=2026-07-01"])
+      for (const statement of await statements(`${filter}&q=${q}`, true)) assert.deepEqual(strays(statement), [], `${q}, ${filter}`);
+});
+
 test("N1: every combination of filters: each value sent is written in the statement, and the other way round", async () => {
   const faults = [], seen = new Set(), met = new Set(), every = combinations(FILTERS);
   for (const [i, kept] of every.entries()) {

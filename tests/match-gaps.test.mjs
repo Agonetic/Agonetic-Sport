@@ -7,8 +7,8 @@
 //  P3 a real (0, y) or (x, 0)                                 → kept: only (0, 0) means « none ».
 //  P4 no formation, or one that does not count the eleven     → lines read from the position codes.
 //  P5 neither formation nor codes                             → no place is invented.
-//  X1 xG at 0–0 while the match has no shot                   → no measure: not shown as 0.00.
-//  X2 xG at 0–0 with shots, or 0.00 on one side only          → a measure: kept.
+//  X1 xG at 0–0, whatever the shots counted beside it         → no measure: not shown as 0.00.
+//  X2 0.00 on one side only, or every shot counted, at none   → a measure: kept.
 //  G1 a goal event of a player whose figures say « own goal » → counts for the other side.
 //  G2 a goal event of a player without a goal                 → what the final score settles, alone.
 //  G3 the goals go past the score after the 90th minute       → extra time, never a contradiction.
@@ -18,10 +18,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   matchTimeline,
-  measuredXg,
   placeStarters,
-  withoutEmptyXg,
 } from "../dashboard/frontend/src/services/match-gaps.js";
+import { measuredFamily } from "../dashboard/frontend/src/services/match-xg.js";
+import { measured } from "../dashboard/frontend/src/services/measured-xg.js";
 import {
   lineupView,
   playerRows,
@@ -131,20 +131,27 @@ test("P5 without a formation or a code nobody is placed", () => {
   });
 });
 
-test("X1-X2 an xG of 0-0 without a shot is not a measure", () => {
-  assert.deepEqual(measuredXg(0, 0), [null, null]);
-  assert.deepEqual(measuredXg(0, 1.2), [0, 1.2]);
-  assert.deepEqual(measuredXg(undefined, "1"), [null, null]);
-  const row = (home, away) =>
-    navMatch({
-      id: "m",
-      home_team: {},
-      away_team: {},
-      xg_home: home,
-      xg_away: away,
-    });
-  assert.deepEqual([row(0, 0).home.xg, row(0, 0).away.xg], [null, null]);
-  assert.deepEqual([row(0, 0.4).home.xg, row(0, 0.4).away.xg], [0, 0.4]);
+test("X1-X2 an xG of 0-0 is not a measure, unless every shot was counted, at none", () => {
+  const read = (data) => measured({ data }).data;
+  // A row of a season's list, and a match's own record with its shots.
+  const listed = (home, away) => {
+    const row = { id: "m", home_team: {}, away_team: {} };
+    const match = navMatch(
+      read({ matches: [{ ...row, xg_home: home, xg_away: away }] }).matches[0],
+    );
+    return [match.home.xg, match.away.xg];
+  };
+  assert.deepEqual(listed(0, 0), [null, null]);
+  assert.deepEqual(listed(0, 0.4), [0, 0.4]);
+  assert.deepEqual(listed(undefined, "1"), [null, null]);
+  const recorded = (...shots) => {
+    const [home, away] = shots.map((count) => ({ xg: 0, shots: count }));
+    const { match } = read({ match: { id: "m", home, away } });
+    return [match.home.xg, match.away.xg];
+  };
+  assert.deepEqual(recorded(3, 2), [null, null]);
+  assert.deepEqual(recorded(0, null), [null, null]);
+  assert.deepEqual(recorded(0, 0), [0, 0]);
 
   const item = (key, home, away) => ({ key, home, away });
   const xg = [
@@ -155,19 +162,21 @@ test("X1-X2 an xG of 0-0 without a shot is not a measure", () => {
     match_id: "m",
     periods: [{ period: "All", groups: groups.map((items) => ({ items })) }],
   });
-  assert.deepEqual(withoutEmptyXg(stats(xg)).periods, []);
-  assert.deepEqual(
-    withoutEmptyXg(stats(xg, [item("yellow_cards", "3", "2")])).periods[0]
-      .groups,
-    [{ items: [item("yellow_cards", "3", "2")] }],
-  );
+  assert.deepEqual(measuredFamily(stats(xg)).periods, []);
+  for (const beside of [
+    item("yellow_cards", "3", "2"),
+    item("total_shots", "4", "0"),
+  ])
+    assert.deepEqual(measuredFamily(stats(xg, [beside])).periods[0].groups, [
+      { items: [beside] },
+    ]);
   for (const kept of [
-    stats(xg, [item("total_shots", "4", "0")]),
+    stats(xg, [item("total_shots", "0", "0")]),
     stats([item("expected_goals", "0.00", "1.10")]),
     { periods: [] },
     null,
   ])
-    assert.equal(withoutEmptyXg(kept), kept);
+    assert.equal(measuredFamily(kept), kept);
 
   const player = (stats) => ({ player: { id: "p" }, stats: [{ stats }] });
   const figure = (key, value) => ({ key, stat: { value } });
@@ -180,12 +189,16 @@ test("X1-X2 an xG of 0-0 without a shot is not a measure", () => {
     playerRows([player(bare)]).map((r) => [r.xg, r.xa, r.minutes]),
     [[null, null, 90]],
   );
-  // One shot in the whole match: every zero of its players is a measure again.
+  // One xG in the whole match, or every player's shots counted, at none: the other zeros are measures.
   const [first] = playerRows([
     player(bare),
-    player({ ...bare, d: figure("total_shots", 1) }),
+    player({ ...bare, a: figure("expected_goals", 0.1) }),
   ]);
   assert.deepEqual([first.xg, first.xa], [0, 0]);
+  const shots = (count) => player({ ...bare, d: figure("total_shots", count) });
+  const xgOf = (rows) => playerRows(rows).map((r) => r.xg);
+  assert.deepEqual(xgOf([shots(0), shots(0)]), [0, 0]);
+  assert.deepEqual(xgOf([shots(1), shots(0)]), [null, null]);
 });
 
 const match = (home, away) => ({

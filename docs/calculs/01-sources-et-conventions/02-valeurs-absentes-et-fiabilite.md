@@ -25,6 +25,14 @@ Effets d'alors :
 
 Aujourd'hui, `coverage.teamStatsReliable` est faux quand les statistiques d'équipe du match n'ont pas été reçues ([match-record.mjs](../../../backend/api/src/match-record.mjs)). Tous les calculs d'équipe ignorent un match dont `teamStatsReliable === false` (`teamRows` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1338), `clubSummary` dans [club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L157)).
 
+## Zéros jamais mesurés : le xG de certains matchs de coupe
+
+Le fichier qui donne le xG de ces matchs (`opta_player_xmetrics`, panna) écrit 0 quand il n'a rien mesuré : 0 xG et 0 xA pour les deux équipes et tous leurs joueurs, quel que soit le score. Relevé du 30 décembre 2026 sur les trois coupes européennes : 257 des 740 matchs terminés de 2026/2027, 280 sur 961 en 2025/2026, 161 sur 769 en 2024/2025, presque tous des tours de qualification.
+
+**La règle** ([measured-xg.js](../../../dashboard/frontend/src/services/measured-xg.js)). Un xG à 0 pour les **deux** équipes n'est pas une mesure, sauf si leurs tirs ont été comptés et valent 0. Ni le score, ni l'issue du modèle (`[0, 1, 0]` pour tout 0–0 d'xG), ni quelques tirs comptés ne prouvent le contraire : la source n'a alors qu'un tir par but. Une seule équipe à 0, à côté d'un xG de l'autre, garde son zéro : c'est presque toujours une équipe sans tir. La source a pourtant écrit le xG de 91 matchs d'août 2023 à partir de leurs seuls buts ; le site ne peut pas les reconnaître, l'import le peut (il n'y lit presque aucune passe).
+
+Le site l'applique en lisant l'API, une fois pour toutes les pages : ces matchs, leurs joueurs et leurs statistiques ont alors la forme d'un match sans xG. Les buts et les passes décisives, eux, restent sûrs : dans ces matchs la source nomme les buteurs et les passeurs, et personne d'autre. Les moyennes que l'API calcule elle-même (classements de joueurs, clubs européens) comptent ces zéros tant que la base les garde.
+
 ## Zéros omis par le fournisseur
 
 PitchAPI n'écrit pas toujours ses zéros. Relevé du 12 novembre 2026 sur les saisons 2025/2026 et 2026/2027 (24 768 matchs dont les joueurs sont mesurés, 151 éditions) :

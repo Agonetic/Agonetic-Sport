@@ -1,3 +1,16 @@
+# An xG nobody measured, and one xG per match (30 December 2026, `claude/xg-20261230`)
+
+- Seen on the live site: for a third of the season's European matches the source writes 0 xG for both teams and every player, whatever the score. The site averaged those zeros with the rest (Hibernian: 1.16 xG a match instead of 1.45) and gave « xG 0–0 » to a 5–1.
+- Decision: such an xG is missing. The proof is in the match itself, never a list of cups or seasons: both sides at 0, and no count of the shots that says there was none. One side alone at 0 keeps its 0.
+- The rule is applied where the site reads the API (`services/measured-xg.js`, and `measuredFamily` for a match's own statistics), and no longer screen by screen. It replaces the proof of 29 December: the model's `[0, 1, 0]` comes with any two zeros, so it proved nothing.
+- « Tableau » still adds the shots up while the match is replayed, under the name of that sum. At full time it gives the xG of every other tab. A share, a mean per possession or an xG without penalties, in « Résumé » and « Analyses », is that of the xG shown.
+- « 6 derniers » and a club's report count the goals and the xG of the same matches, and say how many when some have no xG.
+- Consequence to know: a season figure is ranked only where every match gives it. A player who played one of those matches loses the rank of his xG, which the zeros had made.
+- 35 texts that nothing shows any more left the eight languages: every page downloads them, and the lightest one was 76 bytes from its limit.
+- Next: the averages the API makes itself (`/joueurs`, the comparison, last season's ranks, European clubs) count those zeros until the base stores them as missing, so a player can have two figures until then. The import and what it already stored are a work of their own.
+
+---
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

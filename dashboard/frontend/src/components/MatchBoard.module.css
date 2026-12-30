@@ -603,6 +603,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sum {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
 .chances .trio b::after {
   margin-left: 1px;
   font-size: 0.55em;

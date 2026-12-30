@@ -3063,9 +3063,11 @@ const detailsFr = {
   "match.preview.projectedXgTitle": "xG projetés",
   "match.preview.keyDynamics": "Dynamiques clés",
   "match.preview.topClubPlayer": "Leader · {team}",
-  "match.preview.last6Short": "6 derniers : {goals} b · {xg} xG",
+  "match.preview.last6Short": "{count} derniers : {goals} b · {xg} xG",
+  "match.preview.last6Covered":
+    "{covered} des {count} derniers avec xG : {goals} b · {xg} xG",
   "match.preview.last6Tooltip":
-    "Écart buts marqués moins xG sur les 6 derniers matchs couverts",
+    "Buts marqués moins xG, sur les matchs qui ont un xG parmi les {count} derniers",
   "match.preview.congestionLabel": "Calendrier proche :",
   "match.preview.daysBefore": "{days} j avant",
   "match.preview.daysAfter": "{days} j après",

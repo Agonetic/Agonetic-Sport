@@ -2855,8 +2855,8 @@
   "match.preview.projectedXgTitle": "Прогноз xG",
   "match.preview.keyDynamics": "Ключевые факторы",
   "match.preview.topClubPlayer": "Лидер · {team}",
-  "match.preview.last6Short": "Посл. 6: {goals} г · {xg} xG",
-  "match.preview.last6Tooltip": "Разница голов и xG за последние 6 матчей с xG",
+  "match.preview.last6Short": "Посл. {count}: {goals} г · {xg} xG",
+  "match.preview.last6Tooltip": "Голы минус xG в матчах с xG из последних {count}",
   "match.preview.congestionLabel": "Плотный график:",
   "match.preview.daysBefore": "за {days} дн.",
   "match.preview.daysAfter": "через {days} дн.",
@@ -3287,5 +3287,6 @@
   "report.thread.likeliestPlace": "Самое вероятное место: {place}.",
   "player.cmp.everyFigure": "Сравнение по всем показателям",
   "club.stats.main": "Основные показатели",
-  "club.stats.every": "Все показатели"
+  "club.stats.every": "Все показатели",
+  "match.preview.last6Covered": "{covered} из посл. {count} с xG: {goals} г · {xg} xG"
 }

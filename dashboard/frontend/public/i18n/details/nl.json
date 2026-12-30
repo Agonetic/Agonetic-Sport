@@ -2727,8 +2727,8 @@
   "match.preview.projectedXgTitle": "Verwachte xG",
   "match.preview.keyDynamics": "Kernpunten",
   "match.preview.topClubPlayer": "Leider · {team}",
-  "match.preview.last6Short": "Laatste 6: {goals} d · {xg} xG",
-  "match.preview.last6Tooltip": "Doelpunten minus xG in de laatste 6 gedekte wedstrijden",
+  "match.preview.last6Short": "Laatste {count}: {goals} d · {xg} xG",
+  "match.preview.last6Tooltip": "Doelpunten minus xG, in de wedstrijden met xG van de laatste {count}",
   "match.preview.congestionLabel": "Druk programma:",
   "match.preview.daysBefore": "{days} d vooraf",
   "match.preview.daysAfter": "{days} d later",
@@ -3145,5 +3145,6 @@
   "report.thread.likeliestPlace": "Waarschijnlijkste plaats: {place}.",
   "player.cmp.everyFigure": "Vergelijking op alle statistieken",
   "club.stats.main": "Belangrijkste cijfers",
-  "club.stats.every": "Alle statistieken"
+  "club.stats.every": "Alle statistieken",
+  "match.preview.last6Covered": "{covered} van de laatste {count} met xG: {goals} d · {xg} xG"
 }

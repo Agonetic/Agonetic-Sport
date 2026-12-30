@@ -11,7 +11,7 @@ import {
   shotPeriods,
   SHOOTOUT,
 } from "./match-shots.js";
-import { teamXg } from "./match-xg.js";
+import { teamXg, xgApart, xgShare } from "./match-xg.js";
 export { matchXg, teamXg, xgName } from "./match-xg.js";
 
 const probability = (value) =>
@@ -104,7 +104,9 @@ export function shotWindow(review, period, model = "xg") {
     rows.some((row) => row.period?.startsWith("Extra")) ? 120 : 90,
   ];
   const end = Math.max(finish, ...rows.map((row) => row.minute ?? 0));
-  return { rows, timeline, start, end, finish, vega };
+  // The match's own xG, which a part of its shots is a part of: over the whole match, on the source's figures.
+  const team = period === "all" && !vega ? teamXg(review.match) : null;
+  return { rows, timeline, start, end, finish, vega, team };
 }
 
 /**
@@ -115,9 +117,7 @@ export function shotWindow(review, period, model = "xg") {
 export function teamXgBeside(match, { timeline }, period) {
   const team = teamXg(match);
   if (period !== "all" || !timeline.events.length || !team) return null;
-  const apart = (side) =>
-    Math.round(Math.abs(timeline.total[side] - team[side]) * 1000) > 20;
-  return apart("home") || apart("away") ? team : null;
+  return xgApart(timeline.total, team) ? team : null;
 }
 
 // A probability observation is per minute. Attribute the change only when the
@@ -229,7 +229,7 @@ function replayExcept(review, counts, skip, byPossession = false) {
     chances = {};
     for (const side of ["home", "away"]) {
       const blocks = new Map();
-      let npxg = 0;
+      let penalties = 0;
       for (const row of review.rows) {
         if (row.side !== side || skip(row)) continue;
         if (!Number.isInteger(row.chain) || !probability(row.shotXg))
@@ -239,20 +239,17 @@ function replayExcept(review, counts, skip, byPossession = false) {
         block.xg += row.shotXg;
         block.goals += Number(!!row.goal);
         if (block.goals > 1) return null;
-        if (!/penalty/i.test(row.situationKey)) npxg += row.shotXg;
+        if (/penalty/i.test(row.situationKey)) penalties += row.shotXg;
         blocks.set(row.chain, block);
       }
       const list = [...blocks.values()];
       chances[side] = list.map((b) => 1 - b.miss);
       const adjusted = chances[side].reduce((n, v) => n + v, 0);
       possessionStats[side] = {
-        npxg,
         count: list.length,
+        penalties,
+        best: Math.max(0, ...list.map((b) => b.xg)),
         adjusted,
-        average: list.length ? total[side] / list.length : null,
-        peak: total[side]
-          ? (100 * Math.max(...list.map((b) => b.xg))) / total[side]
-          : null,
       };
     }
   }
@@ -373,10 +370,15 @@ export function chanceMinute(windowed, shot) {
     )
   )
     return null;
-  const total = windowed.timeline.total[shot.side];
-  if (!(total > 0)) return null;
+  const { total } = windowed.timeline;
+  if (!(total[shot.side] > 0)) return null;
   const xg = moment.reduce((v, r) => v + r[field], 0);
-  return { count: moment.length, xg, share: Math.round((100 * xg) / total) };
+  const share = xgShare(xg, shot.side, total, windowed.team);
+  return {
+    count: moment.length,
+    xg,
+    share: share == null ? null : Math.round(share),
+  };
 }
 
 /** `total`: the totals on show beside it. */

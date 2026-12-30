@@ -4,6 +4,7 @@ import { useI18n } from "../i18n/I18nProvider.jsx";
 import { number } from "../services/format.js";
 import { shareTriplet } from "../services/forecasts.js";
 import { matchXg, replayShots, xgName } from "../services/match-summary.js";
+import { teamXg, xgApart, xgShare } from "../services/match-xg.js";
 import { useHoverBubble } from "./HoverCard.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
 import { minute, shotCount } from "./MatchSummaryShots.jsx";
@@ -229,7 +230,7 @@ function ShotFilter({ groups, excluded, setExcluded }) {
   );
 }
 
-function Situations({ match, groups, replay }) {
+function Situations({ match, groups, replay, team }) {
   const { td, t } = useI18n();
   const maximum = Math.max(
     ...groups.flatMap((g) => sides.map((side) => sumXg(g[side]))),
@@ -254,6 +255,7 @@ function Situations({ match, groups, replay }) {
     }
   }
   const peak = clusters.sort((a, b) => b.value - a.value)[0];
+  const share = peak && xgShare(peak.value, peak.side, replay.total, team);
   return (
     <div className="ma-situations">
       <h3>{td("match.review.situations")}</h3>
@@ -278,11 +280,11 @@ function Situations({ match, groups, replay }) {
           <div>
             {clubLabel(match[peak.side].name)} · {peak.label} ·{" "}
             {shotCount(peak.shots.length, t)}
-            <small>
-              {td("match.review.fraction", {
-                share: number((100 * peak.value) / replay.total[peak.side], 0),
-              })}
-            </small>
+            {share != null && (
+              <small>
+                {td("match.review.fraction", { share: number(share, 0) })}
+              </small>
+            )}
           </div>
           <b>{number(peak.value, 2)} xG</b>
         </div>
@@ -291,11 +293,13 @@ function Situations({ match, groups, replay }) {
   );
 }
 
+/** `team`: the match's own xG, when the shots on show are all of it, on the source's figures. */
 function Profile({
   match,
   review,
   teams,
   replay,
+  team,
   children,
   filtered,
   filter,
@@ -308,10 +312,13 @@ function Profile({
   );
   // The team figure for the whole match; its shots add up to something else (XG-1).
   const total = filtered || partial ? replay.total : matchXg(review, replay),
-    apart = sides.some((s) => Math.abs(total[s] - replay.total[s]) > 0.02);
+    apart = xgApart(total, replay.total);
   const averages = sides.map((side) =>
     counts[side] ? total[side] / counts[side] : null,
   );
+  // Each a part of the total on show. The source's xG without penalties is a team's xG less theirs.
+  const possessions = (value) =>
+    sides.map((side) => value(replay.possessionStats[side], side));
   const figures = [
     ["shots", t("home.statShots"), counts.home, counts.away, 0],
     [
@@ -335,15 +342,15 @@ function Profile({
       : []),
     ...(replay.possessionStats
       ? [
-          ["chains", "count", 0],
-          ["npxg", "npxg", 2],
-          ["average", "average", 2],
-          ["peak", "peak", 1],
-          ["adjusted", "adjusted", 2],
-        ].map(([label, key, n]) => [
+          ["chains", (p) => p.count, 0],
+          ["npxg", (p, side) => Math.max(0, total[side] - p.penalties), 2],
+          ["average", (p, side) => (p.count ? total[side] / p.count : null), 2],
+          ["peak", (p, side) => xgShare(p.best, side, replay.total, team), 1],
+          ["adjusted", (p) => p.adjusted, 2],
+        ].map(([label, value, n]) => [
           label === "chains" ? "possessions" : label,
           td(`match.vx.${label}`),
-          ...sides.map((s) => replay.possessionStats[s][key]),
+          ...possessions(value),
           n,
         ])
       : []),
@@ -590,6 +597,10 @@ export default function MatchInterpretation({
   const replay = filteredReplay ?? full;
   const filtered = !!filteredReplay;
   const hidden = filtered ? excluded : [];
+  const team =
+    filtered || partial || review.xgModel !== "xg"
+      ? null
+      : teamXg(review.match);
   return (
     <div className="ma-review">
       <style href="vega-match-interpretation" precedence="match-summary">
@@ -600,6 +611,7 @@ export default function MatchInterpretation({
         review={review}
         teams={teams}
         replay={replay}
+        team={team}
         filtered={filtered}
         partial={partial}
         filter={
@@ -614,6 +626,7 @@ export default function MatchInterpretation({
           match={match}
           groups={groups.filter((g) => !hidden.includes(g.key))}
           replay={replay}
+          team={team}
         />
       </Profile>
       <Replay

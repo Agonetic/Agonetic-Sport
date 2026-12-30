@@ -46,6 +46,29 @@ for (const [name, query] of Object.entries(MATCHES)) {
     await quiet(page);
   }));
 }
+// The board adds the shots up while the match is played again, and ends on the figure of every other tab.
+const LAST = "id=m_24ElGY&competition=l_4WFCIZ";
+const ended = (await (await fetch(`${API}/api/matches/m_24ElGY/stats`)).json()).data.periods.find((p) => p.period === "All").groups.flatMap((g) => g.items).find((i) => i.key === "expected_goals");
+jobs.push(() => visit("Tottenham – Bournemouth, XG-9 board", `/matchs?${Q}&${LAST}&view=board`, async (page) => {
+  const tile = page.locator("section", { has: page.getByRole("heading", { name: "xG", exact: true }) }), minute = page.getByRole("slider", { name: "Minute" });
+  const shown = async () => (await tile.locator("b").allInnerTexts()).slice(0, 2), beside = () => tile.locator("header small").innerText();
+  await tile.locator("header small").waitFor();
+  assert.deepEqual(await shown(), [figure(ended.home), figure(ended.away)]);
+  const sum = /^Somme des tirs (\S+) – (\S+)$/.exec(await beside())?.slice(1);
+  // One notch before the end, every shot is in: the sum, under its own name.
+  await minute.fill((+(await minute.getAttribute("max")) - 0.05).toFixed(2));
+  assert.deepEqual([await shown(), await beside()], [sum, "Somme des tirs"]);
+  await minute.press("End");
+  assert.deepEqual(await shown(), [figure(ended.home), figure(ended.away)]);
+}));
+// A match the source never measured, a 5–1: no xG on its page, nor in what is shared of it.
+for (const view of ["", "&view=stats"]) jobs.push(() => visit(`a 5–1 nobody measured, XG-10${view}`, `/matchs?${Q}&id=m_v0799650&competition=l_0bfbkO${view}`, async (page) => {
+  await page.locator("main", { hasText: "Shamrock Rovers" }).waitFor();
+  await page.waitForLoadState("networkidle");
+  // The key of its shot strip, « Hauteur = xG », is no figure.
+  assert.doesNotMatch((await page.locator("main").innerText()).replace("Hauteur = xG", ""), /xG|Buts attendus/);
+  assert.doesNotMatch(await page.locator('meta[name="description"]').getAttribute("content"), /xG/);
+}));
 jobs.push(() => visit("signing, SG-8", `/clubs?season=2026%2F2027&focus=europe&id=t_1cpjqO&clubView=signing`, async (page) => {
   const locked = page.locator("main").getByText("Réservé à l’offre Pro").first();
   await page.locator(".tool-signings button").first().or(locked).first().waitFor();

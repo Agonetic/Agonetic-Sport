@@ -908,12 +908,21 @@ function FormCard({ match, clubs, congestion = [] }) {
                   <span
                     className={s.clinicalBadge}
                     data-tone={last6.delta >= 0 ? "good" : "bad"}
-                    title={td("match.preview.last6Tooltip")}
+                    title={td("match.preview.last6Tooltip", {
+                      count: last6.matches,
+                    })}
                   >
-                    {td("match.preview.last6Short", {
-                      goals: last6.goals,
-                      xg: number(last6.xg, 1),
-                    })}{" "}
+                    {td(
+                      last6.covered < last6.matches
+                        ? "match.preview.last6Covered"
+                        : "match.preview.last6Short",
+                      {
+                        count: last6.matches,
+                        covered: last6.covered,
+                        goals: last6.goals,
+                        xg: number(last6.xg, 1),
+                      },
+                    )}{" "}
                     <b>
                       {last6.delta > 0 ? "+" : last6.delta < 0 ? "−" : "±"}
                       {number(Math.abs(last6.delta), 1)}

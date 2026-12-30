@@ -194,7 +194,8 @@ test("PR-9 the page's HTML is drawn with what its hooks would keep", async () =>
     "./FootballContext.jsx": { useFootball: () => football },
     "../services/resources.js": { useResource },
     "../services/match-resources.js": await import("../dashboard/frontend/src/services/match-resources.js"),
-    react: { useEffect() {}, useRef: (current) => ({ current }) },
+    "../services/match-xg.js": await import("../dashboard/frontend/src/services/match-xg.js"),
+    react: { useEffect() {}, useMemo: (make) => make(), useRef: (current) => ({ current }) },
   })).default;
   const drawn = ["shots", "momentum", "events", "stats", "highlights", "heatmaps", "territory"];
   for (const name of drawn) section(SUMMARY, name);

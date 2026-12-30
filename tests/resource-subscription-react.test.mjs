@@ -12,6 +12,7 @@ import {
   compactCatalogueSeedKey,
   resolveBootstrapResource,
 } from "../dashboard/frontend/src/services/bootstrap-manifest.js";
+import { measured } from "../dashboard/frontend/src/services/measured-xg.js";
 import { compileSource } from "./support/compile.mjs";
 
 process.env.NODE_ENV = "development";
@@ -114,6 +115,7 @@ async function withHook(run, { strict = false } = {}) {
         (cache = createResourceCache({ ...options, now: () => clock })),
     },
     "./publication-change.js": { isExplicitPublication: () => false },
+    "./measured-xg.js": { measured },
     "./bootstrap-manifest.js": {
       compactCatalogueSeedKey,
       resolveBootstrapResource,

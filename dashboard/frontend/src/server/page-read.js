@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { getCache } from "@vercel/functions";
 import { unstable_cache } from "next/cache.js";
 import { after } from "next/server.js";
+import { measured } from "../services/measured-xg.js";
 
 /** What a page may still take, once its reads are cut, to be made with the answers kept (bootstrap-deadline.js). */
 export const KEPT_GRACE_MS = 400;
@@ -216,12 +217,12 @@ export function pageReader({
       ),
       answer.at,
     );
-    return answer.body;
+    return measured(answer.body);
   }
   read.kept = async (path, maxAge) => {
     const answer = await lastAnswer(origin + path);
     return answer && Date.now() - answer.at <= maxAge * 1000
-      ? { body: answer.body, at: answer.at }
+      ? { body: measured(answer.body), at: answer.at }
       : undefined;
   };
   return read;

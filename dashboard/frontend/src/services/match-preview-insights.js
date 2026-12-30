@@ -55,35 +55,24 @@ export function useMatchPreviewInsights(matchId, enabled = true) {
   };
 }
 
-/** Last-6 goals vs xG clinical delta for a club (returns null delta if fewer than 4 of the 6 have xG). */
+/**
+ * A club's goals beside its xG over its last six matches. Both are counted over the `covered` matches, those with an xG,
+ * which the page names when they are not all of them; without four of the six (three of three), no xG and no gap.
+ */
 export function lastSixSummary(club) {
   const rows = formMatches(club, 6);
   if (rows.length < 3) return null;
-  let goals = 0;
-  let xg = 0;
-  let xgCount = 0;
-  for (const r of rows) {
-    if (isNumber(r.scoreFor)) goals += r.scoreFor;
-    if (isNumber(r.xgFor)) {
-      xg += r.xgFor;
-      xgCount += 1;
-    }
-  }
-  const hasXg = xgCount >= Math.min(4, rows.length) && xgCount >= 3;
-  // When only a subset has xG, restrict goals to the same xG-covered subset so delta is apples-to-apples.
-  let coveredGoals = goals;
-  if (hasXg && xgCount < rows.length) {
-    coveredGoals = rows.reduce(
-      (acc, r) =>
-        isNumber(r.xgFor) && isNumber(r.scoreFor) ? acc + r.scoreFor : acc,
-      0,
-    );
-  }
+  const known = rows.filter((r) => isNumber(r.xgFor));
+  const hasXg = known.length >= Math.min(4, rows.length);
+  const counted = hasXg ? known : rows;
+  const goals = counted.reduce((sum, r) => sum + (r.scoreFor || 0), 0);
+  const xg = known.reduce((sum, r) => sum + r.xgFor, 0);
   return {
     matches: rows.length,
-    goals: coveredGoals,
+    covered: known.length,
+    goals,
     xg: hasXg ? Number(xg.toFixed(1)) : null,
-    delta: hasXg ? Number((coveredGoals - xg).toFixed(1)) : null,
+    delta: hasXg ? Number((goals - xg).toFixed(1)) : null,
   };
 }
 

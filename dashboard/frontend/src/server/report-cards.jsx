@@ -938,6 +938,11 @@ function clubCard(r, n, images, lang = "fr") {
     rec = r.record;
   const copy = cardCopy(lang);
   const num = (v, d = 0) => fr(v, d, lang);
+  // How many matches the season's xG counts, when some have none.
+  const xgMatches =
+    rec.xgMatches && rec.xgMatches < rec.matches
+      ? ` · ${cardFormat(copy.matchesShort, { count: rec.xgMatches })}`
+      : "";
   if (n === 1)
     return (
       <Frame
@@ -1039,7 +1044,12 @@ function clubCard(r, n, images, lang = "fr") {
             [copy.matchesLabel, num(rec.matches)],
             [copy.recordWdl, `${rec.wins}-${rec.draws}-${rec.losses}`],
             [copy.goals, `${rec.goalsFor}-${rec.goalsAgainst}`],
-            ["xG", `${num(rec.xgFor, 0)}-${num(rec.xgAgainst, 0)}`],
+            [
+              `xG${xgMatches}`,
+              rec.xgMatches
+                ? `${num(rec.xgFor, 0)}-${num(rec.xgAgainst, 0)}`
+                : "—",
+            ],
           ].map(([label, value]) => (
             <div
               key={label}
@@ -1112,7 +1122,11 @@ function clubCard(r, n, images, lang = "fr") {
         report={r}
         n={n}
         lang={lang}
-        subtitle={`${copy.season} : ${num(rec.xgFor, 1)} xG / ${num(rec.xgAgainst, 1)} xG · ${rec.goalsFor} / ${rec.goalsAgainst}`}
+        subtitle={
+          rec.xgMatches
+            ? `${copy.season} : ${num(rec.xgFor, 1)} xG / ${num(rec.xgAgainst, 1)} xG · ${rec.xgGoalsFor} / ${rec.xgGoalsAgainst}${xgMatches}`
+            : ""
+        }
       >
         {rows.map((m) => (
           <div
@@ -1161,7 +1175,11 @@ function clubCard(r, n, images, lang = "fr") {
                 fontSize: 26,
                 fontWeight: 700,
               }}
-            >{`${num(m.xgFor, 1)} – ${num(m.xgAgainst, 1)}`}</div>
+            >
+              {m.xgFor == null || m.xgAgainst == null
+                ? "—"
+                : `${num(m.xgFor, 1)} – ${num(m.xgAgainst, 1)}`}
+            </div>
           </div>
         ))}
         <div

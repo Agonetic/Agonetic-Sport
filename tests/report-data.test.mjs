@@ -136,6 +136,31 @@ test("a club's season: record, top players, projection and coming matches", () =
   assert.match(localizeReportThread(r, french), /Score Agonetic 93\/100/);
 });
 
+// The season's xG was read beside the goals of every match, those without an xG included: Hibernian's 29.1 beside 30 goals,
+// of which 24 came in the matches the 29.1 counts (docs/FAILURE_MODES_MATCH_XG.md, XG-10).
+test("a club's season: its xG is read beside the goals of the matches that have one", async () => {
+  const of = (...matches) => buildClubReport({ id: "t1", season: "2026/2027", read: { data: { teams: [{ id: "t1", name: "Hibernian" }], matches } } }, today);
+  const match = (id, scores, xg) => ({ id, status: "finished", date: `2026-08-${id}`, home: side("t1", "Hibernian", scores[0], xg[0]), away: side("t2", "Gent", scores[1], xg[1]) });
+  const partial = of(match("20", [2, 0], [null, null]), match("27", [1, 1], [1.5, 0.4]), match("28", [0, 1], [0.6, 1.2]));
+  assert.deepEqual([partial.record.goalsFor, partial.record.goalsAgainst], [3, 2]);
+  assert.deepEqual([partial.record.xgMatches, partial.record.xgFor, partial.record.xgAgainst], [2, 2.1, 1.6]);
+  assert.ok(written(partial, 1, "fr").includes("xG · 2 m."));
+  assert.ok(written(partial, 3, "fr").includes("Saison : 2,1 xG / 1,6 xG · 1 / 2 · 2 m."));
+  assert.ok(written(partial, 3, "fr").includes("—"));
+  assert.match(await technicalView(partial, "fr"), /xG · 2 matchs/);
+
+  const whole = of(match("27", [1, 1], [1.5, 0.4]));
+  assert.ok(written(whole, 3, "fr").includes("Saison : 1,5 xG / 0,4 xG · 1 / 1"));
+  assert.ok(written(whole, 1, "fr").includes("xG"));
+  assert.doesNotMatch(await technicalView(whole, "fr"), /xG · /);
+
+  const none = of(match("20", [2, 0], [null, null]));
+  assert.deepEqual([none.record.xgFor, none.record.xgAgainst], [null, null]);
+  assert.ok(!written(none, 3, "fr").some((text) => /Saison :/.test(text)));
+  const first = written(none, 1, "fr");
+  assert.equal(first[first.indexOf("xG") - 1], "—", "no xG in any match: nothing, not 0-0");
+});
+
 // GH139-h/i (FAILURE_MODES_OPTIMISATIONS.md, written before the change): a fixture of the club read carries its match's
 // forecast (null without one): no match is read on its own.
 test("GH139-h/i: the club report's next matches take their forecast from the club read", async () => {

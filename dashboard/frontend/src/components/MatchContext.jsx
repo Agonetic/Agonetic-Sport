@@ -25,7 +25,6 @@ import {
   normalizedFixture,
 } from "../services/club-analysis.js";
 import { isNumber, number, seasonLabel } from "../services/format.js";
-import { measuredXg } from "../services/match-gaps.js";
 import { headToHeadNote } from "../services/head-to-head.js";
 import { AsyncState, Card, Empty, Media } from "./UI.jsx";
 import { MatchLink } from "./MatchLink.jsx";
@@ -165,11 +164,6 @@ function TeamForm({ club, match, side }) {
     </section>
   );
 }
-const seasonXg = (club) =>
-  measuredXg(
-    clubMetric(club, "xgFor").value,
-    clubMetric(club, "xgAgainst").value,
-  );
 /** The seven rows of the season before the kick-off (« Repères de la saison », the preview's face-to-face, § 81.6). */
 export function seasonStatRows(home, away) {
   const stat = (key, label, get, format = "double", lowerIsBetter = false) => ({
@@ -198,11 +192,15 @@ export function seasonStatRows(home, away) {
       "double",
       true,
     ),
-    stat("expected_goals_for", "xG pour / match", (c) => seasonXg(c)[0]),
+    stat(
+      "expected_goals_for",
+      "xG pour / match",
+      (c) => clubMetric(c, "xgFor").value,
+    ),
     stat(
       "expected_goals_against",
       "xG contre / match",
-      (c) => seasonXg(c)[1],
+      (c) => clubMetric(c, "xgAgainst").value,
       "double",
       true,
     ),

@@ -19,7 +19,6 @@ import {
   useVisitorTimeZone,
 } from "../i18n/formatters.js";
 import { localizeCountry } from "../i18n/countries.js";
-import { measuredXg } from "../services/match-gaps.js";
 import { withoutResult } from "../services/fixtures.js";
 const OFF_KEYS = {
   postponed: "calendar.postponed",
@@ -122,9 +121,10 @@ export function MatchLink({
   const showXg =
     leagueLayout &&
     m.status === "finished" &&
-    measuredXg(match.xg_home, match.xg_away, match.outcome).every(
-      (xg) => xg !== null && xg >= 0,
-    );
+    Number.isFinite(match.xg_home) &&
+    match.xg_home >= 0 &&
+    Number.isFinite(match.xg_away) &&
+    match.xg_away >= 0;
   const rowForecast = isUpcomingRow
     ? match.forecast
     : activeLive && !isLiveOver && !isLiveAbandoned && liveOdds?.isLive

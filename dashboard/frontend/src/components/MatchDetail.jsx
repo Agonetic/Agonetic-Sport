@@ -152,7 +152,7 @@ import { comparableShots, shotWindow } from "../services/match-summary.js";
 import { periodShort } from "./PlayerMetrics.jsx";
 import { number, isNumber } from "../services/format.js";
 import { groupedStats, periodStats } from "../services/match-data.js";
-import { measuredStats, withoutEmptyXg } from "../services/match-gaps.js";
+import { measuredFamily } from "../services/match-xg.js";
 import {
   json,
   rereadResources,
@@ -273,7 +273,7 @@ function MatchStatistics({ match, review }) {
         if (NOT_COLLECTED.has(entry.code) && !match.stats?.length)
           return { periods: [] };
         if (entry.error) throw new Error(entry.error);
-        return withoutEmptyXg(entry.data);
+        return measuredFamily(entry.data);
       },
       f.statusKnown,
     );
@@ -281,7 +281,7 @@ function MatchStatistics({ match, review }) {
     const periods = (payload?.periods || []).filter((p) => p.groups?.length),
       selected = periods.find((p) => p.period === period) || periods[0],
       groups = groupedStats(
-        selected ? periodStats(selected) : measuredStats(match.stats),
+        selected ? periodStats(selected) : match.stats || [],
       ),
       possession = groups.find((g) => g.title === "Possession")?.rows[0],
       sections = groups.filter((g) => g.title !== "Possession");

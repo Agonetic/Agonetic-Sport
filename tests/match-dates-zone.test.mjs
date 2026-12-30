@@ -12,6 +12,7 @@ const [formatters, details, engine] = await Promise.all(["formatters", "details-
 const services = async (...files) => Object.fromEntries(await Promise.all(files.map(async (file) => [`../services/${file}.js`, await src(`services/${file}.js`)])));
 const shared = await services("fixtures", "format", "national-flags", "match-gaps", "match-nav", "live-client", "match-live", "cup-matches", "forecasts", "publication-change", "competition-matches", "competition-matchdays", "match-summary", "match-clock", "match-shots", "match-grades", "match-tabs");
 const { normalizedRemote } = (await src("services/football-client.js")).FootballDataClient.prototype;
+const { measured } = await src("services/measured-xg.js");
 const text = (html) => html.replace(/<style.*?<\/style>/gs, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
 /** `zone`: the visitor's, or null for what the server draws, before the browser gives its own. */
 const stubs = (zone) => {
@@ -105,12 +106,14 @@ test("before the match: its day and those of the clubs' last results", async () 
   assert.deepEqual(await days("America/Mexico_City"), ["Avant le 22 août 2026", "16 août 2026"]);
 });
 
-test("a measured shotless match shows the two zero readings on the league row", async () => {
+test("the league row shows the zero of a team without a shot, never the two of a match nobody measured", async () => {
   const { MatchLink } = await compile("components/MatchLink.jsx", stubs("UTC"));
-  const rendered = (outcome) => renderToStaticMarkup(e(MatchLink, { leagueLayout: true,
-    match: match("3", EVENING, { status: "finished", score_home: 0, score_away: 0, xg_home: 0, xg_away: 0, outcome }) }));
-  assert.doesNotMatch(rendered(null), /ls-game-xg/);
-  assert.match(rendered([0,1,0]), /ls-game-xg/);
+  const rendered = (xg_home, xg_away, outcome) => {
+    const row = match("3", EVENING, { status: "finished", score_home: 0, score_away: 0, xg_home, xg_away, outcome });
+    return renderToStaticMarkup(e(MatchLink, { leagueLayout: true, match: measured({ data: { matches: [row] } }).data.matches[0] }));
+  };
+  for (const outcome of [null, [0,1,0]]) assert.doesNotMatch(rendered(0, 0, outcome), /ls-game-xg/);
+  assert.match(rendered(0, 1.2, [0,0.3,0.7]), /ls-game-xg/);
 });
 
 test("the round picker links past matches without results to results, and future ones to upcoming", async () => {

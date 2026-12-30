@@ -23,6 +23,7 @@ import {
   boardEnd,
   boardMoments,
   boardTotals,
+  boardXg,
   chanceSteps,
   chancesAt,
   elevenAt,
@@ -527,8 +528,9 @@ function Chances({ match, points, now, end }) {
   );
 }
 
-function Xg({ match, moments, now, end, coverage }) {
-  const { w, number } = useWords();
+/** `name`: what the totals are called. `beside`: the shots' sum by its name, when the match's own xG is another figure. */
+function Xg({ match, moments, now, end, coverage, totals, name, beside }) {
+  const { number } = useWords();
   const lines = useMemo(() => {
     const sides = { home: [[0, 0]], away: [[0, 0]] };
     for (const m of moments) {
@@ -541,13 +543,16 @@ function Xg({ match, moments, now, end, coverage }) {
     return sides;
   }, [moments, end]);
   const top = Math.max(1, lines.home.at(-1)[1], lines.away.at(-1)[1]) * 1.06;
-  const totals = boardTotals(moments, now, coverage);
   const path = (line) =>
     `M${line
       .map(([at, v]) => `${(100 * at) / end} ${100 - (100 * v) / top}`)
       .join("L")}`;
   return (
-    <Tile title={w("xg")} className={s.xg}>
+    <Tile
+      title={name}
+      aside={beside && <small className={s.sum}>{beside}</small>}
+      className={s.xg}
+    >
       <div className={s.trio}>
         {SIDES.map((side) => (
           <span key={side} data-side={side}>
@@ -670,7 +675,7 @@ function Moment({ match, moment, points, photo, onPlayer }) {
   );
 }
 
-function SoFar({ totals }) {
+function SoFar({ totals, xgName }) {
   const { w, number } = useWords();
   return (
     <Tile title={w("soFar")} className={s.soFar}>
@@ -682,7 +687,7 @@ function SoFar({ totals }) {
           return (
             <li key={key}>
               <b>{number(home, key === "xg" ? 2 : 0)}</b>
-              <span>{w(key)}</span>
+              <span>{key === "xg" ? xgName : w(key)}</span>
               <b>{number(away, key === "xg" ? 2 : 0)}</b>
               <div>
                 <i
@@ -1103,6 +1108,14 @@ export default function MatchBoard({ match, review, past }) {
   const { now } = head;
   const seen = moments.filter((m) => m.at <= now).length;
   const past_ = useMemo(() => moments.slice(0, seen), [moments, seen]);
+  const { team, sum } = boardXg(match, moments, coverage);
+  // Once it is over, the match's own xG. Until then its shots' sum, which has its own name where it ends elsewhere, as
+  // has Agonetic's measure where it stands in for the source's.
+  const over = now >= end && team,
+    totals = boardTotals(past_, Infinity, coverage, over || null),
+    ours = review?.xgModel === "vega" && texts.td("match.xgVega"),
+    sumName = ours || texts.td("match.review.shotSum"),
+    xg = (!over && ours) || w("xg");
   const elevens = useMemo(
     () => ({
       home: elevenAt(view.home, past_, "home", Infinity),
@@ -1156,7 +1169,16 @@ export default function MatchBoard({ match, review, past }) {
       <Controls {...{ match, points, moments, end, head, score }} />
       <div className={s.side}>
         <Chances match={match} points={chances} {...{ now, end }} />
-        <Xg {...{ match, moments, now, end, coverage }} />
+        <Xg
+          {...{ match, moments, now, end, coverage, totals }}
+          name={xg}
+          beside={
+            sum &&
+            (over
+              ? `${sumName} ${number(sum.home, 2)} – ${number(sum.away, 2)}`
+              : !ours && sumName)
+          }
+        />
       </div>
       <section
         ref={field}
@@ -1229,7 +1251,10 @@ export default function MatchBoard({ match, review, past }) {
           photo={photo}
           onPlayer={open}
         />
-        <SoFar totals={boardTotals(past_, Infinity, coverage)} />
+        <SoFar
+          totals={totals}
+          xgName={sum && !over && !ours ? `${xg} · ${sumName}` : xg}
+        />
       </div>
       {moves.length > 0 && (
         <Tile title={w("moves")} className={s.movesTile}>

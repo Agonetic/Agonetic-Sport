@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { matchChances, outcomeChances } from "../dashboard/shared/match-outcome.js";
 import { summarizeEuropeMatches } from "../dashboard/shared/europe-pool.js";
 import { matchVerdict } from "../dashboard/frontend/src/services/day-review.js";
+import { measured } from "../dashboard/frontend/src/services/measured-xg.js";
 import { leagueReview } from "../dashboard/frontend/src/services/league-review.js";
 import { navMatch } from "../dashboard/frontend/src/services/match-nav.js";
 
@@ -47,14 +48,20 @@ test("the season's table, a day's review and the European clubs all count it", (
   for (const club of clubs) near(club.domestic.pairedExpectedPoints, xpts[club.id]);
 });
 
-test("a measured shotless match stays a draw in the calendar and the league, while an empty feed remains unknown", () => {
+test("a match whose shots were counted at none stays a draw, while two zeros without that count remain unknown", () => {
   const row = { id: "m1", status: "finished", date: "2026-10-01", home_team: { id: "a" }, away_team: { id: "b" },
     score_home: 0, score_away: 0, xg_home: 0, xg_away: 0, outcome: [0, 1, 0] };
-  assert.deepEqual(matchVerdict(navMatch(row)).earned, { home: 0, draw: 1, away: 0 });
+  const read = (match) => measured({ data: { matches: [{ ...match }] } }).data.matches[0];
+  const earned = (match) => matchVerdict(navMatch(read(match))).earned;
+  const { home_team, away_team, ...record } = row;
+  const counted = { ...record, home: { ...home_team, shots: 0 }, away: { ...away_team, shots: 0 } };
+  assert.deepEqual(earned(counted), { home: 0, draw: 1, away: 0 });
   for (const club of leagueReview([row])) assert.equal(club.log[0].xpts, 1);
-  for (const outcome of [undefined, [], [0,0,0], [1,0,0]]) {
-    assert.equal(matchVerdict(navMatch({ ...row, outcome })).earned, null);
+  // The model makes a draw of any two zeros: its result alone does not say that the match was measured.
+  for (const outcome of [[0,1,0], undefined, [], [0,0,0], [1,0,0]]) {
+    assert.equal(earned({ ...row, outcome }), null);
+    for (const club of leagueReview([read({ ...row, outcome })])) assert.equal(club.log[0].xpts, null);
   }
-  assert.equal(matchVerdict(navMatch({ ...row, xg_home: null })).earned, null);
+  assert.equal(earned({ ...counted, xg_home: null, home: { ...counted.home, xg: null } }), null);
   for (const club of leagueReview([{ ...row, xg_away: null }])) assert.equal(club.log[0].xpts, null);
 });

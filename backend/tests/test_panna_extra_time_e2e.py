@@ -166,6 +166,25 @@ class ReconciledResults(CupFilesCase):
         self.reconcile(award)
         self.assertEqual(self.state(mid), after)
 
+    def test_a_partial_played_report_cannot_mix_ninety_minutes_and_extra_time(self):
+        mid = self.match("played", score=(1, 2), home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=2)
+        before = self.state(mid)
+        for score in [(None, 1), (2, None)]:
+            with self.subTest(score=score):
+                self.reconcile(self.fixture("played", score=score))
+                self.assertEqual(self.scores(mid), ((1, 2), (1, 1), (1, 2)))
+                self.assertEqual(self.state(mid), before)
+        self.reconcile(self.fixture("played", score=(2, 0)))
+        self.assertEqual(self.scores(mid), self.as_filed(2, 0))
+
+    def test_a_new_one_sided_result_waits_for_the_complete_sheet(self):
+        linked, stats = self.reconcile(self.fixture("partial", score=(0, None)))
+        self.assertNotIn("partial", linked)
+        self.assertEqual(stats["quarantined_match"], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone(), (0,))
+        linked, stats = self.reconcile(self.fixture("partial", score=(0, 0)))
+        self.assertEqual(self.scores(linked["partial"][0]), self.as_filed(0, 0))
+
     def test_an_award_survives_an_older_fixture(self):
         mid = self.match("played", score=(1, 1), attendance=501)
         self.reconcile(self.fixture("played", status="Awarded", score=(0, 3)))

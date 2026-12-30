@@ -378,7 +378,8 @@ unrelated credits.
 The same alert also covers an older credit that paid part of the subscription, and that did not go back to the
 customer's balance in full. In this order:
 
-- An invoice still open, or uncollectible, took some of it: void it in Stripe, and that credit goes back by itself.
+- An invoice still open, or uncollectible, took some of it: void it in Stripe, then look at the balance. Stripe gives
+  that credit back by itself for an invoice it finds eligible (billing/customer/balance); otherwise, add it by hand.
 - An adjustment names the subscription (`vega_restored`): the credit went back. If the subscription was billed again
   after it, give back what was taken since.
 - No such adjustment, and none made by hand since: add the unused days that the card did not pay to the balance. What

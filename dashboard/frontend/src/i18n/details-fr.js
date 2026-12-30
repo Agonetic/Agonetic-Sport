@@ -1,5 +1,15 @@
 // Static French detail dictionary (synchronous fallback; 7 other locales live in public/i18n/details/<lang>.json).
 const detailsFr = {
+  "match.coverage.partial":
+    "Certaines statistiques ne sont pas disponibles pour ce match.",
+  "match.coverage.result": "Seul le résultat est disponible pour ce match.",
+  "match.coverage.updating": "Statistiques en cours d’actualisation.",
+  "match.network.estimated":
+    "Destinataires estimés à partir des actions du match.",
+  "match.network.traces": "Tracés des passes",
+  "match.network.passer": "Tous les passeurs",
+  "match.network.success":
+    "{successful} passes réussies sur {total} · Un point marque les passes manquées",
   "match.tab.board": "Tableau",
   "match.tab.summary": "Résumé",
   "match.tab.stats": "Statistiques",

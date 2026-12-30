@@ -1,5 +1,11 @@
 export const networkStyles = /*css*/ `
 .pn-block {min-width:0;scroll-margin-top:94px;}
+.pn-note {display:block; font-size:12px; color:var(--muted); line-height:1.45; margin:0 0 6px;}
+.pn-tabs {display:flex;flex-wrap:wrap;gap:4px 14px;margin-bottom:10px;}
+.pn-tabs button,.pn-attempts select {font:inherit;font-size:13px;color:var(--muted);background:transparent;border:0;min-height:40px;padding:0 4px;cursor:pointer;max-width:100%;}
+.pn-tabs button[aria-pressed=true] {color:var(--ink-strong);box-shadow:inset 0 -2px currentColor;}
+.pn-attempts {max-width:820px;margin:auto;width:100%;}
+.pn-attempts select {color:var(--ink-strong);}
 .pn-grid { align-items:start; }
 .pn-team,.pn-large {
   display:grid; gap:9px; min-width:0; color:var(--ink-strong); font-variant-numeric:tabular-nums;

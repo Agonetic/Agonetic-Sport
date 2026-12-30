@@ -45,6 +45,7 @@ function valid(step) {
 export function matchPhases(pack, rows) {
   const actions = pack?.actions;
   if (
+    pack?.incompleteShots ||
     !rows?.length ||
     !Array.isArray(actions) ||
     !actions.every(

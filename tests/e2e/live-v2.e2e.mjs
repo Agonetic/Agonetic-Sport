@@ -141,6 +141,8 @@ const FIXTURES_CALENDAR = [
     season: "2026/2027",
     date: TODAY_PARIS,
     time_utc: KICKOFF_ISO,
+    forecast: { home: 0.5, draw: 0.275, away: 0.225 },
+    rates: { home: 1.55, away: 1.12 },
     status: "in_play",
     finished: false,
     round_name: "15",
@@ -405,7 +407,7 @@ try {
     // build under test, keeping the data providers and live transport stubbed.
     await context.route(new URL("/api/analyses/match-plan", base).href, (route) => route.continue());
     await context.route("**/api/status*", (route) => reply(route, { ok: true, storage: "aws-relational", publicationVersion: "e2e-pub-n" }));
-    await context.route("**/api/dashboard/manifest*", (route) => reply(route, MANIFEST));
+    await context.route("**/api/dashboard/manifest*", (route) => reply(route, { ...MANIFEST, inplayModel: WIN_PROB.inplay }));
     await context.route("**/api/read/club?*", (route) =>
       reply(route, clubHistory(new URL(route.request().url()).searchParams.get("team"))),
     );
@@ -490,6 +492,7 @@ try {
         document.dispatchEvent(new Event("visibilitychange"));
       };
       const frames = [];
+      const forecasts = [];
       try {
         for (const elapsed of [120_000, 0, 210_000, 0]) {
           visibility("hidden");
@@ -498,21 +501,28 @@ try {
             requestAnimationFrame(() => visibility("visible"));
             requestAnimationFrame(() => {
               const row = document.querySelector(`[data-fixture-id="${id}"]`);
+              const bar = row.querySelector(".calendar-probability");
+              const described = row.querySelector(".calendar-time").getAttribute("aria-describedby");
+              forecasts.push(bar && bar.id === described && bar.getAttribute("aria-label"));
               frames.push([row.querySelector(".calendar-live-clock").textContent, row.dataset.liveTone]);
               resolve();
             });
           });
         }
-        return frames;
+        return { frames, forecasts };
       } finally {
         Date.now = now;
         delete document.visibilityState;
       }
     }, MATCH_ID);
-    assert.deepEqual(readings, [
+    const { frames, forecasts } = readings;
+    assert.ok(forecasts.every(Boolean));
+    assert.notEqual(forecasts[0], forecasts[1], "the live forecast follows the time on the first frame back");
+    assert.deepEqual(forecasts.slice(2), forecasts.slice(0, 2), "stale and rewound probabilities match their minutes");
+    assert.deepEqual(frames, [
       ["69’", "live"], ["67’", "live"], ["69’", "stale"], ["67’", "live"],
     ], "the first frame must reflect the current minute and freshness, even after clock corrections");
-    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute: readings[0][0], readings };
+    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute: frames[0][0], readings };
 
     // ---- 2. /matchs/?id=m_v20260001 Live detail, MatchNav 409 recovery, tabs, stats, lineups, win prob ----
     run.requests.length = 0;

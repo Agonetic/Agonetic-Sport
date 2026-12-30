@@ -195,14 +195,14 @@ test("after a suspension only a change of freshness redraws the whole row, and t
   assert.deepEqual(await tick(30_000), [], "still stale");
 });
 
-test("a row with a forecast is recomputed on return, even while the other rows only need their clock", async (t) => {
+test("a time update leaves the team badges alone even on a row with a forecast", async (t) => {
   const matches = inPlay();
   matches[1].forecast = { home: 0.6, draw: 0.3, away: 0.1 };
   matches[1].rates = { home: 1.1, away: 0.9 };
   const { visibility } = await calendar(t, matches);
   await visibility("hidden");
   t.mock.timers.setTime(Date.parse(NOW) + 120_000);
-  assert.deepEqual(await visibility("visible"), [["m_b", 0]]);
+  assert.deepEqual(await visibility("visible"), [], "the clock and the probability bar own their updates");
 });
 
 test("the one-off wake before kick-off still runs in a hidden calendar", async (t) => {

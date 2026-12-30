@@ -295,7 +295,7 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          "309_withdrawn_round_teams.sql",
          # 310 drops the sixteen tables of agg that nothing reads, and their two views (not online: they refer to core's).
          "310_drop_unread_tables.sql",
-         "311_shot_seconds.sql"]
+         "311_shot_seconds.sql", "312_computed_shootout.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603
@@ -521,6 +521,12 @@ class DeploymentMigrationsTest(unittest.TestCase):
             """SELECT data_type, is_nullable, column_default FROM information_schema.columns
                WHERE table_schema='core' AND table_name='shots' AND column_name='second'""").fetchone(),
             ("smallint", "YES", None))
+
+    def test_existing_shootout_scores_are_not_assigned_an_invented_origin(self):
+        self.assertEqual(self.db.execute(
+            """SELECT udt_name, is_nullable, column_default FROM information_schema.columns
+               WHERE table_schema='core' AND table_name='matches' AND column_name='computed_shootout'""").fetchone(),
+            ("_int2", "YES", None))
 
     def test_310_the_unread_tables_are_gone_and_the_versions_still_read(self):
         x = self.db.execute

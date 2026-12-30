@@ -131,12 +131,29 @@ class ShootOutTest(CupFilesCase):
             shots.extend([shot(key, 1, 20, H, "h1"), shot(key, 2, 80, A, "a1"),
                           shot(key, 3, 100, H, "h2"), shot(key, 4, 112, A, "a2"), *attempts])
         self.sync(events=events, shots=shots)
-        self.assertEqual(self.scores(mids["mixed"]), ((2, 2), (1, 1), (2, 2)))
+        for mid in mids.values():
+            self.assertEqual(self.scores(mid), ((2, 2), (1, 1), (2, 2)))
         self.assertEqual([self.shoot_out(m) for m in mids.values()], [(5, 4)] * 3)
         before = self.score_state(*mids.values())
         repaired = self.command("repair-opta-extra-time")
         self.assertEqual([self.shoot_out(m) for m in mids.values()], [(5, 4)] * 3)
         self.assertEqual((repaired["matches"], self.score_state(*mids.values())), (0, before))
+
+    def test_known_regular_time_does_not_make_an_existing_shootout_a_calculation(self):
+        explicit = self.match("explicit", score=(1, 1), home_score_90=1, away_score_90=1,
+                              home_score_et=1, away_score_et=1, home_penalty_score=5, away_penalty_score=4)
+        computed = self.match("om", score=(1, 1), days=11)
+        events = [*self.GOALS, *(("explicit", *g[1:]) for g in self.GOALS)]
+        shots = [*self.SHOTS, *(("explicit", *s[1:]) for s in self.SHOTS),
+                 *kicks("om", "H+ A- H+ A- H+ A-"), *kicks("explicit", "H+ A- H+ A- H+ A-")]
+        self.sync(events=events, shots=shots)
+        with self.subTest(stage="existing"):
+            self.assertEqual(self.shoot_out(explicit), (5, 4))
+        self.assertEqual(self.shoot_out(computed), (3, 0))
+        self.db.execute("UPDATE core.matches SET home_penalty_score=4, away_penalty_score=5 WHERE id=%s", (computed,))
+        self.command("repair-opta-extra-time")
+        self.assertEqual(self.shoot_out(computed), (4, 5))
+        self.assertEqual(self.command("repair-opta-extra-time", "--dry-run")["matches"], 0)
 
     def test_one_side_of_a_given_score_cannot_have_been_deduced(self):
         mid = self.match("om", score=(1, 1), home_score_90=1, away_score_90=1,

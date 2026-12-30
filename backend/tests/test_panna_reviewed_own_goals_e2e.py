@@ -65,7 +65,8 @@ class ReviewedOwnGoals(unittest.TestCase):
             (self.editions[code, sid], sid, r["date"], home, away, *r["half"], *scores)).fetchone()[0])
         self.x("""INSERT INTO ops.family_provenance(match_id,family,provider)
                   VALUES(%s,'events','opta'),(%s,'summary','opta')""", (mid, mid))
-        self.x("INSERT INTO core.match_coverage(season_id,match_id) VALUES(%s,%s) ON CONFLICT DO NOTHING", (sid, mid))
+        self.x("""INSERT INTO core.match_coverage(season_id,match_id,events) VALUES(%s,%s,'ok')
+                  ON CONFLICT(season_id,match_id) DO UPDATE SET events='ok'""", (sid, mid))
         for seq, (side, key, minute, _second, period) in enumerate(r["goals"], 1):
             if key not in self.ids:
                 self.link("player", key, self.x("INSERT INTO core.players(name,country_code) VALUES(%s,'FRA') RETURNING id",

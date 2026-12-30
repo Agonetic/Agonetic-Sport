@@ -299,7 +299,7 @@ ADDED = ["155_player_grade_status.sql", "156_team_side_corrections.sql", "157_pa
          # Weekly collection and source receipts, publication gaps and evidenced pass links.
          "314_collection_observations.sql",
          # Separate unlinked shot names and their provenance before exposing them through both API views.
-         "316_shot_reported_player.sql", "317_shot_report_names.sql"]
+         "318_shot_reported_player.sql", "319_shot_report_names.sql"]
 # SportScore editions: A, a rank shared at different points (a version already kept); B, rank 5 in a table of two (no
 # version yet); C, a table that holds (its version kept).
 A, B, C = 9601, 9602, 9603

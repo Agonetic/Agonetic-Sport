@@ -192,19 +192,28 @@ const statSum = (row, key) =>
   ) ?? null;
 const statTotal = (row, key) => statSum(row, key) ?? 0;
 
+/** How many of his matches have a measure: all, where the row does not count them. */
+const matchesWith = (row, key, matches) =>
+  statSum(row, key) === null
+    ? 0
+    : (row.profile?.stats?.[key]?.count ?? matches);
+
 /** What a player did weighs as much as this many matches with an xG: the closest on three seasons (8 to 12 alike). */
 const DONE_WEIGHT = 10;
 
 /**
- * An xG or an xA over all his matches. Some cups have none, some championships neither: a match without one counts as
- * the mean of those that have it, and as what he did himself while they are few. All measured, it is their sum.
+ * An xG (or an xA) over the matches whose goals (or assists) are known, to be set beside them. Some cups have none, some
+ * championships neither: a match without one counts as the mean of those that have it, and as what he did himself while
+ * they are few. All measured, it is their sum.
  */
-function expectedTotal(row, key, matches, done) {
-  const sum = statSum(row, key);
-  if (sum === null) return done;
-  const known = row.profile?.stats?.[key]?.count ?? matches;
-  const mean = (sum + (DONE_WEIGHT * done) / matches) / (known + DONE_WEIGHT);
-  return sum + (matches - known) * mean;
+function expectedTotal(row, key, did, matches) {
+  const sum = statTotal(row, key);
+  const done = statTotal(row, did);
+  const known = matchesWith(row, key, matches);
+  const counted = matchesWith(row, did, matches);
+  if (!known || !counted) return done;
+  const mean = (sum + (DONE_WEIGHT * done) / counted) / (known + DONE_WEIGHT);
+  return sum + (counted - known) * mean;
 }
 
 /**
@@ -231,8 +240,8 @@ export function scoreFantasyPlayer(providerId, squadPlayer, directoryRow) {
   const assists = statTotal(directoryRow, "assists");
   const xg = statSum(directoryRow, "xg");
   const xa = statSum(directoryRow, "xa");
-  const dueGoals = expectedTotal(directoryRow, "xg", matches, goals);
-  const dueAssists = expectedTotal(directoryRow, "xa", matches, assists);
+  const dueGoals = expectedTotal(directoryRow, "xg", "goals", matches);
+  const dueAssists = expectedTotal(directoryRow, "xa", "assists", matches);
   const shotsOnTarget = statTotal(directoryRow, "shotsOnTarget");
   const chancesCreated = statTotal(directoryRow, "chancesCreated");
   const bigChancesCreated = statTotal(directoryRow, "bigChancesCreated");

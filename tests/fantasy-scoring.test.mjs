@@ -181,6 +181,8 @@ test("evaluateFantasyClub aggregates XI performance, line breakdown, MVP, upside
 //  FE-4 a player whose every match has both → not a digit changes, and an xG of 0 stays 0.
 //  FE-5 nobody left to suggest in a championship without an xG, or a scorer behind one who never scores → by their points.
 //  FE-6 one match with an xG out of thirty taken for his level → it weighs little beside what he did in thirty.
+//  FE-7 an xG set beside goals nobody counted (Scottish matches where the xG alone is known, or nothing): « due a haul »
+//       for no reason → both over the matches whose goals are known.
 
 /** A row of the API's list: each measure with its sum and the number of matches that have it. */
 const listed = (id, matches, stats, more = {}) => ({
@@ -277,4 +279,16 @@ test("FE-6 a single match with an xG says little of a season", () => {
   near(points({ goals: [0], assists: [0], xg: [0.9, 1], xa: [0, 1] }).expectedPerMatch, 1 + ((0.9 + (29 * 0.9) / 11) * 4) / 30);
   // No chance in it, and ten goals in thirty: 0.16 points a match above, too little to say that he runs hot.
   near(points({ goals: [10], assists: [0], xg: [0, 1], xa: [0, 1] }).expectedDelta, ((10 - (29 * 10 * 10) / 30 / 11) * 4) / 30);
+});
+
+test("FE-7 the xG is set beside the goals over the matches whose goals are known", () => {
+  // As many goals as expected, 0.3 a match: 20 of his 24 matches have the goals, 21 have the xG.
+  const some = scoreFantasyPlayer("spfl_fantasy", forward, listed("p", 24, { goals: [6, 20], assists: [2, 20], xg: [6.3, 21], xa: [2.1, 21] }));
+  near(some.expectedDelta, 0);
+  // Five matches of which nothing is known: his points count nothing there, neither does what was expected of him.
+  const { perMatch, expectedPerMatch } = scoreFantasyPlayer("fpl", forward, listed("p", 20, { goals: [5, 15], assists: [3, 15], xg: [6, 15], xa: [3, 15] }));
+  near(perMatch, 1 + (5 * 4 + 3 * 3) / 20);
+  near(expectedPerMatch, 1 + (6 * 4 + 3 * 3) / 20);
+  // Goals never known: nothing to set an xG beside.
+  near(scoreFantasyPlayer("fpl", forward, listed("p", 4, { xg: [0.6, 3], xa: [0.3, 3] })).expectedDelta, 0);
 });

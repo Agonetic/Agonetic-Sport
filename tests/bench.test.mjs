@@ -1,7 +1,7 @@
 // « Attaquer ou défendre » (docs/FAILURE_MODES_TOOLS.md, BT-1 to BT-7), written before the code.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ctmcOutcome } from "../dashboard/shared/inplay.js";
+import { CTMC_MAX_DIFF, STOPPAGE_MIX, ctmcOutcome, ctmcReader } from "../dashboard/shared/inplay.js";
 import { bench, nextPlan, PLANS } from "../dashboard/frontend/src/services/bench.js";
 
 const model = { version: "inplay-v3", profile: [0.135, 0.141, 0.156, 0.183, 0.16, 0.165, 0.06], down: 0.545, up: 1.605, ahead: 1, behind: 1 };
@@ -14,6 +14,40 @@ test("BT-1 the usual game all along is the live model", () => {
     for (const minute of [0, 33, 60, 89, 90]) for (const diff of [-2, 0, 1]) {
       const live = ctmcOutcome(1.5, 1.2, minute, Math.max(diff, 0), Math.max(-diff, 0), ...reds, model);
       b.kept("usual", minute, diff).chances.forEach((p, i) => near(p, live[i], 1e-9, `${minute} ${diff}`));
+    }
+  }
+});
+
+test("the six transitions for a minute share its goal profile", () => {
+  let reads = 0;
+  const profile = model.profile.slice();
+  for (const [i, share] of model.profile.entries())
+    Object.defineProperty(profile, i, { get() { reads++; return share; } });
+  const game = make({ model: { ...model, profile } });
+  for (const plan of PLANS) game.kept(plan, 0, 0);
+  assert.ok(reads > 0 && reads <= game.last + 1, `${reads} profile reads for ${game.last + 1} minutes`);
+});
+
+test("BT-1/5 each saved plan matches the live model at its own tempo, including stoppage and score limits", () => {
+  const rates = [1.73, 1.14], reds = [3, 1], tempo = { close: [0.8, 0.6], open: [1.25, 2.2] };
+  const game = make({ rates, reds, tempo, worth: "cup" });
+  for (const plan of PLANS) {
+    const [a, b] = tempo[plan] ?? [1, 1];
+    const read = ctmcReader(rates[0] * a, rates[1] * b, model);
+    for (let minute = 0; minute <= game.last + 1; minute++) {
+      // The live reader already knows the game continued. The bench includes a possible whistle right now.
+      const left = STOPPAGE_MIX.filter(([added]) => minute <= 90 + added);
+      const now = left.find(([added]) => minute === 90 + added);
+      const over = now ? now[1] / left.reduce((t, [, w]) => t + w, 0) : 0;
+      for (let diff = -CTMC_MAX_DIFF - 1; diff <= CTMC_MAX_DIFF + 1; diff++) {
+        const actual = game.kept(plan, minute, diff);
+        const expected = read(minute, Math.max(diff, 0), Math.max(-diff, 0), ...reds, Math.max(0, minute - 90));
+        actual.chances.forEach((p, i) => {
+          const stopped = Number(i === 1 - Math.sign(diff));
+          near(p, over * stopped + (1 - over) * expected[i], 1e-9, `${plan} ${minute} ${diff}`);
+        });
+        assert.equal(actual.value, actual.chances[0] + actual.chances[1] / 2);
+      }
     }
   }
 });
@@ -44,6 +78,36 @@ test("BT-3 a plan that changes nothing is never advised", () => {
   assert.equal(nextPlan(b, 0, -1), null);
   // Conceding far more than one scores is not worth it when level.
   assert.notEqual(make({ tempo: { close: [0.7, 0.7], open: [1.05, 2.5] } }).plan(60, 0), "open");
+});
+
+test("BT-3 a tiny advantage keeps the usual plan, equal improvements prefer closing", () => {
+  const tied = (x) => make({ tempo: { close: [x, x], open: [x, x] } });
+  const small = tied(1 + 1e-8), clear = tied(1.4);
+  assert.ok(small.kept("open", small.last, -1).value > small.kept("usual", small.last, -1).value);
+  assert.equal(small.plan(small.last, -1), "usual");
+  assert.equal(clear.plan(clear.last, -1), "close");
+});
+
+test("clamped reads reuse ordinary chance arrays without sharing a temporary row", () => {
+  const game = make(), first = game.best(0, -CTMC_MAX_DIFF).chances;
+  assert.ok(Array.isArray(first));
+  assert.equal(game.best(-1, -999).chances, first);
+  assert.notEqual(game.best(1, -CTMC_MAX_DIFF).chances, first);
+  assert.notEqual(game.kept("usual", 0, -CTMC_MAX_DIFF).chances, first);
+  const final = game.kept("open", game.last + 1, 0).chances;
+  assert.deepEqual(final, [0, 1, 0]);
+  assert.equal(game.best(999, 0).chances, final);
+});
+
+test("reading a fixed plan backwards uses its original inputs and unedited probabilities", () => {
+  const profile = model.profile.slice(), tempo = { close: [0.7, 0.7], open: [1.4, 1.4] };
+  const game = make({ model: { ...model, profile }, tempo }), control = make();
+  const later = game.kept("open", 72, 0);
+  profile.fill(0);
+  tempo.open.fill(0);
+  later.chances.fill(0);
+  for (const minute of [71, 96, 12, 88, 0])
+    assert.deepEqual(game.kept("open", minute, 0), control.kept("open", minute, 0));
 });
 
 test("BT-4 a draw is worth a third in a league, half in a tie", () => {

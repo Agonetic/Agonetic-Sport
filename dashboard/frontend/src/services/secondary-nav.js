@@ -9,6 +9,8 @@
 export const SECONDARY_NAV_GAP = 8;
 export const DIRECTION_THRESHOLD = 24;
 export const REST_TOLERANCE = 1;
+/** Sent when a tab moves the page to its start (tab-start.js): the reader did not. Here, for every page has this file. */
+export const TAB_START = "vega:tab-start";
 
 export function createSecondaryNavState() {
   return {

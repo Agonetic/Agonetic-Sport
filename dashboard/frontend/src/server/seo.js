@@ -275,7 +275,7 @@ function playerDescription(seo, copy) {
 function clubDescription(seo, copy) {
   const parts = [];
   if (seo.league) parts.push(seo.league);
-  if (seo.played)
+  if (seo.played && seo.points != null)
     parts.push(copy.wdl(seo.wins, seo.draws, seo.losses, seo.points));
   if (seo.played) parts.push(copy.goalsRecord(seo.goalsFor, seo.goalsAgainst));
   if (seo.power != null) {

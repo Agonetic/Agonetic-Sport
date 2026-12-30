@@ -1,18 +1,23 @@
-/** Sent with each jump below, for the header that hides and comes back with the scroll (hooks/useSecondaryNavTakeover.js). */
-export const TAB_START = "vega:tab-start";
+import { TAB_START } from "./secondary-nav.js";
 
 function jump(top) {
   window.scrollBy({ top, behavior: "instant" });
   window.dispatchEvent(new Event(TAB_START));
 }
 
+/** What sticks: the tabs, or the row that holds them with their page's filters (the players', on a computer). */
+const stuckBar = (tabs) => tabs?.closest?.("[data-secondary-nav]") ?? tabs;
+/** A tab without filters can leave that row a line shorter. */
+export const barHeight = (tabs) => stuckBar(tabs)?.offsetHeight || 0;
+
 /**
  * A tab chosen while its bar is stuck to the top of the screen opens at its start, under the bar, not at the height the
- * previous tab was read to. To be called before the new tab is drawn: `bar` is the sticky element, `panelId` its panel.
+ * previous tab was read to. To be called before the new tab is drawn: `tabs` are in the bar, `panelId` is their panel.
  * Returns where the panel now starts on the screen, for `holdStart`, or null when nothing had to move.
  */
-export function showFromStart(bar, panelId) {
-  const panel = document.getElementById(panelId);
+export function showFromStart(tabs, panelId) {
+  const bar = stuckBar(tabs),
+    panel = document.getElementById(panelId);
   if (!bar || !panel) return null;
   const gap = parseFloat(getComputedStyle(bar).marginBottom) || 0;
   const start = bar.getBoundingClientRect().bottom + gap;

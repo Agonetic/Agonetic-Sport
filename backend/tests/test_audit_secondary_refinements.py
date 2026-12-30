@@ -112,17 +112,6 @@ class RoundsRefinementsTest(unittest.TestCase):
 
     def test_ref5_double_gameweek_requires_single_match_minutes_gate(self):
         # Two 30-min sub cameos (sum = 60, max_single = 30) MUST NOT pass TEAM_MINUTES=60!
-        base = [
-            (1, "goalkeeper", 90, 1.0),
-            (2, "centre_back", 90, 1.0), (3, "centre_back", 90, 1.0),
-            (4, "full_back", 90, 1.0), (5, "full_back", 90, 1.0),
-            (6, "defensive_midfielder", 90, 1.0),
-            (7, "central_midfielder", 90, 1.0), (8, "central_midfielder", 90, 1.0),
-            (9, "winger", 90, 1.0), (10, "winger", 90, 1.0),
-            (11, "centre_forward", 90, 0.5),
-        ]
-        # Candidate 99 has total=60 across two 30-min appearances, z=3.5 -> max_minutes=30!
-        # Candidate format supports optional max_minutes (or publish filters before calling team_of_round).
         grades_rows = [
             (101, 1, 10, "goalkeeper", 90, 1.0),
             (101, 2, 10, "centre_back", 90, 1.0), (101, 3, 10, "centre_back", 90, 1.0),

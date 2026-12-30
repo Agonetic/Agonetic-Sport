@@ -414,10 +414,6 @@ class TestPC4DatabaseProviderContractE2E(unittest.TestCase):
                        (2025, %s, 2, 3, true, 75), (2025, %s, 1, 4, true, 11)""",
                     (mid, mid, mid, mid),
                 )
-            # PitchAPI match 100: Mid A has 2 chances_created, 1 dribble, 3 passes_into_final_third;
-            # Mid B & Mid C have NULL (omitted zeros!) for chances_created & dribbles, and passes_into_final_third=NULL;
-            # GK Clean has 0 saves, 0 goals_conceded, goals_prevented=NULL (clean sheet with 0 shots faced) while another GK has goals_prevented=0.2 in edition?
-            # Put goals_prevented=0.5 on player 3? No, test match_zeros directly with refresh_match_zeros + explicit z.goals_prevented=true.
             self.conn.execute(
                 """INSERT INTO core.player_match_stats(
                      season_id, match_id, team_id, player_id, minutes_played, touches,

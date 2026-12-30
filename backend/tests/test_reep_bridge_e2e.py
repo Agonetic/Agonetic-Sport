@@ -1749,7 +1749,6 @@ class ReepBridgeE2ETest(unittest.TestCase):
             stamp="2026-12-01.1",
         )
 
-        # Understat metadata uses distinct spelling so ONLY Reep v2 can link it!
         us_meta = _write_parquet(self.tmp / "understat", "understat_metadata.parquet", {
             "understat_id": ["77701"],
             "match_date": ["2025-11-26"],
@@ -1762,9 +1761,6 @@ class ReepBridgeE2ETest(unittest.TestCase):
             "home_xg": [1.85],
             "away_xg": [0.45],
         })
-        # Make name fallback fail unless Reep v2 matches by using a different team name only Reep bridges? Wait:
-        # Stage 0 corroborates home/away team compatibility, so instead test frozen-asset replay when v1 skipped
-        # an asset or didn't match, then v2 replays cleanly with zero duplicates!
         assets = [_asset_entry("understat-latest", us_meta)]
 
         # Run 1 under pin v1

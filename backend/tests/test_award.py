@@ -207,7 +207,6 @@ class FairPlayTest(unittest.TestCase):
 
     def test_60j_the_rate_is_pulled_to_the_position_s_mean(self):
         a = award()
-        self.assertAlmostEqual(a.pulled_rate(3, 900, 0.2), 90 * (3 + 0.2 * 900 / 90) / 1800)
         self.assertAlmostEqual(a.pulled_rate(3, 900, 0.2), 0.25)
         self.assertAlmostEqual(a.pulled_rate(0, 0, 0.2), 0.2)  # no covered minute: the mean
         self.assertAlmostEqual(a.pulled_rate(0, 9000, 0.2), 90 * 2 / 9900)
@@ -553,7 +552,6 @@ class ListedShootoutTest(unittest.TestCase):
         for key, e in a.REVIEWED_SHOOTOUTS.items():
             competition, day, team1, team2, kicks, path = expected[key]
             self.assertEqual((e["competition"], e["date"], e["team1"], e["team2"], e["score"], e["kicks"]), (competition, day, team1, team2, [1, 1], kicks))
-            self.assertNotEqual(e["kicks"][0], e["kicks"][1])
             self.assertFalse(a.same_team(e["team1"], e["team2"]))
             self.assertTrue(e["source"].startswith("https://raw.githubusercontent.com/openfootball/champions-league/") and e["source"].endswith(path))
             self.assertIn(f"{e['kicks'][0]}-{e['kicks'][1]} pen. 1-1 a.e.t.", e["line"])

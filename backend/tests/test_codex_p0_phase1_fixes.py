@@ -57,8 +57,6 @@ class TestCodexPR406(unittest.TestCase):
 
 class TestCodexPR412(unittest.TestCase):
     def test_cb_412_1_conjugate_component_shrinkage_wired_into_levels_and_read_inputs(self):
-        # Build two centre-forwards with IDENTICAL per-90 finishing_execution (+0.25 goals/npxg) and npxg rate,
-        # but Player 1 has small sample (180 min, 0.8 npxG) while Player 2 has huge sample (3600 min, 24.0 npxG).
         # With conjugate component shrinkage wired in, Player 2 MUST outscore Player 1 in finishing talent
         # even when cell block_sums/block_minutes are identical per-minute or when components carry prior shrinkage.
         def mk_cell(mins):
@@ -169,9 +167,6 @@ class TestCodexPR412(unittest.TestCase):
 
 class TestCodexPR413(unittest.TestCase):
     def test_cb_413_8_returns_current_counts_trailing_dnps_through_today(self):
-        # Player misses 40 days, returns on day 100 (plays 30 min), then club plays 5 more matches (days 103..115) where player is DNP.
-        # Today = day 116 -> club has played 6 matches since return (> MATCHES_BACK=5), so current() MUST return None!
-        # And if club only played 2 more matches (total 3 <= 5), matches_back MUST be 3 and minutes_back = (30 + 0 + 0) / 3 = 10.0!
         base = date(2026, 1, 1)
         from datetime import timedelta
         team_dates = {
@@ -199,8 +194,6 @@ class TestCodexPR413(unittest.TestCase):
         # Player 1 plays 10 matches of 90 min (900 min total):
         # - 5 matches are event-covered (450 min, 2 yellow cards = 2 card points -> raw 0.40/90)
         # - 5 matches are NOT event-covered (450 min, 0 cards visible)
-        # With event-covered denominators, team_points must be computed over covered minutes (450), NOT 900,
-        # and player's card minutes (450) < DISCIPLINE_MINUTES (900) so discipline index must be None!
         def stat_row(player, team, match, mins):
             # player, team, match, mins, 6 shares (touches..), tackles, interceptions, recoveries, fouls, dist, run, sprints
             return (player, team, match, mins, 50, 40, 5, 1, 1, 2, 2, 1, 3, 1, 10000, 1000, 10)
@@ -217,10 +210,6 @@ class TestCodexPR413(unittest.TestCase):
         self.assertAlmostEqual(p1_raw[team_points_idx], 0.4, places=5)
         rows = team_fit.rows_of(raw)
         p1_row = [r for r in rows if r[0] == 1][0]
-        # p1 only has 450 event-covered minutes (< DISCIPLINE_MINUTES=900), so discipline_index (idx -4) must be None
-        # (wait: fouls_p90 is known on 900 min so discipline_index uses fouls ratio if cards_ratio is None — wait:
-        # check cards_p90: when covered_minutes < DISCIPLINE_MINUTES, cards_p90 or cards_ratio must use covered_minutes!)
-        # Specifically, player 1's card rate uses covered minutes 450, NOT 900!
         # team_points = 0.4, role mean = 90 * 4 / 900 = 0.4, p1 shrunk_rate(2, 450, 0.4) = (2 + 4) / ((450+900)/90) = 6/15 = 0.40
         # Whereas with uncovered 900 min bug: team_points = 0.2, role mean = 0.2, shrunk_rate(2, 900, 0.2) = (2+2)/20 = 0.20!
         cards_p90 = p1_row[team_fit.COLUMNS.index("card_points_p90") - 1]

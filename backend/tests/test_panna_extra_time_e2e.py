@@ -83,7 +83,6 @@ class ExtraTimeTest(CupFilesCase):
         mid = self.match("om", score=(1, 1))
         self.sync(fixtures=[self.file_row("om", (1, 1))], events=self.EVENTS, figures=self.FIGURES)
         self.assertEqual(self.scores(mid), self.WON)
-        # The away goal was not at 80 but at 95: 1-0 after 90 minutes, and the match cannot have gone on. Back to the file.
         self.sync(fixtures=[self.file_row("om", (1, 0))], events=[*self.EVENTS[:1], card("om", 88)])
         self.assertEqual(self.scores(mid), self.as_filed(1, 0))
         self.sync(fixtures=[self.file_row("om", (1, 1))], events=self.EVENTS, figures=self.FIGURES)

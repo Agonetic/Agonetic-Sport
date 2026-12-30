@@ -737,7 +737,7 @@ def run_sync(
                     "SELECT status, checkpoint FROM ops.panna_sync_state WHERE release_tag=%s AND asset_name=%s",
                     (tag, name),
                 ).fetchone()
-                if (eff_recent_days is not None and not dry_run)
+                if not dry_run
                 else None
             )
             asset_recent_days = eff_recent_days if (eff_recent_days is not None and prev_row and prev_row[0] == "ok") else None
@@ -890,7 +890,7 @@ def run_sync(
                         ckpt = _NATIVE_SQUADS
                     elif native_reconcile:
                         ckpt = evidence_checkpoint
-                    elif holds and handler in _MATCH_FILES and ckpt == "complete":
+                    elif handler in _MATCH_FILES and ckpt == "complete" and (holds or prev_row and prev_row[1] == _HELD_LINKS):
                         ckpt = _HELD_LINKS
                     _set_state(conn, verified_asset, "ok", rows_processed=r_proc, rows_written=r_writ, checkpoint=ckpt)
                 processed += 1

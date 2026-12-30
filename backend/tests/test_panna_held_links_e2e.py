@@ -376,8 +376,8 @@ class HeldLinksTest(OptaFilesCase):
                     self.assertEqual(self.dated(**files), len(FILES))
 
     def test_a_run_without_a_batch_and_other_windows(self):
-        """PN-209: a run without a batch holds nobody back, so it reads nothing again and marks nothing. The night goes back to
-        22 October, however few days it looks at, and further when it looks further."""
+        """PN-209: a run without a batch holds nobody back, so it reads nothing again, gives no mark and takes none away. The night
+        goes back to 22 October, however few days it looks at, and further when it looks further."""
         facts = self.hurt(FIRST, CLUB, SCORER)
         hurt = self.facts(self.m1)
         self.assertEqual(self.dated(batch=""), len(FILES))
@@ -386,6 +386,10 @@ class HeldLinksTest(OptaFilesCase):
         self.assertEqual(self.dated(days=7), 0)
         self.assert_facts(self.m1, facts)
         self.assertEqual(self.dated(days=7), len(FILES))
+        for minute, days in ((5, 60), (6, None)):
+            files = {"events": [*FILES["events"], ("m2", "goal", minute, 0, H, "h1", None)]}
+            self.assertEqual(self.dated(batch="", days=days, **files), len(FILES) - 1)
+            self.assertEqual(self.dated(**files), len(FILES))
         older = FIRST - timedelta(days=30)
         facts = self.hurt(older, CLUB, SCORER)
         self.dated(days=(TODAY - older).days)

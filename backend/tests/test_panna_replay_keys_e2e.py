@@ -71,6 +71,25 @@ class ReplayKeys(OptaFilesCase):
         self.assertEqual(self.apply_pair(self.plan("shots")), ([(2026, self.mid)], {(2026, self.mid)}))
         self.assertEqual(self.shots(self.mid), before)
 
+    def test_a_joint_replay_keeps_the_shootout_sequence_and_its_kicks(self):
+        from test_panna_shoot_outs_e2e import kicks
+
+        self.sync(shots=kicks("om", "H+ A- H+ A- H+ A-"))
+        expected = {50 + pos: (pos + 1, "penalties") for pos in range(6)}
+        self.assertEqual(self.shots(self.mid), expected)
+        for _ in range(2):
+            self.assertEqual(self.apply_pair(self.plan("shots"))[0], [(2026, self.mid)])
+            self.assertEqual(self.shots(self.mid), expected)
+
+    def test_replays_distinguish_unknown_seconds_from_the_start_of_a_minute(self):
+        self.sync(shots=[("om", 1, 47, None, H, "h1", MISS), ("om", 2, 47, 0, H, "h2", MISS)],
+                  raw=[self.action, ("om", 2, MISS, 1, 47, 2, H, "h2")])
+        self.assertEqual(self.replay("shots", False)["replayed_shots_mids"], {self.mid})
+        with self.subTest(replay="whole"):
+            self.assertEqual(self.shots(self.mid), {1: (1, "first_half"), 2: (2, None)})
+        self.assertEqual(self.apply_pair(self.plan("shots", "actions"))[0], [(2026, self.mid)])
+        self.assertEqual(self.shots(self.mid), {1: (1, "first_half"), 2: (2, None)})
+
     def test_joint_order_never_creates_false_periods_by_omitting_a_second_clock_reset(self):
         self.sync(shots=[("om", 1, 49, 1, H, "h1", MISS), ("om", 2, 47, 2, A, "a1", SAVED),
                          ("om", 3, 46, 1, H, "h2", SAVED)])
@@ -133,6 +152,24 @@ class ReplayKeys(OptaFilesCase):
         before = self.snapshot()
         self.assertEqual(self.apply_pair(dict(plan, pq_ev=[])), ([], set()))
         self.assertEqual(self.snapshot(), before)
+
+    def test_a_partial_nonempty_event_file_cannot_erase_the_other_players_card(self):
+        from test_panna_halves_e2e import events_file
+
+        cards = [("om", "yellow_card", 22, 1, H, "h1", None), ("om", "yellow_card", 68, 3, H, "h2", None)]
+        self.sync(shots=[self.attempt], raw=[self.action], events=cards)
+        plan = self.plan("shots", "actions", "events")
+        self.assertEqual(plan["mode"], "opta_parquet")
+        self.assertEqual(len(plan["pq_ev"]), 2)
+        before = self.snapshot()
+        for incomplete in (plan["pq_ev"][:1], plan["pq_ev"][:1] * 2):
+            with self.subTest(length=len(incomplete)):
+                self.assertEqual(self.apply_pair(dict(plan, pq_ev=incomplete)), ([], set()))
+                self.assertEqual(self.snapshot(), before)
+        events_file(self.files / "opta_events.parquet", cards[:1])
+        with self.subTest(stage="plan"):
+            self.assertEqual(self.plan("shots", "actions", "events")["mode"], "unseparable")
+        self.rejected("events")
 
     def test_joint_replay_must_not_add_an_unkeyed_action_that_blocks_the_next_replay(self):
         self.sync(raw=[self.action])

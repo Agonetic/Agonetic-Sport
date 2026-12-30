@@ -196,6 +196,64 @@ class ReportedShotNames(OptaFilesCase):
         x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='shots'", (mid,))
         self.assertEqual(self.command("--dry-run")["shots"], 0)
 
+    def test_read_only_plan_reads_one_partition_and_does_not_spill(self):
+        mid = self.match("final")
+        x = self.db.execute
+        x("INSERT INTO core.seasons(id,label) VALUES (2027, '2027/2028') ON CONFLICT DO NOTHING")
+        x("SELECT core.ensure_season_partitions(2027)")
+        ed = x("""INSERT INTO core.competition_seasons(competition_id, season_id)
+                  SELECT competition_id, 2027 FROM core.competition_seasons WHERE id=%s RETURNING id""", (self.ed,)).fetchone()[0]
+        other = x("""INSERT INTO core.matches(competition_season_id,season_id,status,home_team_id,away_team_id,home_score,away_score,source)
+                     VALUES (%s,2027,'finished',%s,%s,1,1,'opta') RETURNING id""", (ed, self.team[H], self.team[A])).fetchone()[0]
+        self.key("match", "next", other)
+        rows = [("final", 211, 98, 28, H, None, MISS, "A. McEneff"),
+                ("next", 211, 98, 28, H, None, MISS, "Another Name")]
+        self.sync(shots=[r[:-1] for r in rows])
+        self.file(rows)
+        before = self.snapshot()
+        self.assertEqual(self.command("--dry-run")["shots"], 2)
+        self.assertEqual(before, self.snapshot())
+        from vega.panna.shot_names import MISSING_SQL, SHOTS_SQL
+        self.assertGreaterEqual(self.db.info.server_version, 180000)
+        for sid, match in [(2026, mid), (2027, other)]:
+            for sql, params in [(MISSING_SQL, (sid,)), (SHOTS_SQL, (sid, [match]))]:
+                root = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
+                self.assertEqual(root["Temp Written Blocks"], 0)
+                todo, seen = [root], set()
+                while todo:
+                    node = todo.pop()
+                    todo.extend(node.get("Plans", []))
+                    if node.get("Relation Name", "").startswith("shots_") and node["Actual Loops"]:
+                        seen.add(node["Relation Name"])
+                        self.assertLessEqual(node["Actual Rows"] * node["Actual Loops"], 1)
+                self.assertEqual(seen, {f"shots_s{sid}"})
+
+    def test_late_action_file_cannot_merge_two_goals_on_the_same_clock(self):
+        key, team = "2m27tjy1o1v3xz13y7lt3pmok", "7dzfjinlt32jdfda6jn4marhc"
+        mid = self.match(key, score=(3, 1), match_date=date(2023, 10, 17))
+        self.db.execute("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND entity_id=%s",
+                        (team, self.team[H]))
+        rows = [(key, 2605030401, 44, 0, A, "a1", GOAL, "A. Blair"),
+                (key, 2605055899, 94, 0, team, "h1", GOAL, "K. Murphy"),
+                (key, 2605057159, 94, 0, team, None, GOAL, ""),
+                (key, 2605061147, 124, 0, team, "h2", GOAL, "Z. Joseph")]
+        actions = [(k, event, kind, half, minute, sec, club, who)
+                   for (k, event, minute, sec, club, who, kind, _), half in zip(rows, (1, 2, 3, 4))]
+        self.load(rows, blank_position=True)
+        self.sync(raw=actions)
+        periods = lambda: self.db.execute("""SELECT period::text FROM core.shots WHERE season_id=2026
+                                             AND match_id=%s ORDER BY shot_no""", (mid,)).fetchall()
+        expected = [("first_half",), ("second_half",), ("extra_time",), ("extra_time",)]
+        self.assertEqual(periods(), expected)
+        self.load(rows, blank_position=True)
+        self.assertEqual(periods(), expected)
+        self.assertEqual(self.labels(mid)[2][2], "L. Sinclair")
+        # A conflicting explicit action cannot be papered over by an old match report.
+        self.sync(raw=[(*a[:3], 2, *a[4:]) if a[1] == 2605057159 else a for a in actions])
+        self.load(rows, blank_position=True)
+        self.assertIsNone(self.labels(mid)[2][2])
+        self.assertNotEqual(periods()[2], ("extra_time",))
+
     def test_two_goals_share_94_but_only_the_second_one_was_in_extra_time(self):
         key = "2m27tjy1o1v3xz13y7lt3pmok"
         mid = self.match(key, score=(3, 1), match_date=date(2023, 10, 17))

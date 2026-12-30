@@ -19,6 +19,25 @@ class Evidence(NamedTuple):
     scored: dict = {}
     totals: dict = {}
     goal_counts: dict = {}
+    shot_sides: dict = {}
+
+    def shots_agree(self, home, away, score) -> bool:
+        """Check the non-kick goals on a report that also supplies a shoot-out.
+
+        A kicks-only report supplies no ordinary score. An incomplete list of
+        goals, or one from an earlier result, must not establish a new shoot-out.
+        """
+        if not self.shot_sides:
+            return True
+        left, right = score
+        for (team, own), count in self.shot_sides.items():
+            if team not in (home, away):
+                return False
+            if (team == home) != own:
+                left -= count
+            else:
+                right -= count
+        return left == right == 0
 
     def side_total(self, team, opponent) -> int:
         """The goals of a side by the players' figures."""

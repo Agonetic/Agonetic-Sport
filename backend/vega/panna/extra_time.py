@@ -184,6 +184,11 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             given = before[3] if mid in supplied else None
             if given and before[1] != none and not score:
                 continue  # no new evidence about extra time, retain the supplied score line
+            if (not given and kicks.held and before[3] == none
+                    and not evidence[mid].shots_agree(home, away, score or regular)):
+                # The fixture and its events can be corrected before the shots arrive.
+                # An old shoot-out cannot decide a new result, even on a later repair.
+                continue
             shoot_out = given or kicks.score or none
             # The file's score is the one after 90 minutes, and a match whose shoot-out is deduced says so (PN-195).
             new = (score, regular, score, shoot_out) if score else (regular, regular if kicks.score and not given else none, none, shoot_out)

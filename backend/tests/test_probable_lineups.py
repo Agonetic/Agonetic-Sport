@@ -711,6 +711,159 @@ class RefreshBase(unittest.TestCase):
 
 
 class RefreshTest(RefreshBase):
+    def test_one_to_four_keeps_the_last_appearance_and_never_plays_itself(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            # The match now lists 4, the sheet still lists 1. Player 111 played after his injury.
+            x("UPDATE core.teams SET merged_into=4 WHERE id=1")
+            x("UPDATE core.matches SET home_team_id=4 WHERE id IN (900, 1012)")
+            x("""INSERT INTO core.player_injuries(player_id, kind, label, start_date, source, as_of)
+                 VALUES (111, 'injury', 'Thigh', '2026-11-20', 'transfermarkt', '2026-11-24')""")
+            self.run_step()
+            self.assertEqual(set(self.starters(team=OPP2)), set(BASE))
+            self.assertFalse(self.absent(team=OPP2))
+            self.assertEqual(self.sides()[TARGET, OPP2][4], date(2026, 11, 22))
+            self.assertNotIn(CUP_TIE, {match for match, _ in self.sides()})  # 4 v 1
+
+    def test_two_confirmed_sheets_for_one_club_are_not_two_matches(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("""INSERT INTO core.teams(id, name, merged_into)
+                 VALUES (3001, 'First', 2), (3002, 'Second', 2)""")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3, 2, '2026-11-24T15:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {200 + i: slot for i, slot in enumerate(SLOTS.values())})
+            self.lineup(3001, 3002, SLOTS)
+            self.run_step()
+            self.assertNotIn((TARGET, LORIENT), self.sides())  # ambiguous, still four usable matches
+            x("UPDATE core.matches SET away_team_id=3001 WHERE id=3001")
+            self.run_step()
+            self.assertIn((TARGET, LORIENT), self.sides())
+            self.assertEqual(self.sides()[TARGET, LORIENT][2], 5)
+            self.assertEqual(set(self.starters(team=LORIENT)), set(range(200, 211)))
+
+    def test_merged_history_plans_stay_in_scope(self):
+        p, x = probable(), self.db.execute
+        queries = (p.TARGETS, p.WINDOWS, p.FIVE, p.LAST_APPEARANCES, p.LATEST_CLUBS)
+        plans = {}
+
+        class Read:
+            def execute(_, sql, args=None):
+                if sql in queries:
+                    plans[sql] = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, args).fetchone()[0][0]["Plan"]
+                return x(sql, args)
+
+        def nodes(plan):
+            yield plan
+            for child in plan.get("Plans", ()):
+                yield from nodes(child)
+
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL random_page_cost = 1.1")
+            x("SET LOCAL work_mem = '32MB'")
+            x("SELECT core.ensure_season_partitions(2018)")
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', 1)")
+            x("UPDATE core.matches SET home_team_id=3001 WHERE id=1012")
+            x("ANALYZE core.matches, core.teams, core.lineups, core.lineup_players, core.player_match_stats")
+            p.compute(Read(), NOW)
+            self.assertEqual(set(plans), set(queries))
+            for sql, plan in plans.items():
+                with self.subTest(query=sql[:70]):
+                    self.assertEqual(plan["Temp Written Blocks"], 0)
+                    scans = [n for n in nodes(plan) if n.get("Relation Name", "").startswith(
+                        ("lineups_", "lineup_players_", "player_match_stats_")) and n["Actual Loops"]]
+                    self.assertFalse([n["Relation Name"] for n in scans if n["Relation Name"].endswith("2018")])
+                    # The seed holds fewer than 400 player rows. No scan of all players per match.
+                    self.assertLess(sum((n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"]
+                                        for n in scans), 1500, [(n["Relation Name"], n["Actual Loops"]) for n in scans])
+
+    def test_last_club_after_a_merge_is_not_a_transfer(self):
+        # Only a later, incomplete sheet changes. The first club must keep its player when
+        # the two records are joined, even on a refresh that can reuse all ten elevens.
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name) VALUES (3001, 'Former club record')")
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3001, 3, '2026-11-24T15:00Z', '2026-11-24'),
+                        (3002, 32, 2026, 'opta', 'finished', 7, 9, '2026-11-24T19:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {111: SLOTS[111]})
+            self.lineup(3002, FRANCE, {110: SLOTS[110]})
+            self.run_step()
+            self.assertNotIn(111, self.starters())  # different clubs
+            self.assertIn(110, self.starters())     # national team
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (PSG,))
+            self.run_step()
+            self.assertEqual(set(self.starters()), set(BASE))
+            # The next sheet at a genuinely different club still takes him out.
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (MONACO,))
+            self.run_step()
+            self.assertNotIn(111, self.starters())
+            self.assertIn(110, self.starters())
+            # A national team's superseded record can have unknown status.
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (FRANCE,))
+            self.run_step()
+            self.assertIn(111, self.starters())
+
+    def test_a_merged_record_supplies_the_fifth_eleven_but_only_once(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Lorient alias', %s)", (LORIENT,))
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status, home_team_id, away_team_id, kickoff_at, match_date)
+                 VALUES (3001, 30, 2026, 'opta', 'finished', 3, 3001, '2026-11-24T15:00Z', '2026-11-24')""")
+            self.lineup(3001, 3001, {200 + i: slot for i, slot in enumerate(SLOTS.values())})
+            self.run_step()
+            self.assertIn((TARGET, LORIENT), self.sides())
+            self.assertEqual(self.sides()[TARGET, LORIENT][2:5], [5, date(2026, 10, 4), date(2026, 11, 24)])
+            self.assertEqual(set(self.starters(team=LORIENT)), set(range(200, 211)))
+            # The next match can still refer to the former club. Keep its actual key in the published rows.
+            x("UPDATE core.matches SET away_team_id=3001 WHERE id=%s", (TARGET,))
+            self.run_step()
+            self.assertEqual(set(self.starters(team=3001)), set(range(200, 211)))
+            self.assertNotIn((TARGET, LORIENT), self.sides())
+            x("UPDATE core.teams SET merged_into=%s WHERE id=3001", (FRANCE,))
+            self.run_step()
+            self.assertNotIn(TARGET, {match for match, _ in self.sides()})
+
+    def test_a_league_found_only_under_the_old_club_record(self):
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', 1)")
+            x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id)
+                 VALUES ('competition', 'pitchapi', 'l_3FJFUl', %s)""", (L1,))
+            x("UPDATE core.matches SET home_team_id=3001 WHERE home_team_id=1 AND competition_season_id=%s", (L1,))
+            targets = {t.match_id: t for t, _, _ in probable().compute(self.db, NOW)}
+            self.assertEqual(set(targets), {CUP_TIE, TARGET})
+            self.assertTrue(targets[CUP_TIE].five)
+            self.assertEqual(targets[TARGET].team_id, 3001)
+
+    def test_the_same_eleven_is_published_whichever_club_record_was_moved_first(self):
+        x = self.db.execute
+        self.addCleanup(probable().reset_refresh_cache)
+        with self.db.transaction(force_rollback=True):
+            self.run_step()
+            tables = ("match_probable_lineups", "match_probable_lineup_players")
+            for table in tables:
+                x(f"CREATE TEMP TABLE before_{table} ON COMMIT DROP AS TABLE agg.{table}")
+            x("INSERT INTO core.teams(id, name, merged_into) VALUES (3001, 'Former PSG', %s)", (PSG,))
+            for match_club, sheet_club in ((3001, PSG), (3001, 3001), (PSG, 3001)):
+                with self.subTest(match=match_club, sheet=sheet_club):
+                    x("UPDATE core.matches SET home_team_id=%s WHERE id=1012", (match_club,))
+                    for table in ("lineups", "lineup_players", "player_match_stats"):
+                        x(f"UPDATE core.{table} SET team_id=%s WHERE season_id=2026 AND match_id=1012", (sheet_club,))
+                    self.run_step()
+                    for table in tables:
+                        self.assertEqual(x(f"""(TABLE before_{table} EXCEPT ALL TABLE agg.{table})
+                            UNION ALL (TABLE agg.{table} EXCEPT ALL TABLE before_{table})""").fetchall(), [], table)
+            def versions():
+                return [x(f"SELECT xmin::text, ctid FROM agg.{table} ORDER BY ctid").fetchall() for table in tables]
+            version = versions()
+            self.assertTrue(self.run_step()["skipped"])
+            self.assertEqual(versions(), version)
+
     def test_uncoded_opta_starters_keep_the_catalogue_position_for_the_formation(self):
         from vega.panna.catalog import opta_position_id
 

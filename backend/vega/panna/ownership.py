@@ -11505,10 +11505,12 @@ def _replay_opta_match_facts_from_parquets(
                                         conn, "shots",
                                         ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute", "second",
                                          "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "reported_player_name", "reviewed_scorer"],
+                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal",
+                                         "reported_player_name", "reviewed_scorer", "reported_player_key"],
                                         [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:20],
                                           *taker_label(sr[20], report, sr[4], sr[2], sr[6], sr[5], per_sh,
-                                                       sr[15], sr[19], sr[8], sr[9], action=goal_action(kept_sh.raw_shots.get(mid_i), sr[4])))
+                                                       sr[15], sr[19], sr[8], sr[9], action=goal_action(kept_sh.raw_shots.get(mid_i), sr[4])),
+                                          sr[20][1] if sr[20] else None)
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
                                         rejects_joined_shot=kept_sh.rejects_joined_shot,
                                         labels_only=labels_only, preserve_missing_names=missing_names,

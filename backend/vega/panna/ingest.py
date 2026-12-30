@@ -191,6 +191,7 @@ def _copy_missing_names(conn, sid, mids, names):
         FROM prior t WHERE s.season_id = %(sid)s AND t.uses = 1
           AND t.match_id = s.match_id AND t.provider_shot_key = s.provider_shot_key AND s.player_id IS NULL
           AND t.reported_player_name IS NOT NULL AND t.reviewed_scorer IS NULL
+          AND t.reported_player_key IS NOT DISTINCT FROM s.reported_player_key
           AND (s.match_id,s.provider_shot_key) IN (
             SELECT match_id, provider_shot_key FROM {s} WHERE season_id = %(sid)s AND provider_shot_key IS NOT NULL
             GROUP BY match_id, provider_shot_key HAVING count(*) = 1)
@@ -211,10 +212,12 @@ def _replace_shot_labels(conn, sid, mids, names):
     if not only:
         return set(), 0
     count = conn.execute(sql.SQL("""
-        UPDATE {t} t SET reported_player_name = s.reported_player_name, reviewed_scorer = s.reviewed_scorer, updated_at = now()
+        UPDATE {t} t SET reported_player_name = s.reported_player_name, reviewed_scorer = s.reviewed_scorer,
+                         reported_player_key = s.reported_player_key, updated_at = now()
         FROM {s} s WHERE s.season_id = %(sid)s AND t.season_id = %(sid)s AND t.match_id = s.match_id
           AND t.shot_no = s.shot_no AND t.match_id = ANY(%(mids)s)
-          AND (t.reported_player_name,t.reviewed_scorer) IS DISTINCT FROM (s.reported_player_name,s.reviewed_scorer)
+          AND (t.reported_player_name,t.reviewed_scorer,t.reported_player_key)
+              IS DISTINCT FROM (s.reported_player_name,s.reviewed_scorer,s.reported_player_key)
     """).format(**names), {"sid": sid, "mids": only}).rowcount
     return set(only), count
 
@@ -236,7 +239,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))
     if labels_only is not None:
         assert target_table == "shots"
-        facts = [c for c in compared if c not in ("reported_player_name", "reviewed_scorer")]
+        facts = [c for c in compared if c not in ("reported_player_name", "reviewed_scorer", "reported_player_key")]
         names.update(old_facts=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts),
                      new_facts=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts))
         if preserve_missing_names:
@@ -1965,6 +1968,24 @@ def _keep_shot_credits(mid, shots, credits, held):
     return restored
 
 
+def _complete_partial_shots(conn, rows, touched):
+    """Without the names column, also require every previous attempt before replacing a whole match."""
+    incoming, by_season = defaultdict(Counter), defaultdict(set)
+    for sid, mid, _no, _team, key, *_ in rows:
+        incoming[mid][key] += 1
+        by_season[sid].add(mid)
+    held = set()
+    for sid, mids in by_season.items():
+        for mid, key in conn.execute(
+            """SELECT match_id,provider_shot_key FROM core.shots
+               WHERE season_id=%s AND match_id=ANY(%s)""", (sid, sorted(mids))):
+            incoming[mid][key] -= 1
+            if not key or incoming[mid][key] < 0:
+                held.add((mid, sid))
+    touched.difference_update(held)
+    return [r for r in rows if (r[1], r[0]) not in held] if held else rows
+
+
 def load_shot_events(
     conn,
     path: Path,
@@ -2094,19 +2115,23 @@ def load_shot_events(
                     label = taker_label(s[19], kept.reviewed.get(vmid), s[2], s[3], s[5], s[1], period,
                                         s[14], s[18], s[7], s[8], action=goal_action(kept.raw_shots.get(vmid), s[2]),
                                         unique=keys is None or keys[s[2]] == 1)
-                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], *label))
+                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], *label,
+                                 s[19][1] if s[19] else None))
+            if "player_name" not in pf.schema_arrow.names:
+                rows = _complete_partial_shots(conn, rows, touched)
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
             # Names and report provenance are presentation metadata, not new statistical evidence.
-            stat_observations.record_opta(conn, "shots", ((r[1], r[:-2]) for r in rows))
+            stat_observations.record_opta(conn, "shots", ((r[1], r[:-3]) for r in rows))
             marked = _mark_family_opta(conn, touched, ("shots",))
             labels_only = set()
             cnt, changed = _replace_matches(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second", "reported_player_name", "reviewed_scorer"],
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second",
+                 "reported_player_name", "reviewed_scorer", "reported_player_key"],
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
                 labels_only=labels_only, preserve_missing_names="player_name" not in pf.schema_arrow.names,
             )

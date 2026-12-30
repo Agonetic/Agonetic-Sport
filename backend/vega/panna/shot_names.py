@@ -22,7 +22,7 @@ from .shot_evidence import goal_action, reviewed_goal_keys, taker_label
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s
                  AND player_id IS NULL AND reported_player_name IS NULL AND provider_shot_key IS NOT NULL"""
 SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, second, period::text,
-                      outcome::text, x, y, is_blocked, is_own_goal, reported_player_name
+                      outcome::text, x, y, is_blocked, is_own_goal, reported_player_name, reported_player_key
                FROM core.shots WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, shot_no"""
 
 
@@ -43,6 +43,7 @@ class Candidate(NamedTuple):
     own: bool
     fixture: tuple
     action: tuple | None
+    actor: str | None
 
 
 @contextmanager
@@ -91,14 +92,14 @@ def _read(conn, scope, *, lock=False):
             counts = Counter((mid, key) for mid, _, key, *_ in rows)
             targets = sorted({mid for mid, _, key, *_ in rows if key in reviewed_goal_keys()})
             evidence = _stored_actions(conn, sid, targets, reviewed_goal_keys(), lock=lock) if targets else {}
-            for mid, number, key, team, player, minute, second, period, outcome, x, y, blocked, own, name in rows:
+            for mid, number, key, team, player, minute, second, period, outcome, x, y, blocked, own, name, actor in rows:
                 fixture = owners[mid]
                 if (not fixture or player is not None or name is not None or not _opta_shot_key(key)
                         or counts[mid, key] != 1 or None in (team, minute, period, outcome)
                         or team not in fixture[1:3]):
                     continue
                 yield Candidate(sid, mid, fixture[0], number, key, team, minute, second, period,
-                                outcome, x, y, blocked, own, fixture, goal_action(evidence.get((sid, mid)), key))
+                                outcome, x, y, blocked, own, fixture, goal_action(evidence.get((sid, mid)), key), actor)
 
 
 def _same_position(a, b):
@@ -120,6 +121,7 @@ def _plan(conn, candidates, source, *, lock=False):
         _, sec, _, club, _, minute, taker, x, y, _, _, _, _, _, outcome, _, _, blocked, own, label = raw
         if ((club, s.team) not in current or team_map.get(club) != s.team or s.minute != minute
                 or s.second is not None and s.second != sec or s.outcome != outcome
+                or s.actor is not None and s.actor != taker
                 or s.blocked != blocked or s.own != own or not _same_position(s.x, x) or not _same_position(s.y, y)):
             continue
         name, reviewed = taker_label((club, taker, label), s.fixture, s.key, s.team, minute, sec, s.period,
@@ -139,11 +141,13 @@ def _apply(conn, planned, source):
         return "changed"
     batches = defaultdict(list)
     for s, name, reviewed in planned:
-        batches[s.season].append((s.match, s.number, name, reviewed))
+        batches[s.season].append((s.match, s.number, name, reviewed, source[s.owner, s.key][6]))
     for sid, rows in batches.items():
         updated = conn.execute(
-            """UPDATE core.shots s SET reported_player_name = n.name, reviewed_scorer = n.reviewed, updated_at = now()
-               FROM unnest(%s::integer[], %s::smallint[], %s::text[], %s::boolean[]) AS n(mid, no, name, reviewed)
+            """UPDATE core.shots s SET reported_player_name = n.name, reviewed_scorer = n.reviewed,
+                      reported_player_key = n.actor, updated_at = now()
+               FROM unnest(%s::integer[], %s::smallint[], %s::text[], %s::boolean[], %s::text[])
+                    AS n(mid, no, name, reviewed, actor)
                WHERE s.season_id = %s AND s.match_id = n.mid AND s.shot_no = n.no
                  AND s.player_id IS NULL AND s.reported_player_name IS NULL""",
             (*map(list, zip(*rows)), sid))

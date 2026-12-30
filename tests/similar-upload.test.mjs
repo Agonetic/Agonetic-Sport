@@ -476,14 +476,26 @@ test("an incomplete comparison cannot give one player the next player's metrics"
     [["one", 99.2, [7]], ["two", 85, [5]]]);
   const tooWide = Buffer.from(intact.keys, "base64");
   tooWide[0] = 17;
-  for (const change of [
+  const wrongKey = Buffer.from(intact.keys, "base64");
+  wrongKey[1] = keys.length;
+  const corrupt = [
     { scores: [992000] },
     { ids: ["one"] },
     { keys: intact.keys.slice(4) },
     { keys: tooWide.toString("base64") },
-  ]) {
+    { scores: [-50000, 850000] },
+    { scores: [992000, 1000001] },
+    { scores: [992000.25, 850000] },
+    { ids: [null, "two"] },
+    { ids: "ab" },
+    { keys: wrongKey.toString("base64") },
+  ];
+  const accepted = [];
+  for (const change of corrupt) {
     all = { ...intact, ...change };
-    await assert.rejects(askAnalysis(kind, percentiles));
+    const response = await askAnalysis(kind, percentiles).catch(() => null);
+    if (response) accepted.push(change);
   }
-  assert.equal(calls.mock.callCount(), 5, "a malformed answer never authorizes a retry");
+  assert.deepEqual(accepted, []);
+  assert.equal(calls.mock.callCount(), 1 + corrupt.length, "a malformed answer never authorizes a retry");
 });

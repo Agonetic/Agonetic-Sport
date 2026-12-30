@@ -130,6 +130,16 @@ class ReplacedTies(Base):
         wrong = self.match(ed, teams[0], teams[2], day, "canceled", by="opta")
         return ed, teams, day, wrong, played
 
+    def test_an_international_qualifier_is_not_a_replaced_domestic_draw(self):
+        from vega.panna.replaced_ties import replaced, settle_replaced_ties
+        ed, teams, day, wrong, played = self.draw()
+        self.x("UPDATE core.provider_ids SET provider_key='Asian_Cup_Qualifiers' WHERE provider_key='Slovenian_Cup'")
+        tie = dict(fx={"competition": "Asian_Cup_Qualifiers"}, ed_id=ed, mday=day, htid=teams[0], hs_ht=None, as_ht=None)
+        self.assertFalse(replaced([dict(tie, opta_mid="c", atid=teams[2], hs=None, as_=None, status="canceled"),
+                                   dict(tie, opta_mid="p", atid=teams[1], hs=1, as_=0, status="finished")]))
+        self.assertEqual(settle_replaced_ties(self.db)["removed"], 0)
+        self.assertEqual(self.ids(ed), {wrong, played})
+
     def test_only_real_replacements_can_retire_empty_ties(self):
         from vega.panna.replaced_ties import settle_replaced_ties
         ed, teams, day, wrong, played = self.draw()

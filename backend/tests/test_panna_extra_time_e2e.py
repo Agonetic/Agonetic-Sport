@@ -9,6 +9,7 @@ import contextlib
 from datetime import timedelta
 import io
 import json
+from unittest.mock import patch
 
 from test_panna_halves_e2e import A, CARD, DSN, GOAL, H, MISS, TODAY, OptaFilesCase, figures_file
 
@@ -47,6 +48,168 @@ class CupFilesCase(OptaFilesCase):
         return score, (None, None), (None, None)
 
 
+class ReconciledResults(CupFilesCase):
+    def fixture(self, key, *, score=(2, 1), status="Played", days=10, home=H, away=A):
+        return dict(match_id=key, competition="Coupe_de_France", season_id=2026, season_raw="2026/2027",
+                    match_date=TODAY - timedelta(days=days), match_status=status,
+                    home_team_id=home, away_team_id=away, home_team=home, away_team=away,
+                    home_score=score[0], away_score=score[1], home_score_ht=None, away_score_ht=None, attendance=None)
+
+    def reconcile(self, *fixtures):
+        from vega.panna.reconcile import reconcile_matches
+        cup, = self.db.execute("SELECT competition_id FROM core.competition_seasons WHERE id=%s", (self.ed,)).fetchone()
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_collect")
+            return reconcile_matches(self.db, fixtures, {"Coupe_de_France": cup}, self.team, {2026})
+
+    def pitch_game(self, key, **values):
+        mid = self.match(key, source="pitchapi", **values)
+        self.db.execute("UPDATE core.provider_ids SET provider='pitchapi' WHERE entity_type='match' AND entity_id=%s", (mid,))
+        return mid
+
+    def test_a_retired_key_cannot_supply_a_new_summary(self):
+        from vega.store import connect_local
+        mid = self.match("old", score=(None, None), status="not_started")
+        before = self.state(mid)
+
+        def promote(*_):
+            with connect_local(DSN) as other, other.transaction():
+                other.execute("SET LOCAL lock_timeout='2s'")
+                other.execute("UPDATE core.provider_ids SET is_current=false WHERE entity_type='match' AND provider_key='old'")
+                other.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','opta','new',%s)",
+                              (mid,))
+
+        with patch("vega.panna.native_identity.native_holds", side_effect=promote):
+            self.reconcile(self.fixture("old"))
+        self.assertEqual(self.db.execute("SELECT provider_key FROM core.provider_ids WHERE entity_type='match' AND is_current").fetchall(),
+                         [("new",)])
+        self.assertEqual(self.scores(mid), self.as_filed(None, None))
+        self.assertEqual(self.state(mid), before)
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.family_provenance WHERE match_id=%s", (mid,)).fetchall())
+        self.reconcile(self.fixture("new"))
+        self.assertEqual(self.scores(mid), self.as_filed(2, 1))
+
+    def test_cross_competition_candidate_loses_its_only_score_evidence(self):
+        from vega.store import connect_local
+        mid = self.pitch_game("original", competition_season_id=self.league, score=(2, 1))
+
+        def correct(*_):
+            with connect_local(DSN) as other, other.transaction():
+                other.execute("SET LOCAL lock_timeout='2s'")
+                other.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{self.league}",))
+                other.execute("UPDATE core.matches SET home_score=3,away_score=0 WHERE id=%s", (mid,))
+
+        with patch("vega.panna.native_identity.native_holds", side_effect=correct):
+            links, _ = self.reconcile(self.fixture("new"))
+        self.assertEqual(self.scores(mid), self.as_filed(3, 0))
+        self.assertNotIn("new", links)
+        self.assertFalse(self.db.execute("SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='opta'").fetchall())
+        links, _ = self.reconcile(self.fixture("new", score=(3, 0)))
+        self.assertEqual(links["new"][0], mid)
+
+    def test_disputed_target_cannot_take_a_new_key(self):
+        mid = self.pitch_game("held", score=(None, None), status="not_started")
+        self.db.execute("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,candidate_entity_ids,reason)
+                           VALUES('match','pitchapi','held','disputed',%s,'duplicate')""", ([mid],))
+        with self.db.transaction():
+            self.db.execute("SET LOCAL vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+            links, stats = self.reconcile(self.fixture("new"))
+        self.assertNotIn("new", links)
+        self.assertEqual((stats["quarantined_match"], stats["created"]), (1, 0))
+        self.assertEqual(self.scores(mid), self.as_filed(None, None))
+
+    def test_the_next_pass_cannot_take_an_ambiguous_closest_match(self):
+        closest = self.pitch_game("first", score=(2, 1))
+        self.pitch_game("second", days=12, status="not_started", score=(None, None))
+        rows = [self.fixture("exact"), self.fixture("later", days=9)]
+        for order in (rows, rows[::-1]):
+            links, stats = self.reconcile(*order)
+            self.assertFalse(links)
+            self.assertEqual((stats["quarantined_match"], stats["created"]), (2, 0))
+            self.assertEqual(self.db.execute("SELECT match_date FROM core.matches WHERE id=%s", (closest,)).fetchone(),
+                             (TODAY - timedelta(days=10),))
+
+    def test_a_lost_claim_does_not_create_a_twin_on_retry(self):
+        from vega.store import connect_local
+        mid = self.pitch_game("target", score=(2, 1))
+
+        def claim(*_):
+            with connect_local(DSN) as other:
+                other.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES('match','opta','winner',%s)",
+                              (mid,))
+
+        with patch("vega.panna.native_identity.native_holds", side_effect=claim):
+            first, stats = self.reconcile(self.fixture("lost"))
+        self.assertNotIn("lost", first)
+        self.assertEqual(stats["quarantined_match"], 1)
+        with self.db.transaction():
+            self.db.execute("SET LOCAL vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+            retry, native = self.reconcile(self.fixture("lost"))
+        self.assertNotIn("lost", retry)
+        self.assertEqual((native["created"], native["quarantined_match"]), (0, 1))
+        retry, again = self.reconcile(self.fixture("lost"), self.fixture("return", days=40, home=A, away=H))
+        self.assertNotIn("lost", retry)
+        self.assertEqual((stats["matched_existing"], again["created"], again["quarantined_match"]), (0, 1, 1))
+        self.assertEqual(set(retry), {"winner", "return"})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone(), (2,))
+
+    def test_a_partial_award_cannot_mix_scores_from_two_decisions(self):
+        mid = self.match("played", score=(2, 1), home_score_90=1, away_score_90=1, home_score_et=2, away_score_et=1)
+        before = self.state(mid)
+        self.reconcile(self.fixture("played", status="Awarded", score=(None, 3)))
+        self.assertEqual(self.scores(mid), ((2, 1), (1, 1), (2, 1)))
+        self.assertEqual(self.state(mid), before)
+        award = self.fixture("played", status="Awarded", score=(0, 3))
+        self.reconcile(award)
+        self.assertEqual(self.scores(mid), self.as_filed(0, 3))
+        after = self.state(mid)
+        self.reconcile(award)
+        self.assertEqual(self.state(mid), after)
+
+    def test_an_award_survives_an_older_fixture(self):
+        mid = self.match("played", score=(1, 1))
+        self.reconcile(self.fixture("played", status="Awarded", score=(0, 3)))
+        before = self.state(mid)
+        self.reconcile(self.fixture("played", status="Fixture", score=(None, None), days=11))
+        self.assertEqual(self.db.execute("SELECT status, home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("awarded", 0, 3))
+        self.assertEqual(self.state(mid), before)
+
+    def test_dual_source_correction_drops_obsolete_kicks_and_periods(self):
+        for days, status, result in [(10, "Awarded", (0, 3)), (11, "Played", (0, 0))]:
+            with self.subTest(status=status):
+                mid = self.match(status, days=days, score=(2, 2), home_score_90=1, away_score_90=1, home_score_et=2,
+                                 away_score_et=2, home_penalty_score=5, away_penalty_score=4)
+                self.key("match", "pitch-" + status, mid, "pitchapi")
+                self.reconcile(self.fixture(status, days=days, score=(1, 1)))
+                self.assertEqual(self.scores(mid), ((2, 2), (1, 1), (2, 2)))
+                self.reconcile(self.fixture(status, days=days, score=result, status=status))
+                self.assertEqual(self.scores(mid), self.as_filed(*result))
+                self.assertEqual(self.db.execute("SELECT home_penalty_score, away_penalty_score FROM core.matches WHERE id=%s",
+                                                 (mid,)).fetchone(), (None, None))
+
+    def test_changed_sides_are_not_a_reversal(self):
+        mid = self.match("different", score=(None, None), status="not_started")
+        reverse = self.match("reverse", days=12, score=(None, None), status="not_started")
+        for club in ("East", "West"):
+            self.team[club] = self.db.execute("INSERT INTO core.teams(name) VALUES(%s) RETURNING id", (club,)).fetchone()[0]
+        _, stats = self.reconcile(self.fixture("different", home="East", away="West"),
+                                  self.fixture("reverse", home=A, away=H, days=12))
+        self.assertEqual(self.scores(reverse), self.as_filed(1, 2))
+        self.assertEqual(self.scores(mid), self.as_filed(None, None))
+        self.assertEqual(stats["quarantined_match"], 1)
+
+    def test_discarded_draw_cannot_cancel_a_win_on_another_day(self):
+        mid = self.pitch_game("previous", score=(2, 1))
+        self.team["East"] = self.db.execute("INSERT INTO core.teams(name) VALUES('East') RETURNING id").fetchone()[0]
+        for _ in range(2):
+            links, _ = self.reconcile(self.fixture("draw", days=11, status="Canceled", score=(None, None)),
+                                      self.fixture("played", days=11, away="East"))
+            self.assertNotIn("draw", links)
+            self.assertEqual(self.db.execute("SELECT status, match_date FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                             ("finished", TODAY - timedelta(days=10)))
+
+
 class ExtraTimeTest(CupFilesCase):
     # 1-1 after 90 minutes, 2-1 after extra time.
     EVENTS = [goal("om", 20, H, "h1"), goal("om", 80, A, "a1"), goal("om", 105, H, "h2"), card("om", 118)]
@@ -77,6 +240,16 @@ class ExtraTimeTest(CupFilesCase):
             with self.subTest(files=list(replay)):
                 self.sync(**replay)
                 self.assertEqual((self.scores(mid), self.events(mid), self.state(mid)[2]), held)
+
+    def test_old_fixtures_do_not_erase_the_settled_draw_at_ninety(self):
+        mid = self.match("om", score=(1, 1))
+        self.sync(fixtures=[self.file_row("om", (1, 1))], events=self.EVENTS, figures=self.FIGURES)
+        self.assertEqual(self.scores(mid), self.WON)
+        before = self.state(mid)
+        for status in ("Fixture", "In play"):
+            self.sync(fixtures=[(*self.file_row("om", (None, None)), status)])
+            self.assertEqual(self.scores(mid), self.WON)
+            self.assertEqual(self.state(mid), before)
 
     def test_a_correction_of_the_source_is_followed(self):
         """PN-153: the file's score changes; then the goal of extra time disappears."""

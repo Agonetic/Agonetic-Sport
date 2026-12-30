@@ -349,6 +349,8 @@ _WOMENS_COMP_RE = re.compile(
 def _is_domestic_cup_comp(comp: str) -> bool:
     if not comp or comp in _CONTINENTAL_INTL_EXACT or comp.startswith(_CONTINENTAL_INTL_PREFIXES):
         return False
+    if comp in COMPETITIONS and COMPETITIONS[comp][5]:
+        return False
     return bool(_DOMESTIC_CUP_RE.search(comp))
 
 
@@ -2175,6 +2177,7 @@ def reconcile_matches(
 ) -> tuple[dict[str, tuple[int, int]], dict]:
     """Reconcile eligible Opta fixtures into core.matches using shared slot locks, tiered windows, and Tier 5 regularity sweep (PN-43/PN-48/PN-49)."""
     from .native_identity import native_holds
+    from .replaced_ties import replaced
 
     # Preload merged team redirects (PN-43)
     team_merged = dict(
@@ -2301,6 +2304,11 @@ def reconcile_matches(
         if opta_mid in seen_opta_mids:
             continue
         seen_opta_mids.add(opta_mid)
+        status = _map_status(fx["match_status"])
+        if status == "awarded" and None in (fx["home_score"], fx["away_score"]):
+            # A decision must arrive as a pair. The score on the pitch cannot supply the missing side.
+            stats["quarantined_match"] += 1
+            continue
         sid = fx["season_id"]
         comp_id = comp_map.get(fx["competition"])
         if comp_id in sprints:
@@ -2342,7 +2350,7 @@ def reconcile_matches(
             "ed_id": ed_id,
             "htid": htid,
             "atid": atid,
-            "status": _map_status(fx["match_status"]),
+            "status": status,
             "mday": fx["match_date"],
             "hs": fx["home_score"],
             "as_": fx["away_score"],
@@ -2352,6 +2360,11 @@ def reconcile_matches(
             "vid": _resolve_venue(conn, fx.get("venue_id"), fx.get("venue_name"), fx.get("venue_latitude"), fx.get("venue_longitude"), venue_cache),
             "rid": _resolve_referee(conn, fx.get("referee_id"), fx.get("referee_name"), ref_cache),
         })
+
+    # A discarded draw is not a candidate for another day's match, even if the clubs agree.
+    never_played = replaced(prepared)
+    if never_played:
+        prepared = [item for item in prepared if item["opta_mid"] not in never_played]
 
     # PN-48 + R2-P1-2: Acquire bounded, sorted EDITION-level advisory locks covering BOTH incoming editions AND
     # existing editions of already-linked Opta match keys (so cross-edition updates cannot race PitchAPI finishing!).
@@ -2453,7 +2466,7 @@ def reconcile_matches(
             )
 
     new_links: list[tuple[str, int]] = []
-    updates: list[tuple] = []
+    updates: dict[int, tuple] = {}
     inserts: list[tuple] = []
     insert_opta_keys: list[tuple[str, int, int, int, int, date | None, int | None, int | None, str]] = []
     bound_opta_collision_cands: list[tuple[str, int, int, int, int, date, int | None, int | None, str]] = []
@@ -2500,38 +2513,26 @@ def reconcile_matches(
 
         for vmid, ops in by_vega.items():
             ops.sort(key=lambda x: (x[0], x[1]))
-            if len(ops) == 1:
-                _dd, opta_mid, esid = ops[0]
-                if opta_mid in left_ambiguous:
-                    continue
+            distance, opta_mid, esid = ops[0]
+            if opta_mid not in left_ambiguous and (len(ops) == 1 or distance < ops[1][0]):
                 new_links.append((opta_mid, vmid))
                 linked[opta_mid] = (vmid, esid)
                 opta_linked_mids.add(vmid)
                 linked_vmids.add(vmid)
                 stats["matched_existing"] += 1
-            else:
-                if ops[0][0] < ops[1][0]:
-                    _dd, opta_mid, esid = ops[0]
-                    if opta_mid in left_ambiguous:
-                        continue
-                    new_links.append((opta_mid, vmid))
-                    linked[opta_mid] = (vmid, esid)
-                    opta_linked_mids.add(vmid)
-                    linked_vmids.add(vmid)
-                    stats["matched_existing"] += 1
-                else:
-                    # Equidistant collision targeting the same PitchAPI match -> quarantine ALL tied Opta fixtures!
-                    for _dd, opta_mid, _esid in ops:
-                        if opta_mid in quarantined_opta_mids:
-                            continue
-                        it = prepared_by_key[opta_mid]
-                        fx = it["fx"]
-                        record_review(
-                            conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
-                            [vmid], "AMBIGUOUS_MATCH_CANDIDATES", context=f"date={it['mday']};tie_target={vmid}"
-                        )
-                        stats["quarantined_match"] += 1
-                        quarantined_opta_mids.add(opta_mid)
+                continue
+            # A tie or a disputed nearest candidate still blocks the farther claimants in later passes.
+            for _dd, opta_mid, _esid in ops:
+                if opta_mid in quarantined_opta_mids:
+                    continue
+                it = prepared_by_key[opta_mid]
+                fx = it["fx"]
+                record_review(
+                    conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
+                    [vmid], "AMBIGUOUS_MATCH_CANDIDATES", context=f"date={it['mday']};tie_target={vmid}"
+                )
+                stats["quarantined_match"] += 1
+                quarantined_opta_mids.add(opta_mid)
         return linked_vmids
 
     # Pass 1 (Global Tier 1: ±2d same edition, or ±1d cross-edition with exact scores/same day) — two-directional!
@@ -2769,17 +2770,60 @@ def reconcile_matches(
                 tier5_linked_mids.add(vega_mid)
                 stats["matched_existing"] += 1
 
+    def locked_rows(mids):
+        """The summary used to decide a link or change, under the same row lock as the write."""
+        if not mids:
+            return {}
+        return {
+            mid: (*row[:12], _canon_team(row[12]), _canon_team(row[13]), *row[14:])
+            for mid, *row in conn.execute(
+                """SELECT id, status::text, match_date, home_score, away_score, home_score_ht, away_score_ht,
+                          venue_id, referee_id, attendance, source::text, competition_season_id, season_id,
+                          home_team_id, away_team_id,
+                          round_id, home_score_90, away_score_90, home_score_et, away_score_et,
+                          home_penalty_score, away_penalty_score
+                   FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE""",
+                (sorted(mids),),
+            )
+        }
+
     native = native_holds(conn, "match")
+    # A withheld claim still counts in the reverse ambiguity check above.
+    fresh = ({k for k, _ in new_links} | (prepared_by_key.keys() - linked.keys())) - quarantined_opta_mids
+    on_hold = set()
     if native:
-        # A key on hold took part in every pass above, so it still blocks its match, but it is never written.
-        fresh = {k for k, _ in new_links} | (prepared_by_key.keys() - linked.keys())
-        on_hold = (fresh & native.blocked_keys) - quarantined_opta_mids
+        on_hold = (fresh & native.blocked_keys) | {k for k, mid in new_links if mid in native.blocked_entities}
+    elif fresh:
+        # A lost claim leaves the target occupied on retry, not permission to insert a second match.
+        on_hold = {key for key, in conn.execute(
+            """SELECT provider_key FROM ops.identity_review
+               WHERE entity_type='match' AND provider='opta' AND provider_key=ANY(%s)
+                 AND status='pending' AND reason='MATCH_LINK_CONFLICT'""",
+            (sorted(fresh),),
+        )}
+    if on_hold:
         stats["quarantined_match"] += len(on_hold)
         stats["matched_existing"] -= sum(k in on_hold for k, _ in new_links)
         new_links = [link for link in new_links if link[0] not in on_hold]
         quarantined_opta_mids |= on_hold
         for k in on_hold:
             linked.pop(k, None)
+
+    # A first cross-competition link can name an edition outside the locks acquired at the start.
+    # Never wait for another edition out of order. Defer a busy or corrected candidate until the next import.
+    outside = {mid: existing_rows[mid][10] for _, mid in new_links if existing_rows[mid][10] not in existing_eds_to_lock}
+    if outside:
+        for ed_id in sorted(set(outside.values()) - {None}):
+            if conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed_id}",)).fetchone()[0]:
+                existing_eds_to_lock.add(ed_id)
+        checked = locked_rows([mid for mid, ed_id in outside.items() if ed_id in existing_eds_to_lock])
+        for key, mid in new_links:
+            if mid in outside and checked.get(mid) != existing_rows[mid]:
+                linked.pop(key)
+                stats["matched_existing"] -= 1
+                stats["quarantined_match"] += 1
+                quarantined_opta_mids.add(key)
+        new_links = [(k, mid) for k, mid in new_links if k not in quarantined_opta_mids]
 
     # Flush new_links FIRST with RETURNING verification (Astra P1 #9) so updates only run on confirmed bindings!
     if new_links:
@@ -2795,6 +2839,7 @@ def reconcile_matches(
             confirmed_keys = {k for k, _ in cur.fetchall()}
             missed = [k for k, _ in new_links if k not in confirmed_keys]
             if missed:
+                stats["matched_existing"] -= len(missed)
                 actual_rows = {
                     pkey: (amid, asid, ais_cur)
                     for pkey, amid, asid, ais_cur in cur.execute(
@@ -2826,23 +2871,7 @@ def reconcile_matches(
                             )
                             stats["quarantined_match"] += 1
                             quarantined_opta_mids.add(k)
-                if need_load_mids:
-                    for (
-                        mid, st, mday, hs, as_, hs_ht, as_ht, vid, rid, att, src, ed_id, sid, htid, atid,
-                        round_id, h90, a90, het, aet, hpen, apen
-                    ) in cur.execute(
-                        """SELECT id, status::text, match_date, home_score, away_score, home_score_ht, away_score_ht,
-                                  venue_id, referee_id, attendance, source::text, competition_season_id, season_id,
-                                  home_team_id, away_team_id,
-                                  round_id, home_score_90, away_score_90, home_score_et, away_score_et,
-                                  home_penalty_score, away_penalty_score
-                           FROM core.matches WHERE id = ANY(%s)""",
-                        (need_load_mids,),
-                    ).fetchall():
-                        existing_rows[mid] = (
-                            st, mday, hs, as_, hs_ht, as_ht, vid, rid, att, src, ed_id, sid, htid, atid,
-                            round_id, h90, a90, het, aet, hpen, apen,
-                        )
+                existing_rows.update(locked_rows(need_load_mids))
 
     # Pass 4: Build updates & inserts from confirmed links (historical Opta aliases resolve only, NEVER overwrite!)
     # Preload competition/round metadata for any PitchAPI-backed finished match with a potential AET score gap so
@@ -2892,11 +2921,14 @@ def reconcile_matches(
         else {}
     )
 
-    from .replaced_ties import replaced
-
-    never_played = replaced(prepared)  # the ties a draw put right left behind: never created (replaced_ties.py)
     rescheduled_watch_updates: list[tuple[date, int]] = []
-    corrected_aet: list[int] = []  # their 90-minute score changed: the goals are read again after this file (PN-153)
+
+    def summary_metadata(mid, row, preserve_source):
+        coverage_pairs.add((row[11], mid))
+        if not preserve_source:
+            prov_mids.add(mid)
+        team_seasons_pairs.update((team, row[10]) for team in row[12:14])
+
     for item in prepared:
         opta_mid = item["opta_mid"]
         if opta_mid in quarantined_opta_mids or opta_mid in alias_opta_keys:
@@ -2915,6 +2947,13 @@ def reconcile_matches(
             cur = existing_rows[vega_mid]
             # Normalize score orientation whenever the canonical match stores home/away reversed (neutral venue!)
             reversed_orient = (cur[12] == atid and cur[13] == htid)
+            if not reversed_orient and cur[12:14] != (htid, atid):
+                fx = item["fx"]
+                record_review(conn, "match", "opta", opta_mid, f"{fx['home_team']} vs {fx['away_team']}",
+                              [vega_mid], "MATCH_LINK_CONFLICT", context=f"clubs changed on {mday}")
+                stats["quarantined_match"] += 1
+                linked.pop(opta_mid)
+                continue
             eff_hs, eff_as = (as_, hs) if reversed_orient else (hs, as_)
             eff_hs_ht, eff_as_ht = (as_ht, hs_ht) if reversed_orient else (hs_ht, as_ht)
             if vega_mid in governed_ht_mids:
@@ -2926,7 +2965,7 @@ def reconcile_matches(
             # 2. Never claim summary authority on unplayed/in_play PitchAPI-linked matches; Opta takes
             #    historical summary authority ONLY once the match is finished (or Opta-only).
             is_lifecycle_rewind = (
-                (cur[0] == "finished" and status in ("not_started", "postponed", "suspended", "in_play"))
+                (cur[0] in ("finished", "awarded") and status in ("not_started", "postponed", "suspended", "in_play"))
                 or (cur[0] == "in_play" and status in ("not_started", "postponed", "suspended"))
             )
             eff_status = cur[0] if is_lifecycle_rewind else status
@@ -2970,15 +3009,18 @@ def reconcile_matches(
             # Scores deduced from Opta's own goals and kicks (PN-153, PN-196) stand as long as the file gives the same
             # 90-minute score. A new one, or a decision that replaces the result, leaves nothing of them.
             corrected = False
-            if (vega_mid not in pitch_mids and cur[0] == "finished" and eff_status in ("finished", "awarded")
-                    and None not in (cur_h90, cur_a90, eff_hs, eff_as)
-                    and (None not in (cur_het, cur_aet) or None not in (cur_hpen, cur_apen))):
-                if eff_status == "finished" and (cur_h90, cur_a90) == (eff_hs, eff_as):
-                    preserve_aet_score = True
-                else:
+            if not is_lifecycle_rewind and any(v is not None for v in cur[15:21]):
+                if eff_status == "awarded":
                     corrected = True
-                    corrected_aet.append(vega_mid)
-                    cur = (*cur[:15], None, None, None, None, None, None, *cur[21:])
+                elif cur[0] == eff_status == "finished" and None not in (eff_hs, eff_as):
+                    if (vega_mid not in pitch_mids and None not in (cur_h90, cur_a90)
+                            and (None not in (cur_het, cur_aet) or None not in (cur_hpen, cur_apen))):
+                        preserve_aet_score = (cur_h90, cur_a90) == (eff_hs, eff_as)
+                        corrected = not preserve_aet_score
+                    elif not preserve_aet_score and (eff_hs, eff_as) != cur[2:4]:
+                        corrected = True
+            if corrected:
+                cur = (*cur[:15], None, None, None, None, None, None)
             final_hs = cur[2] if preserve_aet_score else (eff_hs if eff_hs is not None else cur[2])
             final_as = cur[3] if preserve_aet_score else (eff_as if eff_as is not None else cur[3])
             final_h90 = (cur[15] if cur[15] is not None else eff_hs) if preserve_aet_score else cur[15]
@@ -3003,38 +3045,9 @@ def reconcile_matches(
             counted = (corrected or new_vals[:6] != cur[:6] or eff_source != cur[9]
                        or final_h90 != cur[15] or final_a90 != cur[16] or final_round_id != cur[14])
             if counted or new_vals != cur[:10]:
-                updates.append((
-                    eff_status, eff_status, eff_status,
-                    new_day, final_hs, final_as,
-                    eff_hs_ht if eff_hs_ht is not None else cur[4],
-                    eff_as_ht if eff_as_ht is not None else cur[5],
-                    vid if vid is not None else cur[6],
-                    rid if rid is not None else cur[7],
-                    att if att is not None else cur[8],
-                    eff_source,
-                    final_h90, final_a90,
-                    new_day, new_day,
-                    eff_status,
-                    final_round_id,
-                    counted,
-                    vega_mid,
-                ))
-                if new_day is not None and new_day != cur[1] and eff_status in unplayed_statuses:
-                    rescheduled_watch_updates.append((new_day, vega_mid))
-                stats["updated"] += 1
-                dirty_matches.add(vega_mid)
-                # Publish every revision. Only a change to the model inputs
-                # requires a recalculation of the teams and their competition.
-                if counted:
-                    dirty_editions.add(cur[10])
-                teams = dirty_team_editions if counted else metadata_teams
-                teams.add((cur[10], cur[12] or htid))
-                teams.add((cur[10], cur[13] or atid))
-            coverage_pairs.add((cur[11], vega_mid))
-            if not preserve_source:
-                prov_mids.add(vega_mid)
-            team_seasons_pairs.add((cur[12] or htid, cur[10]))
-            team_seasons_pairs.add((cur[13] or atid, cur[10]))
+                updates[vega_mid] = (opta_mid, new_vals, final_h90, final_a90, final_round_id, counted, corrected, preserve_source)
+            else:
+                summary_metadata(vega_mid, cur, preserve_source)
             # PN-109 prevention: detect already-bound Opta-only match that converged onto a PitchAPI-only fixture
             if vega_mid not in pitch_mids and cur[10] is not None and new_day is not None:
                 c_ht = cur[12] or htid
@@ -3054,104 +3067,64 @@ def reconcile_matches(
                         opta_mid, vega_mid, int(cur[10]), int(c_ht), int(c_at),
                         new_day, final_hs, final_as, f"{fx_i['home_team']} vs {fx_i['away_team']}",
                     ))
-        elif opta_mid not in never_played:
+        else:
             ins_round_id = _qualifying_round_id(ed_id) if _is_uefa_summer_qualifying(ed_id, sid, mday) else None
             inserts.append((ed_id, sid, ins_round_id, mday, status, htid, atid, hs, as_, hs_ht, as_ht, vid, rid, att, status))
             insert_opta_keys.append((opta_mid, sid, ed_id, htid, atid, mday, hs, as_, status))
 
     # Flush bulk updates, bulk inserts (via TEMP COPY -> INSERT RETURNING), and deduplicated metadata
     with conn.cursor() as cur:
-        if corrected_aet:
-            cur.execute("""UPDATE core.matches SET home_score_90 = NULL, away_score_90 = NULL, home_score_et = NULL, away_score_et = NULL,
-                             home_penalty_score = NULL, away_penalty_score = NULL, computed_shootout = NULL
-                           WHERE id = ANY(%s)""", (corrected_aet,))
         if updates:
-            # Evaluate core.match_score_selections AND monotonic lifecycle rewind guard INSIDE SQL under row lock!
+            locked = locked_rows(updates)
+            # Match locks precede provider locks. A review may have retired the key during matching.
+            active = dict(cur.execute(
+                """SELECT provider_key, entity_id FROM core.provider_ids
+                   WHERE entity_type='match' AND provider='opta' AND is_current AND entity_id = ANY(%s)
+                   ORDER BY entity_id FOR SHARE""",
+                (sorted(updates),),
+            ).fetchall())
+            writes = []
+            for mid, (key, values, h90, a90, round_id, counted, corrected, preserve_source) in updates.items():
+                previous = existing_rows[mid]
+                if locked.get(mid) != previous or active.get(key) != mid:
+                    linked.pop(key, None)
+                    stats["quarantined_match"] += 1
+                    continue
+                status, day = values[:2]
+                writes.append((status, day, corrected, *values[2:], h90, a90, round_id, counted, mid))
+                if day is not None and day != previous[1] and status in unplayed_statuses:
+                    rescheduled_watch_updates.append((day, mid))
+                stats["updated"] += 1
+                dirty_matches.add(mid)
+                summary_metadata(mid, previous, preserve_source)
+                if counted:
+                    dirty_editions.add(previous[10])
+                teams = dirty_team_editions if counted else metadata_teams
+                teams.update((previous[10], team) for team in previous[12:14])
+
             cur.executemany(
-                """UPDATE core.matches
-                   SET status = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.status
-                         ELSE %s::core.match_status
-                       END,
-                       match_date = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.match_date
-                         ELSE %s::date
-                       END,
-                       home_score = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.home_score
-                         ELSE %s
-                       END,
-                       away_score = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.away_score
-                         ELSE %s
-                       END,
-                       home_score_ht = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           OR EXISTS (SELECT 1 FROM core.match_score_selections s WHERE s.match_id = core.matches.id AND s.score_phase = 'half_time')
-                           THEN core.matches.home_score_ht
-                         ELSE %s
-                       END,
-                       away_score_ht = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           OR EXISTS (SELECT 1 FROM core.match_score_selections s WHERE s.match_id = core.matches.id AND s.score_phase = 'half_time')
-                           THEN core.matches.away_score_ht
-                         ELSE %s
-                       END,
-                       venue_id=%s, referee_id=%s,
-                       attendance=%s,
-                       source = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.source
-                         ELSE %s::core.provider
-                       END,
-                       home_score_90 = coalesce(home_score_90, %s),
-                       away_score_90 = coalesce(away_score_90, %s),
-                       kickoff_at = CASE
-                         WHEN (core.matches.status = 'finished' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended', 'in_play'))
-                           OR (core.matches.status = 'in_play' AND %s::core.match_status IN ('not_started', 'postponed', 'suspended'))
-                           THEN core.matches.kickoff_at
-                         -- The local match day can differ from the UTC day.
-                         WHEN kickoff_at IS NOT NULL AND core.matches.match_date IS DISTINCT FROM %s::date
-                           AND (kickoff_at AT TIME ZONE 'UTC')::date <> %s::date
-                           THEN NULL
-                         ELSE kickoff_at
-                       END,
-                       first_finished_at = CASE WHEN %s = 'finished' THEN coalesce(first_finished_at, now()) ELSE first_finished_at END,
+                """WITH incoming AS (SELECT %s::core.match_status AS status, %s::date AS day, %s::boolean AS reset_phases)
+                   UPDATE core.matches
+                   SET status=i.status, match_date=i.day, home_score=%s, away_score=%s,
+                       home_score_ht = CASE WHEN EXISTS (SELECT 1 FROM core.match_score_selections s
+                             WHERE s.match_id = core.matches.id AND s.score_phase = 'half_time') THEN home_score_ht ELSE %s END,
+                       away_score_ht = CASE WHEN EXISTS (SELECT 1 FROM core.match_score_selections s
+                             WHERE s.match_id = core.matches.id AND s.score_phase = 'half_time') THEN away_score_ht ELSE %s END,
+                       venue_id=%s, referee_id=%s, attendance=%s, source=%s,
+                       home_score_90=%s, away_score_90=%s,
+                       home_score_et = CASE WHEN i.reset_phases THEN NULL ELSE home_score_et END,
+                       away_score_et = CASE WHEN i.reset_phases THEN NULL ELSE away_score_et END,
+                       home_penalty_score = CASE WHEN i.reset_phases THEN NULL ELSE home_penalty_score END,
+                       away_penalty_score = CASE WHEN i.reset_phases THEN NULL ELSE away_penalty_score END,
+                       computed_shootout = CASE WHEN i.reset_phases THEN NULL ELSE computed_shootout END,
+                       kickoff_at = CASE WHEN kickoff_at IS NOT NULL AND match_date IS DISTINCT FROM i.day
+                            AND (kickoff_at AT TIME ZONE 'UTC')::date <> i.day THEN NULL ELSE kickoff_at END,
+                       first_finished_at = CASE WHEN i.status = 'finished' THEN coalesce(first_finished_at, now()) ELSE first_finished_at END,
                        round_id = coalesce(round_id, %s),
-                       -- A venue, a referee or an attendance alone (store.UNCALCULATED_CELLS) moves the revision, not the
-                       -- date: worker.due_seasons would calculate the whole season again, and the rankings after it.
+                       -- A venue, referee or attendance alone moves the revision without recalculating the season.
                        revision = revision + 1, updated_at = CASE WHEN %s THEN now() ELSE updated_at END
-                   WHERE id=%s""",
-                [
-                    (
-                        u[0], u[0], u[0],
-                        u[0], u[0], u[3],
-                        u[0], u[0], u[4],
-                        u[0], u[0], u[5],
-                        u[0], u[0], u[6],
-                        u[0], u[0], u[7],
-                        u[8], u[9], u[10],
-                        u[0], u[0], u[11],
-                        u[12], u[13],
-                        u[0], u[0], u[14], u[15],
-                        u[16],
-                        u[17],
-                        u[18],
-                        u[19],
-                    )
-                    for u in updates
-                ],
+                   FROM incoming i WHERE id=%s""",
+                writes,
             )
         if rescheduled_watch_updates:
             # Move any existing ops.match_watch to the rescheduled match_date so live polling tracks the new date (Astra P2 #1)!
@@ -3266,7 +3239,7 @@ def reconcile_matches(
             )
         if bound_opta_collision_cands:
             stats["bound_match_collisions_flagged"] = _flag_bound_opta_match_collisions(
-                conn, bound_opta_collision_cands
+                conn, [row for row in bound_opta_collision_cands if row[0] in linked]
             )
         if dirty_matches or dirty_editions:
             # Astra R5 P1-2: Universal lock order — ops.dirty_scopes (sorted by edition) BEFORE ops.resource_versions!

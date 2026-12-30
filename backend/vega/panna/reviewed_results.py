@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from . import halves
 from .native_identity import _identity_holds
@@ -34,22 +35,56 @@ def _line(parts):
     return tuple(pairs)
 
 
+def _reference(url):
+    source = urlsplit(url)
+    return (source.scheme in ("https", "http") and source.hostname and source.username is None
+            and source.path.strip("/") and not any(c.isspace() for c in url))
+
+
+def _reachable_kicks(pair):
+    loser, winner = sorted(pair)
+    # A five-kick series cannot finish more than three apart. At 5–2 it
+    # would already have ended at 4–2. Sudden death is decided by one.
+    if winner > 5:
+        return winner - loser == 1
+    return 0 < winner - loser <= min(3, 7 - winner)
+
+
+def _correction(r):
+    final, regular, extra, penalties = r["result"]
+    original, at_90, after, kicks = r["before"]
+    if at_90 not in (_NONE, regular) or regular == _NONE:
+        raise ValueError("A reviewed result must keep the original regular score")
+    correction = None
+    if after not in (_NONE, extra):
+        if not after == original == at_90:
+            raise ValueError("Cannot replace a distinct extra-time result")
+        correction = "no_extra_time" if extra == _NONE else "extra_time"
+    if kicks not in (_NONE, penalties):
+        if penalties == _NONE or correction:
+            raise ValueError("Cannot discard an existing shoot-out")
+        correction = "shoot_out"
+    if r.get("correction") != correction or (correction and len(set(r["sources"])) < 2):
+        raise ValueError("An existing phase requires an explicit, corroborated correction")
+
+
 @cache
 def reports():
     records = {}
     for r in json.loads(_SOURCE.read_text()):
         key = r["match"]
         if (key in records or not key or not r["sources"] or len(set(r["clubs"])) != 2 or len(r["clubs"]) != 2
-                or not all(url.startswith(("https://", "http://")) for url in r["sources"])):
+                or not all(_reference(url) for url in r["sources"])):
             raise ValueError("Missing or repeated match evidence")
         date.fromisoformat(r["date"])
         r["before"], r["result"] = _line(r["before"]), _line(r["result"])
         final, regular, extra, penalties = r["result"]
         if (extra != _NONE and (final != extra or regular == _NONE or any(x < y for x, y in zip(extra, regular)))
                 or extra == _NONE and regular not in (_NONE, final)
-                or penalties != _NONE and (penalties[0] == penalties[1] or regular == _NONE)
+                or penalties != _NONE and not _reachable_kicks(penalties)
                 or r["before"][0] not in (final, regular) or r["before"] == r["result"]):
             raise ValueError("Inconsistent match evidence")
+        _correction(r)
         records[key] = r
     return records
 
@@ -278,7 +313,10 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key):
             or not dry_run and (at_most is None or not 1 <= at_most <= 2000
                                 or not re.fullmatch("[a-f0-9]{64}", plan_sha256 or ""))):
         return report | {"status": "invalid_scope"}
-    book = reports()
+    try:
+        book = reports()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return report | {"status": "invalid_evidence"}
     if key is not None:
         if key not in book:
             return report | {"status": "not_found"}

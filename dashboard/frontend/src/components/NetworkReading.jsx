@@ -58,7 +58,7 @@ function Person({ player, images, club, onPlayer }) {
 
 // Every denominator is derived from the same directed exchanges. Player
 // involvement includes either end of a pass. A duo counts each pass once.
-/** Links at hand: beside a pitch, the list shows those that fit (match-network-styles.js). */
+/** Links at hand: beside a pitch, the list shows those that fit (match-network.css). */
 const LINKS = 11;
 
 export default function NetworkReading({

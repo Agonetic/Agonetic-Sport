@@ -14,8 +14,8 @@ import { clubLabel } from "./HomeCommon.jsx";
 import NetworkReading from "./NetworkReading.jsx";
 import { Term } from "./Hint.jsx";
 import Icon from "./Icon.jsx";
-import { networkStyles } from "./match-network-styles.js";
 import s from "./MatchTabs.module.css";
+import "./match-network.css";
 
 // A 105 × 68 m pitch, six SVG units per metre.
 const PM = 6,
@@ -956,9 +956,6 @@ export default function Networks({
   const visible = compare ? sides : [current];
   return (
     <section className="pn-block" aria-label={td("match.passNetworksTitle")}>
-      <style href="vega-match-pass-network" precedence="match-summary">
-        {networkStyles}
-      </style>
       {modes.length > 1 && (
         <div
           className="pn-tabs"

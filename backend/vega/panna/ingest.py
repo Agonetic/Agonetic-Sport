@@ -54,6 +54,7 @@ from .reconcile import (
     reconcile_players_from_bios_chunked,
     reconcile_teams,
 )
+from .unmeasured import unmeasured_matches, without_unmeasured
 
 BATCH_SIZE = 50_000
 
@@ -3342,6 +3343,7 @@ def load_xmetrics(
     player_xm_contrib: dict[tuple[int, int, int], tuple[int, float | None, float | None, float | None]] = {}
     team_xg_omids: dict[tuple[int, int, int], set[str]] = defaultdict(set)
     touched_xm_matches: dict[tuple[int, int], set[str]] = defaultdict(set)
+    unmeasured = unmeasured_matches(path)
 
     for batch in pf.iter_batches(batch_size=BATCH_SIZE):
         n = batch.num_rows
@@ -3352,7 +3354,7 @@ def load_xmetrics(
             if not any((omid := safe_str(m)) and omid in match_map and not checked_present.get(match_map[omid][0]) for m in raw_mids):
                 continue
         batch = _only_matches(batch, lambda key: key in match_map and not checked_present.get(match_map[key][0]))
-        cols, n = batch.to_pydict(), batch.num_rows
+        cols, n = without_unmeasured(batch, unmeasured, {c for c, _fn in xm_cols}).to_pydict(), batch.num_rows
         raw_xm = []
         for i in range(n):
             omid = safe_str(cols["match_id"][i])

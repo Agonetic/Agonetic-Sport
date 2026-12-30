@@ -287,6 +287,7 @@ def _build_catalog(
         "xa": [0.20] * len(active_mids),
         "gsaa": [float("nan")] * len(active_mids),
         "xgot_faced": [float("nan")] * len(active_mids),
+        "passes_attempted": [50] * len(active_mids),
         "sum_xpass": [xm_xpass] * len(active_mids),
         "xpass_overperformance": [1.2] * len(active_mids),
         "placement_added": [0.05] * len(active_mids),

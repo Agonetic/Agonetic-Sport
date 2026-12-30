@@ -550,6 +550,7 @@ class PannaPhase3AndTrack3E2ETest(unittest.TestCase):
                 "team_id": ["ot_h", "ot_a", "ot_h"],
                 "player_id": ["op_h", "op_a", "op_h"],
                 "minutes": [90.0, 90.0, 90.0],
+                "passes_attempted": [30, 30, 30],
                 "xg": [0.65, None, 0.80],
                 "npxg": [0.65, None, 0.80],
                 "xgot": [None, None, 0.0],

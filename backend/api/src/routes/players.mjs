@@ -142,8 +142,10 @@ export function parsePlayerRead(params) {
     page.limit = WHOLE_PAGE;
     page.offset = (page.page - 1) * WHOLE_PAGE;
   }
-  const q = (params.get("q") || "").trim();
-  if (q.length > 100 || /[\u0000-\u001f\u007f]/.test(q)) reject(400, "Recherche invalide.");
+  const rawQuery = (params.get("q") || "").trim();
+  if (rawQuery.length > 100 || /[\u0000-\u001f\u007f]/.test(rawQuery)) reject(400, "Recherche invalide.");
+  // The full-name lookup and the single-word query must agree on word boundaries.
+  const q = rawQuery.replace(/\s/g, " ");
   const positions = params.get("pos") ? [...new Set(params.get("pos").split(","))] : [];
   if (positions.some((value) => !["G", "D", "M", "A"].includes(value))) reject(400, "Poste invalide.");
   const groups = params.get("group") ? [...new Set(params.get("group").split(","))] : [];

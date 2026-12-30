@@ -91,7 +91,7 @@ const FOUND = {
   "A7: the start of a surname": [["jude ber", ["jude"]], ["bukayo sak", []], ["jobe be", ["jobe"]], ["jo b", []]],
   "A8: a doubted link says nothing": [["declan ricer", ["doubted"]], ["dylan ricer", ["doubted"]]],
   "A10: case, accents, signs, spaces": [["JUDE  Bérrin", ["jude"]], ["virgil van dorn", ["virgil"]], ["jean-philippe matel", ["jean"]], ["n’golo kantor", ["ngolo"]],
-    ["jude %", []], ["jude _errin", []], ["jude berrin\\", []]],
+    ["jude\u00a0berrin", ["jude"]], ["jude\u202fberrin", ["jude"]], ["jude %", []], ["jude _errin", []], ["jude berrin\\", []]],
 };
 for (const [name, cases] of Object.entries(FOUND))
   test(name, { skip }, async () => {

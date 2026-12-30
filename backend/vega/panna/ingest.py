@@ -307,7 +307,18 @@ def _opta_effective_match_map(conn) -> dict[str, tuple[int, int]]:
     return {k: v for k, v in match_map.items() if k not in retired}
 
 
-def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, sides=None) -> set[tuple[str, int]]:
+def _retained_club(team, merged):
+    seen = set()
+    while team in merged:
+        if team in seen:
+            return None
+        seen.add(team)
+        team = merged[team]
+    return team
+
+
+def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, sides=None,
+                                          aliases=None) -> set[tuple[str, int]]:
     """Lock target `core.matches` rows in sorted ID order (`FOR NO KEY UPDATE`) and return ONLY the exact
     `(opta_match_key, vega_match_id)` pairs that remain `is_current=true` under the lock (R2-P1).
     """
@@ -319,9 +330,11 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, 
                              WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE""", (mids,))
     if sides is not None:
         for mid, home, away in locked:
-            if home != away:
-                sides[mid, home] = "home"
-                sides[mid, away] = "away"
+            h, a = _retained_club(home, aliases), _retained_club(away, aliases)
+            if h is not None and a is not None and h != a:
+                # Match on the retained identity but keep the fixture's original foreign keys.
+                sides[mid, h] = ("home", home)
+                sides[mid, a] = ("away", away)
     return {
         (r[0], int(r[1]))
         for r in conn.execute(
@@ -337,7 +350,7 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, 
     }
 
 
-def _opta_team_map(conn) -> dict[str, int]:
+def _opta_team_map(conn, *, aliases=None) -> dict[str, int]:
     from .reep import load_quarantined_reep_keys
 
     from .native_identity import native_holds, undisputed_keys
@@ -346,6 +359,8 @@ def _opta_team_map(conn) -> dict[str, int]:
     undisputed = undisputed_keys(conn, "team") if native else set()  # a club another key names keeps its line-ups too (PN-201)
     quarantined = load_quarantined_reep_keys(conn, "team", "opta")
     merged = dict(conn.execute("SELECT id, merged_into FROM core.teams WHERE merged_into IS NOT NULL").fetchall())
+    if aliases is not None:
+        aliases.update(merged)
     out: dict[str, int] = {}
     for pkey, tid in conn.execute(
         """SELECT provider_key, entity_id
@@ -356,10 +371,9 @@ def _opta_team_map(conn) -> dict[str, int]:
         if pkey in quarantined:
             continue
         if pkey not in out:
-            seen = set()
-            while tid in merged and tid not in seen:
-                seen.add(tid)
-                tid = merged[tid]
+            tid = _retained_club(tid, merged)
+            if tid is None:
+                continue
             if not native or not native.blocked(pkey, tid) or pkey in undisputed:
                 out[pkey] = tid
     return out
@@ -1092,7 +1106,8 @@ def load_lineups(
     skip_mids = _settled_skip_mids_by_provenance(conn, recent_days, "lineups", sync_started_at=sync_started_at)
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
-    team_map = _opta_team_map(conn)
+    aliases = {}
+    team_map = _opta_team_map(conn, aliases=aliases)
     pf = pq.ParquetFile(path)
     # PN-36: Global Pass 1 reconciles all players across all competitions before writing any lineup row.
     protected = defaultdict(set)
@@ -1182,7 +1197,7 @@ def load_lineups(
             attempt_coaches = dict(coach_cache)
             sides = {}
             live_pairs = _lock_and_verify_current_opta_matches(
-                conn, {(r["omid"], r["vega_match_id"]) for r in obs_batch}, sides=sides,
+                conn, {(r["omid"], r["vega_match_id"]) for r in obs_batch}, sides=sides, aliases=aliases,
             )
             lineups_rows = {}
             lp_rows = []
@@ -1191,24 +1206,25 @@ def load_lineups(
             for r in obs_batch:
                 if (r["omid"], r["vega_match_id"]) not in live_pairs:
                     continue
-                side = sides.get((r["vega_match_id"], r["vega_team_id"]))
-                if side is None:
+                slot = sides.get((r["vega_match_id"], r["vega_team_id"]))
+                if slot is None:
                     continue
+                side, team_id = slot
                 vpid = pmap.get(r["player_id"])
                 if not vpid:
                     continue
-                key = (r["season_id"], r["vega_match_id"], r["vega_team_id"])
+                key = (r["season_id"], r["vega_match_id"], team_id)
                 touched.add((r["vega_match_id"], r["season_id"]))
                 if key not in lineups_rows:
                     coach_id = _resolve_coach(conn, r["team_official_json"], attempt_coaches)
-                    lineups_rows[key] = (r["season_id"], r["vega_match_id"], r["vega_team_id"], side, True, coach_id, r.get("team_formation"))
+                    lineups_rows[key] = (*key, side, True, coach_id, r.get("team_formation"))
                 pos_id = opta_position_id(r["position"], r["position_side"], r["sub_position"], formation=r.get("team_formation"))
                 lp_rows.append((
-                    r["season_id"], r["vega_match_id"], r["vega_team_id"], vpid,
+                    *key, vpid,
                     r["is_starter"], r["shirt_number"], pos_id, r["captain"], r["formation_place"],
                 ))
                 base_det = (
-                    r["season_id"], r["vega_match_id"], r["vega_team_id"], vpid,
+                    *key, vpid,
                     r["position"], r["position_side"], r["sub_position"], r["formation_place"],
                     r["minutes_played"], r["sub_on_minute"], r["sub_off_minute"], r["team_average_age"],
                 )

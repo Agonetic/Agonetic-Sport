@@ -126,9 +126,9 @@ def xmetrics_file(path, rows):
     text, num = pa.string(), pa.float64()
     return write(path, [
         {"match_id": m, "team_id": team, "player_id": player, "player_name": player, "minutes": 90.0, "xg": xg, "npxg": xg, "xa": xa,
-         "competition": "Ligue_1", "season": "2026-2027"} for m, team, player, xg, xa in rows
+         "passes_attempted": 30.0, "competition": "Ligue_1", "season": "2026-2027"} for m, team, player, xg, xa in rows
     ], [("match_id", text), ("team_id", text), ("player_id", text), ("player_name", text), ("minutes", num), ("xg", num), ("npxg", num),
-        ("xa", num), ("competition", text), ("season", text)])
+        ("xa", num), ("passes_attempted", num), ("competition", text), ("season", text)])
 
 
 @unittest.skipUnless(DSN and psycopg and pq, "VEGA_V2_PANNADATA_E2E_DSN not set")

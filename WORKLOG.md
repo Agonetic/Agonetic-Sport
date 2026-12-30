@@ -1,3 +1,14 @@
+# The figures PannaData never measured are stored as missing (30 December 2026, `claude/xg-base-20261230`)
+
+- PannaData writes 0 for what it has no events for: the xG, the xA and every other advanced figure of 1,264 matches since the season 2021/2022, a third of this season's European ones. The import stored them as measures, so every average, the expected points and the forecasts counted them.
+- Decision: the proof is in the match, never a list of cups or seasons. Nobody plays without a pass, so a match whose players tried fewer passes than they are was not measured. The import leaves its figures missing, and migration 306 gives the rows already stored the same reading.
+- A side without a shot keeps its 0. So does every match the main provider covers.
+- « No shot, so an xG of 0 » holds only where the match has an xG. The view a performance's peers are counted from said it everywhere, even of the man who set up a goal of a match known by its goals (0 shot, 1 touch in 90 minutes).
+- Forecasts: no change overall (log loss 0.99242 to 0.99237 on 37,819 matches). 66 of the 3,081 coming matches move by a point or more, 4.5 at most. The private model is compared with these forecasts, so its reference moves too.
+- To put online: a Deploy, which stops the worker for the migration. The seasons of the clubs and players concerned are calculated again after it.
+
+---
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

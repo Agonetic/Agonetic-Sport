@@ -15,6 +15,8 @@ Seules les **observations de matchs, clubs et joueurs** sont stockées dans RDS 
 
 Les fichiers Parquet sont lus en éphémère par la tâche ECS Fargate (`vega-v2-panna-sync`) et jamais conservés sur S3 ni dans RDS.
 
+`opta_xmetrics_bymatch.parquet` écrit 0 pour chaque chiffre d'un match dont la source n'a pas les événements : 1 264 matchs depuis 2021/2022, un tiers des matchs européens d'une saison. L'import laisse ces chiffres vides. Il les reconnaît aux passes, puisque personne ne joue sans en faire une ([unmeasured.py](../../../backend/vega/panna/unmeasured.py), [cas prévus](../../audits/2026-12-30/FAILURE_MODES_UNMEASURED_FIGURES.md)).
+
 ---
 
 ## 2. Modèles dérivés exclus de RDS (bloc E) : comment les recalculer plus tard

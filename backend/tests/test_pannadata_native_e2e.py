@@ -397,6 +397,7 @@ def _build_fixture_catalog(root: Path) -> list[dict]:
         "xa": [0.33, 0.27],
         "gsaa": [float("nan"), float("nan")],
         "xgot_faced": [float("nan"), float("nan")],
+        "passes_attempted": [52, 47],
         "sum_xpass": [43.2, 39.8],
         "xpass_overperformance": [1.8, 1.2],
         "placement_added": [0.07, 0.07],
@@ -1482,11 +1483,11 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             ])
             # opta_xmetrics_bymatch.parquet: includes bench player op_gul on om_lg1 (not in player_match_stats!)
             _write_rows("opta_xmetrics_bymatch.parquet", [
-                {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_vit",
+                {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_vit", "minutes": 90.0, "passes_attempted": 60,
                  "xg": 0.11, "npxg": 0.11, "xgot": 0.0, "xa": 0.19, "gsaa": None, "xgot_faced": None},
-                {"match_id": "om_cup_only", "team_id": "ot_psg", "player_id": "op_vit",
+                {"match_id": "om_cup_only", "team_id": "ot_psg", "player_id": "op_vit", "minutes": 90.0, "passes_attempted": 60,
                  "xg": 0.25, "npxg": 0.25, "xgot": 0.1, "xa": 0.08, "gsaa": None, "xgot_faced": None},
-                {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_gul",
+                {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_gul", "minutes": 0.0, "passes_attempted": 0,
                  "xg": 0.0, "npxg": 0.0, "xgot": 0.0, "xa": 0.0, "gsaa": None, "xgot_faced": None},
             ])
 
@@ -1559,9 +1560,9 @@ class PannaDataNativeE2ETest(unittest.TestCase):
 
                 # PN-39 Codex #310: re-running load_xmetrics updates revised Opta xG on Opta-owned m_cup while keeping PitchAPI xG on m_lg1!
                 _write_rows("opta_xmetrics_bymatch.parquet", [
-                    {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_vit",
+                    {"match_id": "om_lg1", "team_id": "ot_psg", "player_id": "op_vit", "minutes": 90.0, "passes_attempted": 60,
                      "xg": 0.99, "npxg": 0.99, "xgot": 0.0, "xa": 0.55, "gsaa": None, "xgot_faced": None},
-                    {"match_id": "om_cup_only", "team_id": "ot_psg", "player_id": "op_vit",
+                    {"match_id": "om_cup_only", "team_id": "ot_psg", "player_id": "op_vit", "minutes": 90.0, "passes_attempted": 60,
                      "xg": 0.33, "npxg": 0.33, "xgot": 0.14, "xa": 0.12, "gsaa": None, "xgot_faced": None},
                 ])
                 panna_ingest.load_xmetrics(self.db, d / "opta_xmetrics_bymatch.parquet")
@@ -3421,6 +3422,8 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                         "match_id": ["om_52_ret", "om_52_cur"],
                         "team_id": ["ot_52_jab", "ot_52_jab"],
                         "player_id": ["op_52_gud", "op_52_soucek"],
+                        "minutes": [90.0, 90.0],
+                        "passes_attempted": [30, 30],
                         "xg": [1.5, 0.4],
                     },
                 )

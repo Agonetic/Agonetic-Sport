@@ -2,6 +2,15 @@
 
 from datetime import datetime, timedelta, timezone
 import unittest
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from test_worker import DSN, FakeApi, LIGUE1, HOME, AWAY, match, details
@@ -82,11 +91,71 @@ class Weekly(unittest.TestCase):
         self.api.routes.update(details(A))
         self.api.errors["/matches/" + A + "/advanced/network"] = 404, "ANALYTICS_UNAVAILABLE"
 
-    def run_batch(self, limit=80):
+    def run_batch(self, limit=80, **options):
         from vega.weekly import advance
 
         client = PitchClient("pk_test_synthetic", interval=0, retries=0, transport=self.api, sleep=lambda _: None)
-        return advance(Worker(Store(self.db), client, lanes=("backfill",), clock=lambda: self.now), limit=limit)
+        return advance(Worker(Store(self.db), client, lanes=("backfill",), clock=lambda: self.now), limit=limit, **options)
+
+    def test_deployed_worker_starts_a_supervised_reader_with_the_existing_plan(self):
+        from vega import worker
+        stack = (Path(__file__).resolve().parents[2] / "infra/aws/worker.yaml").read_text()
+
+        def command(task):
+            block = stack.split(f"\n  {task}:\n", 1)[1]
+            return [x.strip(" '") for x in re.search(r"\n          Command: \[(.*)\]\n", block)[1].split(", ")]
+
+        for task in ("DailyTask", "BackfillTask"):
+            self.assertNotIn("--weekly-from", command(task))
+        args = command("WorkerTask")
+        self.assertIn("--weekly-from", args)
+        env = dict(V2_DATABASE_URL=DSN, PITCHAPI_API_KEY="pk_test_synthetic",
+                   VEGA_DAILY_CLUSTER="test", VEGA_DAILY_TASK_DEFINITION="test",
+                   VEGA_DAILY_SUBNETS="test", VEGA_DAILY_SECURITY_GROUPS="test",
+                   PYTHONPATH=os.pathsep.join(sys.path), PATH=os.environ["PATH"])
+        # Drive the actual production arguments through the parent, isolating all network work.
+        children = []
+
+        def start(parent, **kw):
+            children.append(parent.weekly_process.command)
+
+        with patch.dict(os.environ, env, clear=True), patch.object(worker.Worker, "run", start):
+            self.assertEqual(worker.main(args), 0)
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0][1:], ["-m", "vega.weekly", "--first-season", "2021"])
+        # A concurrent historical reader blocks all external calls even if run on Sunday.
+        self.x("SELECT pg_advisory_lock(hashtextextended('vega_v2_backfill_planner',0))")
+        try:
+            run = subprocess.run([*children[0], "--limit", "1"], env=env, capture_output=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIsNone(json.loads(run.stdout))
+        finally:
+            self.x("SELECT pg_advisory_unlock(hashtextextended('vega_v2_backfill_planner',0))")
+        for extra in (["--until-idle"], ["--lanes", "backfill"], ["--max-requests", "1"], ["--side-work", "once"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                worker.main(["--weekly-from", "2021", *extra])
+
+    def test_current_plan_skips_older_native_labels_on_both_catalogue_reads_and_resume(self):
+        self.labels.extend(["2009/2010", "2020", "2020/2021", "2021", "2021/2022", "2029/2030"])
+        for label in self.labels[1:]:
+            self.api.calendars[label] = {"league": dict(LIGUE1, season=label), "matches": []}
+        self.run_batch(limit=1, first_season=2021)
+        self.labels.append("2019")
+        self.run_batch(first_season=2021)
+        self.assertCountEqual([q["season"][0] for p, q in self.api.reads if p == LEAGUE],
+                              ["2027/2028", "2021", "2021/2022", "2029/2030"])
+        self.assertEqual(self.x("SELECT count(*) FROM ops.weekly_editions").fetchone()[0], 4)
+        self.assertEqual(self.x("SELECT finished_at IS NOT NULL,problem FROM ops.weekly_cycles").fetchone(), (True, None))
+        self.assertEqual(self.api.calls.count("/leagues"), 2)
+
+    def test_resumed_cycle_cannot_request_an_edition_outside_the_subscription(self):
+        self.labels.append("2018")
+        self.run_batch(limit=1)
+        self.run_batch(first_season=2021)
+        self.assertFalse(any("2018" in q.get("season", []) for _, q in self.api.reads))
+        self.assertEqual(self.x("SELECT problem FROM ops.weekly_editions WHERE native_label='2018'").fetchone(),
+                         ("OUTSIDE_PLAN",))
+        self.assertTrue(self.x("SELECT finished_at IS NOT NULL FROM ops.weekly_cycles").fetchone()[0])
 
     def test_calendar_first_resume_and_no_duplicate_even_next_week(self):
         self.now -= timedelta(seconds=1)

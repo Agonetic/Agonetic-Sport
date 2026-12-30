@@ -1145,3 +1145,193 @@ test("a service failure after transport recovery is final for a group", async ()
     assert.equal(firstGroupFailure(reply), false);
   }
 });
+
+test("the history keeps rows and cards until a new publication's sheets arrive", async (t) => {
+  const { React, defaultI18nStub } =
+    await import("./support/render-component.mjs");
+  const { tree, mount } = await import("./support/render-tree.mjs");
+  const f = { statusKnown: true };
+  const page = await mount(t),
+    seen = [],
+    asked = [];
+  const params = new URLSearchParams({
+    performanceSeason: season,
+    performanceCompetition: league,
+  });
+  const load = tree({
+    "next/navigation": { useSearchParams: () => params },
+    "next/link": () => null,
+    "hooks/FootballContext.jsx": { useFootball: () => f },
+    "components/PlayerProfileFilters.jsx": () => null,
+    "components/CompetitionPicker.jsx": { CompetitionPicker: () => null },
+    "components/SeasonSelect.jsx": () => null,
+    "components/UI.jsx": { AsyncState: () => null },
+    "components/PlayerCompetitionMatches.jsx": ({
+      sections,
+      disciplineByMatch,
+    }) => {
+      seen.push([
+        sections.flatMap(({ rows }) => rows.map(({ status }) => status)),
+        disciplineByMatch?.get(a.id)?.yellow,
+      ]);
+      return null;
+    },
+    "components/PlayerObservedValue.jsx": () => null,
+    "components/NationalFlag.jsx": () => null,
+    "components/Hint.jsx": { Term: () => null },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+  });
+  const { PlayerPerformanceStats } = load("components/PlayerSeasonStats.jsx");
+  const { FootballDataClient } = load("services/football-client.js");
+  const lineups = Promise.withResolvers(),
+    updates = Promise.withResolvers();
+  const appearances = [a, d].map((m) => ({
+    id: m.id + player,
+    matchId: m.id,
+    playerId: player,
+    teamId: team,
+    leagueId: league,
+    minutes: 90,
+    date: m.date,
+    season,
+  }));
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input, "https://test");
+    const family = url.pathname.split("/").at(-1),
+      generation = f.manifest.publicationVersion;
+    if (family === "routes")
+      return Response.json({ routes: { [player]: { [season]: [league] } } });
+    if (family === "player" || family === "club") {
+      const fixtures = family === "player" ? [a, d] : [a, b, c, d];
+      return Response.json({
+        data: { matches: fixtures, fixtures, appearances },
+        meta: { generation },
+        pagination: {
+          page: 1,
+          limit: 25,
+          total: fixtures.length,
+          pages: 1,
+          generation,
+        },
+      });
+    }
+    const ids = url.searchParams.get("ids").split(",");
+    asked.push([generation, family]);
+    if (generation === "1002") {
+      await (family === "lineups" ? lineups : updates).promise;
+      if (family === "events")
+        return serve({ ids, group: true, family }, (id) => ({
+          match_id: id,
+          events: [],
+        }));
+    }
+    return serve({ ids, group: true, family });
+  });
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await page.act(turn);
+  };
+  const draw = async (publicationVersion) => {
+    f.manifest = {
+      ...manifest,
+      publicationVersion,
+      seasons: [{ id: season }],
+      competitions: [{ id: league, name: "League" }],
+      capabilities: {
+        matchSheets: 20,
+        compactReads: { player: true, club: true },
+      },
+    };
+    f.client = new FootballDataClient({
+      manifest: f.manifest,
+      data: { competitions: [] },
+    });
+    await page.render(
+      React.createElement(PlayerPerformanceStats, { id: player }),
+    );
+    await settle();
+  };
+  const rows = ["played", "absent", "absent", "played"];
+  await draw("1001");
+  assert.deepEqual(seen.at(-1), [rows, 1]);
+  seen.length = 0;
+  await draw("1002");
+  assert.deepEqual(asked.at(-1), ["1002", "lineups"]);
+  for (const entry of seen) assert.deepEqual(entry, [rows, 1]);
+  lineups.resolve();
+  await settle();
+  assert.deepEqual(asked.at(-1), ["1002", "events"]);
+  for (const entry of seen) assert.deepEqual(entry, [rows, 1]);
+  updates.resolve();
+  await settle();
+  assert.deepEqual(seen.at(-1), [rows, 0]);
+});
+
+for (const status of [403, 429, 503])
+  test(
+    "a null response on the last missing member respects HTTP " + status,
+    async (t) => {
+      const owner = client();
+      let time = Date.now();
+      t.mock.method(Date, "now", () => time);
+      const calls = intercept(t, (req) => {
+        if (calls.length === 1)
+          return Response.json({
+            data: {
+              [a.id]: { data: events(a.id) },
+              [c.id]: { data: events(c.id) },
+            },
+          });
+        if (calls.length === 2)
+          return brokenJson("null", status === 403 ? {} : heldSheet, status);
+        return serve(req);
+      });
+      const games = [a, b, c];
+      assert.equal((await cards(owner, games)).size, 2);
+      assert.equal((await cards(owner, games)).size, 2);
+      time += 89000;
+      assert.equal((await cards(owner, games)).size, 2);
+      assert.deepEqual(
+        calls.map((r) => r.ids),
+        [[a.id, b.id, c.id], [b.id]],
+      );
+      time += 2000;
+      assert.equal((await cards(owner, games)).size, status === 403 ? 2 : 3);
+      assert.equal(calls.length, status === 403 ? 2 : 3);
+    },
+  );
+
+test("malformed event records never certify a zero, but documented null types remain valid", async (t) => {
+  const answers = [[], {}, { event_type: null }];
+  const owner = client();
+  intercept(t, (req) =>
+    serve(req, (id) => ({
+      match_id: id,
+      events: [answers[[a.id, b.id, c.id].indexOf(id)]],
+    })),
+  );
+  assert.deepEqual([...(await cards(owner, [a, b, c])).keys()], [c.id]);
+});
+
+for (const [label, body, headers] of [
+  ["a truncated document", "{"],
+  ["an absent envelope", "{}"],
+  ["an empty member", '{"data":{}}'],
+  ["a malformed event", '{"data":{"match_id":"m_000002","events":[{}]}}'],
+  ["a held document", "null", heldSheet],
+])
+  test("the last missing member stays unknown after " + label, async (t) => {
+    const owner = client();
+    const calls = intercept(t, (req) => {
+      if (calls.length === 1)
+        return Response.json({ data: { [a.id]: { data: events(a.id) } } });
+      if (calls.length === 2) return brokenJson(body, headers);
+      return serve(req);
+    });
+    assert.deepEqual([...(await cards(owner, [a, b])).keys()], [a.id]);
+    assert.equal((await cards(owner, [b])).size, 0);
+    assert.equal((await cards(owner, [a, b])).size, headers ? 1 : 2);
+    assert.deepEqual(
+      calls.map((r) => r.ids),
+      headers ? [[a.id, b.id], [b.id]] : [[a.id, b.id], [b.id], [b.id]],
+    );
+  });

@@ -86,6 +86,7 @@
 import { createHash } from "node:crypto";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { flags } from "../match-actions.mjs";
 import { ROLE_LABEL } from "./rankings.mjs";
 
@@ -861,6 +862,7 @@ async function profileAnswer(read, path, params, now = Date.now) {
              AND a.match_key=f.match_id), '[]'::json) AS rows
          FROM api.match_detail_fixtures f WHERE f.match_id=api.internal_id('match',$1)`,
         [matchAbsences[1], at],
+        KEPT_PLAN,
       );
       const started = Boolean(f && ((f.status != null && f.status !== "not_started") || (f.kickoff_ms != null && f.kickoff_ms <= at)));
       // Before the kick-off the card reads each team's absences of today (§ 59); an unknown match is 404 too.

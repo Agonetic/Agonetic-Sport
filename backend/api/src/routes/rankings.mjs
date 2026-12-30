@@ -74,6 +74,7 @@
  */
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";
@@ -643,7 +644,7 @@ async function liveForecasts(read, params) {
     validateParams(params, ["match"]);
     const id = params.get("match");
     if (!MATCH.test(id || "")) reject(400, "Paramètre invalide.");
-    const [row] = await read(LIVE_SQL, [id]);
+    const [row] = await read(LIVE_SQL, [id], KEPT_PLAN);
     const value = await liveProbability(read, id, row);
     if (!value) reject(404, "Donnée indisponible.");
     return { value, ttl: value.status === "finished" ? 60 : SETTLING_TTL };

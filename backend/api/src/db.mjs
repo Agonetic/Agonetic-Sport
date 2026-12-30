@@ -3,6 +3,7 @@
  * (its views read the rest with their owner's rights). Every statement runs in a
  * read-only transaction with a timeout.
  */
+import { createHash } from "node:crypto";
 import pg from "pg";
 
 const DATE_OID = 1082;
@@ -93,6 +94,9 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
   const lost = (error) =>
     error.code === "57P05" ||
     (!error.severity && (["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(error.code) || /Connection terminated|connection.*(closed|ended)/i.test(error.message || "")));
+  // A kept plan answers with the columns its views had when it was made. A migration that adds one leaves it refused on that
+  // connection until it closes ("cached plan must not change result type"): the statement is then sent as any other.
+  const outgrown = (error) => error?.code === "0A000" && /cached plan/.test(error.message);
   // A statement as pg-pool's own pool.query sends it (pg-pool 3.14, index.js): a connection
   // taken for it alone and given back after it; dropped when the statement failed, whatever
   // the failure, or when the connection reported an error while it ran.
@@ -137,8 +141,8 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
           transaction(client, sql, values, settings).then(({ failure, ended, rows }) => {
             client.removeListener("error", heard);
             // Given back once its transaction has ended, dropped otherwise: the next request would run inside a failed one, and be
-            // refused for it (25P02).
-            client.release(reported ?? (ended ? undefined : failure));
+            // refused for it (25P02). Nor with a kept plan its views have outgrown: every later request for it would fail.
+            client.release(reported ?? (ended && !outgrown(failure) ? undefined : failure));
             if (failure) throw failure;
             return rows;
           }),
@@ -152,7 +156,8 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
   // when a cancel lands on it.
   const transaction = async (client, sql, values, settings) => {
     const texts = ["BEGIN", ...settings.map((name) => `SET LOCAL ${PLANNER_SETTINGS[name]}`)];
-    const answers = await Promise.allSettled([...texts.map((text) => client.query(text)), client.query(sql, values), client.query("COMMIT")]);
+    const statement = settings.includes("keptPlan") ? [{ name: nameOf(sql), text: sql, values }] : [sql, values];
+    const answers = await Promise.allSettled([...texts.map((text) => client.query(text)), client.query(...statement), client.query("COMMIT")]);
     return {
       failure: answers.find(({ status }) => status === "rejected")?.reason,
       ended: answers.at(-1).status === "fulfilled",
@@ -165,17 +170,21 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
      * first one (GH140; the retry's checkout included). */
     read: async (sql, values = [], { plan = [], opened = null } = {}) => {
       if (plan.some((name) => !Object.hasOwn(PLANNER_SETTINGS, name))) throw new Error("unknown planner setting");
-      const run = plan.length ? () => planned(sql, values, plan, opened) : () => ordinary(sql, values, opened);
+      const run = (settings) => (settings.length ? planned(sql, values, settings, opened) : ordinary(sql, values, opened));
       try {
-        return await run();
+        return await run(plan);
       } catch (error) {
+        if (outgrown(error)) return run(plan.filter((name) => name !== "keptPlan"));
         if (!lost(error)) throw error;
-        return run();
+        return run(plan);
       }
     },
     end: () => pool.end(),
   };
 }
+
+/** A kept statement's name on its connection: its text's own, so that two texts never share one. */
+const nameOf = (sql) => `kept_${createHash("sha256").update(sql).digest("hex").slice(0, 32)}`;
 
 /**
  * What a statement may ask of the planner and of its transaction, by name.
@@ -218,6 +227,12 @@ export function createReader(connectionString, { max = 4, timeoutMs = 8000, role
  * noKeptLists: no list kept in memory and compared whole with each row. In a written order the planner cannot move a table
  * it takes for one row (its statistics missing): with the key table's gone, every match was compared with 90,000 keys, 5.3 s
  * for a league's season (26 December 2026). It joins them by hash or by key instead: 0.05 s. The same plans otherwise.
+ *
+ * keptPlan: the connection keeps the statement's plan, made at its first request whatever its values, and gives it to the
+ * next ones. For a match read by its id: the fixture's view joins some twenty tables, and choosing how took 10 ms at each
+ * request where reading takes 2 (docs/audits/2026-12-30/FAILURE_MODES_KEPT_PLANS.md). Each plan is held in the base's
+ * memory for as long as its connection (1.4 to 4.6 MB): only for a statement whose text never varies, asked by many
+ * visitors, and whose good plan does not depend on its values.
  */
 export const PLANNER_SETTINGS = {
   hashJoins: "enable_nestloop = off",
@@ -227,4 +242,5 @@ export const PLANNER_SETTINGS = {
   sortMemory: "work_mem = '16MB'",
   writtenJoins: "join_collapse_limit = 1",
   noKeptLists: "enable_material = off",
+  keptPlan: "plan_cache_mode = force_generic_plan",
 };

@@ -155,6 +155,16 @@ class MaintenanceEntriesTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.splitlines()[0].partition("=")[2], done.stdout
 
+        # Only a full Deploy refreshes the account front and the live service.
+        (repo / "dashboard/shared").mkdir(parents=True)
+        (repo / "backend/vega/panna").mkdir()
+        for path, expected in (("dashboard/shared/plan-access.js", "all"), ("dashboard/shared/mail-page.js", "all"),
+                               ("backend/vega/power.py", "all"), ("backend/vega/panna/halves.py", "all"),
+                               ("dashboard/shared/sample.js", "api"), ("backend/vega/panna/sample.py", "worker")):
+            with self.subTest(path=path):
+                before = base
+                base = commit(path, "# isolated change\n")
+                self.assertEqual(decided(before, base)[0], expected)
         # A reviewed non-runtime file by itself must be a no-op, even when it
         # lives under backend/. Unknown neighbours still need full validation.
         (repo / "backend/tools").mkdir()

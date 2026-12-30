@@ -53,7 +53,7 @@ Tous ces réglages sont **choisis** ; aucun n'est ajusté sur les données.
 
 **Pourquoi le classement global n'attend pas.** Des centaines de compétitions ont des journées qui se chevauchent : elles ne sont jamais toutes fermées en même temps, et l'attente ne ferait que le retarder. Une journée à moitié jouée ne le fausse pas plus que des matchs en retard. Faire attendre la projection d'un championnat est un choix de cohérence pour le lecteur : elle se lit « après la journée N ».
 
-**Un match reporté joué plus tard** reste dans sa journée pour les données, et la journée passe « amendée ». La projection se recalcule aussitôt ; la course au joueur de la saison, qui cumule toute la saison, le prend à la fermeture suivante. L'équipe de la journée, une fois publiée, ne change plus.
+**Un match reporté joué plus tard** reste dans sa journée pour les données, et la journée passe « amendée ». La projection se recalcule aussitôt ; la course au joueur de la saison, qui cumule toute la saison, le prend à la fermeture suivante. L'équipe de la journée, une fois publiée, ne change plus ; seule une équipe établie sans données est retirée (plus bas).
 
 **Un match déplacé dans une autre semaine ou une autre journée** reste inscrit dans celle qu'il quitte. La course au joueur de la saison le compte une seule fois.
 
@@ -83,9 +83,11 @@ Les candidats sont les joueurs qui ont joué **au moins 60 minutes dans un même
 
 L'équipe n'est publiée que si au moins 80 % des matchs joués de la journée ont leurs notes. Il n'y a pas de limite de joueurs par club.
 
+**Une équipe établie sans données est retirée.** Quand la source n'a pas suivi des matchs, leurs notes disparaissent, parfois après la fermeture de la journée. Chaque nuit, une journée close perd son équipe si deux conditions sont réunies : moins de 80 % des matchs joués avant sa fermeture sont encore notés, et certains de ses onze joueurs viennent des matchs sans note. La page dit alors qu'il n'y a pas assez de matchs notés. Si les données arrivent, la journée retrouve une équipe d'elle-même, la nuit où ces 80 % sont atteints et où un onze est possible, établie avec les nouvelles notes ; elle ne change plus ensuite. La course au joueur de la saison de cette journée, qui comptait les mêmes matchs, est refaite les deux fois. Une journée qui n'a jamais eu d'équipe n'en reçoit pas plus tard. Cas et preuves : [FAILURE_MODES.md, §100](../09-audit-2026-11/FAILURE_MODES.md).
+
 ## Le joueur de la saison
 
-La course publiée (`season-race-v8`) range les joueurs sur la moyenne des z de leurs matchs de 20 minutes ou plus, pondérée par les minutes et resserrée par 450 minutes à la note moyenne ; il faut 3 matchs et la moitié des minutes de son club. La spécification complète du moteur visé, pas encore en service, pour le classement **Joueur de la saison d'une compétition** (moteur unifié Score Agonetic v11 restreint aux seuls matchs de l'édition, priors $c_E$, padding KO et contrat d'instantanés `agg.round_season_race`) vit dans un document unique : **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)**.
+La course publiée (`season-race-v8`) range les joueurs sur la moyenne des z de leurs matchs de 20 minutes ou plus, pondérée par les minutes et resserrée par 450 minutes à la note moyenne ; il faut 3 matchs et la moitié des minutes de son club dans ses matchs notés, car personne n'a de minutes dans un match que la source n'a pas suivi. La spécification complète du moteur visé, pas encore en service, pour le classement **Joueur de la saison d'une compétition** (moteur unifié Score Agonetic v11 restreint aux seuls matchs de l'édition, priors $c_E$, padding KO et contrat d'instantanés `agg.round_season_race`) vit dans un document unique : **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)**.
 
 - **Le joueur de la journée** reste la meilleure note de l'équipe de la journée (une couronne sur sa photo) ; à égalité, la case la plus basse du terrain.
 - Pour la distinction entre les trois indicateurs joueurs, voir **[Score Agonetic](../08-modeles-agonetic/01-score-agonetic.md)**, **[Joueur de la saison](../08-modeles-agonetic/03-joueur-de-la-saison.md)** et **[Note du match](../08-modeles-agonetic/04-note-du-match.md)**.

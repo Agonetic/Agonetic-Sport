@@ -1534,7 +1534,8 @@ export function roundRace(rows, mode) {
  * One closed round of a league (the latest by default): its Team of the Round, the best
  * eleven by Agonetic's match grades in the formation that fits them best, and the league's
  * Player of the Season race after it (the shrunk mean grade of the season), both frozen at
- * the round's closure. The race is its first ten unless race=all; raceTotal counts all of it.
+ * the round's closure, but for a team made on matches without data: it is taken away (FAILURE_MODES.md §100).
+ * The race is its first ten unless race=all; raceTotal counts all of it.
  */
 async function leagueRound(read, params) {
   validateParams(params, ["competition", "season", "round", "race"]);

@@ -230,6 +230,65 @@ test("K4: a page paid while another is asked for, whatever the moment, is one su
   }
 });
 
+test("K4: a second checkout pauses before page creation while the first is paid", { skip, timeout: 15000 }, async () => {
+  for (const plan of ["plus", "pro"]) {
+    const s = await open(), blocked = Promise.withResolvers(), resume = Promise.withResolvers();
+    const checkout = () => s.ask("POST", "/account/checkout", { ...order, plan });
+    s.stripe.travel = async (method, path, done) => {
+      if (method === "POST" && path === "checkout/sessions" && !done) {
+        s.stripe.travel = null;
+        blocked.resolve();
+        await resume.promise;
+      }
+    };
+    const delayed = checkout();
+    await blocked.promise;
+    try {
+      assert.equal((await checkout()).status, 200);
+      const sub = s.stripe.pay(s.session().id);
+      assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 200);
+    } finally {
+      resume.resolve();
+    }
+    const result = await delayed;
+    assert.deepEqual([result.code, result.body.url, s.session().status], ["ALREADY_SUBSCRIBED", undefined, "expired"]);
+    assert.equal(s.stripe.kept.subscriptions.size, 1);
+  }
+});
+
+test("K5: an eleventh earlier customer can have used the trial", { skip }, async () => {
+  const s = await open();
+  for (let i = 0; i < 10; i++) {
+    const id = `cus_prior${i}`;
+    s.stripe.kept.customers.set(id, { id, email: s.email, metadata: { vega_account: `prior${i}` } });
+  }
+  await s.buy();
+  const next = await open({ email: s.email, stripe: s.stripe });
+  assert.equal((await next.ask("POST", "/account/checkout", order)).body.hasTrial, false);
+});
+
+test("K6: provisioning replaces a price with the wrong billing cadence before checkout", { skip }, async () => {
+  const s = await open(), old = s.price("vega_plus_month");
+  old.recurring.interval_count = 2;
+  await setUpStripe({ secretKey: KEY, accountApi: "https://account.example/", fetch: s.stripe.fetch, say() {} });
+  assert.notEqual(s.price("vega_plus_month").id, old.id);
+  assert.equal((await s.ask("POST", "/account/checkout", order)).status, 200);
+  assert.equal(old.recurring.interval_count, 2);
+});
+
+test("K15: five newer cancellations do not hide an older active subscription during sync", { skip }, async () => {
+  const s = await open();
+  await s.ask("POST", "/account/checkout", { ...order, plan: "pro" });
+  const sub = s.stripe.pay(s.session().id);
+  sub.start_date -= 60;
+  for (let i = 0; i < 5; i++) {
+    const id = `sub_ended${i}`;
+    s.stripe.kept.subscriptions.set(id, { ...sub, id, status: "canceled", start_date: sub.start_date + i + 1, ended_at: s.whole() });
+  }
+  assert.equal(await s.level(), 1);
+  assert.equal((await s.ask("POST", "/account/billing")).body.level, 3);
+});
+
 test("K5: one trial per person, whatever the plan, and under another account of the same address", { skip }, async () => {
   const s = await open();
   const sub = await s.buy();

@@ -11,7 +11,7 @@
 import { closeSync, fsyncSync, openSync, rmSync, writeSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { PRICES } from "../../../dashboard/shared/plan-access.js";
-import { BILLING_EVENTS, encodeForm, STRIPE_VERSION, stripeList } from "../src/stripe.mjs";
+import { BILLING_EVENTS, encodeForm, matchesOffer, STRIPE_VERSION, stripeList } from "../src/stripe.mjs";
 import { WEBHOOK } from "../src/front.mjs";
 
 const NAMES = { plus: "Agonetic Sport Plus", pro: "Agonetic Sport Pro" };
@@ -53,7 +53,7 @@ export async function setUpStripe({ secretKey, accountApi, site = "https://app.a
     for (const [interval, amount] of Object.entries(amounts)) {
       const key = `vega_${plan}_${interval}`;
       let [price] = await list("prices", { lookup_keys: [key], active: true });
-      if (!(price?.unit_amount === amount && price.currency === "eur" && price.recurring?.interval === interval && price.tax_behavior === "inclusive" && price.metadata?.vega_plan === plan)) {
+      if (!matchesOffer(price, plan, interval) || price.tax_behavior !== "inclusive") {
         // A price never changes at Stripe: a new one takes the name, and those who subscribed keep theirs.
         price = await call("POST", "prices", { product: product.id, currency: "eur", unit_amount: amount, recurring: { interval }, tax_behavior: "inclusive", lookup_key: key, transfer_lookup_key: true, metadata: { vega_plan: plan } });
         say(`price created: ${NAMES[plan]}, ${(amount / 100).toFixed(2)} EUR per ${interval}`);

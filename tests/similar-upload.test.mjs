@@ -97,18 +97,43 @@ test("small comparisons, other analyses and browsers without working compression
   assert.equal(calls.mock.callCount(), 7);
 });
 
-test("an older site's explicit media refusal gets the original JSON once, under the same signal", async (t) => {
+test("a confirmed rollback sends JSON directly for a minute, then tries compression again", async (t) => {
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
   const { signal } = new AbortController();
   const types = [];
   t.mock.method(globalThis, "fetch", async (_, options) => {
     assert.equal(options.signal, signal);
-    types.push(contentType(options));
-    if (types.length === 1) return Response.json(oldRefusal, { status: 400 });
-    assert.equal(options.body, question);
+    const type = contentType(options);
+    types.push(type);
+    if (type !== "application/json" && now < 61_000)
+      return Response.json(oldRefusal, { status: 400 });
+    if (type === "application/json") assert.equal(options.body, question);
     return json("answered");
   });
-  assert.equal(await askAnalysis(kind, question, signal), "answered");
-  assert.deepEqual(types, ["application/gzip", "application/json"]);
+  for (now of [1000, 60_999, 61_000])
+    assert.equal(await askAnalysis(kind, question, signal), "answered");
+  assert.deepEqual(types, [
+    "application/gzip",
+    "application/json",
+    "application/json",
+    "application/gzip",
+  ]);
+});
+
+test("a failed JSON resend cannot disable compression or trigger another resend", async (t) => {
+  const types = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    types.push(contentType(options));
+    if (types.length === 2) throw new TypeError("disconnected");
+    if (types.length === 4) return new Response("not JSON");
+    return Response.json(oldRefusal, { status: 400 });
+  });
+  for (let i = 0; i < 3; i++) await assert.rejects(askAnalysis(kind, question));
+  assert.deepEqual(
+    types,
+    Array(3).fill(["application/gzip", "application/json"]).flat(),
+  );
 });
 
 test("refusals, ambiguous errors and lost responses never repeat an upload", async (t) => {

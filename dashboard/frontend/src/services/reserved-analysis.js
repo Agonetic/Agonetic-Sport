@@ -9,6 +9,7 @@ import { compactRankings } from "./similar-rankings.js";
 // Frozen response from the JSON-only site when it refused application/gzip before reading.
 const OLD_MEDIA_REFUSAL =
   '{"ok":false,"error":{"code":"INVALID_REQUEST","message":"Requête invalide."}}';
+let jsonOnlyUntil = 0;
 
 /** A short name for a question, so the same one is not asked twice (FNV-1a, 53 bits). */
 function nameOf(text) {
@@ -69,26 +70,29 @@ export async function askAnalysis(kind, body, signal) {
   const gzip =
     kind === "similar-profiles" &&
     body.length >= 128 * 1024 &&
+    Date.now() >= jsonOnlyUntil &&
     typeof CompressionStream === "function"
       ? await compress(body, signal)
       : undefined;
   let response = await post(gzip);
   // During a rollback, resend only on that exact refusal. A newer error or a wait must stand.
-  if (
+  const retryAsJson =
     gzip &&
     !response.redirected &&
     response.status === 400 &&
     !response.headers.has("retry-after") &&
     /^application\/json\s*(;|$)/i.test(response.headers.get("content-type")) &&
-    (await response.text().catch(() => null)) === OLD_MEDIA_REFUSAL
-  )
-    response = await post();
+    (await response.text().catch(() => null)) === OLD_MEDIA_REFUSAL;
+  if (retryAsJson) response = await post();
   if (!response.ok) {
     const error = new Error(`Analyse indisponible (HTTP ${response.status})`);
     error.status = response.status;
     throw error;
   }
   const { data } = await response.json();
+  // Only a successful resend confirms the rollback. Spare the next player a
+  // double upload in this tab, then give a newer server another chance.
+  if (retryAsJson) jsonOnlyUntil = Date.now() + 60_000;
   return kind === "similar-profiles" ? compactRankings(data) : data;
 }
 

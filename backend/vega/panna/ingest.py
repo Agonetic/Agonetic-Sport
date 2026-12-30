@@ -1969,13 +1969,22 @@ def _keep_shot_credits(mid, shots, credits, held):
 
 
 def _complete_partial_shots(conn, rows, touched):
-    """Without the names column, also require every previous attempt before replacing a whole match."""
+    """Compare keys within the Opta feed, never against PitchAPI's different event IDs.
+
+    The separate played-list check still protects a published list during a handover.
+    """
+    from .ownership import _is_opta_owned, _load_match_family_provenance
+
     incoming, by_season = defaultdict(Counter), defaultdict(set)
     for sid, mid, _no, _team, key, *_ in rows:
         incoming[mid][key] += 1
         by_season[sid].add(mid)
+    owners, pitch = _load_match_family_provenance(conn, sorted(incoming))
     held = set()
     for sid, mids in by_season.items():
+        mids = {mid for mid in mids if _is_opta_owned(mid, "shots", owners, pitch)}
+        if not mids:
+            continue
         for mid, key in conn.execute(
             """SELECT match_id,provider_shot_key FROM core.shots
                WHERE season_id=%s AND match_id=ANY(%s)""", (sid, sorted(mids))):

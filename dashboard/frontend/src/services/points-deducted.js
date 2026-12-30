@@ -15,6 +15,28 @@ export function pointsDeducted(rows = []) {
   return 2 * taken.size < rows.length ? taken : new Map();
 }
 
+/**
+ * A race's clubs (`points`, and `cumulative` after each match) at their official points, `taken` by club. The table
+ * does not say when the league took them: they leave the last match, what a club had before it stays.
+ */
+export function officialRace(rows, taken = new Map()) {
+  if (!rows.some((row) => taken.get(row.id))) return rows;
+  return rows
+    .map((row) => {
+      const points = row.points - (taken.get(row.id) ?? 0);
+      return points === row.points
+        ? row
+        : {
+            ...row,
+            points,
+            cumulative: row.cumulative.map((before, i, all) =>
+              i === all.length - 1 ? points : before,
+            ),
+          };
+    })
+    .sort((a, b) => b.points - a.points);
+}
+
 /** The points taken from each club, by the answer of the league's official table (null: none known). */
 export function deductionsOf(body) {
   const { source, tables } = body || {};

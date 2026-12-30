@@ -4,6 +4,7 @@ import Link from "next/link";
 import Icon from "./Icon.jsx";
 import { Media, Segments } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
+import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { number } from "../services/format.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
@@ -200,6 +201,7 @@ function WinStreak({ streak, competitions, next, now }) {
   const f = useFootballData();
   const { lang, t, locale } = useI18n();
   const timeZone = useVisitorTimeZone();
+  const taken = usePointsTaken(streak?.leagueId, f.season);
   if (!streak) return null;
   const c = competitions.get(streak.leagueId);
   return (
@@ -235,7 +237,7 @@ function WinStreak({ streak, competitions, next, now }) {
         {t("home.streakLead", {
           rank: ordinal(streak.rank, lang),
           comp: "",
-          points: streak.points,
+          points: streak.points - (taken?.get(streak.id) ?? 0),
           played: streak.played,
         })}
       </p>

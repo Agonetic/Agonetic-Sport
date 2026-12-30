@@ -78,3 +78,16 @@ test("Schedule keeps season totals, only five recent results and no invented ave
     xga: null,
   });
 });
+
+test("Schedule gives the points of the official table, and none to a docked club before its last match", () => {
+  const games = [game("one", 7, 2, 0), game("two", 9, 1, 0), game("three", 12, 3, 0, null, null, "a", "c")];
+  const points = (day, taken, id = "next") => calendarForm(games, { ...selected, id }, `2026-12-${day}`, new Map(taken)).map((club) => club.points);
+  assert.deepEqual(points(13, [["a", 1]]), [8, 0]);
+  assert.deepEqual(points(10, [["b", 2]]), [6, -2]);
+  assert.deepEqual(points(13, []), [9, 0]);
+  // The table says how many points were taken, not when: before the last match, the count may be of either side of it.
+  assert.deepEqual(points(10, [["a", 1]]), [null, 0]);
+  // The match shown is one of those played since.
+  assert.deepEqual(points(11, [["a", 1]], "three"), [null, 0]);
+  assert.deepEqual(points(11, [], "three"), [6, 0]);
+});

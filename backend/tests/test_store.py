@@ -218,6 +218,28 @@ class StoreTest(unittest.TestCase):
         save(row | {"score_penalty_home": 2, "score_penalty_away": 3})
         self.assertEqual(state()[1:], ("finished", 1, 1, 2, 3))
 
+    def test_regular_extra_and_half_time_scores_cannot_be_filled_one_side_at_a_time(self):
+        self._opta_calendar()
+        item = self._away_first("m_001010", "2026-01-10", (2, 1))
+        batch = self.normalize("summary", item)
+        batch.rows["core.matches"][0].update(home_score_ht=1, away_score_ht=0, home_score_90=1, away_score_90=1,
+                                             home_score_et=2, away_score_et=1)
+        mid, = self.store.save_matches(batch, self.edition)
+
+        def result():
+            return self.db.execute("""SELECT xmin::text,home_score_ht,away_score_ht,home_score_90,away_score_90,
+                                      home_score_et,away_score_et FROM core.matches WHERE id=%s""", (mid,)).fetchone()
+
+        before = result()
+        self.assertEqual(before[1:], (1, 0, 1, 1, 2, 1))
+        for field in ("home_score_ht", "away_score_90", "home_score_et"):
+            for value in (None, 3):
+                with self.subTest(field=field, value=value), self.db.transaction(force_rollback=True):
+                    partial = self.normalize("summary", item)
+                    partial.rows["core.matches"][0][field] = value
+                    self.store.save_matches(partial, self.edition)
+                    self.assertEqual(result(), before)
+
     def test_an_incomplete_pitch_result_leaves_the_other_fixtures_in_place(self):
         self._opta_calendar()
         rows = [self._away_first("m_001010", "2026-01-10", (0, None)),

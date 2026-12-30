@@ -97,35 +97,80 @@ function nextParisMidnightMs(now) {
   }
   return hi + 1000;
 }
-function useClock(active = true, wakeAt = null) {
+// Keep the day and the matches to follow current even while hidden. Otherwise
+// the live feed starts again with the old subscriptions when the tab returns.
+function clockBoundary(entries, now, next) {
+  if (next < now || parisDay(now) !== parisDay(next)) return true;
+  return entries.some(({ fixture, kickoff }) => {
+    const state = fixtureState(fixture, kickoff, now);
+    if (state !== fixtureState(fixture, kickoff, next)) return true;
+    return (
+      state === "stale" &&
+      now - kickoff <= PROVISIONAL_SPAN_MS &&
+      next - kickoff > PROVISIONAL_SPAN_MS
+    );
+  });
+}
+
+function useClock(active, wakeAt, entries) {
   // A static page's HTML shows the days and the matches' states at the time it was made: hydrate with that
   // time, then take the real one at once (GH #439).
   const staticRender = useStaticRender();
   const serverTime = useStaticHydration() ? staticRender.renderedAt : null;
-  const [now, setNow] = useState(() => serverTime ?? Date.now());
+  const [{ now }, setTime] = useState(() => ({
+    now: serverTime ?? Date.now(),
+  }));
   const fromServer = useRef(serverTime != null);
+  const lastTick = useRef(now);
+  const sampledTime = useRef(null);
   useEffect(() => {
     if (!fromServer.current) return;
     fromServer.current = false;
-    setNow(Date.now());
+    lastTick.current = Date.now();
+    setTime({ now: lastTick.current });
   }, []);
-  useEffect(() => {
-    const update = () => setNow(Date.now());
-    const timer = active ? window.setInterval(update, 30_000) : null;
-    const delay =
-      !active && wakeAt != null ? Math.max(0, wakeAt - Date.now()) : null;
-    const wakeTimer =
-      delay != null && delay <= MAX_TIMEOUT_MS
-        ? window.setTimeout(update, delay)
-        : null;
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      if (timer != null) window.clearInterval(timer);
-      if (wakeTimer != null) window.clearTimeout(wakeTimer);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [active, wakeAt]);
-  return now;
+  // A new week can finish loading in the background. Give that render the
+  // latest sample without making every hidden tick draw the calendar.
+  const subscribe = useCallback(
+    (notify) => {
+      const update = (event) => {
+        const previous = lastTick.current;
+        const next = Date.now();
+        lastTick.current = next;
+        const hidden = document.visibilityState === "hidden";
+        // Publish the current minute before the first frame back, even if the
+        // browser suspended every interval. Ordinary visible ticks can wait.
+        if (active && (hidden || event?.type === "visibilitychange")) {
+          sampledTime.current = next;
+          if (!hidden || clockBoundary(entries.current, previous, next))
+            notify();
+          return;
+        }
+        sampledTime.current = null;
+        setTime({ now: next });
+      };
+      const timer = active ? window.setInterval(update, 30_000) : null;
+      const delay =
+        !active && wakeAt != null ? Math.max(0, wakeAt - Date.now()) : null;
+      const wakeTimer =
+        delay != null && delay <= MAX_TIMEOUT_MS
+          ? window.setTimeout(update, delay)
+          : null;
+      document.addEventListener("visibilitychange", update);
+      return () => {
+        if (timer != null) window.clearInterval(timer);
+        if (wakeTimer != null) window.clearTimeout(wakeTimer);
+        document.removeEventListener("visibilitychange", update);
+      };
+    },
+    [active, wakeAt, entries],
+  );
+  const sampled = useSyncExternalStore(
+    subscribe,
+    () => sampledTime.current,
+    () => null,
+  );
+  return sampled ?? now;
 }
 
 function CalendarBar() {
@@ -747,7 +792,7 @@ function DayCard({
                   <Row
                     key={entry.fixture.id}
                     entry={entry}
-                    now={now}
+                    now={entry.fixture.status === "finished" ? null : now}
                     timeZone={timeZone}
                     live={liveScores?.[entry.fixture.id]}
                     selected={entry === open}
@@ -792,7 +837,8 @@ export default function CalendarPage({ saved = false, record = false }) {
     search = useStaticQuery(useSearchParams());
   const [clockActive, setClockActive] = useState(false);
   const [clockWakeAt, setClockWakeAt] = useState(null);
-  const now = useClock(clockActive, clockWakeAt),
+  const clockEntries = useRef([]);
+  const now = useClock(clockActive, clockWakeAt, clockEntries),
     today = parisDay(now);
   const todayLabel = t("common.today");
   const matchCount = (n) => t(pluralKey("common.match", n), { count: n });
@@ -907,11 +953,11 @@ export default function CalendarPage({ saved = false, record = false }) {
   const entries = useMemo(() => {
     if (read && day && coveredDay(day, read) && days)
       return days.get(day) || [];
-    if (dayFilters && dayRead && !dayRead.publicationUnsettled && day) {
+    if (dayRead && !dayRead.publicationUnsettled && day) {
       return byDay(dayRead.matches, { start: day, end: day }).get(day) || [];
     }
     return null;
-  }, [read, day, days, dayFilters, dayRead]);
+  }, [read, day, days, dayRead]);
   // Cover the whole visible week so unselected day live dots receive both clock ticks and live-score status updates (e.g. finished).
   const weekEntries = useMemo(() => {
     if (!days) return entries || [];
@@ -926,6 +972,9 @@ export default function CalendarPage({ saved = false, record = false }) {
     }
     return list;
   }, [days, weekDays, read, day, entries]);
+  useEffect(() => {
+    clockEntries.current = weekEntries;
+  }, [weekEntries]);
   const liveCandidateIds = useMemo(
     () =>
       weekEntries

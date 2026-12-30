@@ -6,9 +6,11 @@
 import { ROLE_PROFILES, STYLE_KEYS } from "../services/scouting.js";
 
 /** `keys` and `rows`: [id, percentile of each key or null]. The answer's `parts` are indices of `keys`, closest first. */
-export function similarProfiles({ keys, target, rows }) {
+export function similarProfiles({ keys, target, rows, rolesFor }) {
   const own = rows.find(([id]) => id === target)?.slice(1);
   if (!own) return { all: [], roles: {} };
+  // Missing or unfamiliar position hints keep the complete answer.
+  const roles = ROLE_PROFILES.filter((role) => role.groups.includes(rolesFor));
   const rank = (wanted, least) => {
     const at = wanted.map((key) => keys.indexOf(key));
     const known = at.filter((i) => i >= 0 && own[i] != null);
@@ -34,7 +36,7 @@ export function similarProfiles({ keys, target, rows }) {
     all: rank(STYLE_KEYS, (known) => Math.max(5, Math.ceil(known * 0.75))),
     // A role asks for every one of its figures.
     roles: Object.fromEntries(
-      ROLE_PROFILES.map((role) => [
+      (roles.length ? roles : ROLE_PROFILES).map((role) => [
         role.id,
         rank(role.keys, () => role.keys.length),
       ]),

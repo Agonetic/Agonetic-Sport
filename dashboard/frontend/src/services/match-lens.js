@@ -290,31 +290,61 @@ export function windowStats(actions) {
     possessions,
   };
 }
+
+function quickRate(events) {
+  const losses = [],
+    wins = [];
+  let total = 0;
+  for (const e of events) {
+    if (e.loss) total++;
+    if (!Number.isFinite(e.seq)) continue;
+    if (e.loss) losses.push(e);
+    if (e.win) wins.push(e);
+  }
+  if (!total) return null;
+  // A filtered match keeps sequence order. Sort only unordered inputs, never the view.
+  for (const list of [wins, losses]) {
+    if (list.some((e, i) => i && e.seq < list[i - 1].seq))
+      list.sort((a, b) => a.seq - b.seq);
+  }
+  // Walk backwards. Among strictly later wins, the earliest clock in the same
+  // period suffices, even if the clock goes backwards.
+  const earliest = new Map();
+  let next = wins.length,
+    quick = 0;
+  for (let i = losses.length - 1; i >= 0; i--) {
+    const loss = losses[i];
+    while (next && wins[next - 1].seq > loss.seq) {
+      const win = wins[--next];
+      if (win.at < (earliest.get(win.period) ?? Infinity))
+        earliest.set(win.period, win.at);
+    }
+    if (earliest.get(loss.period) - loss.at <= 5) quick++;
+  }
+  return (100 * quick) / total;
+}
+
 export function pressStats(view, side) {
   const events = bySide(view.actions, side);
-  const high = events.filter((e) => e.win && third(e.x));
   // One first high regain per possession, even after a double intervention.
-  const starts = high.filter(
-    (e, i) => high.findIndex((a) => a.chain === e.chain) === i,
-  );
-  const after = starts.map((e) =>
-    events.filter(
-      (a) =>
-        a.shot && a.chain === e.chain && a.seq > e.seq && a.at - e.at <= 10,
-    ),
-  );
-  const losses = events.filter((a) => a.loss);
-  const quick = losses.filter((e) =>
-    events.some(
-      (a) =>
-        a.seq > e.seq && a.period === e.period && a.at - e.at <= 5 && a.win,
-    ),
-  );
+  const starts = new Map();
+  for (const e of events) {
+    if (e.win && third(e.x) && !starts.has(e.chain))
+      starts.set(e.chain, { regain: e, shots: [] });
+  }
+  // Keep the order of the regains, then of their shots, when summing xG.
+  for (const e of events) {
+    if (!e.shot) continue;
+    const start = starts.get(e.chain);
+    if (start && e.seq > start.regain.seq && e.at - start.regain.at <= 10)
+      start.shots.push(e);
+  }
+  const after = Array.from(starts.values(), (start) => start.shots);
   return {
-    high: starts.length,
+    high: starts.size,
     finished: after.filter((a) => a.length).length,
     xg: sum(after.flat(), "xg"),
-    rate: losses.length ? (100 * quick.length) / losses.length : null,
+    rate: quickRate(events),
   };
 }
 

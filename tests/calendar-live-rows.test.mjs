@@ -31,7 +31,7 @@ const live = (match, revision, home = 0) => ({
 
 /** The calendar over `matches`. `change({...})` hands it new live scores, favourites, squads, language or data, and
  * returns the matches whose row was drawn again. */
-async function calendar(t, matches) {
+async function calendar(t, matches, { partialWeek } = {}) {
   t.mock.timers.enable({
     apis: ["Date", "setTimeout", "setInterval"],
     now: Date.parse(NOW),
@@ -44,9 +44,11 @@ async function calendar(t, matches) {
   const links = new Map(),
     asked = {};
   let drawn = [];
-  const week = { matches, complete: true };
+  let week = { matches, complete: true };
   const load = tree({
     "next/link": byDefault((props) => {
+      if (props.className?.includes("is-today"))
+        asked.today = new URL(props.href, "https://site.test").searchParams.get("day");
       if (props.className?.includes("calendar-match-action"))
         links.set(new URL(props.href, "https://site.test").searchParams.get("id"), props);
       return props.children ?? null;
@@ -61,7 +63,10 @@ async function calendar(t, matches) {
     "hooks/useLiveScores.js": byDefault((ids) => ((asked.ids = [...ids]), read("scores")())),
     "hooks/usePreselect.js": { recordPreselectionChange() {} },
     "services/resources.js": {
-      useResource: (_, __, enabled) => (enabled ? { value: week } : {}),
+      useResource: (key, _, enabled) => {
+        if (!enabled) return {};
+        return { value: partialWeek && key.startsWith("calendar-week:") ? partialWeek : week };
+      },
     },
     "components/SeasonSelect.jsx": byDefault(() => null),
     "components/CompetitionPicker.jsx": { CompetitionPicker: () => null },
@@ -98,6 +103,9 @@ async function calendar(t, matches) {
     scores: Object.fromEntries(matches.map(({ id }) => [id, live(id, 1)])),
   };
   const page = await mount(t);
+  const events = new EventTarget();
+  document.addEventListener = events.addEventListener.bind(events);
+  document.removeEventListener = events.removeEventListener.bind(events);
   // One element for the whole visit: the page draws again for what it reads, not because the test does.
   const shown = h(CalendarPage);
   const change = async (next) => {
@@ -112,9 +120,19 @@ async function calendar(t, matches) {
   return {
     asked,
     change,
+    replaceWeek: (matches) => {
+      week = { matches, complete: true };
+      return change({ football: { ...state.football } });
+    },
     squads,
     state: () => state,
     tick: async (ms) => ((drawn = []), await page.act(() => t.mock.timers.tick(ms)), drawn),
+    visibility: async (state) => {
+      drawn = [];
+      document.visibilityState = state;
+      await page.act(() => events.dispatchEvent(new Event("visibilitychange")));
+      return drawn;
+    },
     click: async (id) => {
       drawn = [];
       asked.open = null;
@@ -136,6 +154,60 @@ test("a live message draws the row of its match only", async (t) => {
     await change({ scores: { ...scores, m_c: live("m_c", 2, 1) } }),
     [["m_c", 1]],
   );
+});
+
+test("the live clock skips hidden rows and catches up as soon as the calendar is seen", async (t) => {
+  const { tick, visibility } = await calendar(t, inPlay());
+  await tick(1_000);
+  assert.deepEqual(await visibility("hidden"), []);
+  assert.deepEqual(await tick(30_000), []);
+  assert.deepEqual(await tick(30_000), []);
+  const ids = (rows) => rows.map(([id]) => id).sort();
+  assert.deepEqual(ids(await visibility("visible")), PLAYING);
+  assert.deepEqual(ids(await tick(30_000)), PLAYING);
+});
+
+test("the one-off wake before kick-off still runs in a hidden calendar", async (t) => {
+  const { tick, visibility } = await calendar(t, [fixture("m_next", "26T16:31")]);
+  await visibility("hidden");
+  assert.deepEqual(await tick(59_999), []);
+  assert.equal((await tick(1)).length, 1, "thirty minutes before kick-off");
+  assert.deepEqual(await tick(30_000), []);
+});
+
+test("the hidden calendar keeps its live subscriptions current for its return", async (t) => {
+  const { asked, tick, visibility } = await calendar(t, [
+    fixture("m_old", "23T16:01"),
+    fixture("m_now", "26T15:00"),
+    fixture("m_next", "26T16:02"),
+  ]);
+  await visibility("hidden");
+  await tick(60_000);
+  assert.deepEqual(asked.ids, ["m_now", "m_old"], "still within the provisional window");
+  await tick(30_000);
+  assert.deepEqual(asked.ids, ["m_now"], "provisional window ended");
+  await tick(60_000);
+  assert.deepEqual(asked.ids, ["m_next", "m_now"], "another match kicked off");
+});
+
+test("a new week arriving in the background sees the last tick even if no row was drawn", async (t) => {
+  const { asked, replaceWeek, tick, visibility } = await calendar(t, inPlay());
+  await visibility("hidden");
+  assert.deepEqual(await tick(30_000), []);
+  await replaceWeek([fixture("m_next", "26T16:00")]);
+  assert.deepEqual(asked.ids, ["m_next"]);
+});
+
+test("the day still changes at Paris midnight while the live calendar is hidden", async (t) => {
+  const { asked, tick, visibility } = await calendar(t, [fixture("m_now", "26T15:00", { status: "in_play" })]);
+  await visibility("hidden");
+  assert.deepEqual(await tick(7 * 3_600_000 - 30_000), []);
+  assert.equal(asked.today, "2026-12-26");
+  await tick(30_000);
+  assert.equal(asked.today, "2026-12-27");
+  t.mock.timers.setTime(Date.parse(NOW));
+  await visibility("visible");
+  assert.equal(asked.today, "2026-12-26", "a clock correction back to the opening time");
 });
 
 test("the rest of what a row shows still draws it again", async (t) => {
@@ -162,4 +234,29 @@ test("were there too many matches in play, those of the day shown and the last t
     fixture("m_e", "26T19:00"),
   ]);
   assert.deepEqual(asked.ids, ["m_c", "m_d", "m_b", "m_a"]);
+});
+
+test("the clock skips only confirmed results, and their other updates still draw them", async (t) => {
+  const { change, click, state, tick } = await calendar(t, [
+    fixture("m_now", "26T15:00", { status: "in_play" }),
+    fixture("m_result", "26T12:00", { status: "finished", score_home: 2, score_away: 1 }),
+    fixture("m_next", "26T16:01"),
+    fixture("m_old", "26T10:00"),
+  ]);
+  const { scores } = state();
+  await change({ scores: { ...scores, m_old: { ...live("m_old", 2, 1), status: "finished" } } });
+  assert.deepEqual((await tick(30_000)).map(([id]) => id).sort(), ["m_next", "m_now", "m_old"]);
+  assert.deepEqual(await click("m_result"), ["m_result"]);
+  assert.deepEqual(await change({ favourites: { clubs: new Set(["t_m_result"]) } }), [["m_result", 0]]);
+});
+
+test("when the week is cut, the day read separately also keeps its results between ticks", async (t) => {
+  const result = fixture("m_result", "26T12:00", { status: "finished", score_home: 1, score_away: 2 });
+  const playing = fixture("m_now", "26T15:00");
+  const { asked, change, state, tick } = await calendar(t, [result, playing], {
+    partialWeek: { matches: [result], complete: false, last: "2026-12-26" },
+  });
+  assert.deepEqual(asked.ids, ["m_now"]);
+  assert.deepEqual(await tick(30_000), [["m_now", 0]]);
+  assert.deepEqual(await change({ scores: { ...state().scores, m_now: live("m_now", 2, 1) } }), [["m_now", 1]]);
 });

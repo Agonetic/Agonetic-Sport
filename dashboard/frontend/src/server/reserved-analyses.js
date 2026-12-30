@@ -126,7 +126,7 @@ const KINDS = {
     feature: "similar",
     // Every player of a position in all competitions: 7,274 defenders in 2025/2026, 564 KB.
     maxBody: 2 * 1024 * 1024,
-    read({ keys, target, rows } = {}) {
+    read({ keys, target, rows, rolesFor } = {}) {
       return isId(target) &&
         listOf(keys, MAX_METRICS, (key) => typeof key === "string") &&
         listOf(
@@ -138,7 +138,7 @@ const KINDS = {
             isId(row[0]) &&
             row.slice(1).every(isFigure),
         )
-        ? { keys, target, rows }
+        ? { keys, target, rows, rolesFor }
         : null;
     },
     answer: similarProfiles,

@@ -72,10 +72,8 @@ export function useNear(always = false) {
   return [ref, always || near];
 }
 
-export const useSeason = () => {
-  const f = useFootballData();
-  return f.manifest?.defaultSeason || f.season || "";
-};
+const followedSeason = (f) => f.manifest?.defaultSeason || f.season || "";
+export const useSeason = () => followedSeason(useFootballData());
 
 // These reads can change between publications. Only reuse them after eviction
 // for the same 30 seconds the profile endpoint allows its shared HTTP caches.
@@ -258,10 +256,20 @@ function playerRow(answer, { player }) {
 
 /** A player's last grades, his Score Agonetic and his absences, asked while his row is `near` (F14). */
 export function usePlayerNotes(id, near) {
-  const season = useSeason();
+  const f = useFootballData();
+  const season = followedSeason(f);
+  // A summary keeps the appearances, fixtures and teams used by this row.
   const read = useAnswer(
     "/api/read/player",
-    { season, player: id, leagues: "all", limit: READ },
+    {
+      season,
+      player: id,
+      leagues: "all",
+      limit: READ,
+      ...(f.manifest?.capabilities?.actorSummary === true
+        ? { detail: "summary" }
+        : {}),
+    },
     near && season,
     playerRow,
   );

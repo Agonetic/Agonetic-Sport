@@ -167,9 +167,22 @@ export function buildCohorts(profiles, minMinutes = MIN_SEASON_MINUTES) {
         (cohort.distributions[key] ||= []).push(metric.value);
     }
   }
-  for (const cohort of groups.values())
-    for (const values of Object.values(cohort.distributions))
-      values.sort((a, b) => a - b);
+  for (const cohort of groups.values()) {
+    // Reuse a numeric sort buffer across metrics, keeping the public arrays.
+    // The stable comparator also preserves the input order of -0 and +0.
+    let buffer;
+    for (const values of Object.values(cohort.distributions)) {
+      if (values.length < 128 || values.some((v) => Object.is(v, -0))) {
+        values.sort((a, b) => a - b);
+        continue;
+      }
+      buffer ??= new Float64Array(cohort.profiles.length);
+      const sorted = buffer.subarray(0, values.length);
+      sorted.set(values);
+      sorted.sort();
+      for (let i = 0; i < values.length; i++) values[i] = sorted[i];
+    }
+  }
   return {
     groups,
     minMinutes,

@@ -12,7 +12,7 @@ function generated(params, body, fallback) {
     return fallback;
   }
 }
-export function rowFactory(keys, dictionaries = {}) {
+export function rowFactory(keys, dictionaries = {}, constantKeys = []) {
   const fields = keys.map((key, j) => {
     const value = `v[${j}]`;
     return `${JSON.stringify(key)}: ${
@@ -21,22 +21,35 @@ export function rowFactory(keys, dictionaries = {}) {
         : value
     }`;
   });
-  return generated(["v", "d"], `return {${fields.join(",")}};`, (v, d) => {
-    const row = {};
-    for (let j = 0; j < keys.length; j++)
-      row[keys[j]] = v[j] !== null && d[j] ? d[j][v[j]] : v[j];
-    return row;
-  });
+  // Season pages store common columns once. Keep their values out of the
+  // generated source and create the complete row in its final key order.
+  for (const [j, key] of constantKeys.entries())
+    fields.push(`${JSON.stringify(key)}: c[${j}]`);
+  return generated(
+    ["v", "d", "c"],
+    `return {${fields.join(",")}};`,
+    (v, d, c) => {
+      const row = {};
+      for (let j = 0; j < keys.length; j++)
+        row[keys[j]] = v[j] !== null && d[j] ? d[j][v[j]] : v[j];
+      for (let j = 0; j < constantKeys.length; j++) row[constantKeys[j]] = c[j];
+      return row;
+    },
+  );
 }
-export function decodeTables(payload) {
+export function decodeTables(payload, { withConstants = false } = {}) {
   if (payload.format !== "orion-packed-tables-v1")
     throw new Error("Format des données indisponible");
   return Object.fromEntries(
     Object.entries(payload.tables).map(([name, table]) => {
       const { keys, dictionaries = {}, missing = {} } = table;
+      const constants = (withConstants && table.constants) || {};
       // This SQL metric name invokes a setter on ordinary objects. Construct
       // its rare table through data properties, preserving missing fields too.
-      if (keys.includes("__proto__")) {
+      const descriptors = Object.hasOwn(constants, "__proto__")
+        ? Object.getOwnPropertyDescriptors(constants)
+        : null;
+      if (keys.includes("__proto__") || descriptors) {
         return [
           name,
           table.rows.map((values, i) => {
@@ -49,17 +62,22 @@ export function decodeTables(payload) {
                 v !== null && dictionaries[j] ? dictionaries[j][v] : v,
               ]);
             }
-            return Object.fromEntries(entries);
+            const row = Object.fromEntries(entries);
+            return descriptors
+              ? Object.defineProperties(row, descriptors)
+              : Object.assign(row, constants);
           }),
         ];
       }
-      const make = rowFactory(keys, dictionaries),
+      const constantKeys = Object.keys(constants),
+        constantValues = constantKeys.map((key) => constants[key]),
+        make = rowFactory(keys, dictionaries, constantKeys),
         rows = table.rows,
         out = new Array(rows.length);
       for (let i = 0; i < rows.length; i++) {
         const absent = missing[i];
         if (!absent?.length) {
-          out[i] = make(rows[i], dictionaries);
+          out[i] = make(rows[i], dictionaries, constantValues);
           continue;
         }
         const row = {};
@@ -69,7 +87,7 @@ export function decodeTables(payload) {
           row[keys[j]] =
             value !== null && dictionaries[j] ? dictionaries[j][value] : value;
         }
-        out[i] = row;
+        out[i] = Object.assign(row, constants);
       }
       return [name, out];
     }),

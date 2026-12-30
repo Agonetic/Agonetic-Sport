@@ -121,7 +121,9 @@ const H2H_BODY_SQL = `SELECT h.*,
 FROM api.match_h2h_rows h WHERE h.season_id=$1 AND h.match_id=$2`;
 
 // The teams' advanced rows, and whether the match has its actions, for the three figures and the topics of /territory.
-const TERRITORY_SQL = `SELECT t.*, EXISTS (SELECT 1 FROM api.match_analysis_actions a WHERE a.season_id=$1::smallint AND a.match_id=$2) AS has_actions
+const TERRITORY_SQL = `SELECT t.*,
+    (SELECT true FROM api.match_analysis_actions a WHERE a.season_id=$1::smallint AND a.match_id=$2 LIMIT 1) AS has_actions,
+    (SELECT true FROM api.player_passes p WHERE p.season_id=$1::smallint AND p.match_key=$2 LIMIT 1) AS has_passes
   FROM api.match_team_advanced_rows t WHERE t.season_id=$1 AND t.match_id=$2`;
 
 // A match's pass networks, its three families in one statement (GH141): each view's rows as

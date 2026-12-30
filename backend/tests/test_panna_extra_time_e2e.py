@@ -131,6 +131,42 @@ class ExtraTimeTest(CupFilesCase):
         self.sync(events=rows, shots=shots)
         self.assertEqual(self.events(mid), told)
 
+    def test_one_anonymous_own_goal_shot_can_prove_the_corresponding_named_event(self):
+        # Bdin–Beroe: the home player scored against his own team, the equaliser
+        # came two minutes later and the winner in extra time.
+        cases = {"exact": (58, None), "near": (59, None), "different": (58, "h3"),
+                 "second-shot": (58, None), "same-clock": (58, None)}
+        ids = {k: self.match(k, score=(1, 1), days=5+i) for i, k in enumerate(cases)}
+        events, shots = [], []
+        for key, (tick, actor) in cases.items():
+            minute = 58 if key == "same-clock" else 60
+            events.extend([goal(key, 58, H, "h1"), goal(key, minute, H, "h2"), goal(key, 107, A, "a1"), card(key, 118)])
+            shots.extend([shot(key, 1, tick, H, actor, own=True), shot(key, 2, minute, H, "h2"),
+                          shot(key, 3, 107, A, "a1")])
+            if key == "second-shot":
+                shots.append(shot(key, 4, tick, H, None))
+        self.sync(events=events, shots=shots)
+        for key, mid in ids.items():
+            with self.subTest(key=key):
+                goals = self.db.execute("""SELECT team_id,is_own_goal,period::text FROM core.match_events
+                             WHERE season_id=2026 AND match_id=%s AND event_type='goal' ORDER BY seq""", (mid,)).fetchall()
+                if key == "exact":
+                    self.assertEqual(self.scores(mid), ((1, 2), (1, 1), (1, 2)))
+                    self.assertEqual(goals, [(self.team[A], True, "second_half"), (self.team[H], False, "second_half"),
+                                             (self.team[A], False, "extra_time")])
+                else:
+                    self.assertEqual(self.scores(mid), self.as_filed(1, 1))
+                    self.assertFalse(any(own for _, own, _ in goals))
+        before = self.state(*ids.values())
+        self.sync(events=events, shots=shots)
+        self.assertEqual(before, self.state(*ids.values()))
+
+    def test_two_missing_actors_are_not_proof_of_two_distinct_extra_time_goals(self):
+        mid = self.match("anon", score=(0, 0))
+        self.sync(events=[goal("anon", 113, H, None), goal("anon", 113, H, None), card("anon", 119)],
+                  shots=[shot("anon", 1, 113, H, None)])
+        self.assertEqual(self.scores(mid), self.as_filed(0, 0))
+
     def test_what_proves_nothing_changes_nothing(self):
         """PN-151, PN-154."""
         end = lambda key, minute=118: card(key, minute)  # noqa: E731

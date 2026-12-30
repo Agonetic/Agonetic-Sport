@@ -267,6 +267,14 @@ class ShootOutTest(CupFilesCase):
         self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((3, 0), self.LEVEL))
         self.sync(fixtures=[(*self.file_row("om", (3, 0)), "Awarded")])
         self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((None, None), self.as_filed(3, 0)))
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+
+    def test_a_replacement_score_cannot_inherit_the_provenance_of_an_old_shoot_out(self):
+        mid = self.match("om", score=(1, 1))
+        self.sync(events=self.GOALS, shots=[*self.SHOTS, *kicks("om", "H+ A- H+ A- H+ A-")])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        self.sync(fixtures=[self.file_row("om", (2, 1))])
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
 
     def test_late_play_proves_a_goalless_extra_time_in_a_cup_only(self):
         """PN-194: a row from 112 in a cup, level, with every goal; or a raw row in extra time."""

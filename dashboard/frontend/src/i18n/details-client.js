@@ -1,5 +1,6 @@
 // Client-side on-demand detail dictionary loader, interpolator & render-time helpers (#111 / VI-62).
 // Fetches /i18n/details/<lang>.json on language switch (0 bytes in client JS chunks for non-FR locales).
+import { withoutResult } from "../services/fixtures.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
 import { formatOrdinal, pluralKey } from "./engine.js";
 import { localizeCountry } from "./countries.js";
@@ -390,13 +391,20 @@ export function localizeMatchdaySummary(
   const played = matches.filter(
     (m) => m.status === "finished" || m.finished === true,
   ).length;
+  const coming = matches.filter(
+    (m) =>
+      (m.status === "not_started" || (!m.status && m.finished !== true)) &&
+      !withoutResult(m),
+  ).length;
   const state =
     played === n
       ? td(pluralKey("match.matchesPlayed", n), { count: n })
       : played
         ? td(pluralKey("match.playedOf", played), { played, total: n })
-        : td(pluralKey("match.matchesUpcoming", n), { count: n });
-  return days ? `${days} · ${state}` : state;
+        : coming
+          ? td(pluralKey("match.matchesUpcoming", coming), { count: coming })
+          : "";
+  return [days, state].filter(Boolean).join(" · ");
 }
 
 export function localizeLiveStatus(status, t, td) {
@@ -2026,8 +2034,12 @@ export function localizeReportThread(
         }),
       }),
     );
-    if (o)
-      parts.push(td("report.thread.titleChance", { pct: fmt(o.title, 0) }));
+    if (o?.place)
+      parts.push(
+        td("report.thread.likeliestPlace", {
+          place: formatOrdinal(o.place, lang),
+        }),
+      );
   } else {
     const m = report.match;
     const best = report.playerOfMatch;

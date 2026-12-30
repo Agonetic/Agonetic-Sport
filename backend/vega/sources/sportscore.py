@@ -35,7 +35,8 @@ from urllib.parse import urlencode
 
 from ..models import _is_league
 from ..seasons import SPRINTS
-from . import SourceError, _TRANSLITERATE, lock_scope, normalize
+from . import SourceError, _TRANSLITERATE, failure_once, lock_scope, normalize
+from . import reviewed_league_results
 
 URL = "https://sportscore.com/api/widget/standings/"
 PERIOD = timedelta(hours=2)
@@ -168,7 +169,7 @@ PLAY_OFF_PLACE = re.compile(r"\bplay[ -]?offs?\b", re.IGNORECASE)
 CONTENT_REFUSALS = frozenset({
     "UNEXPECTED_RESPONSE", "INVALID_ROW", "EMPTY_TABLE", "DUPLICATE_GROUP", "DUPLICATE_POSITION",
     "DUPLICATE_ROW", "WRONG_EDITION", "UNMATCHED_TEAMS", "INCOMPLETE_TABLE",
-    "UNVERIFIED_TABLE", "MISSING_FIELD", "PLAYED_DECREASED",
+    "UNVERIFIED_TABLE", "MISSING_FIELD", "PLAYED_DECREASED", "INCONSISTENT_GOALS",
 })
 # The matches of rounds Agonetic's table counts that the edition has kicked off by an instant, per club. Opta gives a day
 # without an hour: such a match counts from that day.
@@ -1502,6 +1503,97 @@ def _qualified(conn, key, edition, tables, gender, now, *, argentina_year=None):
     return teams, resolved, fresh, counted
 
 
+def _calendar_gap(conn, edition, rows, counted, now):
+    """Report each outstanding discrepancy once. A published table cannot identify a missing score."""
+    if not counted or any(row["played"] < counted.get(team, NO_RESULT)[0] for team, row in rows.items()):
+        return
+    ahead = {team: (row["played"], counted.get(team, NO_RESULT)[0]) for team, row in rows.items()
+             if row["played"] > counted.get(team, NO_RESULT)[0]}
+    if not ahead:
+        return
+    pending = defaultdict(list)
+    for mid, status in conn.execute("""
+        SELECT m.id, m.status FROM core.matches m LEFT JOIN core.rounds r ON r.id=m.round_id
+        WHERE m.competition_season_id=%s AND coalesce(r.stage, 'regular') IN ('regular','group')
+          AND m.home_team_id=ANY(%s) AND m.away_team_id=ANY(%s)
+          AND (m.status IN ('not_started','postponed') OR m.status='awarded' AND (m.home_score IS NULL OR m.away_score IS NULL))
+          AND coalesce(m.kickoff_at, m.match_date::timestamptz) < %s
+        ORDER BY m.id""", (edition, list(ahead), list(ahead), now - timedelta(days=1))):
+        pending["stale" if status == "not_started" else status].append(str(mid))
+    figures = " ".join(f"{team}:{p}/{n}" for team, (p, n) in sorted(ahead.items()))
+    detail = " ".join(f"{status}={','.join(ids)}" for status, ids in sorted(pending.items()))
+    failure_once(conn, "CALENDAR_BEHIND", f"official/settled {figures} {detail}".rstrip(), edition)
+
+
+def _closed_phases(fresh, members):
+    """A full table, or complementary groups covering both sides of each match once.
+    Previously imported named groups sometimes repeat a whole table (e.g. Iceland).
+    Keep that table separate. Never combine overlapping rankings such as best thirds.
+    """
+    by_stage = defaultdict(lambda: defaultdict(dict))
+    for (slot, team), row in fresh.items():
+        stage, group = _split_slot(slot)
+        by_stage[stage][group][team] = row
+    for stage, groups in by_stage.items():
+        parts = []
+        for rows in groups.values():
+            if rows.keys() == members:
+                yield stage, rows
+            else:
+                parts.append(rows)
+        together = {club: row for rows in parts for club, row in rows.items()}
+        if together.keys() == members and sum(map(len, parts)) == len(members):
+            yield "playoffs" if stage is None and len(parts) < len(groups) else stage, together
+
+
+def _verify_goals(conn, edition, fresh, members, counted, now):
+    """Reject impossible scores before publishing, retaining the provider's points and tiebreakers."""
+    # The stored publication basis counts finished regular games. For this comparison
+    # only, also count scored awards, and separate split games from regular rounds.
+    extras = conn.execute("""
+        SELECT r.stage, m.home_team_id, m.away_team_id, m.home_score, m.away_score
+        FROM core.matches m LEFT JOIN core.rounds r ON r.id=m.round_id
+        WHERE m.competition_season_id=%s AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+          AND ((m.status='awarded' AND coalesce(r.stage,'regular') IN ('regular','group'))
+            OR (m.status IN ('finished','awarded') AND r.stage='playoff'))""", (edition,)).fetchall()
+
+    def plus(base, split):
+        games = [game for game in extras if (game[0] == "playoff") == split]
+        if not games:
+            return base
+        tallies = _tally_matches(games, dict.fromkeys(members, len(games)))
+        return {team: tuple(a + b for a, b in zip(base.get(team, NO_RESULT), tallies[team])) for team in members}
+
+    regular = plus(counted, False)
+    for stage, rows in _closed_phases(fresh, members):
+        if (sum(r["played"] for r in rows.values()) % 2
+                or all(r["drawn"] is not None for r in rows.values()) and sum(r["drawn"] for r in rows.values()) % 2
+                or all(r["won"] is not None and r["lost"] is not None for r in rows.values())
+                and sum(r["won"] - r["lost"] for r in rows.values())):
+            continue  # no evidence these rows cover both sides of each match
+        if all(r["goals_for"] is not None and r["goals_against"] is not None for r in rows.values()):
+            scored = sum(r["goals_for"] for r in rows.values())
+            conceded = sum(r["goals_against"] for r in rows.values())
+            if scored != conceded:
+                raise SourceError("INCONSISTENT_GOALS", f"edition {edition}, {stage or 'table'}: {scored} scored, {conceded} conceded")
+        if stage in ("apertura", "clausura"):
+            continue  # chronology verified in resolve_phases / _argentina_phases
+        if stage in (None, "regular"):
+            _calendar_gap(conn, edition, rows, regular, now)
+        choices = (plus(regular, True), plus({}, True)) if stage == "playoffs" else (regular,)
+        basis = next((stats for stats in choices if all(
+            row[f] is None or row[f] == value for team, row in rows.items()
+            for f, value in zip(RESULTS[:4], stats.get(team, NO_RESULT))
+        )), None)
+        if basis is None:
+            continue
+        for team, row in rows.items():
+            for field, score in zip(RESULTS[4:], basis.get(team, NO_RESULT)[4:]):
+                if row[field] is not None and row[field] != score:
+                    raise SourceError("INCONSISTENT_GOALS",
+                                      f"edition {edition}: {row['name']} reports {row[field]} {field}, results give {score}")
+
+
 def _stored_rows(conn, edition, now):
     """({(slot, team): stored row with its basis}, the earliest observation) of the edition's own rows."""
     stored, observed = {}, None
@@ -1553,6 +1645,10 @@ def run(conn, get, scope, now):
         raise SourceError("STALE_OBSERVATION", f"edition {edition}: scope already attempted at {last_run[0]}")
     if _current_edition(conn, key) != current:
         raise SourceError("EDITION_CHANGED", f"edition {edition}: the competition changed during the request")
+    review = reviewed_league_results.REVIEWS.get((key, season))
+    if review:
+        # Use the same lock as the calendar writers before re-reading the accepted basis.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{edition}",))
     # The native base may have changed since the qualification (a club's result, a member): the response is qualified
     # again under the lock, as published, with no provider call (FAILURE_MODES.md §35, 35t).
     teams, resolved, fresh, counted = _qualified(conn, key, edition, tables, gender, now, argentina_year=argentina_year)
@@ -1563,7 +1659,12 @@ def run(conn, get, scope, now):
         members -= _argentina_clubs(conn, edition)[1]
     if not stored:
         _first_observation(conn, key, edition, season, native_label, kind, name, country, resolved, teams, members, placeholders=placeholders)
+    # PitchAPI can omit the competition kind. Use the same domestic-league
+    # test as the first observation, still restricted to the reviewed edition.
+    if review and _is_league(kind, name, country):
+        reviewed_league_results.reconcile(conn, edition, year, review, fresh, counted, now)
     compare(conn, edition, (key, season), fresh, stored, members, {team: row["name"] for (_, team), row in fresh.items()}, counted, now)
+    _verify_goals(conn, edition, fresh, members, counted, now)
     if {k: {f: r[f] for f in FIELDS} for k, r in fresh.items()} == {k: {f: r[f] for f in FIELDS} for k, r in stored.items()}:
         repeat(conn, edition, stored, observed, counted, now)
         return 0, 0

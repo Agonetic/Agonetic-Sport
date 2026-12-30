@@ -141,10 +141,16 @@ class GuardTest(unittest.TestCase):
         self.x("UPDATE core.matches SET archive_position=500 WHERE id=%s", (twin,))
         expected = self.plan()
         self.assertIn((twin, "position"), [(m.get("id"), m["class"]) for m in expected["matches"]])
-        self.assertEqual(len(expected["removed"]), 2)
+        removed = {r["key"]: r for r in expected["removed"]}
+        self.assertEqual(sorted(removed), [f"r:{RU2}:0", f"r:{RU2}:1"])
+        entry = removed[f"r:{RU2}:0"]
+        self.assertEqual((entry["id"], entry["events"], entry["dependents"]), (self.copy, [], []))
+        self.assertEqual(entry["row"]["home_team_name"], "FK Krasnodar")
+        self.assertEqual((entry["twin"]["key"], entry["twin"]["id"]), (f"r:{RU1}:0", twin))
         self.assertEqual(self.apply(expected, self.other()), "applied")
-        self.assertFalse(self.x("SELECT 1 FROM core.matches WHERE id=%s", (self.copy,)).fetchone())
-        self.assertEqual(self.x("SELECT archive_position FROM core.matches WHERE id=%s", (twin,)).fetchone()[0], 0)
+        self.assertFalse(self.x("SELECT 1 FROM core.competition_seasons WHERE archive_key = %s", (RU2,)).fetchone())
+        remaining = self.x("SELECT archive_key, id, archive_position FROM core.matches ORDER BY archive_key").fetchall()
+        self.assertEqual(remaining, [(f"r:{RU1}:0", twin, 0), (f"r:{RU1}:1", self.ids[f"r:{RU1}:1"], 1)])
         self.assertEqual(self.plan()["removed"], [])
 
     def test_24e_the_plan_state_is_read_after_its_lock(self):

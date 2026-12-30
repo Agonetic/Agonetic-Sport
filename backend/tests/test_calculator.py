@@ -26,7 +26,7 @@ def xpts(a, b):
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class CalculatorTest(unittest.TestCase):
+class LeagueFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         target = urlparse(DSN)
@@ -88,6 +88,8 @@ class CalculatorTest(unittest.TestCase):
             f"SELECT {','.join(cols)} FROM agg.team_season_stats WHERE team_id=%s AND competition_season_id=1", (tid,)
         ).fetchone()
 
+
+class CalculatorTest(LeagueFixture):
     def test_1_catalog_covers_every_numeric_source_column(self):
         known = {}
         for m in (*PLAYER_METRICS, *TEAM_METRICS):
@@ -223,8 +225,7 @@ class CalculatorTest(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
-class ApiViewTest(CalculatorTest):
+class ApiViewTest(LeagueFixture):
     """The api views read the same hand-built league after a full refresh."""
 
     @classmethod
@@ -233,13 +234,6 @@ class ApiViewTest(CalculatorTest):
         from vega.calculator import refresh_competition_season
 
         refresh_competition_season(cls.db, 1)
-
-    # The inherited calculator tests already ran in CalculatorTest.
-    test_1_catalog_covers_every_numeric_source_column = None
-    test_1b_every_metric_has_a_definition = None
-    test_2_full_refresh = None
-    test_3_dirty_scopes_are_processed_and_published = None
-    test_4_formulas_without_a_denominator_have_no_value = None
 
     def one(self, query, params=()):
         return self.db.execute(query, params).fetchone()

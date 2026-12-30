@@ -36,11 +36,14 @@ test("B1 B2 B4 the season shown: the address's, else the one remembered or the s
   assert.equal(pageSeason(undefined, { asked: "", remembered: "", club: null }), undefined, "no manifest yet");
 });
 
-test("B5 the season the rule gave is not remembered for the other clubs", () => {
+test("B5 a player or club's next season stays on its page", () => {
   assert.equal(keepsSeason(manifest, { club: PALMEIRAS, season: NEXT }), false);
   assert.equal(keepsSeason(manifest, { club: PALMEIRAS, season: PAST }), true);
   assert.equal(keepsSeason(manifest, { club: PALMEIRAS, season: SITE }), true);
   assert.equal(keepsSeason(manifest, { club: null, season: NEXT }), true, "chosen in the directory");
+  assert.equal(keepsSeason(manifest, { player: "p_abcdef", season: NEXT }), false);
+  assert.equal(keepsSeason(manifest, { player: "p_abcdef", season: SITE }), true);
+  assert.equal(keepsSeason(manifest, { player: "p_abcdef", season: PAST }), true);
   assert.equal(keepsSeason(plain, { club: PALMEIRAS, season: SITE }), true);
 });
 
@@ -52,6 +55,10 @@ test("C1 C2 a link from the pages that are not a club's", () => {
   assert.equal(link(PAST, "/clubs", PALMEIRAS), PAST);
   assert.equal(link(SITE, "/clubs", undefined), SITE);
   assert.equal(link(SITE, "/joueurs", "p_abcdef"), "", "a player's page finds his season (player-season.test.mjs)");
+  assert.equal(link(NEXT, "/joueurs", "p_abcdef"), NEXT, "season chosen in the directory");
+  assert.equal(link(PAST, "/joueurs", "p_abcdef"), PAST);
+  assert.equal(link(SITE, "/joueurs", undefined), SITE);
+  assert.equal(link(SITE, "/matchs", "m_abcdef"), SITE);
   assert.equal(link(NEXT, "/matchs", undefined), NEXT, "the season chosen for a list");
 });
 
@@ -67,12 +74,19 @@ test("C3 from Palmeiras on 2027: his players and matches there, the lists and th
 
 test("C4 from Palmeiras on 2026, chosen: its tabs and the other clubs stay there", () => {
   for (const id of [PALMEIRAS, FLAMENGO, ARSENAL]) assert.equal(linkSeason(manifest, { season: SITE, page: "/clubs", id, club: PALMEIRAS }), SITE);
+  assert.equal(linkSeason(manifest, { season: SITE, page: "/joueurs", id: "p_abcdef", club: PALMEIRAS }), SITE);
+  assert.equal(linkSeason(manifest, { season: SITE, page: "/joueurs", id: "p_abcdef", club: ARSENAL }), "");
   assert.equal(linkSeason(manifest, { season: NEXT, page: "/clubs", id: ARSENAL, club: ARSENAL }), NEXT, "a season asked for a European club: its tabs too");
 });
 
 test("C5 no named club: every link keeps the page's season", () => {
-  for (const season of [NEXT, SITE, PAST, ""]) for (const page of ["/clubs", "/joueurs", "/"]) for (const id of [PALMEIRAS, undefined]) for (const club of [PALMEIRAS, null])
-    assert.equal(linkSeason(plain, { season, page, id, club }), season);
+  for (const [season, page, id, club, player] of [
+    [SITE, "/clubs", PALMEIRAS, PALMEIRAS, null],
+    [NEXT, "/joueurs", "p_abcdef", null, "p_ghijkl"],
+    [PAST, "/joueurs", "p_abcdef", null, "p_abcdef"],
+    [NEXT, "/clubs", undefined, PALMEIRAS, null],
+    ["", "/", undefined, null, null],
+  ]) assert.equal(linkSeason(plain, { season, page, id, club, player }), season);
 });
 
 test("B3 the manifest of the first HTML names the clubs", () => {

@@ -25,7 +25,7 @@
  *   "defaultSeason": "2026/2027",    // "YYYY/YYYY" | null                       not chosen: null (no UI writes it)
  *   "onboarded": true,               // the home's competition picker was answered   not chosen: false
  *   "competition": "l_3FJFUl",       // the competition /competitions opens on   not chosen: null (country rule)
- *   "lists": [                       // 1 to 50 lists; ids /^[\w-]{1,80}$/, unique; name at most 60 characters
+ *   "lists": [                       // 1 to 100 lists; ids /^[\w-]{1,80}$/, unique; name at most 60 characters
  *     { "id": "main", "name": "Ma sélection", "entries": [   // at most 5000 entries, one per kind + id
  *       { "id": "t_aaaaa1", "kind": "clubs", "name": "Club", "season": "", "imageUrl": "" },
  *       { "id": "p_aaaab1", "kind": "players", "name": "Joueur", "season": "2026/2027",
@@ -51,7 +51,7 @@
  * Lists, entries, views, templates, comparison and researchSettings follow research-storage.js (cleanResearch), so
  * the site and the contract share one set of rules.
  */
-import { cleanResearch } from "./research-storage.js";
+import { cleanResearch, FAVORITE_LIMITS } from "./research-storage.js";
 import { HOME_PRIORITIES } from "./home-priority.js";
 import { normalizeLanguage } from "../i18n/config.js";
 import { cleanFantasyLinks } from "./fantasy-leagues.js";
@@ -69,8 +69,7 @@ export const VISIT_KEYS = Object.freeze([PRESELECT_KEY]);
 
 /** The site's bounds (research-storage.js, the home's favourites, the API's identifiers()). */
 export const LIMITS = Object.freeze({
-  lists: 50,
-  entries: 5000,
+  ...FAVORITE_LIMITS,
   leagues: 200,
   views: 50,
   templates: 50,
@@ -307,6 +306,8 @@ export function createPreferencesSync({
     saving = false,
     again = false,
     failed = false,
+    retryAt = 0,
+    retried = false,
     last = null;
 
   const tell = (current, error) => {
@@ -319,7 +320,12 @@ export function createPreferencesSync({
   };
   const schedule = () => {
     cancel();
-    timer = setTimer(() => ((timer = null), flush()), delay);
+    const wait = Math.max(delay, retryAt - Date.now());
+    // Longer server pauses must not wrap a browser timeout to one millisecond.
+    timer = setTimer(
+      () => ((timer = null), flush()),
+      Math.min(wait, 2_147_483_647),
+    );
   };
   function load() {
     const run = generation,
@@ -382,6 +388,7 @@ export function createPreferencesSync({
   }
   function flush() {
     if (!adapter || phase !== "ready") return;
+    if (retryAt > Date.now()) return schedule();
     if (saving) {
       again = true;
       return;
@@ -404,10 +411,21 @@ export function createPreferencesSync({
       .then(
         (answer) => {
           if (run !== generation) return;
-          ((last = json), (failed = false));
+          ((last = json), (failed = false), (retryAt = 0), (retried = false));
           if (answer != null) applied = reapply(answer, value, current);
         },
-        () => run === generation && (failed = true),
+        (error) => {
+          if (run !== generation) return;
+          failed = true;
+          if (error?.status !== 429 || !Number.isFinite(error.retryAt)) return;
+          retryAt = error.retryAt;
+          // Retry the latest local value once. A persistent refusal keeps
+          // the pending edit available on the next change or visit.
+          if (!retried) {
+            retried = true;
+            schedule();
+          }
+        },
       )
       .finally(() => {
         if (run !== generation) return;
@@ -429,12 +447,14 @@ export function createPreferencesSync({
           ? next
           : null;
       ((phase = "idle"),
-        (pending = saving = again = failed = false),
+        (retryAt = 0),
+        (pending = saving = again = failed = retried = false),
         (last = null));
       if (adapter) load();
     },
     changed() {
       if (!adapter || phase === "stopped") return;
+      retried = false;
       safely(() => adapter.keep?.());
       if (phase === "idle") ((pending = true), load());
       else if (phase === "loading") pending = true;
@@ -442,7 +462,7 @@ export function createPreferencesSync({
     },
     /** The page is being left: a save that waits goes now. */
     leaving() {
-      if (timer === null) return;
+      if (timer === null || retryAt > Date.now()) return;
       cancel();
       flush();
     },

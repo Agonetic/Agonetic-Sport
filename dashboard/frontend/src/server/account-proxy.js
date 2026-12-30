@@ -13,6 +13,7 @@ import { sessionTokenCoalescer } from "./session-jwt-cache.js";
 export const ACCOUNT_ROUTES = Object.freeze({
   session: ["POST"],
   onboarding: ["POST"],
+  match: ["POST"],
   billing: ["GET", "POST"],
   checkout: ["POST"],
   portal: ["POST"],
@@ -33,7 +34,7 @@ const WRITES = new Set(["POST", "PUT", "DELETE", "PATCH"]);
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
 const REVISION = /^"?[1-9][0-9]{0,15}"?$/;
 const PREFIX = "/api/account";
-const PASSED_HEADERS = ["content-type", "content-disposition"];
+const PASSED_HEADERS = ["content-type", "content-disposition", "retry-after"];
 
 const CODES = {
   NOT_FOUND: [404, false, "Route inconnue."],
@@ -43,6 +44,7 @@ const CODES = {
   UNSUPPORTED_MEDIA_TYPE: [415, false, "Corps JSON attendu."],
   BODY_TOO_LARGE: [413, false, "Corps trop volumineux."],
   CHANGES_REFUSED: [422, false, "Listes entières attendues."],
+  RATE_LIMITED: [429, true, "Trop de requêtes. Réessayez plus tard."],
   STALE: [409, false, "Les préférences ont changé depuis cette version."],
   SESSION_REQUIRED: [401, false, "Session requise."],
   AUTH_UNAVAILABLE: [503, true, "Connexion momentanément indisponible."],
@@ -151,7 +153,8 @@ export function decideAccountRequest(request) {
     path: path ? `/account/${path}` : "/account",
     method: request.method,
     withBody:
-      request.method === "PUT" || path === "checkout" || path === "portal",
+      request.method === "PUT" ||
+      ["checkout", "portal", "match"].includes(path),
     ifMatch,
     changes,
   };
@@ -202,13 +205,22 @@ async function forwardUpstream({
   } finally {
     clearTimeout(timer);
   }
-  if (!/^application\/json/i.test(response.headers.get("content-type") ?? "")) {
-    return { error: failure("ACCOUNT_UNREACHABLE") };
-  }
+  // An upstream may throttle before the account service can produce JSON.
+  // Never send its HTML through the account route.
+  const unreadable = () => {
+    if (response.status !== 429)
+      return { error: failure("ACCOUNT_UNREACHABLE") };
+    const after = response.headers.get("retry-after");
+    return {
+      error: failure("RATE_LIMITED", after ? { "retry-after": after } : {}),
+    };
+  };
+  if (!/^application\/json/i.test(response.headers.get("content-type") ?? ""))
+    return unreadable();
   try {
     JSON.parse(text);
   } catch {
-    return { error: failure("ACCOUNT_UNREACHABLE") };
+    return unreadable();
   }
   return { response, text };
 }

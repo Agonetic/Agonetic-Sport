@@ -14,6 +14,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useEntryState } from "../hooks/useEntryState.js";
 import BackLink from "./BackLink.jsx";
 import NationSkeleton from "./NationSkeleton.jsx";
 import Apart from "./Apart.jsx";
@@ -50,7 +51,7 @@ import { Term } from "./Hint.jsx";
 import { useTabParam } from "../hooks/useTabParam.js";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { useStaticTime } from "../hooks/useStaticRender.js";
-import { parisDay } from "../services/fixtures.js";
+import { parisDay, withoutResult } from "../services/fixtures.js";
 import { normalizeText, number } from "../services/format.js";
 import {
   competitionLabel,
@@ -146,7 +147,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
     [research?.ready, research?.data.lists],
   );
   // Effect 8: opens on « Favoris » when a nation is saved (as Clubs on « Mes clubs »), until the visitor picks.
-  const [picked, setScope] = useState(null);
+  const [picked, setScope] = useEntryState(`nations:${f.season}:scope`, null);
   const scope = picked ?? nationsOpeningScope(saved.size);
   const data = nations.value;
   const rows = useMemo(() => {
@@ -233,6 +234,7 @@ export function NationIndex({ query, onQueryChange, actions }) {
           .filter((n) => n.ranking)
           .map((n) => ({ ...n, elo: n.ranking.elo }))}
         scope={[scope, query, f.season].join("|")}
+        canReveal={scope === "ranked" && !query}
         empty={emptyMessage}
         count={countLabel}
         reveal={() => {
@@ -250,13 +252,16 @@ function resultGap(item) {
     : null;
 }
 
-function NationBoard({ rows, all, scope, count, empty, reveal }) {
+function NationBoard({ rows, all, scope, count, empty, reveal, canReveal }) {
   const { t, td, lang, details } = useI18n();
   const labels = useBoardLabels();
   const f = useFootballData();
-  const [sort, setSort] = useState("elo");
-  const [direction, setDirection] = useState(-1);
-  const [target, setTarget] = useState(null);
+  // Restore both parts of the order before useBoard checks the saved page's scope.
+  const [{ sort, direction }, order] = useEntryState(
+    `nations:${f.season}:order`,
+    { sort: "elo", direction: -1 },
+  );
+  const [target, setTarget] = useEntryState(`nations:${f.season}:target`, null);
   // Match the profile and six peer rows, keeping the chart directly below.
   const size = 12;
   // A directory entry's top-level Elo is the latest known rating, including
@@ -273,7 +278,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
     );
   });
   const preferred =
-    ordered.find((n) => n.id === target) ||
+    (canReveal && ordered.find((n) => n.id === target)) ||
     (sort === "elo" &&
       direction === -1 &&
       ordered.slice(0, size).find((n) => n.name === "France"));
@@ -296,8 +301,7 @@ function NationBoard({ rows, all, scope, count, empty, reveal }) {
         type="button"
         title={hint}
         onClick={() => {
-          setDirection(sort === key ? -direction : -1);
-          setSort(key);
+          order({ sort: key, direction: sort === key ? -direction : -1 });
           setTarget(null);
         }}
       >
@@ -599,7 +603,7 @@ function MatchDate({ date }) {
 
 function MatchRow({ match, id, withScorers = false, ...rest }) {
   const f = useFootballData();
-  const { td, lang, locale } = useI18n();
+  const { t, td, lang, locale } = useI18n();
   const side = sideOf(match, id);
   // International Results' scorers, only when the list is complete (§57).
   const scorers = withScorers ? scorerLine(match.scorers) : null;
@@ -607,7 +611,9 @@ function MatchRow({ match, id, withScorers = false, ...rest }) {
     match.homeScore == null
       ? match.status === "finished"
         ? "–"
-        : td("match.upcomingLower")
+        : withoutResult(match)
+          ? t("calendar.withoutResult")
+          : td("match.upcomingLower")
       : `${match.homeScore}–${match.awayScore}`;
   const compText = localizeNationCompetition(competitionLabel(match), td);
   const roundText = localizeRoundLabel(roundLabel(match.round), td, locale);
@@ -1444,7 +1450,7 @@ function EloCard({ nation, wide, directory }) {
 function NationHistory({ nation, directory = false }) {
   const { td } = useI18n();
   const upcoming = nation.matches
-    .filter((m) => m.status === "not_started")
+    .filter((m) => m.status === "not_started" && !withoutResult(m))
     .sort((a, b) => String(a.date || "9").localeCompare(String(b.date || "9")))
     .slice(0, 4);
   // The column beside the chart holds six rows: the coming matches, then the latest results.

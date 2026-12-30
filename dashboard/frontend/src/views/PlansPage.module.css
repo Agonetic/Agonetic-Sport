@@ -297,7 +297,6 @@
   width: var(--plan);
   padding: 16px 0;
   background: var(--bg);
-  box-shadow: 0 1px var(--border-strong);
 }
 .table thead th:first-child {
   width: var(--first);
@@ -309,6 +308,14 @@
 .table [scope="rowgroup"] {
   padding: 38px 0 12px;
   font-size: 21px;
+}
+/* How many of the group's blocks each plan opens. */
+.table td[data-count] {
+  padding-bottom: 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: bottom;
 }
 .table [scope="row"] {
   padding: 11px 0;
@@ -409,7 +416,15 @@
   }
   .switch button,
   .button {
+    position: relative;
     height: 36px;
+  }
+  /* A finger's 44px, drawn at 36. */
+  .switch button::after,
+  .button::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
   }
   .plan {
     display: grid;

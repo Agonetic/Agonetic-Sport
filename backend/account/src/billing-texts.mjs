@@ -41,7 +41,6 @@ export const MAILS = {
     account: "Mon compte",
     terms: "Conditions générales de vente",
     withdraw: "Renoncer au contrat ici",
-    contact: "Une question ? Écrivez à {contact}.",
   },
   en: {
     perMonth: "per month",
@@ -66,7 +65,6 @@ export const MAILS = {
     account: "My account",
     terms: "Terms of Sale",
     withdraw: "Withdraw from contract here",
-    contact: "Any question? Write to {contact}.",
   },
   es: {
     perMonth: "al mes",
@@ -91,7 +89,6 @@ export const MAILS = {
     account: "Mi cuenta",
     terms: "Condiciones generales de venta",
     withdraw: "Desistir del contrato aquí",
-    contact: "¿Alguna pregunta? Escribe a {contact}.",
   },
   pt: {
     perMonth: "por mês",
@@ -116,7 +113,6 @@ export const MAILS = {
     account: "Minha conta",
     terms: "Condições gerais de venda",
     withdraw: "Desistir do contrato aqui",
-    contact: "Alguma dúvida? Escreva para {contact}.",
   },
   de: {
     perMonth: "pro Monat",
@@ -141,7 +137,6 @@ export const MAILS = {
     account: "Mein Konto",
     terms: "Allgemeine Verkaufsbedingungen",
     withdraw: "Vertrag hier widerrufen",
-    contact: "Fragen? Schreib an {contact}.",
   },
   nl: {
     perMonth: "per maand",
@@ -166,7 +161,6 @@ export const MAILS = {
     account: "Mijn account",
     terms: "Algemene verkoopvoorwaarden",
     withdraw: "Overeenkomst hier herroepen",
-    contact: "Vragen? Schrijf naar {contact}.",
   },
   it: {
     perMonth: "al mese",
@@ -191,7 +185,6 @@ export const MAILS = {
     account: "Il mio account",
     terms: "Condizioni generali di vendita",
     withdraw: "Recedere dal contratto qui",
-    contact: "Domande? Scrivi a {contact}.",
   },
   ru: {
     perMonth: "в месяц",
@@ -216,7 +209,6 @@ export const MAILS = {
     account: "Мой аккаунт",
     terms: "Общие условия продажи",
     withdraw: "Отказаться от договора здесь",
-    contact: "Есть вопросы? Напишите на {contact}.",
   },
 };
 export const LANGUAGES = Object.keys(CONSENT);

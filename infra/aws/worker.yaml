@@ -291,6 +291,9 @@ Resources:
             - {Name: V2_SECRETS_REVISION, Value: !Ref SecretsRevision}
             - {Name: VEGA_EMF_METRICS, Value: 'alerts'}
             - {Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}
+            # The bookmakers' odds on a match's card (vega/sources/odds.py). WorkerTask says the same: it launches this task
+            # when a reading is due, and one that this task would not make would launch it again and again.
+            - {Name: V2_ODDS_SHOWN, Value: 'true'}
           Secrets:
             - {Name: V2_DATABASE_URL, ValueFrom: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CollectUrlParameter}'}
             - {Name: V2_CALC_DATABASE_URL, ValueFrom: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${CalcUrlParameter}'}
@@ -356,6 +359,8 @@ Resources:
             - {Name: V2_SECRETS_REVISION, Value: !Ref SecretsRevision}
             - {Name: VEGA_EMF_METRICS, Value: 'alerts'}
             - {Name: VEGA_SCHEDULE_WINDOWS, Value: '1'}
+            # The same value as DailyTask, which makes the reading.
+            - {Name: V2_ODDS_SHOWN, Value: 'true'}
             # Season lists and match reports asked of Transfermarkt in an hour, 0 to stop (panna/FAILURE_MODES.md PN-184, PN-199).
             - {Name: V2_TM_REPORTS_PER_HOUR, Value: '100'}
             - {Name: VEGA_DAILY_CLUSTER, Value: !Ref Cluster}

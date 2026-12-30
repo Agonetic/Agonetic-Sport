@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { securityHeaders } from "./security-headers.mjs";
 import { buildFlags, paywallProblem } from "./src/services/account-switch.js";
 import { feedbackConfigured } from "./src/server/feedback.js";
+import { textsVersion } from "./src/server/texts-version.js";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const wrong = paywallProblem();
 if (wrong) throw new Error(wrong);
@@ -10,8 +11,17 @@ if (wrong) throw new Error(wrong);
 const config = {
   distDir: process.env.NODE_ENV === "development" ? ".next-dev" : ".next",
   poweredByHeader: false,
+  // The site never uses next/image: its resizing address, /_next/image, stays shut (each new size asked there is billed).
+  images: { unoptimized: true },
   // Accounts (VI-38): two flags frozen into the bundle, never a setting's value (account-switch.js).
-  env: { ...buildFlags(), NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "" },
+  env: {
+    ...buildFlags(),
+    NEXT_PUBLIC_VEGA_FEEDBACK: feedbackConfigured() ? "1" : "",
+    // In the address of each text file (src/i18n/text-file.js).
+    NEXT_PUBLIC_TEXTS_VERSION: textsVersion(
+      path.join(directory, "public/i18n"),
+    ),
+  },
   // « Données & méthode » was removed (VI-41): old links land on the home page.
   // /calendrier redirects to /matchs at the edge (eliminates dynamic SSR hop).
   // When NEXT_PUBLIC_API_ORIGIN is set, also redirect public read-API routes at the CDN edge
@@ -20,14 +30,21 @@ const config = {
     const base = [
       { source: "/methode", destination: "/", permanent: false },
       { source: "/calendrier", destination: "/matchs", permanent: false },
-      { source: "/site.webmanifest", destination: "/manifest.webmanifest", permanent: true },
+      {
+        source: "/site.webmanifest",
+        destination: "/manifest.webmanifest",
+        permanent: true,
+      },
     ];
     let apiOrigin = "";
     try {
       const raw = (process.env.NEXT_PUBLIC_API_ORIGIN || "").trim();
       if (raw) {
         const parsed = new URL(raw);
-        if (parsed.protocol === "https:" && /^d[a-z0-9]+\.cloudfront\.net$/.test(parsed.hostname)) {
+        if (
+          parsed.protocol === "https:" &&
+          /^d[a-z0-9]+\.cloudfront\.net$/.test(parsed.hostname)
+        ) {
           apiOrigin = parsed.origin;
         }
       }
@@ -75,7 +92,10 @@ const config = {
       {
         source: "/fonts/:path*",
         headers: [
-          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+          {
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+          },
         ],
       },
       {
@@ -99,18 +119,35 @@ const config = {
         ],
       },
       {
-        // Asked at an address without a version: a kept copy lacks the texts the pages of a new deployment name.
+        // The site asks for them with their version. Asked without one, a kept copy lacks the texts added since.
         source: "/i18n/:path*",
         headers: [
           { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
         ],
       },
       {
+        // The version is a mark of the texts themselves (src/server/texts-version.js): new texts, new address.
+        source: "/i18n/:path*",
+        has: [{ type: "query", key: "v" }],
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=2592000, immutable",
+          },
+        ],
+      },
+      {
+        // Asked at every page opened, for the name and icon of the installed site.
+        source: "/manifest.webmanifest",
+        headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
+      },
+      {
         source: "/sitemap.xml",
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
+            value:
+              "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400",
           },
         ],
       },
@@ -119,7 +156,8 @@ const config = {
         headers: [
           {
             key: "Cache-Control",
-            value: "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
+            value:
+              "public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400",
           },
         ],
       },
@@ -134,10 +172,10 @@ const config = {
   // own their freshness; this does not enable new route prefetch requests.
   experimental: {
     staleTimes: { dynamic: 240 },
-    // Let smaller shared modules stay in their own chunks across lazy-loaded pages. With the match and club pages
-    // bringing their profile's code (MatchPage.jsx, ClubPage.jsx), 9,000 made copies that passed CI's JavaScript budget
-    // by 14 KB; 7,000 leaves 15 KB, for seven to nine more small files a page.
-    turbopackChunking: { minChunkSize: 7_000 },
+    // Limit copies of shared modules across lazy views. With the default merge cap, the match
+    // and scouting pages push the site past the JS budget. This cap saves 18 KB compressed
+    // for two extra files on matches. Lowering the minimum alone costs four extra files there.
+    turbopackChunking: { minChunkSize: 7_000, maxMergeChunkSize: 6_100 },
   },
   devIndicators: false,
   outputFileTracingRoot: path.resolve(directory, "../.."),
@@ -146,7 +184,9 @@ const config = {
     // In the browser, @neon/auth takes from two large packages four error helpers and one check of two fields: it gets
     // the package's own file for the first, auth-token-schema.js for the second (49 KB less for a signed-in visitor).
     resolveAlias: {
-      "@supabase/auth-js": { browser: "@supabase/auth-js/dist/module/lib/errors.js" },
+      "@supabase/auth-js": {
+        browser: "@supabase/auth-js/dist/module/lib/errors.js",
+      },
       zod: { browser: "./src/services/auth-token-schema.js" },
     },
   },

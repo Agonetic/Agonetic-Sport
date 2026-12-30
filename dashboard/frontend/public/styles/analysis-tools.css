@@ -202,9 +202,30 @@
 :root .tool-form {
   display: grid;
   flex: 1;
-  align-content: space-between;
-  gap: 8px;
+  align-content: start;
+  gap: 14px;
   padding-top: 4px;
+}
+/* Which team the advice is for: its crest, then its name. */
+:root .tool-teams .segmented-control button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+:root .tool-teams .crest {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* A setting with two answers: its name, then the answers at the end of the line. */
+:root .tool-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--muted);
 }
 :root .tool-reds {
   display: flex;
@@ -235,6 +256,9 @@
 :root .tool-plans .an-row {
   --cols: minmax(120px, 280px) minmax(0, 1fr) 60px;
   min-height: 46px;
+}
+:root .tool-plans .an-head {
+  min-height: 26px;
 }
 :root .tool-three {
   display: flex;
@@ -376,6 +400,21 @@
   :root .tool-bar .segmented-control {
     width: 100%;
   }
+  /* The choices share the whole track: no empty end. */
+  :root .tool-bar .segmented-control button {
+    flex: 1 1 auto;
+  }
+  /* Two equal halves; a name too long for its half takes a second line, never a cut. */
+  :root .tool-bar.tool-teams .segmented-control button {
+    flex: 1 1 0;
+    gap: 6px;
+    min-height: 42px;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.15;
+    white-space: normal;
+    text-align: left;
+  }
   :root .tool-bar .tool-range {
     width: 100%;
     margin-left: 0;
@@ -414,4 +453,190 @@
   align-items: center;
   justify-content: center;
   gap: 10px 14px;
+}
+:root .tool-verdict {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+:root .tool-verdict > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+:root .tool-verdict small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+:root .tool-verdict strong {
+  font-size: clamp(24px, 2.6vw, 34px);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+  color: var(--ink-strong);
+  text-wrap: balance;
+}
+:root .tool-verdict p {
+  max-width: 74ch;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+:root .tool-more summary {
+  width: fit-content;
+  min-height: 32px;
+  padding: 7px 0;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+:root .tool-more[open] summary {
+  margin-bottom: 6px;
+}
+:root .tool-chances {
+  display: flex;
+  gap: 3px;
+}
+:root .tool-chances > div {
+  display: grid;
+  flex-basis: 0;
+  gap: 2px;
+  min-width: 0;
+  color: var(--muted);
+}
+:root .tool-chances b {
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+:root .tool-chances i {
+  height: 10px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: var(--side);
+  opacity: 0.35;
+}
+:root .tool-chances [data-side="home"] {
+  --side: var(--an-a);
+}
+:root .tool-chances [data-side="draw"] {
+  --side: var(--muted);
+}
+:root .tool-chances [data-side="away"] {
+  --side: var(--an-b);
+}
+:root .tool-chances [data-real] {
+  color: var(--ink-strong);
+}
+:root .tool-chances [data-real] i {
+  opacity: 1;
+}
+:root .tool-compared {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+:root .tool-compared :is(th, td) {
+  height: 46px;
+  padding: 4px 8px 4px 0;
+  border-bottom: 1px solid var(--an-line);
+  background: none;
+  font-size: inherit;
+  font-weight: 400;
+  text-align: left;
+  color: var(--ink);
+}
+:root .tool-compared thead th {
+  height: 28px;
+  font-size: 11px;
+  color: var(--muted);
+}
+:root .tool-compared b {
+  font-weight: 650;
+  color: var(--ink-strong);
+}
+:root .tool-compared svg {
+  margin-right: 6px;
+  vertical-align: -2.5px;
+  color: var(--muted);
+}
+:root .tool-compared [data-right="true"] svg {
+  color: var(--an-plus);
+}
+:root .tool-goals .an-row {
+  --cols: 40px 22px minmax(0, 1fr) minmax(0, 0.8fr) 98px;
+  min-height: 46px;
+}
+:root .tool-goals [data-side="away"][data-on] {
+  background: color-mix(in srgb, var(--an-b) 12%, var(--bg));
+  box-shadow: inset 2px 0 var(--an-b);
+}
+:root .tool-goals .an-row > span:first-child {
+  color: var(--muted);
+}
+:root .tool-goals .tool-three {
+  height: 10px;
+}
+:root .tool-goals small {
+  display: block;
+}
+@media (max-width: 640px) {
+  :root .tool-goals .an-row {
+    --phone: 40px 22px minmax(0, 1fr) 98px;
+  }
+  :root .tool-goals .tool-three {
+    display: none;
+  }
+}
+:root .tool-market > div {
+  display: grid;
+  gap: 7px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--an-line);
+}
+:root .tool-market > div:first-child {
+  padding-top: 2px;
+}
+:root .tool-market [data-side="home"] {
+  --side: var(--an-a);
+}
+:root .tool-market [data-side="draw"] {
+  --side: var(--muted);
+}
+:root .tool-market [data-side="away"] {
+  --side: var(--an-b);
+}
+:root .tool-market p {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+:root .tool-market p:last-child {
+  color: var(--muted);
+}
+:root .tool-market i {
+  display: block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--side);
+}
+:root .tool-market p:last-child i {
+  opacity: 0.4;
+}
+:root .tool-market p > b {
+  font-weight: 600;
+  text-align: right;
+}
+:root .tool-prices :is(th, td):not(:first-child) {
+  width: 21%;
+  text-align: right;
 }

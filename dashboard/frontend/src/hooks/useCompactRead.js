@@ -6,9 +6,12 @@ import {
   readCompact,
   readCompactPages,
 } from "../services/compact-reads.js";
-import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
+import {
+  PUBLICATION_UNAVAILABLE,
+  isExplicitPublication,
+} from "../services/publication-change.js";
 
-/** Keep only the same scope's previous publication while its replacement loads. */
+/** Keep only the same scope's previous publication, or its public half, while its replacement loads. */
 export default function useCompactRead(
   kind,
   params,
@@ -20,11 +23,12 @@ export default function useCompactRead(
     parallelPages = false,
   } = {},
 ) {
+  const pinned = isExplicitPublication(params.generation);
   const query = compactQuery(params),
-    scope = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined })}`,
+    scope = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, depth: undefined })}`,
     // The same list whatever its page: a page refused for its publication even after
     // readCompact read it again keeps the list's last page on screen.
-    list = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, page: undefined })}`,
+    list = `${kind}:${allPages}:${compactQuery({ ...params, generation: undefined, depth: undefined, page: undefined })}`,
     resource = useResource(
       `${allPages ? "compact-cohort" : "compact"}:${kind}:${query}:${clock}`,
       ({ signal }) =>
@@ -57,14 +61,16 @@ export default function useCompactRead(
     ),
     previous = useRef(null);
   useEffect(() => {
-    if (enabled && resource.value)
+    if (pinned) previous.current = null;
+    else if (enabled && resource.value)
       previous.current = { scope, list, value: resource.value };
-  }, [enabled, resource.value, scope, list]);
+  }, [enabled, resource.value, scope, list, pinned]);
   const unsettled =
     resource.error === PUBLICATION_UNAVAILABLE &&
     previous.current?.list === list;
   if (
     enabled &&
+    !pinned &&
     !resource.value &&
     (previous.current?.scope === scope || unsettled)
   ) {

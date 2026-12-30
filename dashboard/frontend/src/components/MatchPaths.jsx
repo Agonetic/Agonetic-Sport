@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
 import useMatchAnalysis, {
-  RESERVED,
+  TOPIC_ART,
   topics,
   territory,
 } from "../hooks/useMatchAnalysis.js";
@@ -182,9 +182,8 @@ export default function MatchPaths({ match, review, search }) {
   if (!keys.length) return null;
   const query = new URLSearchParams(search);
   query.set("view", "analyses");
-  const shut = (key) => data.locked && key in RESERVED;
   const best =
-    data.available.passes && !shut("passes") && featuredNetwork(data.networks);
+    data.available.passes && !data.locked && featuredNetwork(data.networks);
   const passQuery = new URLSearchParams(query);
   if (best)
     passQuery.set("network", [best.pairs[0].a, best.pairs[0].b].join(","));
@@ -212,12 +211,12 @@ export default function MatchPaths({ match, review, search }) {
           <strong>
             <span>
               {td(topics[key])}
-              {key in RESERVED && <LockMark feature="matchAnalysis" />}
+              <LockMark feature="matchAnalysis" />
             </span>
             <Icon name="arrow" />
           </strong>
-          {shut(key) ? (
-            <LockArt kind={RESERVED[key]} />
+          {data.locked ? (
+            <LockArt kind={TOPIC_ART[key]} />
           ) : (
             <Preview
               best={best}

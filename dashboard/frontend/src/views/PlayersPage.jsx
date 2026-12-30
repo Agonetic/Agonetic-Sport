@@ -1,7 +1,7 @@
 "use client";
 import "../players-pills.css";
 import { useSearchParams } from "next/navigation";
-import { useStaticQuery } from "../hooks/useStaticRender.js";
+import { useHydrated, useStaticQuery } from "../hooks/useStaticRender.js";
 import { useEntryState } from "../hooks/useEntryState.js";
 import { useAccess } from "../hooks/useAccess.js";
 import React, {
@@ -32,10 +32,8 @@ import PageFeedback from "../components/PageFeedback.jsx";
 import useCompactRead from "../hooks/useCompactRead.js";
 import useFantasySquads from "../hooks/useFantasySquads.js";
 import {
-  cohortGroupParams,
   compactGeneration,
   compactQuery,
-  compactScope,
   playerReadParams,
 } from "../services/compact-reads.js";
 import {
@@ -57,15 +55,21 @@ import {
 } from "../services/player-directory.js";
 import { EMPTY_ADVANCED } from "../services/advanced-filters.js";
 import { readDuel } from "../services/duel.js";
+import { playerCohort } from "../services/player-cohort.js";
+import { playerFirstKey } from "../services/player-resources.js";
+import { useResourceBootstrap } from "../services/resource-bootstrap.js";
 import { loadPlayerProfile } from "../services/page-code.js";
 import usePreselect from "../hooks/usePreselect.js";
 import { playersLeague } from "../services/preference-effects.js";
+import { publicProfile } from "../services/public-half.js";
+import { isOpenColumn } from "../services/scouting.js";
 import { PUBLICATION_UNAVAILABLE } from "../services/publication-change.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 
 const FIRST_PAGE = Object.freeze({ key: "", page: 1 });
 const OTHER_PROFILE_VIEWS = [
   "stats",
+  "scouting",
   "advanced",
   "games",
   "similar",
@@ -86,6 +90,16 @@ function DeferredProfile(props) {
       <LazyProfile {...props} />
     </Suspense>
   );
+}
+
+/** His ranks as the page's HTML brought them (server/player-first.js), while they hold for what this visitor asks. */
+function usePlayerFirst(id, season, comparisonKey) {
+  const bootstrap = useResourceBootstrap();
+  const hydrated = useHydrated();
+  const key = playerFirstKey(season, id);
+  const sent = bootstrap?.resources?.[key];
+  const old = hydrated && Date.now() > bootstrap?.resourceUntil?.[key];
+  return sent?.key === comparisonKey && !old ? sent : null;
 }
 
 /** `Transfer`: the tool « S'il signe là », from the page whose HTML already shows it. */
@@ -188,7 +202,12 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     () => ({ key: f.compactMode ? "score" : "grade", direction: "desc" }),
     [f.compactMode],
   );
-  const sort = PLAYER_RANKINGS[ranking]?.sort || manualSort || defaultSort;
+  const everyFigure = useAccess("playerStats") === "open";
+  // A column kept from a plan that has ended sorts nothing any more.
+  const sort =
+    PLAYER_RANKINGS[ranking]?.sort ||
+    (isOpenColumn(manualSort?.key, everyFigure) && manualSort) ||
+    defaultSort;
   const setSort = (next) => {
     setManualSort(next);
     if (ranking) f.setFilters((current) => ({ ...current, ranking: "all" }));
@@ -373,52 +392,20 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     () => finishedAppearances(f.data, contextRows),
     [f.data, contextRows],
   );
-  const subject = useMemo(
-    () => (id ? aggregateSeason(summaryRows, id) : null),
-    [summaryRows, id],
-  );
-  const radarLeagues = subject?.rows.every(
-    ({ leagueId }) =>
-      leagueId &&
-      (!f.compactMode || /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(leagueId)),
-  )
-    ? subject.leagueIds
-    : undefined;
-  // Overview, Stats avancées and similar profiles rank against one cohort:
-  // the whole position group in the selected competitions.
-  const radarGroup = cohortGroupParams(
-    f.manifest,
-    subject?.minutes >= MIN_SEASON_MINUTES ? subject.role?.group : undefined,
-  );
-  const radarEligible = Boolean(
-    Object.keys(radarGroup).length && radarLeagues?.length,
-  );
+  // Without the plan that opens every figure, his season and his peers' hold the main ones (services/public-half.js).
+  const subject = useMemo(() => {
+    const season = id ? aggregateSeason(summaryRows, id) : null;
+    return everyFigure ? season : publicProfile(season);
+  }, [summaryRows, id, everyFigure]);
   const supportsCohortFilters =
     Boolean(id) && f.manifest?.capabilities?.playerCohortFilters === true;
-  const cohortParams = playerReadParams(id ? { ...f, filters } : f, {
-    cohort: true,
-    limit: 100,
-    ...(supportsCohortFilters
-      ? {
-          minTotalMinutes: cohortHints.minTotalMinutes,
-          teams: cohortHints.teams,
-        }
-      : {}),
-  });
-  // A women's club player's peers play in her competitions, none of them the men's the directory opens on.
-  if (cohortHints.apart && radarLeagues?.length)
-    cohortParams.leagues = compactScope(radarLeagues);
   const subjectGroup = subject?.role?.group;
-  if (overview) {
-    Object.assign(cohortParams, radarGroup);
-  } else if (id) {
-    // Always scope player detail cohorts (including Comparaison) to the actor's
-    // position group: PlayerScoutCompare only ranks peers in cohorts.groups.get(group).
-    Object.assign(cohortParams, cohortGroupParams(f.manifest, subjectGroup));
-  }
-  // Key intent on player + scope + group (independent of minTotalMinutes/teams narrowing)
-  // so toggling "niveau comparable" or lowering minMinutes immediately refetches cleanly.
-  const comparisonKey = `${id || "directory"}:${f.season}:${cohortParams.leagues}:${cohortParams.group || cohortParams.pos || ""}`;
+  const {
+    params: cohortParams,
+    eligible: radarEligible,
+    key: comparisonKey,
+  } = playerCohort(f, filters, { id, subject, overview, hints: cohortHints });
+  const first = usePlayerFirst(id, f.season, comparisonKey);
   const requestComparisons = useCallback(
     () => setComparisonIntent(comparisonKey),
     [comparisonKey],
@@ -429,10 +416,17 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     (cohortHints.key !== expectedHintsKey || cohortHints.waitingLevel);
   // Similar profiles are worked out here, from the cohort: locked, it is not read.
   const similarLocked =
-    useAccess("similar") !== "open" && profileView === "similar";
+      useAccess("similar") !== "open" && profileView === "similar",
+    // So are these tabs: locked, nobody is compared.
+    fitLocked = useAccess("fit") !== "open" && profileView === "projection",
+    viewLocked =
+      similarLocked ||
+      fitLocked ||
+      (!everyFigure &&
+        ["analysis", "scouting", "advanced"].includes(profileView));
   const needsCohort =
     f.compactMode &&
-    !similarLocked &&
+    !viewLocked &&
     !waitingForLevelTeams &&
     (id
       ? Boolean(subjectGroup) &&
@@ -440,6 +434,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
           "similar",
           "compare",
           "advanced",
+          "scouting",
           "evolution",
           "games",
           "physical",
@@ -464,8 +459,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
     clock: cohortParams.generation ? "" : compactGeneration(f.manifest),
   });
   const profiles = useMemo(
-    () => cohort.value?.data.players.map((row) => row.profile) || [],
-    [cohort.value],
+    () =>
+      cohort.value?.data.players.map((row) =>
+        everyFigure ? row.profile : publicProfile(row.profile),
+      ) || [],
+    [cohort.value, everyFigure],
   );
   const directoryRows = useMemo(() => {
     if (f.compactMode && directoryRead && activeFantasyFilter) {
@@ -592,6 +590,7 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
                   // null: they failed, as said above.
                   (cohort.error ? null : Boolean(cohort.value))
                 }
+                first={first}
                 onNeedComparisons={requestComparisons}
                 onCohortHints={updateCohortHints}
                 radarComparison={

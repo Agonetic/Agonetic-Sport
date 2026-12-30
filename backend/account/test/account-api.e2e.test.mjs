@@ -105,7 +105,7 @@ async function step(name, expected, method, route, { body, origin = SITE, sub = 
 
 // What a second device holds: the same site, other choices (a null theme, no country, no list entry).
 const DEVICE_B = { ...contract(), theme: null, country: null, homePriority: "location", lists: [{ id: "main", name: "Sélection du téléphone", entries: [] }], activeList: "main", views: [], comparison: [] };
-const GONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, erasures: 1 };
+const GONE = { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, withdrawals: 0, grants: 0, erasures: 1, weekly_matches: 0 };
 
 test("X10: the whole path, from the first sign-in to nothing left", { skip }, async () => {
   try {
@@ -114,7 +114,7 @@ test("X10: the whole path, from the first sign-in to nothing left", { skip }, as
     assert.equal(signIn.body.created, true);
     assert.equal(signIn.body.level, 1);
     assert.equal(signIn.body.isOnboarded, false);
-    assert.deepEqual(verifyPass(signIn.body.pass, keyring, NOW), { ok: true, accountId: ACCOUNT, level: 1, expiresAt: signIn.body.passExpiresAt });
+    assert.deepEqual(verifyPass(signIn.body.pass, keyring, NOW), { ok: true, accountId: ACCOUNT, level: 1, match: null, expiresAt: signIn.body.passExpiresAt });
 
     // 1b. Complete onboarding: idempotent, reflected by subsequent sessions.
     const onboarded = await step("complete onboarding", { status: 200, isOnboarded: true }, "POST", "/account/onboarding");
@@ -205,5 +205,5 @@ test("X2: an account the base does not hold exports as empty", { skip }, async (
   assert.equal(out.body.account, null);
   assert.equal(out.body.preferences, null);
   assert.deepEqual(out.body.stripe, { customer: null, subscriptions: [] });
-  assert.deepEqual(await rowsOf(db, "never-signed-in"), { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, grants: 0, erasures: 0 });
+  assert.deepEqual(await rowsOf(db, "never-signed-in"), { accounts: 0, preferences: 0, stripe_customers: 0, subscriptions: 0, withdrawals: 0, grants: 0, erasures: 0, weekly_matches: 0 });
 });

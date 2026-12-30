@@ -6,7 +6,7 @@ Tout chiffre du site n'est pas un calcul d'Agonetic. Cette page liste ce qui est
 
 | Valeur | Source | Note |
 | --- | --- | --- |
-| xG, npxG, xG en jeu / CPA, xGOT, xA, buts évités | PitchAPI | aucun modèle Agonetic |
+| xG, npxG, xG en jeu / CPA, xGOT, xA, buts évités | PitchAPI, ou Opta par PannaData | le [xG d'Agonetic](../02-metriques-attendues/05-xg-agonetic.md) ne sert que sur la fiche d'un match dont la source n'a pas chiffré tous les tirs |
 | Classement FIFA, coefficients UEFA clubs et associations | FIFA, UEFA, SportsAPI | collectés par le worker (`backend/vega/sources/fifa.py`, `uefa.py`) |
 | Classements officiels (fournisseur, UEFA) | fournisseurs | contrôlés, jamais recalculés |
 | Palmarès | Wikipédia / Wikidata | voir [PLAYER_HONOURS.md](../../PLAYER_HONOURS.md) |
@@ -18,7 +18,7 @@ La note de match du joueur est calculée par Agonetic sur 100. [Formule et prove
 
 - **Victoires attendues** : chaque match porte ses trois probabilités (`outcome`), mais leur somme n'est affichée nulle part (voir [xPts](../03-resultats-et-points-attendus/01-points-attendus-xpts.md)).
 - **Projection entre championnats** (indice ajusté au niveau d'un autre championnat) : pas de modèle. L'onglet Projection compare les indices tels quels ([Compatibilité par niveau](../05-joueurs/06-compatibilite-par-niveau.md)).
-- **Compatibilité athlétique** : le suivi physique ne couvre que certaines compétitions (§ 8.2 des formules) ; pas de compatibilité calculée.
+- **Compatibilité athlétique** : le suivi physique ne couvre que certaines compétitions ; il n'entre que dans l'« effort » du [remplaçant](../05-joueurs/13-remplacant-compatibilite-equipe.md), sans compatibilité à part.
 
 ## Données fictives
 

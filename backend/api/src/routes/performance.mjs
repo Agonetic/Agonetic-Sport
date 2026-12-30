@@ -27,6 +27,7 @@ import {
   resolveEditions,
 } from "../publication.mjs";
 import { performanceProfileFromCounts, PROFILE_METRICS } from "../../../../dashboard/shared/player-profile.js";
+import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
 import { assembleMatch, matchRecordColumns } from "../match-record.mjs";
 import { positionLineSql } from "./players.mjs";
 
@@ -57,11 +58,16 @@ const RECORD = [
   "fantasy_points", "passes_attempted", "long_balls_attempted", "crosses_attempted", "ground_duels", "aerial_duels",
   "dribbles_attempted", "starter", "is_captain",
 ];
+/** What a record says besides its figures. */
+const PLAIN = new Set(["team", "league", "country", "season", "raw_pitch_x", "raw_pitch_y", "shirt_number", "minutes", "grade", "grade_z", "starter", "is_captain"]);
 const camel = (k) => k.replace(/_([a-z])/g, (_, v) => v.toUpperCase());
 
-export function appearanceRecord(t, { omitNulls = false } = {}) {
+const CORE_RECORD = RECORD.filter((key) => PLAIN.has(key) || isCoreStat(camel(key)));
+
+/** `core`: the figures anyone reads (core-stats.js); the read of a season gives the others with `depth=full` only. */
+export function appearanceRecord(t, { omitNulls = false, core = false } = {}) {
   const row = { id: t.appearance_id, playerId: t.player_key, teamId: t.team_key, matchId: t.match_key, leagueId: t.league_id };
-  for (const key of RECORD) {
+  for (const key of core ? CORE_RECORD : RECORD) {
     const value = t[key] ?? null;
     if (!omitNulls || value !== null) row[camel(key)] = value;
   }

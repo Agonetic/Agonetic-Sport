@@ -239,7 +239,10 @@ export default function PlayerMatchesPage({ currentRows } = {}) {
           ),
       }),
     valid && currentRows === undefined && (!career || validCareer),
-    { publication: compactGeneration(f.manifest) },
+    {
+      publication: compactGeneration(f.manifest),
+      subject: ["player-history", id, career ? undefined : season],
+    },
   );
   const history =
     !career && !read.value && sent

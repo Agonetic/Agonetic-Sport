@@ -565,8 +565,11 @@ export function buildPreviewPayload(raw) {
   };
 }
 
-/** Handle GET /api/matches/{id}/preview. */
-export async function serveMatchPreview(read, req, id, clock = Date.now) {
+/** What a plan opens (docs/COMPTES_SITE.md section 16): where each side attacks, what the other concedes, their styles. */
+export const PREVIEW_RESERVED = ["matchup", "style", "similarSides"];
+
+/** Handle GET /api/matches/{id}/preview; `full` (depth=full), with the reserved parts. */
+export async function serveMatchPreview(read, req, id, { clock = Date.now, full = false } = {}) {
   const rows = await read(
     "SELECT api.match_preview_bundle(api.internal_id('match', $1)) AS bundle",
     [id],
@@ -574,6 +577,7 @@ export async function serveMatchPreview(read, req, id, clock = Date.now) {
   const raw = rows?.[0]?.bundle;
   if (!raw?.match) reject(404, "Match introuvable.");
   const data = buildPreviewPayload(raw);
+  if (!full) for (const part of PREVIEW_RESERVED) delete data[part];
   const url = new URL(req.url);
   const hash = createHash("sha256")
     .update(`${url.pathname}|${raw.match.revision ?? 0}|${JSON.stringify(data)}`)

@@ -30,7 +30,7 @@ import { createRequire } from "node:module";
 import { API_ORIGIN } from "../dashboard/frontend/src/api-origin.js";
 import { MAX_IMAGE_BYTES, fetchCardImageDataUrl } from "../dashboard/frontend/src/server/safe-card-image.js";
 
-const sharp = createRequire(new URL("../dashboard/package.json", import.meta.url))("sharp");
+const sharp = createRequire(new URL("../dashboard/frontend/package.json", import.meta.url))("sharp");
 // Real file names of the API's data (10 Dec 2026): D. Rice's portrait and Arsenal's crest; AF Elbasani's UEFA crest and the
 // copy the API names for it.
 const RICE = "842a90e25d9c6e84c7fd8268f7e9ae0769b95f18bc9b79269542a50eb8d4ecb5";

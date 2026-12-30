@@ -12,9 +12,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyChanges, changesOf, CHANGES_TYPE } from "../dashboard/frontend/src/services/account-changes.js";
-import { createAccountAdapter, createAccountApi, MERGED_KEY } from "../dashboard/frontend/src/services/account-sync.js";
+import { createAccountAdapter, createAccountApi, MERGED_KEY, UNSENT_KEY } from "../dashboard/frontend/src/services/account-sync.js";
 import { handleAccountRequest } from "../dashboard/frontend/src/server/account-proxy.js";
-import { validateContract } from "../dashboard/frontend/src/services/user-preferences.js";
+import { createPreferencesSync, validateContract, fromContract } from "../dashboard/frontend/src/services/user-preferences.js";
+
+import { setImmediate } from "node:timers/promises";
+import { mount, tree } from "./support/render-tree.mjs";
+import { React, defaultI18nStub } from "./support/render-component.mjs";
+import * as researchStorage from "../dashboard/frontend/src/services/research-storage.js";
 
 const SITE = "https://app.agonetic.com";
 const JWT = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJhIn0.c2ln";
@@ -171,13 +176,14 @@ test("C5 the lists go whole to a site that cannot read changes, and to one that 
     assert.equal(one.wire.sent.length, 3, "not asked again");
     assert.deepEqual(validateContract(api.document), start);
   });
-  await t.test("something on the way refuses the type, with a page of its own", async () => {
+  await t.test("a 403 page is not evidence that the route wants a larger body", async () => {
     const api = accountApi(start);
     const now = relay(api);
     const one = await signedIn(api, start, async (request) => (request.headers.get("content-type") === CHANGES_TYPE ? new Response("<html>", { status: 403 }) : now(request)));
     one.choose(next);
-    await one.save();
-    assert.deepEqual(validateContract(api.document), next);
+    await assert.rejects(one.save(), { status: 403 });
+    assert.deepEqual(validateContract(api.document), start);
+    assert.deepEqual(one.wire.sent.map((put) => put.type), [CHANGES_TYPE]);
   });
   await t.test("the same revision, another list", async () => {
     const api = accountApi(start);
@@ -245,4 +251,203 @@ test("C8 a request made by hand: refused, nothing written", async () => {
     assert.equal((await response.json()).error.code, "CHANGES_REFUSED");
     assert.deepEqual(api.calls, ["GET"]);
   }
+});
+
+async function drain() {
+  for (let turn = 0; turn < 4; turn++) await setImmediate();
+}
+
+function stores(start) {
+  const values = new Map([
+    [MERGED_KEY, '["acc-1"]'],
+    [researchStorage.RESEARCH_KEY, JSON.stringify(fromContract(start).research)],
+  ]);
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+// A real mounted bookmark and provider, the browser's preference stores and the account proxy.
+// Only the wire and the passing of the debounce delay are under test control.
+async function bookmarks(t, count, { firstSignIn = false, remote } = {}) {
+  const page = await mount(t), start = remote || withPlayers(...players(0, count)), account = accountApi(start);
+  const local = window.localStorage = stores(start), wire = browser(account);
+  if (firstSignIn) {
+    local.removeItem(MERGED_KEY);
+    local.setItem(researchStorage.RESEARCH_KEY, JSON.stringify(fromContract(withPlayers(player(9000))).research));
+  }
+  let star, research, sync, alarm;
+  const empty = { __esModule: true, default: () => null };
+  const load = tree({
+    react: {
+      ...React,
+      createElement(type, props, ...children) {
+        if (type === "button" && props.className?.includes("research-bookmark")) star = props;
+        return React.createElement(type, props, ...children);
+      },
+    },
+    "services/research-storage.js": researchStorage,
+    "hooks/FootballContext.jsx": {}, "components/UI.jsx": {}, "components/Icon.jsx": empty,
+    "components/PageFeedback.jsx": empty, "next/link": empty, "i18n/I18nProvider.jsx": defaultI18nStub,
+  });
+  const { ResearchProvider, useResearch } = load("hooks/ResearchContext.jsx");
+  const { BookmarkButton } = load("components/ResearchUI.jsx");
+  function Screen() {
+    research = useResearch();
+    React.useEffect(() => { sync?.changed(); }, [research.data]);
+    return React.createElement(BookmarkButton, { ...player(9000), compact: true });
+  }
+  await page.render(React.createElement(ResearchProvider, {}, React.createElement(Screen)));
+  const read = () => validateContract({ ...start, lists: research.data.lists, activeList: research.data.activeList });
+  sync = createPreferencesSync({
+    read, write: (contract) => research.update(() => fromContract(contract).research),
+    setTimer: (fn) => (alarm = fn), clearTimer: () => (alarm = null),
+  });
+  const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: read, storage: local });
+  await page.act(async () => { sync.setAdapter(adapter); await drain(); });
+  t.after(() => sync.setAdapter(null));
+  const send = () => page.act(async () => { const fire = alarm; alarm = null; fire?.(); await drain(); });
+  await send();
+  assert.equal(wire.sent.length, 0);
+  return {
+    account, wire, send, read,
+    click: () => page.act(() => star.onClick()),
+    selected: () => star["aria-pressed"],
+    message: () => research.message,
+    removeFirst: () => page.act(() => research.toggleFavorite(player(0))),
+    elsewhere: () => browser(account).api.putPreferences(withPlayers(...players(0, count), player(9001)), 1, start),
+  };
+}
+
+test("C9 an occupied last slot is explained, and removing a star makes room", async (t) => {
+  const page = await bookmarks(t, 5000);
+  await page.click();
+  await page.send();
+  assert.equal(page.selected(), false);
+  assert.equal(page.wire.sent.length, 0);
+  assert.match(page.message(), /liste.*(pleine|complète)/i);
+  await page.removeFirst();
+  await page.click();
+  await page.send();
+  assert.equal(page.message(), "");
+  assert.equal(page.selected(), true);
+  assert.equal(page.account.document.lists[0].entries.length, 5000);
+  assert.equal(idsOf(page.account.document).includes(player(0).id), false);
+  assert.deepEqual(validateContract(page.account.document), page.read());
+});
+
+for (const count of [4998, 4999]) {
+  test("C10 two phones compete for the last places in a list of " + count, async (t) => {
+    const page = await bookmarks(t, count);
+    await page.click();
+    assert.equal(page.selected(), true);
+    await page.elsewhere();
+    await page.send();
+    assert.equal(page.selected(), count === 4998);
+    assert.ok(idsOf(page.account.document).includes(player(9001).id));
+    assert.deepEqual(validateContract(page.account.document), page.read());
+    if (count === 4998) assert.equal(page.message(), "");
+    else assert.match(page.message(), /liste.*(pleine|complète)/i);
+  });
+}
+
+for (const stage of ["GET", "PUT"]) {
+  test("C11 a 429 during " + stage + " keeps the compact favorite pending until Retry-After", async (t) => {
+    const clock = Date.UTC(2027, 3, 10, 12);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: clock });
+    const start = withPlayers(...players(0, 500)), account = accountApi(start);
+    const original = account.fetch;
+    let throttle = false;
+    account.fetch = async (url, init) => {
+      if (!throttle || init.method !== stage) return original(url, init);
+      throttle = false;
+      const until = stage === "GET" ? "10" : new Date(clock + 11000).toUTCString();
+      return Response.json({ error: { code: "RATE_LIMITED", retry: true } }, {
+        status: 429, headers: { "Retry-After": until },
+      });
+    };
+    const storage = stores(start), wire = browser(account);
+    let value = start;
+    const read = () => value;
+    const adapter = createAccountAdapter({ api: wire.api, accountId: "acc-1", readLocal: read, storage });
+    const sync = createPreferencesSync({ read, write: (next) => { value = next; } });
+    t.after(() => sync.setAdapter(null));
+    sync.setAdapter(adapter);
+    await drain();
+    const pass = async (ms) => { t.mock.timers.tick(ms); await drain(); };
+    const update = (...added) => {
+      value = withPlayers(...players(0, 500), ...added.map((n) => player(n)));
+      sync.changed();
+    };
+    throttle = true;
+    update(9000);
+    await pass(1000);
+    assert.deepEqual(wire.sent.map((s) => s.type), [CHANGES_TYPE]);
+    assert.ok(storage.getItem(UNSENT_KEY));
+    assert.equal(account.revision, 1);
+    await pass(2000);
+    update(9000, 9001);
+    sync.leaving();
+    await pass(7999);
+    assert.equal(wire.sent.length, 1, "neither a new edit nor leaving can bypass a server delay");
+    await pass(1);
+    assert.deepEqual(validateContract(account.document), value);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+    update(9000, 9001, 9002);
+    await pass(1000);
+    assert.deepEqual(validateContract(account.document), value);
+    assert.equal(wire.sent.length, 3);
+    assert.ok(wire.sent.every((s) => s.keepalive && s.type === CHANGES_TYPE && s.length < 3000));
+  });
+}
+
+test("C12 a refusal unrelated to the change format never triggers a full upload", async () => {
+  for (const status of [400, 403, 413, 422, 429]) {
+    const start = withPlayers(...players(0, 500)), account = accountApi(start);
+    const one = await signedIn(account, start);
+    account.fail = () => [status, { error: { code: "REFUSED" } }];
+    one.choose(withPlayers(...players(0, 500), player(9000)));
+    await assert.rejects(one.save(), {status});
+    assert.deepEqual(one.wire.sent.map((s) => s.type), [CHANGES_TYPE], String(status));
+  }
+});
+
+test("C13 an upstream throttle without JSON protects even a sign-out flush", async (t) => {
+  const start = withPlayers(...players(0, 500)), account = accountApi(start);
+  const original = account.fetch;
+  let once = false;
+  account.fetch = (url, init) => {
+    if (!once) return original(url, init);
+    once = false;
+    return new Response("rate limit", { status: 429, headers: { "Retry-After": "30" } });
+  };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2027, 3, 10) });
+  const one = await signedIn(account, start);
+  const next = withPlayers(...players(0, 500), player(9000));
+  one.choose(next);
+  once = true;
+  await assert.rejects(one.save(), {status: 429});
+  assert.equal((await one.adapter.flush(next)).ok, false);
+  assert.equal(one.wire.sent.length, 1);
+  t.mock.timers.tick(30_000);
+  assert.equal((await one.adapter.flush(next)).ok, true);
+  assert.deepEqual(one.wire.sent.map((s) => s.type), [CHANGES_TYPE, CHANGES_TYPE]);
+  assert.deepEqual(validateContract(account.document), next);
+});
+
+test("C14 a first sign-in cannot silently lose a local star in an already full account", async (t) => {
+  const page = await bookmarks(t, 5000, { firstSignIn: true });
+  assert.equal(page.selected(), false);
+  assert.match(page.message(), /liste.*(pleine|complète)/i);
+  assert.deepEqual(validateContract(page.account.document), page.read());
+});
+
+test("C15 changing the active list on first sign-in cannot dismiss a warning that a local list did not fit", async (t) => {
+  const remote = contract({ lists: Array.from({length: 100}, (_, i) => listOf([player(i)], { id: "remote-" + i })) });
+  const page = await bookmarks(t, 0, { firstSignIn: true, remote });
+  assert.equal(page.selected(), false);
+  assert.match(page.message(), /listes/i);
+  assert.deepEqual(validateContract(page.account.document), page.read());
 });

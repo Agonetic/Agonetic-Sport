@@ -3,7 +3,7 @@
 Point d'entrée unique : `python -m vega.panna --mode <mode> ...` ([`backend/vega/panna/__main__.py`](../backend/vega/panna/__main__.py), implémentation dans [`backend/vega/panna/identity_cli.py`](../backend/vega/panna/identity_cli.py)).
 
 Toutes les commandes de mutation :
-- supportent **`--dry-run`** (zéro écriture en base — **toujours lancer un `--dry-run` avant d'appliquer**) ;
+- supportent **`--dry-run`** (zéro écriture en base — **toujours lancer un `--dry-run` avant d'appliquer**), sauf `--mode sync --native-identity` ;
 - fonctionnent avec le rôle de collecte **`vega_collect`** (et `V2_CALC_DATABASE_URL` / `--calc-database-url` sous `vega_calc` pour les purges `agg.*` de `--mode unhijack-team`) ;
 - enregistrent les noms/alias manuels dans `core.entity_names` avec `source = 'other'` (jamais écrasés par les syncs quotidiens `curated.py`, qui ne touchent qu'à `source = 'vega'`) ;
 - ne nécessitent **aucun SQL ad-hoc** et **aucun ajout d'alias en dur dans Python** (les graines historiques vivent dans [`backend/vega/sources/data/team_aliases_seed.json`](../backend/vega/sources/data/team_aliases_seed.json) ; toute nouvelle correspondance se fait en base via ce CLI).
@@ -21,9 +21,11 @@ Toutes les commandes de mutation :
 | `--mode repair-match-pairs` | Fusionner chirurgicalement une liste explicite de doublons de matchs audités `--pair <dup_mid>:<canon_mid>` (préserve mi-temps, alias `is_current=false`, redirections et prévisions) | Oui (`--dry-run` dispo) |
 | `--mode repair-fixture-doubles` | Fusionner les matchs de championnat gardés deux fois (deux sources, ou une nouvelle date) sans liste à donner. Passe aussi chaque nuit après l'import Opta. Règles : `docs/audits/2026-12-26/FAILURE_MODES_LEAGUE_MATCH_DOUBLES.md` | Oui (`--dry-run` dispo : `pairs`, `leagues`, `unsure`). Au-delà de 120 lignes à retirer, rien n'est écrit : `--at-most` |
 | `--mode repair-club-doubles` | Réunir les clubs enregistrés sous deux fiches, avec leurs matchs en double : lancé chaque nuit après l'import d'Opta, avant `repair-fixture-doubles` (preuve par les matchs, jamais par le nom ; [cas d'échec](audits/2026-12-27/FAILURE_MODES_CLUB_TWO_RECORDS.md)) | Oui (`--dry-run` dispo) |
+| `--mode repair-player-doubles` | Réunir les joueurs enregistrés sous deux fiches quand le numéro le prouve : même club, même saison, même numéro, noms compatibles. Lancé chaque nuit après `repair-club-doubles` et `repair-fixture-doubles` ; le reste est compté (`unsure`) et laissé ([cas d'échec](audits/2026-12-28/FAILURE_MODES_PLAYER_TWO_RECORDS.md)) | Oui (`--dry-run` dispo) |
 | `--mode repair-duplicate-players` | Réunir les joueurs enregistrés sous deux fiches, l'une de PitchAPI, l'autre d'Opta. Avec `--pair <fiche qui part>:<fiche qui reste>` (répétable), seules les paires vérifiées sont réunies ([cas d'échec](audits/2026-12-28/FAILURE_MODES_CHECKED_PAIRS.md)) | Oui (`--dry-run` dispo : `sample_pairs`, `not_found`) |
 | `--mode repair-entities` | Réunir les compétitions, les clubs puis les matchs en double. Avec `--pair <compétition qui part>:<compétition qui reste>` (répétable), seules ces compétitions sont réunies, sans toucher aux clubs ni aux matchs | Oui (`--dry-run` dispo) |
 | `--mode rotate-team-key` | Réparer une rotation d'identifiant club en cours de saison chez le même fournisseur (fusionne le doublon club, consolide les matchs 1-à-1 en doublon, promeut la clé active tout en gardant l'ancienne en alias + purge `agg.*`) | Oui (`--dry-run` dispo) |
+| `--mode settle-namesakes` | Rendre sa date de naissance à un joueur qui porte celle d'un homonyme, quand l'effectif Transfermarkt de son club, la saison où il y a joué, le prouve (deux dates à plus de deux ans l'une de l'autre). Le lecteur Transfermarkt le fait une fois par jour ; cette commande sert surtout à voir la liste avant (`settled`, et `left` pour ce qui est laissé à une personne) ([cas d'échec](audits/2026-12-28/FAILURE_MODES_NAMESAKE_BIRTH_DATES.md)) | Oui (`--dry-run` dispo) |
 | `--mode reep-audit` | Auditer en lecture seule la précision Reep v1 (4 seuils `>= 99,5 %`) et la RAM ARM64 | Non (lecture seule) |
 | `--mode sync --native-identity` | Synchroniser les données et le registre Agonetic. Le mode manuel renvoie 1 en cas de dégradation. | Oui, sans `--dry-run` |
 | `--mode identity-verify` | Comparer les propriétaires, les décisions et la disponibilité des clés avec la référence initiale. | Non |
@@ -178,14 +180,14 @@ En production, la base RDS est dans un VPC privé. Toutes les commandes ci-dessu
 ### Prérequis
 
 ```bash
-aws login --profile statarena
+aws login --profile agonetic
 ```
 
 ### Lancer n'importe quelle commande en surchargant uniquement `command`
 
 ```bash
 # Exemple : lister les 20 premiers clubs pending en prod
-TASK_ARN=$(AWS_PROFILE=statarena aws ecs run-task \
+TASK_ARN=$(AWS_PROFILE=agonetic aws ecs run-task \
   --region us-east-2 --cluster vega-v2 --launch-type FARGATE \
   --task-definition vega-v2-panna-sync \
   --network-configuration 'awsvpcConfiguration={subnets=[subnet-0233a9567335f56ce,subnet-0e72516f361932c15,subnet-04c9af303f55d9718],securityGroups=[sg-08098dc85ca063e42],assignPublicIp=ENABLED}' \
@@ -193,11 +195,11 @@ TASK_ARN=$(AWS_PROFILE=statarena aws ecs run-task \
   --query 'tasks[0].taskArn' --output text)
 
 # Attendre la fin de la tâche
-AWS_PROFILE=statarena aws ecs wait tasks-stopped --region us-east-2 --cluster vega-v2 --tasks "$TASK_ARN"
+AWS_PROFILE=agonetic aws ecs wait tasks-stopped --region us-east-2 --cluster vega-v2 --tasks "$TASK_ARN"
 
 # Lire la sortie JSON dans CloudWatch Logs
 TASK_ID="${TASK_ARN##*/}"
-AWS_PROFILE=statarena aws logs get-log-events \
+AWS_PROFILE=agonetic aws logs get-log-events \
   --region us-east-2 --log-group-name /ecs/vega-v2-worker \
   --log-stream-name "panna-sync/panna-sync/${TASK_ID}" \
   --query 'events[].message' --output text
@@ -249,7 +251,7 @@ La collecte utilise la même base Agonetic. Les identifiants externes restent da
 1. Déployer le code, la base et les filtres CloudWatch. Conserver la commande quotidienne existante pendant les contrôles. Avec la révision déployée de la tâche PannaData, exécuter `--mode identity-baseline`. La première exécution fige toutes les clés et leur propriétaire, leur statut, les alias, les redirections, les décisions et la provenance dans une transaction cohérente. Toute nouvelle exécution compare avec cette même référence.
 2. Exiger `ok=true` dans `--mode identity-verify`. Vérifier les nouvelles clés des autres traitements séparément. L’import natif s’arrête seulement si une clé Opta de la référence ou d’un lot est perdue, retirée ou déplacée hors d’une fusion enregistrée (`opta_keys_lost`, `batch_keys_lost`). Les autres écarts donnent `drift=true` dans `native_identity_guard` et `ok=false` dans cet audit, sans arrêter l’import. La clé d’un match retiré puis supprimé par son calendrier public n’est pas une perte. Examiner les changements concurrents avec l’administrateur. Ne pas remplacer la référence pour contourner un écart.
 
-   Pour corriger une mauvaise clé Opta de la référence, utiliser uniquement `resolve-item`, `entity-alias`, `unhijack-team` ou `rotate-team-key`. Dans la même transaction, la commande enregistre dans `ops.identity_corrections` le propriétaire et le statut qu'elle vient d'écrire (migration 251). L'import accepte cet état et le compte dans `corrected`. Il s'arrête encore si la clé change ensuite sans commande, y compris si l'ancien mauvais lien revient (`reverted`). Une modification SQL directe n'est jamais approuvée. L'import n'attribue plus une clé supprimée par `--replace-wrong-key` : la rattacher à son vrai propriétaire avec une commande.
+   Pour corriger une mauvaise clé Opta de la référence, utiliser uniquement `resolve-item`, `entity-alias`, `unhijack-team` ou `rotate-team-key`. Dans la même transaction, la commande enregistre dans `ops.identity_corrections` le propriétaire et le statut qu'elle vient d'écrire (migration 251). L'import accepte cet état et le compte dans `corrected`. Il s'arrête encore si la clé change ensuite sans commande, y compris si l'ancien mauvais lien revient (`reverted`). La fusion de deux compétitions par `repair-entities` s'enregistre de la même façon, car la fiche qui part est supprimée. Le retrait d'un match de coupe remplacé par un autre tirage (`replaced_ties.py`) aussi. Une modification SQL directe n'est jamais approuvée. L'import n'attribue plus une clé supprimée par `--replace-wrong-key` : la rattacher à son vrai propriétaire avec une commande.
 3. Exécuter `--mode native-identity-audit`, puis `--mode sync --native-identity --replay-squads --scratch /tmp/panna-scratch` deux fois. Contrôler les rapports avant et après chaque lot. Le second passage sur les mêmes données doit conserver les clés et ne rien réécrire. Un nouvel effectif conserve la date et l’empreinte du fichier, même pour les joueurs sans match ou sans correspondance. Les candidats en attente restent séparés des identifiants actifs. L’absence d’un joueur dans une liste ne prouve aucun transfert.
 4. Exécuter `--mode native-identity-replay --since 2026-07-01 --through 2026-12-20 --verify-public-history` en adaptant les dates, dans une fenêtre maximale de 366 jours. Ce contrôle en lecture seule compare les apparitions historiques et les transferts déclarés avec les routes publiques. Un résultat `no_evidence` laisse le cas ouvert. Un nouvel arrivant dans la fenêtre historique peut avoir déjà joué ailleurs.
 5. Lancer `--mode native-identity-validate` en lecture seule. La tâche vérifie les empreintes des trois fichiers Opta et masque les associations à prédire. Elle rapproche les clubs à partir du nom et de deux adversaires distincts avec date, côté et score concordants. Elle évalue les joueurs avec les feuilles de match PitchAPI indépendantes et les numéros de maillot. Le rapport sépare les résultats corrects, les erreurs, les abstentions et les prédictions sans référence. Une erreur, des entrées invalides ou l’absence de cas évaluables pour les clubs ou les joueurs empêchent la validation. Le contrôle porte sur les correspondances déjà connues hors Reep. Il ne garantit pas la précision sur les nouveaux joueurs.

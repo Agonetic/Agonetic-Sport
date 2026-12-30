@@ -50,7 +50,6 @@ test("connections are kept six minutes in the pool and an idle one that closes e
   assert.equal(state.options.max, 4);
   assert.match(state.options.options, /default_transaction_read_only=on .*-c role=vega_read$/);
   // pg emits "error" on the pool for an idle client that failed: it has a listener.
-  assert.equal(typeof state.listeners.error, "function");
   assert.doesNotThrow(() => state.listeners.error(lost("ECONNRESET")));
 });
 
@@ -81,18 +80,24 @@ test("once only, and never a statement the base refused", async () => {
 });
 
 test("a statement with planner settings of its own runs alone in a transaction that sets them", async () => {
-  const { Pool, state } = fakePool([[], [], [{ n: 1 }], []]);
+  const { Pool, state } = fakePool([[], [], [], [{ n: 1 }], [], [{ n: 2 }]]);
   const reader = createReader("postgresql://reader@localhost/base", { Pool });
-  assert.deepEqual(await reader.read("SELECT $1::int AS n", [1], { plan: ["hashJoins"] }), [{ n: 1 }]);
-  assert.deepEqual(state.sent, [["BEGIN"], ["SET LOCAL enable_nestloop = off"], ["SELECT $1::int AS n", [1]], ["COMMIT"]]);
-  assert.deepEqual(state.released, [null]);
+  // A text search gets 3 s for its own statement, below the session's 8 s (backend/AGENTS.md A3).
+  assert.match(state.options.options, /-c statement_timeout=8000 /);
+  const plan = ["hashJoins", "searchTimeout"];
+  assert.deepEqual(await reader.read("SELECT $1::int AS n", [1], { plan }), [{ n: 1 }]);
+  assert.deepEqual(await reader.read("SELECT 2 AS n", [], { plan: [] }), [{ n: 2 }]);
   // The settings have names: nothing else reaches the base.
   await assert.rejects(reader.read("SELECT 1", [], { plan: ["enable_seqscan = off"] }), /unknown planner setting/);
-  assert.equal(state.sent.length, 4);
-  // Without any, the statement is sent as before.
-  const plain = fakePool([[{ n: 2 }]]);
-  assert.deepEqual(await createReader("postgresql://reader@localhost/base", { Pool: plain.Pool }).read("SELECT 2 AS n", [], { plan: [] }), [{ n: 2 }]);
-  assert.deepEqual(plain.state.sent, [["SELECT 2 AS n", []]]);
+  assert.deepEqual(state.sent, [
+    ["BEGIN"],
+    ["SET LOCAL enable_nestloop = off"],
+    ["SET LOCAL statement_timeout = 3000"],
+    ["SELECT $1::int AS n", [1]],
+    ["COMMIT"],
+    ["SELECT 2 AS n", []],
+  ]);
+  assert.deepEqual(state.released, [null, null]);
 });
 
 // A season over every competition (publication.mjs, seasonPlan): both settings, for its own transaction alone.
@@ -105,20 +110,6 @@ test("a whole season's reads are grouped and its sorts kept in memory for its ow
   assert.equal(seasonPlan({ leagueIds: [] }), undefined);
   assert.deepEqual(await reader.read("SELECT 2 AS n", [], seasonPlan({ leagueIds: ["l_3FJFUl"] })), [{ n: 2 }]);
   assert.deepEqual(state.sent.at(-1), ["SELECT 2 AS n", []]);
-});
-
-// A search by text (`q` on /api/fixtures, security review of 23 November 2026): 3 s, not the session's 8, for its own
-// transaction alone. Lower only: backend/AGENTS.md A3 forbids raising the read API's timeout.
-test("a search's shorter statement timeout is set for its own transaction alone", async () => {
-  const { Pool, state } = fakePool([[], [], [{ n: 1 }], [], [{ n: 2 }]]);
-  const reader = createReader("postgresql://reader@localhost/base", { Pool });
-  assert.match(state.options.options, /-c statement_timeout=8000 /);
-  assert.deepEqual(await reader.read("SELECT 1 AS n", [], { plan: ["searchTimeout"] }), [{ n: 1 }]);
-  assert.deepEqual(state.sent, [["BEGIN"], ["SET LOCAL statement_timeout = 3000"], ["SELECT 1 AS n", []], ["COMMIT"]]);
-  // The next statement is sent alone, under the session's 8 s: SET LOCAL ended with the transaction.
-  assert.deepEqual(await reader.read("SELECT 2 AS n"), [{ n: 2 }]);
-  assert.deepEqual(state.sent.at(-1), ["SELECT 2 AS n", []]);
-  assert.deepEqual(state.released, [null, null]);
 });
 
 test("a refused statement ends its transaction; a lost connection is not given back and the statement is sent once more", async () => {

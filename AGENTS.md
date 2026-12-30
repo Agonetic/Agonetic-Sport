@@ -12,6 +12,8 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Site tests: `node --test tests/*.test.mjs`
 - Site build: `(cd dashboard && bun run build)`. CI then enforces the gzip budgets of `tests/support/bundle_budget.py`. Run it on your build before pushing frontend changes: `python3 tests/support/bundle_budget.py dashboard/frontend/.next`.
 - Changed frontend files: `dashboard/node_modules/.bin/prettier --check <files>`
+- Preview of the site: Vercel builds `main` alone, a pull request gets no link by itself. For one, push a copy of your last commit, since Vercel passes over a commit it already saw on another branch: `git push origin "$(git commit-tree HEAD^{tree} -p HEAD -m Preview):refs/heads/preview/<name>"`. Delete that branch after.
+- The site is live once the `Vercel` status of the commit on `main` is green. Red within seconds and no build: the Vercel account tied to the commit's GitHub author has a read-only seat. Its owner has to fix that; never change the author of a commit to get through. The next push that passes also publishes what was refused.
 - API check: `node --test backend/api/test/route-neutrality.test.mjs`
 - Python tests (no DB): `PYTHONPATH=backend:backend/tests python3 -m unittest backend/tests/test_ci_zones.py backend/tests/test_db_guardrails.py`
 - Suites that need a base: `python3 backend/ci/run_suites.py <part, module or test file>...` (`python-2`, `test_store`, `backend/api/test/home.test.mjs`). It starts a PostgreSQL 18 with CI's settings for each target, removes it at the end, and waits when the machine already runs its limit, all sessions together. Do not start a server or a container by hand, and run the modules your change touches rather than whole parts: CI runs those.
@@ -24,6 +26,9 @@ Football analytics dashboard (Next.js), Node Read/Account APIs, Python worker, a
 - Anything else longer than a minute (a suite, a build): a background command whose own end wakes you.
 - Never a fixed `sleep` (command or tool) before looking, nor a loop that greps a log. A sleep is for a time of day: a scheduled import, a kick-off.
 
+## Merging
+- Never merge a pull request whose CI is red, or has not finished on its last commit. Read the failed job's log first. Your change is the cause: fix it on the branch. CI itself failed (a stalled download, a test that is red without your change too): say so with the line of the log, re-run the failed job and wait for green. If it stays red, merge only when the owner has accepted that red check in their own words.
+
 ## Pull request reviews (Codex and Claude)
 - Before merging a pull request (and after pushing follow-up commits), check all automated review comments on the PR.
 - Independently verify every finding against the codebase and tests; fix every relevant bug or concrete edge case on the PR branch before merging.
@@ -34,8 +39,9 @@ Each line answers a failure that kept coming back in past sessions; `evals/agent
 
 **Tools in `scripts/agent/`**, use them instead of a hand-made version:
 - `check`: runs what CI runs, verdict last. Run it before every push and read its last line. Red means do not push; "did not run" means those tests are not passes.
-- `next-number`: next free migration number and `§`, counting the branches of others. Run it before you create a migration or a `§`, never take main's last number + 1.
+- `next-number`: next free migration number, counting the branches of others. Run it before you create a migration, never take main's last number + 1.
 - `after-merge <PR>`: after each merge you make. It deletes the merged branch and says whether the change is live.
+- `read-source <source>`: reads one source in production now (`open_matchday` for the cups) instead of waiting for the night. It writes in production: only on the owner's go-ahead.
 - `env-names [pattern]`: which variables are set, without printing secrets. Never print `env`, a `.env*` file, a cookie or a config dump.
 - `i18n find|get|set`: the translation files are one line of 100 KB: never `cat`, `grep` or `git diff` them. For long docs, `grep -n '^#'` first, then read only the section.
 
@@ -54,6 +60,12 @@ The Bash tool runs `/bin/bash`, version 3.2 on a Mac: no `mapfile`, no associati
 - Before you close a fix, search for the same rule elsewhere (site, chart, API, worker, share card) and fix it there too, in the same work.
 - A list or screen shows only what it loaded: check where the full data lives before you search or count in it.
 - Read the last entries of `WORKLOG.md` on the screen you touch: the owner's earlier choices there still hold.
+
+**Foresee the owner's complaints** (not for a question or a one-line change; steps and past complaints in `docs/EXPECTED_COMPLAINTS.md`)
+- Before you start, during long work and before you deliver, write down what the owner is most likely to complain about. Start from what they already refused or asked for, not from general taste.
+- Turn each one into a yes-or-no check on the real result: the rendered page, the e-mail received, the message as sent. Fix what fails, then check again.
+- When the work is visible, long or risky, let a reviewer who did not do it look for what is wrong. Your own opinion of it is not a check.
+- A complaint that comes back becomes a test, or a line of that guide when no test can hold it, in the same PR as its fix.
 
 **Visible changes**: a new page, block or layout starts with a mock-up (image or static page, not the app's files) and the owner's choice. Do the invisible part meanwhile. A text, a colour the owner named or a bug fix needs no mock-up.
 

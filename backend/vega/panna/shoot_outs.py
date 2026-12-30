@@ -1,6 +1,7 @@
 """The score of a shoot-out, from the kicks the base holds (FAILURE_MODES.md section 25)."""
 
 from collections import Counter
+from typing import NamedTuple
 
 AFTER_EXTRA_TIME, AT_ONCE = 115, 106  # the first kick: from this minute, extra time was played; before that one, it was not
 
@@ -9,6 +10,8 @@ def shoot_out_score(kicks) -> tuple[int, int] | None:
     """The score of `kicks`, (home side?, scored?) in order, when they prove that none is missing (PN-190)."""
     taken, scored, over = [0, 0], [0, 0], False
     for i, (home, goal) in enumerate(kicks):
+        if goal is None:
+            return None  # counting an unknown outcome as a miss could decide the shoot-out
         if over or (i % 2 and home == kicks[i - 1][0]):
             return None  # a kick after the end, or two of one side in a round
         side = 0 if home else 1
@@ -17,6 +20,51 @@ def shoot_out_score(kicks) -> tuple[int, int] | None:
         left = [max(5 - n, 0) for n in taken]
         over = (scored[0] > scored[1] + left[1] or scored[1] > scored[0] + left[0]) and (min(taken) < 5 or taken[0] == taken[1])
     return (scored[0], scored[1]) if over else None
+
+
+class Kick(NamedTuple):
+    team: int | None
+    player: int | None
+    minute: int | None
+    goal: bool | None
+
+
+# A key reused anywhere in the match cannot prove a kick. Keep that row in the
+# sequence with an unknown outcome. Removing it could make the rest look complete.
+# A source without shot identifiers can still give a complete ordered shoot-out.
+KICKS_SQL = """SELECT s.match_id, s.period = 'penalties', s.team_id, s.player_id, s.minute,
+                      CASE WHEN duplicate.found IS NULL THEN s.outcome = 'goal' END
+               FROM core.shots s
+               LEFT JOIN LATERAL (
+                 SELECT true AS found FROM core.shots other
+                 WHERE other.season_id = %(sid)s AND other.match_id = s.match_id
+                   AND s.provider_shot_key IS NOT NULL AND other.provider_shot_key = s.provider_shot_key
+                   AND other.shot_no <> s.shot_no LIMIT 1
+               ) duplicate ON true
+               WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
+                 AND (s.period = 'penalties' OR (%(fallback)s AND s.minute >= 90 AND s.situation = 'penalty'))
+               ORDER BY s.match_id, s.shot_no"""
+
+
+def kicks_by_match(conn, sid, mids, *, fallback=False) -> dict[int, list[Kick]]:
+    named, late = {}, {}
+    for mid, explicit, *row in conn.execute(KICKS_SQL, {"sid": sid, "mids": mids, "fallback": fallback}):
+        (named if explicit else late).setdefault(mid, []).append(Kick(*row))
+    if late:
+        from .halves import Row, _kicks
+
+        # A run of late penalties helps only where Opta named no kicks (PN-135).
+        for mid, attempts in late.items():
+            if mid not in named:
+                indices = _kicks([Row("shot", k.minute, penalty=True) for k in attempts])
+                named[mid] = [attempts[i] for i in sorted(indices)]
+    return named
+
+
+def score_from_kicks(taken: list[Kick], home, away) -> tuple[int, int] | None:
+    if None in (home, away) or home == away or any(k.team not in (home, away) for k in taken):
+        return None
+    return shoot_out_score([(k.team == home, k.goal) for k in taken])
 
 
 def played_extra_time(first_kick: int | None) -> bool | None:
@@ -58,11 +106,7 @@ def _settle(conn, sid: int, rows, dry_run: bool) -> Counter:
 
     found: Counter = Counter(matches=0, unproven=0)
     ids = [row[0] for row in rows]
-    kicks, goals = {}, {}
-    for mid, *kick in conn.execute(
-        """SELECT match_id, team_id, outcome = 'goal', minute FROM core.shots
-           WHERE season_id = %s AND match_id = ANY(%s) AND period = 'penalties' ORDER BY match_id, shot_no""", (sid, ids)).fetchall():
-        kicks.setdefault(mid, []).append(kick)
+    kicks, goals = kicks_by_match(conn, sid, ids), {}
     for mid, *goal in conn.execute(
         """SELECT match_id, team_id, minute, period::text FROM core.match_events
            WHERE season_id = %s AND match_id = ANY(%s) AND event_type = 'goal' AND period IS DISTINCT FROM 'penalties'""", (sid, ids)).fetchall():
@@ -70,11 +114,11 @@ def _settle(conn, sid: int, rows, dry_run: bool) -> Counter:
     writes = []
     for mid, home, away, *final, bare in rows:
         taken = kicks.get(mid, [])
-        score = shoot_out_score([(team == home, goal) for team, goal, _m in taken]) if all(team in (home, away) for team, _g, _m in taken) else None
+        score = score_from_kicks(taken, home, away)
         if score is None:
             found["unproven"] += 1
             continue
-        minutes = [minute for _t, _g, minute in taken]
+        minutes = [kick.minute for kick in taken]
         played = played_extra_time(None if None in minutes else min(minutes))
         at_90, after = _after_90(tuple(final), home, away, played, goals.get(mid, [])) if bare else ((None, None), (None, None))
         writes.append((mid, *score, *at_90, *after))

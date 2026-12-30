@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defaultI18nStub, resolveI18nStub } from "./support/render-component.mjs";
 import * as i18nEngine from "../dashboard/frontend/src/i18n/engine.js";
 import { compileSource } from "./support/compile.mjs";
+import { clubLabel } from "../dashboard/frontend/src/services/club-names.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(path.join(root, "dashboard/package.json"));
@@ -47,6 +48,7 @@ const football = () => ({
 /** CompetitionStandings with its real services; reads are recorded, never sent. */
 async function standings(table, reads, source = "SportScore", season, more) {
   const stubs = {
+    "../services/club-names.js": { clubLabel },
     // The « i » beside a value (Hint.jsx) renders its name alone here.
     "./Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
     "../components/Hint.jsx": { Hint: () => null, Term: ({ children }) => children },
@@ -103,7 +105,7 @@ test("a past season's table is read from the API, and its rows link to their clu
   );
   assert.deepEqual(reads.filter((r) => r.url).map((r) => r.url), ["/api/standings?competition=l_1Isor4&season=2025%2F2026"]);
   assert.equal(reads.find((r) => r.key).enabled, true);
-  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span>Alpha<\/span><\/a>/);
+  assert.match(html, /<a[^>]*id=t_aaaaaa[^>]*>[^<]*<span[^>]*>Alpha<\/span><\/a>/);
   assert.match(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Bravo/s);
   assert.doesNotMatch(html, /<tr[^>]*data-match-team="true"[^>]*>(?:(?!<\/tr>).)*Alpha/s);
   assert.match(html, />89</);
@@ -335,4 +337,69 @@ test("GT-9 a tournament of a year in two shows its groups and its first phase, e
   const half = (stage) => ["Group A", "Group B", "Regular Season"].map((name) => ({ name, stage, rows: SHIELD }));
   const html = await phased(colombia, "2025", [...half("clausura"), ...half("apertura")]);
   assert.deepEqual([...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]), ["Groupe A", "Groupe B", "Saison régulière"]);
+});
+
+test("the selected phase uses its fixture count when groups carry different parts of the season", async () => {
+  const belgium = { id: "l_2L6d1F", name: "First Division A", seasons: ["2026/2027", "2024/2025"] };
+  const html = await phased(belgium, "2024/2025", [
+    { name: "Championship Round", stage: "playoffs", rows: SHIELD, matchesCounted: 312 },
+    { name: "Relegation Round", stage: "playoffs", rows: SHIELD, matchesCounted: 312 },
+    { name: "", stage: "regular", rows: SHIELD, matchesCounted: 240 },
+  ]);
+  assert.match(html, /312 matchs pris en compte/);
+});
+
+test("a closed incomplete league cannot name a winner from its remaining results", async () => {
+  const league = { id: "l_1W6idJ", name: "League Two", seasons: ["2028/2029", "2027/2028"] };
+  const partial = { name: league.name, rows: SHIELD, incomplete: true };
+  const Component = await standings(partial, [], "Vega");
+  const game = { id: "m_a", status: "finished", home_team: SHIELD[0], away_team: SHIELD[1], score_home: 2, score_away: 1 };
+  const html = renderToStaticMarkup(e(Component, { competition: league, season: "2027/2028", matches: [game], served: true }));
+  assert.doesNotMatch(html, /standings-table|Philadelphia/);
+  assert.match(html, /data-empty/);
+  assert.match((await drawn(league, "2028/2029", SHIELD)).html, /standings-table/);
+});
+
+test("a finished USL aggregate retains the server's head-to-head order", async () => {
+  const league = { id: "l_3yVUAO", name: "USL Championship", seasons: ["2026", "2025"] };
+  const { order } = await drawn(league, "2025", SHIELD);
+  assert.deepEqual(order, ["t_philadelphia", "t_losangeles", "t_montreal"]);
+});
+
+test("club fallback and competition share the past MLS order, preserving the current and official order", async () => {
+  const { compile, src } = await import("./support/render-component.mjs");
+  const wrap = ({ children }) => children;
+  let value;
+  const Profile = (await compile("components/StandingsClubProfile.jsx", {
+    "../hooks/FootballContext.jsx": { useFootballData: () => ({ ...football(), data: { competitions: [MLS] } }) },
+    "./BackLink.jsx": { __esModule: true, default: () => null },
+    "./UI.jsx": { Card: wrap, Media: () => null, Empty: wrap, AsyncState: ({ resource, children }) => children(resource.value) },
+    "./Hint.jsx": { Term: wrap },
+    "../services/resources.js": { useResource: () => ({ value }) },
+    "../services/cup-worker-client.js": { cupWorkerSnapshot: () => null },
+    "../services/competition-standings.js": await src("services/competition-standings.js"),
+  })).default;
+  for (const [season, source, incomplete, expected] of [
+    ["2022", "Vega", false, 1], ["2026", "Vega", false, 2], ["2022", "SportScore", false, 2], ["2022", "Vega", true, null],
+  ]) {
+    value = { season, source, tables: [{ rows: SHIELD, incomplete }] };
+    const html = renderToStaticMarkup(e(Profile, { leagueId: MLS.id, leagueName: MLS.name, season, name: "Losangeles" }));
+    const rank = html.match(/<tbody>\s*<tr>\s*<td>(\d+)<\/td>/)?.[1];
+    assert.equal(rank ? Number(rank) : null, expected, season + " " + source);
+  }
+});
+
+test("a missing or incomplete historical response cannot fall through to a partial result-based table", async () => {
+  const league = { id: "l_1W6idJ", name: "League Two", seasons: ["2028/2029", "2027/2028"] };
+  const games = SHIELD.flatMap((h) => SHIELD.filter((a) => a !== h).map((a) => ({
+    id: h.id + a.id, date: "2027-12-01", status: "finished", home_team: h, away_team: a, score_home: 1, score_away: 0,
+  })));
+  const Component = await standings(null, [], "Vega");
+  const render = (matches, renderLeague) => renderToStaticMarkup(e(Component,
+    { competition: league, season: "2027/2028", matches, served: true, renderLeague }));
+  for (const matches of [games.slice(1), [...games.slice(1), { ...games[0], status: "not_started", score_home: null, score_away: null }]]) {
+    assert.doesNotMatch(render(matches), /standings-table/);
+    assert.doesNotMatch(render(matches, () => "fake winner"), /fake winner/);
+  }
+  assert.match(render(games), /standings-table/);
 });

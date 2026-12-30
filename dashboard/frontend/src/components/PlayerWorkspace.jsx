@@ -59,14 +59,14 @@ export default function PlayerWorkspace({
   const items = [
     ...(hasSaved ? [["lists", t("players.myLists")]] : []),
     ["table", t("players.performancesTab")],
-    ["finds", t("nav.finds")],
+    ["finds", t("nav.finds"), <LockMark key="lock" feature="finds" />],
     [
       "replace",
       t("players.replacementTab"),
       <LockMark key="lock" feature="replacements" />,
     ],
     ["compare", t("research.compare")],
-    ["transfer", t("nav.transfer")],
+    ["transfer", t("nav.transfer"), <LockMark key="lock" feature="transfer" />],
     ...(hasSaved ? [] : [["lists", t("players.myLists")]]),
   ];
   const f = useFootballData();

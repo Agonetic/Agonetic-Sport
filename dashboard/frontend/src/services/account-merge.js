@@ -53,6 +53,14 @@ function unite(first, second, keyOf, combine = (a) => a, limit = Infinity) {
   return out.slice(0, limit);
 }
 
+// Only a real overflow calls for a warning. A full list after merging is
+// valid when all additions fit, or when the other device removed a row.
+function boundedFavorites(rows, kind, onFull) {
+  if (rows.length <= LIMITS[kind]) return rows;
+  onFull?.(kind);
+  return rows.slice(0, LIMITS[kind]);
+}
+
 function fallbackActive(lists, wanted) {
   return lists.some((list) => list.id === wanted) ? wanted : lists[0].id;
 }
@@ -64,7 +72,7 @@ function fallbackActive(lists, wanted) {
 export function mergeFirstSignIn(
   account,
   browser,
-  { check = validateContract } = {},
+  { check = validateContract, onFull } = {},
 ) {
   const a = validateContract(account);
   const b = validateContract(browser);
@@ -80,21 +88,17 @@ export function mergeFirstSignIn(
     ...(a.fantasy || {}),
   });
   const chosen = (lists) => lists.filter((list) => !untouchedDefault(list));
-  let lists = unite(
-    chosen(a.lists),
-    chosen(b.lists),
-    byId,
-    (mine, theirs) => ({
+  let lists = boundedFavorites(
+    unite(chosen(a.lists), chosen(b.lists), byId, (mine, theirs) => ({
       ...mine,
-      entries: unite(
-        mine.entries,
-        theirs.entries,
-        entryKey,
-        undefined,
-        LIMITS.entries,
+      entries: boundedFavorites(
+        unite(mine.entries, theirs.entries, entryKey),
+        "entries",
+        onFull,
       ),
-    }),
-    LIMITS.lists,
+    })),
+    "lists",
+    onFull,
   );
   if (!lists.length) lists = clone(NOT_CHOSEN.lists);
   merged.lists = lists;
@@ -171,7 +175,7 @@ function mergeSet(base, local, remote, keyOf, combine) {
 const pickValue = (base, local, remote) =>
   base === undefined || !same(local, base) ? local : remote;
 
-export function mergeThreeWay(base, local, remote) {
+export function mergeThreeWay(base, local, remote, onFull) {
   const o = base ? validateContract(base) : NOT_CHOSEN;
   const l = validateContract(local);
   const r = validateContract(remote);
@@ -180,17 +184,25 @@ export function mergeThreeWay(base, local, remote) {
     if (key === "v") merged.v = r.v;
     else merged[key] = same(l[key], o[key]) ? r[key] : l[key];
   }
-  let lists = mergeSet(o.lists, l.lists, r.lists, byId, (b, mine, theirs) => ({
-    id: theirs.id,
-    name: pickValue(b?.name, mine.name, theirs.name),
-    entries: mergeSet(
-      b?.entries ?? [],
-      mine.entries,
-      theirs.entries,
-      entryKey,
-      (be, me, te) => pickValue(be, me, te),
-    ).slice(0, LIMITS.entries),
-  })).slice(0, LIMITS.lists);
+  let lists = boundedFavorites(
+    mergeSet(o.lists, l.lists, r.lists, byId, (b, mine, theirs) => ({
+      id: theirs.id,
+      name: pickValue(b?.name, mine.name, theirs.name),
+      entries: boundedFavorites(
+        mergeSet(
+          b?.entries ?? [],
+          mine.entries,
+          theirs.entries,
+          entryKey,
+          (be, me, te) => pickValue(be, me, te),
+        ),
+        "entries",
+        onFull,
+      ),
+    })),
+    "lists",
+    onFull,
+  );
   if (!lists.length) lists = clone(NOT_CHOSEN.lists);
   merged.lists = lists;
   merged.activeList = fallbackActive(lists, merged.activeList);

@@ -4,6 +4,7 @@ import test from "node:test";
 import { gameStates } from "../dashboard/frontend/src/services/club-game-states.js";
 import { halfTimeScore, homeShotReview, xgTimeline } from "../dashboard/frontend/src/services/home-insights.js";
 import * as clock from "../dashboard/frontend/src/services/match-clock.js";
+import * as shotDetails from "../dashboard/frontend/src/services/match-shots.js";
 import { clubSummary } from "../dashboard/frontend/src/services/club-analysis.js";
 import { probabilityLines } from "../dashboard/frontend/src/services/forecasts.js";
 import { liveEventsToLineupEvents, liveFeed, liveInsights, liveMinute, liveStatus } from "../dashboard/frontend/src/services/match-live.js";
@@ -95,6 +96,7 @@ test("SH-1: the substitutes in the order they came on, and a player's moments", 
   const view = lineupView({ home: { starters: [], subs: ["y", "w"].map((id) => ({ player_id: id, name: id })) } }, events);
   assert.deepEqual(view.home.entered.map((p) => p.name), ["w", "y"]);
   const { playerMoments } = await compile("components/PlayerMatchSections.jsx", {
+    "../services/match-shots.js": shotDetails,
     "../hooks/useMatchSection.js": () => null, "./MatchSections.jsx": {}, "./MatchAnalyses.jsx": {}, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
   });
   assert.deepEqual(playerMoments(events, "x").map((m) => m.kind), ["yellow", "off"]);
@@ -317,6 +319,7 @@ test("SH-19: the shoot-out's kicks are no goals on the home page, in the line-up
   const kick = event(120, "Penalties", "goal", H, "x");
   assert.deepEqual(lineupView({ home: { starters: [{ player_id: "x", name: "x" }], subs: [] } }, [kick]).home.starters[0].goals, []);
   const { default: Sections, playerMoments } = await compile("components/PlayerMatchSections.jsx", {
+    "../services/match-shots.js": shotDetails,
     "../hooks/useMatchSection.js": (_match, family) => ({ data: family === "events" ? { events: [kick, event(52, "FirstHalf", "yellowcard", H, "x"), event(45, "SecondHalf", "substitution", H, "x"), event(94, "SecondHalf", "goal", H, "y")] } : family === "shots" ? KICKS : null }),
     "./MatchSections.jsx": { normalizeShots: (rows) => rows.map((s) => ({ ...s, playerId: "x", x: 94, y: 34 })) }, "./MatchAnalyses.jsx": { ZonePitch: () => null }, "./PlayerMatch.module.css": {}, "../services/match-clock.js": clock,
   });

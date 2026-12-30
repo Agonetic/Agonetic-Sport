@@ -1,5 +1,5 @@
 // docs/FAILURE_MODES_SITE_SPEED.md, RD-2: a competition's page keeps its place while its reads arrive.
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import {
   compile,
@@ -8,6 +8,9 @@ import {
   src,
 } from "./support/render-component.mjs";
 import { StaticRenderContext } from "../dashboard/frontend/src/hooks/useStaticRender.js";
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-30T12:00:00Z") });
 
 const Nothing = () => null;
 const h = React.createElement;

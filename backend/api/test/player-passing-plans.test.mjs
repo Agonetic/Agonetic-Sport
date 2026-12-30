@@ -117,7 +117,7 @@ for (const [name, search] of [
   ["appearances", "leagues=l_3FJFUl&from=2025-09-01&stats=goals:1"],
 ]) {
   test(`${name} prunes nonmatching rows before expensive details`, { skip }, async () => {
-    const path = "/api/read/players?season=2025/2026&" + search;
+    const path = "/api/read/players?depth=full&season=2025/2026&" + search;
     const { nodes, results: [row] } = await measured(name, path);
     const params = new URL(path, "https://api.test").searchParams;
     const filters = parsePlayerRead(params);
@@ -145,7 +145,7 @@ for (const [name, search] of [
 // without scanning all matches twice, even on an empty page.
 test("dated comparison pages keep the same results without repeated page array scans", { skip }, async () => {
   const before = await versions();
-  const url = "/api/read/players?season=2025/2026&leagues=l_3FJFUl&from=2025-08-01&minTotalMinutes=450"
+  const url = "/api/read/players?depth=full&season=2025/2026&leagues=l_3FJFUl&from=2025-08-01&minTotalMinutes=450"
     + "&minutes=0&group=M&sort=name&direction=asc&basis=total&whole=1";
   const seen = new Set();
   for (const [page, size] of [[1, 3000], [2, 1000], [3, 0]]) {

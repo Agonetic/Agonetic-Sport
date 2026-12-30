@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  boardRows, cardCount, cardsOf, lineupView, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
+  boardRows, cardCount, cardsOf, lineupView, markerSpot, playerRows, shootersOf, sortRows, styleGroups, teamStatsByPeriod,
 } from "../dashboard/frontend/src/services/match-tabs.js";
 
 const match = { home: { id: "t_h" }, away: { id: "t_a" } };
@@ -110,4 +110,58 @@ test("the player table and line-ups display precise grades while preserving the 
   const lineups = { home: { starters: payload.map(({ player }) => ({ player_id: player.id, name: player.name })) } };
   const display = lineupView(lineups, [], playerRows(payload), ranking);
   assert.deepEqual(display.home.starters.map((row) => row.grade), [below, above, below, 48.5, 0, null]);
+});
+
+// iPhone, 28 December 2026: the photo of a player hid the yellow card and the exit minute of the one drawn above him.
+test("a marker higher on the pitch is drawn in front of the one below it, on both sides and both pitches", () => {
+  for (const standing of [true, false])
+    for (const side of ["home", "away"]) {
+      const spots = [[0.1, 0.2], [0.5, 0.5], [0.9, 0.8]].map(([x, y]) => markerSpot({ x, y }, side, standing)).sort((a, b) => a.top - b.top);
+      assert.ok(spots[0].layer > spots[1].layer && spots[1].layer > spots[2].layer, `${side} ${standing}`);
+      assert.ok(spots.every(({ layer }) => Number.isInteger(layer) && layer >= 1 && layer <= 101));
+    }
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "home", true), { left: 8, top: 97, layer: 4 });
+  assert.deepEqual(markerSpot({ x: 0, y: 0 }, "away", true), { left: 92, top: 3, layer: 98 });
+});
+
+test("the player sheet and the event feed share a single second-yellow dismissal", () => {
+  const dismissal = { minute: 72, team_id: "t_h", player: { id: "p_a", name: "A" } };
+  const events = ["secondyellow", "redcard"].map((event_type) => ({ ...dismissal, event_type }));
+  const payload = { home: { starters: [{ player_id: "p_a", name: "A" }] } };
+  const row = lineupView(payload, events).home.starters[0];
+  assert.deepEqual(row.cards.map((c) => c.kind), ["second"]);
+  assert.deepEqual(row.cards.map((c) => c.kind), cardsOf(events, match).map((c) => c.kind));
+});
+
+test("the board, timeline, player sheet and fantasy agree even when a red card comes first", async () => {
+  const { matchTimeline } = await import("../dashboard/frontend/src/services/match-gaps.js");
+  const { boardMoments } = await import("../dashboard/frontend/src/services/match-board.js");
+  const { playedMatch } = await import("../dashboard/frontend/src/services/fantasy-analytics.js");
+  const card = (event_type, id, minute) => ({ event_type, team_id: "t_h", minute, period: "second_half", player: { id } });
+  const cards = [card("redcard", "a", 72), card("redcard", "b", 72), card("secondyellow", "a", 72), card("redcard", "a", 81)];
+  const payload = { home: { starters: ["a", "b"].map((player_id) => ({ player_id })) } };
+  const sets = [
+    cardsOf(cards, match).map(({player}) => player.id),
+    matchTimeline(cards, match).rows.map(({playerId}) => playerId),
+    boardMoments(match, null, cards).map(({playerId}) => playerId),
+    playedMatch({events: cards}).events.map(({player}) => player),
+    lineupView(payload, cards).home.starters.flatMap((p, i) => p.cards.map(() => ["a","b"][i])),
+  ];
+  for (const ids of sets) assert.deepEqual(ids.sort(), ["a", "a", "b"]);
+  assert.deepEqual(cards.map((e) => e.minute), [72, 72, 72, 81]);
+});
+
+test("a dismissal consumes only its own companion, even if a separate red was listed first", async () => {
+  const { summarizeDiscipline } = await import("../dashboard/shared/player-discipline.js");
+  const { playedMatch } = await import("../dashboard/frontend/src/services/fantasy-analytics.js");
+  const incident = { team_id: "t_h", player: { id: "p_a" }, period: 2 };
+  const red = { ...incident, event_type: "redcard", minute: 70 };
+  const second = { ...red, event_type: "secondyellow" };
+  const list = [{...red, minute: 65}, red, second];
+  assert.deepEqual(cardsOf(list, match).map(({minute}) => minute), [65, 70]);
+  const tally = summarizeDiscipline("p_a", [{events: [red, second, {...red}]}]);
+  assert.equal(tally.directRed, 1);
+  assert.equal(tally.secondYellow, 1);
+  const cancelled = {...second, cancelled: true};
+  assert.deepEqual(playedMatch({events: [cancelled, red]}).events.filter((e) => !e.cancelled).map(e => e.player), ["p_a"]);
 });

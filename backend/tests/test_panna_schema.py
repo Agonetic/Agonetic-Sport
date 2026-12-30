@@ -9,6 +9,7 @@ published by core.publish_score_pair (186) on a match the real Pitch writer wrot
     PYTHONPATH=..:. python3 -m unittest -v test_panna_schema      # from backend/tests
 """
 
+from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -143,8 +144,8 @@ class PannaSchemaTest(unittest.TestCase):
         later = self.summary("20:45", home_score_ht=0, away_score_ht=3)
         store.save_matches(later, edition)
         self.assertEqual(self.half_time(match), (1, 1))
-        self.assertEqual(self.one("SELECT kickoff_at FROM core.matches WHERE id = %s", match).isoformat(),
-                         "2026-11-25T20:45:00+00:00")
+        self.assertEqual(self.one("SELECT kickoff_at FROM core.matches WHERE id = %s", match),
+                         datetime.fromisoformat("2026-11-25T20:45:00+00:00"))
         self.assertEqual(self.one("SELECT revision FROM core.matches WHERE id = %s", match), revision + 1)
         # The same row again: the governed cells are not compared either.
         store.save_matches(later, edition)

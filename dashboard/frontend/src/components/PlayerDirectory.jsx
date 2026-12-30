@@ -22,7 +22,11 @@ import {
   playerSelection,
   comparisonKey,
 } from "../services/research-storage.js";
-import { SCOUT_METRICS, profileValue } from "../services/scouting.js";
+import {
+  isOpenColumn,
+  SCOUT_METRICS,
+  profileValue,
+} from "../services/scouting.js";
 import {
   compareStats,
   PAGE_SIZE,
@@ -59,6 +63,7 @@ import {
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import { useResource } from "../services/resources.js";
+import { useAccess } from "../hooks/useAccess.js";
 
 const PlayerFormTrends = lazy(() => import("./PlayerFormTrends.jsx"));
 const reportKeys = [
@@ -408,7 +413,11 @@ function Report({ row, sort, mode, summaryRows, detail, back }) {
           ),
     [cohort.value, summaryRows, id, f.compactMode],
   );
-  const info = useMemo(() => positionReport(peers, p.id), [peers, p.id]);
+  const everyFigure = useAccess("playerStats") === "open";
+  const info = useMemo(
+    () => positionReport(peers, p.id, everyFigure),
+    [peers, p.id, everyFigure],
+  );
   const mark = f.data.teams.find((c) => c.id === p.teamIds?.[0]);
   const entry = playerSelection(p, f),
     selected = r.isComparing(entry);
@@ -758,7 +767,10 @@ export default function PlayerDirectory({
   const first = (current - 1) * PAGE_SIZE;
   const visible = pagination ? rows : rows.slice(first, first + PAGE_SIZE);
   const selected = visible.find((row) => row.playerId === chosen) || visible[0];
-  const settings = r.data.settings.columns;
+  const everyFigure = useAccess("playerStats") === "open";
+  const settings = r.data.settings.columns.filter((key) =>
+    isOpenColumn(key, everyFigure),
+  );
   const standard = settings.join() === DEFAULT_COLUMNS.join();
   const columns = [
     ...new Set([

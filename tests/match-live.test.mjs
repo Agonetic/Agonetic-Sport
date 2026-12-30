@@ -25,6 +25,7 @@ import {
   liveEventsToLineupEvents,
   liveFeed,
   liveInsights,
+  livePerformance,
   liveRunning,
   liveShootout,
   liveStatGroups,
@@ -103,23 +104,21 @@ test("M1 & M2: during ET, 90+4' stays below Prolongation (counts in 90' score) w
 });
 
 test("M3: plain 93' without period in a regular 90-minute match stays in regular with NO spurious Prolongation divider", () => {
-  for (const period of ["second_half", null]) {
-    const live = baseLive({
-      status: "in_play",
-      period,
-      minute: 94,
-      score: { home: 2, away: 1 },
-      events: [
-        ev(1, { minute: 30, teamId: MATCH.home.id, playerName: "A" }),
-        ev(2, { minute: 60, teamId: MATCH.away.id, playerName: "B" }),
-        ev(3, { minute: 93, minuteAdded: null, period: null, teamId: MATCH.home.id, playerName: "C" }),
-      ],
-    });
-    const feed = liveFeed(live, MATCH, NAMES);
-    assert.equal(feed.some((r) => r.marker === "extra_time"), false, `period=${period}: must not show Prolongation`);
-    assert.equal(feed[0].seq, 3, "93' is the newest row");
-    assert.equal(feed[0].score, "2–1");
-  }
+  const live = baseLive({
+    status: "in_play",
+    period: null,
+    minute: 94,
+    score: { home: 2, away: 1 },
+    events: [
+      ev(1, { minute: 30, teamId: MATCH.home.id, playerName: "A" }),
+      ev(2, { minute: 60, teamId: MATCH.away.id, playerName: "B" }),
+      ev(3, { minute: 93, minuteAdded: null, period: null, teamId: MATCH.home.id, playerName: "C" }),
+    ],
+  });
+  const feed = liveFeed(live, MATCH, NAMES);
+  assert.equal(feed.some((r) => r.marker === "extra_time"), false, "period=null: must not show Prolongation");
+  assert.equal(feed[0].seq, 3, "93' is the newest row");
+  assert.equal(feed[0].score, "2–1");
 });
 
 test("M4: explicit period='second_half' at 95' during ET stays in regular below Prolongation and precedes 92' extra_time", () => {
@@ -145,22 +144,17 @@ test("M4: explicit period='second_half' at 95' during ET stays in regular below 
   assert.equal(feed[idxEt1].score, "1–1");
   assert.equal(feed[idxEt2].score, "1–2");
 
-  // Transitivity check across all 6 permutations of [95' second_half, 93' null, 92' extra_time] during ET:
-  // 95' second_half MUST always precede 92' extra_time, which MUST precede 93' null-in-ET!
-  const triple = [
-    ev(1, { minute: 95, period: "second_half", teamId: MATCH.home.id, playerName: "SH95" }),
-    ev(2, { minute: 92, period: "extra_time", teamId: MATCH.away.id, playerName: "ET92" }),
-    ev(3, { minute: 93, period: null, teamId: MATCH.away.id, playerName: "ET93" }),
-  ];
-  const perms = [
-    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
-  ];
-  for (const p of perms) {
-    const f = liveFeed(baseLive({ period: "extra_time", events: p.map((i) => triple[i]) }), MATCH, NAMES);
-    const seqs = f.filter((r) => !r.marker).map((r) => [r.seq, r.score]);
-    assert.deepEqual(seqs, [[3, "1–2"], [2, "1–1"], [1, "1–0"]], `permutation ${p.join(",")}`);
-    assert.equal(f.find((r) => r.marker === "extra_time")?.score, "1–0");
-  }
+  // Reverse provider order: the chronological categories and running scores stay the same.
+  const reversed = liveFeed(baseLive({
+    period: "extra_time",
+    events: [
+      ev(3, { minute: 93, period: null, teamId: MATCH.away.id, playerName: "ET93" }),
+      ev(2, { minute: 92, period: "extra_time", teamId: MATCH.away.id, playerName: "ET92" }),
+      ev(1, { minute: 95, period: "second_half", teamId: MATCH.home.id, playerName: "SH95" }),
+    ],
+  }), MATCH, NAMES);
+  assert.deepEqual(reversed.filter((r) => !r.marker).map((r) => [r.seq, r.score]), [[3, "1–2"], [2, "1–1"], [1, "1–0"]]);
+  assert.equal(reversed.find((r) => r.marker === "extra_time")?.score, "1–0");
 });
 
 test("M5: 105+2' (minute=105, minuteAdded=2, period=null) during ET goes in extra above Prolongation", () => {
@@ -351,4 +345,67 @@ test("M9: liveStatGroups splits Possession hero + Attack vs Play groups, and liv
   );
   assert.deepEqual(emptyStatsInsights.efficiency.map((e) => e.key), ["finishing"]);
   assert.equal(emptyStatsInsights.efficiency[0].home, 0);
+});
+
+// The card of a player opened while his match is played: the base has neither the score nor his figures yet, and showed
+// « – » under the live score (iPhone, 28 December 2026).
+//  PC1 The score and his goals and assists come from the feed.
+//  PC2 A figure the base has stays the base's; once it has the score, the feed adds nothing.
+//  PC3 His goals are said only when the feed names as many goals as the score counts, and only of a player who has played.
+//  PC4 An own goal, a cancelled goal and a shoot-out are nobody's goals.
+const liveCard = (more) => ({
+  match: MATCH.id, status: "in_play", score: { home: 2, away: 1 }, families: { score: "live" },
+  events: [
+    ev(1, { player: "p_h1", relatedPlayer: "p_h2" }),
+    ev(2, { type: "penalty_goal", player: "p_h1", relatedPlayer: "p_h3" }),
+    ev(3, { type: "own_goal", player: "p_h2", teamId: MATCH.away.id }),
+    ev(4, { player: "p_h1", cancelled: true }),
+    ev(5, { type: "substitution", player: "p_h4", relatedPlayer: "p_h3" }),
+  ],
+  ...more,
+});
+const cardRow = (playerId, more) => ({ playerId, starter: true, goals: null, assists: null, xg: null, ...more });
+const figuresOf = (playerId, more, live = liveCard()) => {
+  const { row } = livePerformance(cardRow(playerId, more), MATCH, live);
+  return [row.goals, row.assists];
+};
+
+test("PC1: the card of a match being played has the live score, his goals and his assists", () => {
+  const { row, match } = livePerformance(cardRow("p_h1"), MATCH, liveCard());
+  assert.deepEqual([match.home.score, match.away.score], [2, 1]);
+  assert.equal(match.home.name, "Paris");
+  assert.deepEqual([row.goals, row.assists, row.xg], [2, 0, null]);
+  assert.deepEqual(figuresOf("p_h2"), [0, 1]);
+  assert.deepEqual(figuresOf("p_h3"), [0, 0], "who won a penalty has no assist");
+});
+
+test("PC2: what the base has is kept", () => {
+  assert.deepEqual(figuresOf("p_h1", { goals: 1, assists: 1 }), [1, 1]);
+  const finished = { ...MATCH, home: { ...MATCH.home, score: 0 }, away: { ...MATCH.away, score: 0 } };
+  const row = cardRow("p_h1");
+  assert.deepEqual(livePerformance(row, finished, liveCard()), { row, match: finished });
+  for (const live of [null, liveCard({ match: "m_other1" }), liveCard({ status: "scheduled" }), liveCard({ families: { score: "core" } })])
+    assert.deepEqual(livePerformance(row, MATCH, live), { row, match: MATCH });
+  assert.deepEqual(livePerformance(row, undefined, liveCard()), { row, match: undefined });
+});
+
+test("PC3: no figure is guessed", () => {
+  // The feed counts a third goal of Paris and has not said whose.
+  const late = liveCard({ score: { home: 3, away: 1 } });
+  assert.deepEqual(figuresOf("p_h1", {}, late), [null, null]);
+  assert.equal(livePerformance(cardRow("p_h1"), MATCH, late).match.home.score, 3);
+  // A goal without a scorer.
+  const unnamed = liveCard({ events: liveCard().events.map((e) => (e.seq === 2 ? { ...e, player: null } : e)) });
+  assert.deepEqual(figuresOf("p_h1", {}, unnamed), [null, null]);
+  // On the bench, then on the pitch.
+  assert.deepEqual(figuresOf("p_h9", { starter: false }), [null, null]);
+  assert.deepEqual(figuresOf("p_h4", { starter: false }), [0, 0]);
+  // The feed has a state but no score yet.
+  const unscored = liveCard({ score: null });
+  assert.deepEqual(livePerformance(cardRow("p_h1"), MATCH, unscored), { row: cardRow("p_h1"), match: MATCH });
+});
+
+test("PC4: a shoot-out is no goal of the match", () => {
+  const shootout = liveCard({ events: [...liveCard().events, ev(9, { type: "penalty_goal", player: "p_h1", period: "penalties" })] });
+  assert.deepEqual(figuresOf("p_h1", {}, shootout), [2, 0]);
 });

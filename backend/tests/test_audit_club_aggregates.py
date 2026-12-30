@@ -83,38 +83,35 @@ class ExpectedPointsLawTest(unittest.TestCase):
 
         refresh_competition_season(cls.db, 1)
 
-    def law_of(self, match, team):
-        return self.db.execute("SELECT p_win, p_draw, p_loss, xpts FROM api.match_xpts WHERE match_id=%s AND team_id=%s", (match, team)).fetchone()
-
-    def test_1_the_law_is_symmetric_and_complete(self):
-        # 6 v 6: the baseline's ten-goal truncation gives 40.04 % against 48.38 % (audit 10).
-        win, draw, loss, xpts = self.law_of(1, 102)
-        self.assertAlmostEqual(win, loss, delta=1e-6)
-        self.assertAlmostEqual(win + draw + loss, 1, delta=1e-6)
-        self.assertAlmostEqual(xpts, 1.441786889393, delta=2e-6)
-        self.assertAlmostEqual(self.law_of(1, 103)[3], xpts, delta=1e-6)
-
     def test_2_the_law_matches_the_reference_and_its_floor(self):
-        for i, (home, away) in enumerate(self.PAIRS[:6], 1):
-            # api.match_xpts uses agg.match_xpts_v3 / agg.xpts_v3 (no artificial 0.01 floor on 0.0 v 0.0).
-            reference = (0.0, 1.0, 0.0, 1.0) if (home == 0.0 and away == 0.0) else law(home, away)
-            got = self.law_of(i, 100 + 2 * i)
+        rows = self.db.execute("""
+            SELECT match_id, team_id, p_win, p_draw, p_loss, xpts
+              FROM api.match_xpts WHERE season_id=2025
+        """).fetchall()
+        self.assertEqual(len(rows), 2 * len(self.PAIRS))
+        odds = {(match, team): values for match, team, *values in rows}
+        for i, (home, away) in enumerate(self.PAIRS, 1):
+            got = odds[i, 100 + 2 * i]
+            if not (home >= 0 and away >= 0):  # negative or NaN
+                self.assertEqual(got, [None] * 4, (home, away))
+                continue
+            reference = (0.0, 1.0, 0.0, 1.0) if home == away == 0 else law(home, away)
             for name, value, want in zip(("win", "draw", "loss", "xpts"), got, reference):
                 self.assertAlmostEqual(value, want, delta=2e-6, msg=f"{home} v {away} {name}")
-        # Monotonic in the club's own xG at 1 xG against (audit: 2.793 then 2.428).
-        self.assertGreater(self.law_of(5, 110)[3], self.law_of(4, 108)[3])
-
-    def test_3_an_impossible_xg_has_no_law(self):
-        # A negative or not-a-number xG is rejected before the floor (FAILURE_MODES §7.4).
-        for i in (7, 8):
-            self.assertEqual(self.law_of(i, 100 + 2 * i), (None, None, None, None), self.PAIRS[i - 1])
+        # A ten-goal truncation breaks symmetry and completeness at 6 v 6 (audit 10).
+        win, draw, loss, xpts = odds[1, 102]
+        self.assertAlmostEqual(win, loss, delta=1e-6)
+        self.assertAlmostEqual(win + draw + loss, 1, delta=1e-6)
+        self.assertAlmostEqual(odds[1, 103][3], xpts, delta=1e-6)
+        self.assertGreater(odds[5, 110][3], odds[4, 108][3])
 
     def test_4_the_calculator_reads_the_same_law(self):
-        xpts, matches = self.db.execute("SELECT xpts, xpts_matches FROM agg.team_season_stats WHERE team_id=102").fetchone()
-        self.assertEqual(matches, 1)
-        self.assertAlmostEqual(xpts, 1.441786889393, delta=2e-6)
-        # xpts_v3 removes the artificial 0.01 floor on (0, 0) xG so a zero-shot draw yields exactly 1.0 xPts.
-        self.assertAlmostEqual(self.db.execute("SELECT xpts FROM agg.team_season_stats WHERE team_id=104").fetchone()[0], 1.0, delta=2e-6)
+        rows = self.db.execute(
+            "SELECT team_id, xpts, xpts_matches FROM agg.team_season_stats WHERE team_id IN (102,104) ORDER BY team_id"
+        ).fetchall()
+        self.assertEqual([(team, n) for team, _, n in rows], [(102, 1), (104, 1)])
+        self.assertAlmostEqual(rows[0][1], 1.441786889393, delta=2e-6)
+        self.assertAlmostEqual(rows[1][1], 1.0, delta=2e-6)
 
     def test_6_the_view_calls_the_law_once_per_row(self):
         # FAILURE_MODES §14.6 (stage 5): `(SELECT (agg.match_xpts_v3(...)).*)` must call the law once per
@@ -170,6 +167,300 @@ class ExpectedPointsLawTest(unittest.TestCase):
         self.assertAlmostEqual(row[1], 0.56, delta=1e-4)
         self.assertAlmostEqual(row[2], 0.12, delta=1e-4)
         self.assertAlmostEqual(row[3], 1.52, delta=1e-4)
+
+
+@unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
+class PreviewPositionsTest(unittest.TestCase):
+    """Use one attempt for each side so the site and the calculator see the same exact chances."""
+
+    GAMES = [(1, 2, .6, .4), (3, 4, .1, .2), (1, 3, .1, .5), (2, 4, .8, .15),
+             (1, 4, .55, .1), (2, 3, .7, .2), (2, 1, .4, .6), (4, 3, .3, .2)]
+
+    @classmethod
+    def setUpClass(cls):
+        from vega.calculator import refresh_competition_season
+
+        cls.db = _connect()
+        cls.addClassCleanup(_drop, cls.db)
+        x = cls.db.execute
+        x("INSERT INTO core.teams(id, name) SELECT i, 'Team ' || i FROM generate_series(1,4) i")
+        for match, (home, away, a, b) in enumerate(cls.GAMES, 1):
+            x("""INSERT INTO core.matches(id, competition_season_id, season_id, source, status,
+                     home_team_id, away_team_id, home_score, away_score, match_date)
+                 VALUES (%s,1,2025,'pitchapi','finished',%s,%s,0,0,%s)""",
+              (match, home, away, date(2025, 9, 1) + timedelta(days=match)))
+            for n, (team, chance) in enumerate(((home, a), (away, b)), 1):
+                x("""INSERT INTO core.team_match_stats(season_id, match_id, team_id, period, xg)
+                     VALUES (2025,%s,%s,'all',%s)""", (match, team, chance))
+                x("""INSERT INTO core.shots(season_id, match_id, shot_no, team_id, outcome, situation, xg, minute)
+                     VALUES (2025,%s,%s,%s,'saved','regular_play',%s,%s)""", (match, n, team, chance, n))
+        refresh_competition_season(cls.db, 1)
+
+    def preview(self, match=1):
+        with self.db.transaction():
+            self.db.execute("SET LOCAL ROLE vega_read")
+            bundle = self.db.execute("SELECT api.match_preview_bundle(%s)", (match,)).fetchone()[0]
+            self.db.execute("RESET ROLE")
+        return bundle["xpos"]
+
+    def ranking(self, filename=None):
+        source = ((ROOT / "sql" / filename).read_text() if filename else
+                  self.db.execute("SELECT pg_get_functiondef('api.match_preview_bundle(integer)'::regprocedure)").fetchone()[0])
+        query = source[source.index("WITH league_xpts AS"):source.index("INTO v_xpos;")]
+        for key, value in {"v_cs_id": "1", "v_season_id": "2025::smallint", "v_home_id": "1", "v_away_id": "2"}.items():
+            query = query.replace(key, value)
+        return query
+
+    def test_complete_table_matches_previous_read_without_fetching_match_facts(self):
+        current = self.ranking()
+        previous = self.ranking("295_preview_xpts_coverage.sql")
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("SET LOCAL work_mem='4MB'")
+            marks = "SELECT team_id,xmin,updated_at FROM agg.team_season_stats WHERE season_id=2025 ORDER BY team_id"
+            initial = x(marks).fetchall()
+            self.assertEqual(len(initial), 4)
+            self.assertEqual(x(current).fetchone()[0], self.preview())
+            for old in (previous, self.ranking("278_preview_provider_sides.sql")):
+                for a, b in ((old, current), (current, old)):
+                    self.assertEqual(x(f"({a}) EXCEPT ALL ({b})").fetchall(), [])
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + current).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 500)
+            nodes = []
+            _walk_plan(plan, nodes)
+            for node in nodes:
+                if node["Actual Loops"] and "Relation Name" in node:
+                    self.assertIn(node["Relation Name"], {"team_season_stats", "standings", "standings_official",
+                                                         "teams", "competition_zones"})
+                    self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 50)
+            self.assertEqual(x(marks).fetchall(), initial)
+
+    def test_incomplete_coverage_changes_the_league_denominator(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            def places():
+                ranking = self.preview()["by_team"]
+                return [ranking[f"t_v{i:07}"] for i in range(1, 5)]
+
+            self.assertEqual(places(), [2, 1, 3, 4])
+            self.db.execute("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id=3")
+            refresh_competition_season(self.db, 1)
+            sides = self.preview()["sides"]
+            for side, expected, covered in [("home", 5.065, 3), ("away", 6.310, 4)]:
+                self.assertAlmostEqual(sides[side]["xpts"], expected, places=5)
+                self.assertEqual(sides[side]["xpts_matches"], covered)
+            self.assertEqual(places(), [1, 2, 4, 3])
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(places(), [1, 2, 4, 3])
+
+    def test_published_win_draw_loss_totals_match_all_measured_games_and_survive_refresh(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            # Include a known shotless draw, a game without measurements and
+            # one where rounding the season instead of each game changes it.
+            x("UPDATE core.team_match_stats SET xg=0 WHERE season_id=2025 AND match_id=3")
+            x("UPDATE core.shots SET xg=0 WHERE season_id=2025 AND match_id=3")
+            x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id=4")
+            x("UPDATE core.shots SET xg=CASE WHEN team_id=1 THEN .172 ELSE .095 END WHERE season_id=2025 AND match_id=1")
+            expected = """SELECT o.team_id, sum(round(o.p_win::numeric,4))::real,
+                                 sum(round(o.p_draw::numeric,4))::real, sum(round(o.p_loss::numeric,4))::real
+                          FROM api.match_xpts o JOIN core.matches m ON m.season_id=o.season_id AND m.id=o.match_id
+                          WHERE o.season_id=2025 AND m.competition_season_id=1 AND m.status='finished' GROUP BY o.team_id"""
+            saved = """SELECT team_id, xw_total, xd_total, xl_total FROM agg.team_season_stats
+                       WHERE season_id=2025 AND competition_season_id=1"""
+            marks = """SELECT team_id,xmin,updated_at FROM agg.team_season_stats
+                       WHERE season_id=2025 AND competition_season_id=1 ORDER BY team_id"""
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(len(x(expected).fetchall()), 4)
+            for a, b in ((expected, saved), (saved, expected)):
+                self.assertEqual(x(f"({a}) EXCEPT ALL ({b})").fetchall(), [])
+            before = x(marks).fetchall()
+            refresh_competition_season(self.db, 1)
+            self.assertEqual(x(marks).fetchall(), before)
+
+    def test_close_league_ranks_use_the_probabilities_published_for_each_game(self):
+        from vega.calculator import refresh_competition_season
+
+        # Single shots worth .172/.095 and .187/.119 put the second host
+        # just ahead on raw odds. The published odds put the first ahead.
+        for gap in (False, True):
+            with self.subTest(gap=gap), self.db.transaction(force_rollback=True):
+                x = self.db.execute
+                for table in ("team_match_stats", "shots"):
+                    x(f"""UPDATE core.{table} SET xg=CASE
+                            WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
+                            WHEN match_id=2 THEN CASE WHEN team_id=3 THEN .187 ELSE .119 END
+                            ELSE .4 END WHERE season_id=2025""")
+                if gap:
+                    x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id IN (3,4)")
+                refresh_competition_season(self.db, 1)
+                raw = x("""SELECT team_id FROM agg.team_season_stats
+                           WHERE season_id=2025 AND competition_season_id=1 ORDER BY xpts DESC""").fetchall()
+                self.assertEqual(raw, [(3,), (1,), (4,), (2,)])
+                published = x("""SELECT team_id, sum(3*round(p_win::numeric,4)+round(p_draw::numeric,4)) AS shown
+                                 FROM api.match_xpts WHERE season_id=2025 AND p_win IS NOT NULL
+                                 GROUP BY team_id ORDER BY shown DESC""").fetchall()
+                self.assertEqual([r[0] for r in published], [1, 3, 4, 2])
+                self.assertEqual(self.preview()["by_team"], {
+                    f"t_v{team:07}": position for position, (team, _) in enumerate(published, 1)
+                })
+
+    def test_partial_refresh_does_not_rank_old_and_new_totals_against_one_another(self):
+        from vega.calculator import refresh_competition_season
+
+        x = self.db.execute
+        for identical in (True, False):
+            with self.subTest(identical=identical), self.db.transaction(force_rollback=True):
+                for table in ("team_match_stats", "shots"):
+                    x(f"""UPDATE core.{table} SET xg=CASE
+                            WHEN match_id=1 THEN CASE WHEN team_id=1 THEN .172 ELSE .095 END
+                            WHEN match_id=2 THEN CASE WHEN team_id=3 THEN %s ELSE %s END
+                            ELSE .4 END WHERE season_id=2025""", (.172, .095) if identical else (.187, .119))
+                refresh_competition_season(self.db, 1)
+                published = self.preview()
+                self.assertEqual(published["by_team"], {
+                    "t_v0000001": 1, "t_v0000003": 2,
+                    "t_v0000002": 3 if identical else 4, "t_v0000004": 4 if identical else 3,
+                })
+                # Older calculations stored only raw xPts. The first two-club pass must also
+                # work when raw points rank the second host *ahead* of the first one.
+                x("""UPDATE agg.team_season_stats SET xw_total=NULL, xd_total=NULL, xl_total=NULL
+                     WHERE competition_season_id=1""")
+                refresh_competition_season(self.db, 1, teams=[3, 4])
+                self.assertEqual(self.preview(), published)
+                marks = "SELECT team_id,xmin,updated_at FROM agg.team_season_stats WHERE competition_season_id=1 ORDER BY 1"
+                before = x(marks).fetchall()
+                refresh_competition_season(self.db, 1, teams=[3, 4])
+                refresh_competition_season(self.db, 1)
+                self.assertEqual(x(marks).fetchall(), before)
+                self.assertEqual(self.preview(), published)
+
+    def test_pending_refresh_keeps_a_single_basis_for_all_measured_clubs(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            for table in ("team_match_stats", "shots"):
+                x(f"""UPDATE core.{table} SET xg=CASE WHEN match_id IN (1,2)
+                      THEN CASE WHEN team_id IN (1,3) THEN .172 ELSE .095 END ELSE .4 END WHERE season_id=2025""")
+            refresh_competition_season(self.db, 1)
+            published = self.preview()
+            # A transition already in progress when the read is upgraded.
+            x("""UPDATE agg.team_season_stats SET xw_total=NULL, xd_total=NULL, xl_total=NULL
+                 WHERE competition_season_id=1 AND team_id IN (1,2)""")
+            self.assertEqual(self.preview(), published)
+
+    def test_upcoming_game_uses_the_served_table_for_deductions_and_conflicts(self):
+        from vega.calculator import refresh_competition_season
+
+        x = self.db.execute
+        with self.db.transaction(force_rollback=True):
+            x("UPDATE core.competition_seasons SET is_current=true WHERE id=1")
+            x("UPDATE core.matches SET status='not_started', home_score=NULL, away_score=NULL WHERE id IN (7,8)")
+            x("UPDATE core.matches SET home_score=1 WHERE id=1")
+            refresh_competition_season(self.db, 1)
+            original = self.preview(7)
+            x("""INSERT INTO core.standings_official(competition_season_id,team_id,position,played,won,drawn,lost,
+                                                     goals_for,goals_against,points,source,as_of)
+                 SELECT competition_season_id,team_id,CASE WHEN team_id=1 THEN 4 ELSE position-1 END,
+                        played,won,drawn,lost,goals_for,goals_against,
+                        points-CASE WHEN team_id=1 THEN 4 ELSE 0 END,'sportscore',now()
+                 FROM agg.standings WHERE competition_season_id=1""")
+            # Give the planner real edition statistics. A cross-edition scan or
+            # evaluating the standings verdict per club must trip the bounds below.
+            x("SET LOCAL work_mem='4MB'")
+            x("INSERT INTO core.competitions(id,name,kind) SELECT i,'League '||i,'league' FROM generate_series(2,301) i")
+            x("""INSERT INTO core.competition_seasons(id,competition_id,season_id,native_label)
+                 SELECT i,i,2025,'2025/2026' FROM generate_series(2,301) i""")
+            fields = "team_id,position,played,won,drawn,lost,goals_for,goals_against,points"
+            for table, extra in (("agg.standings", ""), ("core.standings_official", ",source,as_of")):
+                x(f"""INSERT INTO {table}(competition_season_id,{fields}{extra})
+                      SELECT i,{fields}{extra} FROM {table} CROSS JOIN generate_series(2,301) i
+                      WHERE competition_season_id=1""")
+            x("ANALYZE core.matches, core.standings_official, agg.standings, agg.team_season_stats, core.teams, core.competition_zones")
+            for conflict in (False, True):
+                with self.subTest(conflict=conflict):
+                    if conflict:
+                        x("UPDATE core.standings_official SET position=1 WHERE competition_season_id=1 AND team_id=1")
+                    rows = x("""SELECT id,source,position,points FROM api.standing_rows
+                                WHERE competition_season_id=1 ORDER BY id""").fetchall()
+                    self.assertEqual(rows[0][1:], ("vega", 1, 5) if conflict else ("sportscore", 4, 1))
+                    preview = self.preview(7)  # team 2 hosts team 1
+                    self.assertEqual(preview["by_team"], original["by_team"])
+                    self.assertEqual([preview["sides"][s]["table_pos"] for s in ("away", "home")],
+                                     [row[2] for row in rows[:2]])
+                    plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + self.ranking()).fetchone()[0][0]["Plan"]
+                    self.assertEqual(plan["Temp Written Blocks"], 0)
+                    self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 1500)
+                    nodes = []
+                    _walk_plan(plan, nodes)
+                    for node in nodes:
+                        if node.get("Function Name") == "table_results":
+                            self.assertLessEqual(node["Actual Loops"], 1)
+                        if node["Actual Loops"] and "Relation Name" in node:
+                            self.assertNotRegex(node["Relation Name"], r"_(?:19|20)\d\d$")
+                            self.assertLess((node["Actual Rows"] + node.get("Rows Removed by Filter", 0)) * node["Actual Loops"], 100)
+
+    def test_identical_one_and_three_game_averages_compare_equal(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            x("UPDATE core.team_match_stats SET xg=CASE WHEN match_id NOT IN (4,6,7) THEN .1 END WHERE season_id=2025")
+            x("UPDATE core.shots SET xg=.1 WHERE season_id=2025")
+            refresh_competition_season(self.db, 1)
+            rows = x("""SELECT xpts_matches FROM agg.team_season_stats
+                        WHERE competition_season_id=1 AND season_id=2025 ORDER BY team_id""").fetchall()
+            self.assertEqual(rows, [(3,), (1,), (3,), (3,)])
+            # All have exactly 1.09 per appearance, and zero goal difference.
+            self.assertEqual(self.preview()["by_team"], {f"t_v{i:07}": i for i in range(1, 5)})
+
+    def test_one_and_three_identical_goal_differences_still_tie(self):
+        from vega.calculator import refresh_competition_season
+
+        with self.db.transaction(force_rollback=True):
+            x = self.db.execute
+            for table in ("team_match_stats", "shots"):
+                x(f"""UPDATE core.{table} SET xg=CASE WHEN team_id IN (1,3) THEN .2 ELSE 0 END
+                      WHERE season_id=2025""")
+            x("UPDATE core.team_match_stats SET xg=NULL WHERE season_id=2025 AND match_id NOT IN (1,2,6,8)")
+            refresh_competition_season(self.db, 1)
+            rows = x("""SELECT xpts_matches, has_xg_for::numeric, has_xg_against::numeric
+                        FROM agg.team_season_stats WHERE competition_season_id=1 AND season_id=2025 ORDER BY team_id""").fetchall()
+            self.assertEqual([(n, float(f), float(a)) for n, f, a in rows],
+                             [(1, .2, 0), (2, 0, .4), (3, .6, 0), (2, 0, .4)])
+            # A and C both earn 1.4 points with a +0.2 balance per match.
+            # C's accumulated real-valued 0.6 divided by 3 must not edge out A.
+            self.assertEqual(self.preview()["by_team"], {
+                "t_v0000001": 1, "t_v0000003": 2, "t_v0000002": 3, "t_v0000004": 4
+            })
+
+    def test_one_covered_game_is_eligible_and_ties_use_paired_difference_then_public_id(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats
+                SET xpts=CASE WHEN team_id=1 THEN 1.5 ELSE 6 END, xpts_matches=CASE WHEN team_id=1 THEN 1 ELSE 4 END,
+                    xw_total=NULL, xd_total=NULL, xl_total=NULL, -- an older season awaiting refresh
+                    has_xg_for=CASE WHEN team_id=1 THEN 1 WHEN team_id=2 THEN 2 ELSE 0 END, has_xg_against=0
+                WHERE competition_season_id=1 AND season_id=2025""")
+            self.db.execute("""INSERT INTO core.provider_ids(entity_type,entity_id,provider,provider_key)
+                              VALUES('team',3,'pitchapi','t_zzzzzz'),('team',4,'pitchapi','t_aaaaaa')""")
+            self.assertEqual(self.preview()["by_team"], {"t_v0000001": 1, "t_v0000002": 2, "t_aaaaaa": 3, "t_zzzzzz": 4})
+
+    def test_no_expected_position_without_measurements_or_enough_peers(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats SET xpts=NULL, xpts_matches=0
+                               WHERE competition_season_id=1 AND season_id=2025 AND team_id=1""")
+            self.assertEqual(self.preview(), {"sides": {}, "by_team": {}})
+
+    def test_full_coverage_with_games_in_hand_ranks_by_total(self):
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("""UPDATE agg.team_season_stats SET matches=3, drawn=3, points=3, clean_sheets=3, xpts_matches=3
+                               WHERE competition_season_id=1 AND season_id=2025 AND team_id=1""")
+            self.assertEqual(self.preview()["sides"]["away"]["xpos"], 1)
 
 
 @unittest.skipUnless(DSN and psycopg, "requires disposable local agg DB and psycopg")
@@ -247,6 +538,13 @@ class ServerIndicatorSupportTest(unittest.TestCase):
         cls.cohort = cls.db.execute("SELECT id FROM agg.cohorts WHERE key='team:2025:cs:1'").fetchone()[0]
         assert cls.cohort in cohorts
         models.refresh_cohort(cls.db, cls.cohort)
+        cls.percentiles = {
+            (team, key): (value, covered)
+            for team, key, value, covered in cls.db.execute(
+                "SELECT team_id, metric_key, value, covered_matches FROM agg.team_percentiles WHERE cohort_id=%s",
+                (cls.cohort,),
+            )
+        }
 
     @classmethod
     def goal_events(cls, match, home, away, hs, as_):
@@ -262,19 +560,8 @@ class ServerIndicatorSupportTest(unittest.TestCase):
                    VALUES(2025,%s,%s,%s,'goal','first_half',%s,%s,%s,%s)""",
                 (match, home if side == "home" else away, seq, minute, score[0], score[1], own))
 
-    def percentile_row(self, team, key):
-        return self.db.execute(
-            "SELECT value, covered_matches FROM agg.team_percentiles WHERE cohort_id=%s AND team_id=%s AND metric_key=%s",
-            (self.cohort, team, key),
-        ).fetchone()
-
     def matches_of(self, team):
         return [(m, h, a, gf, ga) for m, h, a, gf, ga in self.games if team in (h, a)]
-
-    def test_1_an_indicator_counts_the_matches_it_stands_on(self):
-        # FM-B10.1: possession on 3 of team 1's 8 matches (under VI-22's 5-match gate), xG on 8.
-        self.assertEqual(self.percentile_row(1, "possession_pct")[1], 3)
-        self.assertEqual(self.percentile_row(1, "xg_pm")[1], 8)
 
     def test_2_a_ratio_of_two_sides_reads_the_matches_both_know(self):
         # FM-B10.2: field tilt of team 2 over the six matches where both sides' passes are known.
@@ -284,7 +571,7 @@ class ServerIndicatorSupportTest(unittest.TestCase):
             if mine is not None and theirs is not None:
                 own += mine
                 opp += theirs
-        value, covered = self.percentile_row(2, "field_tilt_pct")
+        value, covered = self.percentiles[2, "field_tilt_pct"]
         # agg.team_percentiles.value is a real (009): the paired ratio to a real's precision, as
         # in test_5 (the baseline's mixed sums give 56.61 for 49.76).
         want = 100 * own / (own + opp)
@@ -302,7 +589,7 @@ class ServerIndicatorSupportTest(unittest.TestCase):
             stat = self.rows[(m, 3)]
             npxg += stat["npxg"]
             shots += stat["total_shots"] - (1 if (h, a) == (3, 1) else 0)
-        value, covered = self.percentile_row(3, "xg_per_shot")
+        value, covered = self.percentiles[3, "xg_per_shot"]
         self.assertAlmostEqual(value, npxg / shots, places=6)
         self.assertEqual(covered, 2)
 
@@ -315,7 +602,7 @@ class ServerIndicatorSupportTest(unittest.TestCase):
                 continue
             goals = (gf if h == 4 else ga) - (1 if (h, a) == (4, 5) else 0)
             residuals.append(goals - self.rows[(m, 4)]["xg"])
-        value, covered = self.percentile_row(4, "finishing_pm")
+        value, covered = self.percentiles[4, "finishing_pm"]
         self.assertAlmostEqual(value, sum(residuals) / len(residuals), places=6)
         self.assertEqual(covered, 7)
 
@@ -328,10 +615,13 @@ class ServerIndicatorSupportTest(unittest.TestCase):
         keys = list(TEAM_INDICATORS)
         published = {r[0]: r[1:] for r in self.db.execute(
             f"SELECT team_id, {', '.join(keys)} FROM api.team_season WHERE competition_season_id=1").fetchall()}
+        # The same club has different coverage for possession and expected goals.
+        self.assertEqual(self.percentiles[1, "possession_pct"][1], 3)
+        self.assertEqual(self.percentiles[1, "xg_pm"][1], 8)
         wrong = []
         for team in self.TEAMS:
             for key, value in zip(keys, published[team]):
-                row = self.percentile_row(team, key)
+                row = self.percentiles.get((team, key))
                 cohort = row[0] if row else None
                 if (value is None) != (cohort is None) or (value is not None and not math.isclose(value, cohort, rel_tol=1e-6, abs_tol=1e-9)):
                     wrong.append(f"{team} {key}: {value} != {cohort}")
@@ -393,24 +683,24 @@ class OwnGoalFlagSupportTest(unittest.TestCase):
 
         refresh_competition_season(cls.db, 1)
 
-    def club(self, *columns):
-        return self.db.execute(f"SELECT {', '.join(columns)} FROM agg.team_season_stats WHERE team_id=11").fetchone()
-
     def test_1_a_goal_event_without_its_flag_is_not_classified(self):
-        # Classified: 2, 5, 6 (false), 3 (true), 4 (no goal; the card's flag is not read). 1 is not.
-        # A classified 0–0 beside 1–0s: the measured matches are not the goalless ones alone (§16.6's probe).
-        self.assertEqual(self.club("pair_finishing_n", "pair_conversion_n", "pair_keeper_n"), (5, 5, 5))
+        # Only the finishing, conversion and keeper figures lose the unclassified goal.
+        counts = self.db.execute("""
+            SELECT matches, for_xg_n, for_total_shots_n,
+                   pair_finishing_n, pair_conversion_n, pair_keeper_n, pair_finishing_sum
+              FROM agg.team_season_stats WHERE team_id=11
+        """).fetchone()
+        self.assertEqual(counts[:6], (6, 6, 6, 5, 5, 5))
         finishing = (1 - 1.2) + (1 - 1 - 1.2) + (0 - 1.2) + 2 * (1 - 1.2)
-        self.assertAlmostEqual(self.club("pair_finishing_sum")[0], finishing, places=5)
-
-    def test_2_the_other_statistics_keep_every_match(self):
-        self.assertEqual(self.club("matches", "for_xg_n", "for_total_shots_n"), (6, 6, 6))
+        self.assertAlmostEqual(counts[6], finishing, places=5)
 
     def test_3_a_goal_shot_without_its_flag_still_reconciles_its_shot_set(self):
-        # 5 and 6: the events say both goals are ordinary; 5's shot without a flag no longer
-        # leaves its set out (§17.2). Before stage 8: 6 only.
-        self.assertEqual(self.club("pair_xg_per_shot_n")[0], 2)
-        num, den = self.club("pair_xg_per_shot_num", "pair_xg_per_shot_den")
+        # 5 and 6: the events say both goals are ordinary, even without the flag on shot 5.
+        matches, num, den = self.db.execute("""
+            SELECT pair_xg_per_shot_n, pair_xg_per_shot_num, pair_xg_per_shot_den
+              FROM agg.team_season_stats WHERE team_id=11
+        """).fetchone()
+        self.assertEqual(matches, 2)
         self.assertAlmostEqual(num / den, 2.4 / 6, places=6)
 
 
@@ -442,18 +732,17 @@ class PlacementSupportTest(unittest.TestCase):
         cls.cohort = cls.db.execute("SELECT id FROM agg.cohorts WHERE key='team:2025:cs:1'").fetchone()[0]
         models.refresh_cohort(cls.db, cls.cohort)
 
-    def test_1_the_aggregate_reads_the_two_own_inputs(self):
-        total, matches = self.db.execute("SELECT placement_sum, placement_matches FROM agg.team_season_stats WHERE team_id=1").fetchone()
-        self.assertEqual(matches, 2)
-        self.assertTrue(math.isclose(total, 0.7, rel_tol=1e-6), total)
-
     def test_2_the_published_row_and_the_cohort_follow(self):
-        published = self.db.execute("SELECT placement_pm FROM api.team_season WHERE team_id=1").fetchone()[0]
+        total, matches, published, value, covered = self.db.execute("""
+            SELECT s.placement_sum, s.placement_matches, a.placement_pm, p.value, p.covered_matches
+              FROM agg.team_season_stats s
+              JOIN api.team_season a USING (team_id, competition_season_id)
+              JOIN agg.team_percentiles p USING (team_id)
+             WHERE s.team_id=1 AND p.cohort_id=%s AND p.metric_key='placement_pm'
+        """, (self.cohort,)).fetchone()
+        self.assertEqual((matches, covered), (2, 2))
+        self.assertTrue(math.isclose(total, 0.7, rel_tol=1e-6), total)
         self.assertTrue(math.isclose(published, 0.35, rel_tol=1e-6), published)
-        value, covered = self.db.execute(
-            "SELECT value, covered_matches FROM agg.team_percentiles WHERE cohort_id=%s AND team_id=1 AND metric_key='placement_pm'",
-            (self.cohort,)).fetchone()
-        self.assertEqual(covered, 2)
         self.assertTrue(math.isclose(value, 0.35, rel_tol=1e-6), value)
 
 
@@ -527,94 +816,43 @@ class MatchScoringTest(unittest.TestCase):
     def cases(cls):
         H, A, X = cls.H, cls.A, cls.X
         # a: 1–0, the goal event says ordinary; its shot's flag NULL, as production stores it.
-        m = cls.match("a", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
+        m = cls.match("ordinary_goal", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
         # b: 1–0 by A's own goal: the event credited to H and TRUE; A's shot TRUE (scorer's team).
-        m = cls.match("b", (1, 0)); cls.goal(m, H, own=True, score=(1, 0)); cls.shot(m, A, "goal", own=True); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
+        m = cls.match("away_own_goal", (1, 0)); cls.goal(m, H, own=True, score=(1, 0)); cls.shot(m, A, "goal", own=True); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
         # c: as b, the shot list holding an ordinary goal of H instead of A's own goal.
-        m = cls.match("c", (1, 0)); cls.goal(m, H, own=True, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
+        m = cls.match("shots_disagree", (1, 0)); cls.goal(m, H, own=True, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
         # d: 2–0, the shots hold one goal only.
-        m = cls.match("d", (2, 0)); cls.goal(m, H, score=(1, 0)); cls.goal(m, H, score=(2, 0)); cls.shot(m, H, "goal"); cls.shot(m, H); cls.stats(m)
+        m = cls.match("missing_goal_shot", (2, 0)); cls.goal(m, H, score=(1, 0)); cls.goal(m, H, score=(2, 0)); cls.shot(m, H, "goal"); cls.shot(m, H); cls.stats(m)
         # e: an event whose flag is unknown, a perfect shot set.
-        m = cls.match("e", (1, 0)); cls.goal(m, H, own=None, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
+        m = cls.match("unknown_own_goal", (1, 0)); cls.goal(m, H, own=None, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
         # f: a 1–0 whose events count two goals for H (a disallowed goal kept).
-        m = cls.match("f", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.goal(m, H, score=(2, 0)); cls.shot(m, H, "goal"); cls.stats(m)
+        m = cls.match("uncredited_event", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.goal(m, H, score=(2, 0)); cls.shot(m, H, "goal"); cls.stats(m)
         # g: 0–0 with its events read (and a complete shot set), and 0–0 without events.
-        m = cls.match("g_read", (0, 0)); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
-        m = cls.match("g_unread", (0, 0), events="unavailable"); cls.shot(m, H); cls.stats(m)
+        m = cls.match("goalless_read", (0, 0)); cls.shot(m, H); cls.shot(m, A); cls.stats(m)
+        m = cls.match("goalless_unread", (0, 0), events="unavailable"); cls.shot(m, H); cls.stats(m)
         # h: 1–1 after extra time, won on penalties: the shoot-out's events and kicks are ignored;
         # H's goal was an in-match penalty.
-        m = cls.match("h", (1, 1)); cls.goal(m, H, score=(1, 0)); cls.goal(m, A, score=(1, 1), period="second_half")
+        m = cls.match("shootout", (1, 1)); cls.goal(m, H, score=(1, 0)); cls.goal(m, A, score=(1, 1), period="second_half")
         cls.goal(m, H, score=(2, 1), period="penalties"); cls.goal(m, A, score=(2, 2), period="penalties")
         cls.shot(m, H, "goal", "penalty"); cls.shot(m, A, "goal", period="second_half"); cls.shot(m, A)
         cls.shot(m, H, "goal", "penalty", period="penalties"); cls.shot(m, A, "goal", "penalty", period="penalties"); cls.stats(m)
         # i: H's statistics count one shot more than the list.
-        m = cls.match("i", (1, 0), totals={H: 3}); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
+        m = cls.match("wrong_shot_count", (1, 0), totals={H: 3}); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, A); cls.stats(m)
         # j: one of H's attempts without its situation; A's all classified (one penalty missed).
-        m = cls.match("j", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, H, situation=None)
+        m = cls.match("unknown_situation", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, H, situation=None)
         cls.shot(m, A, situation="penalty"); cls.stats(m)
         # k: a shot of a third team in the list.
-        m = cls.match("k", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, X); cls.stats(m)
+        m = cls.match("third_team", (1, 0)); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.shot(m, X); cls.stats(m)
         # l: b and c mirrored, the own goal credited to A (H's own goal, H's shot TRUE).
-        m = cls.match("l_b", (0, 1)); cls.goal(m, A, own=True, score=(0, 1)); cls.shot(m, H, "goal", own=True); cls.shot(m, A); cls.stats(m)
-        m = cls.match("l_c", (0, 1)); cls.goal(m, A, own=True, score=(0, 1)); cls.shot(m, A, "goal"); cls.stats(m)
+        m = cls.match("home_own_goal", (0, 1)); cls.goal(m, A, own=True, score=(0, 1)); cls.shot(m, H, "goal", own=True); cls.shot(m, A); cls.stats(m)
+        m = cls.match("mirrored_disagreement", (0, 1)); cls.goal(m, A, own=True, score=(0, 1)); cls.shot(m, A, "goal"); cls.stats(m)
         # m: the same 2–1 (A's own goal for H, then H, then A), its events in the « before »
         # convention (first goal 0–0) and in the « after » one.
-        for name, scores in (("m_before", [(0, 0), (1, 0), (2, 0)]), ("m_after", [(1, 0), (2, 0), (2, 1)])):
+        for name, scores in (("score_before", [(0, 0), (1, 0), (2, 0)]), ("score_after", [(1, 0), (2, 0), (2, 1)])):
             m = cls.match(name, (2, 1)); cls.goal(m, H, own=True, score=scores[0]); cls.goal(m, H, score=scores[1]); cls.goal(m, A, score=scores[2])
             cls.shot(m, A, "goal", own=True); cls.shot(m, H, "goal"); cls.shot(m, A, "goal"); cls.shot(m, H, situation="penalty"); cls.stats(m)
         # n: a match still in play.
-        m = cls.match("n", (1, 0), status="in_play"); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.stats(m)
-
-    @classmethod
-    def row(cls, name):
-        return cls.db.execute(
-            """SELECT own_goals_for_home, own_goals_for_away, penalties_home, penalties_away
-               FROM agg.match_scoring WHERE season_id=2025 AND match_id=%s""", (cls.case[name],)).fetchone()
-
-    def test_a_an_ordinary_goal_is_the_events_not_the_shots_flag(self):
-        self.assertEqual(self.row("a"), (0, 0, 0, 0))
-
-    def test_b_an_own_goal_counts_for_the_side_credited(self):
-        self.assertEqual(self.row("b"), (1, 0, 0, 0))
-
-    def test_c_shots_disagreeing_with_the_events_leave_the_penalties_unknown(self):
-        self.assertEqual(self.row("c"), (1, 0, None, None))
-
-    def test_d_a_goal_missing_from_the_shots(self):
-        self.assertEqual(self.row("d"), (0, 0, None, None))
-
-    def test_e_an_event_without_its_flag_classifies_nothing(self):
-        self.assertEqual(self.row("e"), (None, None, None, None))
-
-    def test_f_events_that_do_not_count_the_score(self):
-        self.assertEqual(self.row("f"), (None, None, None, None))
-
-    def test_g_a_goalless_match_needs_its_events(self):
-        self.assertEqual(self.row("g_read"), (0, 0, 0, 0))
-        self.assertEqual(self.row("g_unread"), (None, None, None, None))
-
-    def test_h_the_shoot_out_is_ignored(self):
-        self.assertEqual(self.row("h"), (0, 0, 1, 0))
-
-    def test_i_a_shot_count_that_does_not_match(self):
-        self.assertEqual(self.row("i"), (0, 0, None, None))
-
-    def test_j_an_unknown_situation_leaves_its_side_unknown(self):
-        self.assertEqual(self.row("j"), (0, 0, None, 1))
-
-    def test_k_a_third_teams_shot(self):
-        self.assertEqual(self.row("k"), (0, 0, None, None))
-
-    def test_l_mirrored(self):
-        self.assertEqual(self.row("l_b"), (0, 1, 0, 0))
-        self.assertEqual(self.row("l_c"), (0, 1, None, None))
-
-    def test_m_both_running_score_conventions(self):
-        self.assertEqual(self.row("m_before"), (1, 0, 1, 0))
-        self.assertEqual(self.row("m_after"), (1, 0, 1, 0))
-
-    def test_n_an_unfinished_match_has_no_row(self):
-        self.assertIsNone(self.row("n"))
+        m = cls.match("in_play", (1, 0), status="in_play"); cls.goal(m, H, score=(1, 0)); cls.shot(m, H, "goal"); cls.stats(m)
 
     def test_o_the_read_api_sees_the_same_rows(self):
         api = self.db.execute(
@@ -622,7 +860,29 @@ class MatchScoringTest(unittest.TestCase):
         agg = self.db.execute(
             "SELECT match_id, own_goals_for_home, own_goals_for_away, penalties_home, penalties_away FROM agg.match_scoring WHERE season_id=2025 ORDER BY match_id").fetchall()
         self.assertEqual(api, agg)
-        self.assertEqual(len(agg), len(self.case) - 1)
+        # Both views must return precisely the finished fixtures, with the right
+        # own goals and in-match penalties for each side. In-play has no row.
+        expected = {
+            "ordinary_goal": (0, 0, 0, 0),
+            "away_own_goal": (1, 0, 0, 0),
+            "shots_disagree": (1, 0, None, None),
+            "missing_goal_shot": (0, 0, None, None),
+            "unknown_own_goal": (None, None, None, None),
+            "uncredited_event": (None, None, None, None),
+            "goalless_read": (0, 0, 0, 0),
+            "goalless_unread": (None, None, None, None),
+            "shootout": (0, 0, 1, 0),
+            "wrong_shot_count": (0, 0, None, None),
+            "unknown_situation": (0, 0, None, 1),
+            "third_team": (0, 0, None, None),
+            "home_own_goal": (0, 1, 0, 0),
+            "mirrored_disagreement": (0, 1, None, None),
+            "score_before": (1, 0, 1, 0),
+            "score_after": (1, 0, 1, 0),
+        }
+        names = {mid: name for name, mid in self.case.items()}
+        self.assertEqual(len(api), len(expected))
+        self.assertEqual({names[row[0]]: row[1:] for row in api}, expected)
 
 
 def _walk_plan(node, out):
@@ -787,6 +1047,9 @@ class TeamSqlScopedPerformanceAndParityTest(unittest.TestCase):
                 plan = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + new_select, args).fetchone()[0][0]["Plan"]
                 nodes = []
                 _walk_plan(plan, nodes)
+                self.assertEqual(plan["Temp Written Blocks"], 0)
+                self.assertLess(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"], 10000)
+                self.assertFalse(any("2024" in str(n.get("Relation Name", "")) and n["Actual Loops"] for n in nodes))
                 action_nodes = [n for n in nodes if "match_actions" in str(n.get("Relation Name") or n.get("Index Name") or "")]
                 # Must never scan season 2024 partition!
                 for n in action_nodes:

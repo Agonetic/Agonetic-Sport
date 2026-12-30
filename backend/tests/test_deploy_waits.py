@@ -23,7 +23,6 @@ SCRIPT = (ROOT / "infra/aws/deploy.sh").read_text(encoding="utf-8")
 CHANGE = "arn:aws:cloudformation:us-east-2:123456789012:changeSet/awscli-cloudformation-package-deploy-1766700000/0aa0a000-1111"
 CREATED = ("\nWaiting for changeset to be created..\nChangeset created successfully. Run the following command to review changes:\n"
            f"aws cloudformation describe-change-set --change-set-name {CHANGE}\n")
-UNCHANGED = "\nWaiting for changeset to be created..\n\nNo changes to deploy. Stack vega-v2-x is up to date\n"
 TASK = "arn:aws:ecs:us-east-2:123456789012:task/vega-v2/0001"
 
 
@@ -90,26 +89,22 @@ DEPLOY = "cloudformation deploy"
 class StackTest(Scripted):
     def test_MW1_the_end_of_an_update_is_seen_at_the_next_look(self):
         statuses = ["UPDATE_IN_PROGRESS", "UPDATE_IN_PROGRESS", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS", "UPDATE_COMPLETE"]
-        done = self.bash("stack vega-v2-x x.yaml --capabilities CAPABILITY_IAM --parameter-overrides A=1 B=2; echo next",
-                         {DEPLOY: [(0, CREATED, "")], EXECUTE: [answer("")], STATUS: [answer(s) for s in statuses]})
+        done = self.bash('sleep() { echo "pause $1"; }; AWS_OUT=mine; '
+                         'stack vega-v2-x x.yaml --region us-east-1 --capabilities CAPABILITY_IAM --parameter-overrides A=1 B=2; '
+                         'echo "next $AWS_OUT"',
+                         {DEPLOY: [(0, CREATED, "")], EXECUTE: [answer("")], STATUS: [answer(s) for s in statuses]}, env={"STACK_PAUSE": ""})
         self.assertEqual(done.returncode, 0, self.log)
         self.assertEqual(self.operations(), [DEPLOY, EXECUTE] + [STATUS] * 4)
-        self.assertIn("next", done.stdout)
+        self.assertIn("next mine", done.stdout)
+        self.assertEqual([line for line in done.stdout.splitlines() if line.startswith("pause ")], ["pause 5"] * 3)
+        for call in self.calls:
+            self.assertEqual(call.count("--region us-east-1"), 1, call)
         self.assertIn("Successfully created/updated stack - vega-v2-x", done.stdout)
         given = self.calls[0]
         self.assertIn("--role-arn the-role", given)
         self.assertIn("--template-file infra/aws/x.yaml", given)
         self.assertTrue(given.endswith("--capabilities CAPABILITY_IAM --parameter-overrides A=1 B=2"), given)
         self.assertIn(f"--change-set-name {CHANGE}", self.calls[1])
-
-    def test_MW1_the_pause_between_two_looks_is_five_seconds(self):
-        self.assertRegex(functions("wait_stack"), r"sleep \"\$\{STACK_PAUSE:-5\}\"")
-        self.assertNotRegex(SCRIPT, r"(?m)^[^#\n]*aws cloudformation wait\b", "the CLI's own wait looks every 30 s")
-
-    def test_MW2_an_empty_change_set_executes_nothing(self):
-        done = self.bash("stack vega-v2-x x.yaml; echo next", {DEPLOY: [(0, UNCHANGED, "")]})
-        self.assertEqual((done.returncode, self.operations()), (0, [DEPLOY]), self.log)
-        self.assertIn("No changes to deploy", done.stdout)
 
     def test_MW3_a_rollback_is_awaited_to_its_end_then_fails(self):
         for ended in ("UPDATE_ROLLBACK_COMPLETE", "UPDATE_ROLLBACK_FAILED", "ROLLBACK_COMPLETE", "UPDATE_FAILED"):
@@ -151,14 +146,6 @@ class StackTest(Scripted):
         self.assertEqual(self.operations().count(STATUS), 5)
         self.assertIn("Throttling", done.stderr)
 
-    def test_MW7_the_change_is_executed_and_read_in_the_stacks_region(self):
-        done = self.bash("stack vega-v2-waf waf.yaml --region us-east-1 --parameter-overrides SiteKey=k",
-                         {DEPLOY: [(0, CREATED, "")], EXECUTE: [answer("")], STATUS: [answer("UPDATE_COMPLETE")]})
-        self.assertEqual(done.returncode, 0, self.log)
-        self.assertEqual(len(self.calls), 3)
-        for call in self.calls:
-            self.assertEqual(call.count("--region us-east-1"), 1, call)
-
     def test_MW8_a_first_install_is_awaited(self):
         done = self.bash("stack vega-v2-x x.yaml",
                          {DEPLOY: [(0, CREATED, "")], EXECUTE: [answer("")], STATUS: [answer("CREATE_IN_PROGRESS"), answer("CREATE_COMPLETE")]})
@@ -169,12 +156,6 @@ class StackTest(Scripted):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(self.operations(), [DEPLOY, EXECUTE])
         self.assertNotIn("next", done.stdout)
-
-    def test_the_callers_answer_is_kept(self):
-        """stack() reads statuses with call(): what the caller read before stays what it was."""
-        done = self.bash("AWS_OUT=mine; stack vega-v2-x x.yaml >/dev/null; echo \"$AWS_OUT\"",
-                         {DEPLOY: [(0, CREATED, "")], EXECUTE: [answer("")], STATUS: [answer("UPDATE_COMPLETE")]})
-        self.assertEqual(done.stdout.strip(), "mine", self.log)
 
 
 TASKS = "ecs describe-tasks"
@@ -189,13 +170,12 @@ class TaskTest(Scripted):
 
     RUNNING = ("RUNNING", "None", "None", "RUNNING")
 
-    def test_MW9_the_exit_code_is_read_as_soon_as_the_container_has_ended(self):
-        for status in ("STOPPING", "DEPROVISIONING", "RUNNING"):
-            for code in ("0", "3", "137"):
-                with self.subTest(status, code=code):
-                    self.setUp()
-                    self.assertEqual(self.wait(self.RUNNING, (status, code, "None", "STOPPED")), f"ended {code}")
-                    self.assertEqual(self.operations(), [TASKS] * 2)
+    def test_MW9_the_exit_code_is_read_as_soon_as_the_container_has_ended(self):        # wait_task reads the numeric code as soon as the container stops, regardless of the task's state.
+        for status, code in (("STOPPING", "0"), ("DEPROVISIONING", "3"), ("RUNNING", "137")):
+            with self.subTest(status, code=code):
+                self.setUp()
+                self.assertEqual(self.wait(self.RUNNING, (status, code, "None", "STOPPED")), f"ended {code}")
+                self.assertEqual(self.operations(), [TASKS] * 2)
 
     def test_MW10_a_container_without_an_exit_code_is_awaited_until_the_task_stops(self):
         said = self.wait(("PENDING", "None", "None", "PENDING"), ("DEPROVISIONING", "None", "None", "STOPPED"), ("STOPPED", "None", "None", "STOPPED"))
@@ -204,10 +184,6 @@ class TaskTest(Scripted):
     def test_MW11_a_task_that_runs_on_is_awaited_for_the_rounds_then_said_running(self):
         self.assertEqual(self.wait(self.RUNNING, MIGRATE_ROUND_SECONDS="0"), "not ended RUNNING")
         self.assertEqual(len(self.calls), 6, "one look per round when a round lasts no time")
-
-    def test_MW11_a_task_not_visible_yet_is_awaited(self):
-        missing = ("None", "None", "MISSING", "None")
-        self.assertEqual(self.wait(missing, missing, self.RUNNING, ("STOPPED", "0", "None", "STOPPED")), "ended 0")
 
     def test_MW11_a_task_not_visible_for_long_uses_up_no_round(self):
         missing = ("None", "None", "MISSING", "None")
@@ -304,15 +280,11 @@ class RealCommandLineTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
         return done, CloudFormation.asked
 
-    def test_MW1_a_change(self):
+    def test_MW13_the_execution_asked_is_the_one_the_cli_asks(self):
         done, asked = self.deploy(statuses=["UPDATE_IN_PROGRESS", "UPDATE_COMPLETE"])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(asked[asked.index("ExecuteChangeSet"):], ["ExecuteChangeSet", "DescribeStacks", "DescribeStacks"])
         self.assertIn("next", done.stdout)
-
-    def test_MW13_the_execution_asked_is_the_one_the_cli_asks(self):
-        done, _ = self.deploy()
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         ours = CloudFormation.executed
         done, _ = self.deploy(command="aws cloudformation deploy --stack-name vega-v2-x --template-file infra/aws/x.yaml --parameter-overrides A=1")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

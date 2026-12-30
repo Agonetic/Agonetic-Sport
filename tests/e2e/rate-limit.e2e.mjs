@@ -16,8 +16,9 @@
 //     (5-minute window, plus the web ACL's delay, usually under 30 s).
 //
 // Run (from a workstation, never from CI; it sends a few thousand requests to the API):
-//   CONFIRM_RATE_LIMIT_E2E=1 [RATE_LIMIT=1500] [VEGA_API_EDGE_KEY=<SSM /vega/v2/edge-key>] \
+//   CONFIRM_RATE_LIMIT_E2E=1 [RATE_LIMIT=3000] [VEGA_API_EDGE_KEY=<SSM /vega/v2/edge-key>] \
 //     node tests/e2e/rate-limit.e2e.mjs https://dngp6kh9jx2bl.cloudfront.net <evidence dir>
+// It sends no Origin, as a script would: the limit it meets is vega-v2-outside-per-ip's.
 // Optional: RATE (requests per second, 25), READ_PATH (/api/status), RECOVERY_MINUTES (12).
 // It writes evidence.json and EVIDENCE.md (command, expected, actual, every status seen) in
 // the evidence directory; exit code 1 when any check fails. Keep the evidence out of git.
@@ -34,7 +35,7 @@ if (process.env.CONFIRM_RATE_LIMIT_E2E !== "1") {
   console.error("This run sends thousands of requests and gets this address limited: set CONFIRM_RATE_LIMIT_E2E=1.");
   process.exit(2);
 }
-const limit = Number(process.env.RATE_LIMIT || 1500);
+const limit = Number(process.env.RATE_LIMIT || 3000);
 const rate = Number(process.env.RATE || 25);
 const readPath = process.env.READ_PATH || "/api/status";
 const recoveryMs = Number(process.env.RECOVERY_MINUTES || 12) * 60_000;

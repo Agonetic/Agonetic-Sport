@@ -6,6 +6,7 @@
 import React, { useMemo } from "react";
 import useMatchSection from "../hooks/useMatchSection.js";
 import { normalizeShots } from "./MatchSections.jsx";
+import { shotOnTarget as onTarget } from "../services/match-shots.js";
 import { ZonePitch } from "./MatchAnalyses.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
@@ -178,9 +179,6 @@ function Moments({ events, row }) {
   );
 }
 
-/** The source also marks a blocked shot as on target. */
-const onTarget = (shot) => shot.isGoal || (shot.isOnTarget && !shot.isBlocked);
-
 // The pitch standing up, the goal he attacks at the top, 68 m wide and as deep as his
 // farthest shot needs (30 m at least, half the pitch at most).
 function ShotPitch({ shots, side }) {
@@ -239,8 +237,14 @@ function ShotPitch({ shots, side }) {
 
 function Shots({ shots, side }) {
   const { t, td, locale } = useI18n();
-  const xg = shots.reduce((acc, shot) => acc + (shot.xg || 0), 0);
-  const framed = shots.filter(onTarget).length;
+  const mapped = shots.filter(
+    (s) => Number.isFinite(s.x) && Number.isFinite(s.y),
+  );
+  const xg = shots.every((s) => Number.isFinite(s.xg))
+    ? shots.reduce((acc, shot) => acc + shot.xg, 0)
+    : null;
+  const targets = shots.map(onTarget);
+  const framed = targets.includes(null) ? null : targets.filter(Boolean).length;
   const goals = shots.filter((shot) => shot.isGoal).length;
   return (
     <section className={s.block}>
@@ -265,7 +269,7 @@ function Shots({ shots, side }) {
           </span>
         )}
       </p>
-      <ShotPitch shots={shots} side={side} />
+      {mapped.length > 0 && <ShotPitch shots={mapped} side={side} />}
     </section>
   );
 }
@@ -312,9 +316,7 @@ export default function PlayerMatchSections({ match, row }) {
             (shot) =>
               shot.playerId === row.playerId &&
               placeOf(shot) !== "penalties" &&
-              !shot.isOwnGoal &&
-              Number.isFinite(shot.x) &&
-              Number.isFinite(shot.y),
+              !shot.isOwnGoal,
           )
         : [],
     [shotsFamily.data, row.playerId],

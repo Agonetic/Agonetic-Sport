@@ -113,7 +113,7 @@ test("P3 the header holds the pill's place until the seasons are read, in their 
 
 test("P4 the scene's place is held beside the form, and given back when no replay can be read", async () => {
   const held = ".signin-stage:not(:has(.scene, .scene-none))", css = await read("account.css");
-  assert.match(rule(css, held) || "", /min-height: 244px/);
+  assert.doesNotMatch(css, /min-height: 244px/, "no match is played above the form on a phone (signin-form.test.mjs, F5)");
   assert.match(rule(css, `.signin[data-mode="sign-up"] ${held}`) || "", /min-height: 202px/);
   assert.match(await read("components/signin-scene-styles.js"), /\.scene-grid:empty\{min-height:102px\}/, "the clubs to choose from");
   assert.match(await read("views/SignInPage.jsx"), /<Boundary fallback=\{<i className="scene-none" hidden \/>\}>/, "its code did not load");

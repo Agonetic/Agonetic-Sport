@@ -142,3 +142,24 @@ test("checking every bookmark reads the active list at most once and distinguish
   assert.equal(current().isFavorite("nations", club.id), true);
   assert.equal(current().isFavorite("clubs", club.id), false);
 });
+
+test("a full set of lists explains a rejected creation and keeps the selected list", async (t) => {
+  const page = await saved(t, "players", [player]);
+  const { current, click, submit, type, act } = page;
+  await act(() => current().update((before) => ({
+    ...before, activeList: "extra-1",
+    lists: [...before.lists, ...Array.from({ length: 99 }, (_, i) => ({ id: "extra-" + i, name: "List " + i, entries: [] }))],
+  })));
+  await click("favorites-new-trigger");
+  await type("One more");
+  await submit();
+  assert.equal(current().data.lists.length, 100);
+  assert.match(current().message, /listes/i);
+  assert.equal(current().currentList.id, "extra-1");
+  await click("favorites-delete");
+  await click("favorites-new-trigger");
+  await type("One more");
+  await submit();
+  assert.equal(current().currentList.name, "One more");
+  assert.equal(current().message, "");
+});

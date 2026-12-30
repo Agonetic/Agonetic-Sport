@@ -62,6 +62,7 @@ const tip = (move) => {
 };
 const drawn = (moves) => moves.curve.map((m) => `${m.at} ${m.club.name}`);
 const listed = (moves) => moves.list.map((m) => `${m.date} ${m.club.name}`);
+const changes = (moves, start) => clubChanges(moves.curve, start).map((m) => `${m.at} ${m.club.name}`);
 
 async function withFetch(reply, run) {
   const original = globalThis.fetch;
@@ -143,7 +144,9 @@ test("the curve's first club: the last move before it, else the first valuation'
   assert.deepEqual(drawn(own), ["2008-08-18 Tours", "2012-06-26 Arsenal"]);
   assert.deepEqual([own.curve[0].kind, own.curve[0].key], ["estimate", "start"]);
   assert.deepEqual(listed(own), ["2012-06-26 Arsenal"]);
-  assert.deepEqual(drawn(careerMoves([value("2008-08-18", 50000), value("2026-06-01", 9e5, LILLE)], later)), ["2012-06-26 Arsenal"]);
+  const late = careerMoves([value("2008-08-18", 50000), value("2026-06-01", 9e5, LILLE)], later);
+  assert.deepEqual(drawn(late), ["2012-06-26 Arsenal"]);
+  assert.deepEqual(changes(late, "2008-08-18"), ["2012-06-26 Arsenal"]);
   // A player who never moved: his club, once.
   assert.deepEqual(drawn(careerMoves(GIROUD_VALUES, [])), ["2008-08-18 Tours"]);
   // A move made on the day of the first valuation is where the curve starts.
@@ -194,7 +197,7 @@ test("a return from loan is drawn when he stays: no other move within 92 days", 
 });
 
 test("a youth or reserve side we do not hold is no club; the promotion to the first team is an arrival", () => {
-  const BARCA = club("Barcelona", "t_bar"), MONACO = club("Monaco", "t_asm"), PSG = club("Paris Saint-Germain", "t_psg");
+  const BARCA = club("Barcelona", "t_bar"), MONACO = club("Monaco", "t_asm"), PSG = club("Paris Saint-Germain", "t_psg"), REAL = club("Real Madrid", "t_rma");
   // Yamal as the provider lists him: his only move to « Barcelona » is inside the club.
   const yamal = careerMoves([value("2023-08-21", 2e7, BARCA), value("2026-07-22", 2e8, BARCA)], [
     move("2014-07-01", "free", club("CF La Torreta Youth"), club("FC Barcelona Youth")),
@@ -203,19 +206,22 @@ test("a youth or reserve side we do not hold is no club; the promotion to the fi
     move("2023-07-01", "internal", club("FC Barcelona U19"), BARCA),
   ]);
   assert.deepEqual(drawn(yamal), ["2023-08-21 Barcelona"]);
+  assert.deepEqual(changes(yamal, "2023-08-21"), []);
   assert.deepEqual(listed(yamal), ["2023-07-01 Barcelona"]);
   assert.deepEqual(tip(yamal.curve[0]), { title: "FC Barcelona U19 → Barcelona", rows: [["Équipe première", "01 juil. 2023"]] });
   // Mbappé: first valued in Monaco's under-19s (no club of ours: no first badge), promoted a month later.
-  const mbappe = careerMoves([value("2015-12-02", 5e4, club("AS Monaco U19")), value("2026-07-22", 1.8e8, club("Real Madrid", "t_rma"))], [
+  const mbappe = careerMoves([value("2015-12-02", 5e4, club("AS Monaco U19")), value("2026-07-22", 1.8e8, REAL)], [
     move("2013-07-01", "free", club("INF Clairefontaine Youth"), club("AS Monaco Youth")),
     move("2015-07-01", "internal", club("AS Monaco Youth"), club("AS Monaco U19")),
     move("2016-01-01", "internal", club("AS Monaco U19"), MONACO),
     move("2017-08-31", "loan", MONACO, PSG),
     move("2018-06-30", "loan_return", PSG, MONACO),
     move("2018-07-01", "transfer", MONACO, PSG, 180000000),
+    move("2024-07-01", "free", PSG, REAL),
   ]);
-  assert.deepEqual(drawn(mbappe), ["2016-01-01 Monaco", "2017-08-31 Paris Saint-Germain", "2018-07-01 Paris Saint-Germain"]);
-  assert.deepEqual(listed(mbappe), ["2016-01-01 Monaco", "2017-08-31 Paris Saint-Germain", "2018-06-30 Monaco", "2018-07-01 Paris Saint-Germain"]);
+  assert.deepEqual(drawn(mbappe), ["2016-01-01 Monaco", "2017-08-31 Paris Saint-Germain", "2018-07-01 Paris Saint-Germain", "2024-07-01 Real Madrid"]);
+  assert.deepEqual(listed(mbappe), ["2016-01-01 Monaco", "2017-08-31 Paris Saint-Germain", "2018-06-30 Monaco", "2018-07-01 Paris Saint-Germain", "2024-07-01 Real Madrid"]);
+  assert.deepEqual(changes(mbappe, "2015-12-02"), ["2017-08-31 Paris Saint-Germain", "2024-07-01 Real Madrid"]);
   // Back and forth with the reserve side: nothing; a reserve side we hold is a club like another.
   const OURS_B = club("Barcelona B", "t_bab");
   const shuffled = careerMoves([value("2020-01-01", 1e6, BARCA), value("2026-01-01", 1e6, BARCA)], [
@@ -260,14 +266,6 @@ test("a badge floats above the line, clear of a slope under its own width", () =
   assert.deepEqual(placeBadges(flat, [], { radius: 10 }), []);
 });
 
-test("a badge that would cover an earlier one is raised above it", () => {
-  const placed = placeBadges(flat, [{ x: 50 }, { x: 60 }, { x: 70 }, { x: 150 }], { radius: 10, gap: 6, spacing: 4 });
-  assert.deepEqual(placed.map((b) => b.y), [84, 60, 36, 84]);
-  assert.ok(placed.every((b) => b.footY === 100));
-  // Exactly a diameter and the spacing apart: side by side.
-  assert.deepEqual(placeBadges(flat, [{ x: 50 }, { x: 74 }], { radius: 10, gap: 6, spacing: 4 }).map((b) => b.y), [84, 84]);
-});
-
 test("a stack of badges settles whatever the drawing's scale", () => {
   // Run where it can be stopped: the defect is a loop without an end.
   const source = readFileSync(new URL("../dashboard/frontend/src/services/curve-badges.js", import.meta.url), "utf8");
@@ -292,6 +290,9 @@ test("the chart is told how far the highest badge rises above its top edge", () 
   const stack = placeBadges(high, [{ x: 50 }, { x: 60 }, { x: 70 }], { radius: 10, gap: 6, spacing: 4 });
   // Raised above one another, never held back: 4, then 24 higher each.
   assert.deepEqual(stack.map((b) => b.y), [4, -20, -44]);
+  assert.ok(stack.every((b) => b.footY === 20));
+  const touching = placeBadges(flat, [{ x: 50 }, { x: 74 }], { radius: 10, gap: 6, spacing: 4 });
+  assert.deepEqual(touching.map((b) => b.y), [84, 84], "exactly a diameter and the spacing apart");
   assert.equal(badgeOverflow(stack, 10), 54);
   assert.equal(badgeOverflow(stack, 10, 2), 56);
   assert.equal(badgeOverflow(placeBadges(flat, [{ x: 50 }], { radius: 10, gap: 6 }), 10), 0);
@@ -303,33 +304,4 @@ test("past the line's end a badge's foot is at the last height", () => {
   assert.deepEqual(ends, [{ x: 160, y: 44, footY: 60 }]);
   // One point only (a single valuation).
   assert.deepEqual(placeBadges([{ x: 80, y: 90 }], [{ x: 80 }], { radius: 10, gap: 6 }), [{ x: 80, y: 74, footY: 90 }]);
-});
-
-test("clubChanges keeps only actual club switches along the curve and deduplicates consecutive stays", () => {
-  const BARCA = club("Barcelona", "t_bar"), MONACO = club("Monaco", "t_asm"), PSG = club("Paris Saint-Germain", "t_psg"), REAL = club("Real Madrid", "t_rma");
-  // One-club player (Yamal): no club change badge on the curve.
-  const yamalValues = [value("2023-08-21", 2e7, BARCA), value("2026-07-22", 2.2e8, BARCA)];
-  const yamal = careerMoves(yamalValues, [move("2023-07-01", "internal", club("FC Barcelona U19"), BARCA)]);
-  assert.deepEqual(clubChanges(yamal.curve, yamalValues[0].date), []);
-
-  // Multi-club player (Mbappé): loan + permanent transfer to PSG collapse to 1 PSG badge, then Real Madrid.
-  const mbappeValues = [value("2015-12-02", 5e4, club("AS Monaco U19")), value("2026-07-22", 1.8e8, REAL)];
-  const mbappe = careerMoves(mbappeValues, [
-    move("2016-01-01", "internal", club("AS Monaco U19"), MONACO),
-    move("2017-08-31", "loan", MONACO, PSG),
-    move("2018-06-30", "loan_return", PSG, MONACO),
-    move("2018-07-01", "transfer", MONACO, PSG, 180000000),
-    move("2024-07-01", "free", PSG, REAL),
-  ]);
-  assert.deepEqual(
-    clubChanges(mbappe.curve, mbappeValues[0].date).map((m) => `${m.at} ${m.club.name}`),
-    ["2017-08-31 Paris Saint-Germain", "2024-07-01 Real Madrid"],
-  );
-
-  // First valuation without a club followed by a real transfer: keeps the transfer badge.
-  const late = careerMoves([value("2008-08-18", 5e4), value("2026-06-01", 9e5, LILLE)], [move("2012-06-26", "transfer", MONTPELLIER, ARSENAL)]);
-  assert.deepEqual(
-    clubChanges(late.curve, "2008-08-18").map((m) => `${m.at} ${m.club.name}`),
-    ["2012-06-26 Arsenal"],
-  );
 });

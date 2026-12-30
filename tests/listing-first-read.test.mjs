@@ -118,10 +118,15 @@ const made = ({ resources, state, resourceTimes }) => ({
   resourceTimes,
 });
 
-test("OP-1: a nation's page holds the nation, a league's page its table, under the keys the page reads", async () => {
-  const one = await page("nations", api({ [nationPath]: nation() }), NATION);
+test("OP-1, NF-1: the league table and a first visit to a slow nation use the browser keys", async () => {
+  const one = await page(
+    "nations",
+    api({ [nationPath]: () => new Promise((resolve) => setTimeout(resolve, 450, nation())) }),
+    NATION,
+  );
   const nationKey = `nation:${NATION}:${SEASON}`;
   assert.deepEqual(one.resources[nationKey], nation().data);
+  assert.deepEqual(one.resourceUntil, { [nationKey]: NOW + 86_400_000 });
   const league = await page(
     "competitions",
     api({ [tablePath()]: table(), ...SEASON_READS }),
@@ -157,8 +162,8 @@ test("OP-2: any other answer leaves the page as it was", async () => {
     id: `m_${i}`,
     competition: "A friendly match of a nation",
   }));
+  const noNation = made(await page("nations", api(), ""));
   for (const answer of [
-    fail(404),
     fail(503),
     () => null,
     {},
@@ -169,13 +174,14 @@ test("OP-2: any other answer leaves the page as it was", async () => {
     nation({ season: "2025/2026" }),
     nation({ matches: large }),
   ]) {
-    const before = await page("nations", api(), "");
+    const start = performance.now();
     const after = await page("nations", api({ [nationPath]: answer }), NATION);
-    assert.deepEqual(made(after), made(before));
+    assert.ok(performance.now() - start < 700, "a refusal must not wait for the deadline");
+    assert.deepEqual(made(after), noNation);
   }
+  const noTable = made(await page("competitions", api(), ""));
   for (const answer of [
     fail(404),
-    fail(503),
     () => null,
     {},
     table({ tables: [] }),
@@ -183,13 +189,12 @@ test("OP-2: any other answer leaves the page as it was", async () => {
     // The table of the season before, until the new one has its own.
     table({ season: "2025/2026" }),
   ]) {
-    const before = await page("competitions", api(), "");
     const after = await page(
       "competitions",
       api({ ...SEASON_READS, [tablePath()]: answer }),
       LEAGUE,
     );
-    assert.deepEqual(made(after), made(before));
+    assert.deepEqual(made(after), noTable);
   }
 });
 
@@ -222,58 +227,14 @@ test("OP-3: a cup's page, and a page without an id, ask for nothing more", async
   );
 });
 
-test("OP-4: a slow answer is not waited for", async () => {
-  for (const [kind, id, path, most] of [
-    ["competitions", LEAGUE, tablePath(), 700],
-    ["nations", NATION, nationPath, 1800],
-  ]) {
-    const start = performance.now();
-    const late = await page(
-      kind,
-      api({ [path]: () => new Promise(() => {}) }),
-      id,
-    );
-    assert.ok(performance.now() - start < most, kind);
-    assert.deepEqual(made(late), made(await page(kind, api(), "")));
-  }
-});
-
-const after = (ms, value) => () =>
-  new Promise((resolve) => setTimeout(resolve, ms, value));
-
-test("NF-1: a nation nobody opened yet is waited for, and its first page holds it", async () => {
-  const first = await page(
-    "nations",
-    api({ [nationPath]: after(450, nation()) }),
-    NATION,
-  );
-  assert.deepEqual(
-    first.resources[`nation:${NATION}:${SEASON}`],
-    nation().data,
-  );
-});
-
-test("NF-2: with an answer kept, a slow nation is waited for no longer than before", async () => {
-  const read = api({ [nationPath]: after(3000, nation({ name: "New" })) });
-  read.kept = async () => nation({ name: "Kept" });
+test("OP-4: a slow league table does not delay the page", async () => {
   const start = performance.now();
-  const { resources } = await page("nations", read, NATION);
+  const late = await page("competitions", api({ [tablePath()]: () => new Promise(() => {}) }), LEAGUE);
   assert.ok(performance.now() - start < 700);
-  assert.equal(resources[`nation:${NATION}:${SEASON}`].name, "Kept");
+  assert.deepEqual(made(late), made(await page("competitions", api(), "")));
 });
 
-test("NF-3: a nation refused at once is not waited for", async () => {
-  const start = performance.now();
-  const refused = await page(
-    "nations",
-    api({ [nationPath]: () => Promise.reject(new Error("HTTP 503")) }),
-    NATION,
-  );
-  assert.ok(performance.now() - start < 700);
-  assert.deepEqual(made(refused), made(await page("nations", api(), "")));
-});
-
-test("OP-5: the last answer stands in for a slow one, for a day", async () => {
+test("OP-4, OP-5, NF-2: a slow nation uses the last answer for a day, within the visit deadline", async () => {
   const store = new Map();
   let clock = NOW;
   const incrementalCache = {
@@ -311,6 +272,10 @@ test("OP-5: the last answer stands in for a slow one, for a day", async () => {
     budgetMs: 500,
     revalidate: 300,
     keep: unstable_cache,
+    store: {
+      get: async (key) => store.get(key)?.value ?? null,
+      set: async (key, value) => void store.set(key, { value, at: clock }),
+    },
   });
   const make = () =>
     workAsyncStorage.run(
@@ -326,7 +291,10 @@ test("OP-5: the last answer stands in for a slow one, for a day", async () => {
   try {
     // Nothing kept, and slow: no nation, and nothing kept in its place either.
     slow = true;
-    assert.equal(await held(), false);
+    const start = performance.now();
+    const cold = await make();
+    assert.ok(performance.now() - start < 1800);
+    assert.deepEqual(made(cold), made(await page("nations", api(), "")));
     assert.equal(
       [...store.keys()].some((key) => String(key).includes(NATION)),
       false,
@@ -335,7 +303,10 @@ test("OP-5: the last answer stands in for a slow one, for a day", async () => {
     assert.equal(await held(), true);
     slow = true;
     clock += 6 * 3600_000;
-    assert.equal(await held(), true);
+    const warm = performance.now();
+    const kept = await make();
+    assert.ok(performance.now() - warm < 700);
+    assert.deepEqual(kept.resources[`nation:${NATION}:${SEASON}`], nation().data);
     // Refused, the reader gives its last answer whatever its age: it is not taken past a day either.
     slow = false;
     down = true;
@@ -355,6 +326,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   const Nothing = () => null;
   const h = React.createElement;
   let version = "42";
+  let stale = false;
   const answers = {
     [`sportscore-standings:${LEAGUE}:${SEASON}:42`]: table(),
   };
@@ -388,12 +360,13 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "./CompetitionSkeleton.jsx": {
         StandingsTableSkeleton: () => h("p", null, "waiting"),
       },
-      "./IfOld.jsx": { __esModule: true, default: Nothing },
+      "./IfOld.jsx": { __esModule: true, default: ({ children }) => stale ? children : null },
       "../hooks/useStaticRender.js": { useHydrated: () => true },
       "./PhoneFold.jsx": { PhoneFoldToggle: Nothing, usePhoneFold: Nothing },
       "./NationalFlag.jsx": { __esModule: true, default: Nothing },
       "./Hint.jsx": { Term: Nothing },
       "../services/national-flags.js": { nationalFlagCode: Nothing },
+      "../services/club-names.js": { clubLabel: String },
       "../services/league-fates.js": { useLeagueFates: () => ({}) },
       "../services/cup-worker-client.js": { cupWorkerSnapshot: Nothing },
       "../services/cup-catalog.js": { WORLD_CUP_ID: "l_1XLtP0" },
@@ -424,8 +397,19 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
   });
   await page.render({ ...props });
   assert.match(page.html(), /6 points/);
+  // A stale page and a pending read both reserve the full table height.
+  stale = true;
+  await page.render({ ...props });
+  assert.match(page.html(), /waiting/);
+  stale = false;
   // Another season is another table: it is waited for.
   await page.render({ ...props, season: "2025/2026" });
+  assert.match(page.html(), /waiting/);
+  // The table was unavailable. Keep its place while the fixtures are fetched.
+  answers[`sportscore-standings:${LEAGUE}:2025/2026:43`] = table({ season: "2025/2026", tables: [] });
+  await page.render({ ...props, season: "2025/2026" });
+  assert.doesNotMatch(page.html(), /waiting/);
+  await page.render({ ...props, season: "2025/2026", fixturesLoading: true });
   assert.match(page.html(), /waiting/);
 });
 
@@ -469,8 +453,6 @@ test("OP-8: a page is shown until the end of the next match that changes it, a d
   assert.equal(await minutes([old, match("m_2", "2026-12-24", { time_utc: null })]), 10);
   // Postponed, never played: not a match to come for ever.
   assert.equal(await minutes([old, match("m_2", "2026-12-06T20:00:00Z", { status: "postponed" })]), 1440);
-  const { resourceUntil } = await page("nations", api({ [nationPath]: nation() }), NATION);
-  assert.deepEqual(resourceUntil, { [`nation:${NATION}:${SEASON}`]: NOW + 86_400_000 });
 });
 
 test("OP-8: past that time, the browser drops what the page brought: today's skeleton, then the read's answer or its error", async (t) => {

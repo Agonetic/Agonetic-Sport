@@ -9,6 +9,8 @@
 export const SECONDARY_NAV_GAP = 8;
 export const DIRECTION_THRESHOLD = 24;
 export const REST_TOLERANCE = 1;
+/** Sent when a tab moves the page to its start (tab-start.js): the reader did not. Here, for every page has this file. */
+export const TAB_START = "vega:tab-start";
 
 export function createSecondaryNavState() {
   return {
@@ -30,6 +32,7 @@ export function stepSecondaryNavState(prev, input) {
     naturalTop,
     headerHeight = 56,
     topbarBusy = false,
+    jumped = false,
     gap = SECONDARY_NAV_GAP,
     directionThreshold = DIRECTION_THRESHOLD,
   } = input;
@@ -55,7 +58,8 @@ export function stepSecondaryNavState(prev, input) {
 
   const belowHeaderTop = headerHeight + gap;
   const takeoverTop = gap;
-  const delta = prev.active ? y - prev.lastScrollY : 0;
+  // A page moved by a tab (tab-start.js) is not the reader going up or down: the header stays as it is.
+  const delta = prev.active && !jumped ? y - prev.lastScrollY : 0;
 
   let accumulatedDelta = prev.active ? prev.accumulatedDelta : 0;
   if (delta !== 0) {

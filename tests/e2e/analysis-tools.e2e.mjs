@@ -28,7 +28,7 @@ async function run([engine, width, height, lang = "fr"]) {
     const seen = await page.evaluate(() => { const m = document.querySelector("main"); return { wide: document.documentElement.scrollWidth - document.documentElement.clientWidth, rails: [...m.querySelectorAll(".tool-range input")].every((n) => { const rail = getComputedStyle(n).getPropertyValue("--rail"); return rail.includes("gradient") && CSS.supports("background", rail.replace(/var\([^)]*\)/g, "red")); }), text: m.innerText, labels: [...m.querySelectorAll("[data-tip],[aria-label]")].map((n) => `${n.dataset.tip || ""} ${n.getAttribute("aria-label") || ""}`).join(" ") }; });
     assert.ok(seen.wide <= 0, `${name} ${state}: scrolls sideways by ${seen.wide}`);
     assert.ok(seen.rails, `${name} ${state}: a slider without its rail`);
-    for (const t of [seen.text, seen.labels]) assert.doesNotMatch(t, /\b(truth|duel|ask|link|tool|finds|bench|signing|record|atlas|nav|calendar)\.[a-zA-Z]+|\{[a-z]+\}|\bNaN\b|\bundefined\b|Infinity/, `${name} ${state}`);
+    for (const t of [seen.text, seen.labels]) assert.doesNotMatch(t, /\b(truth|duel|ask|link|tool|finds|bench|check|signing|record|atlas|nav|calendar)\.[a-zA-Z]+|\{[a-z]+\}|\bNaN\b|\bundefined\b|Infinity/, `${name} ${state}`);
     await page.screenshot({ path: `${out}/${name}-${state}.png`, fullPage: true, animations: "disabled" });
   };
   /** Each tool answers its question, and changes its answer with the hand. */
@@ -81,7 +81,7 @@ async function run([engine, width, height, lang = "fr"]) {
     await whole("precision");
     // Banc de touche, before the match
     await open(`/matchs?${Q}&id=m_38RvUl&competition=l_4WFCIZ&preview=bench&minute=70&ecart=-1`, ".tool-plans .an-row");
-    assert.match(await $(".an-finds").innerText(), /70/);
+    assert.match(await $(".tool-verdict").innerText(), /70/);
     assert.equal(await $("[data-real-score]").count(), 0);
     const worth = (await $(".tool-plans output").allInnerTexts()).map(number);
     assert.ok(worth[0] >= Math.max(...worth.slice(1)), `${name}: ${worth}`);

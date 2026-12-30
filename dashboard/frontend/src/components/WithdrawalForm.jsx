@@ -19,6 +19,15 @@ const land = (node) => node?.focus();
 export default function WithdrawalForm({ copy }) {
   const { lang, t } = useI18n();
   const form = useRef(null);
+  // Only keep mirroring a value we put there. Typing and autofill can run
+  // before the input listeners attach, in either order.
+  const copied = useRef(null);
+  function copyAccount({ account, receipt }) {
+    if (receipt.value && receipt.value !== copied.current) return false;
+    receipt.value = account.value;
+    copied.current = receipt.value;
+    return true;
+  }
   // The signed-in account's e-mail, read after the first render: the page is static.
   const email = useRef(null);
   const [isOwn, setIsOwn] = useState(false);
@@ -40,7 +49,7 @@ export default function WithdrawalForm({ copy }) {
       // What is already typed stays: the inputs are the form's own, readable before this code runs.
       fields.name.value ||= user.name || "";
       fields.account.value ||= user.email;
-      fields.receipt.value ||= user.email;
+      copyAccount(fields);
       compare();
       fetchAccountBilling().then(
         (billing) =>
@@ -52,11 +61,9 @@ export default function WithdrawalForm({ copy }) {
 
   function edit(event) {
     const { account, receipt } = form.current.elements;
-    if (event.target === receipt) receipt.dataset.own = "";
-    // An address emptied is no choice of another one.
+    if (event.target === receipt) copied.current = null;
     const isCopied =
-      event.target === account && !("own" in receipt.dataset && receipt.value);
-    if (isCopied) receipt.value = account.value;
+      event.target === account && copyAccount(form.current.elements);
     // What was refused is being corrected.
     setState((now) => (now?.error ? null : now));
     setWrong((names) =>

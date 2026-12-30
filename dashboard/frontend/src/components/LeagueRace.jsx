@@ -41,7 +41,8 @@ export default function LeagueRace({
   const roundName = body
     ? localizeRoundLabel(roundLabel(body.round), td, locale)
     : "";
-  const team = leagueLayout && !race.error && body?.team;
+  const told = leagueLayout && !race.error ? body : null;
+  const team = told?.team;
   const count = number(body?.raceTotal ?? body?.race?.length ?? 0);
   const note = td("comp.race.rankedNote", { count });
   const ranking = (
@@ -183,7 +184,8 @@ export default function LeagueRace({
       )}
     </div>
   );
-  if (!team) return ranking;
+  // A round without a team says so in the team's place; where nobody is graded, the ranking's own sentence is enough.
+  if (!team && !told?.race?.length) return ranking;
   return (
     <div className="ls-players">
       {ranking}
@@ -191,12 +193,19 @@ export default function LeagueRace({
         <div className="ls-heading">
           <h2>{td("comp.round.totrTitle")}</h2>
           <span
-            title={td("comp.round.totrNote", { formation: team.formation })}
+            title={
+              team && td("comp.round.totrNote", { formation: team.formation })
+            }
           >
-            {roundName} · {team.formation}
+            {roundName}
+            {team && ` · ${team.formation}`}
           </span>
         </div>
-        <RoundPitch team={team} roundName={roundName} />
+        {team ? (
+          <RoundPitch team={team} roundName={roundName} />
+        ) : (
+          <p className="standings-note">{td("comp.round.totrEmpty")}</p>
+        )}
       </section>
     </div>
   );

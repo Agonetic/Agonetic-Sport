@@ -6,6 +6,7 @@ import { localizeMetricLabel } from "../i18n/domain.js";
 import { formatDayMonthIso } from "../i18n/details-client.js";
 import { useTools } from "../i18n/tools.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
+import { useDepth } from "../hooks/useAccess.js";
 import { previousSeason } from "../services/club-scout.js";
 import { again } from "../services/again.js";
 import { json, useResource } from "../services/resources.js";
@@ -230,8 +231,9 @@ function Coming({ b }) {
 const NO_SEASON = { value: [] };
 function useLastSeason(id, season) {
   const last = previousSeason(season);
+  const { depth } = useDepth("playerStats");
   const read = useResource(
-    `player-last-season:${id}:${last}`,
+    `player-last-season:${id}:${last}${depth && ":full"}`,
     () =>
       again(() =>
         json(
@@ -241,6 +243,7 @@ function useLastSeason(id, season) {
               player: id,
               leagues: "all",
               limit: "100",
+              ...(depth && { depth }),
             }),
         ),
       ).then(

@@ -17,15 +17,13 @@ import { useMatchContext } from "./MatchContext.jsx";
 import { AbsenceGlyph, useUpcomingAbsences } from "./Absences.jsx";
 import { absenceKind } from "../services/team-absences.js";
 import { absenceReason } from "../services/absence-reasons.js";
-const ModelPanel = React.lazy(() =>
-  import("./MatchAnalyses.jsx").then((m) => ({ default: m.ModelPanel })),
-);
 const PreviewAnalysis = React.lazy(() => import("./PreviewAnalysis.jsx"));
 const TrackRecord = React.lazy(() => import("./TrackRecord.jsx"));
 const Bench = React.lazy(() => import("./tools/Bench.jsx"));
 import MatchOdds from "./MatchOdds.jsx";
 import OppositionCard from "./OppositionCard.jsx";
 import MatchupTactique from "./MatchupTactique.jsx";
+import PlanGate, { LockMark } from "./PlanGate.jsx";
 import MatchKeyPlayers from "./MatchKeyPlayers.jsx";
 import { SimilarSidesCard, StyleAndFaceCard } from "./MatchStyleSection.jsx";
 import {
@@ -143,18 +141,22 @@ export function PreviewStrip({ match }) {
   if (forecast) {
     const chances = shareTriplet(forecast.home, forecast.draw, forecast.away);
     tiles.push([td("match.preview.win"), pair(chances.home, chances.away)]);
-    tiles.push([
-      td("match.preview.expectedGoals"),
-      pair(decimals(forecast.homeGoals), decimals(forecast.awayGoals)),
-    ]);
-    tiles.push([
-      td("match.preview.mostLikelyScore"),
-      <strong key="score">
-        <b>{forecast.score[0]}</b>
-        <i>–</i>
-        <b>{forecast.score[1]}</b>
-      </strong>,
-    ]);
+    // The goals and the exact score are the plan's half of the forecast (public-half.js).
+    if (forecast.score)
+      tiles.push(
+        [
+          td("match.preview.expectedGoals"),
+          pair(decimals(forecast.homeGoals), decimals(forecast.awayGoals)),
+        ],
+        [
+          td("match.preview.mostLikelyScore"),
+          <strong key="score">
+            <b>{forecast.score[0]}</b>
+            <i>–</i>
+            <b>{forecast.score[1]}</b>
+          </strong>,
+        ],
+      );
   }
   if (clubs.home && (clubs.home.matches || clubs.away.matches)) {
     const xg = (club) => clubMetric(club, "xgFor").value;
@@ -332,22 +334,26 @@ function ModelVerdictCard({ match, answer, reading, clubs, absents, onBench }) {
         </div>
       </div>
       <dl className={s.keyFigures} data-model-figures="">
-        <div>
-          <dt>{td("match.preview.mostLikelyScore")}</dt>
-          <dd>
-            {f.score[0]} – {f.score[1]}{" "}
-            {grid && isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
-              <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>{td("match.preview.projectedXgTitle")}</dt>
-          <dd>
-            <b className={k.homeText}>{decimals(f.homeGoals)}</b> –{" "}
-            <b className={k.awayText}>{decimals(f.awayGoals)}</b>
-          </dd>
-        </div>
+        {f.score && (
+          <>
+            <div>
+              <dt>{td("match.preview.mostLikelyScore")}</dt>
+              <dd>
+                {f.score[0]} – {f.score[1]}{" "}
+                {grid && isNumber(f.grid[f.score[0]]?.[f.score[1]]) && (
+                  <small>{probability(f.grid[f.score[0]][f.score[1]])}</small>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>{td("match.preview.projectedXgTitle")}</dt>
+              <dd>
+                <b className={k.homeText}>{decimals(f.homeGoals)}</b> –{" "}
+                <b className={k.awayText}>{decimals(f.awayGoals)}</b>
+              </dd>
+            </div>
+          </>
+        )}
         {grid && (
           <>
             <div>
@@ -1230,7 +1236,7 @@ function StakesCard({ match, table, xpos }) {
             {["home", "away"].map((side) => {
               const p = projected.get(match[side].id),
                 shares = places.get(match[side].id) || [];
-              if (!p || !shares.length) return null;
+              if (!p || (!shares.length && !p.place)) return null;
               const top = Math.max(...shares) || 1,
                 n = shares.length;
               return (
@@ -1248,42 +1254,57 @@ function StakesCard({ match, table, xpos }) {
                       })}
                     </span>
                   </header>
-                  <div
-                    className={s.placeBars}
-                    style={{ "--n": n }}
-                    role="img"
-                    aria-label={td("match.preview.projectedPlacesAria", {
-                      team: match[side].name,
-                    })}
-                  >
-                    {shares.map((v, i) => (
-                      <b
-                        key={i}
-                        data-zone={
-                          i < 4 ? "top" : i >= n - 3 ? "bottom" : undefined
-                        }
-                        style={{ height: `${Math.max(2, (100 * v) / top)}%` }}
-                        title={`${ord(i + 1)} : ${probability(v)}`}
-                      />
-                    ))}
-                  </div>
-                  <div className={s.placeAxis} style={{ "--n": n }}>
-                    <span style={{ gridColumn: 1 }}>{ord(1)}</span>
-                    <span style={{ gridColumn: 4 }}>{ord(4)}</span>
-                    <span style={{ gridColumn: n - 2 }}>{ord(n - 2)}</span>
-                    <span style={{ gridColumn: n }}>{ord(n)}</span>
-                  </div>
-                  <div className={s.placeKeys}>
-                    <span>
-                      {td("match.preview.top4")} <b>{probability(p.topFour)}</b>
-                    </span>
-                    {p.bottomThree !== null && (
+                  {!n && (
+                    <div className={s.placeKeys}>
                       <span>
-                        {td("match.preview.bottom3")}{" "}
-                        <b>{probability(p.bottomThree)}</b>
+                        {td("comp.proj.likeliestPlace")} <b>{ord(p.place)}</b>
                       </span>
-                    )}
-                  </div>
+                      <LockMark feature="finalPlaces" />
+                    </div>
+                  )}
+                  {n > 0 && (
+                    <div
+                      className={s.placeBars}
+                      style={{ "--n": n }}
+                      role="img"
+                      aria-label={td("match.preview.projectedPlacesAria", {
+                        team: match[side].name,
+                      })}
+                    >
+                      {shares.map((v, i) => (
+                        <b
+                          key={i}
+                          data-zone={
+                            i < 4 ? "top" : i >= n - 3 ? "bottom" : undefined
+                          }
+                          style={{ height: `${Math.max(2, (100 * v) / top)}%` }}
+                          title={`${ord(i + 1)} : ${probability(v)}`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {n > 0 && (
+                    <div className={s.placeAxis} style={{ "--n": n }}>
+                      <span style={{ gridColumn: 1 }}>{ord(1)}</span>
+                      <span style={{ gridColumn: 4 }}>{ord(4)}</span>
+                      <span style={{ gridColumn: n - 2 }}>{ord(n - 2)}</span>
+                      <span style={{ gridColumn: n }}>{ord(n)}</span>
+                    </div>
+                  )}
+                  {n > 0 && (
+                    <div className={s.placeKeys}>
+                      <span>
+                        {td("match.preview.top4")}{" "}
+                        <b>{probability(p.topFour)}</b>
+                      </span>
+                      {p.bottomThree !== null && (
+                        <span>
+                          {td("match.preview.bottom3")}{" "}
+                          <b>{probability(p.bottomThree)}</b>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1547,9 +1568,18 @@ export default function MatchPreview({ match }) {
               absents={absents}
               onBench={benched ? () => setView("bench") : undefined}
             />
-            {gridReading(reading.forecast.grid) && (
+            <PlanGate
+              feature="matchScores"
+              title={td("match.preview.exactScoreTab")}
+              says="exact"
+              parts={[
+                td("match.preview.projectedXgTitle"),
+                td("match.preview.over25"),
+                td("match.preview.bothScore"),
+              ]}
+            >
               <ForecastDistribution match={match} forecast={reading.forecast} />
-            )}
+            </PlanGate>
           </Pair>
         </div>
       )}
@@ -1586,7 +1616,14 @@ export default function MatchPreview({ match }) {
                   <Skeleton label={td("match.preview.loading")} lines={8} />
                 }
               >
-                <Bench key={match.id} match={match} live={live} />
+                <PlanGate
+                  feature="matchAnalysis"
+                  title={td("match.bench")}
+                  says="bench"
+                  lines={8}
+                >
+                  <Bench key={match.id} match={match} live={live} />
+                </PlanGate>
               </React.Suspense>
             </div>
           )}
@@ -1622,27 +1659,39 @@ export default function MatchPreview({ match }) {
               data-preview-section="style"
               hidden={current !== "style"}
             >
-              <OppositionCard
-                key={match.id}
-                home={clubs.home}
-                away={clubs.away}
-                season={clubs.value.season}
-                appearances={clubs.value.data.appearances}
-                available={playerRows.filter((row) => !row.absent)}
-              />
-              {insights?.matchup && (
-                <MatchupTactique match={match} matchup={insights.matchup} />
-              )}
-              <Pair>
-                <StyleAndFaceCard
-                  match={match}
-                  clubs={clubs}
-                  style={insights?.style}
+              <PlanGate
+                feature="matchStyle"
+                title={td("match.mx.teamStyle")}
+                says="preStyle"
+                art="network"
+                parts={[
+                  td("match.preview.matchupTitle"),
+                  td("opposition.title"),
+                  td("opposition.plan"),
+                ]}
+              >
+                <OppositionCard
+                  key={match.id}
+                  home={clubs.home}
+                  away={clubs.away}
+                  season={clubs.value.season}
+                  appearances={clubs.value.data.appearances}
+                  available={playerRows.filter((row) => !row.absent)}
                 />
-                {similar && (
-                  <SimilarSidesCard match={match} similarSides={similar} />
+                {insights?.matchup && (
+                  <MatchupTactique match={match} matchup={insights.matchup} />
                 )}
-              </Pair>
+                <Pair>
+                  <StyleAndFaceCard
+                    match={match}
+                    clubs={clubs}
+                    style={insights?.style}
+                  />
+                  {similar && (
+                    <SimilarSidesCard match={match} similarSides={similar} />
+                  )}
+                </Pair>
+              </PlanGate>
             </div>
           )}
           {current === "history" && (
@@ -1672,11 +1721,7 @@ export default function MatchPreview({ match }) {
         </>
       )}
 
-      {/* Preserve entered market odds when changing sections. */}
       <div className={s.section} hidden={!overview}>
-        <React.Suspense fallback={null}>
-          <ModelPanel match={match} answer={answer} />
-        </React.Suspense>
         <MatchOdds match={match} />
       </div>
     </div>

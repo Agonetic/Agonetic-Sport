@@ -34,7 +34,7 @@ async function statements(query, named) {
     if (/ AS season_id/.test(sql)) return [{ season_id: 2026, ids: [1, 2] }];
     return [{ generation: "7" }];
   };
-  const url = new URL(`https://api.test/api/read/players?season=2026/2027&${query}`);
+  const url = new URL(`https://api.test/api/read/players?depth=full&season=2026/2027&${query}`);
   await assert.rejects(createPlayerReadRoute(read, { clock: () => Date.parse("2026-12-25T10:00:00Z") })(new Request(url), url.pathname, url.searchParams), DONE, query);
   return asked;
 }

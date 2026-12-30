@@ -1391,6 +1391,8 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
     from .reconcile import (
         _can_delete_agg,
         _rebind_provider_ids,
+        _merge_entity_names,
+        _merge_team_history,
         _repoint_team_on_matches,
         purge_merged_team_agg,
     )
@@ -1633,19 +1635,7 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
             )
 
         _rebind_provider_ids(conn, "team", d_id, c_id)
-        for name, kind, source, start, end in conn.execute(
-            """SELECT name, kind, source, valid_from, valid_to FROM core.entity_names
-               WHERE entity_type = 'team' AND entity_id = %s ORDER BY normalized""", (d_id,)
-        ).fetchall():
-            conn.execute(
-                """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
-                   VALUES ('team', %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-                (c_id, name, team_name_key(name), kind, source, start, end),
-            )
-        conn.execute(
-            "DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s",
-            (d_id,),
-        )
+        _merge_entity_names(conn, "team", d_id, c_id)
 
         # 1c) Move dup's matches (all 25 per-match child tables) & non-match team tables to canon_id
         if dup_match_rows:
@@ -1656,56 +1646,7 @@ def _unhijack_locked(conn, canon_id, dup_id, canon_name, detached_name, calc_con
                     touched_editions.add(int(ed_id))
             _repoint_team_on_matches(conn, d_id, c_id, dup_by_season)
 
-        conn.execute(
-            """INSERT INTO core.team_seasons(team_id, competition_season_id)
-               SELECT %s, competition_season_id FROM core.team_seasons WHERE team_id = %s
-               ON CONFLICT DO NOTHING""",
-            (c_id, d_id),
-        )
-        conn.execute("DELETE FROM core.team_seasons WHERE team_id = %s", (d_id,))
-
-        conn.execute(
-            """DELETE FROM core.standings_official d
-               WHERE d.team_id = %s
-                 AND EXISTS (
-                   SELECT 1 FROM core.standings_official c
-                   WHERE c.competition_season_id = d.competition_season_id
-                     AND c.stage IS NOT DISTINCT FROM d.stage
-                     AND c.group_name IS NOT DISTINCT FROM d.group_name
-                     AND c.team_id = %s AND c.source = d.source
-                 )""",
-            (d_id, c_id),
-        )
-        conn.execute("UPDATE core.standings_official SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-
-        conn.execute("UPDATE core.league_player_seasons SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-        conn.execute("UPDATE core.player_market_values SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-        conn.execute("UPDATE core.player_transfers SET from_team_id = %s WHERE from_team_id = %s", (c_id, d_id))
-        conn.execute("UPDATE core.player_transfers SET to_team_id = %s WHERE to_team_id = %s", (c_id, d_id))
-
-        for tbl, key_cols in (
-            ("player_career_seasons", ("player_id", "season_label", "competition_name")),
-            ("player_contracts", ("player_id", "start_date")),
-            ("player_national_caps", ("player_id", "as_of")),
-            ("ranking_rows", ("edition_id",)),
-            ("team_coach_tenures", ("coach_id", "start_date")),
-        ):
-            cond = sql.SQL(" AND ").join(
-                sql.SQL("c.{col} = d.{col}").format(col=sql.Identifier(col))
-                for col in key_cols
-            )
-            conn.execute(
-                sql.SQL(
-                    """DELETE FROM core.{t} d
-                       WHERE d.team_id = %s
-                         AND EXISTS (SELECT 1 FROM core.{t} c WHERE c.team_id = %s AND {cond})"""
-                ).format(t=sql.Identifier(tbl), cond=cond),
-                (d_id, c_id),
-            )
-            conn.execute(
-                sql.SQL("UPDATE core.{t} SET team_id = %s WHERE team_id = %s").format(t=sql.Identifier(tbl)),
-                (c_id, d_id),
-            )
+        _merge_team_history(conn, d_id, c_id)
 
         # Mark dup merged_into = canon (flattening chains, never DELETE core.teams)
         conn.execute(
@@ -2937,6 +2878,7 @@ def rotate_team_key(
         _execute_match_merges,
         _find_played_fact_mids,
         _rebind_provider_ids,
+        _merge_team_history,
         _repoint_team_on_matches,
         filter_safe_rebuild_editions,
     )
@@ -3384,121 +3326,7 @@ def rotate_team_key(
                     _upsert_entity_name(conn, "team", c_id, nm, knd, valid_from=eff_vf, valid_to=eff_vt, source=src)
                 conn.execute("DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = %s", (d_id,))
 
-                # 1d) Move non-match team tables from dup_id -> canon_id with as_of comparison & payload coalescing
-                conn.execute(
-                    """INSERT INTO core.team_seasons(team_id, competition_season_id)
-                       SELECT %s, competition_season_id FROM core.team_seasons WHERE team_id = %s
-                       ON CONFLICT DO NOTHING""",
-                    (c_id, d_id),
-                )
-                conn.execute("DELETE FROM core.team_seasons WHERE team_id = %s", (d_id,))
-
-                # core.standings_official: compare as_of on collisions (keep newer; fail closed on equal as_of conflict!)
-                st_collisions = conn.execute(
-                    """SELECT d.id, c.id, d.as_of, c.as_of,
-                              (d.position, d.played, d.won, d.drawn, d.lost, d.goals_for, d.goals_against, d.points),
-                              (c.position, c.played, c.won, c.drawn, c.lost, c.goals_for, c.goals_against, c.points)
-                       FROM core.standings_official d
-                       JOIN core.standings_official c
-                         ON c.competition_season_id = d.competition_season_id
-                        AND c.stage IS NOT DISTINCT FROM d.stage
-                        AND c.group_name IS NOT DISTINCT FROM d.group_name
-                        AND c.source = d.source
-                        AND c.team_id = %s
-                       WHERE d.team_id = %s""",
-                    (c_id, d_id),
-                ).fetchall()
-                for d_sid_row, c_sid_row, d_asof, c_asof, d_pay, c_pay in st_collisions:
-                    if d_asof is not None and (c_asof is None or d_asof > c_asof):
-                        conn.execute("DELETE FROM core.standings_official WHERE id = %s", (c_sid_row,))
-                    elif c_asof is not None and (d_asof is None or c_asof > d_asof):
-                        conn.execute("DELETE FROM core.standings_official WHERE id = %s", (d_sid_row,))
-                    elif d_pay != c_pay:
-                        raise ValueError(
-                            f"CONFLICTING_STANDINGS_OFFICIAL_AT_SAME_AS_OF: dup row={d_sid_row} vs canon row={c_sid_row}"
-                        )
-                    else:
-                        conn.execute("DELETE FROM core.standings_official WHERE id = %s", (d_sid_row,))
-                conn.execute("UPDATE core.standings_official SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-                conn.execute("UPDATE core.league_player_seasons SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-                conn.execute("UPDATE core.player_market_values SET team_id = %s WHERE team_id = %s", (c_id, d_id))
-                conn.execute("UPDATE core.player_transfers SET from_team_id = %s WHERE from_team_id = %s", (c_id, d_id))
-                conn.execute("UPDATE core.player_transfers SET to_team_id = %s WHERE to_team_id = %s", (c_id, d_id))
-
-                # Transfer compatible ranking child rows (core.ranking_season_points & core.ranking_row_seasons)
-                # onto canon's (edition_id, row_no) BEFORE deleting colliding dup ranking_rows (ON DELETE CASCADE!).
-                if conn.execute("SELECT to_regclass('core.ranking_season_points') IS NOT NULL").fetchone()[0]:
-                    conn.execute(
-                        """INSERT INTO core.ranking_season_points(
-                             edition_id, row_no, season_year, points, association_points, teams_still_playing
-                           )
-                           SELECT c.edition_id, c.row_no, sp.season_year,
-                                  sp.points, sp.association_points, sp.teams_still_playing
-                           FROM core.ranking_rows d
-                           JOIN core.ranking_rows c
-                             ON c.edition_id = d.edition_id AND c.team_id = %s
-                           JOIN core.ranking_season_points sp
-                             ON sp.edition_id = d.edition_id AND sp.row_no = d.row_no
-                           WHERE d.team_id = %s
-                           ON CONFLICT (edition_id, row_no, season_year) DO UPDATE
-                           SET points = coalesce(core.ranking_season_points.points, EXCLUDED.points),
-                               association_points = coalesce(core.ranking_season_points.association_points, EXCLUDED.association_points),
-                               teams_still_playing = coalesce(core.ranking_season_points.teams_still_playing, EXCLUDED.teams_still_playing)""",
-                        (c_id, d_id),
-                    )
-                if conn.execute("SELECT to_regclass('core.ranking_row_seasons') IS NOT NULL").fetchone()[0]:
-                    conn.execute(
-                        """INSERT INTO core.ranking_row_seasons(edition_id, row_no, season_id, points)
-                           SELECT c.edition_id, c.row_no, rs.season_id, rs.points
-                           FROM core.ranking_rows d
-                           JOIN core.ranking_rows c
-                             ON c.edition_id = d.edition_id AND c.team_id = %s
-                           JOIN core.ranking_row_seasons rs
-                             ON rs.edition_id = d.edition_id AND rs.row_no = d.row_no
-                           WHERE d.team_id = %s
-                           ON CONFLICT (edition_id, row_no, season_id) DO UPDATE
-                           SET points = coalesce(core.ranking_row_seasons.points, EXCLUDED.points),
-                               updated_at = now()""",
-                        (c_id, d_id),
-                    )
-
-                # Coalesce compatible non-NULL columns from dup into canon before deleting duplicate non-match rows
-                for tbl, key_cols, coalesce_cols in (
-                    ("player_career_seasons", ("player_id", "season_label", "competition_name"), ("appearances", "goals")),
-                    ("player_contracts", ("player_id", "start_date"), ("end_date", "release_clause_eur", "agent")),
-                    ("player_national_caps", ("player_id", "as_of"), ("caps", "goals", "debut_date")),
-                    ("ranking_rows", ("edition_id",), ("position", "previous_position", "points")),
-                    ("team_coach_tenures", ("coach_id", "start_date"), ("end_date",)),
-                ):
-                    cond = sql.SQL(" AND ").join(
-                        sql.SQL("c.{col} = d.{col}").format(col=sql.Identifier(col)) for col in key_cols
-                    )
-                    if coalesce_cols:
-                        set_clauses = sql.SQL(", ").join(
-                            sql.SQL("{col} = coalesce(c.{col}, d.{col})").format(col=sql.Identifier(col))
-                            for col in coalesce_cols
-                        )
-                        conn.execute(
-                            sql.SQL(
-                                """UPDATE core.{t} c
-                                   SET {sets}, updated_at = now()
-                                   FROM core.{t} d
-                                   WHERE c.team_id = %s AND d.team_id = %s AND {cond}"""
-                            ).format(t=sql.Identifier(tbl), sets=set_clauses, cond=cond),
-                            (c_id, d_id),
-                        )
-                    conn.execute(
-                        sql.SQL(
-                            """DELETE FROM core.{t} d
-                               WHERE d.team_id = %s
-                                 AND EXISTS (SELECT 1 FROM core.{t} c WHERE c.team_id = %s AND {cond})"""
-                        ).format(t=sql.Identifier(tbl), cond=cond),
-                        (d_id, c_id),
-                    )
-                    conn.execute(
-                        sql.SQL("UPDATE core.{t} SET team_id = %s WHERE team_id = %s").format(t=sql.Identifier(tbl)),
-                        (c_id, d_id),
-                    )
+                _merge_team_history(conn, d_id, c_id)
 
                 # Mark dup merged_into = canon_id (flatten chains, never DELETE core.teams)
                 conn.execute(

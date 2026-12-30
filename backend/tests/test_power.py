@@ -314,6 +314,24 @@ class LeagueLevelTest(unittest.TestCase):
         # A women's league is apart: no level on this scale.
         self.assertNotIn(4, power.league_model(rows, leagues, countries=countries, apart={4})[0])
 
+    def test_league_levels_ignore_moves_without_a_measurable_spread(self):
+        from datetime import date
+
+        def stints(player, first, second, destination):
+            return [(2024, player, 1, 1800, first, date(2023, 8, 1), date(2024, 5, 1), "winger"),
+                    (2025, player, destination, 1800, second, date(2024, 8, 1), date(2025, 5, 1), "winger")]
+
+        leagues = {10: 1, 20: 2}
+        rows = stints(1, 16, 18, 1) + stints(2, 24, 22, 1)
+        for count in (1, 2):
+            rows.extend(stints(count + 2, 28, 20, 2))
+            pairs, variance, facts = power.move_evidence(rows)
+            self.assertEqual((facts["stayers"], facts["moves"], variance), (2, count, 0.0))
+            self.assertEqual(pairs[0][:3], (1, 2, count))
+            for fit in (power.league_model, power.every_level):
+                with self.subTest(count=count, fit=fit.__name__):
+                    self.assertEqual(fit([], leagues, moves=(pairs, variance)), fit([], leagues))
+
     def test_moves_between_leagues_with_the_regression_of_a_good_season_removed(self):
         from datetime import date
 

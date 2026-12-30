@@ -214,6 +214,25 @@ class LevelsTest(unittest.TestCase):
         out = level.levels({(1, CB, 1): cell(1250.0, creation), (3, CB, 1): cell(1250.0)}, {}, refs, {1: person(), 3: person()})
         self.assertAlmostEqual(out[1]["positions"][CB]["talents"][1], level.unified_engine.softcap(raw_high))
 
+    def test_a_position_held_only_last_year_still_has_a_breakdown_without_current_peers(self):
+        now = {(1, CB, 1): cell(1800.0), (2, CB, 1): cell(1800.0)}
+        previous = {(1, WG, 1): cell(450.0, [5.0] * NB)}
+        people = {1: person(), 2: person()}
+        for centres in (None, {CB: 0.0}, {CB: 0.0, WG: 1.5}):
+            with self.subTest(centres=centres):
+                refs = references()
+                if centres is not None:
+                    refs.update(centres={"men": centres}, keeper_scale={"men": 1.0})
+                out = level.levels(now, previous, refs, people)
+                self.assertEqual(set(out), set(people))
+                player = out[1]
+                self.assertAlmostEqual(player["level"], player["positions"][CB]["level"])
+                wing = player["positions"][WG]
+                self.assertEqual((wing["minutes"], wing["minutes_two_seasons"], wing["share"]), (0, 450, 0))
+                centre = (centres or {}).get(WG, 0.0)
+                offset = level.POSITION_OFFSETS["men"].get(WG, 0.0)
+                self.assertAlmostEqual(wing["level"], wing["value"] - centre + offset + player["starts"] + player["club"])
+
     def test_49l_a_second_position_is_acquired_at_450_minutes_over_two_seasons(self):
         refs = references()
         at = lambda minutes: cell(minutes, [x * minutes / 90 for x in [1.0] * NB])

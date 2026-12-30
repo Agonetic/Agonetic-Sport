@@ -225,6 +225,53 @@ class OptaFilesCase(unittest.TestCase):
 
 
 class LineupSides(OptaFilesCase):
+    def test_inverted_reports_of_different_phases_do_not_create_an_extra_fixture(self):
+        x = self.db.execute
+        rows = []
+        for i, flag in enumerate(("False", "True")):
+            days = 2 + i * 7
+            mid = self.match(f"seed{i}", score=(1, 2), home_team_id=self.team[A], away_team_id=self.team[H],
+                             home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=2,
+                             source="pitchapi", days=days)
+            x("DELETE FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", (mid,))
+            self.key("match", f"m_aaaaa{i}", mid, provider="pitchapi")
+            rows.append((f"remote{i}", TODAY - timedelta(days=days), H, A, (1, 1), (None, None), "Ligue_1",
+                         "Played", {"venue_neutral": flag}))
+        self.sync(fixtures=rows)
+        self.assertEqual(x("""SELECT home_score,away_score,home_score_90,away_score_90
+                              FROM core.matches WHERE competition_season_id=%s""", (self.ed,)).fetchall(),
+                         [(1, 2, 1, 1)] * 2)
+        self.assertEqual(x("""SELECT count(*) FROM ops.identity_review WHERE entity_type='match'
+                            AND provider='opta' AND reason='MATCH_LINK_CONFLICT'""").fetchone(), (2,))
+
+    def test_an_inverted_second_leg_does_not_replace_an_earlier_match_with_the_same_score(self):
+        x = self.db.execute
+        reports, fixtures = [], []
+        for i, (neutral, gap) in enumerate((("False", 1), ("True", 1), ("False", 7), ("True", 7))):
+            days = 2 + i * 27
+            earlier = self.match(f"first{i}", score=(2, 1), source="pitchapi", days=days + gap)
+            later = self.match(f"second{i}", score=(1, 2), home_team_id=self.team[A],
+                               away_team_id=self.team[H], source="pitchapi", days=days)
+            for rank, mid in enumerate((earlier, later)):
+                x("DELETE FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", (mid,))
+                self.key("match", f"m_leg0{rank}{i}", mid, provider="pitchapi")
+            day = TODAY - timedelta(days=days)
+            reports.append((f"remote{i}", day, H, A, (2, 1), (None, None), "Ligue_1",
+                            "Played", {"venue_neutral": neutral}))
+            fixtures.append((earlier, later, day, neutral, gap))
+        for _ in range(2):
+            self.sync(fixtures=reports)
+            for i, (earlier, later, day, neutral, gap) in enumerate(fixtures):
+                with self.subTest(neutral=neutral, gap=gap):
+                    linked = x("""SELECT entity_id FROM core.provider_ids WHERE provider='opta' AND entity_type='match'
+                                  AND provider_key=%s AND is_current""", (f"remote{i}",)).fetchall()
+                    self.assertEqual(linked, [(later,)] if neutral == "True" else [])
+                    self.assertEqual(x("""SELECT match_date,home_score,away_score FROM core.matches
+                                          WHERE id=ANY(%s) ORDER BY match_date""", ([earlier, later],)).fetchall(),
+                                     [(day - timedelta(days=gap), 2, 1), (day, 1, 2)])
+            self.assertEqual(x("SELECT count(*) FROM core.matches WHERE competition_season_id=%s",
+                               (self.ed,)).fetchone(), (8,))
+
     def test_a_merged_club_keeps_the_lineup_on_the_club_named_by_the_match(self):
         x = self.db.execute
         mid = self.match("merged")

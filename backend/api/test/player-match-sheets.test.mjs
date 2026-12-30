@@ -139,7 +139,12 @@ test("the roster may already belong to the kept club while the fixture keeps its
     await db.query("UPDATE core.lineups SET side='away' WHERE season_id=2025 AND match_id=1 AND team_id=4");
     assert.deepEqual((await ask(one)).body, expected);
     assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+    // A previous import left an empty header under the fixture's original identifier.
+    await db.query("INSERT INTO core.lineups(season_id, match_id, team_id, side) VALUES(2025,1,1,'home')");
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
   } finally {
+    await db.query("DELETE FROM core.lineups WHERE season_id=2025 AND match_id=1 AND team_id=1 AND formation IS NULL");
     await move(4, 1);
     await db.query("UPDATE core.lineups SET side='home' WHERE season_id=2025 AND match_id=1 AND team_id=1");
     await db.query("UPDATE core.teams SET merged_into=NULL WHERE id=1");

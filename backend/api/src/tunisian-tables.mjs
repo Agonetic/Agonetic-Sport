@@ -13,6 +13,9 @@ const formats = {
 
 export const tunisianFormat = (league, season) => league === "l_v0000332" && formats[String(season).slice(0, 4)];
 
+// A new provider key changes the public id. Old snapshots contain only the original Vega id.
+const isClub = (side, id) => side.internalId == null ? side.id === "t_v" + String(id).padStart(7, "0") : side.internalId === id;
+
 const inside = (games, clubs) => games.filter((m) => clubs.has(m.home.id) && clubs.has(m.away.id));
 const byId = (games) => new Map(ranked(games, clubsOf(games)).map((row) => [row.id, row]));
 
@@ -64,8 +67,7 @@ export function tunisianTables(format, matches, ids) {
 
   // The matches have no group letters. Monastir was in B in each of these
   // three editions only. Verify both whole home-and-away schedules.
-  const monastir = "t_v0013446";
-  const b = clubsOf(first.filter((m) => m.home.id === monastir || m.away.id === monastir));
+  const b = clubsOf(first.filter((m) => isClub(m.home, 13446) || isClub(m.away, 13446)));
   const a = new Set([...clubs.keys()].filter((id) => !b.has(id)));
   const pools = [inside(first, a), inside(first, b)];
   if (b.size !== size || pools.some((games) => games.length !== size * (size - 1) || !roundRobin(games, 2, size))) return null;
@@ -77,7 +79,7 @@ export function tunisianTables(format, matches, ids) {
   // used the home victory. Restore only those points for the draw and bonuses.
   const seeds = [...groups];
   const award = format === formats[2021] && pools[1].find((m) =>
-    m.day === "2022-04-13" && m.home.id === "t_v0017245" && m.away.id === "t_v0016450" &&
+    m.day === "2022-04-13" && isClub(m.home, 17245) && isClub(m.away, 16450) &&
     m.status === "awarded" && m.home.score === 0 && m.away.score === 2);
   if (award) {
     seeds[1] = standings(pools[1], 1, new Map([[award.home.id, 3], [award.away.id, -3]]));

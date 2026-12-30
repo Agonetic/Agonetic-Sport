@@ -205,6 +205,34 @@ test("standings: Tunisia's groups, qualification bonuses, decisions and ties", {
       assert.equal((await db.query("SELECT api.public_id('match',797110) AS id")).rows[0].id, "m_tncase");
       await checkSeason(2021, 154, 11);
     });
+    // Keep every public field and change only the affected public ids. The three
+    // clubs identify group B and the two sides of the appealed fixture.
+    const original = new Map();
+    for (const year of [2021, 2022, 2023]) {
+      const body = await standings(year);
+      for (const table of body.tables) for (const row of table.rows)
+        assert.deepEqual(Object.keys(row).sort(), ["difference", "draws", "goalsAgainst", "goalsFor", "id", "imageUrl", "losses", "name", "played", "points", "position", "uefaId", "wins"]);
+      original.set(year, body);
+    }
+    const aliases = { USM: "t_mona01", CA: "t_afri01", CSCH: "t_cheb01" };
+    for (const names of [["USM"], ["CA"], ["CSCH"], Object.keys(aliases)]) {
+      await t.test(`public team id changes preserve the phases and the TAS decision: ${names.join(", ")}`, async () => {
+        try {
+          for (const name of names)
+            await db.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('team','pitchapi',$1,$2)", [aliases[name], clubs[name]]);
+          for (const [year, previous] of original) {
+            const expected = structuredClone(previous);
+            for (const table of expected.tables) for (const row of table.rows)
+              if (names.includes(row.name)) row.id = aliases[row.name];
+            const current = await standings(year);
+            assert.equal(current.format, "split", String(year));
+            assert.deepEqual(current, expected);
+          }
+        } finally {
+          await db.query("DELETE FROM core.provider_ids WHERE entity_type='team' AND provider='pitchapi' AND provider_key=ANY($1)", [names.map((name) => aliases[name])]);
+        }
+      });
+    }
     await t.test("2021/22: the on-field result and the original qualification places", async () => {
       await db.query("UPDATE core.matches SET status='finished',home_score=1,away_score=0 WHERE id=797110 AND season_id=2021");
       await checkSeason(2021, 154, 11, originalB);

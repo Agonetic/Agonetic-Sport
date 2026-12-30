@@ -72,9 +72,9 @@
  * GET /api/rankings/award/player?season=&player= — one player's race: his parts and their z, his
  * card points and covered minutes, his rank or the reason he is out of the race, and his honours.
  */
-import { KEPT_PLAN } from "../db.mjs";
 import { reject, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { SETTLING_TTL } from "./matches.mjs";
 import { rates as inplayRates, regulationMinute, scoreGrid, timeline as inplayTimeline } from "../../../../dashboard/shared/inplay.js";
 import { ownRate, replace as replacePlayer } from "../lineup.mjs";

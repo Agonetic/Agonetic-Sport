@@ -84,9 +84,9 @@
  * profiles are served (legacy: none was kept).
  */
 import { createHash } from "node:crypto";
-import { KEPT_PLAN } from "../db.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { flags } from "../match-actions.mjs";
 import { ROLE_LABEL } from "./rankings.mjs";
 

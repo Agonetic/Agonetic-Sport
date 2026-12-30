@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import pg from "pg";
 import { context, skip } from "./context.mjs";
-import { createReader, KEPT_PLAN } from "../src/db.mjs";
+import { createReader } from "../src/db.mjs";
+import { KEPT_PLAN } from "../src/publication.mjs";
 import { createHandler } from "../src/handler.mjs";
 
 /** A pool of new connections, each answering what it is sent with `answer(statement)`: rows, or an Error of the base. */

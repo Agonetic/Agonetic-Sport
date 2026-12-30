@@ -21,10 +21,9 @@
  */
 import { editionArtworkFields } from "../edition-artwork.mjs";
 import { createHash } from "node:crypto";
-import { KEPT_PLAN } from "../db.mjs";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { outcomeColumn } from "../match-record.mjs";
-import { currentGeneration, foldSql, generationParam, likeText, versionGate, versionParam } from "../publication.mjs";
+import { currentGeneration, foldSql, generationParam, KEPT_PLAN, likeText, versionGate, versionParam } from "../publication.mjs";
 
 const MATCH = /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,

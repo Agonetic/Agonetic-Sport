@@ -244,6 +244,3 @@ export const PLANNER_SETTINGS = {
   noKeptLists: "enable_material = off",
   keptPlan: "plan_cache_mode = force_generic_plan",
 };
-
-/** The options of a statement whose plan its connection keeps (PLANNER_SETTINGS.keptPlan). */
-export const KEPT_PLAN = Object.freeze({ plan: Object.freeze(["keptPlan"]) });

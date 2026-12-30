@@ -24,9 +24,10 @@
  * computed is null; a match not `not_started`, or with no side computed, is a 404.
  */
 import { createHash } from "node:crypto";
-import { float, KEPT_PLAN } from "../db.mjs";
+import { float } from "../db.mjs";
 import { matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { createDataVersions } from "../data-versions.mjs";
+import { KEPT_PLAN } from "../publication.mjs";
 import { finishedMatchTtl, SETTLING_TTL, settling } from "./matches.mjs";
 import { serveMatchPreview } from "./match-preview.mjs";
 import { fullDepth } from "./rankings.mjs";

@@ -16,6 +16,7 @@ function pair(value) {
   const result = value.map(scoreNumber);
   return result.every((number) => number !== null) ? result : null;
 }
+const shootoutNote = ([home, away]) => `tirs au but ${home} – ${away}`;
 function identity(date, home, away) {
   return [date, normalizeText(home), normalizeText(away)].join("|");
 }
@@ -256,6 +257,7 @@ export function normalizeSupplementalCup(results, fixtures) {
       away = String(row.away || "").trim();
     const score = [scoreNumber(row.ft_home), scoreNumber(row.ft_away)];
     if (!home || !away || score.some((number) => number === null)) continue;
+    const penalties = row.status === "awarded" ? null : pair(row.penalties);
     const day = validDay(row.date) ? row.date : "";
     keys.add(identity(day, home, away));
     const roundName = String(
@@ -268,6 +270,11 @@ export function normalizeSupplementalCup(results, fixtures) {
       home,
       away,
       score,
+      ...(penalties &&
+        penalties[0] !== penalties[1] && {
+          penalties,
+          notes: [shootoutNote(penalties)],
+        }),
       roundName,
       round: readableRound(roundName),
       status: "finished",
@@ -342,8 +349,7 @@ export function normalizeOpenCup(matches) {
     const score = canceled ? null : extra || regulation;
     const notes = [];
     if (extra) notes.push("après prolongation");
-    if (penalties)
-      notes.push("tirs au but " + penalties[0] + " – " + penalties[1]);
+    if (penalties) notes.push(shootoutNote(penalties));
     const forecast = score ? null : matchForecast(match.forecast);
     return [
       {

@@ -79,12 +79,15 @@ const RESULT_SQL = "(t.status='finished' OR (t.status='awarded' AND t.home_score
 export function tableRow(r, f) {
   const row = { gw: text(r.gw), away: r.away, date: r.date ?? "", home: r.home, time: "" };
   if (!isResult(r)) return { ...row, ...(f && { forecast: forecastOf(f) }), ...ownSides(r), ...collectedId(r) };
+  // A return leg can be won on the pitch and still need kicks to settle the aggregate.
+  const penalties = r.status === "finished" && pair(r.home_penalty_score, r.away_penalty_score);
   const sides = {};
   for (const side of ["home", "away"])
     for (const k of ["shots", "target", "fouls", "corners", "yellow", "red", "corners_1h", "corners_2h"]) sides[`${side}_${k}`] = text(r[`${side}_${k}`]);
   return {
     ...row, source: "", ft_away: text(r.away_score), ft_home: text(r.home_score), ht_away: text(r.away_score_ht), ht_home: text(r.home_score_ht),
     ft_result: outcome(r.home_score, r.away_score), ht_result: outcome(r.home_score_ht, r.away_score_ht), goal_minutes: "", ...sides, ...ownSides(r), ...collectedId(r),
+    ...(penalties && penalties[0] !== penalties[1] && penalties.every((n) => Number.isInteger(n) && n >= 0) && { penalties }),
     ...(r.status === "awarded" && { status: "awarded" }),
   };
 }

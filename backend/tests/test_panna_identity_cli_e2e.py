@@ -714,6 +714,15 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         self.assertEqual(pl_q, (True, "wrong_club_anchor"))
         self.assertEqual(rl_q, ("quarantined", "wrong_club_anchor"))
 
+    def test_bulk_review_preview_never_connects_or_resolves(self):
+        with patch("vega.panna.__main__.psycopg.connect") as connect, \
+                patch("vega.panna.__main__.resolve_pending_team_reviews", return_value={}) as resolve:
+            rc, _, err = self._run_cli(["--mode", "resolve-reviews", "--dry-run"])
+            connect.assert_not_called()
+            resolve.assert_not_called()
+            self.assertNotEqual(rc, 0)
+            self.assertIn("--dry-run", err)
+
     def test_pn106_rule_based_resolve_pending_team_reviews_without_hardcoded_keys(self):
         self._reset()
         from vega.panna.reconcile import resolve_pending_team_reviews

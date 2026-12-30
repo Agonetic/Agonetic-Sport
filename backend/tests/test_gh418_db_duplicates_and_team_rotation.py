@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -105,6 +106,18 @@ class GH418ContractUnitTest(unittest.TestCase):
         c_ht_only = (106, 2026, 50, date(2026, 11, 22), 813, 900, None, None, "postponed", 10, None, 2, 0, None, None, None, None, None, None, None, None, "pitchapi")
         with self.assertRaises(ValueError):
             choose_rotation_overlap_keeper(c_ht_only, d_fin, played_fact_mids={200}, promote_dup_key=True)
+
+    def test_two_sources_cannot_share_even_one_provider(self):
+        from vega.panna.identity_cli import choose_two_sources_keeper
+
+        first = (1,) + (None,) * 19
+        second = (2,) + (None,) * 19
+        both = {1: {"pitchapi", "opta"}, 2: {"opta"}}
+        for a, b in ((first, second), (second, first)):
+            with self.assertRaisesRegex(ValueError, "ONE_SOURCE_GAVE_BOTH_ROWS"):
+                choose_two_sources_keeper(a, b, both)
+        for sources in ({1: {"pitchapi"}, 2: {"opta"}}, {1: {"opta"}}):
+            self.assertEqual(choose_two_sources_keeper(first, second, sources)[:2], (second, first))
 
     def test_an_empty_pair_list_touches_no_base(self):
         from vega.panna.identity_cli import _preflight_match_merge_pairs
@@ -344,6 +357,36 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.assertEqual(x("""SELECT o.match_id, o.home FROM core.market_odds o JOIN core.matches m ON m.id = o.match_id
                               ORDER BY o.match_id""").fetchall(), [(canon, 2.5), (canon_2, 1.5)])
 
+    def test_rotation_rechecks_team_identity_after_concurrent_update(self):
+        from vega.panna import reconcile
+        from vega.panna.identity_cli import rotate_team_key
+
+        self.db.execute("INSERT INTO core.countries(code) VALUES ('ITA'), ('TUR') ON CONFLICT DO NOTHING")
+        canon, dup = [r[0] for r in self.db.execute(
+            "INSERT INTO core.teams(name, country_code) VALUES ('First', NULL), ('Second', 'ITA') RETURNING id"
+        )]
+        self.db.execute(
+            """INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+               VALUES ('team', 'pitchapi', 'first', %s, true), ('team', 'pitchapi', 'second', %s, true)""",
+            (canon, dup),
+        )
+        drain = reconcile._drain_fixture_agg_pending
+
+        def fill_country(*args):
+            with psycopg.connect(DSN) as collector:
+                collector.execute("UPDATE core.teams SET country_code = 'TUR' WHERE id = %s", (canon,))
+            return drain(*args)
+
+        with patch.object(reconcile, "_drain_fixture_agg_pending", side_effect=fill_country):
+            with self.assertRaisesRegex(ValueError, "Concurrent team"):
+                rotate_team_key(self.db, canon_id=canon, dup_id=dup)
+        self.assertEqual(self.db.execute(
+            "SELECT country_code, merged_into FROM core.teams WHERE id = ANY(%s) ORDER BY id", ([canon, dup],)
+        ).fetchall(), [("TUR", None), ("ITA", None)])
+        self.assertEqual(self.db.execute(
+            "SELECT entity_id FROM core.provider_ids WHERE provider_key = 'second' AND is_current"
+        ).fetchone(), (dup,))
+
     def test_pn110_rotate_team_key_e2e_vicenza_pattern_and_role_separation(self):
         from vega.panna.identity_cli import rotate_team_key
 
@@ -377,8 +420,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
         self.db.execute(
             """INSERT INTO ops.identity_review(
                  entity_type, provider, provider_key, provider_name, candidate_entity_ids, reason, status
-               ) VALUES ('team', 'pitchapi', 't_0oRsTk', 'Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending')""",
-            (sorted([t_canon, t_dup]),),
+               ) VALUES ('team', 'pitchapi', 't_0oRsTk', 'Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending'),
+                        ('team', 'pitchapi', 't_3ve04n', 'LR Vicenza', %s, 'SAME_PROVIDER_TEAM_SPLIT', 'pending')""",
+            ([t_dup, t_canon], [t_canon, t_opp1]),
         )
 
         # Round 1 (played ONLY on canon)
@@ -553,6 +597,9 @@ class GH418PostgresE2ETest(unittest.TestCase):
             ).fetchone(),
             ("linked", t_canon),
         )
+        self.assertEqual(self.db.execute(
+            "SELECT status::text, resolved_entity_id FROM ops.identity_review WHERE provider_key='t_3ve04n'"
+        ).fetchone(), ("pending", None))
         # Redirects created for both retired ghost matches!
         self.assertEqual(
             self.db.execute("SELECT match_id FROM core.match_redirects WHERE old_match_id=%s", (m_r12_ghost,)).fetchone()[0],

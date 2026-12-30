@@ -122,7 +122,7 @@ function useClock(active, wakeAt, entries) {
   }));
   const fromServer = useRef(serverTime != null);
   const lastTick = useRef(now);
-  const hiddenTime = useRef(null);
+  const sampledTime = useRef(null);
   useEffect(() => {
     if (!fromServer.current) return;
     fromServer.current = false;
@@ -133,18 +133,20 @@ function useClock(active, wakeAt, entries) {
   // latest sample without making every hidden tick draw the calendar.
   const subscribe = useCallback(
     (notify) => {
-      const update = () => {
+      const update = (event) => {
         const previous = lastTick.current;
         const next = Date.now();
         lastTick.current = next;
-        if (active && document.visibilityState === "hidden") {
-          hiddenTime.current = next;
-          if (clockBoundary(entries.current, previous, next)) notify();
+        const hidden = document.visibilityState === "hidden";
+        // Publish the current minute before the first frame back, even if the
+        // browser suspended every interval. Ordinary visible ticks can wait.
+        if (active && (hidden || event?.type === "visibilitychange")) {
+          sampledTime.current = next;
+          if (!hidden || clockBoundary(entries.current, previous, next))
+            notify();
           return;
         }
-        // Use normal React scheduling on return. A fresh snapshot also exits
-        // hidden mode if the system clock went back to the same visible time.
-        hiddenTime.current = null;
+        sampledTime.current = null;
         setTime({ now: next });
       };
       const timer = active ? window.setInterval(update, 30_000) : null;
@@ -165,7 +167,7 @@ function useClock(active, wakeAt, entries) {
   );
   const sampled = useSyncExternalStore(
     subscribe,
-    () => hiddenTime.current,
+    () => sampledTime.current,
     () => null,
   );
   return sampled ?? now;

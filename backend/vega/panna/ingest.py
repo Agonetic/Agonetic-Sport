@@ -18,7 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from .. import joined_details
+from .. import joined_details, stat_observations
 from ..sources import normalize
 from .catalog import (
     OPTA_GK_ZERO_COLS,
@@ -324,7 +324,7 @@ def _opta_player_map(conn) -> dict[str, int]:
     return out
 
 
-def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: tuple[str, ...]) -> set[tuple[int, int]]:
+def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: tuple[str, ...], *, observations=None) -> set[tuple[int, int]]:
     """The families of these (match, season) come from Opta. Returns the (season, match) this was news for: their coverage
     or their provider moved, which the site shows and counts (agg.editions) even where every row was already the same."""
     changed: set[tuple[int, int]] = set()
@@ -352,6 +352,7 @@ def _mark_family_opta(conn, match_season_pairs: set[tuple[int, int]], families: 
                RETURNING match_id""",
             (fam, mids),
         ).fetchall())
+        changed |= stat_observations.supplement(conn, season_of, fam, observations)
         # A late file can fill the gap after the very last scheduled retry.
         # The planner sees only rows with a due date, so close these here.
         conn.execute("DELETE FROM ops.missing_match_data WHERE match_id=ANY(%s) AND family=%s", (mids, fam))
@@ -646,7 +647,13 @@ def load_fixtures(
         for ek in ed_keys[start : start + ed_chunk_size]:
             chunk_fixtures.extend(by_edition[ek])
         with conn.transaction():
-            _, chunk_stats = reconcile_matches(conn, chunk_fixtures, comp_map, team_map, season_cache)
+            linked, chunk_stats = reconcile_matches(conn, chunk_fixtures, comp_map, team_map, season_cache)
+            stat_observations.record_opta(conn, "summary", (
+                (linked[fx["match_id"]][0], tuple(fx[k] for k in (
+                    "season_id", "competition", "match_date", "match_status", "home_team_id", "away_team_id",
+                    "home_score", "away_score", "home_score_ht", "away_score_ht", "venue_id", "referee_id", "attendance")))
+                for fx in chunk_fixtures if fx["match_id"] in linked
+            ))
         for k in match_stats:
             match_stats[k] += chunk_stats.get(k, 0)
 
@@ -1137,6 +1144,7 @@ def load_lineups(
                 det_rows.append((*base_det, r["player_id"]) if has_opta_player_key else base_det)
             if not lp_rows:
                 return 0, attempt_coaches
+            stat_observations.record_opta(conn, "lineups", ((r[1], r) for r in (*lineups_rows.values(), *lp_rows)))
             changed = _mark_family_opta(conn, touched, ("lineups",))
             _copy_upsert(
                 conn, "lineups",
@@ -1479,7 +1487,9 @@ def load_events(
                     if seq > 32767:
                         break
                     rows.append((sid, vmid, seq, vtid, ev_type, minute, period, pid, rel, is_og, is_pen))
+            rows = joined_details.preserve_played_lists(conn, "events", rows, touched)
             if rows:
+                stat_observations.record_opta(conn, "events", ((r[1], r) for r in rows))
                 marked = _mark_family_opta(conn, touched, ("events",))
                 count, changed = _replace_matches(
                     conn, "match_events",
@@ -2008,8 +2018,10 @@ def load_shot_events(
                     if shot_no > 32767:
                         break
                     rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18]))
+            rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
+            stat_observations.record_opta(conn, "shots", ((r[1], r) for r in rows))
             marked = _mark_family_opta(conn, touched, ("shots",))
             cnt, changed = _replace_matches(
                 conn, "shots",
@@ -3184,9 +3196,9 @@ def load_player_stats(
             if adv_rows:
                 _copy_upsert(conn, "player_match_advanced", adv_target_cols, adv_rows, ["season_id", "match_id", "player_id"],
                              coalesce_update=True, returning_col=("season_id", "match_id"), changed_out=changed)
-            changed |= _mark_family_opta(conn, pms_touched, ("player_stats",))
+            changed |= _mark_family_opta(conn, pms_touched, ("player_stats",), observations=(pms_target_cols, pms_rows))
             if adv_touched:
-                changed |= _mark_family_opta(conn, adv_touched, ("advanced_players",))
+                changed |= _mark_family_opta(conn, adv_touched, ("advanced_players",), observations=(adv_target_cols, adv_rows))
             # PN-91 (P1 #6): Synchronize opta_lineup_details.minutes_played STRICTLY from rows in THIS Opta batch
             # that affirmatively had minsPlayed > 0 (NEVER joining unrelated teammates' pre-existing phantom PMS rows!)
             if pms_pos_mins:
@@ -3296,7 +3308,7 @@ def load_player_stats(
                                 [fm for _, fm in live_formations],
                             ),
                         ).fetchall())
-                    changed |= _mark_family_opta(conn, touched_teams, ("team_stats",))
+                    changed |= _mark_family_opta(conn, touched_teams, ("team_stats",), observations=(tms_cols, tms_rows))
                     _publish_matches_tx(conn, changed)
 
             _run_tx_with_retry(conn, _write_tms_chunk, label=f"load_player_stats_tms:{chunk_start}")
@@ -3822,6 +3834,7 @@ def load_match_actions(
     recent_days: int | None = None,
     sync_started_at=None,
     halves=None,
+    selected=None,
 ) -> tuple[int, int]:
     """`halves`, a defaultdict of RawHalves, receives the periods of the matches loaded (halves.settle_opta_halves).
 
@@ -3829,10 +3842,13 @@ def load_match_actions(
     core.match_actions) and its caches. A match may be cut between two batches: from the first batch that differs, its
     stored actions are replaced; those after the file's last one go at the end."""
     match_map = _opta_effective_match_map(conn)
+    if selected is not None:
+        match_map = {k: match_map[k] for k in selected if k in match_map}
     candidate_settled = _settled_historical_matches(conn, recent_days, sync_started_at=sync_started_at)
     checked_present: dict[int, bool] = {}
     team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    from .action_publications import allowed_players
+    player_map = allowed_players(conn) if selected is not None else _opta_player_map(conn)
     pf = pq.ParquetFile(path)
     total_rows = 0
     written = 0

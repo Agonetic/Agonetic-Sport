@@ -25,17 +25,19 @@ def _key(table, row):
 
 
 def previous(conn, table, pairs):
-    """Read only redirected matches that both feeds still name, by season."""
+    """Joined matches, including later links with a verified weekly observation."""
     if table not in _FIELDS or not pairs:
         return {}
     joined = {mid for mid, in conn.execute(
-        """SELECT DISTINCT r.match_id FROM core.match_redirects r
-           WHERE r.match_id=ANY(%s)
-             AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
-                         AND p.entity_id=r.match_id AND p.provider='opta' AND p.is_current)
-             AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match'
-                         AND p.entity_id=r.match_id AND p.provider='pitchapi' AND p.is_current)""",
-        (sorted({mid for _, mid in pairs}),)).fetchall()}
+        """SELECT DISTINCT p.entity_id FROM core.provider_ids p
+           WHERE p.entity_type='match' AND p.provider='opta' AND p.is_current AND p.entity_id=ANY(%s)
+             AND EXISTS (SELECT 1 FROM core.provider_ids k WHERE k.entity_type='match'
+                         AND k.entity_id=p.entity_id AND k.provider='pitchapi' AND k.is_current
+                         AND (EXISTS (SELECT 1 FROM core.match_redirects r WHERE r.match_id=p.entity_id)
+                              OR EXISTS (SELECT 1 FROM ops.match_observations o WHERE o.match_id=p.entity_id
+                                  AND o.provider='pitchapi' AND o.provider_key=k.provider_key
+                                  AND o.family=%s AND o.good_at IS NOT NULL)))""",
+        (sorted({mid for _, mid in pairs}), "shots" if table=="shots" else "events")).fetchall()}
     by_season = defaultdict(list)
     for sid, mid in pairs:
         if mid in joined:
@@ -86,3 +88,141 @@ def supplement(conn, table, columns, rows):
     fields = [*columns, *extra]
     empty = (None,) * len(extra)
     return fields, [tuple(enriched[i].get(c) for c in fields) if i in enriched else row + empty for i, row in enumerate(rows)]
+
+
+def fill_verified(store, mid, sid, family, batch, clubs):
+    """Fill holes in the same list only, under the parent lock.
+
+    The providers' row numbers and shot ids have different meanings. Check
+    cardinality and both directions before importing a detail. No new event,
+    shot or player can be created through this path.
+    """
+    from .store import StoreError
+
+    if family == "lineups":
+        table, number = "lineup_players", "player_id"
+        fields = ("pitch_x", "pitch_y", "shirt_number", "position_id")
+        if any(side.invalid for side in batch.lineup_evidence.values()):
+            return False, 1
+
+        def identity(row):
+            return row.get("team_id"), row.get("player_id"), row.get("is_starter")
+    else:
+        table, number = ("shots", "shot_no") if family == "shots" else ("match_events", "seq")
+        fields = _FIELDS[table]
+
+        def identity(row):
+            return _key(table, row)[1:]
+
+    incoming = batch.rows.get("core." + table, [])
+    db = store.conn
+    cur = db.execute(
+        sql.SQL("SELECT * FROM core.{} WHERE season_id=%s AND match_id=%s FOR UPDATE").format(sql.Identifier(table)),
+        (sid, mid),
+    )
+    names = [col.name for col in cur.description]
+    before = [dict(zip(names, row)) for row in cur]
+    if not incoming or len(before) != len(incoming):
+        return False, 1
+    try:
+        # Never create a key, or guess a player's identity from a name.
+        source = [store._row(r) for r in incoming]
+    except StoreError:
+        return False, 1
+    published = {identity(r): r for r in before}
+    if (
+        len(published) != len(before)
+        or set(map(identity, source)) != published.keys()
+        or any(None in key or key[0] not in clubs for key in published)
+    ):
+        return False, 1
+    changes = []
+    for row in source:
+        target = published[identity(row)]
+        if any(
+            target.get(c) is not None and row.get(c) is not None and target[c] != row[c]
+            for c in ("is_own_goal", "is_penalty", "related_player_id", "period", "minute_added")
+        ):
+            return False, 1
+        patch = {
+            name: row[name] for name in fields if name in names and row.get(name) is not None and target[name] is None
+        }
+        limits = {"x": 105, "blocked_x": 105, "y": 68, "blocked_y": 68, "pitch_x": 1, "pitch_y": 1}
+        if any(not 0 <= value <= limits[key] for key, value in patch.items() if key in limits):
+            return False, 1
+        if any(not 0 <= value <= 1 for key, value in patch.items() if key in {"xg", "xgot"}):
+            return False, 1
+        if patch:
+            changes.append((target[number], patch))
+    for locator, patch in changes:
+        setters = sql.SQL(",").join(sql.SQL("{}=%s").format(sql.Identifier(col)) for col in patch)
+        db.execute(
+            sql.SQL("UPDATE core.{} SET {},updated_at=now() WHERE season_id=%s AND match_id=%s AND {}=%s").format(
+                sql.Identifier(table), setters, sql.Identifier(number)
+            ),
+            (*patch.values(), sid, mid, locator),
+        )
+    return bool(changes), 0
+
+
+def preserve_played_lists(conn, family, rows, touched):
+    """Check a new Opta file before transferring a published list's ownership.
+
+    Both loaders hold the match lock here. Never infer the final result
+    from a shoot-out or a partial list. The scoring team for own goals in
+    the shot feed can still be awaiting independent event evidence.
+    """
+    if not rows:
+        return rows
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row[0]].append(row)
+    events = family == "events"
+    table = "match_events" if events else "shots"
+    period, kind, own = (6, 4, 9) if events else (5, 15, 19)
+    held = set()
+    for sid, entries in grouped.items():
+        by_match = defaultdict(list)
+        for row in entries:
+            by_match[row[1]].append(row)
+        shared = conn.execute(
+            sql.SQL("""
+            SELECT m.id, m.home_team_id, m.away_team_id, m.home_score, m.away_score, old.n
+            FROM core.matches m
+            JOIN core.provider_ids p ON p.entity_type='match' AND p.provider='pitchapi'
+                AND p.entity_id=m.id AND p.is_current
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS n FROM core.{} a WHERE a.season_id=%s AND a.match_id=m.id
+            ) old
+            WHERE m.id=ANY(%s) AND m.season_id=%s AND m.status='finished' AND old.n>0
+        """).format(sql.Identifier(table)),
+            (sid, sorted(by_match), sid),
+        )
+        for mid, home, away, hs, aws, previous_count in shared:
+            incoming = by_match[mid]
+            if len(incoming) < previous_count or any(r[3] not in (home, away) for r in incoming):
+                held.add(mid)
+                continue
+            if hs is None or aws is None:
+                continue
+            goals = [r for r in incoming if r[kind] == "goal" and r[period] != "penalties"]
+            tally = Counter(r[3] for r in goals)
+            if len(goals) != hs + aws or (
+                (events or not any(r[own] for r in goals)) and (tally[home], tally[away]) != (hs, aws)
+            ):
+                held.add(mid)
+    if not held:
+        return rows
+    # Keep both the previous fingerprint and its successful read date.
+    conn.execute(
+        """INSERT INTO ops.match_observations AS o
+            (match_id,provider,family,provider_key,checked_at,outcome)
+        SELECT p.entity_id,'opta',%s,p.provider_key,now(),'conflict'
+        FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider='opta'
+          AND p.entity_id=ANY(%s) AND p.is_current
+        ON CONFLICT(match_id,provider,family) DO UPDATE SET
+          checked_at=excluded.checked_at,outcome=excluded.outcome""",
+        (family, sorted(held)),
+    )
+    touched.difference_update((mid, sid) for mid, sid in list(touched) if mid in held)
+    return [r for r in rows if r[1] not in held]

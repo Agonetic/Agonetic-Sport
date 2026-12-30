@@ -860,6 +860,7 @@ class NativeSync(unittest.TestCase):
         self.assertTrue(self.summary.get("calendar_ready") and cli._can_settle_fixtures(self.summary, native=True, reep=False), self.summary)
         self.assertEqual({key for key in kept if self._match(key)}, kept - {"drawn", "cancelled"}, [r for r in self.records if "replaced" in r.get("event", "")])
         self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches WHERE id=ANY(%s)", (gone,)).fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.match_observations WHERE match_id=ANY(%s)", (gone,)).fetchone()[0], 0)
         self.assertEqual([self._match(key)[1:] for key in ("sava", "rence")], [("finished", 9, 1), ("finished", 0, 2)])
         said = next(r for r in self.records if r.get("event") == "replaced_ties")
         self.assertEqual((said["status"], said["found"], said["removed"], [h["match"] for h in said["held"]]), ("ok", 3, 2, [self._match("both")[0]]))

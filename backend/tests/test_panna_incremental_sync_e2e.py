@@ -2,9 +2,9 @@
 
 Verifies that nightly `panna-sync` (`VEGA_PANNA_RECENT_DAYS=60`):
 1. Skips already-loaded finished historical matches (> recent_days old, untouched by load_fixtures)
-   across all 7 Opta match loaders (`load_lineups`, `load_events`, `load_shot_events`,
-   `load_shot_aggregates`, `load_player_stats`, `load_xmetrics`, `load_match_actions`),
-   preserving both existing values and `xmin`.
+   across the six settled Opta match loaders (`load_lineups`, `load_events`, `load_shot_events`,
+   `load_shot_aggregates`, `load_player_stats`, `load_xmetrics`),
+   preserving both existing values and `xmin`. Revisit corrected actions even on settled matches.
 2. STILL loads finished historical matches (> recent_days old) that are missing Opta data.
 3. STILL refreshes finished historical matches (> recent_days old) whose fixture row was updated in
    the same run (`core.matches.updated_at >= sync_started_at`).
@@ -389,6 +389,25 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
             )
             self.assertEqual(set(mids.keys()), set(dates_by_match.keys()))
 
+            observed=dict(self.db.execute("""SELECT family::text, fingerprint FROM ops.match_observations
+                WHERE provider='opta' AND match_id=%s AND provider_key='m_hist_loaded'
+                AND checked_at IS NOT NULL AND good_at IS NOT NULL""",(mids["m_hist_loaded"],)))
+            for family in ("summary","lineups","events","shots","player_stats"):
+                with self.subTest(family=family):
+                    self.assertIsNotNone(observed.get(family))
+            # A pre-upgrade asset is already marked as imported, but has no game fingerprints yet.
+            self.db.execute("DELETE FROM ops.action_publications")
+            run_sync(self.db, assets=cat1, scratch_dir=root / "sc_index", recent_days=60)
+            with self.subTest("bootstrap unchanged files exactly once"):
+                # The player review flag can change. A second publication
+                # would update the observation time or the match fingerprint.
+                observation = "SELECT match_key,observed_at,fingerprint FROM ops.action_publications ORDER BY 1"
+                indexed=self.db.execute(observation).fetchall()
+                self.assertEqual(len(indexed),3)
+                again=run_sync(self.db, assets=cat1, scratch_dir=root / "sc_index2", recent_days=60)
+                self.assertEqual(again["status"],"ok")
+                self.assertEqual(self.db.execute(observation).fetchall(),indexed)
+
             # Backdate prior asset started_at older than core.matches.updated_at (both before Run 2's
             # sync_started_at) to simulate downstream loaders (load_shot_events/load_xmetrics) bumping
             # core.matches.updated_at after earlier assets started in the prior run — Run 2 MUST still skip!
@@ -416,12 +435,12 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
             self.assertEqual(res2["errors"], 0)
             self.assertEqual(res2["recent_days"], 60)
 
-            # 1) m_hist_loaded MUST be skipped across all 7 tables (old v1 values + exact same xmin!)
-            self.assertEqual(
-                self._match_snapshot(mids["m_hist_loaded"]),
-                snap_loaded_r1,
-                "Already-loaded finished historical match must preserve values and xmin across all 7 Opta tables",
-            )
+            # Historical actions can be corrected in place. Other settled families do not move.
+            historical = self._match_snapshot(mids["m_hist_loaded"])
+            self.assertEqual(historical["match_actions"][0], 25)
+            for table, prior in snap_loaded_r1.items():
+                if table != "match_actions":
+                    self.assertEqual(historical[table], prior, table)
 
             # 2) m_hist_missing MUST be loaded across all 7 tables despite being 190 days old!
             expected_v2 = {
@@ -440,6 +459,25 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
                     self.assertIsNotNone(snap[tbl], f"{label} missing row in core.{tbl}")
                     self.assertEqual(float(snap[tbl][0]), float(want), f"{label} was not updated to v2 in core.{tbl}")
 
+            # Reuse the matches already stored if the player's key has since become reliable.
+            key = mids["m_hist_loaded"]
+            self.db.execute("""UPDATE core.match_actions SET player_id=NULL,source_player_key='opta_p_1'
+                               WHERE match_id=%s""", (key,))
+            self.db.execute("""INSERT INTO ops.native_identity_conflicts(entity_type,provider,provider_key,batch,proposal)
+                 VALUES ('player','opta','opta_p_1',gen_random_uuid(),'{}')""")
+            run_sync(self.db, assets=cat2, scratch_dir=root / "sc_held", recent_days=60)
+            self.assertIsNone(self.db.execute("SELECT player_id FROM core.match_actions WHERE match_id=%s",(key,)).fetchone()[0],
+                              "a withheld identity must stay out even if it is in the current roster")
+            self.db.execute("DELETE FROM ops.native_identity_conflicts WHERE provider_key='opta_p_1'")
+            linked = run_sync(self.db, assets=cat2, scratch_dir=root / "sc_player", recent_days=60)
+            self.assertEqual(linked["status"], "ok")
+            with self.subTest("resolved passer"):
+                self.assertEqual(self.db.execute("""SELECT count(*) FROM core.match_actions a JOIN core.lineup_players l
+                ON l.season_id=a.season_id AND l.match_id=a.match_id AND l.team_id=a.team_id AND l.player_id=a.player_id
+                WHERE a.match_id=%s""",(key,)).fetchone()[0], 1, "resolved passer, no new file")
+
+            historical = self._match_snapshot(key)
+
             # 3) Run 3 simulating an interrupted/errored asset (status='error' on events_Ligue_1.parquet):
             # ONLY the interrupted asset bypasses incremental skip and reloads m_hist_loaded, while clean 'ok'
             # assets remain skipped.
@@ -449,6 +487,58 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
             res_retry = run_sync(self.db, assets=cat2, scratch_dir=root / "sc_retry", recent_days=60)
             self.assertEqual(res_retry["status"], "ok")
             snap_after_retry = self._match_snapshot(mids["m_hist_loaded"])
+            self.assertEqual(snap_after_retry["match_actions"], historical["match_actions"], "no rewrite on retry")
+            self.db.execute("DELETE FROM core.match_actions WHERE match_id=%s", (mids["m_hist_missing"],))
+            self.db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider='opta' AND entity_type='match' AND provider_key='m_hist_missing'")
+            run_sync(self.db, assets=cat2, scratch_dir=root / "sc_absent", recent_days=60)
+            self.assertIsNone(self._match_snapshot(mids["m_hist_missing"])["match_actions"])
+            self.db.execute("UPDATE core.provider_ids SET is_current=true WHERE provider='opta' AND entity_type='match' AND provider_key='m_hist_missing'")
+            run_sync(self.db, assets=cat2, scratch_dir=root / "sc_link", recent_days=60)
+            self.assertEqual(self._match_snapshot(mids["m_hist_missing"])["match_actions"][0], 25, "same asset, resolved link")
+            # Same number of rows but a missing end coordinate: never lose the old trajectories.
+            broken = pq.read_table(cat2[-1]["path"]).to_pydict()
+            broken.pop("end_y")
+            broken_path = _write_parquet(root / "no_end", "events_Ligue_1.parquet", broken)
+            run_sync(self.db, assets=[_asset(broken_path,updated_at="2026-12-08T22:00:00Z")],
+                     scratch_dir=root / "sc_no_end", recent_days=60)
+            with self.subTest("missing column"):
+                self.assertEqual(self.db.execute("SELECT end_y FROM core.match_actions WHERE match_id=%s", (key,)).fetchone(),(50.0,))
+                self.assertEqual(self.db.execute("SELECT held FROM ops.action_publications WHERE match_id=%s",(key,)).fetchone(),(True,))
+
+            broken["end_y"] = [None] * len(broken["match_id"])
+            blank = _write_parquet(root / "null_end", "events_Ligue_1.parquet", broken)
+            run_sync(self.db, assets=[_asset(blank,updated_at="2026-12-08T22:20:00Z")],
+                     scratch_dir=root / "sc_null_end", recent_days=60)
+            self.assertEqual(self.db.execute("SELECT end_y FROM core.match_actions WHERE match_id=%s", (key,)).fetchone(),(50.0,))
+
+            # Two successive defective releases should never replace the validated fingerprint.
+            stable = self.db.execute("SELECT fingerprint FROM ops.action_publications WHERE match_key='m_hist_loaded'").fetchone()
+            rows = pq.read_table(cat2[-1]["path"]).to_pydict()
+            for repeat in range(2):
+                bad = _write_parquet(root / f"bad{repeat}", "events_Ligue_1.parquet", {k:v*2 for k,v in rows.items()})
+                run_sync(self.db, assets=[_asset(bad, updated_at=f"2026-12-09T0{repeat}:40:00Z")],
+                         scratch_dir=root / f"sc_bad{repeat}", recent_days=60)
+                self.assertEqual(self.db.execute("SELECT count(*) FROM core.match_actions WHERE match_id=%s", (key,)).fetchone()[0], 1)
+                self.assertEqual(self.db.execute("SELECT fingerprint,held FROM ops.action_publications WHERE match_key='m_hist_loaded'").fetchone(), (*stable,True))
+            partial = pq.read_table(cat2[-1]["path"]).to_pydict()
+            longer = {k: v*2 for k,v in partial.items()}
+            for i in range(len(partial["event_id"]), len(longer["event_id"])):
+                longer["event_id"][i] += 1000
+                longer["minute"][i] += 10
+            part_path = _write_parquet(root / "partial", "events_Ligue_1.parquet", longer)
+            run_sync(self.db, assets=[_asset(part_path, updated_at="2026-12-09T01:00:00Z")], scratch_dir=root / "sc_long", recent_days=60)
+            before = self.db.execute("SELECT count(*) FROM core.match_actions WHERE match_id=%s", (mids["m_hist_loaded"],)).fetchone()[0]
+            self.assertEqual(before, 2)
+            # A single broken pass among other good passes on this match.
+            longer["end_y"][longer["match_id"].index("m_hist_loaded")]=None
+            individual = _write_parquet(root / "incomplete_pass", "events_Ligue_1.parquet", longer)
+            run_sync(self.db, assets=[_asset(individual, updated_at="2026-12-09T01:10:00Z")],
+                     scratch_dir=root / "sc_individual", recent_days=60)
+            with self.subTest("a single lost trajectory"):
+                self.assertEqual(self.db.execute("SELECT count(end_y) FROM core.match_actions WHERE match_id=%s",(key,)).fetchone()[0],2)
+                self.assertTrue(self.db.execute("SELECT held FROM ops.action_publications WHERE match_id=%s",(key,)).fetchone()[0])
+            run_sync(self.db, assets=[cat2[-1]], scratch_dir=root / "sc_short", recent_days=60)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM core.match_actions WHERE match_id=%s", (mids["m_hist_loaded"],)).fetchone()[0], before, "truncated publication")
             self.assertEqual(float(snap_after_retry["match_actions"][0]), 25.0, "Errored asset retry must reload m_hist_loaded")
             self.assertEqual(snap_after_retry["player_match_stats"], snap_loaded_r1["player_match_stats"], "Unchanged ok assets stay skipped")
 
@@ -459,6 +549,36 @@ class PannaIncrementalSyncE2ETest(unittest.TestCase):
             snap_loaded_r3 = self._match_snapshot(mids["m_hist_loaded"])
             for tbl, want in expected_v2.items():
                 self.assertEqual(float(snap_loaded_r3[tbl][0]), float(want), f"force=True must reload core.{tbl}")
+
+            # A shared 1-0 match. Only a card and a miss arrive. Do not lose the
+            # published goal, its shot, or transfer ownership to the broken feed.
+            mid=mids["m_hist_missing"]
+            x=self.db.execute
+            x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id,is_current)
+                 VALUES ('match','pitchapi','m_aaaaam',%s,true)""",(mid,))
+            x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family IN ('events','shots')",(mid,))
+            def snapshot():
+                return (x("SELECT event_type::text FROM core.match_events WHERE match_id=%s",(mid,)).fetchall(),
+                        x("SELECT outcome::text FROM core.shots WHERE match_id=%s",(mid,)).fetchall(),
+                        x("SELECT family,provider FROM ops.family_provenance WHERE match_id=%s AND family IN ('events','shots') ORDER BY 1",(mid,)).fetchall(),
+                        x("SELECT family,fingerprint FROM ops.match_observations WHERE match_id=%s AND provider='opta' AND family IN ('events','shots') ORDER BY 1",(mid,)).fetchall())
+            initial=snapshot()
+            self.assertEqual(initial[:2],([("goal",)],[("goal",)]))
+            damaged=[]
+            for asset in cat2[3:5]:
+                path=Path(asset["path"])
+                data=pq.read_table(path).to_pydict()
+                i=data["match_id"].index("m_hist_missing")
+                if "event_type" in data:
+                    data["event_type"][i]="yellow_card"
+                else:
+                    data["type_id"][i]=13.
+                    data["is_goal"][i]=False
+                    data["outcome"][i]=0.
+                damaged.append(_asset(_write_parquet(root / "miscount",path.name,data),updated_at="2026-12-09T02:00:00Z"))
+            result=run_sync(self.db, assets=damaged, scratch_dir=root / "sc_miscount",force=True)
+            self.assertEqual(result["status"],"ok")
+            self.assertEqual(snapshot(),initial)
 
 
 if __name__ == "__main__":

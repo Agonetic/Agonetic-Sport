@@ -263,6 +263,8 @@ class ShootOutTest(CupFilesCase):
         night("H+ A- H+ A- H+ A-")
         self.sync(fixtures=[self.file_row("om", (1, 0))], events=[goal("om", 20, H, "h1")])
         self.assertEqual((self.scores(mid)[0], self.scores(mid)[2]), ((1, 0), (None, None)))
+        self.assertEqual(self.shoot_out(mid), (None, None))
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
         night("H+ A- H+ A- H+ A-", fixtures=[self.file_row("om", (1, 1))])
         self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((3, 0), self.LEVEL))
         self.sync(fixtures=[(*self.file_row("om", (3, 0)), "Awarded")])
@@ -275,6 +277,8 @@ class ShootOutTest(CupFilesCase):
         self.assertEqual(self.shoot_out(mid), (3, 0))
         self.sync(fixtures=[self.file_row("om", (2, 1))])
         self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+        self.command("repair-opta-extra-time")
+        self.assertEqual(self.shoot_out(mid), (None, None))
 
     def test_late_play_proves_a_goalless_extra_time_in_a_cup_only(self):
         """PN-194: a row from 112 in a cup, level, with every goal; or a raw row in extra time."""

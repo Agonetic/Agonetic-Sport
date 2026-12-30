@@ -135,6 +135,7 @@ class ExtraTimeTest(CupFilesCase):
         # Bdin–Beroe: the home player scored against his own team, the equaliser
         # came two minutes later and the winner in extra time.
         cases = {"exact": (58, None), "near": (59, None), "different": (58, "h3"),
+                 "different-unlinked": (58, "other-actor"),
                  "second-shot": (58, None), "same-clock": (58, None)}
         ids = {k: self.match(k, score=(1, 1), days=5+i) for i, k in enumerate(cases)}
         events, shots = [], []

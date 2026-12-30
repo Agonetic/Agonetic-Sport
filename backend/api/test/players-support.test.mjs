@@ -31,6 +31,30 @@ const STATS = [
   [9201, 90, 3, 2.0, 4],
 ];
 
+// (id, key, name, [match, minutes, statistics, grade's z]). No statistics: the source gave the minutes alone.
+const FULL = { touches: 40, accurate_passes: 30, accurate_passes_total: 40, duels_won: 3, duels_lost: 2, goals: 3, assists: 2, xg: 1.2, total_shots: 4 };
+const MEASURED = [
+  // 181 minutes, one of them measured: 540 touches per 90 minutes, every pass and duel won.
+  [124, "p_aaab24", "Une Minute", [
+    [1, 90, null], [3, 90, null],
+    [5, 1, { touches: 6, accurate_passes: 2, accurate_passes_total: 2, duels_won: 1, duels_lost: 0, goals: 1, assists: 1, xg: 0.5, total_shots: 1 }],
+  ]],
+  // 89.5 minutes a match, all of them measured: no 90 minutes on average.
+  [125, "p_aaab25", "Tout Mesure", [[1, 90, FULL, 1], [3, 89, FULL, 1]]],
+  [126, "p_aaab26", "Jamais Mesure", [[1, 90, null], [3, 90, null]]],
+  // 135 minutes, 45 of them measured: his finishing gap (4 goals for 1.0 xG) and his grade are of that half alone.
+  [127, "p_aaab27", "Une Mi-temps", [
+    [1, 45, { touches: 30, accurate_passes: 9, accurate_passes_total: 10, duels_won: 2, duels_lost: 0, goals: 4, assists: 0, xg: 1.0, total_shots: 5 }, 3],
+    [3, 90, null],
+  ]],
+  // 135 minutes, every one of them measured: the last 45 without a pass or a duel, the last 10 too short for a grade.
+  [128, "p_aaab28", "Suivi Partout", [
+    [1, 90, { touches: 30, accurate_passes: 20, accurate_passes_total: 30, duels_won: 2, duels_lost: 2, goals: 1, assists: 0, xg: 0.5, total_shots: 2 }, 0.5],
+    [3, 35, { touches: 10, accurate_passes: 0, accurate_passes_total: 0, duels_won: 0, duels_lost: 0, goals: 0, assists: 0, xg: 0, total_shots: 0 }, 0.5],
+    [5, 10, { touches: 2, accurate_passes: 0, accurate_passes_total: 0, duels_won: 0, duels_lost: 0, goals: 0, assists: 0, xg: 0, total_shots: 0 }, 0.5],
+  ]],
+];
+
 let owner;
 before(async () => {
   if (skip) return;
@@ -64,6 +88,32 @@ before(async () => {
       await x("INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played,goals,xg,total_shots,touches) VALUES (2025,$1,1,$2,90,3,$3,3,40)", [match, id, xg]);
       await x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES (2025,$1,1,$2,true,91)", [match, id]);
     }
+  }
+  // 2026-12-30, the measured minutes: the five of them have played 135 minutes or more, four of them on matches the source did not all follow.
+  for (const [id, key, name, rows] of MEASURED) {
+    await x("INSERT INTO core.players(id,name) VALUES ($1,$2)", [id, name]);
+    await x("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('player','pitchapi',$1,$2)", [key, id]);
+    for (const [match, minutes, stats, z] of rows) {
+      const columns = Object.keys(stats || {});
+      await x(
+        `INSERT INTO core.player_match_stats(season_id,match_id,team_id,player_id,minutes_played${columns.map((column) => `,${column}`).join("")})
+         VALUES (2025,$1,1,$2,$3${columns.map((_, i) => `,$${i + 4}`).join("")})`,
+        [match, id, minutes, ...Object.values(stats || {})],
+      );
+      await x("INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter,position_id) VALUES (2025,$1,1,$2,true,91)", [match, id]);
+      if (z !== undefined)
+        await x(
+          `INSERT INTO agg.player_match_grades(season_id,match_id,player_id,award_season,team_id,role,minutes,z,first_z,run_id)
+           VALUES (2025,$1,$2,2025,1,'centre_forward',$3,$4,$4,(SELECT max(id) FROM agg.power_runs))`,
+          [match, id, minutes, z],
+        );
+    }
+    await x(
+      `INSERT INTO agg.player_grade_editions(season_id,competition_season_id,player_id,grade_count,grade_minutes,zm_sum)
+       SELECT 2025,1,player_id,count(*),sum(minutes),sum(minutes*z::float8) FROM agg.player_match_grades
+       WHERE season_id=2025 AND player_id=$1 AND minutes>=20 GROUP BY player_id`,
+      [id],
+    );
   }
   // What the calculator does after a collected match of the edition.
   await x("SELECT agg.refresh_player_list(1)");
@@ -129,3 +179,76 @@ test("a canceled match asked by its id still gives its figures", { skip }, async
   assert.ok(p, "the player of the canceled match is listed");
   assert.deepEqual([p.matches, p.goals, p.xg], [1, 3, 2]);
 });
+
+// docs/audits/2026-12-30/FAILURE_MODES_MEASURED_MINUTES.md. On 30 December 2026 the list by touches per 90 minutes, 900
+// minutes or more, opened on a player measured for one minute of the 1,470 he had played: 540 touches.
+const NAMES = { p_aaab24: "one minute", p_aaab25: "measured", p_aaab26: "never", p_aaab27: "one half", p_aaab28: "everywhere" };
+/** The five players in the order a list gives them, and how many players it counts. */
+const listed = async (query) => {
+  const { response, body } = await get(`/api/read/players?depth=full&season=2025/2026&leagues=all&limit=100${query}`);
+  assert.equal(response.status, 200, query);
+  return { names: body.data.players.flatMap((p) => NAMES[p.id] || []), total: body.pagination.total };
+};
+// (what is asked with 130 minutes or more; the five players expected, in order)
+const ASKED = [
+  // MM1. Per 90 minutes or per match: whoever has fewer measured minutes than asked is out, whoever has none stays last.
+  ["sort=touches&basis=per90", ["measured", "everywhere", "never"]],
+  ["sort=touches&basis=per90&direction=asc", ["everywhere", "measured", "never"]],
+  ["sort=touches&basis=perMatch", ["measured", "everywhere", "never"]],
+  ["sort=xg&basis=per90", ["measured", "everywhere", "never"]],
+  ["sort=finishingDelta&basis=per90", ["measured", "everywhere", "never"]],
+  // MM2. A percentage is a rate on every basis, over the minutes of its two numbers: a match without a pass or a duel is one of them.
+  ["sort=passAccuracy&basis=total", ["measured", "everywhere", "never"]],
+  ["sort=duelRate&basis=per90", ["measured", "everywhere", "never"]],
+  // MM3. The filters on a figure, whatever the order: each has its own minutes.
+  ["sort=name&direction=asc&stats=touches:30&basis=per90", ["measured"]],
+  ["sort=name&direction=asc&stats=shots:1&basis=perMatch", ["measured"]],
+  ["sort=name&direction=asc&stats=goals:0,passAccuracy:50&basis=total", ["everywhere", "measured"]],
+  // MM4. « Efficaces » reads the gap on the matches that know both goals and xG.
+  ["ranking=clinical&basis=per90", ["measured"]],
+  ["ranking=clinical&basis=perMatch", ["measured"]],
+  // MM5. The season's grade is of the matches graded. A match too short for a grade is not a missing one.
+  ["sort=grade", ["measured", "everywhere", "never", "one minute"]],
+  ["sort=name&direction=asc&gmin=10", ["everywhere", "measured"]],
+  // MM6. Totals, goals and assists keep the minimum on every minute played.
+  ["sort=touches&basis=total", ["measured", "everywhere", "one half", "one minute", "never"]],
+  ["sort=name&direction=asc&stats=touches:1&basis=total", ["everywhere", "measured", "one half", "one minute"]],
+  ["ranking=clinical&basis=total", ["measured", "one half"]],
+  ["sort=goals&basis=per90", ["one minute", "one half", "measured", "everywhere", "never"]],
+  ["sort=assists&basis=perMatch", ["measured", "one minute", "everywhere", "one half", "never"]],
+  ["sort=name&direction=asc&stats=goals:1&basis=per90", ["measured", "one half", "one minute"]],
+  ["ranking=goals&basis=per90", ["one minute", "one half", "measured", "everywhere"]],
+  ["sort=name&direction=asc", ["never", "everywhere", "measured", "one half", "one minute"]],
+  // MM8. The other shapes of the statement: a text, a club, a position, the whole selection.
+  ["sort=touches&basis=per90&q=mesure", ["measured", "never"]],
+  ["sort=touches&basis=per90&q=une", []],
+  ["sort=touches&basis=per90&teams=t_aaaaa1", ["measured", "everywhere", "never"]],
+  ["sort=touches&basis=per90&pos=A", ["measured", "everywhere", "never"]],
+  ["sort=touches&basis=per90&group=O&whole=1", ["measured", "everywhere", "never"]],
+];
+for (const [label, query] of [["rollup", ""], ["appearances", "&from=2025-08-01"]]) {
+  test(`the minimum is asked of the minutes behind the figure (${label})`, { skip }, async () => {
+    const wrong = [];
+    for (const [asked, expected] of ASKED) {
+      const { names } = await listed(`&minTotalMinutes=130&${asked}${query}`);
+      if (JSON.stringify(names) !== JSON.stringify(expected)) wrong.push(`${asked}: ${names.join(", ")} instead of ${expected.join(", ")}`);
+    }
+    assert.deepEqual(wrong, []);
+    // The count goes with the list: those two alone are out.
+    const count = async (basis) => (await listed(`&minTotalMinutes=130&sort=touches&basis=${basis}${query}`)).total;
+    assert.equal(await count("per90"), (await count("total")) - 2);
+  });
+
+  // MM7. 30, 60 or 90 minutes a match on average: the measured matches' own average, one minute for him and not 60.3.
+  test(`so is the average per match (${label})`, { skip }, async () => {
+    const names = async (asked) => (await listed(`&sort=touches&${asked}${query}`)).names;
+    assert.deepEqual(await names("basis=per90&minutes=30"), ["one half", "measured", "everywhere", "never"]);
+    assert.deepEqual(await names("basis=per90&minutes=60"), ["measured", "never"]);
+    assert.deepEqual(await names("basis=per90&minutes=89.5"), ["measured", "never"]);
+    assert.deepEqual(await names("basis=per90&minutes=90"), ["never"]);
+    assert.deepEqual((await listed(`&sort=grade&minutes=89.5${query}`)).names, ["measured", "never"]);
+    assert.deepEqual(await names("basis=total&minutes=60"), ["measured", "one half", "one minute", "never"]);
+    // No minimum asked, nobody out.
+    for (const minutes of [0, 1]) assert.deepEqual(await names(`basis=per90&minutes=${minutes}`), ["one minute", "one half", "measured", "everywhere", "never"]);
+  });
+}

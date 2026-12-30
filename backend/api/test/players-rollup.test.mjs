@@ -132,6 +132,12 @@ const REQUESTS = [
   "&pos=M", "&pos=A", "&pos=G", "&pos=D", "&minutes=0&pos=M,A", "&group=O", "&group=M", "&minutes=0&group=G,D", "&group=O&pos=M", "&q=cr7", "&q=elie", "&q=union", "&q=coupe", "&q=stade", "&minutes=0&q=joueur",
   "&q=nord&pos=M", "&stats=goals:1", "&stats=passAccuracy:80,shots:1", "&gmin=60", "&minutes=0&limit=2", "&minutes=0&limit=2&page=2",
   "&minutes=0&limit=2&page=4", "&minutes=60",
+  // A minimum asked of the minutes behind a figure (FAILURE_MODES_MEASURED_MINUTES.md, MM9): a whole number or not, a total or an average.
+  "&minTotalMinutes=100&sort=xg&basis=per90", "&minTotalMinutes=100.5&sort=duelRate&basis=total", "&minTotalMinutes=100&ranking=clinical&basis=perMatch",
+  // Cristiano Test has 160 graded minutes of 320, in two matches of four: they count for 200.
+  "&minTotalMinutes=190&sort=grade", "&minTotalMinutes=200.5&sort=grade", "&minTotalMinutes=100&ranking=grade", "&minTotalMinutes=100&gmin=40", "&minutes=0&minTotalMinutes=100&stats=passAccuracy:50,shots:0",
+  // Élie Durand plays 79 minutes a match, and 67.5 in the two that give his duels.
+  "&minutes=70&sort=duelsWon&basis=perMatch", "&minutes=70.5&sort=duelsWon&basis=per90", "&minTotalMinutes=100&minutes=60&sort=finishingDelta",
 ];
 
 // Representative requests exercised across each non-default scope (sort, role group, position,
@@ -173,10 +179,11 @@ const SHAPES = [
   "&sort=passAccuracy", "&sort=duelRate&direction=asc", "&sort=finishingDelta", "&ranking=goals", "&ranking=clinical&basis=total", "&ranking=grade",
   "&minutes=0&pos=M,A", "&minutes=0&group=O", "&minutes=0&group=G,D", "&minutes=0&q=elie", "&minutes=0&q=union", "&minutes=0&q=coupe", "&minutes=0&q=joueur",
   "&stats=goals:1", "&stats=passAccuracy:80,shots:1", "&gmin=60", "&minutes=0&limit=2", "&minutes=0&limit=2&page=2", "&minutes=0&whole=1",
+  "&minTotalMinutes=80&sort=xg&basis=per90", "&minTotalMinutes=80&ranking=grade", "&minutes=70&sort=duelRate", "&minutes=60.5&minTotalMinutes=80&sort=shots&gmin=1",
 ];
 
 test("a filtered request's rows, worked out from the appearances, answer as the statement on the appearances does", { skip }, async () => {
-  // Orthogonal slice covering all 25 shapes, all 12 filters, and all 4 scopes without the 1,200-case Cartesian blow-up.
+  // Orthogonal slice covering all 29 shapes, all 12 filters, and all 4 scopes without the 1,200-case Cartesian blow-up.
   const seen = new Set();
   const cases = [];
   const add = (scope, filter, shape) => {

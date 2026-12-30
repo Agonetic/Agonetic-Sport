@@ -55,7 +55,7 @@ class ReviewedReplays(unittest.TestCase):
 
     def test_a_partial_replay_cannot_remove_or_replace_the_winner(self):
         self.review()
-        for rows in ([CARD], [*GOALS[:2], CARD], [*GOALS[:2], GOALS[1]],
+        for rows in ([CARD], [*GOALS[:2], CARD], [*GOALS[:2], GOALS[1]], [*GOALS, GOALS[2]],
                      [*GOALS[:2], (KEY, "goal", 107, 0, AWAY, None, None)],
                      [*GOALS[:2], (KEY, "goal", 107, 0, AWAY, "home-player", None)]):
             with self.subTest(rows=rows):

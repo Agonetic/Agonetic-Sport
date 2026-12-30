@@ -18,6 +18,8 @@ KARSIYAKA = ("11us3u5kck7aamhokun5mks9g", "954m72kxgxcclz6616ftz40ol", "8ykca921
              2024, "2024-10-30", (0, 0, None, None, None, None, None, None))
 BRAVO = ("1av3mtdh246ykdx5mdrqp0r8", "2lbr7regnbv6iu85us8odueax", "5qfb5yqzzf9xj87eenyknll7u",
          2023, "2023-10-04", (0, 0, None, None, None, None, None, None))
+PORTO = ("9dzxpcpznr3qrsnii5pnkq710", "66bsnl0zjb7l5akwo00h0y5me", "y24w9got73fwjja30v5fcxk1",
+         2026, "2026-11-20", (1, 1, 1, 1, 1, 1, None, None))
 
 
 @unittest.skipUnless(DSN, "local test database")
@@ -47,9 +49,14 @@ class ReviewedResults(unittest.TestCase):
                         home_score_et,away_score_et,home_penalty_score,away_penalty_score,archive_key)
                         VALUES(%s,%s,'finished','opta',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                      (edition, season, day, home, away, *scores, "g:eng-fa-cup:2021-11-16:471" if archive else None)).fetchone()[0]
-        comp = {BRISTOL: "FA_Cup", BDIN: "Bulgarian_Cup", KARSIYAKA: "Turkish_Cup", BRAVO: "Slovenian_Cup"}[sample]
-        for kind, external, entity in (("team", h, home), ("team", a, away), ("match", key, mid),
-                                       ("competition", comp, competition)):
+        comp = {BDIN: "Bulgarian_Cup", KARSIYAKA: "Turkish_Cup", BRAVO: "Slovenian_Cup"}.get(sample)
+        if sample == PORTO:
+            self.x("""UPDATE core.competition_seasons SET cup_key='open-matchday:POR_CUP_taca-de-portugal:2026/2027'
+                      WHERE id=%s""", (edition,))
+        keys = [("team", h, home), ("team", a, away), ("match", key, mid)]
+        if comp:
+            keys.append(("competition", comp, competition))
+        for kind, external, entity in keys:
             self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
                       VALUES(%s,'opta',%s,%s)""", (kind, external, entity))
         self.x("""INSERT INTO ops.family_provenance(match_id,family,provider)
@@ -140,6 +147,19 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.command("--dry-run")["matches"], 0)
         self.assertEqual(self.read(one), BDIN[-1])
         self.assertEqual(self.read(other), BRAVO[-1])
+
+    def test_separate_public_cups_use_their_own_edition_key(self):
+        mid, edition, *_ = self.game(PORTO)
+        previous = self.command("--dry-run")
+        self.assertEqual(previous["matches"], 1)
+        self.x("UPDATE core.competition_seasons SET cup_key='open-matchday:other:2026/2027' WHERE id=%s", (edition,))
+        self.apply(previous, status="changed")
+        self.assertEqual(self.read(mid), PORTO[-1])
+        self.x("""UPDATE core.competition_seasons SET cup_key='open-matchday:POR_CUP_taca-de-portugal:2026/2027'
+                  WHERE id=%s""", (edition,))
+        self.apply(self.command("--dry-run"))
+        self.assertEqual(self.read(mid), (1, 1, 1, 1, 1, 1, 3, 1))
+        self.assertEqual(self.command("--dry-run")["matches"], 0)
 
     def test_cancel_a_plan_after_a_competition_or_team_decision_changes(self):
         mid, edition, h, a = self.game(BDIN)

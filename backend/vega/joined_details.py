@@ -12,7 +12,7 @@ from psycopg import sql
 
 
 _FIELDS = {
-    "shots": ("minute_added", "period", "keeper_id", "x", "y", "xg", "xgot", "is_on_target",
+    "shots": ("minute_added", "period", "second", "keeper_id", "x", "y", "xg", "xgot", "is_on_target",
               "goal_crossed_y", "goal_crossed_z", "is_inside_box", "situation", "body_part",
               "is_blocked", "blocked_x", "blocked_y", "is_saved_off_line"),
     "match_events": ("minute_added", "period", "source_minute"),
@@ -43,6 +43,8 @@ def previous(conn, table, pairs):
     fields = (*_FIELDS[table], "is_own_goal")
     if table == "match_events":
         fields += ("related_player_id", "is_penalty")
+    else:
+        fields += ("provider_shot_key",)
     query = sql.SQL("""SELECT match_id, team_id, player_id, minute, {kind}, {details} FROM core.{table}
                        WHERE season_id=%s AND match_id=ANY(%s) ORDER BY match_id, {number} FOR UPDATE""").format(
         table=sql.Identifier(table),
@@ -58,7 +60,7 @@ def previous(conn, table, pairs):
     return known
 
 
-def enrich(table, known, rows):
+def enrich(table, known, rows, *, rejects_joined_shot=None):
     """Fill omitted details only for a unique match. Never use a name or the clock alone."""
     keys = [_key(table, row) for row in rows]
     counts = Counter(keys)
@@ -67,21 +69,32 @@ def enrich(table, known, rows):
         if not old or counts[key] != 1:
             continue
         if any(old.get(col) is not None and row.get(col) is not None and old[col] != row[col]
-               for col in ("period", "minute_added", "is_own_goal", "related_player_id", "is_penalty")):
+               for col in ("period", "minute_added", "second", "is_own_goal", "related_player_id", "is_penalty")):
             continue
+        if table == "shots":
+            prior, current = old.get("provider_shot_key"), row.get("provider_shot_key")
+            # Only compare Opta IDs and coordinates within their own feed.
+            if str(prior).isdigit() and str(current).isdigit() and (
+                    prior != current or any(old[c] is not None and row.get(c) is not None
+                                            and abs(old[c] - row[c]) > 0.00011 for c in ("x", "y"))):
+                continue
+            # An explicit rejection by the raw action or the historical review
+            # is different from a feed that never supplied the period.
+            if rejects_joined_shot and rejects_joined_shot(row, old):
+                continue
         for col in _FIELDS[table]:
             if old[col] is not None and row.get(col) is None:
                 row[col] = old[col]
 
 
-def supplement(conn, table, columns, rows):
+def supplement(conn, table, columns, rows, *, rejects_joined_shot=None):
     """Adapt the fixed-column batches the file loaders use. Leave ordinary files untouched."""
     known = previous(conn, table, {r[:2] for r in rows})
     if not known:
         return columns, rows
     selected = {key[0] for key in known}
     enriched = {i: dict(zip(columns, row)) for i, row in enumerate(rows) if row[1] in selected}
-    enrich(table, known, enriched.values())
+    enrich(table, known, enriched.values(), rejects_joined_shot=rejects_joined_shot)
     extra = [c for c in _FIELDS[table] if c not in columns and any(c in row for row in enriched.values())]
     fields = [*columns, *extra]
     empty = (None,) * len(extra)

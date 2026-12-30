@@ -13131,23 +13131,16 @@ def purge_merged_team_agg(
         ).fetchall():
             affected_eds.add(int(ed_id))
 
-    table_specs = (
-        ("team_similar", sql.SQL("(a.team_id = ANY(%s) OR a.similar_team_id = ANY(%s))"), True),
-        ("team_percentiles", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("team_index", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("team_season_stats", sql.SQL("a.team_id = ANY(%s)"), False),
-        ("standings", sql.SQL("a.team_id = ANY(%s)"), False),
-    )
+    tables = ("team_percentiles", "team_season_stats", "standings")
 
     if dry_run:
-        for tbl, where_sql, is_dual in table_specs:
+        for tbl in tables:
             if tbl not in existing_agg:
                 continue
-            params = (target_tids, target_tids) if is_dual else (target_tids,)
             cnt = int(
                 agg_target.execute(
-                    sql.SQL("SELECT count(*)::int FROM agg.{t} a WHERE {w}").format(t=sql.Identifier(tbl), w=where_sql),
-                    params,
+                    sql.SQL("SELECT count(*)::int FROM agg.{t} a WHERE a.team_id = ANY(%s)").format(t=sql.Identifier(tbl)),
+                    (target_tids,),
                 ).fetchone()[0]
             )
             if cnt > 0:
@@ -13253,24 +13246,22 @@ def purge_merged_team_agg(
                 summary["status"] = "incomplete"
                 return summary
 
-    for tbl, where_sql, is_dual in table_specs:
+    for tbl in tables:
         if tbl not in existing_agg:
             continue
         tbl_id = sql.Identifier(tbl)
         pk_cols = agg_pks.get(tbl)
         tbl_deleted = 0
         for tid_chunk in _agg_chunked(target_tids, chunk_size):
-            params = (tid_chunk, tid_chunk) if is_dual else (tid_chunk,)
-
-            def _do_del(t_id=tbl_id, pk=pk_cols, w=where_sql, p=params):
+            def _do_del(t_id=tbl_id, pk=pk_cols, tids_=tid_chunk):
                 return _delete_agg_pk_ordered(
                     agg_target,
                     sql.Identifier("agg"),
                     t_id,
                     "a",
                     pk,
-                    w,
-                    p,
+                    sql.SQL("a.team_id = ANY(%s)"),
+                    (tids_,),
                 )
 
             ok, cnt = _run_agg_tx_with_retry(agg_target, _do_del, label=f"merged_team_agg:{tbl}")

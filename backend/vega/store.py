@@ -1894,17 +1894,22 @@ class Store:
                         except ValueError:
                             incoming_day = None
                     incoming_status = row.get("status")
-                    # A league decision can close an abandoned fixture while the primary
-                    # calendar still lists it as upcoming. Keep its original public key.
-                    if (current[4] == "vega" and live_status == "finished"
-                            and self.conn.execute(
-                                """SELECT 1 FROM core.provider_ids WHERE entity_type='match' AND provider='vega'
-                                   AND entity_id=%s AND is_current AND provider_key LIKE 'league-sheet:%%'""", (mid,)
-                            ).fetchone()):
-                        if incoming_status not in ("finished", "awarded") or None in (row.get("home_score"), row.get("away_score")):
+                    # The reviewed sheet owns the fixture and its scores until that decision is retired.
+                    # A later calendar may supply other details, but a completed stale result is still stale.
+                    if current[4] == "vega" and live_status == "finished" and (decided := self.conn.execute(
+                        """SELECT m.home_score,m.away_score FROM core.provider_ids p JOIN core.matches m ON m.id=p.entity_id
+                           WHERE p.entity_type='match' AND p.provider='vega' AND p.entity_id=%s
+                             AND p.is_current AND p.provider_key LIKE 'league-sheet:%%'""", (mid,)
+                    ).fetchone()):
+                        if (incoming_status != "finished" or (row.get("home_score"), row.get("away_score")) != decided
+                                or current[:4] != (competition_season_id, sid, row.get("home_team_id"), row.get("away_team_id"))
+                                or incoming_day is not None and incoming_day != live_date):
                             ids_out[orig_idx] = mid
                             continue
-                        row.pop("source", None)
+                        for column in ("source", "status", "kickoff_at", "match_date", "home_score", "away_score",
+                                       "home_score_ht", "away_score_ht", "home_score_90", "away_score_90",
+                                       "home_score_et", "away_score_et", "home_penalty_score", "away_penalty_score"):
+                            row.pop(column, None)
                     # PN-56j / PN-56p: Reject stale earlier-dated or undated in_play/finished rewind over a dated
                     # postponed match, while permitting an explicit earlier-dated not_started reschedule (Fable R3 P2).
                     if (

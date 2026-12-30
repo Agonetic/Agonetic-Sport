@@ -171,8 +171,7 @@ class PlayerGradeReasonsTest(unittest.TestCase):
 
     def test_47b_award_year_2020_is_not_ranked(self):
         self.assertGreater(self.ranked_before, 0)  # the earlier rule ranked it
-        for table in ("agg.player_power", "agg.player_power_roles"):
-            self.assertEqual(self.one(f"SELECT count(*) FROM {table} WHERE season_id=2020")[0], 0, table)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.player_power WHERE season_id=2020")[0], 0)
         self.assertEqual(self.one("SELECT count(*) FROM agg.player_award WHERE season_id=2020")[0], 0)
         self.assertEqual(self.one("""SELECT count(*), min(players), max(players) FROM agg.power_runs
                                      WHERE kind='players' AND season_id=2020 AND status='published'"""), (1, 0, 0))

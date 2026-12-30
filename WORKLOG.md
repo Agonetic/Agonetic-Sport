@@ -1,3 +1,12 @@
+# Sixteen tables nobody reads go (30 December 2026, `claude/drop-unread-tables`)
+
+- Question (owner, 29 Dec): « now that we precompute each page in a way some table might become obsolete no ? ». No: a kept page is made from the tables and made again when they change. The search found sixteen others, unread before that already. His choice the same day: remove them after the crowd test, shown before it goes online.
+- Gone (migration 310): the old indices, roles, similarities, club levels, squad profiles, game states, first Ballon d'Or list and projections, plus two tables the night's computations still filled, `player_power_roles` and `player_opta_xmetrics`, with their two unused views. About 370 MB of 57 GB: tidier, neither faster nor cheaper.
+- Stays: the `levels` line of `agg.calc_runs` (without it every night would compute every season again) and the source rows (`core.opta_player_xmetrics`, read by the goalkeepers' page).
+- Checked in production on 29 Dec by PostgreSQL's own counters. Trap: the restore test of 28 Dec read 180 tables whole, so `last_seq_scan` makes an abandoned table look used; the index reads and the code decide.
+- Tried on a full schema with 4 connections always reading players and clubs: no read slower than usual (406 ms for a 400 ms read), the drop waited 4 s for a gap.
+- To put online: a full Deploy, which stops the collection and the live for some ten minutes. Not during matches, nor between 01:00 and 02:30 UTC (the night's computations).
+
 # A matchday whose grades came late gets its Team of the Round (30 December 2026, `claude/equipes-manquantes-20261230`)
 
 - Seen in production: 123 closed matchdays, in 22 competitions, say there are not enough rated matches, though at least 80 % of theirs are rated today. The team was tried once, when the matchday closed; the grades came after it.

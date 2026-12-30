@@ -1659,7 +1659,9 @@ def run(conn, get, scope, now):
         members -= _argentina_clubs(conn, edition)[1]
     if not stored:
         _first_observation(conn, key, edition, season, native_label, kind, name, country, resolved, teams, members, placeholders=placeholders)
-    if review and kind == "league":
+    # PitchAPI can omit the competition kind. Use the same domestic-league
+    # test as the first observation, still restricted to the reviewed edition.
+    if review and _is_league(kind, name, country):
         reviewed_league_results.reconcile(conn, edition, year, review, fresh, counted, now)
     compare(conn, edition, (key, season), fresh, stored, members, {team: row["name"] for (_, team), row in fresh.items()}, counted, now)
     _verify_goals(conn, edition, fresh, members, counted, now)

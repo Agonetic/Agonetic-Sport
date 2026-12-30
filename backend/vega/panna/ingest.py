@@ -40,6 +40,7 @@ from .catalog import (
 )
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
+from .shot_evidence import shot_outcome as _map_shot_outcome
 from .reconcile import (
     _in_transaction,
     _name_keys,
@@ -179,7 +180,8 @@ def _copy_upsert(
     return int(res.rowcount or 0) if return_rowcount else len(rows)
 
 
-def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]) -> tuple[int, set[tuple[int, int]]]:
+def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
+                     rejects_joined_shot=None) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -187,7 +189,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
     if not rows:
         return 0, set()
-    cols, rows = joined_details.supplement(conn, target_table, cols, rows)
+    cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -1587,18 +1589,6 @@ def load_events(
     return total_rows, written
 
 
-def _map_shot_outcome(is_goal: bool, type_id: int | None) -> str | None:
-    if is_goal or type_id == 16:
-        return "goal"
-    if type_id == 14:
-        return "post"
-    if type_id == 15:
-        return "saved"
-    if type_id == 13:
-        return "miss"
-    return None
-
-
 _SHOTS_AGG_PENDING_TAG = "_shots_agg_pending"
 
 
@@ -1933,7 +1923,7 @@ def load_shot_events(
             vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
             ev_id = _norm_shot_event_id(cols["event_id"][i]) if "event_id" in cols else None
             minute = safe_smallint(cols["minute"][i])
-            second = safe_smallint(cols["second"][i]) or 0
+            second = safe_smallint(cols["second"][i]) if "second" in cols else None
             raw_x = safe_real(cols["x"][i])
             raw_y = safe_real(cols["y"][i])
             xg = safe_real(cols["xg"][i]) if "xg" in cols else None
@@ -1960,7 +1950,7 @@ def load_shot_events(
 
     def _sh_sort_key(s: tuple) -> tuple:
         return (
-            s[0], s[1], _opt_str(s[2]), _opt_num(s[3]), _opt_str(s[4]), _opt_num(s[5]),
+            s[0], s[1] or 0, _opt_str(s[2]), _opt_num(s[3]), _opt_str(s[4]), _opt_num(s[5]),
             _opt_num(s[6]), _opt_num(s[7]), _opt_num(s[8]), _opt_num(s[9]), _opt_num(s[10]),
             bool(s[11]), _opt_num(s[12]), _opt_num(s[13]), _opt_str(s[14]), _opt_str(s[15]),
             _opt_str(s[16]), bool(s[17]), bool(s[18]),
@@ -1991,8 +1981,13 @@ def load_shot_events(
                 ).fetchall()
             }
 
+            incoming = {
+                m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal",
+                                    outcome=s[14], x=s[7], y=s[8])) for s in shots]
+                for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
+            }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
-                              incoming_keys={m: [shot[2] for shot in shots] for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs})
+                              incoming_shots=incoming)
             for (sid, vmid, omid), shots in chunk_:
                 if (omid, vmid) not in live_cur_pairs:
                     continue
@@ -2000,14 +1995,13 @@ def load_shot_events(
                 if vmid not in kept.attested:
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
-                    told.pop(None, None)  # shots without an id
-                halves = kept.shots(vmid, [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal")) for s in shots])
+                halves = kept.shots(vmid, incoming[vmid])
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))
                 for shot_no, s in enumerate(shots, start=1):
                     if shot_no > 32767:
                         break
-                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14], s[15], s[16], s[17], s[18]))
+                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), *s[5:], s[1]))
             if not rows:
                 return 0
             marked = _mark_family_opta(conn, touched, ("shots",))
@@ -2015,8 +2009,8 @@ def load_shot_events(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
-                rows,
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second"],
+                rows, rejects_joined_shot=kept.rejects_joined_shot,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.
             scored: set[tuple[int, int]] = set()
@@ -4046,7 +4040,7 @@ def load_match_actions(
         if halves is not None:
             for r in rows:
                 if r[10] in ACTIONS:
-                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11])
+                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6])
 
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(kept_matches):

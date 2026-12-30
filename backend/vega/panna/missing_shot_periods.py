@@ -1,11 +1,12 @@
-"""Fill only missing Opta shot periods from the actions already stored for the same match."""
+"""Fill missing Opta shot periods from the same match's actions or a reviewed historical report."""
 
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
 import psycopg
 
-from .halves import _by_season, _stored_actions
+from .halves import _by_season
+from .shot_evidence import reviewed_period, supported_period
 from .ingest import (
     _SHOTS_AGG_PENDING_TAG, _bump_matches_tx, _drain_shots_agg_pending, _journal_shots_agg_tx,
     _lock_and_verify_current_opta_matches,
@@ -17,9 +18,13 @@ from .reconcile import _can_delete_agg, _run_tx_with_retry
 _LOCK = "hashtextextended('vega_v2_panna_sync', 0)"
 _MAX_SHOTS = 1000
 MISSING_SQL = """SELECT match_id FROM core.shots WHERE season_id = %s AND period IS NULL"""
-SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome = 'goal', period
+SHOTS_SQL = """SELECT match_id, shot_no, provider_shot_key, team_id, player_id, minute, outcome::text, x, y, second, period
                FROM core.shots WHERE season_id = %s AND match_id = ANY(%s) ORDER BY match_id, shot_no"""
-_OWNERS = """SELECT m.id, p.provider_key, m.home_team_id, m.away_team_id FROM core.matches m
+ACTIONS_SQL = """SELECT match_id, event_id::text, team_id, player_id, minute, type_code, period_code, x, y, second
+                 FROM core.match_actions WHERE season_id = %s AND match_id = ANY(%s)
+                   AND event_id::text = ANY(%s)"""
+_OWNERS = """SELECT m.id, p.provider_key, m.home_team_id, m.away_team_id, m.match_date, m.home_score, m.away_score
+             FROM core.matches m
              JOIN core.provider_ids p ON p.entity_type = 'match' AND p.provider = 'opta' AND p.entity_id = m.id AND p.is_current
              JOIN ops.family_provenance f ON f.match_id = m.id AND f.family = 'shots' AND f.provider = 'opta'
              WHERE m.season_id = %s AND m.id = ANY(%s) AND m.status = 'finished'
@@ -35,9 +40,13 @@ class _Shot(NamedTuple):
     number: int
     key: str
     team: int
-    player: int
+    player: int | None
     minute: int
-    goal: bool | None
+    outcome: str
+    x: float | None
+    y: float | None
+    second: int | None
+    action: tuple | None
     period: str
 
 
@@ -57,7 +66,7 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
     for sid, mids in scope:
         for start in range(0, len(mids), 100):
             batch = mids[start:start + 100]
-            owners = {mid: (key, home, away) for mid, key, home, away in conn.execute(
+            owners = {mid: (key, *facts) for mid, key, *facts in conn.execute(
                 _OWNERS + (" FOR SHARE OF p, f" if lock else ""), (sid, batch))
                 if (provider_key is None or key == provider_key) and not holds.blocked(key, mid)}
             counts["held_matches"] += len(batch) - len(owners)
@@ -69,19 +78,25 @@ def _read(conn, scope, provider_key, counts, *, lock=False):
             counts["missing"] += len(missing)
             if not missing:
                 continue
-            raw = _stored_actions(conn, sid, sorted({row[0] for row in missing}))
-            for mid, number, key, team, player, minute, goal, _ in missing:
-                owner, home, away = owners[mid]
-                actions = raw.get((sid, mid))
-                if (keys[mid, key] != 1 or team is None or team not in (home, away) or player is None
-                        or actions is None or (action := actions.shots.get(key)) is None):
+            raw = {}
+            params = sid, sorted({row[0] for row in missing}), sorted({row[2] for row in missing if row[2]})
+            for mid, key, *details in conn.execute(ACTIONS_SQL + (" FOR SHARE" if lock else ""), params):
+                raw[mid, key] = None if (mid, key) in raw else tuple(details)
+            for mid, number, key, team, player, minute, outcome, x, y, second, _ in missing:
+                owner, home, away = owners[mid][:3]
+                action = raw.get((mid, key))
+                if not key or keys[mid, key] != 1 or team is None or team not in (home, away):
                     continue
-                # The import tolerates an unresolved actor. A historical correction needs both names on both sides.
-                if action[1:3] != (team, player):
+                if (mid, key) not in raw:
+                    # A duplicate, a different type, or a contradiction is never missing evidence.
+                    period = reviewed_period(owners[mid], key, team, player, minute, outcome, x, y, second)
+                elif action is not None:
+                    period = supported_period(action, team, player, minute, outcome, x, y, second)
+                else:
                     continue
-                period = actions.shot(key, team, player, minute, goal)
                 if period is not None:
-                    yield _Shot(sid, mid, owner, number, key, team, player, minute, goal, period)
+                    counts["reviewed"] += int(action is None)
+                    yield _Shot(sid, mid, owner, number, key, team, player, minute, outcome, x, y, second, action, period)
 
 
 def _pending(conn):
@@ -111,7 +126,7 @@ def _apply(conn, planned, kicks):
         if changed.rowcount != len(rows):
             raise RuntimeError("Shot periods changed during the repair")
     _bump_matches_tx(conn, {row.match for row in planned}, calculate={mid for _, mid in kicks},
-                     players={row.player for row in planned})
+                     players={row.player for row in planned if row.player is not None})
     if kicks:
         _journal_shots_agg_tx(conn, sorted(kicks), asset_prefix="missing_periods")
     return "ok"
@@ -133,7 +148,7 @@ def repair_missing_shot_periods(conn, *, provider_key=None, at_most=None, dry_ru
             if not scope:
                 return report | {"status": "not_found"}
         planned, matches, kicks = [], set(), set()
-        counts, periods, by_season = Counter(missing=0, held_matches=0), Counter(), Counter()
+        counts, periods, by_season = Counter(missing=0, held_matches=0, reviewed=0), Counter(), Counter()
         limit = at_most or 128
         for row in _read(conn, scope, provider_key, counts):
             matches.add((row.season, row.match))

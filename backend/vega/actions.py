@@ -17,21 +17,12 @@ The ranking does not read these values (docs/calculs/05-joueurs/11-valeur-des-ac
 gives the measures behind that choice and behind the goalkeepers' exclusion).
 """
 
-# v3: Empirical Bayes shrinkage on per-90 action values + native Opta xMetrics table (separately labelled).
+# v3: Empirical Bayes shrinkage on per-90 action values.
 MODEL_VERSION = "actions-v3"
 MIN_MINUTES = 450  # of a league, measured; the site's lowest threshold for a rate per 90
 MIN_PEERS = 20  # players of a role in a league below which nobody is placed among them
 EXCLUDED_ROLES = ("goalkeeper",)
 EB_PRIOR_MINUTES = 900.0
-OPTA_SOURCE_LABEL = "opta_xmetrics"
-
-
-def eb_shrink(sum_val, minutes, prior_mean, prior_minutes=EB_PRIOR_MINUTES):
-    """Empirical Bayes per-90 shrinkage pulling small-sample rates toward the role prior mean."""
-    m = float(minutes or 0.0)
-    if m <= 0.0:
-        return float(prior_mean)
-    return 90.0 * (float(sum_val) + float(prior_mean) * (float(prior_minutes) / 90.0)) / (m + float(prior_minutes))
 
 # The values kept, each with the season statistic it is read from (agg.player_season_stats).
 VALUES = {
@@ -91,8 +82,8 @@ def parameters(season):
 
 
 def refresh(conn, season):
-    """Read the season's action values (after its ranking, which gives each player's role)
-    and refresh native Opta xMetrics (agg.player_opta_xmetrics); returns (players read, players placed)."""
+    """Read the season's action values (after its ranking, which gives each player's role);
+    returns (players read, players placed)."""
     with conn.transaction():
         conn.execute("DELETE FROM agg.player_action_values WHERE season_id = %s", (season,))
         players = conn.execute(f"INSERT INTO agg.player_action_values({', '.join(COLUMNS)}) {SELECT}", parameters(season)).rowcount
@@ -105,82 +96,7 @@ def refresh(conn, season):
                  players = EXCLUDED.players, placed = EXCLUDED.placed""",
             (season, MODEL_VERSION, players, placed),
         )
-    refresh_opta_xmetrics(conn, season)
     return players, placed
-
-
-_OPTA_BATCH_SIZE = 2048
-_OPTA_FIELDS = (
-    "competition_id", "role", "minutes", "chain_xg_p90", "xpass_overperf_p90", "placement_added_p90",
-    "aerial_woe_p90", "takeon_woe_p90", "tackle_poss_woe_p90", "source", "version",
-)
-# Send the same float8 values as the scalar insert. EXCLUDED compares the stored real values,
-# so an unchanged result keeps its computed_at. action_value_runs dates the whole pass.
-_OPTA_UPSERT = f"""
-INSERT INTO agg.player_opta_xmetrics AS old (season_id, player_id, {", ".join(_OPTA_FIELDS)})
-SELECT %s, batch.*, %s, %s
-FROM unnest(%b::integer[], %b::integer[], %s::text[], %b::integer[],
-            %b::float8[], %b::float8[], %b::float8[], %b::float8[], %b::float8[], %b::float8[]) batch
-ON CONFLICT (season_id, player_id) DO UPDATE SET
-  {", ".join(f"{col} = EXCLUDED.{col}" for col in _OPTA_FIELDS)}, computed_at = EXCLUDED.computed_at
-WHERE ({", ".join(f"old.{col}" for col in _OPTA_FIELDS)})
-  IS DISTINCT FROM ({", ".join(f"EXCLUDED.{col}" for col in _OPTA_FIELDS)})
-"""
-
-
-def refresh_opta_xmetrics(conn, season):
-    """Populate agg.player_opta_xmetrics with empirical-Bayes-regularized Opta native xMetrics,
-    explicitly labelled `source = 'opta_xmetrics'` (never blended with PitchAPI VAEP/PV/xT)."""
-    rows = conn.execute(
-        """SELECT x.player_id, cs.competition_id, p.position,
-             sum(coalesce(x.minutes, 0))::float8 AS minutes,
-             sum(coalesce(x.chain_xg, 0))::float8,
-             sum(coalesce(x.xpass_overperformance, 0))::float8,
-             sum(coalesce(x.placement_added, 0))::float8,
-             sum(coalesce(x.aerial_woe, 0))::float8,
-             sum(coalesce(x.takeon_woe, 0))::float8,
-             sum(coalesce(x.tackle_poss_woe, 0))::float8
-           FROM core.opta_player_xmetrics x
-           JOIN core.matches m ON m.id = x.match_id AND m.season_id = x.season_id AND m.status = 'finished'
-           JOIN core.competition_seasons cs ON cs.id = m.competition_season_id
-           LEFT JOIN agg.player_level p ON p.season_id = x.season_id AND p.player_id = x.player_id
-           WHERE x.season_id = %s
-           GROUP BY x.player_id, cs.competition_id, p.position
-           HAVING sum(coalesce(x.minutes, 0)) >= %s""",
-        (season, MIN_MINUTES),
-    ).fetchall()
-    # Keep each player's main competition (most minutes) and compute role-level prior means
-    best = {}
-    for row in rows:
-        pid, comp_id, role, mins = row[0], row[1], row[2], float(row[3])
-        if pid not in best or mins > best[pid][3]:
-            best[pid] = row
-    role_totals = {}
-    for row in best.values():
-        role = row[2] or "unknown"
-        acc = role_totals.setdefault(role, [0.0] * 7)
-        acc[0] += float(row[3])
-        for i in range(6):
-            acc[i + 1] += float(row[4 + i])
-    priors = {
-        role: [90.0 * acc[i + 1] / acc[0] if acc[0] > 0 else 0.0 for i in range(6)]
-        for role, acc in role_totals.items()
-    }
-    players = sorted(best)
-    with conn.transaction():
-        conn.execute(
-            "DELETE FROM agg.player_opta_xmetrics WHERE season_id = %s AND player_id <> ALL(%s::integer[])",
-            (season, players),
-        )
-        for start in range(0, len(players), _OPTA_BATCH_SIZE):
-            batch = []
-            for pid in players[start:start + _OPTA_BATCH_SIZE]:
-                _, comp_id, role, mins, *vals = best[pid]
-                pr = priors[role or "unknown"]
-                shrunk = [eb_shrink(v, mins, pr[i]) for i, v in enumerate(vals)]
-                batch.append((pid, comp_id, role, int(round(mins)), *shrunk))
-            conn.execute(_OPTA_UPSERT, (season, OPTA_SOURCE_LABEL, MODEL_VERSION, *map(list, zip(*batch))))
-    return len(best)
 
 
 def pending(conn):

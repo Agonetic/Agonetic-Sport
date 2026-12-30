@@ -345,6 +345,26 @@ class TwoSources(Base):
             self.assertEqual(self.x("""SELECT period, xgot, minute_added FROM core.shots WHERE season_id=%s AND match_id=%s""",
                                     SEASON, match).fetchall(), [(None, None, None)] * 2)
 
+    def test_a_raw_shot_missing_its_period_keeps_the_independent_match_report(self):
+        from tempfile import TemporaryDirectory
+        from test_panna_halves_e2e import shots_file, SAVED
+        from vega.panna import ingest
+        match, account, home, person, player = self.reloaded()
+        self.x("""INSERT INTO core.match_actions(season_id, match_id, ordinal, event_id, team_id,
+                                                 player_id, minute, second, type_code, period_code)
+                  VALUES (%s,%s,1,51,%s,%s,52,6,15,NULL)""", SEASON, match, self.home, player)
+        with TemporaryDirectory() as root:
+            path = shots_file(Path(root) / "shots.parquet", [(account, 51, 52, 6, home, person, SAVED)])
+            for attempt in range(2):
+                changed = ingest.load_shot_events(self.db, path)[1]
+                self.assertReloaded(match)
+                if attempt:
+                    self.assertEqual(changed, 0)
+            self.x("UPDATE core.match_actions SET second=28 WHERE season_id=%s AND match_id=%s", SEASON, match)
+            ingest.load_shot_events(self.db, path)
+            self.assertEqual(self.x("SELECT period, minute_added, xgot FROM core.shots WHERE season_id=%s AND match_id=%s",
+                                    SEASON, match).fetchall(), [(None, None, None)])
+
     def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
         from vega.normalize import NormalizedFamily
         from vega.store import Store

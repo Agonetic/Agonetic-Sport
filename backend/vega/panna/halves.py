@@ -469,6 +469,21 @@ class KeptHalves:
             return period
         return None
 
+    def rejects_joined_shot(self, row, old) -> bool:
+        """Missing evidence can be supplied by the other feed. Conflicts cannot."""
+        mid, key = row["match_id"], row.get("provider_shot_key")
+        raw = self.raw_shots.get(mid)
+        if raw is not None and key in raw.shots:
+            action = raw.shots[key]
+            if action is None:  # reused ID or a non-shot event
+                return True
+            team, player, minute, kind, code, _, _, second = action
+            facts = ((team, row.get("team_id")), (player, row.get("player_id")), (minute, row.get("minute")),
+                     (second, row.get("second")), (shot_outcome(False, kind), row.get("outcome")),
+                     (PERIODS.get(code), old.get("period")))
+            return any(a is not None and b is not None and a != b for a, b in facts)
+        return mid in self.reviewed and has_review(self.reviewed[mid][0], key)
+
     def _shot_period(self, mid, key, row) -> str | None:
         raw = self.raw_shots.get(mid)
         if raw is not None and key in raw.shots:

@@ -11506,6 +11506,7 @@ def _replay_opta_match_facts_from_parquets(
                                          "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
                                         [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:])
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
+                                        rejects_joined_shot=kept_sh.rejects_joined_shot,
                                     )
                                     # Record shots agg.shot_xg invalidation & bump revision atomically INSIDE the locked tx!
                                     _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")

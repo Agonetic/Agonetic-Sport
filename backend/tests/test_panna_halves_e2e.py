@@ -386,6 +386,24 @@ class OptaHalvesTest(OptaFilesCase):
         self.sync(shots=shots)
         self.assertEqual(self.state(mid), before)
 
+    def test_a_joined_match_cannot_recover_the_half_of_a_different_shot_at_the_same_minute(self):
+        mid = self.match("om", score=(0, 0))
+        old = self.match("old", days=11)
+        self.key("match", "pitch-om", mid, provider="pitchapi")
+        self.db.execute("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES (%s,%s)", (old, mid))
+        shots = [("om", 1, 47, 2, H, "h1", MISS)]
+        self.sync(shots=shots, raw=[("om", 1, MISS, 1, 47, 2, H, "h1")])
+        self.assertEqual(self.shots(mid)[1][1], "first_half")
+        for key, sec in ((1, 19), (7, 2)):
+            with self.subTest(key=key, second=sec):
+                self.sync(shots=[("om", key, 47, sec, H, "h1", MISS)])
+                self.assertIsNone(self.shots(mid)[key][1])
+            self.sync(shots=shots)
+            self.assertEqual(self.shots(mid)[1][1], "first_half")
+        before = self.state(mid)
+        self.sync(shots=shots)
+        self.assertEqual(self.state(mid), before)
+
     def test_a_reviewed_historical_shot_survives_a_full_reload_without_raw_actions(self):
         from vega.panna.ingest import load_shot_events
         import pyarrow.parquet as pq
@@ -411,6 +429,13 @@ class OptaHalvesTest(OptaFilesCase):
         self.assertIsNone(replay(35, 94.2))
         self.assertIsNone(replay(34, 93.0))
         self.assertEqual(replay(34, 94.2), "first_half")
+        old = self.match("old", days=11)
+        self.key("match", "pitch-final", mid, provider="pitchapi")
+        self.db.execute("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES (%s,%s)", (old, mid))
+        for sec, x in ((35, 94.2), (34, 93.0)):
+            with self.subTest(sec=sec, x=x):
+                self.assertEqual(replay(34, 94.2), "first_half")
+                self.assertIsNone(replay(sec, x))
 
     def test_a_reviewed_shot_must_still_match_when_the_game_has_other_actions(self):
         from vega.panna.ingest import load_match_actions, load_shot_events
@@ -435,6 +460,10 @@ class OptaHalvesTest(OptaFilesCase):
                 self.assertEqual(replay(34, 94.2), "first_half")
                 self.assertIsNone(replay(sec, x))
         # A rolling sync skips settled seasons. Use the complete historical loader.
+        old = self.match("old", days=11)
+        self.key("match", "pitch-final", mid, provider="pitchapi")
+        self.db.execute("INSERT INTO core.match_redirects(old_match_id,match_id) VALUES (%s,%s)", (old, mid))
+        self.assertEqual(replay(34, 94.2), "first_half")
         path_raw = raw_file(self.dir / "events_Ligue_1.parquet", [(key, event, 1, 1, 46, 34, H, "h1")])
         self.assertEqual(load_match_actions(self.db, path_raw), (1, 1))
         self.assertIsNone(replay(34, 94.2))

@@ -180,7 +180,8 @@ def _copy_upsert(
     return int(res.rowcount or 0) if return_rowcount else len(rows)
 
 
-def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]) -> tuple[int, set[tuple[int, int]]]:
+def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
+                     rejects_joined_shot=None) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -188,7 +189,7 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     rows = list({r[:3]: r for r in rows}.values())  # the last of two rows of one number, as an upsert keeps
     if not rows:
         return 0, set()
-    cols, rows = joined_details.supplement(conn, target_table, cols, rows)
+    cols, rows = joined_details.supplement(conn, target_table, cols, rows, rejects_joined_shot=rejects_joined_shot)
     table, stage = sql.Identifier("core", target_table), sql.Identifier("pg_temp", "_panna_matches")
     compared = [c for c in _table_columns(conn, "core", target_table) if c != "updated_at"]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
@@ -2009,7 +2010,7 @@ def load_shot_events(
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
                  "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second"],
-                rows,
+                rows, rejects_joined_shot=kept.rejects_joined_shot,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.
             scored: set[tuple[int, int]] = set()

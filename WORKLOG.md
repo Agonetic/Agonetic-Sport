@@ -4,7 +4,7 @@
 - The zeros are the source's: we store a zero only where its answer writes one. The proof, and what cannot be seen from here, are in `docs/FAILURE_MODES_MISSING_DATA.md`, section 5.
 - Decision: a sheet with no shot and no possession for both teams is an absence, in every league and season, without a list. Cards, goals and minutes stay; one team without a shot keeps its zero.
 - Migration 307 empties the 118 stored matches (110, four in Ecuador, four in Brazil), has them calculated again and asks the source once more. Replayed on a copy of 3. Liga: the same rows as a corrected collection, and no other match changed.
-- The pages use the words they already had for missing data. A report says how many matches its expected goals cover, and « — » for a figure the league never gives.
+- The pages use the words they already had for missing data. A report and a player's share image say how many matches their expected goals cover; a report writes « — » for a figure the league never gives.
 - Consequence: some figures appear only when they cover all of the matches, in every league. So 313 players of 3. Liga lose their percentiles, goals and assists excepted, and the league's page has no possession, shots or passes for its 20 clubs. Whether to read the measured matches alone there is for the owner to say (D28, D33).
 - Next: the merge, then a Deploy of the worker (the healing is in it).
 

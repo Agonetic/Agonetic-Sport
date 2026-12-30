@@ -126,6 +126,7 @@ What cannot be seen from outside: what the source answers today for each match, 
   goals and assists by all of them. A match nobody followed reads « — », and so does a figure his league never gives: 3. Liga has no
   shots on target by player, so its scorer of six goals reads « 16 (—) », not « 16 (0) ». His figures and a club's expected goals
   say how many matches they cover when some have none. A match left with its cards says that its statistics are unavailable.
+  The image of a player's page gives both counts, « 1,3 xG (7 m.) · 18 m. »: under the goals, « 7 m. » alone would read as theirs.
 - **D27 During the match**: the same rule on the live answer, so its page says that the statistics did not come. Whether the source
   sends zeros there too could not be seen: the league plays again on 15 January 2027.
 - **D28 A player's percentiles**: he is ranked on a figure only when it covers all of his matches
@@ -160,4 +161,4 @@ D19 to D22. `backend/tests/test_live_pitchapi_e2e.py`: D27.
 `backend/tests/test_audit_club_aggregates.py`: D16, the clubs' calculation. `backend/api/test/match-preview.test.mjs`: D29.
 
 `tests/match-final-page.test.mjs`: D23. `tests/club-page.test.mjs`: D24 and D25. `tests/report-data.test.mjs`: D25's image and D26.
-`tests/radar-axis-tap.test.mjs`: D30. `tests/player-recent.test.mjs`: D31. `tests/player-match-sections.test.mjs`: D32.
+`tests/lot1c-ssr-seo.test.mjs`: D26's player image. `tests/radar-axis-tap.test.mjs`: D30. `tests/player-recent.test.mjs`: D31. `tests/player-match-sections.test.mjs`: D32.

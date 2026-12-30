@@ -7,6 +7,7 @@ import math
 import re
 from . import seasons as seasons_module
 from .seasons import SPRINTS, vega_edition
+from .shot_labels import shot_label
 from .schema_contract import (
     PLAYER_STATS_COLUMNS,
     TEAM_STATS_COLUMNS,
@@ -766,6 +767,10 @@ def normalize_family(family, data, *, match_id=None, collector_received_at=None,
                         out, "player", item.get("player"), required=False
                     ),
                 }
+                if row["player_id"] is None and isinstance(item.get("player"), dict):
+                    label = shot_label(item["player"].get("name"))
+                    if label:
+                        row["reported_player_name"] = label
                 seq += 1
                 if item.get("id") is not None:
                     if not isinstance(item["id"], str) or not re.fullmatch(

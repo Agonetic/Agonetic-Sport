@@ -40,7 +40,7 @@ from .catalog import (
 )
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
-from .shot_evidence import shot_outcome as _map_shot_outcome
+from .shot_evidence import goal_action, prior_credits, same_credit, shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     _in_transaction,
     _name_keys,
@@ -180,8 +180,50 @@ def _copy_upsert(
     return int(res.rowcount or 0) if return_rowcount else len(rows)
 
 
+def _copy_missing_names(conn, sid, mids, names):
+    """Only for files without the whole name column. A blank cell is an explicit new value."""
+    conn.execute(sql.SQL("""
+        WITH prior AS MATERIALIZED (
+          SELECT t.*, count(*) OVER (PARTITION BY match_id,provider_shot_key) AS uses
+          FROM {t} t WHERE season_id = %(sid)s AND match_id = ANY(%(mids)s) AND provider_shot_key IS NOT NULL
+        )
+        UPDATE {s} s SET reported_player_name = t.reported_player_name, reviewed_scorer = NULL
+        FROM prior t WHERE s.season_id = %(sid)s AND t.uses = 1
+          AND t.match_id = s.match_id AND t.provider_shot_key = s.provider_shot_key AND s.player_id IS NULL
+          AND t.reported_player_name IS NOT NULL AND t.reviewed_scorer IS NULL
+          AND t.reported_player_key IS NOT DISTINCT FROM s.reported_player_key
+          AND (s.match_id,s.provider_shot_key) IN (
+            SELECT match_id, provider_shot_key FROM {s} WHERE season_id = %(sid)s AND provider_shot_key IS NOT NULL
+            GROUP BY match_id, provider_shot_key HAVING count(*) = 1)
+          AND ({old_attempt}) IS NOT DISTINCT FROM ({new_attempt})
+    """).format(**names), {"sid": sid, "mids": mids})
+
+
+def _replace_shot_labels(conn, sid, mids, names):
+    """A spelling change cannot replace the shots, purge xG or invalidate any player's figures."""
+    only = [mid for mid, in conn.execute(sql.SQL("""
+        SELECT s.match_id FROM {s} s
+        LEFT JOIN {t} t ON t.season_id = %(sid)s AND t.match_id = s.match_id AND t.shot_no = s.shot_no
+        WHERE s.season_id = %(sid)s AND s.match_id = ANY(%(mids)s)
+        GROUP BY s.match_id HAVING bool_and(({old_facts}) IS NOT DISTINCT FROM ({new_facts}))
+          AND count(*) = (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = s.match_id)
+        ORDER BY s.match_id
+    """).format(**names), {"sid": sid, "mids": mids})]
+    if not only:
+        return set(), 0
+    count = conn.execute(sql.SQL("""
+        UPDATE {t} t SET reported_player_name = s.reported_player_name, reviewed_scorer = s.reviewed_scorer,
+                         reported_player_key = s.reported_player_key, updated_at = now()
+        FROM {s} s WHERE s.season_id = %(sid)s AND t.season_id = %(sid)s AND t.match_id = s.match_id
+          AND t.shot_no = s.shot_no AND t.match_id = ANY(%(mids)s)
+          AND (t.reported_player_name,t.reviewed_scorer,t.reported_player_key)
+              IS DISTINCT FROM (s.reported_player_name,s.reviewed_scorer,s.reported_player_key)
+    """).format(**names), {"sid": sid, "mids": only}).rowcount
+    return set(only), count
+
+
 def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple], *,
-                     rejects_joined_shot=None) -> tuple[int, set[tuple[int, int]]]:
+                     rejects_joined_shot=None, labels_only=None, preserve_missing_names=False) -> tuple[int, set[tuple[int, int]]]:
     """Give each (season, match) of `rows` exactly these rows, and leave alone a match that has them already.
 
     `cols` begins with season_id, match_id and the number of the row in the match. Returns the rows written and the
@@ -195,6 +237,14 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     names = dict(t=table, s=stage, cols=sql.SQL(", ").join(map(sql.Identifier, cols)), no=sql.Identifier(cols[2]),
                  stored=sql.SQL(", ").join(sql.Identifier("t", c) for c in compared),
                  given=sql.SQL(", ").join(sql.Identifier("s", c) for c in compared))
+    if labels_only is not None:
+        assert target_table == "shots"
+        facts = [c for c in compared if c not in ("reported_player_name", "reviewed_scorer", "reported_player_key")]
+        names.update(old_facts=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts),
+                     new_facts=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts))
+        if preserve_missing_names:
+            names.update(old_attempt=sql.SQL(", ").join(sql.Identifier("t", c) for c in facts if c != "shot_no"),
+                         new_attempt=sql.SQL(", ").join(sql.Identifier("s", c) for c in facts if c != "shot_no"))
     conn.execute(sql.SQL("DROP TABLE IF EXISTS {s}").format(**names))
     conn.execute(sql.SQL("CREATE TEMP TABLE _panna_matches (LIKE {t} INCLUDING DEFAULTS) ON COMMIT DROP").format(**names))
     with conn.cursor() as cur, cur.copy(sql.SQL("COPY {s} ({cols}) FROM STDIN").format(**names)) as copy:
@@ -203,6 +253,8 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
     changed: set[tuple[int, int]] = set()
     written = 0
     for sid in sorted({r[0] for r in rows}):
+        if preserve_missing_names:
+            _copy_missing_names(conn, sid, sorted({r[1] for r in rows if r[0] == sid}), names)
         mids = [mid for mid, in conn.execute(sql.SQL(
             """SELECT n.match_id FROM (
                  SELECT s.match_id, count(*) AS given, count(*) FILTER (WHERE ({stored}) IS NOT DISTINCT FROM ({given})) AS same
@@ -211,6 +263,11 @@ def _replace_matches(conn, target_table: str, cols: list[str], rows: list[tuple]
                WHERE n.same <> n.given
                   OR n.given <> (SELECT count(*) FROM {t} t WHERE t.season_id = %(sid)s AND t.match_id = n.match_id)
                ORDER BY n.match_id""").format(**names), {"sid": sid}).fetchall()]
+        if mids and labels_only is not None:
+            labels, count = _replace_shot_labels(conn, sid, mids, names)
+            labels_only.update((sid, mid) for mid in labels)
+            written += count
+            mids = [mid for mid in mids if mid not in labels]
         if mids:
             _bulk_delete_by_season_match(conn, target_table, [(sid, mid) for mid in mids])
             written += conn.execute(sql.SQL(
@@ -299,12 +356,12 @@ def _opta_team_map(conn) -> dict[str, int]:
     return out
 
 
-def _opta_player_map(conn) -> dict[str, int]:
+def _opta_player_map(conn, *, held=None) -> dict[str, int]:
     from .reep import load_quarantined_reep_keys
 
-    from .native_identity import native_holds
+    from .native_identity import _identity_holds, native_holds
 
-    native = native_holds(conn, "player")
+    native = _identity_holds(conn, "player") if held is not None else native_holds(conn, "player")
     quarantined = load_quarantined_reep_keys(conn, "player", "opta")
     merged = dict(conn.execute("SELECT id, merged_into FROM core.players WHERE merged_into IS NOT NULL").fetchall())
     out: dict[str, int] = {}
@@ -316,13 +373,15 @@ def _opta_player_map(conn) -> dict[str, int]:
     ):
         if pkey in quarantined:
             continue
-        if pkey not in out:
+        if pkey not in out and (held is None or pkey not in held):
             seen = set()
             while pid in merged and pid not in seen:
                 seen.add(pid)
                 pid = merged[pid]
             if not native or not native.blocked(pkey, pid):
                 out[pkey] = pid
+            elif held is not None:
+                held[pkey] = pid
     return out
 
 
@@ -1895,6 +1954,47 @@ def _map_situation(raw: str | None) -> str | None:
     return "regular_play"
 
 
+def _keep_shot_credits(mid, shots, credits, held):
+    """Keep a disputed link only on the unique attempt already credited to that player under the match lock."""
+    counts = Counter(s[2] for s in shots)
+    restored = list(shots)
+    for i, s in enumerate(shots):
+        source = s[19]
+        if not source or not s[2] or counts[s[2]] != 1:
+            continue
+        pid = held.get(source[1])
+        if same_credit(credits.get((mid, s[2])), pid, s[3], s[5], s[1], s[14]):
+            restored[i] = (*s[:6], pid, *s[7:19], None)
+    return restored
+
+
+def _complete_partial_shots(conn, rows, touched):
+    """Compare keys within the Opta feed, never against PitchAPI's different event IDs.
+
+    The separate played-list check still protects a published list during a handover.
+    """
+    from .ownership import _is_opta_owned, _load_match_family_provenance
+
+    incoming, by_season = defaultdict(Counter), defaultdict(set)
+    for sid, mid, _no, _team, key, *_ in rows:
+        incoming[mid][key] += 1
+        by_season[sid].add(mid)
+    owners, pitch = _load_match_family_provenance(conn, sorted(incoming))
+    held = set()
+    for sid, mids in by_season.items():
+        mids = {mid for mid in mids if _is_opta_owned(mid, "shots", owners, pitch)}
+        if not mids:
+            continue
+        for mid, key in conn.execute(
+            """SELECT match_id,provider_shot_key FROM core.shots
+               WHERE season_id=%s AND match_id=ANY(%s)""", (sid, sorted(mids))):
+            incoming[mid][key] -= 1
+            if not key or incoming[mid][key] < 0:
+                held.add((mid, sid))
+    touched.difference_update(held)
+    return [r for r in rows if (r[1], r[0]) not in held] if held else rows
+
+
 def load_shot_events(
     conn,
     path: Path,
@@ -1908,7 +2008,8 @@ def load_shot_events(
     if skip_mids:
         match_map = {k: v for k, v in match_map.items() if v[0] not in skip_mids}
     team_map = _opta_team_map(conn)
-    player_map = _opta_player_map(conn)
+    held, disputed = {}, set()
+    player_map = _opta_player_map(conn, held=held)
     pf = pq.ParquetFile(path)
     total_rows = 0
     by_match: dict[tuple[int, int, str], list[tuple]] = defaultdict(list)
@@ -1921,8 +2022,13 @@ def load_shot_events(
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
             vmid, sid = match_map[omid]
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
-            vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
+            otid = safe_str(cols["team_id"][i])
+            opid = safe_str(cols["player_id"][i])
+            vtid = team_map.get(otid or "")
+            vpid = player_map.get(opid or "")
+            source = None if vpid is not None else (otid, opid, cols["player_name"][i] if "player_name" in cols else None)
+            if opid in held:
+                disputed.add(vmid)
             ev_id = _norm_shot_event_id(cols["event_id"][i]) if "event_id" in cols else None
             minute = safe_smallint(cols["minute"][i])
             second = safe_smallint(cols["second"][i]) if "second" in cols else None
@@ -1944,7 +2050,7 @@ def load_shot_events(
             is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else False
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
-                is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og,
+                is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og, source,
             )
             by_match[(sid, vmid, omid)].append(row_tup)
 
@@ -1983,9 +2089,19 @@ def load_shot_events(
                 ).fetchall()
             }
 
+            if disputed:
+                check = defaultdict(set)
+                for (season, match, owner), _ in chunk_:
+                    if match in disputed and (owner, match) in live_cur_pairs:
+                        check[season].add(match)
+                credits = {}
+                for season, mids in check.items():
+                    credits.update(prior_credits(conn, season, mids))
+                chunk_ = [(pair, _keep_shot_credits(pair[1], rows, credits, held) if pair[1] in disputed else rows)
+                          for pair, rows in chunk_]
             incoming = {
                 m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal",
-                                    outcome=s[14], x=s[7], y=s[8])) for s in shots]
+                                    own=s[18], outcome=s[14], x=s[7], y=s[8])) for s in shots]
                 for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
@@ -1998,23 +2114,35 @@ def load_shot_events(
                     # What settle_shots_by_order adds to these rows (PN-182), before they are compared with the base.
                     told = order_halves([(s[2], s[5], s[1]) for s in shots])
                 halves = kept.shots(vmid, incoming[vmid])
+                keys = Counter(s[2] for s in shots) if vmid in kept.reviewed else None
                 shots = sorted(((*s[:4], half, *s[5:]) for s, half in zip(shots, halves)), key=_sh_sort_key)
                 touched.add((vmid, sid))
                 for shot_no, s in enumerate(shots, start=1):
                     if shot_no > 32767:
                         break
-                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), *s[5:], s[1]))
+                    period = s[4] or told.get(s[2])
+                    label = taker_label(s[19], kept.reviewed.get(vmid), s[2], s[3], s[5], s[1], period,
+                                        s[14], s[18], s[7], s[8], action=goal_action(kept.raw_shots.get(vmid), s[2]),
+                                        unique=keys is None or keys[s[2]] == 1)
+                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], *label,
+                                 s[19][1] if s[19] else None))
+            if "player_name" not in pf.schema_arrow.names:
+                rows = _complete_partial_shots(conn, rows, touched)
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
-            stat_observations.record_opta(conn, "shots", ((r[1], r) for r in rows))
+            # Names and report provenance are presentation metadata, not new statistical evidence.
+            stat_observations.record_opta(conn, "shots", ((r[1], r[:-3]) for r in rows))
             marked = _mark_family_opta(conn, touched, ("shots",))
+            labels_only = set()
             cnt, changed = _replace_matches(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second"],
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second",
+                 "reported_player_name", "reviewed_scorer", "reported_player_key"],
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
+                labels_only=labels_only, preserve_missing_names="player_name" not in pf.schema_arrow.names,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.
             scored: set[tuple[int, int]] = set()
@@ -2022,7 +2150,10 @@ def load_shot_events(
             credited = credit_own_goals(conn, {(sid_t, mid_t) for mid_t, sid_t in touched})
             # PN-80 / OP-03: Bump core.matches.revision, queue ops.dirty_scopes, and journal agg.shot_xg purge, of the
             # matches whose shots, score or own goals moved: the file rewrites its last 60 days every day.
-            _publish_matches_tx(conn, changed | marked | scored | {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t in credited})
+            facts = changed | marked | scored | {(sid_t, mid_t) for mid_t, sid_t in touched if mid_t in credited}
+            _publish_matches_tx(conn, facts)
+            if labels_only - facts:
+                _bump_matches_tx(conn, {mid for _, mid in labels_only - facts}, calculate=set())
             if changed:
                 _journal_shots_agg_tx(conn, sorted(changed), asset_prefix="load_shots")
             return cnt
@@ -4032,7 +4163,8 @@ def load_match_actions(
         if halves is not None:
             for r in rows:
                 if r[10] in ACTIONS:
-                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6])
+                    halves[(r[9], r[1])].add(r[10], r[0], r[3], r[4], r[12], r[11], r[13], r[5], r[6],
+                                             source_player=r[17])
 
     by_sid: dict[int, list[int]] = defaultdict(list)
     for sid, mid in sorted(kept_matches):

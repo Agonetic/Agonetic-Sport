@@ -244,12 +244,13 @@ class SecondaryRefinementsDbTest(unittest.TestCase):
         partners = self.db.execute(
             "SELECT partner_key, given, received, matches FROM api.player_pass_partners WHERE season_id=2025 AND player_key=101"
         ).fetchall()
-        self.assertEqual(partners, [(102, 2, 1, 1)])
+        # The next touch after 5:03 occurs at 20:00. It is not a return pass.
+        self.assertEqual(partners, [(102, 2, 0, 1)])
 
         edges = self.db.execute(
             "SELECT from_player_id, to_player_id, passes FROM api.team_pass_edges WHERE season_id=2025 AND team_key=10 ORDER BY from_player_id, to_player_id"
         ).fetchall()
-        self.assertEqual(edges, [(101, 102, 2), (102, 101, 1)])
+        self.assertEqual(edges, [(101, 102, 2)])
 
         halves = self.db.execute(
             "SELECT period, matches, passes_sum, touches_sum FROM api.player_half_coverage WHERE season_id=2025 AND player_key=101 ORDER BY period"

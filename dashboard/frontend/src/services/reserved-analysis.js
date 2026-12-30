@@ -24,16 +24,19 @@ function nameOf(text) {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${text.length}`;
 }
 
-// Blob.stream() can hand gzip half a megabyte in one turn, blocking input on a phone.
-// Read one slice at a time so the browser can paint and handle keys between them.
+// Yield between bounded views of the upload so a phone can still handle input.
 function uploadChunks(source) {
   let offset = 0;
   return new ReadableStream({
     async pull(controller) {
-      const part = source.slice(offset, offset + 48 * 1024);
-      offset += part.size;
-      controller.enqueue(new Uint8Array(await part.arrayBuffer()));
-      if (offset === source.size) controller.close();
+      if (offset) {
+        if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+        else await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const part = source.subarray(offset, offset + 48 * 1024);
+      offset += part.length;
+      controller.enqueue(part);
+      if (offset === source.length) controller.close();
     },
   });
 }
@@ -48,17 +51,17 @@ function checkCancelled(signal) {
 async function compress(body, signal) {
   checkCancelled(signal);
   try {
-    const raw = new Blob([body]);
+    const raw = new TextEncoder().encode(body);
     // Keep an oversized question intact for the site's 2 MiB limit, even
     // when parsing and re-encoding it would discard whitespace.
-    const packed = raw.size <= 2 * 1024 * 1024 && packPercentiles(body);
-    const source = packed && packed.size < raw.size ? packed : raw;
+    const packed = raw.length <= 2 * 1024 * 1024 && packPercentiles(body);
+    const source = packed && packed.length < raw.length ? packed : raw;
     const stream = uploadChunks(source).pipeThrough(
       new CompressionStream("gzip"),
       { signal },
     );
     const bytes = await new Response(stream).arrayBuffer();
-    if (bytes.byteLength && bytes.byteLength < source.size)
+    if (bytes.byteLength && bytes.byteLength < source.length)
       return {
         type: source === packed ? PERCENTILES : "application/gzip",
         bytes,

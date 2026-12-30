@@ -15,12 +15,13 @@ export function packPercentiles(body) {
     rows.length > MAX_PLAYERS
   )
     return;
-  const ids = [];
+  const ids = new Array(rows.length);
   const scores = new Uint8Array(rows.length * keys.length);
   let at = 0;
-  for (const row of rows) {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
     if (!Array.isArray(row) || row.length !== keys.length + 1) return;
-    ids.push(row[0]);
+    ids[r] = row[0];
     for (let i = 1; i < row.length; i++) {
       const score = row[i];
       if (
@@ -31,5 +32,11 @@ export function packPercentiles(body) {
       scores[at++] = score ?? 255;
     }
   }
-  return new Blob([JSON.stringify({ ...question, rows: ids }), "\n", scores]);
+  const header = new TextEncoder().encode(
+    JSON.stringify({ ...question, rows: ids }) + "\n",
+  );
+  const bytes = new Uint8Array(header.length + scores.length);
+  bytes.set(header);
+  bytes.set(scores, header.length);
+  return bytes;
 }

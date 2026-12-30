@@ -5,6 +5,7 @@ import "../player-profile-redesign.css";
 import { playerStudyStyles } from "./player-study-styles.js";
 import TopBarDetailActions from "./TopBarDetailActions.jsx";
 import { CompetitionPicker } from "./CompetitionPicker.jsx";
+import { expectPlayerPage } from "../services/player-page-reads.js";
 import { playerRecordResource } from "../services/player-prefetch.js";
 import React, {
   lazy,
@@ -273,6 +274,8 @@ export default function PlayerSeasonProfile({
     { t, td, locale } = useI18n(),
     { tl } = useTools(),
     params = useStaticQuery(useSearchParams());
+  // Before its parts read: they take theirs from the page's one answer.
+  expectPlayerPage(f.manifest, id, f.season);
   const allTabs = useMemo(
     () =>
       TAB_KEYS.map(([key, msgKey]) => [

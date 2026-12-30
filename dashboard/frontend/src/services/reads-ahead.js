@@ -57,15 +57,19 @@ async function answerAhead(input, { method = "GET", signal } = {}) {
   return response;
 }
 
-/** The answer to `input` in the one answer of the match's page (match-page-reads.js), once, or null. */
+/** The answer to `input` in the one answer of the page (match-page-reads.js, player-page-reads.js), once, or null. */
 async function partOfPage(input, { method = "GET", signal } = {}) {
   const page = globalThis.window?.__vegaMatchPage;
-  const part = method === "GET" && page?.left?.get(input);
+  // An address made from an earlier part has a part when its turn comes to be known.
+  const more = method === "GET" && page?.more?.exec(input)?.[0];
+  const part = more || (method === "GET" && page?.left?.get(input));
   if (!part) return null;
   page.answer ||= askMatchPage(page.url, PAGE_TIMEOUT_MS);
   const answer = await waited(page.answer, signal);
-  const held = page.left.delete(input) && answer?.parts?.[part];
+  const held = (page.left.delete(input) || more) && answer?.parts?.[part];
   if (!held || Date.now() > answer.until) return null;
+  // Once: whoever asks again wants the answer of now.
+  delete answer.parts[part];
   return Response.json(held.body, { status: held.status });
 }
 

@@ -1,3 +1,14 @@
+# A player's page in one light answer (30 December 2026, `claude/player-pages`)
+
+- Question (owner, 29 and 30 Dec): every page in 2 to 3 s at most, whatever the crowd; then test live matches, clubs and players. A simulation said that live matches and clubs hold, and that more than one player's page in two would miss a block.
+- Why: a player's page reads eight to ten addresses, 0.8 to 2 s of the read API. The two heaviest were hidden: his club's calendar, and each season before in which he played for his country, read whole for one line of his caps.
+- Done as for finished matches (29 Dec): the calculator has all the answers made once and keeps them in one row (`agg.player_pages`, migration 316); the page and its server take each read from it. What it was made from is written beside it in one line and compared at each read: when anything moved, the page is read as before. A player's page is never older than it was.
+- For the 3,000 best ranked of the main competitions, season in progress. The others, and past seasons, as before.
+- Checked in a real browser on four players, computer and phone: the same text, one request instead of six or seven.
+- Traps: the distribution hands on to `/api/ops/*` only the parameters it names, so the worker's `season` had to be added there: every test passed without it, a reviewer saw it. A local site shows what is online only with `VEGA_PAYWALL=preview` and the free plan; a `.next` kept from another build shows the former pages.
+- Not done: the list of the players of his position (0.1 to 0.2 s, shared by players of clubs of one level).
+- To put online: a full Deploy, outside matches and the night's computations. The site can go before or after it.
+
 # Sixteen tables nobody reads go (30 December 2026, `claude/drop-unread-tables`)
 
 - Question (owner, 29 Dec): « now that we precompute each page in a way some table might become obsolete no ? ». No: a kept page is made from the tables and made again when they change. The search found sixteen others, unread before that already. His choice the same day: remove them after the crowd test, shown before it goes online.

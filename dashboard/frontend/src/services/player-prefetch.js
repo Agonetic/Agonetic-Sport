@@ -18,6 +18,7 @@ import {
   servesMarketValues,
 } from "./player-market-values.js";
 import { playerRoutes } from "./scouting-history.js";
+import { expectPlayerPage } from "./player-page-reads.js";
 
 /** The player's published record (/api/players/{id}, as FootballDataClient.request reads it): null for a player the API
  * does not know. It needs no client: it starts with the page (the client exists once his season is read). */
@@ -60,6 +61,8 @@ const KEEP_FAILURE_MS = 10_000;
 /** Starts the page's reads that need only the player's id, held until the returned release (the page leaving). */
 export function prefetchPlayerPage(f, id) {
   if (!PLAYER.test(id || "") || !f?.manifest) return () => {};
+  // Before these reads: they take their parts of the page's one answer.
+  expectPlayerPage(f.manifest, id, f.season);
   const held = [];
   const hold = ([key, loader]) =>
     held.push(holdResource(key, loader, { keepError: KEEP_FAILURE_MS }));

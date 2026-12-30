@@ -1,25 +1,25 @@
-import { rankMetric } from "./scouting.js";
+import { rankMetric, SCOUT_METRICS } from "./scouting.js";
 import { percentile } from "./player-profile.js";
 
 const OUTFIELD = [
-  ["goals", "Buts"],
-  ["assists", "Passes décisives"],
-  ["chancesCreated", "Occasions créées"],
-  ["shotsOnTarget", "Tirs cadrés"],
-  ["duelsWon", "Duels gagnés"],
-  ["recoveries", "Récupérations"],
+  "goals",
+  "assists",
+  "chancesCreated",
+  "shotsOnTarget",
+  "duelsWon",
+  "recoveries",
 ];
 const KEEPER = [
-  ["saves", "Arrêts"],
-  ["goalsPrevented", "Buts évités"],
-  ["passesAccurate", "Passes réussies"],
-  ["recoveries", "Récupérations"],
-  ["clearances", "Dégagements"],
-  ["touches", "Ballons touchés"],
+  "saves",
+  "goalsPrevented",
+  "passesAccurate",
+  "recoveries",
+  "clearances",
+  "touches",
 ];
 export function overviewRadarValues(profile, cohorts) {
   const axes = profile?.role?.group === "G" ? KEEPER : OUTFIELD;
-  return axes.map(([key, label]) => {
+  return axes.map((key) => {
     const rank = rankMetric(profile, key, cohorts);
     const values =
       cohorts.groups.get(profile?.role?.group)?.distributions[key] || [];
@@ -38,7 +38,7 @@ export function overviewRadarValues(profile, cohorts) {
     const maximum = hasPeers ? Math.max(0, values.at(-1), value ?? 0) : null;
     return {
       key,
-      label,
+      label: SCOUT_METRICS[key].label,
       value,
       mean,
       percentile: rank.percentile,

@@ -137,7 +137,10 @@ export function profileValue(profile, key, basis = "per90") {
 }
 
 export function median(values) {
-  const ordered = values.filter(isNumber).sort((a, b) => a - b);
+  return sortedMedian(values.filter(isNumber).sort((a, b) => a - b));
+}
+
+function sortedMedian(ordered) {
   const i = Math.floor(ordered.length / 2);
   return ordered.length
     ? ordered.length % 2
@@ -201,17 +204,11 @@ export function rankMetric(profile, key, cohorts) {
     value.count === profile.matches &&
     value.minutes === profile.minutes &&
     values.length >= cohorts.minPeers;
-  const middle = Math.floor(values.length / 2);
-  const midpoint = values.length
-    ? values.length % 2
-      ? values[middle]
-      : (values[middle - 1] + values[middle]) / 2
-    : null;
   return {
     ...value,
     peers: values.length,
     percentile: available ? percentile(values, value.value) : null,
-    median: midpoint,
+    median: sortedMedian(values),
   };
 }
 
@@ -367,9 +364,7 @@ export function comparablePlayers(profile, cohorts, limit = 6) {
   return (cohorts.groups.get(profile.role?.group)?.profiles || [])
     .flatMap((peer) => {
       if (peer.id === profile.id) return [];
-      const { value } = customIndex(peer, cohorts, {
-        weights: best.keys.map((key) => ({ key, weight: 1, direction: "max" })),
-      });
+      const value = peerRoleScore(peer, cohorts, best);
       return value == null ? [] : [[Math.abs(value - best.value), peer]];
     })
     .sort((a, b) => a[0] - b[0] || b[1].minutes - a[1].minutes)

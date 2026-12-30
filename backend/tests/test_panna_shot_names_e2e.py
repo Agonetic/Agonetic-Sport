@@ -106,6 +106,22 @@ class ReportedShotNames(OptaFilesCase):
         self.load([(*r[:-1], "") for r in rows])
         self.assertEqual([r[2] for r in self.labels(mid)], [None, None])
 
+    def test_an_earlier_attempt_does_not_detach_an_unchanged_name_or_copy_it_to_a_duplicate(self):
+        from vega.panna.ingest import load_shot_events
+        mid = self.match("final", score=(0, 0))
+        existing = ("final", 571, 66, 12, H, None, MISS, "One")
+        for replay in (False, True):
+            with self.subTest(replay=replay):
+                self.load([existing])
+                path = self.file([("final", 570, 12, 0, A, None, MISS, ""), existing])
+                pq.write_table(pq.read_table(path).drop(["player_name"]), path)
+                self.replay(mid, path) if replay else load_shot_events(self.db, path)
+                self.assertEqual([r[2] for r in self.labels(mid)], [None, "One"])
+        path = self.file([existing, existing])
+        pq.write_table(pq.read_table(path).drop(["player_name"]), path)
+        load_shot_events(self.db, path)
+        self.assertEqual([r[2] for r in self.labels(mid)], [None, None])
+
     def file(self, rows, *, blank_position=False):
         path = self.dir / "opta_shot_events.parquet"
         shots_file(path, [r[:-1] for r in rows])
@@ -169,6 +185,19 @@ class ReportedShotNames(OptaFilesCase):
         before = self.snapshot()
         store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
         self.assertEqual(before, self.snapshot())
+        self.db.execute("DELETE FROM ops.dirty_scopes")
+        rows[0]["player"]["name"] = "Updated name"
+        store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
+        self.assertEqual(self.labels(mid)[0][2], "Updated name")
+        self.assertEqual(before[0][1:], self.snapshot()[0][1:])
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
+        rows[0]["player"]["name"] = ""
+        store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
+        self.assertIsNone(self.labels(mid)[0][2])
+        self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
+        rows[0]["minute"] = 102
+        store.save_family(mid, "shots", normalize_family("shots", body, match_id="m_aaaaa1"))
+        self.assertTrue(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
 
     def test_import_only_gives_an_unlinked_attempt_a_label_never_an_identity(self):
         mid = self.match("final", score=(0, 0))
@@ -363,6 +392,24 @@ class ReportedShotNames(OptaFilesCase):
         replay(raw_file(replacement, actions))
         self.assertEqual(self.labels(mid)[2][2], "L. Sinclair")
         self.assertEqual(periods(), expected)
+        # A player-ownership replay may replace just the actions, even when today's shot file is absent.
+        from vega.panna.ownership import _replay_opta_match_facts_from_parquets
+        def replay_actions(*, dry_run):
+            proof = _replay_opta_match_facts_from_parquets(
+                self.db, [(2026, mid, key)], replay_actions=True, replay_events=False, replay_shots=False,
+                allow_remote=False, opta_actions_dir=self.dir, dry_run=dry_run)
+            self.assertEqual(proof["replayed_actions_mids"], {mid})
+        raw_file(replacement, [(*a[:3], 2, *a[4:]) if a[1] == 2605057159 else a for a in actions])
+        before = self.snapshot()
+        replay_actions(dry_run=True)
+        self.assertEqual(before, self.snapshot())
+        replay_actions(dry_run=False)
+        self.assertIsNone(self.labels(mid)[2][2])
+        self.assertNotEqual(periods()[2], ("extra_time",))
+        raw_file(replacement, actions)
+        replay_actions(dry_run=False)
+        self.assertEqual(self.labels(mid)[2][2], "L. Sinclair")
+        self.assertEqual(periods(), expected)
 
     def test_reviewed_goal_cannot_override_a_conflict_or_duplicate_with_an_inferred_period(self):
         from test_panna_halves_e2e import raw_file
@@ -381,7 +428,7 @@ class ReportedShotNames(OptaFilesCase):
         self.assertEqual(self.labels(mid)[0][2], "L. Sinclair")
         event = (key, 2605057159, GOAL, 3, 94, 0, team, None)
         for actions in [[event, event], [(*event[:3], 2, *event[4:])], [(*event[:2], 1, *event[3:])],
-                        [(*event[:5], 5, team, None)], [(*event[:6], A, None)]]:
+                        [(*event[:5], 5, team, None)], [(*event[:6], A, None)], [(*event[:-1], "outside")]]:
             with self.subTest(actions=actions):
                 load_match_actions(self.db, raw_file(self.dir / "events_Ligue_1.parquet", actions))
                 x("UPDATE core.shots SET reported_player_name=NULL, period='extra_time' WHERE match_id=%s", (mid,))
@@ -389,8 +436,42 @@ class ReportedShotNames(OptaFilesCase):
                 self.load(rows, blank_position=True)
                 self.assertEqual((preview, self.labels(mid)[0][2]), (0, None))
         # A specific name on the shot itself takes precedence over a stale report.
+        load_match_actions(self.db, raw_file(self.dir / "events_Ligue_1.parquet", [event]))
         self.load([(*rows[0][:-1], "Different scorer")], blank_position=True)
         self.assertEqual(self.labels(mid)[0][2], "Different scorer")
+        from vega.panna.ingest import load_shot_events
+        path = self.file(rows, blank_position=True)
+        pq.write_table(pq.read_table(path).drop(["player_name"]), path)
+        load_shot_events(self.db, path)
+        self.assertEqual(self.labels(mid)[0][2], "Different scorer")
+        self.assertIsNone(x("SELECT reviewed_scorer FROM core.shots WHERE match_id=%s", (mid,)).fetchone()[0])
+
+    def test_rechecking_a_repaired_legacy_goal_without_seconds_needs_the_verified_tick(self):
+        from test_panna_halves_e2e import raw_file
+        from vega.panna.halves import repair_opta_halves
+        key, team = "2m27tjy1o1v3xz13y7lt3pmok", "7dzfjinlt32jdfda6jn4marhc"
+        mid = self.match(key, score=(3, 1), match_date=date(2023, 10, 17))
+        x = self.db.execute
+        x("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND entity_id=%s", (team, self.team[H]))
+        self.load([(key, 2605057159, 94, 0, team, None, GOAL, "")], blank_position=True)
+        x("UPDATE core.shots SET second=NULL WHERE match_id=%s", (mid,))
+        self.assertEqual(self.labels(mid)[0][2], "L. Sinclair")
+        for player, tick, name in [(None, 0, "L. Sinclair"), ("outside", 0, None), (None, 5, None), (None, 0, "L. Sinclair")]:
+            with self.subTest(player=player, tick=tick):
+                path = raw_file(self.dir / "events_Ligue_1.parquet", [(key, 2605057159, GOAL, 3, 94, tick, team, player)])
+                repair_opta_halves(self.db, [path])
+                self.assertEqual(self.labels(mid)[0][2], name)
+                self.assertIsNone(x("SELECT second FROM core.shots WHERE match_id=%s", (mid,)).fetchone()[0])
+
+    def test_a_reviewed_goal_just_after_the_break_keeps_its_half_on_a_full_reload(self):
+        key, team = "eamx14v7n4g79olilllr160pg", "cusaf2eucataedxg4xe63d74u"
+        mid = self.match(key, score=(1, 2), match_date=date(2023, 4, 26))
+        self.db.execute("UPDATE core.provider_ids SET provider_key=%s WHERE entity_type='team' AND entity_id=%s",
+                        (team, self.team[H]))
+        self.load([(key, 2539539657, 47, 0, team, None, GOAL, "")], blank_position=True)
+        self.assertEqual(self.labels(mid)[0][2], "J. Partanen")
+        self.assertEqual(self.db.execute("SELECT period::text FROM core.shots WHERE match_id=%s", (mid,)).fetchone(),
+                         ("second_half",))
 
     def test_two_goals_share_94_but_only_the_second_one_was_in_extra_time(self):
         key = "2m27tjy1o1v3xz13y7lt3pmok"

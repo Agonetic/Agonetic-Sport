@@ -60,8 +60,8 @@ _LINKS = """
     FROM core.provider_ids o
     JOIN core.matches m ON m.id=o.entity_id
     JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
-    JOIN core.provider_ids comp ON comp.entity_type='competition' AND comp.provider='opta'
-                                AND comp.entity_id=cs.competition_id AND comp.is_current
+    LEFT JOIN core.provider_ids comp ON comp.entity_type='competition' AND comp.provider='opta'
+                                     AND comp.entity_id=cs.competition_id AND comp.is_current
     JOIN core.provider_ids h ON h.entity_type='team' AND h.provider='opta' AND h.entity_id=m.home_team_id AND h.is_current
     JOIN core.provider_ids a ON a.entity_type='team' AND a.provider='opta' AND a.entity_id=m.away_team_id AND a.is_current
     WHERE o.entity_type='match' AND o.provider='opta' AND o.is_current"""
@@ -83,8 +83,11 @@ _LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.aw
 
 
 def _same(r, row):
-    return r and row[2:10] == (r["season"], date.fromisoformat(r["date"]), *r["clubs"],
-                               r.get("archive"), r.get("cup"), r.get("fixture"), r["competition"])
+    # Separate archives and public cup editions have their own immutable namespace.
+    # They do not necessarily share a competition id with the regular Opta schedule.
+    return (r and row[2:9] == (r["season"], date.fromisoformat(r["date"]), *r["clubs"],
+                               r.get("archive"), r.get("cup"), r.get("fixture"))
+            and (bool(r.get("archive") or r.get("cup")) or row[9] == r["competition"]))
 
 
 def protected(conn, stored):
@@ -119,7 +122,13 @@ def _plan(conn, book, lock):
                WHERE o.entity_type='match' AND o.provider='opta' AND o.is_current AND o.provider_key=ANY(%s)""", (keys,))})
         for ed in editions:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",))
-    query = _LOOKUP + (" FOR NO KEY UPDATE OF m FOR SHARE OF o,h,a,comp,cs" if lock else "")
+        conn.execute("""SELECT id FROM core.competition_seasons WHERE id=ANY(%s) ORDER BY id FOR SHARE""",
+                     (editions,))
+        conn.execute("""SELECT c.entity_id FROM core.provider_ids c
+                        JOIN core.competition_seasons cs ON cs.competition_id=c.entity_id
+                        WHERE c.entity_type='competition' AND c.provider='opta' AND c.is_current AND cs.id=ANY(%s)
+                        ORDER BY c.entity_id FOR SHARE OF c""", (editions,))
+    query = _LOOKUP + (" FOR NO KEY UPDATE OF m FOR SHARE OF o,h,a" if lock else "")
     for offset in range(0, len(keys), 100):
         rows.extend(conn.execute(query, (keys[offset:offset+100],)).fetchall())
     match, team = (_identity_holds(conn, entity) for entity in ("match", "team"))

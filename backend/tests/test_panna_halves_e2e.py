@@ -88,7 +88,7 @@ def fixtures_file(path, rows):
     text = pa.string()
     names = ("match_id", "match_date", "match_status", "home_team", "away_team", "home_team_id", "away_team_id", "home_score", "away_score",
              "home_score_ht", "away_score_ht", "competition", "season")
-    ground = ("venue_id", "venue_name", "referee_id", "referee_name", "attendance")
+    ground = ("venue_id", "venue_name", "referee_id", "referee_name", "attendance", "venue_neutral")
     return write(path, [
         dict(zip(names, (m, f"{day}Z", more[0] if more else "Played", home, away, home, away, *map(str, score), *(None if v is None else str(v) for v in ht), competition, "2026-2027")))
         | (dict.fromkeys(ground) | (more[1] if len(more) > 1 else {}))
@@ -222,6 +222,40 @@ class OptaFilesCase(unittest.TestCase):
                       (SELECT array_agg(revision ORDER BY id) FROM core.matches WHERE id = ANY(%(m)s)),
                       (SELECT array_agg(v.resource_kind::text || v.resource_id || ':' || v.version ORDER BY 1) FROM ops.resource_versions v)""",
             {"m": list(mids)}).fetchone()
+
+
+class LineupSides(OptaFilesCase):
+    def test_only_a_positive_neutral_venue_flag_allows_a_reversed_fixture_link(self):
+        x = self.db.execute
+        rows, other = [], {}
+        for i, flag in enumerate(("False", "unknown", None, "True")):
+            days = 5 + i * 7
+            actual = self.match(f"seed{i}", score=(1, 2), home_team_id=self.team[A], away_team_id=self.team[H],
+                                source="pitchapi", days=days)
+            x("DELETE FROM core.provider_ids WHERE provider='opta' AND entity_type='match' AND entity_id=%s", (actual,))
+            self.key("match", f"m_aaaaa{i}", actual, provider="pitchapi")
+            other[flag] = actual
+            rows.append((f"remote{i}", TODAY - timedelta(days=days), H, A, (2, 1), (None, None), "Ligue_1",
+                         "Played", {"venue_neutral": flag}))
+        self.sync(fixtures=rows)
+        for i, (flag, mid) in enumerate(other.items()):
+            with self.subTest(neutral=flag):
+                matched = x("""SELECT entity_id FROM core.provider_ids WHERE provider='opta' AND entity_type='match'
+                               AND provider_key=%s AND is_current""", (f"remote{i}",)).fetchone()
+                self.assertEqual(matched == (mid,), flag == "True", (flag, matched, mid))
+
+    def test_import_uses_the_two_teams_of_the_fixture_when_a_source_has_them_in_reverse_order(self):
+        swapped = self.match("swapped", home_team_id=self.team[A], away_team_id=self.team[H])
+        ordinary = self.match("ordinary", days=4)
+        lineups = [(key, team, player, True, 1, 120)
+                   for key in ("swapped", "ordinary") for team, player in [(H, "h1"), (A, "a1")]]
+        self.sync(lineups=lineups)
+        def sheet(mid):
+            return self.db.execute("""SELECT l.side::text,l.team_id,p.player_id FROM core.lineups l
+                JOIN core.lineup_players p USING (season_id,match_id,team_id)
+                WHERE l.season_id=2026 AND l.match_id=%s ORDER BY l.side::text""", (mid,)).fetchall()
+        self.assertEqual(sheet(ordinary), [("away", self.team[A], self.player["a1"]), ("home", self.team[H], self.player["h1"])])
+        self.assertEqual(sheet(swapped), [("away", self.team[H], self.player["h1"]), ("home", self.team[A], self.player["a1"])])
 
 
 class InterruptedReplay(OptaFilesCase):

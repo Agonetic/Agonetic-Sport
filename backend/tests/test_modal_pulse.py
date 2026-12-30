@@ -28,7 +28,8 @@ A confirmed line-up adds a second pre-match forecast. A failed or missing line-u
 the original row as it was. After kickoff neither the grid nor the line-up forecast is served.
 
 The blend collector writes only its private ledger. It must not use a stale preview. It also
-reads the match's own public forecast in the last hour. If that read fails, the pair stays.
+reads the match's own public forecast in the last hour, then its expected goals. If the first
+read fails, the pair stays and the second is not tried.
 """
 
 import contextlib
@@ -43,6 +44,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 from vega import forecast_blend, inplay, ml_modal, sport_stream
+from vega.forecast import outcome, score_grid
 
 START = datetime.fromisoformat("2026-12-20T16:28:07Z")
 KICK = "2026-12-20T15:30:00Z"
@@ -693,14 +695,15 @@ class LivePulse(unittest.TestCase):
             wdl=[0.6, 0.2, 0.2],
         )
         end = dict(match, status="finished", score_home=2, score_away=0, forecast=None)
-        cells = [[0.0] * 6 for _ in range(6)]
-        cells[1][0], cells[3][1], cells[0][0], cells[0][1] = 0.4, 0.1, 0.3, 0.2
-        public = dict(match="m_a", forecast=dict(match["forecast"], grid=cells))
-        for delay, n, answer, goals in ((5, 1, public, 1), (5, 1, TimeoutError(), 0), (50, 0, public, 0)):
+        public = [
+            dict(match="m_a", forecast=dict(zip(("home", "draw", "away"), outcome(score_grid(1.5, 1))))),
+            dict(match="m_a", rates=match["rates"], rho=0),
+        ]
+        for delay, n, answers, goals in ((5, 1, public, 1), (5, 1, [TimeoutError()], 0), (50, 0, public, 0)):
             with (
                 self.subTest(delay=delay, goals=goals),
                 patch.object(ml_modal, "fixtures") as calendar,
-                patch.object(forecast_blend, "fetch", side_effect=[answer]) as read,
+                patch.object(forecast_blend, "fetch", side_effect=answers) as read,
             ):
                 (self.app.base / "blend.json").unlink(missing_ok=True)
                 self.now = kick - timedelta(minutes=5 + delay)
@@ -712,7 +715,7 @@ class LivePulse(unittest.TestCase):
                 self.now = kick + timedelta(hours=2)
                 calendar.return_value = [end]
                 self.app.blend()
-                read.assert_called_once_with("m_a")
+                self.assertEqual([c.args for c in read.call_args_list], [("match", "m_a"), ("live", "m_a")][: len(answers)])
                 self.assertEqual(calendar.call_args.kwargs, {"status": "all"})
                 report = self.app.blend_report()
                 counts = {r["model"]: r["n"] for r in report["results"]}

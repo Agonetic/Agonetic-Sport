@@ -37,6 +37,8 @@ class ReportedShotNames(OptaFilesCase):
         self.replay(mid, path)
         self.assertEqual(simulated["simulated_shots_by_sm"][2026, mid], {self.player["h2"]})
         self.assertEqual(before, self.snapshot())
+        load_shot_events(self.db, path)
+        self.assertEqual(before, self.snapshot())
         self.assertEqual(self.labels(mid)[0][1:], (None, "A. McEneff", None, "A. McEneff"))
 
     def test_correcting_only_a_reported_name_does_not_replace_other_shots_or_recompute_stats(self):
@@ -49,12 +51,18 @@ class ReportedShotNames(OptaFilesCase):
                 rows[0] = (*rows[0][:-1], name)
                 self.db.execute("DELETE FROM ops.dirty_scopes")
                 prior = self.snapshot()
+                fingerprint = lambda: self.db.execute(
+                    "SELECT fingerprint FROM ops.match_observations WHERE match_id=%s AND provider='opta' AND family='shots'",
+                    (mid,)).fetchone()
+                original = fingerprint()
+                self.assertIsNotNone(original)
                 run = lambda: self.replay(mid, self.file(rows)) if replay else self.load(rows)
                 run()
                 after = self.snapshot()
                 self.assertEqual(self.labels(mid)[0][2], name)
                 self.assertNotEqual(prior[1], after[1])
                 self.assertEqual(prior[0][1], after[0][1])
+                self.assertEqual(fingerprint(), original)
                 self.assertFalse(self.db.execute("SELECT 1 FROM ops.dirty_scopes").fetchall())
                 run()
                 self.assertEqual(after, self.snapshot())
@@ -71,6 +79,13 @@ class ReportedShotNames(OptaFilesCase):
                            VALUES ('player','opta','h1','N','AMBIGUOUS',ARRAY[%s]::int[])""", (self.player["h1"],))
         rows[1] = (*rows[1][:5], "h1", MISS, "Another")
         self.replay(mid, self.file(rows))
+        self.assertEqual(self.labels(mid), original)
+        from vega.panna.ingest import load_shot_events
+        self.db.execute("SET vega.native_identity_batch='27897dd9-bfcd-4fe9-9aa4-a956e19041c8'")
+        load_shot_events(self.db, self.file(rows))
+        self.assertEqual(self.labels(mid), original)
+        self.db.execute("RESET vega.native_identity_batch")
+        load_shot_events(self.db, self.file(rows))
         self.assertEqual(self.labels(mid), original)
 
     def test_omitting_a_column_preserves_only_the_unchanged_unlinked_attempt(self):

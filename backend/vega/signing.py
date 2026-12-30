@@ -475,12 +475,15 @@ SELECT p.player_id, p.team_id, cs.competition_id, min(m.match_date), max(m.match
 {_MATCHES}
 JOIN core.lineup_players p ON p.season_id = m.season_id AND p.match_id = m.id AND p.team_id IN (m.home_team_id, m.away_team_id)
 WHERE {_SPAN} AND p.season_id = ANY(%(seasons)s) GROUP BY 1, 2, 3"""
+# The penalties among the goals of FIGURES: a match's events are known even when nobody followed its players.
 PENALTIES = f"""
 SELECT e.player_id, e.team_id, cs.competition_id, count(*)::int
 {_MATCHES}
 JOIN core.match_events e ON e.season_id = m.season_id AND e.match_id = m.id AND e.event_type = 'goal' AND e.is_penalty
   AND e.is_own_goal IS NOT TRUE AND e.period IS DISTINCT FROM 'penalties'
-WHERE {_SPAN} AND e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL GROUP BY 1, 2, 3"""
+JOIN core.player_match_stats s ON s.season_id = e.season_id AND s.match_id = e.match_id AND s.player_id = e.player_id
+  AND s.minutes_played > 0 AND s.touches IS NOT NULL
+WHERE {_SPAN} AND e.season_id = ANY(%(seasons)s) AND s.season_id = ANY(%(seasons)s) GROUP BY 1, 2, 3"""
 ELO = """
 SELECT DISTINCT ON (e.team_id) e.team_id, e.elo_after::float8 FROM agg.team_elo e
 WHERE e.kickoff_at < %(day)s AND e.kickoff_at >= %(day)s - interval '400 days' ORDER BY e.team_id, e.kickoff_at DESC, e.match_id DESC"""

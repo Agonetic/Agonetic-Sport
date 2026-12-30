@@ -249,7 +249,7 @@
   "transfer.price": "Prix",
   "transfer.free": "Libre ou prêté",
   "transfer.club": "Club",
-  "transfer.none": "Pas assez de matchs : il faut 900 minutes de championnat sur un an, et ne pas être gardien.",
+  "transfer.none": "Pas assez de matchs : il faut 900 minutes de championnat sur un an, dont 450 avec des statistiques, et ne pas être gardien.",
   "transfer.back": "Tous les clubs",
   "transfer.open": "Voir ce transfert",
   "transfer.all": "Tous",

@@ -79,8 +79,9 @@ ones in 104 (in the 14 others, two yellows are missing beside a red: a player se
 the minutes, the goals and the assists. Nobody touched the ball in any of the players' rows. Three of the 118 also give expected
 goals, but their list of shots stops during the match (after 7 minutes in a 1–1): a part, not the match's.
 
-One more sheet has 0–0 of possession beside real shots (Hradec Králové – Teplice, 20 September), with every percentage at 0 and
-both halves empty. One of 2024/2025 has the same possession.
+Two more sheets have 0–0 of possession beside shots. Hradec Králové – Teplice (20 September) has real ones, with every percentage
+at 0 and both halves empty. OFK Beograd – Napredak (9 February 2025) was not followed: its « 0–2 shots » are the two goals, and
+stay, as only what is at zero for both teams goes.
 
 What cannot be seen from outside: what the source answers today for each match, and why its feed lost the league.
 
@@ -131,9 +132,10 @@ What cannot be seen from outside: what the source answers today for each match, 
   sends zeros there too could not be seen: the league plays again on 15 January 2027.
 - **D28 A player's percentiles**: he is ranked on a figure only when it covers all of his matches
   ([docs/calculs/05-joueurs/02](calculs/05-joueurs/02-centiles-et-cohortes.md)), so one sheet nobody followed takes his season's
-  percentiles away, goals and assists excepted. That is 313 players of 3. Liga and those of the eight other matches. The ones they
-  had were wrong: for the 136 players with 450 followed minutes, half were 16 points or more away on touches. Ranking a player on
-  his followed matches alone would change every league's percentiles: not done here.
+  percentiles away, goals and assists excepted. That is 313 players of 3. Liga, whose percentiles were wrong: for the 136 with 450
+  followed minutes, half were 16 points or more away on touches. It is also 116 others, 78 in Ecuador and 38 in Brazil's Serie B,
+  for one such match (74 of them) or two (42), and theirs were nearly right: nine in ten within 9 points. Ranking a player on his
+  followed matches alone would give them back, and change every league's percentiles: not done here.
 - **D29 The style of two clubs before their match**: « 7 matches », not « established · 18 »: the cards, known everywhere, do not say on
   how many matches a style was measured.
 - **D30 A radar**: an axis nobody knows has no point. At the centre it would read as the worst.
@@ -141,12 +143,19 @@ What cannot be seen from outside: what the source answers today for each match, 
 - **D32 A player's performance in such a match**: the line that names the missing figures, even when there is no other.
 - **D33 The league's page**: a club has an axis (possession, shots…) only when every match of its standings row has the figure
   (`league-axes.js`), so one sheet nobody followed takes it away: the 20 clubs of 3. Liga, 6 of Brazil's 20, 5 of Ecuador's 16.
+  Its expected goals and points ask the same (`league-outlook.js`): Independiente del Valle, Universidad Católica and Náutico lose
+  theirs, each for one match whose list of shots stopped on the way.
   It is already so elsewhere: 16 of Portugal's 18 clubs have no possession there. The averages and ranks of its chart are then
   those of the clubs left. Reading the followed matches alone there is the same decision as D28's: not taken here.
 - **D34 The Team of the Round and the players' grades**: a side nobody followed has not been graded since 23 December
   ([docs/calculs/09-audit-2026-11/FAILURE_MODES.md](calculs/09-audit-2026-11/FAILURE_MODES.md), §93), and its blanks are read as
   its zeros were. The German matchdays 8 to 18 closed before that, on grades that knew the goals alone: the lowest of each team is
   20 to 29, against 71 on matchday 7. A closed round is never rewritten (`rounds.py`): they stay, another decision to take.
+- **D35 Penalties taken off goals that do not hold them** (« S'il signe là », [S15](FAILURE_MODES_SIGNING.md)): the goals of the
+  followed matches less the penalties of all of them. Ten scorers of 3. Liga would have lost goals. Both come from the followed ones.
+  Seventeen of its players leave that page, under 450 followed minutes in twelve months, and it says that these are needed.
+- **D36 A list of shots that stopped on the way** (three of the eight other matches), in a player's Scouting tab: his own count is
+  blank and no longer contradicts it. Without that count, a list whose goals do not make the final score is not his match.
 
 ## 6. Tests
 
@@ -162,3 +171,4 @@ D19 to D22. `backend/tests/test_live_pitchapi_e2e.py`: D27.
 
 `tests/match-final-page.test.mjs`: D23. `tests/club-page.test.mjs`: D24 and D25. `tests/report-data.test.mjs`: D25's image and D26.
 `tests/lot1c-ssr-seo.test.mjs`: D26's player image. `tests/radar-axis-tap.test.mjs`: D30. `tests/player-recent.test.mjs`: D31. `tests/player-match-sections.test.mjs`: D32.
+`backend/tests/test_signing.py`: D35. `tests/player-scouting.test.mjs`: D36.

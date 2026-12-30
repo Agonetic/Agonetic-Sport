@@ -338,17 +338,28 @@ export function HeaderMenus({ path, href }) {
   useLayoutEffect(() => {
     if (!open) return;
     const inner = innerRef.current;
-    const geom = triggerGeometry(open);
-    if (!inner || !geom) return;
-    const width = inner.offsetWidth,
-      height = inner.offsetHeight;
-    const middle = geom.absLeft + geom.width / 2;
-    const left =
-      Math.max(
-        12,
-        Math.min(middle - width / 2, window.innerWidth - width - 12),
-      ) - geom.navLeft;
-    setFrame({ left, width, height });
+    if (!inner) return;
+    const place = () => {
+      const geom = triggerGeometry(open);
+      if (!geom) return;
+      const width = inner.offsetWidth,
+        height = inner.offsetHeight;
+      const middle = geom.absLeft + geom.width / 2;
+      const left =
+        Math.max(
+          12,
+          Math.min(
+            middle - width / 2,
+            document.documentElement.clientWidth - width - 12,
+          ),
+        ) - geom.navLeft;
+      setFrame({ left, width, height });
+    };
+    place();
+    // Rotation can move the trigger and wrap the links while a keyboard user
+    // is still in the open menu. Keep the focused link inside the panel.
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
   }, [open]);
 
   // The panel sits after the track, so the Tab key is led from a section into its open menu and

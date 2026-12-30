@@ -43,8 +43,11 @@ a {
   color: inherit;
   text-decoration: none;
 }
-a:hover {
-  color: var(--accent-dark);
+/* A tap leaves a phone's link « hovered »: only a pointer colours it. */
+@media (hover: hover) {
+  a:hover {
+    color: var(--accent-dark);
+  }
 }
 img {
   max-width: 100%;
@@ -416,28 +419,9 @@ html[data-home-bootstrap-mismatch="true"] .server-home-loader {
   letter-spacing: -0.024em;
   line-height: 1.15;
 }
-.page-progress {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--accent-dark);
-}
-.page-progress::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: progress-pulse 1.2s ease-in-out infinite;
-}
 @keyframes progress-pulse {
   50% {
     opacity: 0.3;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .page-progress::before {
-    animation: none;
   }
 }
 .heading-actions,
@@ -938,14 +922,13 @@ input[type="date"] {
   min-width: 4px;
   background: var(--muted);
 }
-/* The same colours in the home strip's pre-match forecast (home.css, .home-tick-odds). */
-:is(.list-forecast-bar, .home-tick-odds) [data-side="home"] {
+.list-forecast-bar [data-side="home"] {
   background: var(--accent);
 }
-:is(.list-forecast-bar, .home-tick-odds) [data-side="draw"] {
+.list-forecast-bar [data-side="draw"] {
   opacity: 0.45;
 }
-:is(.list-forecast-bar, .home-tick-odds) [data-side="away"] {
+.list-forecast-bar [data-side="away"] {
   background: #e0973a;
 }
 .list-forecast-shares {
@@ -2021,12 +2004,6 @@ input[type="date"] {
   font-size: var(--text-xs);
   line-height: 1.5;
 }
-.match-forecast-note {
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
 /* The forecast in parts (FAILURE_MODES § 70, proposal A of the mock-up): two figures, what the
    model read as chips, each eleven against its usual one, then with and without the line-ups. */
 .match-forecast-elevens {
@@ -2225,22 +2202,6 @@ html:not([data-route-skeleton]) .route-skeleton {
   color: var(--muted);
 }
 
-/* A coming match's odds (MatchOdds): the best price of each outcome in bold, Agonetic's fair odds apart. */
-.match-odds-table td {
-  font-variant-numeric: tabular-nums;
-}
-.match-odds-table td[data-best] {
-  font-weight: 700;
-}
-.match-odds-table .match-odds-vega th,
-.match-odds-table .match-odds-vega td {
-  color: var(--muted);
-}
-.match-odds-warning {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--muted);
-}
 /* A card's one-line note under its title. */
 .card-note {
   margin: 0 0 12px;

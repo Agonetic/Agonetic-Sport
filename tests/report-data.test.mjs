@@ -120,10 +120,12 @@ test("a club's season: record, top players, projection and coming matches", () =
     { id: "t1", name: "Real Madrid", played: 12, points: 30, projectedPoints: 92.7, places: [0.322, 0.6, 0.074, 0.004] },
   ] };
   const r = buildClubReport({ id: "t1", season: "2026/2027", read, clubs: { rows: [{ teamId: "t1", rank: 5, score: 93.4, elo: 1961, eloChange: 50 }] }, projection }, today);
-  assert.deepEqual([r.record.wins, r.record.losses, r.record.goalsFor, r.record.points], [1, 1, 2, 3]);
+  assert.deepEqual([r.record.wins, r.record.losses, r.record.goalsFor], [1, 1, 2]);
   // A regular plays 270 minutes or more: none here, so nobody is ranked; the list holds them all.
   assert.deepEqual([r.top.length, r.players.map((p) => p.name)], [0, ["Güler", "Mbappé", "Rarely"]]);
-  assert.deepEqual([r.outlook.position, r.outlook.title, r.outlook.top4, r.club.league], [2, 32.2, 100, "LaLiga"]);
+  // The report is open to all: a club's likeliest place, never the chances of each (COMPTES_SITE.md section 16).
+  assert.deepEqual([r.outlook.position, r.outlook.place, r.outlook.projectedPoints, r.club.league], [2, 2, 92.7, "LaLiga"]);
+  assert.doesNotMatch(JSON.stringify(r.outlook), /places|title|top4|0\.322|32\.2/);
   assert.equal(r.outlook.replays, null);
   const replayed = buildClubReport({
     id: "t1", season: "2026/2027", read, clubs: { rows: [] },
@@ -192,6 +194,33 @@ test("the match report's share text rounds the same exact grade as its image", (
 
   const old = { ...match, playerOfMatch: { name: "Krugovoy", grade: 78.5 } };
   assert.match(localizeReportThread(old, french), /Krugovoy, 7,9\/10\./);
+});
+
+// On main: « Championnat : Premier League », then « 23 matchs · 14 V, 7 N, 2 D · 49 pts », the points of three competitions
+// (Arsenal, 30 December 2026: 38 in the league). And half of the published cups have no country: such a cup, first by its
+// id, was the « league » of every club of Ukraine, and the projection was asked for it.
+test("a club's report names the league it plays most, and gives no points to a record of every competition", async () => {
+  const club = "t_aaaaa1", league = { id: "l2", name: "Premier League", country: "ENG" }, cup = { id: "l1", name: "League Cup", country: null };
+  const game = (id, competition, goals) => ({ id, status: "finished", date: `2026-10-0${id.slice(1)}`, league: competition.name, leagueId: competition.id,
+    home: side(club, "Arsenal", goals, 1), away: side("t_aaaaa2", "Burnley", 1, 1) });
+  const reads = (matches) => ({ data: { teams: [{ id: club, name: "Arsenal" }], competitions: [cup, league], matches, fixtures: [], appearances: [] } });
+  const asked = [];
+  const report = await loadReport(club, { season: "2026/2027", today, get: async (path, query) => {
+    if (path === "/api/forecasts/season") asked.push(query.competition);
+    if (path === "/api/dashboard/manifest") return { seasons: [{ id: "2026/2027" }] };
+    if (path === `/api/teams/${club}`) return { data: { id: club, name: "Arsenal" } };
+    return path === "/api/read/club" ? reads([game("m1", league, 3), game("m2", league, 1), game("m3", cup, 2)]) : null;
+  } });
+  assert.deepEqual([report.club.league, asked], ["Premier League", ["l2"]]);
+  assert.deepEqual([report.record.matches, report.record.wins, report.record.draws], [3, 2, 1]);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const text = (await technicalView(report, lang)).replace(/<[^>]*>/g, " ");
+    assert.match(text, /Premier League/);
+    assert.match(text, /\b2 [^\d]{1,3}, 1 [^\d]{1,3}, 0 /u, lang);
+    assert.doesNotMatch(text, /7 (pts?|Pkt|pnt|очк)|\{/u, lang);
+  }
+  // Nothing but a cup played yet: the cup.
+  assert.equal(buildClubReport({ id: club, season: "2026/2027", read: reads([game("m3", cup, 2)]) }, today).club.league, "League Cup");
 });
 
 // S070-02: /api/rankings/level/player gives the gaps by phase of each position he was judged in (its own `blocks` is one

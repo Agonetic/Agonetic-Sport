@@ -41,6 +41,8 @@ cd backend
 MODAL_PROFILE=production-1 modal deploy --env main -m tools.modal_sport
 ```
 
+Beside its own folder, the worker finds on Modal only the files that `modal_sport.py` sends. A forgotten one passes the deployment. Then the functions that need it fail while the others go on. `WorkerFiles` in `test_ml_modal.py` copies the files sent into an empty folder and starts every program there, with the image's Python when the machine has it. It does not see a file that a function opens later. Put a new file of `dashboard/shared` beside `club-projections.json`, in the folder that `VEGA_SHARED_DIR` names. The same test covers `modal_source.py`.
+
 The worker checks the index hash and the workspace at deployment. It checks every model response against the independently configured pins. When changing releases, verify training and production parity first, update the pins and index together, then verify the next tick and a cached replay. To roll back, restore the previous model versions, worker and corresponding index. Leave historical results in the private volume.
 
 ## Current private forecasts
@@ -94,9 +96,14 @@ Within two hours of kickoff `roll` reads the public line-ups. When both elevens 
 - Read the results with `sport("blend_report")`. Each row of `results` names its `reference`, the public forecast it is scored against. Rows with the same reference share the same matches.
 - `matchnet` and `blend` are scored against `current`, the public forecast from before the confirmed line-ups. `lineup`, `lineup_blend` (equal weights) and `lineup_fit` (weights fitted before July 2026) are scored against `current_lineup`, the public forecast that knows the elevens. A match without it leaves these three rows and stays in the others. `lineup_blend` pools the two forecasts that know the elevens. `lineup_fit` keeps `current` as the input its weights were fitted on.
 - The rows ending in `_over` do the same for over 2.5 goals, as a two-way forecast. `lineup_fit` has none.
-- The calendar gives neither the public chance of over 2.5 goals nor the chances with line-ups. `blend` reads both from `/api/forecasts/match` in the last hour. It expects the site's grid of 0 to 5 goals or more. A failed read keeps the last good values and never costs the pair. The log then says `Public forecast unavailable` with the match and the cause.
+- The calendar gives neither the public chance of over 2.5 goals nor the chances with line-ups. In the last hour `blend` reads the chances from `/api/forecasts/match`, then the expected goals and `rho` from `/api/forecasts/live`. It draws the grid of scores with `score_grid` in `forecast.py`, the law of the site.
+- Expected goals must give the published chances of their own forecast, to their rounding. Others are refused. Those whose chances are missing are refused too: the kept copy of the chances can be older than the elevens. The next read then gives both.
+- The second read gives the expected goals of one forecast, the one that knows the elevens as soon as there is one. The plain forecast's goals are then found behind its chances: under that law only one pair of expected goals between 0.05 and 6 gives them. On the 717 grids that the site published on 25 December, this moves the chance of over 2.5 goals by 0.0001 (median) and by 0.0005 at most.
+- A failed read keeps the last good values and never costs the pair. The log gives the match and the cause after `Public forecast unavailable` for the chances, `Public goals unavailable` for the expected goals.
+- If the read of the expected goals closes one day, the results and the line-ups go on, `goals` stops growing and the log repeats the refusal for each match.
+- From 29 December 2026, 16:06 UTC, the site no longer gives the grid beside its free chances. The matches from then until the deployment of the worker that reads the expected goals have neither goals nor a public line-up forecast. They stay without.
 - In the summary, `goals` and `lineups` count the matches that have them. Both must grow with every round of matches: MatchNet's goals cannot be rebuilt after a match.
-- With a dead API, 19 matches at the same hour take 36 of the 120 seconds. Raise the timeout of `blend` before adding competitions.
+- With a dead API, 19 matches at the same hour take 36 of the 120 seconds. They take 71 if each first read answers just before its limit and the second never does. Raise the timeout of `blend` before adding competitions.
 - `running` compares the chances with the plain clock. The pulse keeps the first forecast of each ten minutes from 10' to 89' in `play.json`. The report averages a match's checkpoints first, then the matches.
 - The last pair must fall within the hour before kickoff. No backfill. Rescheduled, postponed, abandoned, awarded, extra-time and shoot-out matches do not count.
 - On 5,849 past matches the blend gained 0.0036 log loss (95% interval 0.0012 to 0.0058). Four competitions give about 620 matches by the end of June. Confirming a gain of that size takes about 2,900. Use this run to detect a clear loss or a broken input, not to prove the gain. Promotion is never automatic.

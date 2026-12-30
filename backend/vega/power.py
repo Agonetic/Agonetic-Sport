@@ -2356,13 +2356,20 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     # 1. Read. Through a server-side cursor (it needs a transaction, a short one): the
     # year's rows are held once, as the dicts below, never a second time as the result.
     with conn.transaction():
-        for name, value in SEASON_PLAN.items():
-            conn.execute(f"SET LOCAL {name} = {value}")
+        # SET LOCAL can already reflect an enclosing transaction. Preserve those
+        # effective values, including settings different from the server defaults.
+        plan = list(SEASON_PLAN)
+        saved = dict(conn.execute(
+            "SELECT name, current_setting(name) FROM unnest(%s::text[]) AS names(name)", (plan,)
+        ).fetchall())
+        set_plan = "SELECT set_config(name, val, true) FROM unnest(%s::text[], %s::text[]) AS plan(name, val)"
+        conn.execute(set_plan, (plan, list(SEASON_PLAN.values())))
         with conn.cursor(name="power_player_matches") as cur:
             cur.itersize = 2000  # rows a round trip: psycopg asks 100, 3,700 round trips for a season
             cur.execute(SEASON_MATCHES, {"seasons": [season, season + 1], "start": start, "end": end})
-            for name in SEASON_PLAN:  # the cursor has its plan: the reads below choose theirs
-                conn.execute(f"SET LOCAL {name} TO DEFAULT")
+            # The open cursor keeps its plan. A failed open rolls back the
+            # transaction (or nested savepoint) together with its local settings.
+            conn.execute(set_plan, (plan, [saved[name] for name in plan]))
             names = [d.name for d in cur.description]
             # A statistic is a float; a `real` one already is.
             counts = [d.name for d in cur.description if d.name not in _KEPT and d.type_code not in _FLOATS]
@@ -2433,7 +2440,8 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
     centre = level_centres(rows)
     # The level reads the year's rows before the loop below lets them go.
     reading = None if partial else levels.read(rows, centre=centre[False], faced=level_inputs["faced"], team_passes=level_inputs["team_passes"],
-                                               samples=level_inputs["kept"] is None, stakes=weights, league_elos=level_inputs.get("league_elos"))
+                                               samples=level_inputs["kept"] is None, stakes=weights, league_elos=level_inputs.get("league_elos"),
+                                               friendlies=(award_inputs or {}).get("friendlies", frozenset()))
     matches = []
     graded = []  # (role, competition, minutes, C) of each player-match, for the match grades
     editions = []  # the edition's season of each player-match: where its grade is kept
@@ -2513,7 +2521,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
         ) as copy:
             for match in matches:
                 copy.write_row((season, *match, run))
-        conn.execute("DELETE FROM agg.player_power_roles WHERE season_id=%s", (season,))
         # Compatibility projection. The lineup models use own_total, the weighted sum of
         # appearances, not Score Agonetic's own (an Elo estimate). No second index or prior.
         with conn.cursor().copy(
@@ -2525,10 +2532,6 @@ def refresh_players(conn, season, *, eligibility=ELIGIBILITY):
                 copy.write_row((season, player, r["role"], r["team"], r["matches"], r["minutes"], r["own"],
                                 90 * r["own"] / (r["minutes"] + LAMBDA), r["eligible"], lv.get("score"), lv.get("rank"),
                                 by_role_rank.get(player), run, r["own"], r["linked"], r["top_division"], r["universe"], r["club"]))
-        with conn.cursor().copy("COPY agg.player_power_roles(season_id, player_id, role, matches, minutes, total, rate, run_id) FROM STDIN") as copy:
-            for player, r in scored.items():
-                for role, (n, minutes, total) in r["roles"].items():
-                    copy.write_row((season, player, role, n, minutes, total, 90 * total / (minutes + LAMBDA), run))
         if write_refs:
             write_grade_references(conn, *write_refs)
         write_contribution_refs(conn, season, refs, run)

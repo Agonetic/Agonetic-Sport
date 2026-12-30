@@ -87,6 +87,21 @@ test("distance uses only an identified attack direction and pitch", () => {
   );
 });
 
+test("incomplete shot summaries cannot lower a player's strike quality", () => {
+  const incomplete = { xg: 0.4, isGoal: false, isOnTarget: null };
+  assert.equal(strikeQuality([incomplete]), null);
+  assert.equal(strikeQuality([{ ...incomplete, type: "AttemptSaved" }]), null);
+  const quality = strikeQuality([
+    incomplete,
+    { xg: 0.1, type: "Miss" },
+    { xg: 0.2, type: "Post" },
+    { xg: 0.3, xgot: 0.6 },
+  ]);
+  assert.equal(quality.shots, 3);
+  assert.equal(quality.onTarget, 1);
+  assert.ok(Math.abs(quality.value) < 1e-10);
+});
+
 test("what the strikes add to the chances: xGOT minus xG over the shots fully known", () => {
   const quality = strikeQuality([
     { xg: 0.1, xgot: 0.6, isGoal: true, isOnTarget: true },

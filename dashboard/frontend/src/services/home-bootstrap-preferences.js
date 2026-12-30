@@ -168,7 +168,7 @@ function readStoredHomeState(normalize) {
     const research = researchRaw ? JSON.parse(researchRaw) : null;
     const lists =
       research?.version === 1 && Array.isArray(research.lists)
-        ? research.lists.slice(0, 50)
+        ? research.lists.slice(0, 100)
         : [];
     const seen = new Set(),
       entries = [];

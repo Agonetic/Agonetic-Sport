@@ -3,7 +3,13 @@ import Providers from "../../app/providers.jsx";
 import DetailsSeed from "../components/DetailsSeed.jsx";
 import { clubFirstReader } from "./club-first.js";
 import { prepareEntityBootstrap, resolveEntityId } from "./entity-bootstrap.js";
-import { matchReadsAhead, readsAheadScript } from "./match-reads-ahead.js";
+import {
+  matchPageAhead,
+  matchPageScript,
+  matchReadsAhead,
+  readsAheadScript,
+} from "./match-reads-ahead.js";
+import { playerFirstReader } from "./player-first.js";
 import { entityJsonLd, entityMetadata, safeJsonLd } from "./seo.js";
 import { loadServerDetails } from "../i18n/details-server.js";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "../i18n/config.js";
@@ -28,7 +34,11 @@ const loadEntityBootstrap = cache(async (kind, id, season, v, lang) => {
   if (v) params.set("v", v);
   return prepareEntityBootstrap(kind, params, undefined, undefined, {
     // VEGA_CLUB_FIRST=off in the site's settings: a club's page is made without its first view, as it was before.
+    // VEGA_PLAYER_FIRST=off: the same for a player's.
     ...(process.env.VEGA_CLUB_FIRST !== "off" && { clubFirstReader }),
+    ...(process.env.VEGA_PLAYER_FIRST !== "off" && { playerFirstReader }),
+    // VEGA_LIVE_VIEW=off: a match in play is shown once its page's code has read it.
+    liveView: process.env.VEGA_LIVE_VIEW !== "off",
     page: lang && `${kind}:${lang}:${id}:${season}`,
   });
 });
@@ -87,6 +97,7 @@ export async function renderEntityRoute(
     safeLang !== "fr" ? loadServerDetails(safeLang) : null,
   ]);
   const ahead = v ? null : matchReadsAhead(bootstrap);
+  const page = v ? null : matchPageAhead(bootstrap);
   const ld = entityJsonLd(kind, safeId, bootstrap?.entityReady || null);
   // Only the id and season belong to the cached route. A tab or date filter
   // from the request that regenerated the page must not be served to later visits.
@@ -112,6 +123,9 @@ export async function renderEntityRoute(
     <>
       {ahead && (
         <script dangerouslySetInnerHTML={{ __html: readsAheadScript(ahead) }} />
+      )}
+      {page && (
+        <script dangerouslySetInnerHTML={{ __html: matchPageScript(page) }} />
       )}
       {ld && (
         <script

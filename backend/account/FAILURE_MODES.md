@@ -52,7 +52,7 @@ the key (`kid`); the payload is `{ sub, lvl, iat, exp }`.
 | P11 | A signing key shorter than 32 bytes. | Signing and verification refuse to start. |
 | P12 | Signature comparison leaks timing. | Signatures are compared in constant time. |
 | P13 | Extra claims in the payload (an e-mail, a name). | Signing only writes `sub`, `lvl`, `iat`, `exp`; verification returns only these. |
-| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past `PassLimit`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
+| P14 | One subscriber copies everything the plan opens, from as many addresses as they like. | An account at one level holds one and the same pass for ten minutes (`passTimes`: valid 15 minutes from the window's start, 5 at least), so `infra/aws/waf.yaml` counts its reads by the pass and answers 429 past the limit of `vega-v2-api-per-pass`. Spelled with a blank, it is no pass (G12). Part of the web ACL (SSM `/vega/v2/waf-deploy`). |
 
 ## 2. The gate (`src/gate.mjs`, `test/gate.test.mjs`)
 
@@ -93,7 +93,7 @@ the followed competitions and the lists. No e-mail, no name, no password, no IP 
 | S3 | An account is deleted (right to erasure). | Deleting the row of `account.accounts` removes every row that names it (cascade), in every account table. |
 | S4 | A level outside 2 or 3 is stored for a subscription. | Refused by a check. An account without a live subscription is level 1, by absence. |
 | S5 | A subscription whose period has ended still gives its level. | `account.level_of(account, at)` returns the highest level among subscriptions that are `active`, `trialing` or `past_due` and whose period ends after `at`; otherwise 1. An unknown account is 0. |
-| S6 | Stripe sends the same event twice, or an older event after a newer one. | The event id is recorded once (`account.stripe_events`); a subscription row is only replaced by an event at least as recent as the one that wrote it. |
+| S6 | Stripe sends the same event twice, or an older event after a newer one. | Each event only makes the account read the subscription again at Stripe (K2): a repeated one changes nothing. No event id is recorded, `account.stripe_events` is not written. A subscription row is only replaced by a reading at least as recent as the one that wrote it. |
 | S7 | Two accounts claim the same Stripe customer or subscription. | Refused by a unique constraint. |
 | S8 | ~~The same entity is added twice to a list, or followed twice.~~ | **Withdrawn 24 Nov 2026**: the typed tables of preferences, follows and lists are replaced by one document per account (S17). |
 | S9 | ~~An identifier that is not a public Vega id (`p_`, `t_`, `m_`, `l_` followed by the id) is stored.~~ | **Withdrawn 24 Nov 2026**: the typed tables of preferences, follows and lists are replaced by one document per account (S17); the ids inside the document are the site's to check. |
@@ -203,8 +203,9 @@ a valid Neon session except the preflight:
 
 | Route | Answer |
 |---|---|
-| `POST /account/session` | `{ accountId, level, created, isOnboarded, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
+| `POST /account/session` | `{ accountId, level, created, isOnboarded, weekly, pass, passExpiresAt }`: the account row is ensured, `last_seen_on` updated, `isOnboarded` read from `account.accounts`, the pass (`src/pass.mjs`, 600 s) carries `account.level_of`. |
 | `POST /account/onboarding` | `{ isOnboarded, onboardedAt }`: marks the account onboarded (`completeOnboarding`); idempotent, `no-store`, refuses erased accounts (`410 ACCOUNT_ERASED`). |
+| `POST /account/match` | Body `{ match }`: the match a free account opens this week (section 17). `{ accountId, level, weekly, pass, passExpiresAt }`, or `409 WEEKLY_USED` with `until`. |
 | `GET /account/preferences` | `{ contract, revision }`: the stored document as it was sent and its revision, both `null` when the account never saved. |
 | `PUT /account/preferences` | Stores the body's document (section 5); answers `{ revision }`. Optional `If-Match: <revision>` (D14): `409 STALE` with `revision` (the current one) when it differs. |
 | `GET /account/export` | Everything the AWS side holds about the account (section 9). |
@@ -364,7 +365,7 @@ test mode (`DEPLOYMENT.md`, section 7).
 | K10 | From test mode to live. | New customers are made; what a test card bought ends a day after the purchase, however often it is read again. |
 | K11 | The account is deleted. | The open payment pages are closed, then Stripe is asked. Refused while a subscription still renews, as Stripe says it and not only the base; allowed once cancelled. One that waits for a payment (refused, given up, paused) is stopped, cancelled or not. What was read is written, should an event be late. What goes on all the same, paid or taken up again after the deletion, is stopped, with an alert in the log; a period begun within the days of a withdrawal is refunded, an older one is not. |
 | K12 | Half of the configuration. | The payments alone stay closed, and the log names what is missing. |
-| K13 | Half of the parameters, or a wrong value, at the Deploy. | It stops before any change. |
+| K13 | Half of the parameters, or a wrong value, at the Deploy. | It stops before any change. Resend's two alone are allowed (S14). |
 | K14 | Stripe renews, and says so an hour late or not at all. | The plan stays open two days past its term; the daily run reads what was missed. Not for a subscription that ends. |
 | K15 | « Mon compte » shows a state older than Stripe's. | `POST /account/billing` reads Stripe again, then answers as `GET`. Stripe silent: the last state known. |
 | K16 | The portal does not take the change asked for (a payment late, a change already planned). | It opens on its first page. |
@@ -376,10 +377,12 @@ test mode (`DEPLOYMENT.md`, section 7).
 | R4 | The unused part after a change of plan. | Line by line, never more than was paid. |
 | R5 | A withdrawal after a change of plan, planned or made, or after a refund made by hand in Stripe. | The planned change is dropped, the unused days are given back once, less what was already refunded. |
 | R5 | Switching from annual Plus to monthly Pro leaves money on the next invoice. | Refund the unused time and the remaining credit from that subscription to the card, capped at the original payments. Offset the matching credit once after success. Keep unrelated credit intact. Flag uncertain adjustments and unsuccessful refunds for review. |
+| R5 | An older credit of the customer paid for days not used: left by an earlier subscription, or given by support. | The card gets back what it paid, never more; the rest goes back to the balance, once, and only what its ledger shows it paid: a discount or a credit note is no credit. When it cannot be put back, or when a bill that the card never settled keeps some of it, the answer is never « done »: the subscription stops, and a person sees to it. An error of Stripe's own on this credit counts as a refusal: it is repeated for a day under the same key, and the subscription does not wait for it. |
 | R6 | A contract of the United Kingdom, from 1 January 2027. | The 14 days run again after a trial and at each yearly renewal (DMCC Act 2024). |
-| R7 | A person holds two subscriptions by accident, and withdraws. | Both are left: the statement does not say which one. When one is past its 14 days, that one goes on and the answer is « late », with what the other gave back: a person answers. |
+| R7 | A person holds two subscriptions by accident, and withdraws. | Both are left: the statement does not say which one. One that cannot be settled yet does not hold the other. When one is past its 14 days, that one goes on and the answer is « late », with what the other gave back: a person answers. |
+| R8 | A first try stops halfway, and Stripe bills the subscription again before the statement is sent again: the end of the free days, a renewal, a change of plan, a card that pays at last. | The sums of the first try no longer hold. The subscription stops, nothing more goes out by itself, and a person gives back what was taken since. |
 | R8 | The money is given back and the subscription stopped, then Stripe, the base or the last answer fails. | « Done » all the same: a cancellation is read again at Stripe before it is called a failure, and the event or the daily run writes the base. |
-| R9 | Stripe refuses the refund (a payment disputed at the bank). | The subscription stops all the same, and a person sees to the money, however often the statement is sent. An answer that only asks for another try (409, 424, 429) is no refusal: nothing stops before the refund is made. |
+| R9 | Stripe refuses the refund (a payment disputed at the bank), or the bank sends it back after accepting it, before the subscription has stopped. | The subscription stops all the same, and a person sees to the money, however often the statement is sent. An answer that only asks for another try (409, 424, 429) is no refusal: nothing stops before the refund is made. |
 | M1, M2 | An e-mail sent twice, or never. | Each is stamped on the subscription; one that failed goes with the daily run (08:00 UTC). It never stops a plan from opening. |
 | M3 | A reminder the law asks for is missed, or goes to somebody who left. | Trial 3 days before, year 35 days before, month every half year. |
 | M4 | A text missing in a language. | Checked for the 8. |
@@ -396,3 +399,61 @@ test mode (`DEPLOYMENT.md`, section 7).
 
 Known limits: a withdrawal more than 14 days after the subscription began is « late », also when the person moved up to Pro
 since: a person decides whether the difference is owed. An address changed in the portal is the invoices', not the account's.
+
+## 15. The sign-in e-mails (`src/auth-mails.mjs`, `src/auth-texts.mjs`, `test/auth-mails.test.mjs`)
+
+Written on 28 December 2026. Neon Auth makes the codes (address confirmation, forgotten password) and the reset link, and
+asks `POST /account/auth-mail` to send them: once its webhook holds `send.otp` and `send.magic_link`, Neon sends nothing
+itself. For a code or a reset link it tells the person « sent » whatever we answer, so only our own log and alarm know of
+a loss. Neon tries three times at once, 15 seconds in all, after a 5xx, a 408 or a 429; never after another 4xx
+([Neon's webhooks](https://neon.com/docs/auth/guides/webhooks), read on 28 December 2026).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| S1 | Somebody else than Neon posts to the route, changes the body, or sends a captured call again later. | `400 SIGNATURE_INVALID`, no e-mail: signature of the raw body and its time by a key of Neon's set (section 4), 5 minutes of tolerance. |
+| S2 | Neon changes its signature or its keys, and every code is refused. | A call that carries Neon's headers and fails is counted as a lost code. One without them is a stranger's, and is not. |
+| S3 | The key set cannot be read. | `503`: Neon asks again. |
+| S4 | Neon asks twice for the same e-mail (its first try was too long). | One e-mail: the event's id is Resend's idempotency key, and the text is the same at each try (the minutes left are counted from the event, not from now). |
+| S5 | Resend does not answer, or fails. | `503`, and Neon asks again. The last try, or one with no time left for another, is counted as lost. |
+| S6 | More than ten requests a second reach Resend. | One more try after the wait it names, a second at most, inside the same call. |
+| S7 | The 100 e-mails of the day (or the month's) are used up, or the key or the domain is refused. | `422`, so that Neon does not insist, and counted as lost at once. |
+| S8 | The day's limit comes near. | From 80 e-mails, each one leaves a line, and an alarm says so before anybody is refused. A paid plan sends no such figure: no line. |
+| S9 | The address cannot receive mail (Resend answers 422). | `422`, a line, not counted: nothing for us to repair. |
+| S10 | The e-mail comes in another language than the site's. | The site adds the language to the browser's name it forwards; English when there is none, or an unknown one. |
+| S11 | Neon asks for something this code does not know: a new kind of code, a text message, another event. | A new kind of code leaves with a neutral sentence. A text message or another event: `200`, nothing leaves, and the log says « ignored ». |
+| S12 | A signed event has no address, no code, or a link that is not https. | `422`, nothing leaves, counted as lost. |
+| S13 | A code, a link or an address reaches a log. | Never: a line holds the kind, the reason and Resend's status. |
+| S14 | Payments are closed, or their settings are wrong. | The codes go on: they need Resend's two settings only. |
+| S15 | Resend's settings are missing or wrong while Neon counts on us. | `503`, counted as lost. The rest of the account API goes on. |
+
+Not covered: a call that never reaches us (the ten copies busy, the function's address deleted) leaves no line of ours, and
+Neon keeps no log of its deliveries. To give the e-mails back to Neon's own sender: `DEPLOYMENT.md`, section 8.
+
+## 16. The look of the e-mails (`dashboard/shared/mail-page.js`, `tests/mail-page.test.mjs`)
+
+Written on 29 December 2026. One page for the codes, the subscription and the receipt of a withdrawal (the site's).
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| E1 | A person answers, and nobody reads it. | Every e-mail says not to reply and gives the contact, in the 8 languages. A subscriber's answer reaches the contact all the same (`Reply-To`): a cancellation or a withdrawal may be written that way. An answer to a code goes nowhere. |
+| E2 | The pictures are refused, or the symbol's file leaves the site. | « Agonetic » is text and stays, and the e-mail says the same. The file's address never changes: the e-mails already sent read it. |
+| E3 | A name typed in the withdrawal form holds a tag. | It is written as text. |
+| E4 | The reader's app is dark. | Apple Mail takes our dark colours. An app that turns the colours round (Gmail) leaves the symbol whole: its night is in the picture. |
+| E5 | The page is over 102 KB and Gmail cuts it. | About 28 KB with the terms of sale in full. |
+| E6 | The code is copied with spaces in it. | One word: the space between its figures is drawn. |
+| E7 | A box or a rounded corner comes back. | A test refuses it: the owner turned the first design down for that. |
+
+## 17. The match of the week (`src/store.mjs`, `src/front.mjs`, `src/pass.mjs`, `src/gate.mjs`, `sql/009_weekly_match.sql`)
+
+Written on 29 December 2026. A free account opens the whole analysis of one match a week, of its choice. Tests: `store`, `front`, `pass`, `gate` and `edge-gate`.
+
+| # | What can go wrong | Expected outcome |
+|---|---|---|
+| W1 | The same match is asked twice (two tabs, a double click). | The same answer, and the week still starts at the first choice. |
+| W2 | A second match before seven days are over. | `409 WEEKLY_USED` with the end of the week; the first one stays open. |
+| W3 | Two choices at the same time. | One row an account: the first wins, the other gets the 409. |
+| W4 | A subscriber spends a choice, or the choice stays after the account. | Nothing is written for a plan, which opens them all. The choice is in the person's export and goes with the account. |
+| W5 | The pass names something that is not a match. | It is not signed, and not read. |
+| W6 | The pass opens another match, or Pro. | At the edge as in `gate.mjs`: what is under `/api/matches/{id}/`, at level 2, for that id alone. |
+| W7 | The pass outlives the week. | It ends with the week when that comes first. |
+| W8 | The pass of a subscriber names a match and is read as a free account's. | It names none. |

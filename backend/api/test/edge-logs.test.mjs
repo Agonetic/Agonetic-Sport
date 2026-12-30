@@ -68,13 +68,15 @@ const ID = { m: "m_2FVfvL", p: "p_4NUmpH", t: "t_1LpqZD", l: "l_3FJFUl" };
 // The read API's routes whose path carries an id (backend/api/src: match-details.mjs, matches.mjs, profiles.mjs,
 // nations.mjs, worldcup.mjs) and the live function's.
 const PATTERNS = [
-  ...["", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
+  ...["", "/page", "/summary", "/absences", "/preview", "/highlights", "/lineups/probable", "/lineups", "/events", "/shots", "/stats", "/players", "/players/halves", "/players/display",
     "/momentum", "/territory", "/advanced", "/advanced/players", "/advanced/network", "/advanced/actions", "/heatmaps", "/h2h"].map((s) => `/api/matches/${ID.m}${s}`),
-  ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
+  ...["", "/actions", "/faced", "/halves", "/injuries", "/partners", "/passes", "/physical", "/return", "/similar", "/style", "/transfers"].map((s) => `/api/players/${ID.p}${s}`),
   ...["", "/absences", "/age-profile", "/depth", "/passing", "/similar", "/squad", "/substitutions"].map((s) => `/api/teams/${ID.t}${s}`),
   `/api/nations/${ID.t}`, "/api/worldcup/matches/wc-2022-final",
   // The homes the worker keeps ready, by their rank, then the big clubs' summary (home-snapshots.mjs).
   ...[0, 1, 2, 3, 4].map((n) => `/api/ops/home-snapshots/${n}`),
+  // The finished match it is about to keep (match-page.mjs).
+  `/api/ops/match-pages/${ID.m}`,
 ];
 const LIVE = ["/live/config", "/live/scores", `/live/matches/${ID.m}`];
 
@@ -127,6 +129,7 @@ test("GH149-a: every route has its own family, and the read API serves each fami
 test("GH149-b: a family never holds an identifier, a query value or a segment outside the list", () => {
   const cases = {
     [`/api/matches/${ID.m}/summary`]: "matches.id.summary",
+    [`/api/matches/${ID.m}/page`]: "matches.id.page",
     [`/api/players/${ID.p}/injuries`]: "players.id.injuries",
     [`/api/matches/m_v1234567/players/display`]: "matches.id.players.display",
     [`/api/matches/m_v12345678/summary`]: "matches.id.summary",

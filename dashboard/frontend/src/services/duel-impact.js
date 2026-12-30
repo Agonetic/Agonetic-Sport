@@ -161,10 +161,19 @@ export function impactPeers(players, cohorts, key, sameScope = false) {
     });
     return rates.length >= cohorts[i].minPeers ? median(rates) : null;
   });
+  // A role correction may give one player a full read and the other a
+  // filtered one. The rows have different references and can arrive in a
+  // different order. Even in the same scope, require all the same players.
+  const samePopulation = () => {
+    if (groups[0].every((p, i) => p === groups[1][i])) return true;
+    if (!sameScope) return false;
+    const ids = new Set(groups[0].map((p) => p.id));
+    return groups[1].every((p) => p.id && ids.delete(p.id));
+  };
   const comparable =
     players[0].role?.group === players[1].role?.group &&
     groups[0].length === groups[1].length &&
-    (sameScope || groups[0].every((p, i) => p === groups[1][i]));
+    samePopulation();
   const peers = comparable
     ? groups[0].flatMap((p) => {
         const values = components(key, total(p, first), total(p, second));

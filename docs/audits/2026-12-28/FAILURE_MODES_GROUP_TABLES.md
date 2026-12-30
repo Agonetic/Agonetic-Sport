@@ -48,3 +48,16 @@ the other order (Ried and Altach in Austria 2021/22, Westerlo and Standard in Be
   Finland 2021 to 2023, Iceland.
 - Leagues without groups whose clubs meet three or four times, or that end in play-offs (Azerbaijan, Kosovo, Hungary, North Macedonia, Bosnia,
   A-League, Paulista): another rule keeps their computed table from the page.
+
+## 29 December 2026 follow-up
+
+The local reconstruction now checks the length of each phase, both venues of each two-leg pairing and the boundary with elimination games. The selected groups count each contributing game once, including the first stage even when its clubs have since been split into groups. Belgium 2024/25 counts 312 games, Czechia 2024/25 counts 270, and Scotland 2024/25 counts 228.
+
+- Austria 2021/22 puts Altach ninth. The rounding adjustment separates Hartberg before Altach and Ried are compared on their [direct results and away goals](https://www.bundesliga.at/de/news/artikel/vor-dem-saisonfinale-der-admiral-bundesliga-reihung-bei-punktegleichstand).
+- Belgium 2022/23 puts Standard seventh, above Westerlo by [first-stage place](https://www.rsssf.org/tablesb/belg2023.html).
+- Serbia 2025/26 keeps TSC eleventh in the preliminary phase. Their direct games with Javor ended 2–2 and 0–0. [Federation articles 22 and 24](https://www.superliga.rs/wp-content/uploads/2025/06/SLS-Propozicije-25-26.pdf#page=7) use overall goal difference next (−9, −10). The next round also pairs the eleventh club with the sixteenth, TSC against Napredak. Article 26 uses the preliminary order for final ties.
+- Malta 2022/23 keeps the European decider outside the league. The [federation report](https://cms.mfa.com.mt/media/13763/mfa-rappammin-2022_2023-report.pdf#page=106) puts Hibernians fourth, Balzan fifth and Mosta sixth. The [following report](https://cms.mfa.com.mt/media/15427/annual-report-2024-low.pdf#page=128) puts Naxxar sixth and Hibernians seventh, reversing the secondary reference.
+
+The December 28 public fixture captures were replayed locally. Removing each counted game individually withheld the group reconstruction in all 12,201 trials across 55 editions and all 526 trials across three Maltese editions. The same 406 fixtures were excluded as on main over the affected calendars. The first-stage records of each group remain separate from the final standings. An archive with no scored calendar retains its stored table.
+
+Reproduce the calendar, direct comparison and omission controls from the repository root with `node --test backend/api/test/{group-tables,split-tables,standings-history}.test.mjs`. The checked-in fixtures are a subset of the full replay.

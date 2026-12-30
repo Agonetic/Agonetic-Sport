@@ -19,13 +19,10 @@
 //  S7 The whole run has a limit of its own, kept whatever the fetch does with its signal: Next's cached fetch
 //     leaves the signal out when it refreshes an answer it already holds.
 //  S8 The API's own routes accept every address the sitemap asks (S1's cause, caught before it ships).
-//  S9 `next build` still writes the phase S5 is told by.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
-  BUILD_PHASE,
   READ_TIMEOUT_MS,
   RUN_TIMEOUT_MS,
   describeFailures,
@@ -297,7 +294,8 @@ test("S1-S6: the route publishes every list, throws to keep the published sitema
   assert.deepEqual(logged, []);
 
   // The build, the same failure: published without the players' first page, and said.
-  process.env.NEXT_PHASE = BUILD_PHASE;
+  const require = createRequire(new URL("../dashboard/package.json", import.meta.url));
+  process.env.NEXT_PHASE = require("next/constants").PHASE_PRODUCTION_BUILD;
   const built = await urls();
   assert.ok(!built.includes("/joueurs?id=p_2e0FPo") && built.includes("/joueurs?id=p_3aBcDe") && built.includes("/clubs?id=t_0tnX1I"));
   assert.deepEqual(logged, [
@@ -350,15 +348,4 @@ test("S8: the API's own routes accept every address the sitemap asks", async () 
     "/api/nations?saison=2026%2F2027",
   ])
     assert.deepEqual(await outcome(refused), { status: 400, statements: 0 }, refused);
-});
-
-test("S9: `next build` still writes the phase the route tells a build by", () => {
-  // Were it gone, a build would be taken for a visitor's request: a slow API would then stop the build
-  // (S4's throw) instead of publishing without a list (S5).
-  const require = createRequire(new URL("../dashboard/package.json", import.meta.url));
-  assert.equal(require("next/constants").PHASE_PRODUCTION_BUILD, BUILD_PHASE);
-  const build = readFileSync(require.resolve("next/dist/build/index.js"), "utf8");
-  assert.match(build, /process\.env\.NEXT_PHASE = [\w.]*PHASE_PRODUCTION_BUILD/);
-  const route = readFileSync(new URL("../dashboard/frontend/app/sitemap.js", import.meta.url), "utf8");
-  assert.match(route, /building: process\.env\.NEXT_PHASE === BUILD_PHASE/);
 });

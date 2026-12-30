@@ -313,3 +313,35 @@ test("T8 signed out without having asked to: a star given then reaches the accou
     assert.deepEqual(await signIn(), ["t_cluba", "t_clubb"]);
   });
 });
+
+test("checkout redirects only with the promised trial and keeps a concurrent refusal in this tab", async (t) => {
+  const order = { plan: "plus", interval: "month", locale: "fr", terms: "eu" };
+  const page = "https://checkout.example.test/ours", visits = [];
+  const previous = globalThis.window;
+  globalThis.window = { location: { assign: (url) => visits.push(url) } };
+  t.after(() => { globalThis.window = previous; });
+  const { openPayment } = await import(SRC + "services/account-state.js?checkout");
+  let reply;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/account/checkout");
+    assert.deepEqual(JSON.parse(options.body), order);
+    return reply;
+  });
+  const ask = () => openPayment(order, "/offres", { hasTrial: true });
+  reply = Response.json({ error: { code: "CHECKOUT_SUPERSEDED" } }, { status: 409 });
+  assert.deepEqual(await ask(), { ok: false, code: "CHECKOUT_SUPERSEDED" });
+  reply = Response.json({ url: page, hasTrial: false });
+  assert.deepEqual(await ask(), { ok: false, code: "TRIAL_USED" });
+  for (const missing of [undefined, null, "true"]) {
+    reply = Response.json({ url: page, hasTrial: missing });
+    assert.deepEqual(await ask(), { ok: false, code: "PAYMENTS_FAILED" });
+  }
+  // A later lookup may disagree in either direction, including when a
+  // refused trial is followed by explicit consent to an immediate payment.
+  reply = Response.json({ url: page, hasTrial: true });
+  assert.deepEqual(await openPayment(order, "/offres", { hasTrial: false }), { ok: false, code: "PAYMENTS_FAILED" });
+  assert.deepEqual(visits, []);
+  reply = Response.json({ url: page, hasTrial: true });
+  assert.deepEqual(await ask(), { ok: true });
+  assert.deepEqual(visits, [page]);
+});

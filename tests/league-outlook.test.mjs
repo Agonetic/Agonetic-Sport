@@ -1,7 +1,10 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { outlookRows } from "../dashboard/frontend/src/services/league-outlook.js";
 import { outcomeChances } from "../dashboard/shared/match-outcome.js";
+
+// Its matches to come are still to come that day, whenever the test runs (services/fixtures.js, withoutResult).
+mock.timers.enable({ apis: ["Date"], now: new Date("2026-09-03T12:00:00Z") });
 
 // Failure cases: losing official deductions, counting a postponed game twice,
 // taking the league's last N instead of each club's, or turning a missing xG
@@ -98,6 +101,7 @@ test("missing, invalid and unplayed data cannot produce expected points or per-g
     const [a] = outlookRows([first, { ...second, xg_home: xg }]);
     assert.equal(a.points, 4);
     assert.equal(a.gf, 1.5);
+    assert.equal(a.log[1].xpts, null);
     for (const key of ["xpts", "xg", "xga", "gap"])
       assert.equal(a[key], null, key);
   }
@@ -110,5 +114,5 @@ test("missing, invalid and unplayed data cannot produce expected points or per-g
     assert.equal(idle[key], null, key);
   // An observed xG of 0 is a value, not a missing one.
   const [zero] = outlookRows([game(1, "a", "b", 1, 0, 0, 0)]);
-  assert.deepEqual([zero.xg, zero.xga], [0, 0]);
+  assert.deepEqual([zero.points, zero.xg, zero.xga, zero.xpts], [3, 0, 0, 1]);
 });

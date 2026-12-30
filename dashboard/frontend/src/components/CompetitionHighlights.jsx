@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Card, Media } from "./UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { validDay } from "../services/fixtures.js";
+import { clubLabel } from "../services/club-names.js";
 import {
   competitionHighlights,
   highlightKickoff,
@@ -65,7 +66,9 @@ function HighlightMatch({ match, competition, season, upcoming }) {
       {[home, away].map((team, index) => (
         <span key={index} className="competition-highlight-team">
           <Media name={team.name} url={team.image_url || team.imageUrl} />
-          <span className="competition-highlight-name">{team.name}</span>
+          <span className="competition-highlight-name" title={team.name}>
+            {clubLabel(team.name)}
+          </span>
           {!upcoming && (
             <strong>
               {highlightScore(match, index === 0 ? "home" : "away")}

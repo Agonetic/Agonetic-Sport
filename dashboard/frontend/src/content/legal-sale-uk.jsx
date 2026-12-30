@@ -6,7 +6,6 @@
 // remedies. Written in English: the page keeps its typography and marks it lang="en" (LegalPage.jsx).
 // Inside a body: <p>, <ul>/<li>, <strong>, links, <LegalTable>, <LegalField> and <Ref to="id" />.
 import Link from "next/link";
-import { BellRing, CalendarX2, Gift, Undo2 } from "lucide-react";
 import {
   LegalField,
   LegalPublisher,
@@ -42,25 +41,21 @@ export const saleUk = {
   saleFields: true,
   facts: [
     {
-      icon: Undo2,
       label: "14 days",
       value: "To cancel after you subscribe, online, for any reason.",
       section: "cooling-off",
     },
     {
-      icon: CalendarX2,
       label: "No minimum term",
       value: "End your subscription at any time from “My account”.",
       section: "ending",
     },
     {
-      icon: BellRing,
       label: "Reminders",
       value: "By email before a trial ends and before renewals.",
       section: "reminders",
     },
     {
-      icon: Gift,
       label: "Free trial",
       value: "Nothing is charged during a trial; one per person.",
       section: "trial",

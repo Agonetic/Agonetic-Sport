@@ -659,19 +659,22 @@ class LiveV2SchedulerAndEnrichmentTests(unittest.TestCase):
         from vega.live.store import MemoryStore
 
         now = KICKOFF + timedelta(minutes=30)
-        # R2-P1-1: IEEE-754 ~3.55e-15 fractional RPM remainder MUST NOT cause OverflowError in next_poll_at!
-        ad_ovf = PitchApiLiveAdapter(client=object(), store=MemoryStore(), clock=lambda: now, poll_interval=10, max_rpm=50, daily_budget=0, log=lambda _: None)
+        # R2-P1-1. The hot and warm matches use exactly the budget on paper, but leave a tiny
+        # positive remainder in floating point: 60 * .92 - 13 * (60 / 25) - 14 * (60 / 35) ≈ 3.55e-15.
+        # Dividing by that remainder used to put the next cold poll outside datetime's range.
+        ad_ovf = PitchApiLiveAdapter(client=object(), store=MemoryStore(), clock=lambda: now, poll_interval=25, max_rpm=60, daily_budget=0, log=lambda _: None)
         try:
+            cold = _state("m_oc001", comp_tier=2, comp_country="POL", comp_key="l_pol2", last_polled_at=now - timedelta(seconds=5))
             ovf_states = (
-                [_state(f"m_oh{i:03d}", comp_tier=1, detail_viewed_at=now.timestamp(), last_polled_at=now - timedelta(seconds=5)) for i in range(11)]
-                + [_state(f"m_ow{i:03d}", comp_tier=1, comp_country="ESP", comp_key="l_0ErfuF", last_polled_at=now - timedelta(seconds=5)) for i in range(24)]
-                + [_state(f"m_oc{i:03d}", comp_tier=2, comp_country="POL", comp_key="l_pol2", last_polled_at=now - timedelta(seconds=5)) for i in range(9)]
+                [_state(f"m_oh{i:03d}", comp_tier=1, detail_viewed_at=now.timestamp(), last_polled_at=now - timedelta(seconds=5)) for i in range(13)]
+                + [_state(f"m_ow{i:03d}", comp_tier=1, comp_country="ESP", comp_key="l_0ErfuF", last_polled_at=now - timedelta(seconds=5)) for i in range(14)]
+                + [cold]
             )
             prof = ad_ovf.workload_profile(ovf_states, now)
             self.assertLessEqual(prof["cold_cadence"], 600.0, f"cold_cadence unbounded: {prof}")
-            for s in ovf_states[-9:]:
-                due = ad_ovf.next_poll_at(s, now, hot_cadence=prof["hot_cadence"], warm_cadence=prof["warm_cadence"], cold_cadence=prof["cold_cadence"])
-                self.assertIsNotNone(due)
+            due = ad_ovf.next_poll_at(cold, now, hot_cadence=prof["hot_cadence"], warm_cadence=prof["warm_cadence"], cold_cadence=prof["cold_cadence"])
+            self.assertIsNotNone(due)
+            self.assertLessEqual(due, now + timedelta(seconds=600))
         finally:
             ad_ovf.close()
 

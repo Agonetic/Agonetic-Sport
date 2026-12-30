@@ -8,7 +8,6 @@ import {
   compactGeneration,
   supportsCompactRead,
 } from "../services/compact-reads.js";
-import { number } from "../services/format.js";
 import { HeatmapPitch } from "./PlayerScoutCharts.jsx";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";

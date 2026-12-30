@@ -17,7 +17,7 @@ import pg from "pg";
 import { resolveDirectoryState } from "../src/routes/players.mjs";
 import { get, skip } from "./context.mjs";
 
-const players = "/api/read/players?season=2025/2026&leagues=all&minutes=0";
+const players = "/api/read/players?depth=full&season=2025/2026&leagues=all&minutes=0";
 const ID = "p_aaab20";
 // (id, key, status, date, statistics coverage)
 const EXTRA = [
@@ -103,20 +103,13 @@ for (const [label, query] of [["rollup", "&q=finisseur"], ["appearances", "&q=fi
     assert.deepEqual(p.profile.stats.finishing, { sum: 0, count: 1, minutes: 90, goals: 1, xg: 1 });
   });
 
-// FM-B2.2: « Efficaces » needs four goals on matches whose xG is known; he has one.
-test("the clinical ranking reads the paired support", { skip }, async () => {
-  for (const basis of ["total", "perMatch"]) {
-    const { body } = await get(`${players}&ranking=clinical&basis=${basis}`);
-    assert.equal(body.data.players.some((p) => p.id === ID), false, basis);
-  }
-});
-
 // docs/audits/2026-12-25/FAILURE_MODES_ENTITY_READS.md, K1-K2: nobody is « Efficace » for goals whose xG was never measured.
 for (const [label, query] of [["rollup", ""], ["appearances", "&from=2025-08-01"]])
   test(`the clinical ranking leaves out a total of 0 xG (${label})`, { skip }, async () => {
     for (const basis of ["total", "perMatch", "per90"]) {
       const { body } = await get(`${players}&ranking=clinical&basis=${basis}${query}`), ids = body.data.players.map((p) => p.id);
       assert.deepEqual([ids.includes("p_aaab21"), ids.includes("p_aaab22"), ids.includes("p_aaab23")], [false, false, true], basis);
+      assert.equal(ids.includes(ID), false, `${basis}: clinical ranking uses only paired goal and xG support`);
     }
     // Any other list still has him.
     assert.equal((await find(`&q=zero mesure${query}`, "p_aaab22")).goals > 0, true);

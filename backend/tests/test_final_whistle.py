@@ -234,19 +234,11 @@ class League(unittest.TestCase):
 
 
 class WhistleTest(League):
-    def test_the_league_is_worth_comparing(self):
-        """Every table of the comparison holds rows, the percentiles too; and a table left behind is seen."""
-        held = self.assertSettled()
-        self.assertEqual({k[0] for k in held}, {*WRITTEN, "player_percentiles", "team_percentiles"})
-        self.db.execute("UPDATE agg.standings SET points = points + 1 WHERE competition_season_id=%s AND position=1", (self.cs,))
-        with self.assertRaises(AssertionError):
-            self.assertSettled()
-
     def test_wr25_a_whistle_queues_its_clubs_and_players_and_a_whole_pass_changes_nothing(self):
         """The line-ups are there before the whistle, the statistics come after it."""
         from vega import calculator
 
-        for n, live in ((0, True), (1, False), (2, True)):
+        for n, live in ((0, True), (1, False)):
             with self.subTest(match=n):
                 home, away, r = self.next_match(n)
                 if live:
@@ -270,7 +262,8 @@ class WhistleTest(League):
                 self.assertEqual(len(self.drain(Spy())), 1)
                 self.assertEqual(asked, [(False, 2)])
                 self.assertEqual(self.table(), {**before, **{self.club(c): 8 for c in (home, away)}})
-                self.assertSettled()
+                held = self.assertSettled()
+                self.assertEqual({k[0] for k in held}, {*WRITTEN, "player_percentiles", "team_percentiles"})
                 self.statistics(mid)
                 self.drain()
                 self.assertSettled()
@@ -295,14 +288,16 @@ class WhistleTest(League):
         home, away, r = self.games[0][1], self.games[0][2], 0
         gf, ga, _ = self.score(r, home, away)
         whole = lambda: self.assertIn("competition_season", self.queued())  # noqa: E731
-        for name, change, clubs in (
-            ("corrected score", lambda: self.save(home, away, r, gf + 3, ga, "finished"), CLUBS),
-            ("cancelled after its end", lambda: self.save(home, away, r, None, None, "canceled"), CLUBS),
-            ("awarded", lambda: self.save(home, away, r, 0, 3, "awarded"), CLUBS),
-            ("moved to another day", lambda: self.save(home, away, r + 1, gf, ga, "finished"), CLUBS),
-            ("in a group after all", lambda: self.save(home, away, r, gf, ga, "finished", round_name="Group A - 1", group_name="A"), CLUBS),
-            ("another club", lambda: self.save(home, next(n for n in range(1, CLUBS + 1) if n not in (home, away)), r, gf, ga, "finished", key=self.key(home, away)), CLUBS),
-            ("first seen finished", lambda: self.save(1, 2, 20, 1, 1, "finished", key="m_unseen"), CLUBS),
+        for name, change in (
+            ("corrected score", lambda: self.save(home, away, r, gf + 3, ga, "finished")),
+            ("cancelled after its end", lambda: self.save(home, away, r, None, None, "canceled")),
+            ("awarded", lambda: self.save(home, away, r, 0, 3, "awarded")),
+            ("moved to another day", lambda: self.save(home, away, r + 1, gf, ga, "finished")),
+            ("in a group after all", lambda: self.save(home, away, r, gf, ga, "finished", round_name="Group A - 1", group_name="A")),
+            ("another club", lambda: self.save(home, next(n for n in range(1, CLUBS + 1) if n not in (home, away)), r, gf, ga, "finished", key=self.key(home, away))),
+            ("first seen finished", lambda: self.save(1, 2, 20, 1, 1, "finished", key="m_unseen")),
+            ("archive edition", lambda: (self.db.execute("UPDATE core.competition_seasons SET archive_key='eng-1' WHERE id=%s", (self.cs,)), self.whistle())),
+            ("cup from another source", lambda: (self.db.execute("UPDATE core.competition_seasons SET cup_key='open-cups:FA:2026' WHERE id=%s", (self.cs,)), self.whistle())),
         ):
             with self.subTest(name), self.db.transaction(force_rollback=True):
                 change()
@@ -337,15 +332,6 @@ class WhistleTest(League):
         self.drain()
         self.assertSettled()
         self.assertSettled(cup)
-
-    def test_wr27_an_archive_and_a_cup_of_another_source_are_taken_whole(self):
-        for column, value in (("archive_key", "eng-1"), ("cup_key", "open-cups:FA:2026")):
-            with self.subTest(column), self.db.transaction(force_rollback=True):
-                self.db.execute(f"UPDATE core.competition_seasons SET {column}=%s WHERE id=%s", (value, self.cs))
-                self.whistle()
-                self.assertEqual(self.queued(), {"competition_season": 1, "team_season": 2})
-                self.drain()
-                self.assertSettled()
 
     def test_wr27_an_old_table_is_not_touched_by_a_pass_of_its_clubs(self):
         """A Panna load queues the clubs of a past season whose table holds a club the base has no match of any more."""
@@ -605,9 +591,9 @@ class BeforeTheMatchTest(League):
         home, away, r = self.next_match()
         mid = self.mid(home, away)
         self.db.execute("DELETE FROM ops.dirty_scopes WHERE scope_kind = 'cohort'")
-        for status in ("not_started", "in_play", "postponed"):
+        for status, changes in (("not_started", [(1,), (2,)]), ("in_play", [(3, 4)]), ("postponed", [(1,)])):
             self.save(home, away, r, None, None, status)
-            for out in ((1,), (2,), (3, 4)):
+            for out in changes:
                 with self.subTest(status=status, out=out):
                     before = self.versions()
                     self.assertTrue(self.eleven(mid, out=out))

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SPORTSCORE_LEAGUES } from "../dashboard/frontend/src/services/sportscore-standings.js";
+import { OFFICIAL_LEAGUES } from "../dashboard/frontend/src/services/calendar-form.js";
 import {
   FEATURED_LEAGUE_IDS,
   countryLabel,
@@ -57,4 +58,8 @@ test("Argentina and Portugal use the current SportScore competition slugs", () =
       l_4QexZg: "portuguese-primeria-liga",
     },
   );
+});
+
+test("the schedule's list of leagues with an official table is that of the addresses", () => {
+  assert.deepEqual([...OFFICIAL_LEAGUES], Object.keys(SPORTSCORE_LEAGUES));
 });

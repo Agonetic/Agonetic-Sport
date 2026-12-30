@@ -12,6 +12,7 @@ import {
   roleAssessments,
   SCOUT_METRICS,
 } from "../services/scouting.js";
+import { describeMetric } from "../services/metric-descriptions.js";
 import { seasonSections } from "../services/season-player.js";
 import {
   DistributionStrip,
@@ -58,7 +59,7 @@ function DistRow({ metric }) {
   const hintText =
     explain(SCOUT_METRICS[metric.key]?.label, glossary) ||
     explain(metric.label, glossary) ||
-    (lang === "fr" ? SCOUT_METRICS[metric.key]?.description : null);
+    (lang === "fr" ? describeMetric(metric.key) : null);
   const format = (value) =>
     formatLocalizedNumber(value, metric.decimals, locale, {
       unit: metric.unit,
@@ -384,9 +385,7 @@ function Telemetry({ sections, metrics, unit }) {
                   const hintText =
                     explain(SCOUT_METRICS[item.key]?.label, glossary) ||
                     explain(item.label, glossary) ||
-                    (lang === "fr"
-                      ? SCOUT_METRICS[item.key]?.description
-                      : null);
+                    (lang === "fr" ? describeMetric(item.key) : null);
                   const value =
                     unit === "total" && !item.unit ? item.total : item.value;
                   return (

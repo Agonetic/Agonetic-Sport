@@ -26,24 +26,16 @@ def one(pattern, text, what):
 
 
 class AccountCapacityTest(unittest.TestCase):
-    def setUp(self):
-        store = one(r"\n  Store:\n    Type: AWS::Lambda::Function\n((?:    [^\n]*\n)+)", TEMPLATE, "the store function")
-        self.copies = int(one(r"\n      ReservedConcurrentExecutions: (\d+)\n", store, "the store's reserved concurrency"))
-        self.per_copy = int(one(r"\bmax: (\d+),", STORE, "pool size of a copy"))
-        self.idle_ms = int(one(r"\bidleSessionMs: ([\d_]+)", STORE, "idle session limit").replace("_", ""))
-
     def test_the_login_holds_two_generations_of_copies(self):
-        self.assertEqual(migrate.CONNECTION_LIMITS["account"], 2 * self.copies * self.per_copy + migrate.ACCOUNT_MARGIN)
-        self.assertIn("account", migrate.LOGINS)
+        store = one(r"\n  Store:\n    Type: AWS::Lambda::Function\n((?:    [^\n]*\n)+)", TEMPLATE, "the store function")
+        copies = int(one(r"\n      ReservedConcurrentExecutions: (\d+)\n", store, "the store's reserved concurrency"))
+        per_copy = int(one(r"\bmax: (\d+),", STORE, "pool size of a copy"))
+        self.assertEqual(migrate.CONNECTION_LIMITS["account"], 2 * copies * per_copy + migrate.ACCOUNT_MARGIN)
 
     def test_a_sleeping_copy_gives_its_connection_back(self):
-        self.assertGreaterEqual(self.idle_ms, 30_000)
-        self.assertLessEqual(self.idle_ms, 120_000)
-
-    # The PannaData loader's login (backend/panna/FAILURE_MODES.md GH278-ah): 4 connections, one runner and its
-    # reconnections.
-    def test_the_five_logins_fit_the_instance(self):
-        self.assertLessEqual(sum(migrate.CONNECTION_LIMITS.values()), 200)
+        idle_ms = int(one(r"\bidleSessionMs: ([\d_]+)", STORE, "idle session limit").replace("_", ""))
+        self.assertGreaterEqual(idle_ms, 30_000)
+        self.assertLessEqual(idle_ms, 120_000)
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ export function createStripeStandIn({ clock }) {
   stripe.balanceTransaction = (customer, amount, more = {}) => {
     const owner = kept.customers.get(customer);
     owner.balance = (owner.balance ?? 0) + amount;
-    const row = { id: id("cbtxn"), customer, type: "adjustment", invoice: null, currency: "eur", metadata: {}, ...more, amount, ending_balance: owner.balance };
+    const row = { id: id("cbtxn"), created: now(), customer, type: "adjustment", invoice: null, currency: "eur", metadata: {}, ...more, amount, ending_balance: owner.balance };
     kept.balanceTransactions.set(row.id, row);
     return row;
   };
@@ -76,14 +76,18 @@ export function createStripeStandIn({ clock }) {
     const end = trial ? start + trial : start + (price.recurring.interval === "year" ? 365 : 30) * DAY;
     const sub = { id: id("sub"), customer, status: trial ? "trialing" : "active", currency: "eur", start_date: start, trial_end: trial ? end : null, cancel_at_period_end: false, cancel_at: null, canceled_at: null, metadata: data.metadata ?? {}, schedule: null, items: { data: [{ id: id("si"), price, current_period_start: start, current_period_end: end }] } };
     kept.subscriptions.set(sub.id, sub);
-    stripe.bill(sub.id, [{ amount: trial ? 0 : price.unit_amount, period: { start, end } }]);
+    // The ledger names the page that spent a credit, not the invoice (changelog/basil/2025-03-31/new-customer-transaction-types).
+    stripe.bill(sub.id, [{ amount: trial ? 0 : price.unit_amount, period: { start, end } }], { type: "checkout_session_subscription_payment", checkout_session: sessionId });
     Object.assign(session, { status: "complete", subscription: sub.id });
     return sub;
   };
-  /** A paid invoice of a subscription. */
-  stripe.bill = (subId, lines) => {
-    const paid = lines.reduce((sum, { amount }) => sum + amount, 0), key = id("in");
-    kept.invoices.set(key, { id: key, created: now(), subscription: subId, status: "paid", amount_paid: paid, lines: { data: lines }, payments: { data: paid ? [{ status: "paid", payment: { type: "payment_intent", payment_intent: id("pi") } }] : [] } });
+  // A paid invoice of a subscription: the credit of the customer first (billing/customer/balance), then the card. `spent`:
+  // how the ledger writes that credit.
+  stripe.bill = (subId, lines, spent) => {
+    const { customer } = kept.subscriptions.get(subId), key = id("in");
+    const total = lines.reduce((sum, { amount }) => sum + amount, 0), credit = Math.max(0, Math.min(total, -(kept.customers.get(customer).balance ?? 0))), paid = total - credit;
+    kept.invoices.set(key, { id: key, created: now(), subscription: subId, status: "paid", status_transitions: { paid_at: now() }, total, amount_paid: paid, lines: { data: lines }, payments: { data: paid ? [{ status: "paid", payment: { type: "payment_intent", payment_intent: id("pi") } }] : [] } });
+    if (credit) stripe.balanceTransaction(customer, credit, spent ?? { type: "applied_to_invoice", invoice: key });
   };
   /** A change asked for the end of the period, as the portal plans it. */
   stripe.plan = (subId, lookupKey) => {
@@ -150,7 +154,7 @@ export function createStripeStandIn({ clock }) {
       if (!kept.prices.has(p.line_items[0].price)) return missing("line_items[0][price]");
       if (p.custom_text.terms_of_service_acceptance.message.length > 1200 || p.expires_at < now() + 1800) return [400, { error: { type: "invalid_request_error", param: "custom_text" } }];
       const key = id("cs");
-      kept.sessions.set(key, { id: key, created: now(), status: "open", customer: p.customer, asked: p, url: `https://checkout.stripe.com/c/pay/${key}` });
+      kept.sessions.set(key, { id: key, created: now(), status: "open", customer: p.customer, metadata: p.metadata, asked: p, url: `https://checkout.stripe.com/c/pay/${key}` });
       return [200, kept.sessions.get(key)];
     }],
     // Only an open page can be closed (api/checkout/sessions/expire).
@@ -166,12 +170,12 @@ export function createStripeStandIn({ clock }) {
       return [200, { id: id("bps"), url: `https://billing.stripe.com/p/session/${p.customer}${change ? "/confirm" : ""}`, asked: p }];
     }],
     // The last one made comes first (api/invoices/list).
-    ["GET", /^invoices$/, (_, p) => listed(all("invoices").filter((i) => i.subscription === p.subscription && i.status === p.status).reverse(), p)],
+    ["GET", /^invoices$/, (_, p) => listed(all("invoices").filter((i) => i.subscription === p.subscription && (!p.status || i.status === p.status)).reverse(), p)],
     ["GET", /^refunds$/, (_, p) => listed(all("refunds").filter((r) => r.payment_intent === p.payment_intent), p)],
     // Several times, never more than is left of the payment (api/refunds/create).
     ["POST", /^refunds$/, (_, p) => {
       if (Number(p.amount) > leftOf(p.payment_intent)) return refused({ param: "amount" });
-      const row = { id: id("re"), status: stripe.refundStatus ?? "succeeded", ...p, amount: Number(p.amount) };
+      const row = { id: id("re"), created: now(), status: stripe.refundStatus ?? "succeeded", ...p, amount: Number(p.amount) };
       kept.refunds.set(row.id, row);
       return [200, row];
     }],
@@ -187,7 +191,8 @@ export function createStripeStandIn({ clock }) {
     const no = stripe.refuse?.(method, path, params);
     if (no) return [no, { error: { type: "invalid_request_error" } }];
     const key = headers["idempotency-key"];
-    if (key && replays.has(key)) {
+    // Kept for a day (api/idempotent_requests).
+    if (key && replays.has(key) && now() - replays.get(key)[2] < DAY) {
       const [was, reply] = replays.get(key);
       return was === body ? reply : [400, { error: { type: "idempotency_error" } }];
     }
@@ -195,7 +200,7 @@ export function createStripeStandIn({ clock }) {
       const found = verb === method && pattern.exec(path);
       if (!found) continue;
       const reply = structuredClone(work(found.slice(1), params));
-      if (key) replays.set(key, [body, reply]);
+      if (key) replays.set(key, [body, reply, now()]);
       return reply;
     }
     return [404, { error: { type: "invalid_request_error", message: `no route ${method} ${path}` } }];

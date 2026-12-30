@@ -3,27 +3,27 @@
 ## Absent n'est pas zéro
 
 Une mesure que le fournisseur ne donne pas reste `null`. Elle n'est remplacée par 0 que dans un cas, décrit plus bas (« Zéros omis par le fournisseur ») : quand la base sait que le fournisseur publie cette mesure pour le match. Partout ailleurs :
-- `number()` dans build_dashboard_data.py (ancien backend, supprimé le 10 novembre 2026) refuse `null`, les booléens et les nombres non finis ;
+- `number()` dans [normalize.py](../../../backend/vega/normalize.py#L70) garde `null` tel quel et refuse les booléens et les nombres non finis ;
 - les agrégats ne comptent une valeur que si elle est un nombre fini (`isNumber`, `finiteSql` côté SQL) ;
 - un total « saison » conserve, pour chaque mesure, le **nombre de matchs observés** (`count`) et les **minutes de ces matchs** (`minutes`).
 
 Conséquence : pour un joueur de 10 matchs dont le xG n'est renseigné que sur 8, le xG total est la somme des 8, le « par 90 » divise par les minutes de ces 8 matchs, et le joueur n'est pas classé sur cette mesure au niveau saison (couverture incomplète, voir [Centiles et cohortes](../05-joueurs/02-centiles-et-cohortes.md)).
 
-## Zéros suspects (`SUSPICIOUS_ZERO_STATS`)
+## Zéros suspects (règle de l'ancien backend)
 
-Certains matchs arrivent avec des tirs et des passes tous à zéro alors que le match a eu lieu. Un match est déclaré suspect (build_dashboard_data.py (ancien backend, supprimé le 10 novembre 2026)) quand les trois conditions sont réunies :
+Certains matchs arrivaient avec des tirs et des passes tous à zéro alors que le match avait eu lieu. L'ancien backend, supprimé le 10 novembre 2026, déclarait un match suspect quand les trois conditions étaient réunies ; le collecteur actuel n'a pas repris cette règle :
 
 1. aucun tir dans la liste des tirs ;
 2. les périodes de tirs sont absentes **ou** le score total est supérieur à 0 ;
 3. `total_shots` **et** `accurate_passes` valent 0 pour les deux équipes.
 
-Effets :
+Effets d'alors :
 - statistiques individuelles d'action → `null`, sauf `minutes`, `goals`, `assists` (enregistrés indépendamment) ;
 - statistiques d'équipe → `null`, sauf cartons jaunes et rouges ;
 - `coverage.teamStatsReliable = false` et `coverage.playerStats = false` ;
 - avertissement affiché sur le match.
 
-Tous les calculs d'équipe ignorent un match dont `teamStatsReliable === false` (`teamRows` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L564), `clubSummary` dans [club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L162), `s.reliable IS DISTINCT FROM false` côté SQL).
+Aujourd'hui, `coverage.teamStatsReliable` est faux quand les statistiques d'équipe du match n'ont pas été reçues ([match-record.mjs](../../../backend/api/src/match-record.mjs)). Tous les calculs d'équipe ignorent un match dont `teamStatsReliable === false` (`teamRows` dans [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1338), `clubSummary` dans [club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L157)).
 
 ## Zéros omis par le fournisseur
 
@@ -75,4 +75,4 @@ L'agrégation saison reçoit ces zéros de l'API depuis la migration 068 (sectio
 
 ## Couverture affichée
 
-Chaque match porte des drapeaux de couverture (`coverage`) : `players`, `playerStats`, `ratings`, `xg`, `xa`, `shots`, `teamStatsReliable`, nombre de joueurs inscrits, ayant joué, notés. Les pages les utilisent pour afficher « n / m tirs renseignés » ou « matchs dont la chronologie des buts est complète » plutôt que d'extrapoler.
+Chaque match porte des drapeaux de couverture (`coverage`) : `players`, `playerStats`, `grades`, `xg`, `xa`, `shots`, `teamStatsReliable`, nombre de joueurs inscrits, ayant joué, notés. Les pages les utilisent pour afficher « n / m tirs renseignés » ou « matchs dont la chronologie des buts est complète » plutôt que d'extrapoler.

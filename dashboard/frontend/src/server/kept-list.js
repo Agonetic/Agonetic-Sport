@@ -1,18 +1,22 @@
 // The lists the site keeps ready for its tools (app/api/finds, app/api/styles; docs/FAILURE_MODES_TOOLS.md,
-// SP-6 to SP-14): static answers, renewed behind the reader.
+// SP-6 to SP-15). A list goes to the plans that open its tool (server/reserved-analyses.js); the example is everyone's.
 //
-// Anyone can ask for any address: what is read is bounded by the seasons the API publishes, a failure is not
-// tried again at once, and the reads go without the server's own key, under the API's limit.
+// What is read is bounded by the seasons the API publishes, a failure is not tried again at once, and the reads go
+// without the server's own key, under the API's limit, with the pass of the account that asked for what a plan opens.
 import { PHASE_PRODUCTION_BUILD } from "next/constants";
 import { API_ORIGIN } from "../api-origin.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { publicationOf, readLeagueCohort } from "../services/club-scout.js";
 import {
   asksFor,
+  EXAMPLE,
+  exampleOf,
   findsQuery,
   pack,
   seasonAsked,
 } from "../services/finds-list.js";
+import { levelOfRead } from "../../../shared/plan-access.js";
+import { PASS_HEADER } from "../services/plan-access.js";
 import { packStyles } from "../services/styles-list.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
@@ -20,12 +24,15 @@ const BUDGET_MS = 9000,
   PAUSE_MS = 60_000;
 const LEAGUES = EUROPE_FOCUS.slice(0, 5);
 
-const reader = () => {
+const reader = (pass) => {
   const signal = AbortSignal.timeout(BUDGET_MS);
   return (address, options) =>
     fetch(new URL(address, origin), {
       ...options,
-      headers: { Accept: "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(pass && levelOfRead(address) && { [PASS_HEADER]: pass }),
+      },
       signal,
     });
 };
@@ -60,8 +67,8 @@ function once(name, now, read) {
 const isAbsent = (error) =>
   error?.absent === true || error?.status === 400 || error?.status === 404;
 
-const readFindsList = async (season, role) =>
-  pack((await json(reader()(findsQuery(season, role))))?.data?.players, role);
+const readPlayers = async (season, role, { depth, pass } = {}) =>
+  (await json(reader(pass)(findsQuery(season, role, depth))))?.data?.players;
 
 async function readStylesList(season, manifest) {
   const publication = publicationOf({ manifest, season });
@@ -77,23 +84,43 @@ async function readStylesList(season, manifest) {
   );
 }
 
-/** The players of a role (`role` named), or the clubs' styles. Null: nothing the site could keep. */
-async function read({ season: text, role }, now) {
+/** The players of a role (`role` named), the tool's example, or the clubs' styles. Null: nothing the site could keep. */
+async function read({ season: text, role, example }, now, pass) {
   const season = seasonAsked(text);
   if (!season || (role !== undefined && !asksFor(text, role))) return null;
   const manifest = await once("manifest", now, () =>
     json(reader()("/api/dashboard/manifest", { next: { revalidate: 300 } })),
   );
   if (!manifest.seasons?.some((s) => s.id === season)) return null;
-  return once(`${season} ${role || "styles"}`, now, () =>
-    role ? readFindsList(season, role) : readStylesList(season, manifest),
+  const depth = manifest.capabilities?.depth === true ? "full" : "";
+  return once(
+    `${season} ${example ? "example" : role || "styles"}`,
+    now,
+    async () =>
+      example
+        ? exampleOf(await readPlayers(season, EXAMPLE.role)) || null
+        : role
+          ? pack(await readPlayers(season, role, { depth, pass }), role)
+          : readStylesList(season, manifest),
   ).catch((error) => (isAbsent(error) ? null : Promise.reject(error)));
 }
 
-/** A kept list as its route answers it. */
-export async function keptAnswer(asked, { clock = Date.now } = {}) {
+/** A list for a plan, read with the pass of who asks and held by `keep(name, read)` for the next one. */
+export const keptList = (asked, { clock = Date.now, pass, keep }) => {
+  const ask = () => read(asked, clock(), pass);
+  const known =
+    asked.role === undefined
+      ? seasonAsked(asked.season)
+      : asksFor(asked.season, asked.role);
+  return known && keep
+    ? keep(`${asked.role || "styles"} ${asked.season}`, ask)
+    : ask();
+};
+
+/** The example, as its static route answers it. */
+export async function keptExample(season, { clock = Date.now } = {}) {
   try {
-    const list = await read(asked, clock());
+    const list = await read({ season, example: true }, clock());
     return list
       ? Response.json(list)
       : Response.json({ error: "Not found" }, { status: 404 });

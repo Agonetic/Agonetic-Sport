@@ -1,10 +1,10 @@
 # Indicateurs d'équipe
 
-Le profil club calcule 46 indicateurs, définis dans l'objet `METRICS` de [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L656).
+Le profil club calcule 51 indicateurs, définis dans l'objet `METRICS` de [club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1539) : les 46 décrits ici et, depuis le 7 décembre 2026, cinq moyennes par match de style sur les données physiques (distance parcourue, en course, en sprint et en marche, nombre de sprints).
 
 ## Matière première : une ligne par match
 
-`teamRows` ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L545)) produit une ligne par match **terminé** avec deux scores entiers :
+`teamRows` ([club-scout.js](../../../dashboard/frontend/src/services/club-scout.js#L1338)) produit une ligne par match **terminé** avec deux scores entiers :
 - `gf`, `ga` : buts marqués et encaissés (score final) ;
 - `result` (V / N / D) et `points` (3 / 1 / 0) ;
 - `own` et `opp` : les statistiques d'équipe du club et de l'adversaire (`STATS`), ou `null` si les statistiques du match ne sont pas fiables ;
@@ -136,8 +136,8 @@ Le site et le serveur ne lisent pas les contre son camp à la même source (la l
 
 ## Moyenne glissante
 
-La tendance xG pour / contre ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L838)) utilise `rolling` : moyenne des 5 derniers matchs (moins au début de saison), valeurs absentes ignorées.
+La tendance xG pour / contre ([ClubScoutUI.jsx](../../../dashboard/frontend/src/components/ClubScoutUI.jsx#L951)) utilise `rollingMeans` : moyenne des 5 derniers matchs dont les deux xG sont connus ; au début de saison, voir [Dynamique des xG](05-etats-de-match-tirs-et-effectif.md#dynamique-des-xg).
 
 ## Résumé club des autres pages
 
-La fiche match (« Forme avant le match ») et l'effectif utilisent `clubSummary` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L162)), plus simple : bilan V / N / D, points, buts, matchs sans encaisser (domicile, extérieur, total), puis moyennes par match de 15 statistiques (xG pour et contre, différence de xG, tirs pour et contre, possession, passes, ballons dans la surface, corners, duels, aériens, tacles, interceptions, dégagements, arrêts). Ici, une statistique est moyennée sur les seuls matchs où elle est observée, indépendamment du xG. Le même calcul existe en SQL pour l'annuaire des clubs ([clubs.mjs](../../../backend/api/src/routes/clubs.mjs)).
+La fiche match (« Forme avant le match ») et l'effectif utilisent `clubSummary` ([club-analysis.js](../../../dashboard/frontend/src/services/club-analysis.js#L157)), plus simple : bilan V / N / D, points, buts, matchs sans encaisser (domicile, extérieur, total), puis moyennes par match de 17 statistiques (xG pour et contre, différence de xG, tirs pour et contre, tirs cadrés, possession, passes, passes réussies, ballons dans la surface, corners, duels, aériens, tacles, interceptions, dégagements, arrêts). Ici, une statistique est moyennée sur les seuls matchs où elle est observée, indépendamment du xG. L'annuaire des clubs ([clubs.mjs](../../../backend/api/src/routes/clubs.mjs)) n'en calcule en SQL que le bilan et les xG pour et contre.

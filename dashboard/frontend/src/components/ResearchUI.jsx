@@ -4,7 +4,8 @@ import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useResearch } from "../hooks/ResearchContext.jsx";
 import { useFootball } from "../hooks/FootballContext.jsx";
-import { SCOUT_METRICS } from "../services/scouting.js";
+import { describeMetric } from "../services/metric-descriptions.js";
+import { isOpenColumn, SCOUT_METRICS } from "../services/scouting.js";
 import {
   comparisonKey,
   playerSelection,
@@ -12,9 +13,12 @@ import {
 import { duelHref } from "../services/duel.js";
 import { fantasyProviderFromListId } from "../services/fantasy-squads.js";
 import { number } from "../services/format.js";
+import { useTabStart } from "../hooks/useTabStart.js";
 import { Empty, Media, Modal } from "./UI.jsx";
 import PageFeedback from "./PageFeedback.jsx";
 import Icon from "./Icon.jsx";
+import { LockMark } from "./PlanGate.jsx";
+import { useAccess } from "../hooks/useAccess.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
   localizeMetricDescription,
@@ -125,6 +129,11 @@ export function ResearchTabs({
     for (const tab of row.children) observer.observe(tab);
     return () => observer.disconnect();
   }, [selectedIndex, items.length]);
+  const startAt = useTabStart(list, panelId, value);
+  const choose = (key) => {
+    startAt(key);
+    onChange(key);
+  };
   return (
     <div
       ref={list}
@@ -147,7 +156,7 @@ export function ResearchTabs({
           tabIndex={key === value ? 0 : -1}
           onClick={(event) => {
             positionIndicator(i, key !== value && event.detail !== 0);
-            onChange(key);
+            choose(key);
           }}
           onKeyDown={(event) => {
             let next;
@@ -159,7 +168,7 @@ export function ResearchTabs({
             if (next !== undefined) {
               event.preventDefault();
               positionIndicator(next);
-              onChange(items[next][0]);
+              choose(items[next][0]);
               refs.current[next]?.focus();
             }
           }}
@@ -188,7 +197,7 @@ export function MetricInfo({ metric }) {
   const label = localizeMetricLabel(metric, t, definition.label);
   const description = localizeMetricDescription(
     metric,
-    definition,
+    { ...definition, description: describeMetric(metric) },
     t,
     glossary,
     lang,
@@ -232,6 +241,7 @@ export function MetricInfo({ metric }) {
 
 export function MetricPicker({ label, value, onChange, includeMeta = false }) {
   const { t } = useI18n();
+  const everyFigure = useAccess("playerStats") === "open";
   const resolvedLabel = label ?? t("research.indicators");
   const [open, setOpen] = useState(false);
   const all = [
@@ -261,7 +271,10 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
                 <input
                   type="checkbox"
                   checked={value.includes(key)}
-                  disabled={value.length === 1 && value[0] === key}
+                  disabled={
+                    (value.length === 1 && value[0] === key) ||
+                    !isOpenColumn(key, everyFigure)
+                  }
                   onChange={() =>
                     onChange(
                       value.includes(key)
@@ -271,6 +284,9 @@ export function MetricPicker({ label, value, onChange, includeMeta = false }) {
                   }
                 />
                 {definition.label}
+                {!isOpenColumn(key, everyFigure) && (
+                  <LockMark feature="playerStats" />
+                )}
               </label>
             ))}
           </div>
@@ -527,11 +543,14 @@ function NewList() {
           name: name.trim(),
           entries: [],
         };
-        update((previous) => ({
-          ...previous,
-          lists: [...previous.lists, list],
-          activeList: list.id,
-        }));
+        update(
+          (previous) => ({
+            ...previous,
+            lists: [...previous.lists, list],
+            activeList: list.id,
+          }),
+          { own: true },
+        );
         setName(null);
       }}
     >

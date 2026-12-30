@@ -698,7 +698,7 @@
   }
 }
 /* The table's own toolbar: the ranking a quiet pill, the calculation and the form in tracks, its actions pills. */
-:root .players-page :is(.player-directory-actions, .research-toolbar) .button {
+:root .players-page .research-toolbar .button {
   height: var(--pill-h);
   min-height: 0;
   padding: 0 var(--pill-pad);

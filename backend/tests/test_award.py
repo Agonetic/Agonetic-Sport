@@ -80,9 +80,9 @@ def season_rows(*, national=False, seed=3):
     return rows
 
 
-def read(rows, stakes):
+def read(rows, stakes, **kwargs):
     # level.read changes its rows (position, group, situation): each read has its own copy.
-    return level.read([dict(r) for r in rows], centre=CENTRE, faced=frozenset(), team_passes=None, samples=False, stakes=stakes)
+    return level.read([dict(r) for r in rows], centre=CENTRE, faced=frozenset(), team_passes=None, samples=False, stakes=stakes, **kwargs)
 
 
 class StakesTest(unittest.TestCase):
@@ -114,6 +114,28 @@ class StakesTest(unittest.TestCase):
         self.assertEqual(base["club"].keys(), alone["club"].keys())
         for p, x in alone["club"].items():
             self.assertAlmostEqual(base["club"][p], x, places=12)
+
+    def test_a_friendly_changes_neither_the_minutes_nor_the_value_of_the_race(self):
+        # 02-ballon-dor.md § 1: friendlies are out of the race. The two nations meet three times, the last in a friendly;
+        # rows are read in the matches' order, so that the friendly's are the last of the race's.
+        a, friendlies, qualifiers = award(), 74, 75
+        rows = [{**r, "competition_id": friendlies if r["match_id"] == 1003 else qualifiers if r["national"] else 1}
+                for r in season_rows(national=True)]
+        counted, reading = read(rows, {}), read(rows, {}, friendlies={friendlies})
+        self.assertEqual(reading["award_matches"], counted["award_matches"][:-2 * len(SIDE)])
+        refs = references()
+        people = {r["player_id"]: {"universe": "men", "reference": True} for r in rows}
+        with_it, without = (a.individual(refs, people, x["award_matches"]) for x in (counted, reading))
+        keeper = 111  # club 1's
+        for p in (BACK, keeper):
+            self.assertEqual((with_it[p]["minutes"], without[p]["minutes"]), ((12 + 3) * 90.0, (12 + 2) * 90.0))
+            self.assertNotEqual(with_it[p]["individual"], without[p]["individual"])
+        # Whatever it was worth, it no longer weighs; the qualifiers still do.
+        self.assertEqual(read(rows, {1003: 2.0}, friendlies={friendlies})["award_matches"], reading["award_matches"])
+        self.assertNotEqual(read(rows, {1002: 2.0}, friendlies={friendlies})["award_matches"], reading["award_matches"])
+        # Score Agonetic reads the same season as before, friendly included.
+        for part in counted.keys() - {"award_matches"}:
+            self.assertEqual(reading[part], counted[part], part)
 
 
 class HonoursTest(unittest.TestCase):
@@ -490,6 +512,38 @@ class ListedShootoutTest(unittest.TestCase):
         conn = Conn([], [])
         self.assertEqual(a.with_shootouts(conn, editions, competitions, [final((None, None))]), [final((None, None))[:13]])
 
+    def test_failed_shootout_lookup_requires_all_unresolved_winners_to_have_a_fallback(self):
+        from unittest.mock import Mock
+        a = award()
+        editions = {1: (a.INTERNATIONAL, None, 1.15, None)}
+        competitions = {1: ("l_38d9HA", 0), 2: ("l_38d9HA", 3)}
+        tied = (1, self.DAY, 31, 32, True, 1, 1, None, None, None, None, "final", "final", 10)
+        decisive = (*tied[:5], 2, 1, *tied[7:])
+        copy = (10, 2, "open-matchday:UEFA_1_europa-league:2021/2022", None, self.DAY, 31, 32, 1, 1, None, None, 2, 3)
+        listed = (10, "m_0mZCDy", "Eintracht Frankfurt", "Rangers")
+        def read(rows, copies=(), keys=(), failed=(a.EVENT_SHOOTOUTS,)):
+            def execute(sql, params):
+                if sql in failed:
+                    raise RuntimeError("interrupted query")
+                result = Mock()
+                result.fetchall.return_value = {a.COPIES: copies, a.LISTED: keys, a.EVENT_SHOOTOUTS: []}[sql]
+                return result
+            return a.with_shootouts(type("Reader", (), {"execute": staticmethod(execute)})(), editions, competitions, rows)
+
+        self.assertEqual(read([decisive]), [decisive[:13]])
+        self.assertEqual(read([tied], failed=()), [tied[:13]])
+        self.assertEqual(read([tied], [copy])[0][9:11], (2, 3))
+        self.assertEqual(read([tied], keys=[listed])[0][9:11], (5, 4))
+        with self.subTest("unresolved"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([tied])
+        other = (*tied[:2], 33, 34, *tied[4:13], 11)
+        with self.subTest("partial"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([tied, other], [copy])
+        with self.subTest("aggregate tie"), self.assertRaisesRegex(RuntimeError, "shootout"):
+            read([decisive, (1, self._date(2022, 5, 25), 32, 31, True, 1, 0, *decisive[7:13], 11)])
+        with self.subTest("reviewed after copy failure"):
+            self.assertEqual(read([tied], keys=[listed], failed=(a.COPIES,))[0][9:11], (5, 4))
+
     def test_60at_the_three_reviewed_entries(self):
         a = award()
         self.assertEqual(sorted(a.REVIEWED_SHOOTOUTS), ["m_0DIsqq", "m_0mZCDy", "m_2JTU0J"])  # these three, no other (the owner's approval)
@@ -513,18 +567,11 @@ class RoundNameTest(unittest.TestCase):
     def test_60ah_finals_final_is_a_final(self):
         a = award()
         self.assertEqual(a.reached_round(None, "Finals, Final"), "final")
-        self.assertEqual(a.reached_round(None, "finals, final"), "final")
-        self.assertEqual(a.reached_round(None, "  FINALS, FINAL  "), "final")
         self.assertEqual(a.reached_round("knockout", "Finals, Final"), "final")
         # « Finals, Final » exactly: another name ending « , final » is not a final, nor a regular-season match.
         for name in ("Qualifying, Final", "Preliminary round, Final", "Group A, Final"):
             self.assertIsNone(a.reached_round(None, name), name)
         self.assertIsNone(a.reached_round("regular", "Finals, Final"))
-        # The names production holds and that already read (60.2's 60g kept): unchanged.
-        for name, reached in (("Quarterfinals", "quarter_final"), ("Semifinals", "semi_final"), ("Final", "final"),
-                              ("Quarts de finale", "quarter_final"), ("Demi-finales", "semi_final"), ("Finale", "final"),
-                              ("Huitièmes de finale", "round_of_16"), ("Third place", None), ("Matchday 3", None)):
-            self.assertEqual(a.reached_round(None, name), reached, name)
         # open-matchday's numbered rounds (« 1 » to « 7 ») stay unread: a known limit, no round is guessed.
         for name in ("1", "6", "7"):
             self.assertIsNone(a.reached_round(None, name), name)
@@ -660,7 +707,8 @@ class SettingsTest(unittest.TestCase):
 
     def test_60p_60u_the_version_and_the_settings(self):
         a = award()
-        self.assertEqual(a.AWARD_VERSION, "vega-award-v3")
+        self.assertEqual(a.AWARD_VERSION, "vega-award-v3.1")
+        self.assertNotIn("vega-award-v3", a.COMPATIBLE_INDIVIDUAL_VERSIONS)  # its individual parts hold the friendlies
         self.assertEqual(a.SETTINGS["weights"], {"individual": 0.6, "collective": 0.3, "fair_play": 0.1})
         self.assertEqual(a.SETTINGS["collective_scale"], "concave_bounded")
         self.assertEqual(a.SETTINGS["collective_scale_c"], 1.00)

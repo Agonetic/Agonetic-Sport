@@ -91,7 +91,7 @@ test("92p: a match's grid is drawn with the rho its forecast was published with"
       match_key: 1, season_id: 2026, home_win: 0.5, draw: 0.26, away_win: 0.24, home_goals: 1.5234, away_goals: 0.8712, likely_home: 1, likely_away: 0,
       model_version: "forecast-v4", fitted_at: new Date("2026-12-09T01:24:57Z"), model_matches: 113988, home_form: 0, away_form: 0, lineup_row: null, ...row,
     }] : [{ v: "1" }]);
-    const res = await createHandler({ read })(new Request("https://api.test/api/forecasts/match?match=m_aaaaa1"));
+    const res = await createHandler({ read })(new Request("https://api.test/api/forecasts/match?match=m_aaaaa1&depth=full"));
     assert.equal(res.status, 200);
     return (await res.json()).forecast.grid;
   };
@@ -126,7 +126,7 @@ test("92k–92p on the base: a match's minute-by-minute read starts from the for
     await owner.query("UPDATE agg.match_forecast_terms SET eleven = true WHERE match_id = $1", [f.match_id]);
     assert.equal((await get("/api/forecasts/match?match=m_aaaaa6")).body.probableEleven, true);
     assert.notEqual(withTerms.response.headers.get("etag"), live.response.headers.get("etag"), "the terms are part of the read's version");
-    const match = (await get("/api/forecasts/match?match=m_aaaaa6")).body;
+    const match = (await get("/api/forecasts/match?match=m_aaaaa6&depth=full")).body;
     const { rows: [goals] } = await owner.query("SELECT home_goals::numeric::float8 AS home, away_goals::numeric::float8 AS away FROM agg.match_forecasts WHERE match_id = $1", [f.match_id]);
     assert.deepEqual(match.forecast.grid, scoreGrid(goals.home, goals.away, -0.125).map((row) => row.map((v) => Math.round(v * 1e4) / 1e4)));
     // Terms of another model than the forecast's: read by nobody (92e′).

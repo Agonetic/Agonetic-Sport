@@ -1,8 +1,7 @@
 // The pieces the legal texts are written with (src/content/legal-*.jsx): a field the owner fills in, a link to
-// another section, a table, the brand's asterisk, and the French typography applied to all of it.
+// another section, a table, and the French typography applied to all of it.
 // Server components: no state, no browser API.
 import React, { cloneElement, isValidElement } from "react";
-import BrandAsterisk from "./BrandAsterisk.jsx";
 import {
   legalFieldKinds,
   legalFieldLabels,
@@ -178,9 +177,4 @@ export function LegalTable({ caption, columns, rows, nowrap = [] }) {
       </table>
     </div>
   );
-}
-
-/** Editorial asterisk aligned to the capital height. */
-export function LegalAsterisk() {
-  return <BrandAsterisk className="legal-asterisk" />;
 }

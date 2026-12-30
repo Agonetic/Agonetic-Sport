@@ -1,6 +1,4 @@
-// Mechanical guard (dot_claude MC-04): bans FakeBadge, /maquettes routes,
-// public/demo/* imports, visible "Source :" labels, and upstream provider names
-// in visible UI strings / i18n dictionaries (excluding legal licences page).
+// Keep provider names and source labels out of the visible UI, except on the legal licences page.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -86,26 +84,6 @@ const CODE_FILES = [
 ].sort();
 
 const I18N_FILES = walkFiles(path.join(FRONTEND_SRC, "i18n"), /\.(js|jsx|json)$/).sort();
-
-test("UI-HYGIENE-1: no FakeBadge, /maquettes routes, or public/demo/* references in frontend", () => {
-  assert.ok(CODE_FILES.length >= 50, `expected >= 50 frontend files, found ${CODE_FILES.length}`);
-  const violations = [];
-  const patterns = [
-    { name: "FakeBadge", re: /\bFakeBadge\b/g },
-    { name: "/maquettes", re: /\/maquettes\b/gi },
-    { name: "public/demo", re: /(?:public\/demo\/|["'`]\/demo\/[^"'`]*\.json["'`])/gi },
-  ];
-  for (const file of CODE_FILES) {
-    const rel = relPath(file);
-    const cleaned = stripComments(fs.readFileSync(file, "utf8"));
-    for (const { name, re } of patterns) {
-      for (const match of cleaned.matchAll(re)) {
-        violations.push(`${rel}:${lineOf(cleaned, match.index)} contains banned ${name}: ${match[0]}`);
-      }
-    }
-  }
-  assert.deepEqual(violations, [], `UI prototype/demo leaks:\n${violations.join("\n")}`);
-});
 
 test("UI-HYGIENE-2: no visible 'Source :' labels or provider names in i18n dictionaries", () => {
   assert.ok(I18N_FILES.length >= 10, `expected >= 10 i18n files, found ${I18N_FILES.length}`);

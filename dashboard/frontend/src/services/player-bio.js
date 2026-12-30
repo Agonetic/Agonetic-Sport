@@ -1,5 +1,4 @@
 import { ageOn, isoDate } from "./age.js";
-export { ageOn } from "./age.js";
 import { activeLocale } from "../i18n/engine.js";
 
 const FEET = { left: "Gauche", right: "Droit", both: "Les deux" };

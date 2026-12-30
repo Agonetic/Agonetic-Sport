@@ -11,6 +11,7 @@ import { context, skip } from "./context.mjs";
 import { createReader, PLANNER_SETTINGS } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { __resetRankingCountCacheForTests } from "../src/routes/rankings.mjs";
+import { seasonMatches } from "../src/routes/reference.mjs";
 
 const SEASON = "2025/2026", S = encodeURIComponent(SEASON);
 let owner, reader;
@@ -94,7 +95,7 @@ for (const [name, path, view, where, order, table, limit] of RANKINGS)
   });
 
 // B ------------------------------------------------------------------------------------------------------------------
-const DIRECTORY = `/api/read/players?season=${S}&leagues=l_wideAA,l_wideBB&limit=20`;
+const DIRECTORY = `/api/read/players?depth=full&season=${S}&leagues=l_wideAA,l_wideBB&limit=20`;
 const FOLD = `regexp_replace(normalize(lower(k.name),NFD),'[̀-ͯ]','','g')`;
 const listed = `FROM (SELECT r.player_id,sum(r.matches)::int matches,sum(r.goals_sum)::float8 goals,sum(r.xg_sum)::float8/nullif(sum(r.xg_count),0) xg
    FROM api.player_list_editions r WHERE r.season_id=2025 AND r.competition_season_id IN(31000,31001) GROUP BY r.player_id HAVING sum(r.matches)>0) a JOIN api.player_keys k ON k.player_id=a.player_id`;
@@ -141,8 +142,8 @@ test("B4, B5: names, a search, profiles, positions and conditions keep their ans
 test("C1, C2, C4: every competition by its absence or by its name: the same dated players", { skip }, async () => {
   const leagues = (await reference("SELECT DISTINCT league_id FROM api.editions WHERE season=$1 ORDER BY 1", [SEASON])).map((r) => r.league_id);
   for (const query of ["&from=2025-07-10&to=2025-08-20&sort=xg&basis=total", "&from=2025-07-20&sort=goals&basis=per90", "&to=2025-08-01&ranking=goals&pos=M"]) {
-    const every = await ask(`/api/read/players?season=${S}&limit=50${query}`);
-    const named = await ask(`/api/read/players?season=${S}&limit=50&leagues=${leagues.join(",")}${query}`);
+    const every = await ask(`/api/read/players?depth=full&season=${S}&limit=50${query}`);
+    const named = await ask(`/api/read/players?depth=full&season=${S}&limit=50&leagues=${leagues.join(",")}${query}`);
     assert.equal(every.status, 200);
     assert.ok(every.body.pagination.total > 100);
     assert.deepEqual([every.body.pagination, every.body.data.players, every.body.data.teams], [named.body.pagination, named.body.data.players, named.body.data.teams]);
@@ -152,7 +153,7 @@ test("C1, C2, C4: every competition by its absence or by its name: the same date
   }
 });
 test("C3: one league named keeps its live read", { skip }, async () => {
-  const { statements } = await ask(`/api/read/players?season=${S}&league=l_wideAA&from=2025-07-10&to=2025-08-20`);
+  const { statements } = await ask(`/api/read/players?depth=full&season=${S}&league=l_wideAA&from=2025-07-10&to=2025-08-20`);
   assert.doesNotMatch(one(statements, /vega:v2:players:appearances/).sql, /api\.dated_player_facts/);
 });
 
@@ -201,7 +202,10 @@ test("D5: a season by its native label", { skip }, async () => {
 });
 test("D6, D7: a text and two clubs", { skip }, async () => {
   const text = (await reference("SELECT id FROM api.fixtures WHERE season=$1 AND (home_name='Club large 31005' OR away_name='Club large 31005') ORDER BY day NULLS LAST,id LIMIT 50", [SEASON])).map((r) => r.id);
-  assert.deepEqual((await ask(`/api/fixtures?season=${S}&q=large 31005&limit=50`)).body.data.matches.map((m) => m.id), text);
+  const searched = await ask(`/api/fixtures?season=${S}&q=large 31005&limit=50`);
+  assert.equal(searched.status, 200);
+  assert.deepEqual(searched.body.data.matches.map((m) => m.id), text);
+  await checkPlanningMemory(one(searched.statements, /json_agg\(r\)/));
   const [{ clubs }] = await reference("SELECT ARRAY[least(home_team_id,away_team_id),greatest(home_team_id,away_team_id)] clubs FROM api.fixtures WHERE home_team_id LIKE 't_w%' GROUP BY 1 ORDER BY count(*) DESC,1 LIMIT 1");
   const pair = (await reference("SELECT id FROM api.fixtures WHERE home_team_id=ANY($1) AND away_team_id=ANY($1) ORDER BY day DESC NULLS LAST,id DESC", [clubs])).map((r) => r.id);
   assert.ok(pair.length > 1);
@@ -234,39 +238,42 @@ for (const [name, query, where, text, order] of [
 // plan took the planner 8 to 25 MB, and up to ten times longer than the page's own reads. Its memory is counted here:
 // unlike its time, it is the same at each run.
 const PLAN_KB = 7 * 1024;
+async function checkPlanningMemory({ sql, values, options }) {
+  await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api");
+  try {
+    for (const setting of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[setting]}`);
+    const { rows: [row] } = await owner.query("EXPLAIN (MEMORY, FORMAT JSON) " + sql, values);
+    const used = row["QUERY PLAN"][0].Planning["Memory Used"];
+    assert.ok(used <= PLAN_KB, `${Math.round(used)} kB to plan it, over ${PLAN_KB}`);
+  } finally {
+    await owner.query("ROLLBACK");
+  }
+}
+
 for (const [name, query] of [
   ["a week", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100`],
   ["a week of two leagues", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100&leagues=l_wideAA,l_wideBB`],
   ["a year", "?status=all&from=2025-07-01&to=2026-06-30&limit=100"],
   ["the last played", `?season=${S}&status=played&order=desc&limit=100`],
   ["one league to come", `?season=${S}&status=upcoming&league=l_wideBB&limit=100`],
-  ["two clubs", "?teams=t_w31005,t_w31006&order=desc&limit=20"],
   ["a text, a week", `?season=${S}&status=all&from=2025-07-20&to=2025-07-27&limit=100&q=large`],
-  ["a text, a season", `?season=${S}&q=large 31005&limit=50`],
-  ["a league's season", `/season?season=${S}&league=l_wideAA`],
   ["a league's season, lean", `/season?season=${S}&league=l_wideAA&detail=nav`],
 ])
   test(`CP1: the fixtures of ${name}: planned as they are written`, { skip }, async () => {
     const { status, statements } = await ask("/api/fixtures" + query);
     assert.equal(status, 200);
-    const { sql, values, options } = one(statements, /json_agg\(r\)/);
-    await owner.query("BEGIN; SET LOCAL ROLE vega_read; SET LOCAL search_path=api");
-    try {
-      for (const setting of options?.plan ?? []) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[setting]}`);
-      const { rows: [row] } = await owner.query("EXPLAIN (MEMORY, FORMAT JSON) " + sql, values);
-      const used = row["QUERY PLAN"][0].Planning["Memory Used"];
-      assert.ok(used <= PLAN_KB, `${Math.round(used)} kB to plan it, over ${PLAN_KB}`);
-    } finally {
-      await owner.query("ROLLBACK");
-    }
+    await checkPlanningMemory(one(statements, /json_agg\(r\)/));
   });
 
 // CP2: a table without statistics is taken for one row, and the written order cannot move it: each match of a season was
 // compared with every key of the base. The rows compared for nothing are counted, on 20,000 keys more than the seed's.
 for (const [name, query] of [["a league's season", `/season?season=${S}&league=l_wideAA`], ["two clubs", "?teams=t_w31005,t_w31006&order=desc&limit=20"]])
   test(`CP2: the fixtures of ${name}, the key table without statistics: no row is compared with all of its keys`, { skip }, async () => {
-    const { statements } = await ask("/api/fixtures" + query);
-    const { sql, values, options } = one(statements, /json_agg\(r\)/);
+    const { status, statements } = await ask("/api/fixtures" + query);
+    assert.equal(status, 200);
+    const statement = one(statements, /json_agg\(r\)/);
+    await checkPlanningMemory(statement);
+    const { sql, values, options } = statement;
     await owner.query("BEGIN; SET LOCAL session_replication_role=replica; SET LOCAL jit=off");
     try {
       await owner.query("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) SELECT 'match','pitchapi','m_none'||n,900000+n FROM generate_series(1,20000) n");
@@ -285,6 +292,25 @@ for (const [name, query] of [["a league's season", `/season?season=${S}&league=l
       await owner.query("ROLLBACK");
     }
   });
+
+// PT: docs/audits/2026-12-30/FAILURE_MODES_PAST_TABLES.md. The matches a past season's table is worked out from.
+test("PT1, PT2: a season's matches for its table: every one of them, and no other match of the base read", { skip }, async () => {
+  const wanted = await reference(
+    `SELECT f.id FROM api.fixtures f WHERE f.season=$1 AND f.competition_season_id=(SELECT competition_season_id FROM api.editions WHERE league_id='l_wideAA' AND season=$1)
+       AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`, [SEASON]);
+  const [{ total, own }] = await reference(
+    "SELECT count(*)::int AS total, count(*) FILTER (WHERE competition_season_id=(SELECT competition_season_id FROM api.editions WHERE league_id='l_wideAA' AND season=$1))::int AS own FROM core.matches", [SEASON]);
+  assert.ok(wanted.length >= 100 && total > own + 100, `${wanted.length}, ${own} of ${total}`);
+  // Without a season: the last one with a result, here the same.
+  for (const season of [SEASON, undefined]) {
+    const statements = [];
+    const { label, matches } = await seasonMatches((sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options)), "l_wideAA", season);
+    assert.deepEqual([label.season, matches.map((m) => m.id).sort()], [SEASON, wanted.map((r) => r.id).sort()]);
+    const { tables } = await touched(one(statements, /api\.fixtures/), BY_INDEX);
+    assert.ok(tables.matches <= own, `${tables.matches} matches read for ${own} of ${total}`);
+  }
+  for (const [league, season] of [["l_wideAA", "1900/1901"], ["l_zzzzzz", SEASON]]) assert.deepEqual((await seasonMatches(reader.read, league, season)).matches, []);
+});
 
 // E ------------------------------------------------------------------------------------------------------------------
 for (const [name, path, own] of [
@@ -406,6 +432,9 @@ test("F5: the summary's expected points are those of agg.match_xpts_v3, whatever
   const shot = (team, xg, minute = 10, { period = "first_half", added = null, own = false } = {}) => [team, xg, minute, period, added, own];
   const SHOTS = [shot(HOME, 0.4), shot(HOME, 0.3, 30), shot(AWAY, 0.2, 40)];
   const cases = {
+    "half-way probability of a home win": [[shot(HOME, 0.011), shot(AWAY, 0.05, 40)]],
+    "half-way probability of an away win": [[shot(HOME, 0.15), shot(AWAY, 0.013, 40)]],
+    "rebound at the rounding boundary": [[shot(HOME, 0.1), shot(HOME, 0.05), shot(AWAY, 0.13, 40)]],
     "shots apart": [SHOTS],
     "two shots of one minute": [[shot(HOME, 0.4), shot(HOME, 0.3), shot(AWAY, 0.2, 40)]],
     "one minute, with and without its added time": [[shot(HOME, 0.4), shot(HOME, 0.3, 10, { added: 0 }), shot(HOME, 0.1, 10, { added: 2 }), shot(AWAY, 0.2, 40)]],

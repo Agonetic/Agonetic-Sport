@@ -127,10 +127,10 @@ test("U3 the site's bounds", () => {
   const contract = validateContract({
     v: 1,
     leagues: many(300, (i) => `l_x${i}`),
-    lists: many(60, (i) => ({ id: `list${i}`, name: `L${i}`, entries: i ? [] : many(6000, (j) => entry("clubs", `t_x${j}`)) })),
+    lists: many(120, (i) => ({ id: `list${i}`, name: `L${i}`, entries: i ? [] : many(6000, (j) => entry("clubs", `t_x${j}`)) })),
   });
   assert.equal(contract.leagues.length, 200);
-  assert.equal(contract.lists.length, 50);
+  assert.equal(contract.lists.length, 100);
   assert.equal(contract.lists[0].entries.length, 5000);
 });
 
@@ -349,25 +349,6 @@ test("Y7 removing the adapter stops everything", async () => {
 });
 
 // ---------- A contract handed back by save (VI-38: 409, reload, merge, rewrite) ----------
-test("S1–S2 the returned contract is applied once, without an echo", async () => {
-  const h = harness(), sent = [];
-  h.sync.setAdapter({ load: async () => null, save: async (v) => (sent.push(v), { ...v, country: "ITA", extra: 1 }) });
-  await tick();
-  h.set({ theme: "dark" }), h.sync.changed(), h.fire();
-  await tick();
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.equal(h.log.writes.length, 1);
-  assert.equal(h.log.writes[0].country, "ITA");
-  assert.equal(h.log.writes[0].theme, "dark");
-  assert.ok(!("extra" in h.log.writes[0]));
-  h.sync.changed(), h.fire(); // the stores' change caused by the write
-  await tick();
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.equal(h.log.writes.length, 1);
-});
-
 test("S3 undefined or null from save: nothing re-applied", async () => {
   for (const answer of [undefined, null]) {
     const h = harness();
@@ -426,11 +407,12 @@ test("S5 a change made during the in-flight save is saved next, on top of the re
   // Local change while the save is in flight.
   h.set({ focus: "europe" }), h.sync.changed(), h.fire();
   // Another device changed the country and the theme; the merge hands this back.
-  saving[0].answer({ ...saving[0].value, country: "ITA", theme: "light" });
+  saving[0].answer({ ...saving[0].value, country: "ITA", theme: "light", extra: 1 });
   await tick();
   await tick();
   assert.equal(h.log.writes.length, 1);
   assert.deepEqual([h.log.writes[0].country, h.log.writes[0].theme, h.log.writes[0].focus], ["ITA", "light", "europe"]);
+  assert.ok(!("extra" in h.log.writes[0]));
   assert.equal(saving.length, 1, "not at once: the stores apply the write first");
   h.sync.changed(), h.fire();
   await tick();

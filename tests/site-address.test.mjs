@@ -6,11 +6,8 @@
 //  A2 NEXT_PUBLIC_SITE_URL is set      → that origin, without its path.
 //  A3 the setting is empty or unusable → the default, never an exception at build time.
 //  A4 one surface keeps an address of its own → every one of them follows SITE_URL.
-//  A5 a retired address, or another than the site's (vegasport.app), comes back in the site's code → refused.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { SITE_URL, resolveSiteUrl } from "../dashboard/frontend/src/brand-config.js";
 import robots from "../dashboard/frontend/app/robots.js";
 import {
@@ -49,19 +46,4 @@ test("A4 every surface gives that address", { skip: process.env.NEXT_PUBLIC_SITE
   const side = { name: "Arsenal", score: 1 };
   const french = (key, vars) => translateDetail({}, key, vars);
   assert.match(localizeReportThread({ kind: "match", match: { home: side, away: side } }, french), /\napp\.agonetic\.com$/);
-});
-
-test("A5 the site's code names no retired address", () => {
-  const root = path.resolve("dashboard/frontend");
-  const found = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(file);
-      else if (/\.(jsx?|mjs|json|css|txt|xml|webmanifest)$/.test(entry.name) && /vegasport\.(?:vercel\.)?app\b/.test(fs.readFileSync(file, "utf8")))
-        found.push(path.relative(root, file));
-    }
-  };
-  for (const dir of ["app", "src", "public"]) walk(path.join(root, dir));
-  assert.deepEqual(found, []);
 });

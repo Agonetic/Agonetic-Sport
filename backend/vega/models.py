@@ -4,9 +4,8 @@ Every formula is the one the site uses today, as written in docs/calculs on main
 04-clubs/02 (centiles) and 05-joueurs/02 (centiles saison).
 
 The indices, roles, distributions, similarities, club levels and squad profiles are worked out where they
-are shown. Nothing reads agg.team_index, agg.player_index, agg.player_role_scores, agg.cohort_distributions,
-agg.team_similar, agg.player_similar, agg.team_levels, agg.competition_strength and agg.team_squad_profile,
-nor the Europe cohorts (universe 'europe'): they are no longer written, and keep their old rows.
+are shown (310 dropped their tables). Nothing reads the Europe cohorts (universe 'europe'): they are no longer
+written, and keep their old rows.
 
 Each published result carries the agg.calc_runs row that produced it.
 """
@@ -18,7 +17,7 @@ import re
 from .api_schema import CLUB_INDICATORS
 from . import club_indicators
 
-MODEL_VERSION = "statarena-descriptive-v1"
+MODEL_VERSION = "vega-descriptive-v1"
 FORMULA_VERSION = "docs-calculs-2026-11-09"
 # The formula_version of the daily pass's own run (record_daily_pass), kept from the club levels it used to write.
 LEVELS_VERSION = "levels-elo-v1"

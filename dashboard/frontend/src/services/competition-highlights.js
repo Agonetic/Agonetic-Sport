@@ -57,7 +57,10 @@ export function competitionHighlights(matches, now = Date.now(), limit = 4) {
   const recent = orderCompetitionMatches(unique, { status: "finished" })
     .filter(hasScore)
     .slice(0, limit);
-  const upcoming = orderCompetitionMatches(unique, { status: "not_started" })
+  const upcoming = orderCompetitionMatches(unique, {
+    status: "not_started",
+    now,
+  })
     .filter((match) => {
       const kickoff = highlightKickoff(match);
       if (kickoff !== null) return kickoff > now;

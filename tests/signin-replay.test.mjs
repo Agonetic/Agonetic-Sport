@@ -1,4 +1,5 @@
 // The replay's clock beside the sign-in form (docs/COMPTES_SITE.md, section 13).
+// A phone held sideways has the two columns of a computer: the finished match is drawn there, as under reduced motion.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openPage } from "./support/drive-component.mjs";
@@ -15,7 +16,7 @@ function match(id, side) {
   };
 }
 
-async function screen(t, { reduced = false, observe = true } = {}) {
+async function screen(t, { still = "", observe = true } = {}) {
   const page = openPage(t);
   const frames = new Map(), watches = [], scene = {};
   let id = 0, now = 0, renders = 0, tree;
@@ -38,11 +39,12 @@ async function screen(t, { reduced = false, observe = true } = {}) {
     globalThis[name] = value;
   }
   t.mock.method(performance, "now", () => now);
-  page.window.matchMedia = () => ({ matches: reduced });
+  page.window.matchMedia = (query) => ({ matches: Boolean(still) && query.split(", ").includes(still) });
   t.mock.method(globalThis, "fetch", async () => ({
     ok: true, json: () => ({ replays: [match(1, "away"), match(2, "home")] }),
   }));
   const { default: SignInScene } = await compile("components/SignInScene.jsx", {
+    "./signin-scene-styles.js": await src("components/signin-scene-styles.js"),
     "lucide-react": { Pause: () => null, Play: () => null },
     "../hooks/useBoxWidth.js": () => [() => {}, 350],
     "../hooks/useCrestColours.js": () => ({}),
@@ -140,8 +142,16 @@ test("V2 the finished score stays drawn once, then the next match starts on time
   assert.deepEqual(s.goals(), [0, 0]);
 });
 
+test("V8 nothing moves on a phone held sideways", async (t) => {
+  const s = await screen(t, { still: "(max-height: 500px) and (pointer: coarse)" });
+  await s.see(true);
+  assert.deepEqual(s.goals(), [0, 1]);
+  assert.equal(s.time(), "common.finished");
+  assert.equal(s.frames.size, 0);
+});
+
 test("V2 leaving and returning respects pause, selection and reduced motion", async (t) => {
-  const s = await screen(t, { reduced: true });
+  const s = await screen(t, { still: "(prefers-reduced-motion: reduce)" });
   await s.see(true);
   assert.deepEqual(s.goals(), [0, 1]);
   await s.select(1);

@@ -295,7 +295,7 @@ const AGAIN_MS = 60_000;
  * A shared read. `publication`: the one its key names, if it names one. What the publication before gave then stays on
  * screen until the newer answer is there, as useCompactRead does: one comes every five minutes while matches are collected
  * and seldom changes what a page shows, whose blocks went grey, then came back the same. Another player, season or
- * competition is another key once the publication is left out: it starts from nothing. So does a publication the link asks
+ * competition is a different `subject` (the tuple of fields other than the publication). So is a publication the link asks
  * for (`?v=`): its own answer or none. `whileOff`: what is shown stays too while `enabled` is false, for a block that asks
  * once it is near the screen. docs/audits/2026-12-27/FAILURE_MODES_PLAYER_KEPT.md
  */
@@ -303,21 +303,25 @@ export function useResource(
   key,
   loader,
   enabled = true,
-  { publication = "", whileOff = false } = {},
+  { publication = "", subject, whileOff = false } = {},
 ) {
   const read = useRead(key, loader, enabled);
-  const subject = publication ? key.split(publication).join("") : null;
+  // The generation may occur in an actor id, a season, or an encoded query
+  // value. Never derive identity by removing text from the cache key.
+  const pinned = isExplicitPublication(publication);
+  const identity =
+    publication && subject && !pinned ? JSON.stringify(subject) : null;
   const shown = useRef(null);
   const has = enabled && read.value !== undefined;
   useEffect(() => {
-    if (has && subject) shown.current = { subject, value: read.value };
-  }, [has, read.value, subject]);
+    if (!identity) shown.current = null;
+    else if (has) shown.current = { identity, value: read.value };
+  }, [has, read.value, identity]);
   const kept =
-    Boolean(subject) &&
+    Boolean(identity) &&
     (enabled || whileOff) &&
     !has &&
-    shown.current?.subject === subject &&
-    !isExplicitPublication(publication);
+    shown.current?.identity === identity;
   const failed = Boolean(kept && read.error);
   const { retry } = read;
   useEffect(() => {

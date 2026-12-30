@@ -14,7 +14,7 @@ Failure modes, and what is expected:
   that is not passed) -> deploy.sh passes the template's own number;
 - a copy that sleeps and never gives its connection back -> the function asks the base to
   close an idle session, sooner than the pool itself would;
-- the three logins together asking for more than the instance has -> they stay under what
+- the logins together asking for more than the instance has -> they stay under what
   the smallest instance class in use gives (db.t4g.medium: about 400), with room for the
   owner's and the service's own sessions.
 """
@@ -38,23 +38,21 @@ def one(pattern, text, what):
 
 
 class ApiCapacityTest(unittest.TestCase):
-    def setUp(self):
-        self.copies = int(one(r"\n  ReservedConcurrency:\n    Type: Number\n    Default: (\d+)\n", TEMPLATE, "ReservedConcurrency default"))
-        self.per_copy = int(one(r"\bmax: (\d+),", ENTRY, "pool size of a copy"))
-        self.idle_ms = int(one(r"\bidleSessionMs: ([\d_]+),", ENTRY, "idle session limit").replace("_", ""))
+    @classmethod
+    def setUpClass(cls):
+        cls.copies = int(one(r"\n  ReservedConcurrency:\n    Type: Number\n    Default: (\d+)\n", TEMPLATE, "ReservedConcurrency default"))
 
     def test_the_function_always_has_a_limit_of_its_own(self):
         self.assertGreaterEqual(self.copies, 1)
         # No way left to deploy it without one.
         self.assertIn("ReservedConcurrentExecutions: !Ref ReservedConcurrency", TEMPLATE)
         self.assertEqual(int(one(r"\n  ReservedConcurrency:\n    Type: Number\n    Default: \d+\n    MinValue: (\d+)\n", TEMPLATE, "ReservedConcurrency minimum")), 1)
-
-    def test_the_deploy_passes_the_template_s_number(self):
         self.assertEqual(int(one(r"\nAPI_COPIES=(\d+)\n", DEPLOY, "API_COPIES")), self.copies)
         self.assertEqual(len(re.findall(r'ReservedConcurrency="\$API_COPIES"', DEPLOY)), 1)
 
     def test_the_login_holds_two_generations_of_copies(self):
-        needed = 2 * self.copies * self.per_copy + migrate.READ_MARGIN
+        per_copy = int(one(r"\bmax: (\d+),", ENTRY, "pool size of a copy"))
+        needed = 2 * self.copies * per_copy + migrate.READ_MARGIN
         self.assertGreaterEqual(migrate.READ_MARGIN, 4)
         self.assertEqual(migrate.CONNECTION_LIMITS["read"], needed)
 
@@ -64,12 +62,13 @@ class ApiCapacityTest(unittest.TestCase):
         self.assertLessEqual(sum(migrate.CONNECTION_LIMITS.values()), 200)
 
     def test_a_sleeping_copy_gives_its_connection_back(self):
+        idle_ms = int(one(r"\bidleSessionMs: ([\d_]+),", ENTRY, "idle session limit").replace("_", ""))
         pool_idle_ms = int(one(r"idleTimeoutMillis: ([\d_]+),", READER, "pool idle limit").replace("_", ""))
         # Sooner than the pool (which cannot close anything while the copy is frozen), and
         # long enough (GH #140: 5 minutes) that warm copies do not reconnect between browsing bursts.
-        self.assertLess(self.idle_ms, pool_idle_ms)
-        self.assertGreaterEqual(self.idle_ms, 30_000)
-        self.assertLessEqual(self.idle_ms, 300_000)
+        self.assertLess(idle_ms, pool_idle_ms)
+        self.assertGreaterEqual(idle_ms, 30_000)
+        self.assertLessEqual(idle_ms, 300_000)
 
 
 if __name__ == "__main__":

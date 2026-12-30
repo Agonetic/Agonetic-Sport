@@ -4,11 +4,11 @@ Deux questions posées aux données de la base le 12 novembre 2026, et ce que le
 
 ## Ce qu'est une absence
 
-La base ne connaît pas les blessures : une absence se lit dans les feuilles de match. Deux apparitions d'un joueur **pour le même club**, séparées d'au moins **30 jours**, pendant lesquels le club a joué au moins **4 matchs**. Une trêve sans match n'est donc pas une absence, un transfert non plus. La cause (blessure, suspension, choix de l'entraîneur) n'est pas connue.
+Une absence se lit dans les feuilles de match. Deux apparitions d'un joueur **pour le même club**, séparées d'au moins **30 jours**, pendant lesquels le club a joué au moins **4 matchs**. Une trêve sans match n'est donc pas une absence, un transfert non plus. Depuis `returns-v3` (5 décembre 2026), la base note à côté sa cause quand Transfermarkt en donne une pour ces jours-là (blessure, sinon suspension) ; la carte de la fiche ne l'écrit pas.
 
 Les minutes habituelles du joueur sont la moyenne de ses 8 dernières apparitions avant l'absence (4 au moins).
 
-Depuis le 17 novembre 2026 (`returns-v2`, audit 15g), seules comptent les apparitions de **matchs terminés** pour un **club** : un match de sélection nationale pendant l'absence ne la coupe plus en deux, et un match annulé du club n'est ni une apparition ni un match manqué. Ce qui est mesuré reste le même : le temps de jeu rendu au joueur par son club, d'une apparition à l'autre. Les chiffres ci-dessous ont été mesurés avec la version 1 et ne sont pas recalculés ici (validation sur données réelles indisponible). Une limite reste : un match du club dont la composition n'est pas connue compte comme manqué (relevé N4, qui dépend de la déduplication des sources).
+Depuis le 17 novembre 2026 (`returns-v2`, audit 15g), seules comptent les apparitions de **matchs terminés** pour un **club** : un match de sélection nationale pendant l'absence ne la coupe plus en deux, et un match annulé du club n'est ni une apparition ni un match manqué. Ce qui est mesuré reste le même : le temps de jeu rendu au joueur par son club, d'une apparition à l'autre. Les chiffres ci-dessous ont été mesurés avec la version 1 et ne sont pas recalculés ici (validation sur données réelles indisponible). Depuis `returns-v3`, la courbe compte les matchs du club et non plus les seules apparitions (un match du club sans lui vaut 0 minute), et les gardiens ont la leur. Une limite reste : un match du club dont la composition n'est pas connue compte comme manqué (relevé N4, qui dépend de la déduplication des sources).
 
 ## Ce que montrent les données
 
@@ -37,4 +37,4 @@ Le site n'affiche donc **pas de prévision fondée sur la forme** : elle n'aurai
 
 ## Ce que le site affiche
 
-Sur la fiche d'un joueur (onglet Statistiques), la carte « Retour d'absence » apparaît tant qu'il est en train de revenir : sa dernière absence, s'il est revenu depuis moins de 90 jours et a joué 8 matchs ou moins depuis. Elle donne la durée de l'absence et le nombre de matchs manqués, ses minutes depuis son retour à côté de ses minutes habituelles, et la courbe de la base pour une absence de cette durée (`agg.return_curves`, `agg.player_returns`). Un point de la courbe n'est gardé qu'à partir de 30 retours.
+Sur la fiche d'un joueur (onglet « Physique »), la carte « Retour d'absence » apparaît tant qu'il est en train de revenir : sa dernière absence, s'il est revenu depuis moins de 90 jours et que son club a joué 8 matchs ou moins depuis. Elle donne la durée de l'absence et le nombre de matchs manqués, ses minutes depuis son retour à côté de ses minutes habituelles, et la courbe de la base pour une absence de cette durée (`agg.return_curves`, `agg.player_returns`). Un point de la courbe n'est gardé qu'à partir de 30 retours.

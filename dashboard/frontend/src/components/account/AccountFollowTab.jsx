@@ -33,6 +33,7 @@ import {
 } from "../../services/followed.js";
 import { fmt, percent } from "../../services/format.js";
 import { clubLabel } from "../HomeCommon.jsx";
+import { LockMark } from "../PlanGate.jsx";
 import { Media, Modal } from "../UI.jsx";
 
 const PAGES = {
@@ -304,6 +305,12 @@ function ClubRow({ entry, href, onKnown, onDrop }) {
             : undefined
         }
       >
+        {!figures?.places && figures?.place && (
+          <b>
+            {formatOrdinal(figures.place)}
+            <LockMark feature="finalPlaces" />
+          </b>
+        )}
         {figures?.places?.map((p, i) => (
           <i
             key={i}

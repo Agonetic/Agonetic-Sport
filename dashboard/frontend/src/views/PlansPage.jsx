@@ -53,9 +53,12 @@ function PlanTable({ copy, names, place }) {
       {Object.entries(PLAN_TABLE).map(([group, rows]) => (
         <tbody key={group}>
           <tr>
-            <th scope="rowgroup" colSpan={PLANS.length + 1}>
-              {copy.groups[group]}
-            </th>
+            <th scope="rowgroup">{copy.groups[group]}</th>
+            {PLANS.map((plan) => (
+              <td key={plan} data-count="">
+                {Object.values(rows).filter((f) => opens(plan, f)).length}
+              </td>
+            ))}
           </tr>
           {Object.entries(rows).map(([id, feature], row, all) => (
             <tr key={id} data-feature={feature || "free"}>

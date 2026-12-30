@@ -190,15 +190,15 @@ console.error = capture("ERROR");
 const failing = (code) => async () => { const e = new Error("refused"); e.code = code; throw e; };
 for (const code of ["53300", "57P03", "ECONNREFUSED", "57014"]) {
   const handle = createHandler({ read: failing(code), log: capture("RAW") });
-  await handle(new Request("https://statarena.invalid/api/health"));
+  await handle(new Request("https://agonetic.invalid/api/health"));
 }
 const slow = createHandler({ read: failing("57014"), log: capture("RAW") });
-await slow(new Request("https://statarena.invalid/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_aaaab1"));
+await slow(new Request("https://agonetic.invalid/api/read/home-favourites?season=2025/2026&leagues=all&personalPlayers=p_aaaab1"));
 const ok = createHandler({ read: async () => [{ revision: "1", ready: true }], log: capture("RAW") });
-await ok(new Request("https://statarena.invalid/api/health"));
-await ok(new Request("https://statarena.invalid/api/nothing-here"));
+await ok(new Request("https://agonetic.invalid/api/health"));
+await ok(new Request("https://agonetic.invalid/api/nothing-here"));
 const empty = createHandler({ read: async () => [], log: capture("RAW") });
-await empty(new Request("https://statarena.invalid/api/matches/m_aaaaa1/summary"));
+await empty(new Request("https://agonetic.invalid/api/matches/m_aaaaa1/summary"));
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -339,11 +339,14 @@ class AlertsTest(unittest.TestCase):
         # (ALARM + OK to vega-v2-alerts); only the explicit WARNING_DASHBOARD_ONLY_ALARMS set omits SNS
         # actions and stays on the vega-v2 CloudWatch Dashboard.
         # The account's alarms live in its own stack, beside the log group their filters read: they import the topic.
-        imported = {"account.yaml": "[!ImportValue vega-v2-alerts-topic]"}
+        # The spend guard's too: the owner's stack, deployed after the alerts.
+        imported = dict.fromkeys(("account.yaml", "guard.yaml"), "[!ImportValue vega-v2-alerts-topic]")
         seen_warning = set()
+        names = []
         for name, body in templates().items():
             for alarm, block in alarms(body).items():
                 alarm_name = prop(block, "AlarmName")
+                names.append(alarm_name)
                 with self.subTest(template=name, alarm=alarm, alarm_name=alarm_name):
                     self.assertIn("AWS::SNS::Topic", [kind for kind, _ in resources(self.alerts if name in imported else body).values()])
                     topic_ref = imported.get(name, "[!Ref Topic]")
@@ -351,20 +354,18 @@ class AlertsTest(unittest.TestCase):
                         self.assertEqual(name, ALERTS.name, f"warning alarm {alarm_name} must live in alerts.yaml (dashboard stack)")
                         self.assertIsNone(prop(block, "AlarmActions"), f"warning alarm {alarm_name} must not email on ALARM")
                         self.assertIsNone(prop(block, "OKActions"), f"warning alarm {alarm_name} must not email on OK")
+                        self.assertEqual(prop(block, "TreatMissingData"), "notBreaching")
                         seen_warning.add(alarm_name)
                     else:
                         self.assertEqual(prop(block, "AlarmActions"), topic_ref)
                         self.assertEqual(prop(block, "OKActions"), None if alarm_name in EVENT_ONLY_ALARMS else topic_ref)
+        self.assertTrue(all(n and n.startswith("vega-v2-") for n in names), names)
+        self.assertEqual(len(names), len(set(names)), names)
         self.assertEqual(seen_warning, WARNING_DASHBOARD_ONLY_ALARMS, "stale or missing warning alarm name in allowlist")
         for body in (self.alerts, self.edge):
             topic = resources(body)["Topic"][1]
             self.assertEqual(prop(topic, "TopicName"), "vega-v2-alerts")
         self.assertRegex(self.alerts, r"Export: \{Name: vega-v2-alerts-topic\}")
-
-    def test_alarm_names_are_ours_and_unique(self):
-        names = [prop(b, "AlarmName") for body in templates().values() for b in alarms(body).values()]
-        self.assertTrue(all(n and n.startswith("vega-v2-") for n in names), names)
-        self.assertEqual(len(names), len(set(names)), names)
 
     def test_edge_metrics_live_in_us_east_1_only(self):
         for name, body in templates().items():
@@ -454,18 +455,22 @@ class AlertsTest(unittest.TestCase):
 
     @required(shutil.which("bash"), "bash")
     def test_the_deploy_gives_each_address_its_parameter(self):
-        fragment = one(r"(\n# --- Alerts \(alerts\.yaml.*?# --- end of alerts ---\n)", DEPLOY, "alerts step of deploy.sh")
+        # Address discovery now happens before the first deployment step.
+        # Run the actual read helper and both alert stacks with only AWS stubbed.
+        helper = one(r"(^call\(\) \{.*?^\}\n)", DEPLOY, "AWS read helper")
+        preflight = one(r"(\n# --- Alerts \(alerts\.yaml.*?\nfi\n)fi\n# A partial run", DEPLOY, "alert preflight")
+        stacks = one(r"(\n# After the read API stack,.*?# --- end of alerts ---\n)", DEPLOY, "alerts step of deploy.sh")
 
-        def run(value, actions=""):
+        def run(value, actions="", missing=False):
             script = (
                 "set -euo pipefail\n"
-                'aws() { printf "%s\\n" "$FAKE_VALUE"; }\n'
+                'aws() { if [ "$MISSING" ]; then echo "An error occurred (ParameterNotFound)" >&2; return 1; fi; printf "%s\\n" "$FAKE_VALUE"; }\n'
                 'stack() { echo "stack $*"; }\n'
                 # Each step writes the Deploy's state again first (GH157); its own tests are test_deploy_flow's.
                 "hold_state() { :; }\n"
                 "output() { echo E2NNDNWK491L8W; }\n"
-                "COUNT=1; BACKFILL=1; media=https://d111111abcdef8.cloudfront.net\n" + fragment)
-            env = {"PATH": "/usr/bin:/bin", "FAKE_VALUE": value}
+                "COUNT=1; BACKFILL=1; media=https://d111111abcdef8.cloudfront.net\n" + helper + preflight + stacks)
+            env = {"PATH": "/usr/bin:/bin", "FAKE_VALUE": value, "MISSING": "1" if missing else ""}
             if actions:
                 env["GITHUB_ACTIONS"] = actions
             done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
@@ -481,7 +486,7 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(overrides(run("a@example.org,b@example.net")), [("a@example.org", "b@example.net")] * 2)
         self.assertEqual(overrides(run(" a@example.org , b@example.net ")), [("a@example.org", "b@example.net")] * 2)
         self.assertEqual(overrides(run("a@example.org,")), [("a@example.org", "")] * 2)
-        out = run("None")
+        out = run("", missing=True)
         self.assertEqual(overrides(out), [("", "")] * 2)
         self.assertIn("no SSM parameter /vega/v2/alert-email", out)
         out = run("a@example.org,b@example.net,c@example.com")
@@ -511,6 +516,7 @@ class AlertsTest(unittest.TestCase):
                                 "vega-v2-daily-missing-success",
                                 "vega-v2-panna-sync-missing-success",
                                 "vega-v2-account-daily-missing",
+                                "vega-v2-guard-down",
                             },
                         )
         rate = alarm_named(self.edge, "vega-v2-api-edge-5xx")
@@ -803,16 +809,6 @@ class AlarmsOfGH204Test(unittest.TestCase):
         self.assertEqual((prop(w_defer, "Condition"), prop(w_defer, "Namespace"), prop(w_defer, "MetricName"), prop(w_defer, "Threshold")),
                          ("Worker", "Vega/Worker", "WorkerProviderDeferrals", "1"))
 
-    def test_the_p95_and_low_memory_alarms_watch_their_metric(self):
-        # A wrong name gives no data, which is notBreaching: the alarm would never ring, in silence.
-        for name, metric in (("vega-v2-api-p95", "Duration"), ("vega-v2-db-low-memory", "FreeableMemory")):
-            self.assertEqual(prop(alarm_named(self.alerts, name), "MetricName"), metric)
-
-    def test_GH204_c_the_deploy_watches_the_backfill_as_it_sets_it(self):
-        self.assertIn('watch_backfill=true; [ "$BACKFILL" = 0 ] && watch_backfill=false', self.deploy)
-        line = one(r"^(stack vega-v2-alerts alerts\.yaml [^\n]*)$", self.deploy, "alerts stack deployed")
-        self.assertIn('WatchBackfill="$watch_backfill"', line)
-
     def test_GH204_d_the_cloudformation_role_may_create_them(self):
         grants = one(r"^  DeployGrants: \{Value: '(\d+)'\}$", self.roles, "the deployed grants version")
         self.assertIn(f'[ "$(output vega-v2-deploy-roles DeployGrants)" = {grants} ]', self.deploy)
@@ -1015,6 +1011,7 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
         # FM-3 & FM-4: Dec 6 sustained overload with two 5-min dips to 2900 ms (previously 34 emails in 90m),
         # plus brief 3-min spike to 6000 ms amid calm traffic.
         p95 = alarm_named(self.alerts, "vega-v2-api-p95")
+        self.assertEqual(prop(p95, "MetricName"), "Duration")
         calm = [400] * 60
         overload = (
             [5200] * 25
@@ -1075,6 +1072,8 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
         for name, base, spike, sustained, thr in cases:
             with self.subTest(alarm=name):
                 alarm = alarm_named(self.alerts, name)
+                if name == "vega-v2-db-low-memory":
+                    self.assertEqual(prop(alarm, "MetricName"), "FreeableMemory")
                 calm = [base] * 60
                 self.assertEqual(alarm_emails(alarm, calm + spike + calm, threshold_override=thr), [])
                 self.assertEqual(alarm_emails(alarm, calm + sustained + calm, threshold_override=thr), ["ALARM", "OK"])
@@ -1096,6 +1095,7 @@ class AntiFlapAndLiveFreshnessTest(unittest.TestCase):
             "vega-v2-daily-missing-success",
             "vega-v2-panna-sync-missing-success",
             "vega-v2-account-daily-missing",
+            "vega-v2-guard-down",
         }
         for body in templates().values():
             for logical_id, block in alarms(body).items():
@@ -1133,16 +1133,6 @@ class SeverityTieringTest(unittest.TestCase):
         self.alerts = text(ALERTS)
         self.edge = text(EDGE)
 
-    def test_GH459_a_warning_alarms_omit_sns_actions_and_note_dashboard_only(self):
-        # FM-ST-1 & FM-ST-5: warning alarms send zero SNS email, omit actions cleanly (never ActionsEnabled: false
-        # or empty [] lists), preserve TreatMissingData: notBreaching, and clearly say "dashboard only".
-        for name in sorted(WARNING_DASHBOARD_ONLY_ALARMS):
-            with self.subTest(alarm=name):
-                block = alarm_named(self.alerts, name)
-                self.assertIsNone(prop(block, "AlarmActions"))
-                self.assertIsNone(prop(block, "OKActions"))
-                self.assertEqual(prop(block, "TreatMissingData"), "notBreaching")
-
     def test_GH459_b_critical_alarms_keep_email_actions_fail_closed(self):
         # FM-ST-2: all critical alarms send ALARM. Only two event windows omit OK.
         critical_main = [
@@ -1161,18 +1151,6 @@ class SeverityTieringTest(unittest.TestCase):
                     block = alarm_named(body, name)
                     self.assertEqual(prop(block, "AlarmActions"), "[!Ref Topic]")
                     self.assertEqual(prop(block, "OKActions"), None if name in EVENT_ONLY_ALARMS else "[!Ref Topic]")
-
-    def test_GH459_c_heartbeats_and_edge_alarms_are_never_warning_only(self):
-        # FM-ST-3: all breaching heartbeat alarms and all us-east-1 edge alarms must remain critical.
-        edge_names = {prop(b, "AlarmName") for b in alarms(self.edge).values()}
-        self.assertFalse(edge_names & WARNING_DASHBOARD_ONLY_ALARMS)
-        for body in (self.alerts, self.edge):
-            for block in alarms(body).values():
-                if prop(block, "TreatMissingData") == "breaching":
-                    name = prop(block, "AlarmName")
-                    self.assertNotIn(name, WARNING_DASHBOARD_ONLY_ALARMS, f"heartbeat {name} must stay critical")
-                    self.assertEqual(prop(block, "AlarmActions"), "[!Ref Topic]")
-                    self.assertEqual(prop(block, "OKActions"), "[!Ref Topic]")
 
     def test_GH459_d_dashboard_partitions_all_alerts_yaml_alarms_by_severity(self):
         # FM-ST-4: prove by mapping Dashboard !Sub bindings to actual logical IDs that EVERY critical alarm

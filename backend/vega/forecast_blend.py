@@ -1,6 +1,7 @@
 """Private blends of the public forecast and MatchNet. Paired before kickoff, never published."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import json
 from math import exp, log, sqrt
@@ -10,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from . import forecast_trial as trial
+from .forecast import outcome, score_grid
 from .ml_grid import derive_grid_markets
 from .ml_modal import API
 
@@ -25,7 +27,8 @@ KEPT = (
     "matchnet",
     "matchnet_rates",
 )
-# Read from the match's own public forecast. `_over` is [over, under] 2.5 goals.
+# Read from the match's own public forecasts. `_over` is [over, under] 2.5 goals.
+# `public_at` dates the chances. The goals may come from an earlier read.
 READ = ("public_at", "current_over", "current_lineup", "current_lineup_over")
 # Equal-weight pools of two forecasts that know as much.
 POOLS = dict(
@@ -52,53 +55,97 @@ FIT = (
     (0.654999, 0.351873, 0.585698, -0.15697, -0.199036),
     (0.392184, 0.690235, -0.107966, 0.570801, -0.235433),
 )
+# The site rounds its chances to four decimals. A larger gap is another forecast or another law.
+ROUNDING = 2e-4
 
 
-def fetch(mid):
-    url = API.removesuffix("fixtures") + "forecasts/match?" + urlencode(dict(match=mid))
-    with urlopen(url, timeout=12) as response:
-        return json.load(response)
+def fetch(kind, mid):
+    """A free read of the site: `match` gives the chances, `live` the expected goals."""
+    url = API.removesuffix("fixtures") + f"forecasts/{kind}?"
+    with urlopen(url + urlencode(dict(match=mid)), timeout=12) as response:
+        answer = json.load(response)
+    if answer["match"] != mid:
+        raise ValueError("another match")
+    return answer
 
 
 def published(found):
-    """A public forecast as its three chances and its goals, or raise.
-
-    The last row and the last column of the public grid hold five goals or more.
-    """
+    """A public forecast as its three chances, or raise."""
     chances = [found[k] for k in ("home", "draw", "away")]
-    grid = found["grid"]
-    if not trial.valid(chances) or [len(cells) for cells in grid] != [6] * 6:
+    if not trial.valid(chances):
         raise ValueError("unexpected public forecast")
-    sides, goals = [0.0] * 3, [0.0] * 2
-    for home, cells in enumerate(grid):
-        for away, p in enumerate(cells):
-            sides[1 + (away > home) - (home > away)] += p
-            goals[under(home, away)] += p
-    if min(map(min, grid)) < 0 or not all(
-        abs(a - b) <= 0.01 for a, b in zip(sides, chances)
-    ):
-        raise ValueError("the grid does not give the chances")
-    return [p / sum(chances) for p in chances], [p / sum(goals) for p in goals]
+    return [p / sum(chances) for p in chances]
+
+
+def goals(chances, rates, rho):
+    """[over, under] of the grid the site draws from these expected goals.
+
+    Raise if that grid does not give the forecast's chances.
+    """
+    found = derive_grid_markets(score_grid(*rates, rho))
+    sides = (found[k] for k in ("p_home", "p_draw", "p_away"))
+    if not all(abs(a - b) <= ROUNDING for a, b in zip(sides, chances)):
+        raise ValueError("the expected goals do not give the chances")
+    return over_under(found["p_over_25"])
+
+
+def behind(chances, near, rho):
+    """The expected goals behind these chances, searched from those of a close forecast.
+
+    Between 0.05 and 6 goals a side, only one pair gives them under the site's law. Newton's
+    method on their logarithms, for the log odds of each win against the draw. `goals` refuses
+    a search that did not end.
+    """
+
+    def miss(x, y):
+        found = outcome(score_grid(exp(x), exp(y), rho))
+        return [log(found[i] / found[1] * chances[1] / chances[i]) for i in (0, 2)]
+
+    (x, y), step = map(log, near), 1e-6
+    for _ in range(10):
+        home, away = miss(x, y)
+        a, c = ((q - p) / step for p, q in zip((home, away), miss(x + step, y)))
+        b, d = ((q - p) / step for p, q in zip((home, away), miss(x, y + step)))
+        x -= (d * home - b * away) / (a * d - b * c)
+        y -= (a * away - c * home) / (a * d - b * c)
+    return exp(x), exp(y)
+
+
+@contextmanager
+def logged(what, mid):
+    """A failed read costs only what it gives, and leaves its cause in the log."""
+    try:
+        yield
+    except Exception as exc:
+        print(what, "unavailable", mid, type(exc).__name__, str(exc)[:120])
 
 
 def details(fixtures, now):
-    """The match's own public forecast, in its last hour only. A failure costs that match alone."""
+    """The match's own public forecasts, in its last hour only. A failure costs that match alone."""
 
     def read(mid):
-        found = {}
-        try:
-            answer = fetch(mid)
-            if answer["match"] != mid:
-                raise ValueError("another match")
-            _, goals = published(answer["forecast"])
-            found.update(public_at=now.isoformat(), current_over=goals)
+        found, chances = {}, {}
+        with logged("Public forecast", mid):
+            answer = fetch("match", mid)
+            chances["current"] = published(answer["forecast"])
+            found["public_at"] = now.isoformat()
             if answer.get("lineups"):
-                chances, goals = published(answer["lineups"]["forecast"])
-                found.update(current_lineup=chances, current_lineup_over=goals)
-        except Exception as exc:
-            print(
-                "Public forecast unavailable", mid, type(exc).__name__, str(exc)[:120]
-            )
+                chances["current_lineup"] = published(answer["lineups"]["forecast"])
+                found["current_lineup"] = chances["current_lineup"]
+        if chances:
+            with logged("Public goals", mid):
+                live = fetch("live", mid)
+                rates, rho = [live["rates"][k] for k in ("home", "away")], live["rho"]
+                # Those of one forecast: the plain one, then the one that knows the elevens.
+                own = "current_lineup" if live.get("lineups") else "current"
+                if own not in chances:
+                    # The chances are an older copy. The next read gives both.
+                    raise ValueError("no chances to check them against")
+                over = {}
+                for name, p in chances.items():
+                    start = rates if name == own else behind(p, rates, rho)
+                    over[name + "_over"] = goals(p, start, rho)
+                found.update(over)
         return found
 
     due = [

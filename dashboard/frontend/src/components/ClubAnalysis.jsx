@@ -619,6 +619,7 @@ function SigningView({ club, nav }) {
 /** « Analyse » holds three views; `view` is the page's own `?clubView=`. */
 export default function ClubAnalysis({ view, onView, ...props }) {
   const { t, td } = useI18n();
+  const everyFigure = useAccess("clubStats") === "open";
   const nav = (
     <nav className="an-views" aria-label={td("analysis.tab")}>
       {VIEWS.map(([key, label]) => (
@@ -630,11 +631,32 @@ export default function ClubAnalysis({ view, onView, ...props }) {
           onClick={() => onView(key)}
         >
           {td(label)}
-          {key === "signing" && <LockMark feature="simulator" />}
+          <LockMark feature={key === "signing" ? "simulator" : "clubStats"} />
         </button>
       ))}
     </nav>
   );
+  if (!everyFigure && view !== "signing")
+    return (
+      <Analysis>
+        {nav}
+        {view === "analysis" ? (
+          <PlanGate
+            feature="clubStats"
+            title={td("analysis.evo.deserved")}
+            says="deserved"
+            lines={10}
+          />
+        ) : (
+          <PlanGate
+            feature="clubStats"
+            title={td("analysis.evo.tab")}
+            says="trends"
+            lines={10}
+          />
+        )}
+      </Analysis>
+    );
   if (view === "analysis")
     return <Deserved {...props} nav={nav} onView={onView} />;
   const { id } = props.dossier;

@@ -26,17 +26,23 @@ let cached = null,
 const FIRST_WAIT_MS = 3_000;
 let firstAt = 0,
   scoresFirst = null;
-const firstOr = (answer, ask) =>
-  Promise.race([
-    answer.catch(() => null),
-    new Promise((resolve) => {
-      setTimeout(
-        resolve,
-        Math.max(0, firstAt + FIRST_WAIT_MS - Date.now()),
-        null,
-      );
-    }),
-  ]).then((body) => body ?? ask());
+async function waitForFirst(answer) {
+  let timer;
+  try {
+    return await Promise.race([
+      answer.catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(
+          resolve,
+          Math.max(0, firstAt + FIRST_WAIT_MS - Date.now()),
+          null,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** What the page's inline script asked while the HTML loaded (services/live-first.js), taken once: the scores as if
  * this module had read them then, and the settings, a promise (null: it could not read them, ask again). */
@@ -55,12 +61,14 @@ function takeLiveFirst(origin, now) {
       return kept;
     })
     .finally(() => {
+      if (scoresFirst?.request === req) scoresFirst = null;
       if (scoresPending !== req) return;
       scoresPending = null;
       scoresPendingOrigin = null;
     });
   req.catch(() => {});
-  scoresPending = scoresFirst = req;
+  scoresPending = req;
+  scoresFirst = { request: req, wait: null };
   scoresPendingOrigin = origin;
   return first.config;
 }
@@ -93,7 +101,9 @@ export function loadLiveConfig({
           : Promise.reject(new Error(String(response.status))),
       );
     const first = takeLiveFirst(origin, now);
-    const req = (first ? firstOr(first, ask) : ask())
+    const req = (
+      first ? waitForFirst(first).then((body) => body ?? ask()) : ask()
+    )
       .then((body) => {
         const settings = {
           origin,
@@ -309,6 +319,7 @@ export function clearLiveScoresCache() {
   scoresPendingOrigin = null;
   scoresForcePending = null;
   scoresForceOrigin = null;
+  scoresFirst = null;
   scoresSeq += 1;
   matchCache.clear();
 }
@@ -417,12 +428,17 @@ export function readLiveScores({
     return _withAbort(Promise.resolve(scoresCached), signal);
   }
   if (!force && scoresPending && scoresPendingOrigin === origin) {
+    if (scoresPending !== scoresFirst?.request)
+      return _withAbort(scoresPending, signal);
+    // One deadline for all the cards. With a timer per card a fast fallback can
+    // finish before the next timer fires, starting a second read.
+    scoresFirst.wait ??= waitForFirst(scoresPending);
     return _withAbort(
-      scoresPending === scoresFirst
-        ? firstOr(scoresPending, () =>
-            readLiveScores({ config, fetcher, signal, timeoutMs, force: true }),
-          )
-        : scoresPending,
+      scoresFirst.wait.then(
+        (body) =>
+          body ??
+          readLiveScores({ config, fetcher, signal, timeoutMs, force: true }),
+      ),
       signal,
     );
   }

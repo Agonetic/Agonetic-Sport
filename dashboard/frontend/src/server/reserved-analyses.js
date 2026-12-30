@@ -18,6 +18,7 @@ import {
 import { handleAccountRequest } from "./account-proxy.js";
 import { matchPlan } from "./opposition-plan.js";
 import { shotZonesFile, WORDS, ZONES } from "./shot-zones-file.js";
+import { RANKINGS, rankingColumns } from "../services/similar-rankings.js";
 import { similarProfiles } from "./similar-profiles.js";
 
 export const MAX_BODY = 512 * 1024;
@@ -260,6 +261,19 @@ async function gzipQuestion(request, limit, packed) {
   return header;
 }
 
+// A browser can request the cache's lossless representation. Short rankings
+// and future scores the current layout cannot express keep their normal rows.
+function sendRanking(rows, maxParts) {
+  const columns = rankingColumns(rows, maxParts);
+  if (!columns) return rows;
+  return {
+    format: RANKINGS,
+    ids: columns.ids,
+    scores: Array.from(columns.scores),
+    keys: Buffer.from(columns.keys.buffer).toString("base64"),
+  };
+}
+
 /** `mode`: paywallSetting(); `account`: the options of handleAccountRequest. */
 export async function handleReservedAnalysis(
   request,
@@ -303,7 +317,13 @@ export async function handleReservedAnalysis(
   // An older site returns INVALID_REQUEST for the unsupported gzip media type, before reading.
   if (!question)
     return refuse(gzip ? "INVALID_GZIP_REQUEST" : "INVALID_REQUEST");
-  return new Response(JSON.stringify({ ok: true, data: answer(question) }), {
+  const data = answer(question);
+  if (packed && request.headers.get("accept") === RANKINGS) {
+    data.all = sendRanking(data.all, 15);
+    for (const role of Object.keys(data.roles))
+      data.roles[role] = sendRanking(data.roles[role], 3);
+  }
+  return new Response(JSON.stringify({ ok: true, data }), {
     headers: HEADERS,
   });
 }

@@ -1,11 +1,12 @@
+export const RANKINGS = "application/json; rankings=v1";
+
 /**
  * A cached answer can keep eight rankings of thousands of players. Store the
  * ordered IDs, scores in ten-thousandths and metric indices in three columns.
  * Each player's indices start with their count, preserving short lists too.
  * Small rankings and rows we can't represent exactly stay untouched.
  */
-function compact(owner, name, maxParts) {
-  const rows = owner[name];
+export function rankingColumns(rows, maxParts) {
   if (!Array.isArray(rows) || rows.length < 512) return;
   const ids = new Array(rows.length);
   const scores = new Uint32Array(rows.length);
@@ -32,21 +33,40 @@ function compact(owner, name, maxParts) {
     }
   }
 
-  // Reuse the parsed rows while they are still alive. After collection, or
-  // without WeakRef, only the ranking being read needs to be restored.
-  let live = typeof WeakRef === "function" ? new WeakRef(rows) : null;
+  return { ids, scores, keys };
+}
+
+function compact(owner, name, maxParts) {
+  const rows = owner[name];
+  const packed = rows?.format === RANKINGS;
+  const columns = packed ? rows : rankingColumns(rows, maxParts);
+  if (!columns) return;
+  const { ids, scores } = columns;
+  const keys = packed ? Uint8Array.fromBase64(columns.keys) : columns.keys;
+  const stride = 1 + maxParts;
+  const restore = () => {
+    const result = new Array(ids.length);
+    for (let i = 0; i < ids.length; i++) {
+      const start = i * stride;
+      const parts = new Array(keys[start]);
+      for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
+      result[i] = [ids[i], scores[i] / 1e4, parts];
+    }
+    return result;
+  };
+
+  // Materialize the complete ranking before returning it. As with ordinary
+  // rows, only the columns have to survive a collection.
+  let live =
+    typeof WeakRef === "function"
+      ? new WeakRef(packed ? restore() : rows)
+      : null;
   Object.defineProperty(owner, name, {
     enumerable: true,
     get() {
       const held = live?.deref();
       if (held) return held;
-      const result = new Array(ids.length);
-      for (let i = 0; i < ids.length; i++) {
-        const start = i * stride;
-        const parts = new Array(keys[start]);
-        for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
-        result[i] = [ids[i], scores[i] / 1e4, parts];
-      }
+      const result = restore();
       if (live) live = new WeakRef(result);
       return result;
     },

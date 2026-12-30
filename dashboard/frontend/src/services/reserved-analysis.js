@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import { useResource } from "./resources.js";
-import { compactRankings } from "./similar-rankings.js";
+import { compactRankings, RANKINGS } from "./similar-rankings.js";
 import { packPercentiles, PERCENTILES } from "./similar-upload.js";
 
 // Frozen response from the JSON-only site when it refused application/gzip before reading.
@@ -88,6 +88,8 @@ export async function askAnalysis(kind, body, signal, question) {
       method: "POST",
       headers: {
         "content-type": gzip?.type ?? "application/json",
+        ...(gzip?.type === PERCENTILES &&
+          Uint8Array.fromBase64 && { accept: RANKINGS }),
       },
       body: gzip?.bytes ?? body,
       cache: "no-store",

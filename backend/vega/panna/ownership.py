@@ -3433,7 +3433,8 @@ def _covers_stored_events(cur, sid, mid, rows, pair_pids=None):
     needed = Counter(cur.execute(
         """SELECT event_type::text, minute FROM core.match_events
            WHERE season_id=%s AND match_id=%s
-             AND (%s::int[] IS NULL OR player_id=ANY(%s) OR related_player_id=ANY(%s))""",
+             AND (%s::int[] IS NULL OR player_id=ANY(%s)
+                  OR (event_type='substitution' AND related_player_id=ANY(%s)))""",
         (sid, mid, pair_pids, pair_pids, pair_pids)).fetchall())
     return needed <= supplied
 

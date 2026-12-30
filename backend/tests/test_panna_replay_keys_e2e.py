@@ -171,6 +171,20 @@ class ReplayKeys(OptaFilesCase):
             self.assertEqual(self.plan("shots", "actions", "events")["mode"], "unseparable")
         self.rejected("events")
 
+    def test_an_incorrect_assist_link_does_not_make_a_teammates_goal_part_of_the_replacement(self):
+        self.sync(events=[("om", "yellow_card", 22, 1, H, "h1", None), ("om", "goal", 68, 3, H, "h3", None)])
+        self.assertEqual(self.db.execute(
+            """UPDATE core.match_events SET related_player_id=%s
+               WHERE season_id=2026 AND match_id=%s AND event_type='goal' AND player_id=%s""",
+            (self.player["h1"], self.mid, self.player["h3"])).rowcount, 1)
+        plan = self.plan("events")
+        self.assertEqual(plan["mode"], "opta_parquet")
+        self.assertEqual(self.apply_pair(plan), ([(2026, self.mid)], set()))
+        self.assertEqual(self.db.execute(
+            """SELECT event_type::text, minute, player_id, related_player_id FROM core.match_events
+               WHERE season_id=2026 AND match_id=%s ORDER BY minute""", (self.mid,)).fetchall(),
+            [("yellow_card", 22, self.player["h1"], None), ("goal", 68, self.player["h3"], None)])
+
     def test_joint_replay_must_not_add_an_unkeyed_action_that_blocks_the_next_replay(self):
         self.sync(raw=[self.action])
         raw_file(self.files / "events_Ligue_1.parquet", [self.action, ("om", None, SAVED, 1, 48, 3, H, "h2")])

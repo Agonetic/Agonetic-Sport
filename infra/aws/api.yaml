@@ -570,7 +570,7 @@ Resources:
             # a page's first reads no longer each open a new one.
             CustomOriginConfig: {OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 29, OriginKeepaliveTimeout: 60}
             # One copy for every region, held beside the function: a first read from Europe finds what America has already read,
-            # and goes over connections AWS keeps open. Test: backend/tests/test_api_origin_shield.py.
+            # and goes over connections AWS keeps open. To turn it off: Enabled: false, not the line removed. Test: backend/tests/test_api_origin_shield.py.
             OriginShield: {Enabled: true, OriginShieldRegion: us-east-2}
           - Id: media
             DomainName: !ImportValue vega-v2-media-domain

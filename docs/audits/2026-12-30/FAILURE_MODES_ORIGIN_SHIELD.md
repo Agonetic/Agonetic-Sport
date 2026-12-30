@@ -23,10 +23,17 @@ not offer it when `perf-ci-deploy-failure-modes.md` set it aside (1 December); i
 - **OS1.** The setting is lost in an edit, or names another region: each read crosses the ocean once more. The test reads both files.
 - **OS2.** The live scores (`/live/*`, kept 2 s) or the images (97 % already served by the edge) go through it: later, and charged, for nothing. They do not.
 - **OS3.** One more copy, one more delay: an answer kept 15 s at the edge may have waited in the shield before. The edge already asks a regional copy in the same
-  way today. The score of a match being played comes from `/live/*`.
+  way today. The score of a match being played comes from `/live/*`. AWS does not say whether the time spent in the shield is deducted from the
+  time an edge then keeps an answer: if it is not, a corrected finished match (kept an hour) could stay old for a second hour.
 - **OS4.** The function's address accepts only the distribution's signature. AWS documents neither a conflict nor the pair by name. After the Deploy: a read
-  that no copy holds must answer 200, from America and from Europe.
+  that no copy holds must answer 200, from America and from Europe. A refusal would be a 403, which no kept copy replaces (`stale-if-error` is for
+  500 to 599): every read not yet kept would fail. The Deploy's own check reads `/api/health`, never kept, so it would turn red, but it undoes nothing.
+  The function and the distribution are one stack: this change goes live alone, in a Deploy after the others, so that undoing it takes nothing else away.
 - **OS5.** The shield's region fails: CloudFront sends the reads to another one by itself (its documentation).
 
-**After the Deploy.** From Europe, a match first read from America: `x-cache` says `Hit from cloudfront`, or a `server-timing` that is not new. To undo it: remove the line and
-deploy the API alone, two minutes.
+**After the Deploy.** `x-cache` says `Hit from cloudfront` whichever copy answered. The shield's own share is `OriginShieldHit` in the field
+`x-edge-detailed-result-type` of the access logs. `age` must never exceed the `s-maxage` of a kept answer (OS3).
+
+**To undo it.** Write `OriginShield: {Enabled: false}` (the test's line with it) and deploy the API alone. Do not remove the line, and do not count on the Deploy of an
+earlier commit: without the property, CloudFront has been seen keeping it on (aws-cdk issue 22233; not tried here). Faster, if reads are refused: the distribution's
+page in the AWS console, origin `api`, Origin Shield: No; then the same change in the template.

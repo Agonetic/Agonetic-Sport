@@ -11,6 +11,7 @@ import { context, skip } from "./context.mjs";
 import { createReader, PLANNER_SETTINGS } from "../src/db.mjs";
 import { createHandler } from "../src/handler.mjs";
 import { __resetRankingCountCacheForTests } from "../src/routes/rankings.mjs";
+import { seasonMatches } from "../src/routes/reference.mjs";
 
 const SEASON = "2025/2026", S = encodeURIComponent(SEASON);
 let owner, reader;
@@ -291,6 +292,25 @@ for (const [name, query] of [["a league's season", `/season?season=${S}&league=l
       await owner.query("ROLLBACK");
     }
   });
+
+// PT: docs/audits/2026-12-30/FAILURE_MODES_PAST_TABLES.md. The matches a past season's table is worked out from.
+test("PT1, PT2: a season's matches for its table: every one of them, and no other match of the base read", { skip }, async () => {
+  const wanted = await reference(
+    `SELECT f.id FROM api.fixtures f WHERE f.season=$1 AND f.competition_season_id=(SELECT competition_season_id FROM api.editions WHERE league_id='l_wideAA' AND season=$1)
+       AND f.day IS NOT NULL AND f.home_team_id IS NOT NULL AND f.away_team_id IS NOT NULL`, [SEASON]);
+  const [{ total, own }] = await reference(
+    "SELECT count(*)::int AS total, count(*) FILTER (WHERE competition_season_id=(SELECT competition_season_id FROM api.editions WHERE league_id='l_wideAA' AND season=$1))::int AS own FROM core.matches", [SEASON]);
+  assert.ok(wanted.length >= 100 && total > own + 100, `${wanted.length}, ${own} of ${total}`);
+  // Without a season: the last one with a result, here the same.
+  for (const season of [SEASON, undefined]) {
+    const statements = [];
+    const { label, matches } = await seasonMatches((sql, values, options) => (statements.push({ sql, values, options }), reader.read(sql, values, options)), "l_wideAA", season);
+    assert.deepEqual([label.season, matches.map((m) => m.id).sort()], [SEASON, wanted.map((r) => r.id).sort()]);
+    const { tables } = await touched(one(statements, /api\.fixtures/), BY_INDEX);
+    assert.ok(tables.matches <= own, `${tables.matches} matches read for ${own} of ${total}`);
+  }
+  for (const [league, season] of [["l_wideAA", "1900/1901"], ["l_zzzzzz", SEASON]]) assert.deepEqual((await seasonMatches(reader.read, league, season)).matches, []);
+});
 
 // E ------------------------------------------------------------------------------------------------------------------
 for (const [name, path, own] of [

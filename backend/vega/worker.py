@@ -2333,7 +2333,7 @@ def rounds_due(calc_conn, now, *, blocked=None, schedule_windows=False):
 
     Detects time-driven round closures (e.g. 6-hour grace expiry or 7-day hard cap) as well as
     unseen played rounds, updated open rounds, newly played late matches on closed rounds, and
-    closed rounds whose Team of the Round goes, comes back or comes late (rounds.withdraw_unfounded),
+    closed rounds whose Team of the Round goes, comes back, comes late or is made again (rounds.withdraw_unfounded),
     while honoring persisted ops.daily_steps backoff for `rounds <season>` and avoiding spin on
     rounds whose match list shrank or on permanent 10-player legacy races.
     When `schedule_windows=True`, restricts checks to editions in `schedule.active_regions(now)`.

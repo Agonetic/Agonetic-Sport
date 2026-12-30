@@ -7,15 +7,19 @@
 - Tried on a full schema with 4 connections always reading players and clubs: no read slower than usual (406 ms for a 400 ms read), the drop waited 4 s for a gap.
 - To put online: a full Deploy, which stops the collection and the live for some ten minutes. Not during matches, nor between 01:00 and 02:30 UTC (the night's computations).
 
-# A matchday whose grades came late gets its Team of the Round (30 December 2026, `claude/equipes-manquantes-20261230`)
+# A matchday whose grades came late gets its Team of the Round, one published too early is made again (30 December 2026, `claude/equipes-manquantes-20261230`)
 
 - Seen in production: 123 closed matchdays, in 22 competitions, say there are not enough rated matches, though at least 80 % of theirs are rated today. The team was tried once, when the matchday closed; the grades came after it.
 - Rule (FAILURE_MODES.md §100): a closed round without a team gets one the night 80 % of its own matches are graded, then never changes. « Closed and without a team » is the whole condition: no list to keep, no migration, the rounds closed before are found the same way.
 - The first idea, to list them in #989's table, was left aside: its rule counts the matches played before the closure. Six of the 123 closed in the middle of the round, and would have the team of one match or two for good. A team is now made of all the round's matches, once those on time are over (four days and eight hours after the median kick-off). The teams #989 takes away come back by the same rule.
 - Ten of the 123 closed with a right Player of the Season race: it stays as published. The others get theirs with the team.
-- Replayed on the season's public facts: 121 matchdays gain a team, two weeks of the Copa Libertadores make no eleven, the 1,025 other teams and their races do not move, and a second pass writes nothing.
+- Replayed on the season's public facts: 121 matchdays gain a team, two weeks of the Copa Libertadores make no eleven, and a second pass writes nothing.
 - To put online: a Deploy of its own, two nights after the one that carries #983, never the same one. Since 21 December the nightly import writes the matches played since 22 October without the players on hold; #983 gives them back, and 22 of the 121 matchdays have such a match. Their ratings are made again by the players' run, once a night, from 01:00 UTC: a long import can still be writing by then. A team is made once, so one made before that run would keep the ratings of today. Each region's first night then makes its own.
-- Left as it is: 97 published teams were made before 80 % of the matches on time had been played, 51 of them from a single match. Rewriting a published team is another decision.
+- 97 published teams were made while more than one in five of the matches on time were not over, 51 of them from a single match: the Premier League's matchday 12 shows Chelsea and Nottingham Forest alone. The owner's decision the same day (« Les refaire »): each is made again once, with its Player of the Season race, from all the matches of its round. The page keeps the old one until the new one is ready.
+- Migration 315 lists those rounds in `agg.round_teams_to_remake`, the night empties it. It runs while the services do. Trap: #989's table would have undone the repair, since the code in service before the Deploy reads it and makes the same teams again (49 of the 51 on the season's facts).
+- Replayed: the migration lists the 97 and no other, 96 are made again the first night, the UAE's matchday 7 on 2 January 2027 at 20:55 UTC. That night the 929 other teams and 838 other races do not move. 2.8 players of the eleven stay on average; the matches they come from go from 2.0 to 6.1.
+- 68 of the 97 have a match written without its players on hold: one more reason to wait for #983's repair.
+- Left as they are: six rankings stopped too early beside no team (the Bundesliga's matchday 11), and the last ranking of Brazil's Serie A and Norway's Eliteserien, which does not count three matchdays closed after it (FAILURE_MODES.md 100.5).
 
 # Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
 

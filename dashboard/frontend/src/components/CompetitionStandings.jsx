@@ -8,6 +8,7 @@ import IfOld from "./IfOld.jsx";
 import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { nationalFlagCode } from "../services/national-flags.js";
+import { clubLabel } from "../services/club-names.js";
 import { normalizeText, number, seasonLabel } from "../services/format.js";
 import { useResource, json } from "../services/resources.js";
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
@@ -340,7 +341,7 @@ function ResultStandings({
                         ) : (
                           <Media name={row.name} url={row.imageUrl} />
                         )}{" "}
-                        <span>{row.name}</span>
+                        <span title={row.name}>{clubLabel(row.name)}</span>
                       </Link>
                     </th>
                     <td className="standings-points">{row.points}</td>
@@ -496,7 +497,7 @@ function SportscoreTable({
                       afterCode
                     />
                   )}
-                  <span>{row.name}</span>
+                  <span title={row.name}>{clubLabel(row.name)}</span>
                 </>
               );
               return (

@@ -7,7 +7,8 @@ import SelectPill from "./SelectPill.jsx";
 import { ZoneLegend } from "./CompetitionStandings.jsx";
 import { ZONES } from "../services/standings-zones.js";
 import { number } from "../services/format.js";
-import { matchdayLabel, shortClub } from "../services/league-history.js";
+import { matchdayLabel } from "../services/league-history.js";
+import { clubLabel } from "../services/club-names.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { formatShortDate, localizeRoundLabel } from "../i18n/details-client.js";
@@ -18,12 +19,12 @@ function Club({ club, className, crestAfter = false }) {
   const crest = <Media name={club.name} url={club.imageUrl} />;
   const body = crestAfter ? (
     <>
-      <span>{club.name}</span>
+      <span title={club.name}>{clubLabel(club.name)}</span>
       {crest}
     </>
   ) : (
     <>
-      {crest} <span>{club.name}</span>
+      {crest} <span title={club.name}>{clubLabel(club.name)}</span>
     </>
   );
   return club.id ? (
@@ -251,7 +252,7 @@ function Players({ players }) {
                     <span>
                       <strong>{p.name}</strong>
                       <small>
-                        {p.club.name}
+                        {clubLabel(p.club.name)}
                         {appearances
                           ? ` · ${t(pluralKey("common.match", p.matches), { count: p.matches })}`
                           : ""}
@@ -314,7 +315,8 @@ export function LeagueHistoryRail({ value }) {
               <li>
                 <span>{td("comp.hist.champion")}</span>
                 <span>
-                  {s.champion.team.name} · {s.champion.points} {t("common.pts")}
+                  {clubLabel(s.champion.team.name)} · {s.champion.points}{" "}
+                  {t("common.pts")}
                 </span>
               </li>
             )}
@@ -336,7 +338,7 @@ export function LeagueHistoryRail({ value }) {
               <li>
                 <span>{td("comp.hist.relegated")}</span>
                 <span>
-                  {s.relegated.map((team) => shortClub(team.name)).join(", ")}
+                  {s.relegated.map((team) => clubLabel(team.name)).join(", ")}
                 </span>
               </li>
             )}
@@ -363,7 +365,7 @@ export function LeagueHistoryRail({ value }) {
                   <span className="competition-highlight-team" key={k}>
                     <Media name={club.name} url={club.imageUrl} />
                     <span className="competition-highlight-name">
-                      {club.name}
+                      {clubLabel(club.name)}
                     </span>
                     <strong className="competition-highlight-score">
                       {goals ?? ""}

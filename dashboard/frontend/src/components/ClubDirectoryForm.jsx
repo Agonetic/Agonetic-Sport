@@ -13,7 +13,7 @@ import { isExplicitPublication } from "../services/publication-change.js";
 import { clubMatchIndex } from "../services/club-analysis.js";
 import { teamRows } from "../services/club-scout.js";
 import { goalsBesideXg, pairedPoints } from "../services/club-supported.js";
-import { shortClub } from "../services/league-history.js";
+import { clubLabel } from "../services/club-names.js";
 import { fmt } from "./RatingBoard.jsx";
 import { Media, Skeleton } from "./UI.jsx";
 
@@ -196,7 +196,7 @@ export default function ClubDirectoryForm({ club, competition = "all" }) {
                 )}
                 {gf}–{ga}
               </strong>
-              <span>{shortClub(opponent.name)}</span>
+              <span>{clubLabel(opponent.name)}</span>
             </Link>
           );
         })}

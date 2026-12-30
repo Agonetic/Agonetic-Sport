@@ -1,3 +1,10 @@
+# Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
+
+- romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.
+- `clubLabel` already did it for the home page and the calendar. The standings, projections, cups, brackets, archived seasons, the clubs' ranking and the club page's two tables now use it too, with the full name on hover. `shortClub` is gone. Titles and the club's own page keep the full name.
+- Every page downloads that file and the size budget is nearly used up: the rules do most of the work, a line is only for a name they leave wrong. The first draft, one line a club, was 4.6 KB over.
+- Checked on the names of the tables the API serves: no two clubs of one league under one label. In national cups a few amateur clubs still share one (Rayo Majadahonda, Kolding, Roeselare, Vilkhivtsi, Excelsior).
+
 # The legal pages without the former look (29 December 2026, `claude/legal-pages-design`)
 
 - Goal (owner, 29 Dec, listing the terms of sale by region, the terms of use, the privacy page, `/retractation` and the presentation site's legal notice): « leurs design est basé sur vegasport refait les [...] simple epuré et classe ».

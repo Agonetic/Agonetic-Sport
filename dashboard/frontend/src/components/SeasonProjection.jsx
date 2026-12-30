@@ -2,6 +2,7 @@
 import React from "react";
 import { Media } from "./UI.jsx";
 import { number } from "../services/format.js";
+import { clubLabel } from "../services/club-names.js";
 import { knockoutRows, projectionRows, share } from "../services/forecasts.js";
 import {
   ZONES,
@@ -137,14 +138,14 @@ function KnockoutProjection({ projection }) {
                 <th scope="row">
                   <span className="standings-team">
                     <Media name={row.name} url={row.imageUrl} />{" "}
-                    <span>{row.name}</span>
+                    <span title={row.name}>{clubLabel(row.name)}</span>
                   </span>
                 </th>
                 <td>{row.elo == null ? "—" : number(row.elo)}</td>
                 <td className="projection-opponent" data-first>
                   {row.opponent ? (
                     <>
-                      {row.opponent.name}{" "}
+                      {clubLabel(row.opponent.name)}{" "}
                       <small>
                         {row.opponent.home
                           ? td("match.homeShort").toLowerCase()
@@ -313,7 +314,7 @@ function LeagueProjection({ projection, competition, season }) {
                 <th scope="row">
                   <span className="standings-team">
                     <Media name={row.name} url={row.imageUrl} />{" "}
-                    <span>{row.name}</span>
+                    <span title={row.name}>{clubLabel(row.name)}</span>
                   </span>
                 </th>
                 <td className="standings-points">{row.points}</td>

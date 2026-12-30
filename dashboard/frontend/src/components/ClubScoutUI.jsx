@@ -11,6 +11,7 @@ import { PercentileBar } from "./PlayerScoutCharts.jsx";
 import { RankingTrigger } from "./RankingDialog.jsx";
 import { Hint, Term } from "./Hint.jsx";
 import { explain } from "../services/glossary.js";
+import { clubLabel } from "../services/club-names.js";
 import {
   METRICS,
   SITUATION_LABELS,
@@ -2179,7 +2180,7 @@ export function LeagueTable({ dossier, sort = "points", compact = false }) {
                       {i + 1}
                     </span>
                     <Crest club={club} />
-                    {club.name}
+                    <span title={club.name}>{clubLabel(club.name)}</span>
                   </ClubCell>
                 </th>
                 <td className={s.muted}>
@@ -2314,8 +2315,8 @@ export function ExpectedGapTable({ dossier }) {
                       {i + 1}
                     </span>
                     <Crest club={club} />
-                    <span>
-                      {club.name}
+                    <span title={club.name}>
+                      {clubLabel(club.name)}
                       <small className={s.muted}> · {club.league?.name}</small>
                     </span>
                   </ClubCell>

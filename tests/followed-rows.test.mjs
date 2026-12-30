@@ -35,7 +35,7 @@ const Season = React.createContext("2026/2027");
 const Language = React.createContext({ t: (key) => key, formatDate: String, lang: "fr" });
 const asked = new Set();
 let answers = {};
-const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
+const { FollowedOwner, useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   "./FootballContext.jsx": {
     useFootballData: () => ({ manifest: { defaultSeason: React.useContext(Season) } }),
   },
@@ -46,7 +46,10 @@ const { useNear, usePlayerNotes } = await compile("hooks/useFollowed.js", {
   // As the real one, a read not asked for is waiting (resources.js).
   "../services/resources.js": {
     json: () => assert.fail("no request in this test"),
-    useResource: (key, _loader, enabled) => {
+    observers: new Map(),
+    cachedResource: (key) => answers[key]?.value,
+    resourceTime: () => 0,
+    useRead: (key, _loader, enabled) => {
       if (enabled) asked.add(key);
       return (enabled && answers[key]) || { loading: true };
     },
@@ -174,6 +177,7 @@ async function expanded(t, players, readNotes, highlights = followed.highlights)
       useResearch: () => research,
     },
     "../../hooks/useFollowed.js": {
+      FollowedOwner,
       useClubSeason: () => assert.fail("no club here"),
       useNear,
       usePlayerNotes: readNotes,
@@ -203,6 +207,30 @@ test("F14 only the first six rows set up reads until another comes near", async 
   assert.equal(html.match(/<output>7[,.]1<\/output>/g)?.length, 6, "first grades render immediately");
   assert.equal(html.match(/<output>–<\/output>/g)?.length, 94);
   assert.match(html, /Player 99/, "every name is there without a read");
+});
+
+test("F14 switching accounts keeps the same player link and public top grade", async (t) => {
+  const { render } = await mount(t);
+  const watches = observe(t);
+  const element = document.createElement;
+  document.createElement = (tag) => ({ ...element(tag), style: { setProperty() {} } });
+  let best;
+  const tab = await expanded(t, [...entries(6), { kind: "players", id: ID, name: "Last" }], usePlayerNotes, (input) => {
+    const top = followed.highlights(input);
+    best = top.grade?.match.grade;
+    return top;
+  });
+  const show = (id) => render(React.cloneElement(tab, { page: { ...tab.props.page, user: { id } } }));
+  answers = { [GRADES]: { value: answer } };
+  await show("one");
+  await watches[0].see(true);
+  await watches[0].see(false);
+  answers = {};
+  await show("one");
+  assert.equal(best, 71);
+  await show("two");
+  assert.equal(watches.length, 1, "the same player link stays mounted across an account refresh");
+  assert.equal(best, 71, "the same public top grade stays displayed until another answer");
 });
 
 test("F14 an offscreen player joins the top on sight, then keeps only the current season's grade", async (t) => {

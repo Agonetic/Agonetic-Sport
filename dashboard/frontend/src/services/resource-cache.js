@@ -5,6 +5,8 @@ export function createResourceCache({
   now = Date.now,
 } = {}) {
   const entries = new Map();
+  // Passive observers may outlive eviction but must never pin a response.
+  const observers = new Map();
   function entry(key) {
     let item = entries.get(key);
     if (!item) {
@@ -23,6 +25,7 @@ export function createResourceCache({
     return item;
   }
   function publish(item, snapshot) {
+    observers.get(snapshot.key)?.update(snapshot, item.updatedAt);
     item.snapshot = snapshot;
     for (const listener of item.listeners) listener(snapshot);
   }
@@ -32,8 +35,13 @@ export function createResourceCache({
       if (!item.pending && !item.listeners.size) entries.delete(key);
     }
   }
+  // A phone clock correction must not extend an answer or a failed read's hold.
+  function recent(at, lifetime) {
+    const age = now() - at;
+    return age >= 0 && age < lifetime;
+  }
   function fresh(item, age) {
-    return item.hasValue && now() - item.updatedAt < age;
+    return item.hasValue && recent(item.updatedAt, age);
   }
   // keepError (ms): a failure of this read, the entry holding no value, stands for the non-forced loads that follow
   // within that time, as their own read's would (a read started before its readers mount: FAILURE_MODES_OPTIMISATIONS.md
@@ -63,7 +71,7 @@ export function createResourceCache({
     if (
       !force &&
       item.failure &&
-      now() < item.failure.until &&
+      recent(item.failure.at, item.failure.keepError) &&
       !(reconnecting && item.failure.retryOnline)
     )
       return Promise.reject(item.failure.error);
@@ -95,7 +103,8 @@ export function createResourceCache({
             if (keepError > 0 && !item.hasValue && error?.name !== "AbortError")
               item.failure = {
                 error,
-                until: now() + keepError,
+                at: now(),
+                keepError,
                 // public-api-fetch marks a GET that exhausted its connection
                 // checks. An HTTP answer or an application error does not qualify.
                 retryOnline:
@@ -145,6 +154,8 @@ export function createResourceCache({
       trim();
     },
     load,
+    observers,
+    recent,
     peek: (key) => entries.get(key)?.snapshot,
     updatedAt: (key) => entries.get(key)?.updatedAt ?? -Infinity,
     peekSince(key, since) {
@@ -185,6 +196,7 @@ export function createResourceCache({
     // Only unobserved entries may be evicted. A second component may still
     // depend on a shared request even when its first subscriber has left.
     forget(key) {
+      observers.get(key)?.update();
       const item = entries.get(key);
       if (!item || item.listeners.size) return false;
       entries.delete(key);

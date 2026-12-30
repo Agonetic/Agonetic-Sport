@@ -2,8 +2,11 @@
 // The reads behind what a person follows (docs/COMPTES_SITE.md, section 12): the API's own answers, asked directly so
 // that the sign-in screen does not carry the match pages' code. Each one waits and fails alone (F4).
 import {
+  createContext,
   useCallback,
+  useContext,
   useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -21,8 +24,19 @@ import {
 } from "../services/followed.js";
 import { searchIdentities } from "../services/global-search-client.js";
 import { publicProjection } from "../services/public-half.js";
-import { json, useResource } from "../services/resources.js";
+import {
+  cachedResource,
+  json,
+  observers,
+  recent,
+  resourceTime,
+  useRead,
+  useResource,
+} from "../services/resources.js";
 
+// A session refresh can switch accounts without leaving this tab. The
+// public results stay displayed but a new account starts with no row times.
+export const FollowedOwner = createContext(null);
 const FIVE_MINUTES = 300_000;
 /** Twice the matches shown: the bench is listed too. */
 const READ = 12;
@@ -63,13 +77,82 @@ export const useSeason = () => {
   return f.manifest?.defaultSeason || f.season || "";
 };
 
+// These reads can change between publications. Only reuse them after eviction
+// for the same 30 seconds the profile endpoint allows its shared HTTP caches.
+class Stamp {
+  fresh() {
+    return this.seen && recent(this.updatedAt, 30_000);
+  }
+}
+
+// A replacement or an explicit invalidation retires every previous answer.
+class RowStamps extends Set {
+  update(snapshot, at) {
+    for (const stamp of this) {
+      stamp.updatedAt =
+        snapshot?.value != null &&
+        !snapshot.refreshing &&
+        !snapshot.refreshError
+          ? at
+          : -Infinity;
+      stamp.seen = false;
+    }
+  }
+}
+
+/**
+ * A followed row keeps the last answer it displayed. While mounted, its own
+ * successful read can still be fresh after the shared cache evicts the body.
+ * The row continues to receive replacements, forced reads and focus events.
+ */
+function useRowResource(key, loader, enabled, revision, owner) {
+  const stamp = useMemo(
+    () => (revision == null ? null : new Stamp()),
+    [key, revision, owner],
+  );
+  const track = stamp && (enabled || stamp.seen);
+  useEffect(() => {
+    if (!track) return;
+    const held = observers.get(key) || new RowStamps();
+    observers.set(key, held);
+    held.add(stamp);
+    return () => {
+      held.delete(stamp);
+      if (!held.size) observers.delete(key);
+    };
+  }, [key, stamp, track]);
+  // Once settled, even by an error, keep the row settled during a refresh.
+  // Otherwise a retry on focus cancels and restarts its two other reads.
+  const reused = Boolean(enabled && stamp && (stamp.settled || stamp.fresh()));
+  const { value, error } = useRead(key, loader, enabled, stamp);
+  // A replacement may arrive as a row leaves the screen. Only reuse the
+  // answer the row committed at its own original time. The shared cache
+  // alone decides when to repeat a missing answer (404, mapped to null).
+  useEffect(() => {
+    if (!stamp) return;
+    stamp.settled =
+      enabled && (reused || value !== undefined || Boolean(error));
+    if (value != null && cachedResource(key) === value)
+      stamp.seen = stamp.updatedAt === resourceTime(key);
+  });
+  return { value, error, reused };
+}
+
 /**
  * One answer of the API, null when it has none: { value, settled }. Nothing is asked without `asked`; what was read
  * before stays. `select` limits what the row keeps, leaving the full answer in the shared resource cache.
  */
 function useAnswer(path, params, asked = true, select) {
   const url = `${path}?${new URLSearchParams(params)}`;
-  const { value, error } = useResource(
+  // F14: only player rows keep their own answer while outside the viewport.
+  // Never reuse it for another season or publication, even for an unversioned URL.
+  const { manifest, season } = useFootballData();
+  const owner = useContext(FollowedOwner);
+  const player = Boolean(params?.player || path.startsWith("/api/players/"));
+  const revision = player
+    ? `${manifest?.defaultSeason || season}:${manifest?.publicationVersion || ""}`
+    : null;
+  const { value, error, reused } = useRowResource(
     `followed:${url}`,
     ({ signal } = {}) =>
       json(url, { signal }).catch((failure) => {
@@ -77,13 +160,15 @@ function useAnswer(path, params, asked = true, select) {
         throw failure;
       }),
     Boolean(asked),
+    revision,
+    owner,
   );
   const held = useRef(null);
   if (asked && value !== undefined)
     held.current = { url, value: select ? select(value, params) : value };
   return {
     value: (held.current?.url === url && held.current.value) || null,
-    settled: !asked || value !== undefined || Boolean(error),
+    settled: !asked || value !== undefined || Boolean(error || reused),
   };
 }
 

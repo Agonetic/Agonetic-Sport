@@ -192,14 +192,20 @@ function useClock(active, wakeAt, entries) {
   return [boundary?.now ?? now, clock];
 }
 
-// The score's tone belongs to the whole row. Otherwise only the clock,
-// an open match and a forecast need the latest time between boundaries.
+// The whole row depends on the score's tone and whether its time link
+// describes a forecast. Only the changing contents need intermediate ticks.
 const idle = () => () => {};
-function useMatchTime(clock, now, running, live) {
+function useMatchTime(clock, now, running, live, prediction) {
   const read = () => clock.sample ?? now;
   useSyncExternalStore(
     now != null && (running || live) ? clock.subscribe : idle,
-    running ? read : () => isFeedStale(live, read()),
+    running
+      ? read
+      : () => {
+          const time = read();
+          const stale = isFeedStale(live, time);
+          return prediction?.(time) ? (stale ? "stale" : "live") : stale;
+        },
     () => null,
   );
   return read();
@@ -284,7 +290,35 @@ const OFF_KEYS = {
   abandoned: "calendar.abandoned",
   suspended: "calendar.suspended",
 };
-function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
+
+// The row and its probability bar share one calculation per clock sample.
+// Keep the snapshot stable while React checks the same time more than once.
+function livePrediction(fixture, live, model) {
+  if (!fixture.forecast || !live) return null;
+  let sample, result;
+  return (now) => {
+    if (now !== sample) {
+      const value = liveForecast(fixture.forecast, fixture.rates, live, model, {
+        now,
+      });
+      // Never show static pre-match probabilities alongside a live score.
+      result = value?.isLive ? matchForecast(value) : null;
+      sample = now;
+    }
+    return result;
+  };
+}
+
+function fixtureView(
+  entry,
+  now,
+  liveData,
+  f,
+  t,
+  locale,
+  timeZone,
+  prediction = livePrediction(entry.fixture, liveData, f.manifest?.inplayModel),
+) {
   const { fixture, kickoff, day } = entry;
   const state = fixtureState(fixture, kickoff, now);
   const home = fixture.home_team || {},
@@ -348,33 +382,19 @@ function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
         : liveScheduled
           ? "upcoming"
           : state;
-  const computedLiveForecast =
+  const forecast =
     rowState === "live"
-      ? liveForecast(
-          fixture.forecast,
-          fixture.rates,
-          liveData,
-          f.manifest?.inplayModel,
-          { now },
-        )
-      : null;
-  // Never show static pre-match probabilities alongside a live score.
-  const rowForecast =
-    rowState === "live"
-      ? computedLiveForecast?.isLive
-        ? computedLiveForecast
-        : null
+      ? (prediction?.(now) ?? null)
       : rowState === "upcoming"
-        ? fixture.forecast
+        ? matchForecast(fixture.forecast)
         : null;
-  const forecast = matchForecast(rowForecast);
   const shares =
     forecast &&
     shareTriplet(
       forecast.home,
       forecast.draw,
       forecast.away,
-      rowForecast.isLive,
+      rowState === "live" || fixture.forecast?.isLive,
     );
   const scores = scored
     ? [sh, sa]
@@ -416,9 +436,19 @@ function fixtureView(entry, now, liveData, f, t, locale, timeZone) {
   };
 }
 
-function ProbabilityBar({ view, id }) {
+function ProbabilityBar({ view, id, clock, now, prediction }) {
   const { t } = useI18n();
-  const { home, away, forecast, shares } = view;
+  const { home, away } = view;
+  const forecast = useSyncExternalStore(
+    prediction ? clock.subscribe : idle,
+    () => (prediction ? prediction(clock.sample ?? now) : view.forecast),
+    () => view.forecast,
+  );
+  if (!forecast) return null;
+  const shares =
+    forecast === view.forecast
+      ? view.shares
+      : shareTriplet(forecast.home, forecast.draw, forecast.away, true);
   const labels = [
     home.name || t("filters.venue.home"),
     t("filters.result.draw"),
@@ -490,7 +520,7 @@ function EarlyScore({ id, mayStart }) {
 }
 
 /** Its props are all that a row reads from the list: a live message changes `live` for one match, and only that row is
- * drawn again. `now` turns every 30 s. */
+ * drawn again. A routine clock tick updates the time and probabilities separately. */
 const Row = memo(function Row({
   entry,
   now,
@@ -506,8 +536,22 @@ const Row = memo(function Row({
 }) {
   const f = useFootball();
   const { locale, t } = useI18n();
-  const time = useMatchTime(clock, now, live && entry.fixture.forecast, live);
-  const view = fixtureView(entry, time, live, f, t, locale, timeZone);
+  const model = f.manifest?.inplayModel;
+  const prediction = useMemo(
+    () => livePrediction(entry.fixture, live, model),
+    [entry.fixture, live, model],
+  );
+  const time = useMatchTime(clock, now, false, live, prediction);
+  const view = fixtureView(
+    entry,
+    time,
+    live,
+    f,
+    t,
+    locale,
+    timeZone,
+    prediction,
+  );
   const {
     fixture,
     home,
@@ -626,7 +670,15 @@ const Row = memo(function Row({
           {penText && <small>{penText}</small>}
         </span>
         {team(away, "away")}
-        {shares && <ProbabilityBar id={`${id}-forecast`} view={view} />}
+        {shares && (
+          <ProbabilityBar
+            id={`${id}-forecast`}
+            view={view}
+            now={now}
+            clock={clock}
+            prediction={rowState === "live" ? prediction : null}
+          />
+        )}
       </span>
       <Icon className="calendar-open" name={selected ? "close" : "right"} />
       <FixtureFantasyBadges

@@ -27,10 +27,10 @@ const METHODS = new Set(["initialize", "notifications/initialized", "notificatio
 const INSTRUCTIONS = [
   "Données de football d'Agonetic Sport : joueurs, clubs, sélections, matchs, classements et prévisions statistiques.",
   "Les fiches demandent un identifiant : appeler d'abord rechercher, ou calendrier pour un match.",
-  "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page) : la citer avec la réponse.",
+  "Chaque résultat donne l'adresse de sa page sur Agonetic Sport (page), qui est sa source.",
   "Les prévisions sont des estimations d'un modèle. Ne jamais en tirer un conseil de pari.",
   "Quand un outil ne trouve pas une donnée, le dire au lieu de la compléter de mémoire.",
-  "Chaque compte reçoit ce que son offre ouvre. Quand un résultat dit une donnée réservée à une offre, le dire sans l'estimer.",
+  "Chaque compte reçoit ce que son offre ouvre. Quand un résultat dit une donnée hors de l'offre du compte, le dire sans l'estimer.",
 ].join("\n");
 
 const number = new Intl.NumberFormat("fr-FR");
@@ -63,7 +63,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
   /** One request's server. `extra` is what `open` below learnt of the caller. */
   function serverFor({ authInfo: { clientId: accountId, extra: { level, refusal, note } } }) {
     const server = new McpServer({ name: "agonetic-sport", title: "Agonetic Sport", version: "1.0.0", websiteUrl: siteOrigin }, { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } });
-    const context = { read: api.reader({ accountId, level }), catalogue, today: parisDay.format(clock() * 1000), redistributes: true };
+    const context = { read: api.reader({ accountId, level, namesPlans: false }), catalogue, today: parisDay.format(clock() * 1000), redistributes: true };
     for (const [name, tool] of Object.entries(TOOLS)) {
       server.registerTool(name, { title: tool.title, description: tool.description, inputSchema: tool.input, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (input) => {
         const say = (value, isError) => ({ content: [{ type: "text", text: JSON.stringify(value) }], ...(isError && { isError }) });
@@ -110,7 +110,7 @@ export function createMcp({ store, api, siteOrigin, address, tokens = null, cloc
       if (!(error instanceof StoreRefusal)) throw error;
       note.reason = error.code;
       if (error.code === "KEY_INVALID" || error.code === "ACCOUNT_ERASED") return unknown("invalid_token");
-      if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", `L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport : ${siteOrigin}/offres`);
+      if (error.code === "LEVEL_REQUIRED") return refuse(403, "LEVEL_REQUIRED", "L'offre de ce compte n'ouvre pas le serveur MCP d'Agonetic Sport.");
       // The key is good and the plan opens the server: the model is told, in the call's own answer.
       if (error.code === "QUOTA_REACHED") return { refusal: error.details };
       throw error;

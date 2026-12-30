@@ -458,33 +458,29 @@ Written on 29 December 2026. A free account opens the whole analysis of one matc
 
 ## 18. The assistant's questions and the MCP server's keys (`src/assistant-store.mjs`, `src/keys.mjs`, `test/assistant.test.mjs`)
 
-Written on 25 Dec 2026. The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
+Written on 25 Dec 2026, changed on 30 Dec (the assistant for paid plans alone, the MCP server for every account). The quotas are `dashboard/shared/assistant-plans.js`. The two functions that spend them are
 `backend/assistant` (its own `FAILURE_MODES.md`).
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
-| Q1 | A free account's trial comes back with the month. | Three questions, once. |
+| Q1 | A free account asks the assistant. | Refused with the plan that opens it; nothing is written. |
 | Q2 | The day's or the month's limit is passed. | Refused before the model is called, with the limit reached and the day it opens again (UTC). |
 | Q3 | Two questions sent together take the last one twice. | Counted and allowed in one transaction, under the account's lock. |
 | Q4 | The model or the network fails: the question is lost. | Given back. What it spent in tokens stays counted. |
-| Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most, and count in the ceiling of Q5. |
-| Q5 | Free accounts opened by the hundred spend our money on trials. | One ceiling a day for all of them together; paid plans are not concerned. |
+| Q7 | Questions made to fail, one after the other, spend our money for free. | Those that cost something are given back five times a day at most. |
+| Q5 | A lost reply is sent again, or one account closes another's question. | One receipt a question: only its own account closes it, and only the first result counts. |
 | Q6 | One account reads another's count. | The account is the session's, never a field of the request. |
 | P1 | A key leaks from the base, the list, the export or a log. | Only its SHA-256 is held, and it is never given out. The text is shown once. |
-| P2 | A key made without the plan, or by the hundred. | Pro and above, five at most, a visible name. |
+| P2 | Keys made by the hundred, or with a name that hides something. | Every account may make one, five at most, a visible name. |
 | P3 | A revoked key still opens; a key revoked by somebody else. | It stops at the next call; only its own account revokes it. |
 | P4 | A key's public half guessed. | The same refusal as a key that never was; compared in constant time. |
 | P5 | Calls beyond the hour or the month. | Refused and not counted. |
-| P6 | The plan ends. | The keys stay listed and open nothing until it comes back. |
+| P6 | The plan ends. | The keys stay, at the level and the limits the account has now. |
 | P7 | The account is deleted. | Counts and keys go with it. |
 | P8 | A malformed command. | Refused before any statement. |
+| P9 | Somebody signed up from a plugin and never opened the site: no row here. | Made at the first call that counts; asking what is left writes nothing. |
 
-A reservation and its daily counters commit together. Each anonymous daily budget row survives erasure.
-The account's own receipt holds the day, whether it was a trial, and the outcome. It has no question or
-answer text. A lost settlement reply can be retried with that receipt without repeating a credit or
-token charge. An unanswered trial releases its global slot only when no tokens were used.
-An upgrade or a paid refund leaves that day's trial budget unchanged.
-
-On a test database previously running 006 alone, old refunds have no category. Migration 008 counts
-them conservatively for that UTC day. The exact split starts on the next day. A function killed
-before sending any settlement leaves the question reserved and its tokens unknown.
+A reservation and its daily counters commit together. The account's own receipt (`sql/008`) holds the day and the
+outcome, with no question or answer text. A lost settlement reply can be retried with that receipt without
+repeating a credit or token charge. A function killed before sending any settlement leaves the question
+reserved and its tokens unknown.

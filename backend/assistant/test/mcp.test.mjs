@@ -78,6 +78,17 @@ test("M2 every tool's answer names full addresses, nothing excluded, nothing und
   assert.ok(asked.every(({ pass }) => verifyPass(pass, keyring, NOW).level === 3), "read at the caller's level");
 });
 
+test("M22 a free account is told what is outside its plan, and no answer names or recommends another one", async () => {
+  const closed = (url) => url.pathname === "/api/rankings/level" && json({ error: { code: "PLAN_REQUIRED", minimumLevel: 2 } }, 403);
+  const { connect } = await setup({ store: fakeStore({ keys: [{ text: KEY, accountId: "acc-key" }] }), instead: closed });
+  const client = await connect();
+  const answers = [];
+  for (const [name, input] of CALLS) answers.push((await client.callTool({ name, arguments: input })).content[0].text);
+  assert.equal(answers.filter((text) => text.includes("Donnée hors de l'offre de ce compte.")).length, 1);
+  assert.ok(answers.some((text) => /scores probables : hors de l'offre de ce compte/.test(text)));
+  for (const text of [...answers, client.getInstructions(), JSON.stringify((await client.listTools()).tools)]) assert.doesNotMatch(text, /offre Plus|offre Pro|\/offres|réservé à/);
+});
+
 test("M3 no key, or something else in its place: 401, before the store is asked", async () => {
   const { url, post, store } = await setup();
   for (const authorization of ["", "Bearer", "Basic dmVnYTp2ZWdh", KEY, `Bearer ${KEY.slice(0, -1)}`, `Bearer ${KEY} ${KEY}`, "Bearer a.b.c"]) {
@@ -105,7 +116,7 @@ test("M5 a key unknown or revoked: 401; every plan opens the server, and one tha
   const under = await closed.post(call(1));
   assert.equal(under.status, 403);
   assert.equal(errorOf(under).data.code, "LEVEL_REQUIRED");
-  assert.match(errorOf(under).message, /https:\/\/site\.test\/offres$/);
+  assert.doesNotMatch(errorOf(under).message, /offres|Plus|Pro\b/);
   const other = await post(call(1), { authorization: `Bearer ${createKey().text}` });
   assert.equal(other.status, 401);
   assert.match(other.headers.get("www-authenticate"), /error="invalid_token"/);

@@ -6,6 +6,7 @@
  */
 import { passTimes, signPass } from "../../../account/src/pass.mjs";
 import { levelOfRead } from "../../../../dashboard/shared/plan-access.js";
+import { UNNAMED } from "./shape.mjs";
 
 /** The largest answer read (a nation's page is 157 KB, a club's season 330 KB). */
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -41,7 +42,8 @@ async function bounded(response, limit) {
 
 /**
  * `origin`: the read API's address (CloudFront); `keyring`: the pass keys. `reader({ accountId, level })` gives the
- * `read(path, params)` of one person, and what their plan leaves out of it. `fetch`, `clock` (whole seconds): for tests.
+ * `read(path, params)` of one person, and what their plan leaves out of it; `namesPlans`: false when no answer may name
+ * the plan that opens a figure (the applications' stores refuse a plugin that recommends one). `fetch`, `clock` (whole seconds): for tests.
  */
 export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => Math.floor(Date.now() / 1000), timeoutMs = TIMEOUT_MS, maxBytes = MAX_BYTES }) {
   const base = new URL(origin);
@@ -70,7 +72,7 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
   }
 
   return {
-    reader({ accountId, level, signal = null }) {
+    reader({ accountId, level, signal = null, namesPlans = true }) {
       async function read(path, params = {}) {
         if (!PATH.test(path)) throw new ReadRefusal("invalid");
         const url = new URL(path, base);
@@ -80,6 +82,7 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
         try {
           return await once(url, pass, signal);
         } catch (error) {
+          if (error instanceof ReadRefusal && error.kind === "reserved" && !namesPlans) error.level = UNNAMED;
           // A publication that changed under the read (409), or a cold base (503): once more.
           if (!(error instanceof ReadRefusal) || error.kind !== "busy") throw error;
           return once(url, pass, signal);
@@ -91,7 +94,7 @@ export function createApi({ origin, keyring, fetch: ask = fetch, clock = () => M
        */
       read.missing = (path) => {
         const needed = levelOfRead(`${path}?depth=full`);
-        return level >= needed ? null : needed;
+        return level >= needed ? null : namesPlans ? needed : UNNAMED;
       };
       return read;
     },

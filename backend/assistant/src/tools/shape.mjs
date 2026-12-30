@@ -6,8 +6,10 @@ import { nationalTeamLabel } from "../../../../dashboard/frontend/src/services/n
 
 const PLANS = { 1: "gratuite", 2: "Plus", 3: "Pro", 4: "Fondateur" };
 export const planName = (level) => PLANS[level] ?? "supérieure";
+/** In place of a level: an answer that says a figure is outside the account's plan, and names no plan (api.mjs, `namesPlans`). */
+export const UNNAMED = -1;
 /** What the plan of `level` would add to an answer; null when there is no such level, everything being there (api.mjs, `missing`). */
-export const reservedNote = (what, level) => (level ? `${what} : réservé à l'offre ${planName(level)}.` : null);
+export const reservedNote = (what, level) => (level ? `${what} : ${level === UNNAMED ? "hors de l'offre de ce compte" : `réservé à l'offre ${planName(level)}`}.` : null);
 
 /** The most rows any tool gives. */
 export const ROWS_MAX = 20;

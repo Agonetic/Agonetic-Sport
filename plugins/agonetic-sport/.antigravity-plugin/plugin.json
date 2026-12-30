@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agonetic-sport",
+  "displayName": "Agonetic Sport",
+  "version": "1.0.0",
+  "description": "Football data and season projections in your AI: players, clubs, matches, standings and rankings from Agonetic Sport, with your own account.",
+  "logo": "./assets/icon.png",
+  "suggestedPrompts": [
+    "Who has scored the most in Ligue 1 this season?",
+    "When is Arsenal playing next, and how have both teams been doing?",
+    "Compare Ousmane Dembélé and Bukayo Saka this season"
+  ],
+  "author": {
+    "name": "Agonetic",
+    "url": "https://agonetic.com"
+  },
+  "homepage": "https://app.agonetic.com/plugins",
+  "license": "MIT",
+  "keywords": [
+    "football",
+    "soccer",
+    "sports-data",
+    "statistics",
+    "standings",
+    "fixtures"
+  ]
+}

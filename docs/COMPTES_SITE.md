@@ -497,6 +497,31 @@ are frozen at build time: a change of either takes a new deployment. The numbers
 | K2 | A key is revoked by mistake. | Asked twice, with what it changes. |
 | L1 L2 | A language lacks a text, or a tool of the assistant has no name. | Checked for the 8. |
 
+## 18. Agonetic in the person's own AI: `/plugins` and `/autoriser` (`tests/authorize.test.mjs`, `tests/plugins.test.mjs`, E2E `tests/e2e/accounts/plugin.e2e.mjs`)
+
+With `VEGA_MCP_ORIGIN` too, and 404 without it. The person picks Agonetic Sport in Claude, ChatGPT or Gemini, the
+application opens the site, they sign in, accept, and are back in it. No key, no setting. The plugins themselves and
+what each store asks are `plugins/README.md`; the server behind them is `backend/assistant`.
+
+- `/plugins` (`src/views/PluginsPage.jsx`, `dashboard/shared/plugins.js`): one line an application, public, in the 8
+  languages. An application whose store lists us sends to its page there (`listing`).
+- `/autoriser/connexion`, then `/autoriser` (`src/views/AuthorizePage.jsx`, `src/components/Authorize.jsx`): the login and
+  consent pages of Neon Auth's OAuth server. Neon signs the request, checks the answer and gives the token; the site
+  holds none of it. Neither page is indexed, and their address goes to nobody (`no-referrer`).
+- `/.well-known/openai-apps-challenge`: the proof that the domain is ours, from `OPENAI_APPS_CHALLENGE`.
+
+| # | What can go wrong | Expected outcome |
+| --- | --- | --- |
+| R1 | The page is opened without a request, or with an old or unsigned one. | « Cette demande n'est plus valable ». Neon checks the signature again when the person answers. |
+| R2 | An application calls itself « Claude » and is not. | The page says the site the person goes back to, read from the request, and to accept only what they just started. |
+| R3 | Signing in, creating an account or Google lose the request on the way. | Kept in this tab (`vega.authorize`), read once. |
+| O2 | The application asks for a name or an e-mail. | It does not by default; one that does has each of them written on the page. |
+| O7 O8 | The person refuses. | The application is told, and reads nothing. |
+| O10 | The site's own session is sent to the MCP server. | Refused: a token is made for that server alone. |
+| O12 | The plugin gives a free account what Plus opens. | Each read is judged at the account's plan of the moment, as on the site. |
+| P1 | A language lacks a text. | Checked for the 8. |
+| P4 | OpenAI's proof is served empty, or its setting shown elsewhere. | The value alone, as text; 404 without it. |
+
 ## Not covered here
 
 - A real Neon token, Neon's cookies and Google: the container cannot reach Neon. The E2E runs against a local

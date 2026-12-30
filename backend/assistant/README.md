@@ -2,9 +2,9 @@
 
 Two doors on the same twelve reading tools (`src/tools`):
 
-- **the assistant** answers a question in the site. Our key, our model, our cost: Plus and above, three trial questions
-  for a free account;
-- **the MCP server** gives the tools to the reader's own Claude or other client. No model on our side: Pro and above.
+- **the assistant** answers a question in the site. Our key, our model, our cost: Plus and above;
+- **the MCP server** gives the tools to the AI the reader already uses (Claude, ChatGPT, Google's applications: `plugins/`).
+  No model on our side: every account, and each read gives what its plan opens.
 
 Each is a Lambda of its own (`infra/aws/account-ai.yaml`), beside the site and the account API: if one stops, nothing
 else does. Neither holds a database connection nor a payment key. A tool reads the public API through CloudFront with a
@@ -34,7 +34,7 @@ seen by the browser), JSON body:
 each text is read up to 4,000 characters. `lang`: one of the site's eight.
 
 Refused before anything is spent: a JSON `{ "ok": false, "error": { "code", "message", "retry", … } }`, as the account API
-gives. `QUOTA_REACHED` (429) adds `scope` (`trial`, `trials`, `day` or `month`), `limit`, `level` and `resetsOn`.
+gives. `QUOTA_REACHED` (429) adds `scope` (`day` or `month`), `limit`, `level` and `resetsOn`.
 
 Accepted: `200 text/event-stream`, one JSON object per event:
 
@@ -83,8 +83,16 @@ The draft selected Sonnet 5.6 from that comparison. These figures alone cannot e
 
 ## The MCP server's request
 
-`POST /mcp` (streamable HTTP, stateless), `Authorization: Bearer agonetic_…`. A key is made and revoked in « Mon compte »
-(`/account/keys`, `backend/account/src/front.mjs`). Never in the address.
+`POST /mcp` (streamable HTTP, stateless), with one of two proofs of who asks, never in the address:
+
+- **an access token**, which the application gets by itself: a `401` names the metadata of this server, the metadata names
+  our sign-in (Neon Auth's OAuth server), the person signs in and agrees on the site (`/autoriser`, `docs/COMPTES_SITE.md`
+  section 18). Nothing to copy: the plugins use this;
+- **a personal key**, `Authorization: Bearer agonetic_…`, made and revoked in « Mon compte » (`/account/keys`,
+  `backend/account/src/front.mjs`), for a client that has a field for it.
+
+A read the plan does not open says « hors de l'offre de ce compte », without the plan that would: a store refuses a
+plugin that recommends one. The site's assistant does name it.
 
 ## The settings
 
@@ -103,7 +111,7 @@ Read from the function's environment (`infra/aws/account-ai.yaml`). A missing or
 | `VEGA_ASSISTANT_MODEL` | optional | no | `claude-sonnet-5-6` when absent |
 | `VEGA_ASSISTANT_EFFORT` | optional | no | `low` when absent |
 | `VEGA_MCP_ADDRESS` | no | yes | The public address of the server, as a client types it |
-| `VEGA_MCP_ISSUER` | no | optional | The OAuth issuer; absent, only personal keys are accepted |
+| `VEGA_MCP_ISSUER` | no | optional | The OAuth issuer; absent, only personal keys are accepted, and no plugin can sign in |
 
 The two entries are `lambda/assistant-index.mjs` (an answer in stream: `RESPONSE_STREAM`) and `lambda/mcp-index.mjs`
 (`BUFFERED`).

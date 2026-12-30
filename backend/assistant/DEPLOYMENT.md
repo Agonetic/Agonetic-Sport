@@ -2,9 +2,10 @@
 
 > Résumé : tout est éteint par défaut. Deux interrupteurs SSM, `/vega/v2/assistant-deploy` et `/vega/v2/mcp-deploy`,
 > créent chacun leur fonction au prochain Deploy complet. L'assistant demande d'abord une clé Anthropic avec un plafond
-> mensuel. Le serveur MCP attend l'accord écrit de PitchAPI. La section 2 est la marche à suivre du propriétaire.
+> mensuel. Le serveur MCP attend l'accord écrit de PitchAPI ; les plugins de Claude, ChatGPT et Google (`plugins/README.md`)
+> attendent en plus la connexion par compte (Neon Auth). La section 2 est la marche à suivre du propriétaire.
 
-Status (25 December 2026): written and tested offline. Nothing exists at AWS, Anthropic or Vercel for either.
+Status (30 December 2026): written and tested offline. Nothing exists at AWS, Anthropic or Vercel for either.
 
 ## 1. What there is
 
@@ -32,8 +33,8 @@ Before: the branch is merged, and the account API is deployed (`backend/account/
 run on the owner's Mac.
 
 ```sh
-aws login --profile statarena
-put() { aws ssm put-parameter --profile statarena --region us-east-2 --overwrite "$@"; }
+aws login --profile agonetic
+put() { aws ssm put-parameter --profile agonetic --region us-east-2 --overwrite "$@"; }
 ```
 
 ### The assistant
@@ -87,8 +88,35 @@ put --type String --name /vega/v2/mcp-deploy --value on
 **5. The site** (owner; Vercel, Production): `VEGA_MCP_ORIGIN` = that address without its final slash, then a new
 deployment. The site then relays `/mcp`, and « Mon compte » makes the keys.
 
-**Later, OAuth** (claude.ai has no field for a key): once Neon Auth's OAuth server is set up, write its issuer in
-`/vega/v2/mcp-issuer` (String) and run a Deploy. Absent, only personal keys are accepted.
+### The sign-in of the applications
+
+Without it, only a personal key opens the server, and Claude, ChatGPT and Gemini have no field for one: no plugin works.
+Neon Auth serves OAuth itself ([its page](https://neon.com/docs/auth/guides/plugins/oauth-provider), in beta): the site
+gives it two pages and holds no secret. **It changes the production sign-in service: the owner's agreement first.**
+
+**1. The two pages are online**: `/autoriser` answers 200 on the public site (the step above, `VEGA_MCP_ORIGIN`).
+
+**2. Neon Auth, OAuth server**, on the project's root branch (the Console, or the Neon connector's `update_auth_oauth_server`):
+
+| Setting | Value |
+|---|---|
+| Login page | `https://app.agonetic.com/autoriser/connexion` |
+| Consent page | `https://app.agonetic.com/autoriser` |
+| MCP resource | `https://app.agonetic.com/mcp`, the same text as `/vega/v2/mcp-address` |
+| Dynamic registration | on: Gemini and ChatGPT register themselves (`plugins/README.md`) |
+
+**3. The issuer**, copied from what Neon serves, not typed: `curl <the Auth URL>/.well-known/oauth-authorization-server`,
+field `issuer`, then a Deploy `all`:
+
+```sh
+put --type String --name /vega/v2/mcp-issuer --value <issuer>
+```
+
+**4. Check**: `curl https://app.agonetic.com/.well-known/oauth-protected-resource/mcp` names that issuer, then Claude through
+the button of `/plugins`, with a free account and a paid one. A person signed in on the site before must still be.
+
+**To stop it**: delete `/vega/v2/mcp-issuer` and run a Deploy; every token is then refused, the keys go on. Then turn the
+OAuth server off in Neon.
 
 ## 3. What a Deploy does, and how to turn off
 
@@ -109,7 +137,7 @@ Only a whole Deploy (`all`, or an `auto` that resolves to it) reads the switches
 - either one, from the Mac (`vega-v2-account-assistant` or `vega-v2-account-mcp`; every request is then refused):
 
   ```sh
-  aws lambda put-function-concurrency --profile statarena --region us-east-2 \
+  aws lambda put-function-concurrency --profile agonetic --region us-east-2 \
     --function-name vega-v2-account-mcp --reserved-concurrent-executions 0
   ```
 
@@ -126,7 +154,7 @@ to `off` and a Deploy `all`.
 
 Three limits, from the reader to the invoice:
 
-1. the quotas per account, and the trials of all free accounts together in a day (`dashboard/shared/assistant-plans.js`);
+1. the quotas per account, paid plans alone (`dashboard/shared/assistant-plans.js`);
 2. the alarm `vega-v2-account-assistant-requests`: 500 requests or more in a day, mailed to the owners. It warns, it stops
    nothing, and it counts refused requests too. The number is `AssistantDailyRequests` in `account-ai.yaml`;
 3. the workspace's monthly limit in the Claude Console. Reached, every question fails and is given back until it is raised
@@ -144,11 +172,12 @@ Each answer's log line gives its tokens and its model; the Console gives the pri
 | The quotas | `dashboard/shared/assistant-plans.js`, by a commit | Deploy `all` (the store counts with them) and the site's publication (it shows them) |
 | The Anthropic key | A second key in the same workspace, then step 2 of the assistant | Deploy `all`, one question asked on the site, then delete the old key in the Console |
 
-To go back to a default, delete the parameter: `aws ssm delete-parameter --profile statarena --region us-east-2 --name <name>`.
+To go back to a default, delete the parameter: `aws ssm delete-parameter --profile agonetic --region us-east-2 --name <name>`.
 
 ## 6. Not verified before the first Deploy
 
 - That AWS creates the stack: the template passes `cfn-lint`, and `test_assistant_deploy.py` runs the real `deploy.sh`
   with a stand-in for `aws`.
 - The stream through the Function URL and the site's relay.
-- That a real client (Claude Code, claude.ai) connects through the site's `/mcp`.
+- That a real client (Claude Code, claude.ai, ChatGPT, Gemini) connects through the site's `/mcp`.
+- Neon Auth's OAuth server itself: the rehearsal (`tests/e2e/accounts/plugin.e2e.mjs`) runs Better Auth's, which Neon manages.

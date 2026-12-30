@@ -181,7 +181,7 @@ try {
     const player = await said(client, "fiche_joueur", { joueur: "p_aaaaa1" });
     const forecast = await said(client, "prevision_match", { match: "m_aaaaa3" });
     seen[plan] = { tools: tools.length, forecast: forecast.value };
-    record(`O6 ${plan}`, "the tools answer at the plan's level", tools.length === 12 && !player.isError && !forecast.isError && ("buts_attendus" in forecast.value) === level > 1 && /offre Plus/.test(forecast.value.reserve ?? "") === (level === 1), forecast.value);
+    record(`O6 ${plan}`, "the tools answer at the plan's level", tools.length === 12 && !player.isError && !forecast.isError && ("buts_attendus" in forecast.value) === level > 1 && /hors de l'offre/.test(forecast.value.reserve ?? "") === (level === 1), forecast.value);
     await client.close();
 
     if (level === 1) {

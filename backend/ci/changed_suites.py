@@ -64,7 +64,7 @@ PANNA_SHARED_DASHBOARD = frozenset({
 ZONES = {
     # Site tests import backend/sources/ and specific backend files (nations.mjs, live.mjs, 2 fixtures) discovered
     # automatically via named_by() over tests/*.test.mjs and tests/support/*.mjs.
-    "site": (r"dashboard/", r"tests/", r"backend/sources/"),
+    "site": (r"dashboard/", r"tests/", r"backend/sources/", r"plugins/"),
     # Non-Panna, non-Deploy Python suites read through the real read API (read_http.mjs), apply SQL and check
     # templates/scripts: any backend file except Node test suites, pure PannaData/REEP E2E tests, plus infra/aws/.
     "python": (

@@ -95,7 +95,8 @@
 }
 .links {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 8px 20px;
 }
 .links a {
   color: var(--ink-strong);

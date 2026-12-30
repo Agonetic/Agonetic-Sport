@@ -104,7 +104,7 @@ test("M20 an access token opens it for its own account, at its plan of the momen
   const client = await connect(issuer.token({ sub: PRO }), "auto");
   assert.ok((await forecast(client)).buts_attendus);
   const free = await forecast(await connect(issuer.token({ sub: FREE })));
-  assert.deepEqual([Boolean(free.chances_pourcent), "buts_attendus" in free, /offre Plus/.test(free.reserve)], [true, false, true]);
+  assert.deepEqual([Boolean(free.chances_pourcent), "buts_attendus" in free, /hors de l'offre de ce compte\.$/.test(free.reserve)], [true, false, true]);
   // The plan ends while the application stays connected: the next call reads the public half.
   await db.query("DELETE FROM account.grants WHERE account_id = $1", [PRO]);
   assert.ok(!("buts_attendus" in (await forecast(client))));

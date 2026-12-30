@@ -3,7 +3,7 @@
  * vega_account, one connection per copy of the function). It takes typed commands and nothing
  * else, and answers `{ ok: true, value }` or `{ ok: false, code, message }`; an unexpected
  * failure is thrown (the Lambda runtime reports it as a function error). Failure modes:
- * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, section 17.
+ * FAILURE_MODES.md, section 7 (D1 to D14), S16, S17 and section 9; the assistant's and the MCP server's, section 18.
  *
  * Commands: COMMANDS below. Every write of one account
  * runs under a transaction lock on that account, so two writes never mix. The preferences are one

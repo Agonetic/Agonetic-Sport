@@ -10,7 +10,7 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 | # | What can go wrong | Expected outcome |
 |---|---|---|
 | A1 | A tool opens what the reader's plan does not. | Each read carries a pass signed at the reader's own level: the gate before the cache refuses it, as in a browser. The model's words change nothing. |
-| A2 | A read is reserved to a higher plan. | The model is told which plan opens it, nothing else. |
+| A2 | A read, or a part of it, is reserved to a higher plan. | The model is told which plan opens it, nothing else (the MCP server names no plan: M22). |
 | A3 | A publication changes under a read (409), or the base is cold (503). | Asked once more; then « indisponible », never a third time. |
 | A4 | An answer over 2 MB, slower than 8 s, or that is not JSON. | A read that failed, as A3. |
 | A5 | The person leaves during a question. | The reads stop, and nothing more is asked. |
@@ -21,6 +21,8 @@ Each line names a way to fail, what happens then, and the test that holds it (`t
 | A10 | « Lyon » means Lyon La Duchère, « Nice » finds no OGC Nice, « Man City » nothing at all: the site's search gives four clubs, by the alphabet. | The clubs' directory completes it: the names that answer the most words, then the Power Ranking. Nicknames and French names are translated first. A person's name asks for no directory. |
 | A11 | A player's season cut at 25 matches: 13 goals said for the 34 of Salah in 2024/2025. | Request pages of 100 fixtures from the same publication, verify the distinct total, and count only completed appearances. |
 | A12 | « The next match » is the 15:00 one when another starts at 12:30: the read puts a day's matches by identifier. | The tool reads the day whole, sorts by kick-off, then keeps what was asked. |
+| A13 | A free account's figure is given as the whole when its plan holds a part back, or the answer hides that there is more. | The public half alone is asked for, and the result carries one line that says what is left out. |
+| A14 | A tool decides by itself what a plan may read. | A reserved statistic is asked in full and the gate alone answers: the plans' split lives in one place (`plan-access.js`). |
 
 The tools stop after twenty API pages, or earlier on an incomplete or changing publication.
 They refuse the request instead of assigning totals to a partial season. The player and club calendar tests
@@ -31,7 +33,7 @@ forecasts, open-ended score groups, dismissals and shootouts. Run the tests on b
 ## 2. Who asks, and what they have left
 
 `src/agent/handler.mjs`, `test/assistant-handler.test.mjs`. The counting itself is the store's: `backend/account/FAILURE_MODES.md`,
-section 17.
+section 18.
 
 | # | What can go wrong | Expected outcome |
 |---|---|---|
@@ -99,7 +101,7 @@ since no tool writes, and each read is still judged by the gate.
 | M2 | An answer copied out of the site loses its source. | Each page is a full address of the site. |
 | M3 | No key, half a key, another scheme. | `401` with `WWW-Authenticate`, before the store is asked. |
 | M4 | A key put in the address (`?key=…`), where proxies and histories keep it. | It opens nothing. |
-| M5 | A key unknown or revoked, an erased account; a plan under Pro. | `401`; `403 LEVEL_REQUIRED`, naming Pro and `/offres`. The plan is read again at every request. |
+| M5 | A key unknown or revoked, an erased account; an account without a level. | `401`; `403 LEVEL_REQUIRED`. The plan is read again at every request, and each read is judged at it. |
 | M6 | The hour's or the month's calls are spent. | The call answers `isError` with the limit in words: the model can say it. Nothing is read, listing still works. |
 | M7 | Several calls in one message list. | Each counts; 10 messages at most. |
 | M8 | The store does not answer. | `503` with `Retry-After`: never an open door. |
@@ -114,7 +116,12 @@ since no tool writes, and each read is still judged by the gate.
 | M17 | A wrong input, or a fault of ours in a tool. | Said to the model as an error of the call; a fault is logged, never detailed to the client. |
 | M18 | A setting missing or wrong. | `503 NOT_CONFIGURED`; the cold start logs its name, never its value. |
 | M19 | A key is revoked while a client is connected. | Its next request is `401`. |
-| M20 | A plan ends, or a token names an account without one. | `403` at the next request; no account is created by asking. |
+| M20 | A plan ends. A token names an account the site has never seen. | The next request reads at the free level. A person who signs in for the first time from their application is a free account. |
+| M21 | Somebody who signed up from the application and never opened the site has no row in our base. | Counted from the first call like any other free account; an erased account stays closed. |
+| M22 | An answer, a refusal or a tool's description names, compares or recommends a paid plan: ChatGPT's rules refuse the plugin. The application asks for a name and an e-mail it has no use for. | « Hors de l'offre de ce compte », and nothing more. The metadata lists one scope, `openid`; the client adds `offline_access` to stay connected. |
+
+The whole sign-in, from the address alone to the first figure, runs in `tests/e2e/accounts/plugin.e2e.mjs` on Better Auth's
+own OAuth server. Neon's, and the real applications, are not covered before the opening.
 
 Not held by a test: a Function URL is reported to rename `WWW-Authenticate` to `x-amzn-Remapped-WWW-Authenticate` on a
 `401`. The site's relay of `/mcp` gives it its name back (`dashboard/frontend/src/server/mcp-proxy.js`).

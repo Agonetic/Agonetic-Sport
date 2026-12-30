@@ -6,6 +6,7 @@ import { PLUGINS } from "../../../shared/plugins.js";
 import { BRAND_NAME, BRAND_SHARE_IMAGE, SITE_URL } from "../brand-config.js";
 import CopyButton from "../components/CopyButton.jsx";
 import LegalShell from "../components/LegalShell.jsx";
+import { legalIdentity } from "../content/legal-identity.js";
 import { DEFAULT_LANGUAGE, LANGUAGE_META } from "../i18n/config.js";
 import { pluginsCopy } from "../i18n/plugins-server.js";
 import { PLANS_PATH, paywallMode } from "../services/plan-access.js";
@@ -99,6 +100,12 @@ export default function PluginsPage({ lang = DEFAULT_LANGUAGE }) {
             <Link prefetch={false} href="/confidentialite">
               {copy.privacy}
             </Link>
+            {/* The stores ask for an address where people get help. */}
+            {legalIdentity.contactEmail && (
+              <a href={`mailto:${legalIdentity.contactEmail}`}>
+                {legalIdentity.contactEmail}
+              </a>
+            )}
           </p>
         </section>
       </div>

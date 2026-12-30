@@ -478,7 +478,10 @@ test("an incomplete comparison cannot give one player the next player's metrics"
   tooWide[0] = 17;
   const wrongKey = Buffer.from(intact.keys, "base64");
   wrongKey[1] = keys.length;
+  const empty = Buffer.from(intact.keys, "base64");
+  empty[0] = 0;
   const corrupt = [
+    { keys: empty.toString("base64") },
     { scores: [992000] },
     { ids: ["one"] },
     { keys: intact.keys.slice(4) },

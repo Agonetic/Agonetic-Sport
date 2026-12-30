@@ -36,12 +36,19 @@ def after_extra_time(rows, facts, evidence, shoot_out: ShootOut, went: bool | No
     signed = [(rows[i].team, rows[i].player, rows[i].minute) for i in goals if rows[i].player is not None]
     if len(set(signed)) < len(signed):  # a goal counted twice
         return None
-    own = _named(rows, goals, evidence.shots) or {i for i in goals if rows[i].own} or _by_figures(rows, goals, evidence.figures)
+    own = _named(rows, goals, evidence) or {i for i in goals if rows[i].own} or _by_figures(rows, goals, evidence.figures)
 
     def side_is_proven(i, some) -> bool:
         """An own goal is; an ordinary one by its shot, or when its player's figures leave no doubt (PN-157)."""
         goal = rows[i]
-        if i in own or any((team, player) == (goal.team, goal.player) and minute is not None and abs(minute - goal.minute) <= 1
+        if i in own:
+            return True
+        if goal.player is None:
+            clock = goal.team, goal.minute
+            return (evidence.goal_counts.get(clock) == 1
+                    and sum((rows[j].team, rows[j].minute) == clock for j in some) == 1
+                    and (goal.team, None, goal.minute) in evidence.goal_shots)
+        if any((team, player) == (goal.team, goal.player) and minute is not None and abs(minute - goal.minute) <= 1
                            for team, player, minute in evidence.goal_shots):
             return True
         his = [j for j in some if rows[j].player == goal.player]
@@ -88,7 +95,7 @@ def goalless_extra_time(rows, facts, evidence, shoot_out: ShootOut, last: int, r
     if any(rows[i].minute is None or rows[i].team not in (facts.home, facts.away) for i in goals):
         return False
     goals = [i for i in goals if not _is_kick(rows[i], shoot_out)]
-    own = _named(rows, goals, evidence.shots) or {i for i in goals if rows[i].own} or _by_figures(rows, goals, evidence.figures)
+    own = _named(rows, goals, evidence) or {i for i in goals if rows[i].own} or _by_figures(rows, goals, evidence.figures)
     home = sum((rows[i].team == facts.home) != (i in own) for i in goals)
     return (home, len(goals) - home) == tuple(facts.at_90) and all(rows[i].period != "extra_time" for i in goals)
 
@@ -177,6 +184,11 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             given = before[3] if mid in supplied else None
             if given and before[1] != none and not score:
                 continue  # no new evidence about extra time, retain the supplied score line
+            if (not given and kicks.held and before[3] == none
+                    and not evidence[mid].shots_agree(home, away, score or regular)):
+                # The fixture and its events can be corrected before the shots arrive.
+                # An old shoot-out cannot decide a new result, even on a later repair.
+                continue
             shoot_out = given or kicks.score or none
             # The file's score is the one after 90 minutes, and a match whose shoot-out is deduced says so (PN-195).
             new = (score, regular, score, shoot_out) if score else (regular, regular if kicks.score and not given else none, none, shoot_out)

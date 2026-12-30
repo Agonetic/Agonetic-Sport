@@ -263,10 +263,38 @@ class ShootOutTest(CupFilesCase):
         night("H+ A- H+ A- H+ A-")
         self.sync(fixtures=[self.file_row("om", (1, 0))], events=[goal("om", 20, H, "h1")])
         self.assertEqual((self.scores(mid)[0], self.scores(mid)[2]), ((1, 0), (None, None)))
+        self.assertEqual(self.shoot_out(mid), (None, None))
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
         night("H+ A- H+ A- H+ A-", fixtures=[self.file_row("om", (1, 1))])
         self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((3, 0), self.LEVEL))
         self.sync(fixtures=[(*self.file_row("om", (3, 0)), "Awarded")])
         self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((None, None), self.as_filed(3, 0)))
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+
+    def test_a_replacement_score_cannot_inherit_the_provenance_of_an_old_shoot_out(self):
+        mid = self.match("om", score=(1, 1))
+        self.sync(events=self.GOALS, shots=[*self.SHOTS, *kicks("om", "H+ A- H+ A- H+ A-")])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        self.sync(fixtures=[self.file_row("om", (2, 1))])
+        self.assertIsNone(self.db.execute("SELECT computed_shootout FROM core.matches WHERE id=%s", (mid,)).fetchone()[0])
+        self.command("repair-opta-extra-time")
+        self.assertEqual(self.shoot_out(mid), (None, None))
+
+    def test_old_kicks_cannot_follow_a_changed_winner_but_a_real_second_leg_can_have_kicks(self):
+        mid = self.match("om", score=(1, 1))
+        order = kicks("om", "H+ A- H+ A- H+ A-")
+        self.sync(events=self.GOALS, shots=[*self.SHOTS, *order])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        # Two goals in both reports, but by different sides. Replaying only
+        # the corrected score or the new events must not revive the old kicks.
+        new = [goal("om", 20, H, "h1"), goal("om", 80, H, "h2")]
+        self.sync(fixtures=[self.file_row("om", (2, 0))], events=new)
+        self.assertEqual(self.shoot_out(mid), (None, None))
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 0)
+        # The updated shots now agree with a 2-0 return leg decided on penalties.
+        self.sync(shots=[self.SHOTS[0], shot("om", 2, 80, H, "h2"), *order])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        self.assertEqual(self.scores(mid)[0], (2, 0))
 
     def test_late_play_proves_a_goalless_extra_time_in_a_cup_only(self):
         """PN-194: a row from 112 in a cup, level, with every goal; or a raw row in extra time."""

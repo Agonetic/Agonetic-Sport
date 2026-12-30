@@ -152,6 +152,47 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.assertEqual(len(self.schedule()), 3)
         self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
 
+    def test_domestic_league_without_a_kind_still_needs_the_exact_reviewed_fixture(self):
+        self.league(ESP)
+        self.x("INSERT INTO core.countries(code) VALUES ('ESP'), ('INT') ON CONFLICT DO NOTHING")
+        self.read(self.widget())  # an edition with an established table, before the match
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        # A PitchAPI competition may have no kind. A conflicting kind, a cup name
+        # or an international competition must not inherit the league decision.
+        for kind, name, country in [("cup", "LaLiga2", "ESP"), (None, "Copa del Rey", "ESP"),
+                                    (None, "LaLiga2", "INT"), (None, "LaLiga2", None)]:
+            self.x("""UPDATE core.competitions SET kind=%s,name=%s,country_code=%s
+                      WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)""",
+                   (kind, name, country, self.ed))
+            self.read(rows)
+            self.assertEqual(self.snapshot(), before)
+        self.x("""UPDATE core.competitions SET country_code='ESP'
+                  WHERE id=(SELECT competition_id FROM core.competition_seasons WHERE id=%s)""", (self.ed,))
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+        self.assertEqual(self.x("SELECT id FROM api.fixtures WHERE match_id=%s", (mid,)).fetchone(), ("m_0pqafD",))
+        once = self.snapshot()
+        self.read(rows)
+        self.assertEqual(self.snapshot(), once)
+
+    def test_another_provider_disputes_one_of_the_participants_or_the_fixture(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        for kind, candidate in (("team", self.ids[0]), ("match", mid)):
+            with self.subTest(kind=kind):
+                self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                         candidate_entity_ids,reason)
+                          VALUES (%s,'opta','other','disputed',%s,'duplicate')""", (kind, [candidate]))
+                self.read(rows)
+                self.assertEqual(self.snapshot(), before)
+            self.x("DELETE FROM ops.identity_review WHERE provider_key='other'")
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+
     def test_tunisia_replay_is_pending_and_later_a_final(self):
         self.league(TUN)
         mid = self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")

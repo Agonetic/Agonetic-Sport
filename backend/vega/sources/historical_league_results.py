@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from . import lock_scope, snapshot
 from .sportscore import OPTA_LEAGUES
 from ..models import _is_league
-from ..panna.native_identity import _identity_holds
+from ..panna.native_identity import _identity_holds, undisputed_keys
 from ..store import Store
 
 
@@ -36,7 +36,17 @@ def _edition(conn, review, lock):
         JOIN core.competition_seasons e ON e.competition_id=c.id
         JOIN core.seasons s ON s.id=e.season_id
         WHERE p.entity_type='competition' AND p.provider=%s AND p.provider_key=%s AND p.is_current
-          AND s.label=%s AND e.cup_key IS NULL AND e.archive_key IS NULL AND NOT e.is_current
+          AND s.label=%s AND e.cup_key IS NULL AND e.archive_key IS NULL
+          -- The Opta calendar leaves the flag null even on this year's edition.
+          -- A later scheduled edition alone cannot prove this season has closed.
+          AND (e.is_current IS FALSE OR (e.is_current IS NULL AND EXISTS (
+              SELECT 1 FROM core.competition_seasons later
+              JOIN core.matches m ON m.competition_season_id=later.id AND m.season_id=later.season_id
+              WHERE later.competition_id=c.id AND later.season_id>e.season_id
+                AND later.cup_key IS NULL AND later.archive_key IS NULL
+                AND m.status='finished' AND m.match_date<=CURRENT_DATE
+                AND m.home_score IS NOT NULL AND m.away_score IS NOT NULL
+          )))
           AND NOT EXISTS (SELECT 1 FROM ops.identity_blocked_entities b
                           WHERE b.entity_type='competition' AND b.entity_id=c.id)
         """ + (" FOR SHARE OF p,c,e" if lock else ""),
@@ -118,6 +128,28 @@ def _previous(g, s, values, source):
             require(g[field] is None or g[field] == values[field], "changed " + field)
 
 
+def _confirmed_clubs(conn):
+    """A different, unresolved claim can name the club as a candidate (PN-201).
+
+    Only the same Opta key and owner as the sealed registry can still supply results.
+    A club that owns any disputed key, including a retired alias, stays out.
+    """
+    confirmed = undisputed_keys(conn, "team")
+    return {(key, tid) for key, tid in conn.execute("""
+        SELECT b.provider_key,b.entity_id FROM ops.identity_baseline_keys b
+        JOIN core.provider_ids p USING(entity_type,provider,provider_key,entity_id)
+        WHERE b.entity_type='team' AND b.provider='opta' AND b.is_current AND p.is_current
+          AND b.withheld AND NOT b.redirected
+          AND EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                      AND r.status='pending' AND b.entity_id=ANY(r.candidate_entity_ids))
+          AND NOT EXISTS (SELECT 1 FROM ops.identity_review r WHERE r.entity_type='team'
+                          AND r.status='pending' AND r.resolved_entity_id=b.entity_id)
+          AND NOT EXISTS (SELECT 1 FROM core.provider_ids a
+                          JOIN ops.identity_guard_blocks g USING(entity_type,provider,provider_key)
+                          WHERE a.entity_type='team' AND a.entity_id=b.entity_id)
+        """) if key in confirmed}
+
+
 def _plan(conn, review, edition, holds, now, lock):
     ed, season, source = edition
     games = _schedule(conn, ed, season, source, lock)
@@ -137,8 +169,9 @@ def _plan(conn, review, edition, holds, now, lock):
         seen.add(key)
         home, away = owners.get(s["home"]), owners.get(s["away"])
         for tid in (home, away):
-            require(tid and tid not in holds["team"].blocked_entities and
-                    (source, keys[tid]) not in holds["team"].provider_keys, "team identity")
+            require(tid, "team identity")
+            if tid in holds["team"].blocked_entities or (source, keys[tid]) in holds["team"].provider_keys:
+                require(source == "opta" and (keys[tid], tid) in holds["confirmed"], "team identity")
         require(home != away, "duplicate club")
         values = _details(s, now)
         g = original.get(s["match"]) if "match" in s else reviewed.get(key)
@@ -235,6 +268,7 @@ def repair(conn, *, dry_run, at_most, league, season):
             for ed, _, _ in sorted(editions):
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",))
             holds = {kind: _identity_holds(conn, kind) for kind in ("match", "team")}
+            holds["confirmed"] = _confirmed_clubs(conn) if any(source == "opta" for _, _, source in editions) else set()
             now = conn.execute("SELECT now()").fetchone()[0]
             plans = []
             for edition, r in sorted(editions.items()):

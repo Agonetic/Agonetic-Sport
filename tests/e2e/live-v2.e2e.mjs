@@ -400,6 +400,9 @@ try {
 
     // Catch-all 404 first (Playwright evaluates most-recently registered route first).
     await context.route("**/api/**", (route) => reply(route, { error: "unavailable" }, 404));
+    // The live plan is now computed by the site itself. Exercise that route on the
+    // build under test, keeping the data providers and live transport stubbed.
+    await context.route(new URL("/api/analyses/match-plan", base).href, (route) => route.continue());
     await context.route("**/api/status*", (route) => reply(route, { ok: true, storage: "aws-relational", publicationVersion: "e2e-pub-n" }));
     await context.route("**/api/dashboard/manifest*", (route) => reply(route, MANIFEST));
     await context.route("**/api/read/club?*", (route) =>
@@ -475,7 +478,30 @@ try {
 
     const calOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(calOverflow <= 0, `Calendar horizontal overflow on ${label}: ${calOverflow}px`);
-    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow };
+    // An occluded tab can miss every interval. Resume just before a pending frame,
+    // with the score service still holding the same observation. No wall-clock waits.
+    const firstMinute = await page.evaluate(async ({ id, resumeAt }) => {
+      const now = Date.now;
+      const visibility = (value) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      try {
+        visibility("hidden");
+        Date.now = () => resumeAt;
+        return await new Promise((resolve) => {
+          requestAnimationFrame(() => visibility("visible"));
+          requestAnimationFrame(() => resolve(
+            document.querySelector(`[data-fixture-id="${id}"] .calendar-live-clock`)?.textContent,
+          ));
+        });
+      } finally {
+        Date.now = now;
+        delete document.visibilityState;
+      }
+    }, { id: MATCH_ID, resumeAt: NOW_MS + 120_000 });
+    assert.equal(firstMinute, "69’", "the first frame after two minutes away must show the current minute");
+    run.checks.calendar = { passed: true, groupOrder: calGroups, liveRowText, calOverflow, firstMinute };
 
     // ---- 2. /matchs/?id=m_v20260001 Live detail, MatchNav 409 recovery, tabs, stats, lineups, win prob ----
     run.requests.length = 0;

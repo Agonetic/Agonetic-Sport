@@ -902,6 +902,9 @@ test("Sent again after the credit has moved on, the statement still gives the su
   const next = await open({ id: s.id, stripe: s.stripe });
   assert.deepEqual((await next.ask("POST", "/account/withdrawal")).body, { ...body, again: true });
   assert.equal(owner.balance, -834);
+  // Read on the ledger's row, not counted again: were the two a cent apart, the row is what went back.
+  [...s.stripe.kept.balanceTransactions.values()].find(({ metadata }) => metadata.vega_restored).amount = -533;
+  assert.equal((await next.ask("POST", "/account/withdrawal")).body.restored, 533);
 });
 
 test("Two contracts that an older credit paid in part: one answer adds up what went back to it, late or not", { skip }, async () => {
@@ -973,7 +976,11 @@ test("A credit spent on a later invoice, that of the end of the trial, comes bac
 test("An older credit and a change of plan: the card and the balance get back all they gave, no more", { skip }, async () => {
   const s = await open(), { owner } = await annualToMonthly(s, { credit: 6000 });
   assert.equal(owner.balance, -4901, "9 of the 69 euros by card, then the difference of the change");
-  for (let i = 0; i < 2; i++) assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
+  // Said: what the withdrawal gives back, the 19.99 of the plan it stops. The 49.01 came back with the change, before it.
+  for (let i = 0; i < 2; i++) {
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, body.restored], ["done", 900, 1099]);
+  }
   assert.deepEqual([s.refunds(), owner.balance], [[900], -6000]);
 });
 

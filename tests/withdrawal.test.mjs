@@ -106,7 +106,7 @@ test("L4b sent twice, or during the free days: what happened, not a refund that 
 // L4c: one test a case. Each sum goes back where it came from, the card or an older credit of the customer, and the page,
 // the receipt and the team say the same.
 const CARD = "7,99 € vous sont remboursés sur votre moyen de paiement, sous 5 à 10 jours.";
-const CREDIT = "5,34 € sont revenus sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.";
+const CREDIT = "Nous avons remis 5,34 € sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.";
 const plain = (text) => text.replace(/\s/g, " "); // the spaces of Intl and of the e-mail do not break a line
 const resultOf = ({ text }) => plain(text.split("\n").find((line) => line.startsWith("Résultat")));
 for (const [name, sums, said, told] of [
@@ -177,7 +177,7 @@ test("L7 every language says the same things, with the same holes, and writes it
   // The form is built from the sentence: its two blanks, each followed by its mark (components/WithdrawalForm.jsx).
   assert.equal(holes(withdrawalCopy("fr").letter), "{account},{name}");
   // What a credit is for: it comes off the next invoice.
-  const invoice = { fr: /prochaine facture/, en: /next invoice/, es: /próxima factura/, de: /nächsten Rechnung/, it: /prossima fattura/, nl: /volgende factuur/, pt: /próxima fatura/, ru: /следующ/ };
+  const invoice = { fr: /prochaine facture/, en: /next invoice/, es: /próxima factura/, de: /nächsten Rechnung/, it: /prossima fattura/, nl: /volgende factuur/, pt: /próximo pagamento/, ru: /следующ/ };
   for (const lang of SUPPORTED_LANGUAGES) {
     __resetWithdrawalsForTests();
     const { mails } = await send({ ...STATEMENT, lang }, { api: { body: { ...DONE.body, restored: 1234 } } });

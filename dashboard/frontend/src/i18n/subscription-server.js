@@ -327,7 +327,7 @@ const WITHDRAWAL = {
     refunded:
       "{amount} vous sont remboursés sur votre moyen de paiement, sous 5 à 10 jours.",
     restored:
-      "{amount} sont revenus sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.",
+      "Nous avons remis {amount} sur votre crédit Agonetic Sport, qui sera déduit de votre prochaine facture si vous vous réabonnez.",
     late: "Le délai de 14 jours semble passé : votre abonnement continue pour l’instant. Nous vérifions votre déclaration et vous répondons par e-mail. Pour ne plus être prélevé, résiliez depuis « Mon compte ».",
     byHand:
       "Nous vérifions que cet abonnement est le vôtre et que vous êtes dans les 14 jours. Nous l’arrêtons alors et vous remboursons la part non utilisée, au plus tard 14 jours après cette déclaration.",
@@ -464,7 +464,7 @@ const WITHDRAWAL = {
     refunded:
       "{amount} serão reembolsados na sua forma de pagamento em 5 a 10 dias.",
     restored:
-      "{amount} voltaram para o seu crédito no Agonetic Sport, que será descontado da sua próxima fatura se você assinar de novo.",
+      "{amount} voltaram para o seu crédito no Agonetic Sport, que será descontado do próximo pagamento se você assinar de novo.",
     late: "Os 14 dias parecem ter passado: sua assinatura continua por enquanto. Verificamos sua declaração e respondemos por e-mail. Para não ser mais cobrado, cancele em “Minha conta”.",
     byHand:
       "Verificamos se esta assinatura é sua e se você está dentro dos 14 dias. Então a encerramos e reembolsamos a parte não utilizada, no máximo 14 dias após esta declaração.",
@@ -599,7 +599,7 @@ const WITHDRAWAL = {
     refunded:
       "{amount} ti saranno rimborsati sul metodo di pagamento entro 5-10 giorni.",
     restored:
-      "{amount} sono tornati nel tuo credito Agonetic Sport, che sarà scalato dalla tua prossima fattura se ti abboni di nuovo.",
+      "{amount} sono tornati sul tuo credito Agonetic Sport, che sarà scalato dalla tua prossima fattura se ti abboni di nuovo.",
     late: "I 14 giorni sembrano passati: l’abbonamento per ora continua. Verifichiamo la tua dichiarazione e ti rispondiamo via e-mail. Per non ricevere altri addebiti, disdici da «Il mio account».",
     byHand:
       "Verifichiamo che l’abbonamento sia tuo e che tu sia entro i 14 giorni. Allora lo fermiamo e ti rimborsiamo la parte non usata, al più tardi 14 giorni dopo questa dichiarazione.",

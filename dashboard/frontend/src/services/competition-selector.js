@@ -69,8 +69,10 @@ export const FEATURED_LEAGUE_IDS = EUROPE_FOCUS.slice(0, 7).map(
   (item) => item.id,
 );
 export const FEATURED_EUROPE_IDS = EUROPE_FOCUS.slice(7).map((item) => item.id);
+export const ARMENIAN_PREMIER = "l_v0000260";
 export const COUNTRY_NAMES = {
   ARG: "Argentine",
+  ARM: "Arménie",
   AUS: "Australie",
   AUT: "Autriche",
   BEL: "Belgique",
@@ -146,7 +148,11 @@ export const competitionCountry = (competition) =>
       competition.countryCode ||
       "";
 export const competitionCountryLabel = (competition) =>
-  countryLabel(competitionCountry(competition));
+  // Historical match summaries can carry the competition id alone.
+  countryLabel(
+    competitionCountry(competition) ||
+      (competition.id === ARMENIAN_PREMIER ? "ARM" : ""),
+  );
 export const competitionLabel = (competition) =>
   `${competition.name} · ${competitionCountryLabel(competition)}`;
 const countryOrder = new Intl.Collator("fr", {

@@ -5,8 +5,9 @@ whole of it once (GET /api/ops/match-pages/{id}, behind the status page's key) a
 light statement. As for the homes (home_snapshots.py), the API reads and this only writes, so a kept page is the live answer.
 
 What is due, the latest match first: a match with no page, or whose revision or version moved; one whose names, photos, grades,
-own xG or videos moved (STAMPS, a turn of all the pages in about half an hour); one read too long ago (RENEW). The API serves a
-page only while its match's revision and version are those it was read at, and reads every other live.
+own xG, videos or minutes moved (STAMPS, a turn of all the pages in about half an hour); one read too long ago (RENEW). The API
+serves a page only while its match's revision and version are those it was read at, and reads every other live. The import that
+moves the minutes of a match puts its page at version -1, which is none (panna/clocks.py): it is due at once.
 
 Off without V2_READ_API_ORIGIN and V2_OPS_KEY (worker.yaml). A failure leaves the rows as they are.
 """
@@ -68,6 +69,7 @@ SELECT m.id, coalesce(k.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS key,
        FROM agg.shot_xg x WHERE x.season_id = m.season_id AND x.match_id = m.id),
     (SELECT string_agg(concat_ws(':', w.channel_key, w.platform, w.video_id, w.embeddable), ',' ORDER BY w.channel_key, w.platform, w.video_id)
        FROM core.match_highlights w WHERE w.match_id = m.id),
+    (SELECT string_agg(e.family::text, ',' ORDER BY e.family) FROM ops.elapsed_minutes e WHERE e.match_id = m.id),
     (SELECT string_agg(concat_ws(':', l.player_id, i.name, i.photo_asset_id), ',' ORDER BY l.player_id, l.team_id)
        FROM core.lineup_players l JOIN core.players i ON i.id = l.player_id WHERE l.season_id = m.season_id AND l.match_id = m.id)
   )) AS stamp
@@ -95,11 +97,12 @@ def due(conn, form, aside=(), limit=DUE):
 
 
 def moved(conn, after=0, limit=STAMPED):
-    """The kept pages whose stamp moved, among the last days' and the `limit` next ones past `after`; and where to go on."""
-    turn = conn.execute("SELECT match_id, stamp FROM agg.match_pages WHERE match_id > %s ORDER BY match_id LIMIT %s", (after, limit)).fetchall()
-    held = dict(conn.execute(f"""SELECT p.match_id, p.stamp FROM agg.match_pages p JOIN core.matches m ON m.id = p.match_id
-                                 WHERE m.status = 'finished' AND m.kickoff_at > now() - interval '{RECENT}'""").fetchall())
-    held.update(turn)
+    """The kept pages whose stamp moved, among the last days' and the `limit` next ones past `after`; and where to go on. One put
+    at no version is due already, in its match's turn: here, by the match's number, it would take the place of the latest."""
+    turn = conn.execute("SELECT match_id, stamp, version FROM agg.match_pages WHERE match_id > %s ORDER BY match_id LIMIT %s", (after, limit)).fetchall()
+    last = conn.execute(f"""SELECT p.match_id, p.stamp, p.version FROM agg.match_pages p JOIN core.matches m ON m.id = p.match_id
+                            WHERE m.status = 'finished' AND m.kickoff_at > now() - interval '{RECENT}'""").fetchall()
+    held = {ident: stamp for ident, stamp, version in last + turn if version >= 0}
     now = stamps(conn, sorted(held))
     changed = [ident for ident, stamp in held.items() if ident in now and now[ident][3] != stamp]
     return sorted(changed, reverse=True), (turn[-1][0] if len(turn) == limit else 0)

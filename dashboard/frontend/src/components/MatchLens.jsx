@@ -620,7 +620,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
         </div>
         <div className="vx-events">
           {markers.map((m, i) => {
-            const label = clock(m) + " · " + m.name;
+            const label = [clock(m), m.name].filter(Boolean).join(" · ");
             const slot = markers
               .slice(0, i)
               .filter(
@@ -686,7 +686,7 @@ export function Momentum({ match, view, maxTime, compact = false }) {
           .map((m, i) => (
             <div className="vx-moment" key={i} data-club={m.side}>
               <i />
-              {clock(m)} · {m.name}
+              {[clock(m), m.name].filter(Boolean).join(" · ")}
             </div>
           ))}
       </aside>

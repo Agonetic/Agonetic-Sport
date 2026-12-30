@@ -248,6 +248,10 @@ test("MK-D2 what no revision counts makes a page due once it is seen on it, and 
     [`UPDATE agg.player_match_grades SET z=0.2 WHERE ${lowest}`, [match.season, match.ident], true],
     ["UPDATE core.teams SET name=name||' FC' WHERE id=$1", [match.home], true],
     [`UPDATE core.players SET name=name||' Jr' WHERE id=(SELECT player_id FROM core.lineup_players WHERE ${here} ORDER BY player_id LIMIT 1)`, [match.season, match.ident], true],
+    // Its events are a minute later than its file says (migration 305): the page is made again, once.
+    ["INSERT INTO ops.elapsed_minutes(match_id,family) VALUES ($1,'events')", [match.ident], true],
+    ["INSERT INTO ops.elapsed_minutes(match_id,family) VALUES ($1,'shots')", [match.ident], true],
+    ["DELETE FROM ops.elapsed_minutes WHERE match_id=$1", [match.ident], true],
   ]) {
     await clear();
     keep(match.ident, answer);
@@ -273,4 +277,20 @@ test("MK-D3 a row never goes back in time, and an unchanged page keeps its body"
   await sql("UPDATE agg.match_pages SET body='\\x00'");
   assert.equal(keep(match.ident, later), true);
   assert.equal((await sql("SELECT octet_length(body) AS bytes FROM agg.match_pages"))[0].bytes, 1);
+});
+
+test("MK-D4 a page the import put aside waits for its match's turn, the latest first, not for the turn of all the pages", { skip }, async () => {
+  await clear();
+  const all = await matches();
+  await sql("UPDATE core.matches SET kickoff_at = now() - interval '30 days' - id * interval '1 minute' WHERE status='finished'");
+  for (const match of all) keep(match.ident, await toKeep(match, Date.now()));
+  const idents = all.map(({ ident }) => ident);
+  await sql("INSERT INTO ops.elapsed_minutes(match_id,family) SELECT unnest($1::int[]),'events'", [idents]);
+  assert.deepEqual(worker("out = pages.moved(db)"), [[...idents].reverse(), 0], "their minutes moved, the import has said nothing yet");
+  // As backend/vega/panna/clocks.py does.
+  await sql("UPDATE agg.match_pages SET version=-1, read_at=clock_timestamp()");
+  assert.deepEqual(worker("out = pages.moved(db)"), [[], 0]);
+  assert.deepEqual(worker(`out = pages.due(db, "${MATCH_PAGE_FORM}")`).filter((ident) => idents.includes(ident)), idents);
+  assert.deepEqual(worker("out = pages.moved(db, 0, 1)"), [[], idents[0]], "the turn of all the pages goes on past them");
+  await sql("DELETE FROM ops.elapsed_minutes");
 });

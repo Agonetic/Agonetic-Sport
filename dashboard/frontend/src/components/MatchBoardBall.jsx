@@ -2,6 +2,7 @@
 // The ball on a match's Board (Plus): its path drawn over the pitch, and each goal's move to play again.
 import { memo } from "react";
 import { ballAt, trailOf } from "../services/ball-track.js";
+import { minuteOf } from "../services/match-clock.js";
 import { Media } from "./UI.jsx";
 import { lastName } from "./HomeCommon.jsx";
 import s from "./MatchBoard.module.css";
@@ -90,7 +91,7 @@ function Move({ move, match, number, w, photo, onPlay }) {
           name={row.player}
         />
         <span>
-          <strong>{lastName(row.player)}</strong>
+          <strong>{lastName(row.player) || "—"}</strong>
           <small>
             <Media
               url={team.imageUrl}
@@ -98,8 +99,7 @@ function Move({ move, match, number, w, photo, onPlay }) {
               size={16}
               className="crest"
             />
-            {row.minute}
-            {row.minuteAdded ? `+${row.minuteAdded}` : ""}′ · {row.score}
+            {minuteOf(row)}′ · {row.score}
           </small>
         </span>
       </span>

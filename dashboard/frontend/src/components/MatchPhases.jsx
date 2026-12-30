@@ -25,12 +25,14 @@ const PERIODS = [
   "extra_second_half",
 ];
 // The event clock runs on past the end of a half before it resets at the interval.
-const stepMinute = (step) =>
+const stepMinute = (step, after = 0) =>
   minuteOf({
-    minute: Math.floor(step.at / 60),
+    minute: Math.floor(step.at / 60) + after,
     period: PERIODS[step.period],
   });
-const eventMinute = (step) => `${stepMinute(step)}′`;
+// Alone, the minute is the one being played: the shot's own, that the rest of the page writes, else 17 at 16:27.
+const finishMinute = ({ row, end }) =>
+  `${minuteOf(row) ?? stepMinute(end, 1)}′`;
 const clock = (step) =>
   `${stepMinute(step)}:${String(step.at % 60).padStart(2, "0")}`;
 const num = (v, d = 0) => (Number.isFinite(v) ? number(v, d) : "—");
@@ -624,7 +626,7 @@ function Sequences({ match, data, selected }) {
                 onClick={() => select(f.id)}
               >
                 <i style={{ height: `${4 + (f.row.shotXg ?? 0) * 46}px` }} />
-                <span>{eventMinute(f.end)}</span>
+                <span>{finishMinute(f)}</span>
               </button>
             ))}
           </div>

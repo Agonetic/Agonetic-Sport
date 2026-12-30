@@ -1,3 +1,11 @@
+# Goals at the minute of the press (30 December 2026, `claude/minutes-des-buts-20261230`)
+
+- Seen on Chelsea 3–0 Liverpool: goals at 16, 81 and 86 on the site, 17, 82 and 87 in the press. Right on the night of the match, one minute early once Opta's files replace its detail.
+- Those files count the minutes gone by when they give seconds, and the minute being played when they give none. One Opta match in four of this season is of the second kind: « plus one » for all of them would have broken it. The nightly import, which alone sees the seconds, notes which matches need the minute; the views of the read API add it. What the base keeps and calculates does not move.
+- The site: a goal without a scorer's name no longer writes « undefined » or « null »; a few minutes that skipped the common rule for added time now follow it.
+- Checked against the press on 42 goals, cards and changes. Failure modes: `docs/audits/2026-12-30/FAILURE_MODES_GOAL_MINUTES.md`.
+- To put online: the merge changes labels only. The minutes need a Deploy, then the import of 22:00 UTC. To check then: `m_2nz4Kg` at 17, 82, 87, `m_4TD9XM` still at 29.
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

@@ -422,7 +422,7 @@ function ShotChip({ shot, images, onRemove }) {
   const content = (
     <>
       <Face name={shot.row.player} url={images.get(shot.row.playerId)} />
-      {lastName(shot.row.player)}{" "}
+      {lastName(shot.row.player) || "–"}{" "}
       <u>
         {minuteLabel(shot)}{" "}
         {td(shot.goal ? "analysis.turns.missed" : "analysis.turns.scored")}

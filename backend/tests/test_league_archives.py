@@ -141,7 +141,7 @@ class ArchiveLeague(unittest.TestCase):
                        (VALUES (home_team_id,home_score,away_score), (away_team_id,away_score,home_score)) side
                        WHERE m.season_id=%(year)s::smallint AND m.competition_season_id=%(ed)s"""
         def same():
-            self.assertEqual(self.x(f"({actual} EXCEPT ALL {expected}) UNION ALL ({expected} EXCEPT ALL {actual})",
+            self.assertEqual(self.x(f"({actual} EXCEPT ALL ({expected})) UNION ALL (({expected}) EXCEPT ALL {actual})",
                                     params).fetchall(), [])
         same()
         self.run_command("--at-most", "4")
@@ -192,6 +192,14 @@ class ArchiveLeague(unittest.TestCase):
         self.x("SELECT ops.refresh_editions(%s)", ([self.ed],))
         self.assertEqual(self.x("SELECT match_count FROM api.editions WHERE competition_season_id=%s",
                                 (self.ed,)).fetchone(), (5,))
+
+    def test_removing_an_archived_match_invalidates_the_linked_league(self):
+        self.run_command("--at-most", "4")
+        self.x("SELECT ops.refresh_editions()")
+        self.x("DELETE FROM core.matches WHERE id=%s", (self.shared,))
+        self.assertEqual(self.x("SELECT competition_season_id FROM api.dirty_editions WHERE competition_season_id=%s",
+                                (self.ed,)).fetchall(), [(self.ed,)])
+        self.assertEqual(self.x("SELECT count(*) FROM core.league_match_links").fetchone(), (2,))
 
     def test_finished_calendar_shows_each_league_game_once(self):
         self.run_command("--at-most", "4")

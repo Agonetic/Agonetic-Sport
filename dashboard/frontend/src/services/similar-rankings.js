@@ -44,16 +44,19 @@ function compact(owner, name, maxParts) {
   const { ids, scores } = columns;
   const keys = packed ? Uint8Array.fromBase64(columns.keys) : columns.keys;
   const stride = 1 + maxParts;
-  const restore = () => {
-    const result = new Array(ids.length);
-    for (let i = 0; i < ids.length; i++) {
+  // Check row boundaries before a damaged ranking can show the next player's
+  // metrics or give a missing score to a valid player.
+  if (ids.length !== scores.length || keys.length !== ids.length * stride)
+    throw new Error();
+  const restore = () =>
+    ids.map((id, i) => {
       const start = i * stride;
-      const parts = new Array(keys[start]);
-      for (let j = 0; j < parts.length; j++) parts[j] = keys[start + 1 + j];
-      result[i] = [ids[i], scores[i] / 1e4, parts];
-    }
-    return result;
-  };
+      const count = keys[start];
+      if (count > maxParts || !Number.isInteger(scores[i])) throw new Error();
+      const parts = new Array(count);
+      for (let j = 0; j < count; j++) parts[j] = keys[start + 1 + j];
+      return [id, scores[i] / 1e4, parts];
+    });
 
   // Materialize the complete ranking before returning it. As with ordinary
   // rows, only the columns have to survive a collection.

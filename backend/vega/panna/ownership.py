@@ -372,6 +372,7 @@ def _load_player_anchors(conn, pids: list[int]) -> dict[int, dict]:
             "cc": cc,
             "merged_into": merged,
             "pitch_keys": [],
+            "current_pitch_key": None,
             "opta_key": None,
             "all_opta_keys": [],
             "tm_keys": [],
@@ -393,6 +394,7 @@ def _load_player_anchors(conn, pids: list[int]) -> dict[int, dict]:
             continue
         if prov == "pitchapi":
             if is_cur:
+                rec["current_pitch_key"] = pkey
                 rec["pitch_keys"].insert(0, pkey)
             else:
                 rec["pitch_keys"].append(pkey)
@@ -532,6 +534,13 @@ def _has_strong_name_pair(names_a: list[str | None] | tuple[str | None, ...], na
     full_a = _reliable_full_names(list(names_a))
     full_b = _reliable_full_names(list(names_b))
     return bool(full_a and full_b and any(_names_match_strict(fa, fb) for fa in full_a for fb in full_b))
+
+
+def _profile_dates_agree(rec: dict) -> bool:
+    return _dobs_compatible(
+        rec["dob"], rec["tm_dob"],
+        strong_name=_has_strong_name_pair([rec["name"], *rec["pa_names"]], [rec["tm_name"]]),
+    )
 
 
 def _pa_check_names(rec: dict) -> tuple[list[str], bool]:
@@ -1726,6 +1735,64 @@ def _merge_match_fact_table_preserving_conflicts(
             context=f"table=core.{tbl};retained_rows={retained}",
         )
     return touched
+
+
+def _unique_top(cands: list[tuple[int, int]]) -> int | None:
+    if not cands:
+        return None
+    cands_s = sorted(cands, key=lambda x: (-x[0], x[1]))
+    if len(cands_s) > 1 and cands_s[0][0] == cands_s[1][0]:
+        return None
+    return cands_s[0][1]
+
+
+def _live_shirt_scores(cur, single: dict, dual: dict, eligible) -> tuple[int, int, int]:
+    """Under both locks require a unique best partner in both directions, as in planning."""
+    left, right = single["id"], dual["id"]
+    rows = cur.execute(
+        """WITH shared AS (
+               SELECT a.player_id AS pid, b.player_id AS partner, count(*) AS shirts,
+                      count(*) FILTER (WHERE a.is_starter IS NOT NULL AND b.is_starter IS NOT NULL) AS measured,
+                      count(*) FILTER (WHERE a.is_starter=b.is_starter) AS agreed
+               FROM core.lineup_players a
+               JOIN core.lineup_players b ON b.season_id=a.season_id AND b.match_id=a.match_id
+                 AND b.team_id=a.team_id AND b.shirt_number=a.shirt_number AND b.player_id<>a.player_id
+               WHERE a.player_id=ANY(%s) AND a.shirt_number>0 AND a.season_id>=2021
+               GROUP BY 1, 2 HAVING count(*)>=3
+           )
+           SELECT pid, partner, shirts, measured, agreed FROM shared s
+           WHERE NOT EXISTS (
+               SELECT 1 FROM core.lineup_players a
+               JOIN core.lineup_players b ON b.season_id=a.season_id AND b.match_id=a.match_id
+               WHERE a.player_id=ANY(%s) AND a.player_id=s.pid AND b.player_id=s.partner
+                 AND (a.team_id IS DISTINCT FROM b.team_id OR
+                      (a.shirt_number>0 AND b.shirt_number>0 AND a.shirt_number<>b.shirt_number))
+           )""",
+        ([left, right], [left, right]),
+    ).fetchall()
+    scores = {(pid, partner): (shirts, measured, agreed) for pid, partner, shirts, measured, agreed in rows}
+    refused = (0, 0, 0)
+    selected = scores.get((left, right), refused)
+    if not selected[0]:
+        return refused
+    rivals = [(pid, other) for (pid, other), score in scores.items()
+              if other not in (left, right) and score[0] >= selected[0]]
+    if not rivals:
+        return selected
+    anchors = _load_player_anchors(cur, sorted({other for _, other in rivals}))
+    for pid, other in rivals:
+        rival = anchors.get(other)
+        if not rival or rival["merged_into"] is not None:
+            continue
+        counterpart = dual if pid == left else single
+        if bool(rival["current_pitch_key"]) != bool(counterpart["current_pitch_key"]):
+            continue
+        if bool(rival["opta_key"]) != bool(counterpart["opta_key"]):
+            continue
+        a, b = (single, rival) if pid == left else (rival, dual)
+        if eligible(a, b, *scores[pid, other]):
+            return refused
+    return selected
 
 
 def _collect_player_sid_mids(cur, pid: int) -> dict[int, list[int]]:
@@ -7566,14 +7633,15 @@ def _repair_player_ownership_impl(
                     return False, False, []
                 if not _countries_compatible_safe(ra["cc"], rb["cc"]):
                     return False, False, []
-                if _has_internal_anchor_conflict(ra):
+                if _has_internal_anchor_conflict(ra) or not _profile_dates_agree(ra):
                     return False, False, []
                 po_okey = rb.get("opta_key") or ""
                 raw_bio_po = bio_by_okey.get(po_okey) if po_okey else None
                 same_reep_p3 = _pass3_same_reep(db, ra, rb)
 
-                # Normal path (zero internal conflict on rb)
-                if not _has_internal_anchor_conflict(rb, raw_bio_po):
+                # A conflicting TM record can only be kept out by the explicit detachment path below.
+                keep_tm = _profile_dates_agree(rb)
+                if keep_tm and not _has_internal_anchor_conflict(rb, raw_bio_po):
                     bio_po: dict = {}
                     po_compat_ok = True
                     if po_okey and po_okey in bio_by_okey:
@@ -7638,7 +7706,13 @@ def _repair_player_ownership_impl(
                             if same_sh >= 10 and measured_slots >= 10 and (slot_eq / measured_slots) >= 0.95:
                                 names_a = [n for n in (ra["name"], ra["tm_name"], *(ra["pa_names"] or [])) if n]
                                 names_b = [n for n in (rb["name"], rb["tm_name"], *(rb["pa_names"] or []), (raw_bio_po or {}).get("full_name"), (raw_bio_po or {}).get("player_name")) if n]
-                                if any(_tokens_subset_match(na, nb) for na in names_a for nb in names_b):
+                                # A copied spelling cannot resolve a disagreement between the independent profiles.
+                                primary_a = _reliable_full_names([ra["name"], ra["tm_name"]])
+                                primary_b = _reliable_full_names([rb["name"], rb["tm_name"], (raw_bio_po or {}).get("full_name")])
+                                if all(
+                                    _names_match_strict(na, nb) or _tokens_subset_match(na, nb)
+                                    for na in primary_a for nb in primary_b
+                                ) and any(_tokens_subset_match(na, nb) for na in names_a for nb in names_b):
                                     return True, False, []
 
                 # PN-76 Bucket 4E High-Confidence Override (same_sh >= 10, slot_eq >= 90%, zero diff co-app):
@@ -7672,7 +7746,7 @@ def _repair_player_ownership_impl(
                             and (rb["tm_dob"] is None or raw_po_dob is None or _dobs_compatible(rb["tm_dob"], raw_po_dob, strong_name=strong_rbtm_bio))
                             and (rb["tm_dob"] is None or not ra_dobs or all(_dobs_compatible(rb["tm_dob"], d, strong_name=strong_rbtm_ra) for d in ra_dobs))
                         )
-                        if rb_tm_ok:
+                        if rb_tm_ok and keep_tm:
                             rb_pa_list = [n for n in (rb.get("pa_names") or []) if n]
                             good_pa = [pn for pn in rb_pa_list if any(_names_match_strict(pn, bn) for bn in bio_po_names)]
                             bad_pa = [pn for pn in rb_pa_list if pn not in good_pa]
@@ -7713,14 +7787,6 @@ def _repair_player_ownership_impl(
                 valid_c3[(p_pid, po_pid)] = (same_sh, slot_eq, detach_tm_p3, stale_pa_p3)
                 cands_for_p[p_pid].append((same_sh, po_pid))
                 cands_for_po[po_pid].append((same_sh, p_pid))
-
-            def _unique_top(cands: list[tuple[int, int]]) -> int | None:
-                if not cands:
-                    return None
-                cands_s = sorted(cands, key=lambda x: (-x[0], x[1]))
-                if len(cands_s) > 1 and cands_s[0][0] == cands_s[1][0]:
-                    return None
-                return cands_s[0][1]
 
             best_p = {p: _unique_top(cs) for p, cs in cands_for_p.items()}
             best_po = {po: _unique_top(cs) for po, cs in cands_for_po.items()}
@@ -7810,39 +7876,15 @@ def _repair_player_ownership_impl(
                                         still_valid = (
                                             l_ra is not None and l_rb is not None
                                             and l_ra["merged_into"] is None and l_rb["merged_into"] is None
-                                            and bool(l_ra["pitch_keys"]) and not l_ra["opta_key"] and not p_has_old
-                                            and bool(l_rb["pitch_keys"]) and l_rb["opta_key"] == plan["opta_key"]
+                                            and bool(l_ra["current_pitch_key"]) and not l_ra["opta_key"] and not p_has_old
+                                            and bool(l_rb["current_pitch_key"]) and l_rb["opta_key"] == plan["opta_key"]
                                         )
                                         if still_valid:
-                                            live_same, live_meas, live_eq = cur.execute(
-                                                """SELECT count(*)::int,
-                                                          count(*) FILTER (WHERE a.is_starter IS NOT NULL AND b.is_starter IS NOT NULL)::int,
-                                                          count(*) FILTER (WHERE a.is_starter IS NOT NULL AND b.is_starter IS NOT NULL AND a.is_starter = b.is_starter)::int
-                                                   FROM core.lineup_players a
-                                                   JOIN core.lineup_players b
-                                                     ON b.season_id = a.season_id AND b.match_id = a.match_id
-                                                    AND b.team_id = a.team_id AND b.shirt_number = a.shirt_number
-                                                   WHERE a.player_id = %s AND b.player_id = %s
-                                                     AND a.shirt_number > 0 AND a.season_id >= 2021""",
-                                                (p_pid, po_pid),
-                                            ).fetchone()
-                                            live_diff = bool(
-                                                cur.execute(
-                                                    """SELECT EXISTS (
-                                                         SELECT 1
-                                                         FROM core.lineup_players a
-                                                         JOIN core.lineup_players b
-                                                           ON a.season_id = b.season_id AND a.match_id = b.match_id
-                                                         WHERE a.player_id = %s AND b.player_id = %s
-                                                           AND (
-                                                             a.team_id IS DISTINCT FROM b.team_id
-                                                             OR (a.shirt_number > 0 AND b.shirt_number > 0 AND a.shirt_number <> b.shirt_number)
-                                                           )
-                                                       )""",
-                                                    (p_pid, po_pid),
-                                                ).fetchone()[0]
+                                            scores = _live_shirt_scores(
+                                                cur, l_ra, l_rb,
+                                                lambda a, b, *counts: _pass3_pair_eligible(cur, a, b, *counts, False)[0],
                                             )
-                                            still_valid, live_detach_tm, live_stale_pa = _pass3_pair_eligible(cur, l_ra, l_rb, live_same, live_meas, live_eq, live_diff)
+                                            still_valid, live_detach_tm, live_stale_pa = _pass3_pair_eligible(cur, l_ra, l_rb, *scores, False)
                                         else:
                                             live_detach_tm = False
                                             live_stale_pa = []
@@ -8044,13 +8086,12 @@ def _repair_player_ownership_impl(
                     return False
                 if not _names_match_strict(bo.get("full_name") or ro["name"], bpo.get("full_name") or rpo["name"]):
                     return False
-                dobs_o = [d for d in (ro["dob"], bo.get("dob")) if d is not None]
+                dobs_o = [d for d in (ro["dob"], ro["tm_dob"], bo.get("dob")) if d is not None]
                 dobs_po = [d for d in (rpo["dob"], rpo["tm_dob"], bpo.get("dob")) if d is not None]
                 if not dobs_o or not dobs_po:
                     return False
-                if any(abs((da - db).days) > 1 for da in dobs_o for db in dobs_po):
-                    return False
-                return True
+                dates = dobs_o + dobs_po
+                return (max(dates) - min(dates)).days <= 1
 
             cands_for_o: dict[int, list[tuple[int, int]]] = defaultdict(list)
             cands_for_gpo: dict[int, list[tuple[int, int]]] = defaultdict(list)
@@ -8068,16 +8109,8 @@ def _repair_player_ownership_impl(
                 cands_for_o[o_pid].append((same_sh, po_pid))
                 cands_for_gpo[po_pid].append((same_sh, o_pid))
 
-            def _uniq_g(cs: list[tuple[int, int]]) -> int | None:
-                if not cs:
-                    return None
-                s = sorted(cs, key=lambda x: (-x[0], x[1]))
-                if len(s) > 1 and s[0][0] == s[1][0]:
-                    return None
-                return s[0][1]
-
-            best_o = {o: _uniq_g(cs) for o, cs in cands_for_o.items()}
-            best_gpo = {po: _uniq_g(cs) for po, cs in cands_for_gpo.items()}
+            best_o = {o: _unique_top(cs) for o, cs in cands_for_o.items()}
+            best_gpo = {po: _unique_top(cs) for po, cs in cands_for_gpo.items()}
 
             g_plans = [
                 (o_pid, po_pid, g_anchors[o_pid]["opta_key"], g_anchors[po_pid]["opta_key"])
@@ -8119,39 +8152,17 @@ def _repair_player_ownership_impl(
                                         still_valid4 = (
                                             l_ro is not None and l_rpo is not None
                                             and l_ro["merged_into"] is None and l_rpo["merged_into"] is None
-                                            and not l_ro["pitch_keys"] and l_ro["opta_key"] == ko
-                                            and bool(l_rpo["pitch_keys"]) and l_rpo["opta_key"] == kpo
+                                            and not l_ro["current_pitch_key"] and l_ro["opta_key"] == ko
+                                            and bool(l_rpo["current_pitch_key"]) and l_rpo["opta_key"] == kpo
                                         )
                                         if still_valid4:
-                                            live_same4, live_meas4, live_eq4 = cur.execute(
-                                                """SELECT count(*)::int,
-                                                          count(*) FILTER (WHERE a.is_starter IS NOT NULL AND b.is_starter IS NOT NULL)::int,
-                                                          count(*) FILTER (WHERE a.is_starter IS NOT NULL AND b.is_starter IS NOT NULL AND a.is_starter = b.is_starter)::int
-                                                   FROM core.lineup_players a
-                                                   JOIN core.lineup_players b
-                                                     ON b.season_id = a.season_id AND b.match_id = a.match_id
-                                                    AND b.team_id = a.team_id AND b.shirt_number = a.shirt_number
-                                                   WHERE a.player_id = %s AND b.player_id = %s
-                                                     AND a.shirt_number > 0 AND a.season_id >= 2021""",
-                                                (o_pid, po_pid),
-                                            ).fetchone()
-                                            live_diff4 = bool(
-                                                cur.execute(
-                                                    """SELECT EXISTS (
-                                                         SELECT 1
-                                                         FROM core.lineup_players a
-                                                         JOIN core.lineup_players b
-                                                           ON a.season_id = b.season_id AND a.match_id = b.match_id
-                                                         WHERE a.player_id = %s AND b.player_id = %s
-                                                           AND (
-                                                             a.team_id IS DISTINCT FROM b.team_id
-                                                             OR (a.shirt_number > 0 AND b.shirt_number > 0 AND a.shirt_number <> b.shirt_number)
-                                                           )
-                                                       )""",
-                                                    (o_pid, po_pid),
-                                                ).fetchone()[0]
+                                            # An unwatched rival's raw co-listing cannot be ruled out until the next scan.
+                                            scores = _live_shirt_scores(
+                                                cur, l_ro, l_rpo,
+                                                lambda a, b, *counts: a["opta_key"] not in watched_okeys
+                                                or b["opta_key"] not in watched_okeys or _pass4_pair_eligible(a, b, *counts, False),
                                             )
-                                            still_valid4 = _pass4_pair_eligible(l_ro, l_rpo, live_same4, live_meas4, live_eq4, live_diff4)
+                                            still_valid4 = _pass4_pair_eligible(l_ro, l_rpo, *scores, False)
                                         # PN-69: Confirmed same-player Pass 4 merge no longer defers on conflicting
                                         # first_z grades; survivor po_pid's published first_z wins in Pass 6!
                                         if still_valid4 and not _defer_contract_conflict(cur, o_pid, po_pid):
@@ -8379,7 +8390,9 @@ def _repair_player_ownership_impl(
                         if any(_names_match_strict(pn, aname) for src, aname in anchors_present if src != "pitchapi")
                     ]
                     if corroborated_pa:
-                        best_pa = max(corroborated_pa, key=len)
+                        best_pa = max(corroborated_pa, key=lambda n: (len(n), n))
+                        if any(not _names_match_strict(best_pa, n) for n in corroborated_pa):
+                            return None, dob_fix
                         bad_opta_aliases = [
                             oname for oname in (opta_names or [])
                             if oname and _names_match_strict(oname, pname) and not _names_match_strict(oname, best_pa)
@@ -10567,9 +10580,9 @@ def merge_reep_zero_fact_stubs(
         if not ro or not rs or ro["merged_into"] is not None or rs["merged_into"] is not None:
             return False, None, None
         # Gate 1: exact provider topology
-        if ro["opta_key"] != okey or ro["pitch_keys"] or ro["tm_keys"]:
+        if ro["opta_key"] != okey or ro["current_pitch_key"] or ro["tm_keys"]:
             return False, None, None
-        if rs["opta_key"] is not None or not rs["pitch_keys"] or tm_key not in rs["tm_keys"]:
+        if rs["opta_key"] is not None or not rs["current_pitch_key"] or tm_key not in rs["tm_keys"]:
             return False, None, None
         # Gate 2: zero facts on stub_pid across all 6 tables
         if not _stub_has_zero_facts(db, stub_pid):
@@ -13143,25 +13156,18 @@ def repair_pitchapi_lineup_duplicates(
                 summary["pairs_skipped_guard"] += 1
                 continue
 
-            # Reject if ANY reliable full name across sources contradicts (P1 #3)!
+            # Every reliable full name must agree. Fall back to initials only without full names on both sides.
             full1 = _reliable_full_names(names1)
             full2 = _reliable_full_names(names2)
             if full1 and full2:
-                if not any(
-                    _pitchapi_dup_names_compatible(
-                        fa, fb, same_sh=same_sh, same_country_or_null=same_cc_or_null, dobs_match_exact=dobs_match_exact,
-                    )
-                    for fa in full1 for fb in full2
-                ):
-                    summary["pairs_skipped_guard"] += 1
-                    continue
-            name_ok = any(
+                names1, names2 = full1, full2
+            compatible = (
                 _pitchapi_dup_names_compatible(
                     na, nb, same_sh=same_sh, same_country_or_null=same_cc_or_null, dobs_match_exact=dobs_match_exact,
                 )
                 for na in names1 for nb in names2
             )
-            if not name_ok:
+            if not (all(compatible) if full1 and full2 else any(compatible)):
                 summary["pairs_skipped_guard"] += 1
                 continue
 
@@ -13293,7 +13299,22 @@ def repair_pitchapi_lineup_duplicates(
                             ).fetchone()[0]:
                                 break
 
-                            if _defer_contract_conflict(cur, dup_pid, canon_pid):
+                            # Absence of a conflicting shirt is insufficient if the positive evidence vanished.
+                            supporting = cur.execute(
+                                """SELECT count(*)
+                                   FROM core.lineup_players a
+                                   JOIN core.lineup_players b ON b.season_id=a.season_id AND b.match_id=a.match_id
+                                     AND b.team_id=a.team_id AND b.shirt_number=a.shirt_number
+                                   JOIN ops.family_provenance fp ON fp.match_id=a.match_id
+                                     AND fp.family='lineups' AND fp.provider='opta'
+                                   WHERE a.player_id=%s AND b.player_id=%s AND a.season_id>=2021
+                                     AND a.match_id=ANY(%s) AND a.is_starter AND b.is_starter AND a.shirt_number>0
+                                     AND (SELECT count(*) FROM core.lineup_players t
+                                          WHERE t.season_id=a.season_id AND t.match_id=a.match_id
+                                            AND t.team_id=a.team_id AND t.is_starter) > 11""",
+                                (orig_p1, orig_p2, lock_mids),
+                            ).fetchone()[0]
+                            if supporting < same_sh or _defer_contract_conflict(cur, dup_pid, canon_pid):
                                 break
                             pref_dup_opta = ("opta" in live_keys_by_p[dup_pid] and "opta" not in live_keys_by_p[canon_pid])
                             by_s = _merge_player_full(

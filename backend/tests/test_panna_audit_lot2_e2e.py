@@ -242,7 +242,7 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
                  core.matches, core.competition_seasons, core.competitions,
                  core.teams, core.players, core.provider_ids, core.entity_names,
                  ops.family_provenance, ops.dirty_scopes, ops.resource_versions,
-                 ops.panna_sync_state, ops.identity_review,
+                 ops.panna_sync_state, ops.identity_review, ops.reep_links, ops.provider_links,
                  agg.player_match_grades, agg.player_grade_exclusions, agg.player_grade_editions,
                  agg.player_season_stats, agg.player_power, agg.power_runs
                RESTART IDENTITY CASCADE"""
@@ -421,29 +421,58 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
             ids.append(pid)
         return mid, ids
 
-    def test_duplicates_refused_on_relock_count_once_next_to_a_committed_pair(self):
+    def test_duplicates_require_live_starter_shirt_and_lineup_provenance(self):
         from vega.panna import ownership
 
-        mid, ids = self._overfull_side(duplicates=True)
+        mutations = {
+            "different shirt": "UPDATE core.lineup_players SET shirt_number=23",
+            "unknown shirt": "UPDATE core.lineup_players SET shirt_number=NULL",
+            "zero shirt": "UPDATE core.lineup_players SET shirt_number=0",
+            "substitute": "UPDATE core.lineup_players SET is_starter=false",
+            "absent": "DELETE FROM core.lineup_players",
+            "provider": "DELETE FROM ops.family_provenance WHERE family='lineups' AND match_id=%s",
+        }
         repair = ownership.repair_pitchapi_lineup_duplicates
-        self.assertEqual(repair(self.db, dry_run=True)["pairs_merged"], 2)
         original = ownership._collect_player_sid_mids
-        changed = []
-        def change_before_lock(conn, pid):
-            matched = original(conn, pid)
-            if pid == ids[11] and not changed:
-                with psycopg.connect(DSN, autocommit=True) as other:
-                    changed.append(other.execute("""UPDATE core.lineup_players SET shirt_number=23 WHERE season_id=2025
-                                AND match_id=%s AND player_id=%s""", (mid, pid)).rowcount)
-            return matched
-        with patch.object(ownership, "_collect_player_sid_mids", change_before_lock):
-            result = repair(self.db, calc_conn=self.calc_db)
-        self.assertEqual(changed, [1])
-        self.assertEqual(self.db.execute("SELECT id,merged_into FROM core.players WHERE id=ANY(%s) ORDER BY id",
-                                         (ids[11:],)).fetchall(), [(ids[11], None), (ids[12], ids[1])])
+        for reason, sql in mutations.items():
+            with self.subTest(reason=reason):
+                mid, ids = self._overfull_side(duplicates=True)
+                self.assertEqual(repair(self.db, dry_run=True)["pairs_merged"], 2)
+                changed = []
+
+                def change_before_lock(conn, pid):
+                    matched = original(conn, pid)
+                    if pid == ids[11] and not changed:
+                        with psycopg.connect(DSN, autocommit=True) as other:
+                            if reason == "provider":
+                                change = other.execute(sql, (mid,))
+                            else:
+                                change = other.execute(sql + " WHERE season_id=2025 AND match_id=%s AND player_id=%s", (mid, pid))
+                            changed.append(change.rowcount)
+                    return matched
+
+                with patch.object(ownership, "_collect_player_sid_mids", change_before_lock):
+                    result = repair(self.db, calc_conn=self.calc_db)
+                self.assertEqual(changed, [1])
+                expected = [] if reason == "provider" else [ids[12]]
+                self.assertEqual(self.db.execute("SELECT id,merged_into FROM core.players WHERE id=ANY(%s) ORDER BY id",
+                                                 (ids[11:],)).fetchall(), [(ids[11], None), (ids[12], ids[1] if expected else None)])
+                self.assertEqual([item["dup_pid"] for item in result["merged_pairs"]], expected)
+                self.assertEqual((result["candidate_pairs"], result["pairs_merged"], result["pairs_skipped_guard"]),
+                                 (2, len(expected), 2 - len(expected)))
+                self.assertEqual(repair(self.db, calc_conn=self.calc_db)["candidate_pairs"], 0)
+
+    def test_duplicate_shirt_alias_does_not_override_conflicting_given_names(self):
+        from vega.panna import ownership
+
+        _, ids = self._overfull_side(duplicates=True)
+        self.db.execute("UPDATE core.players SET name='Tolu Arokodare' WHERE id=%s", (ids[0],))
+        self.db.execute("UPDATE core.players SET name='Freddie Arokodare' WHERE id=%s", (ids[11],))
+        self.db.execute("""INSERT INTO core.entity_names(entity_type,entity_id,name,normalized,kind,source)
+                         VALUES ('player',%s,'Tolu Arokodare','tolu arokodare','source_spelling','pitchapi')""", (ids[11],))
+        result = ownership.repair_pitchapi_lineup_duplicates(self.db, calc_conn=self.calc_db)
         self.assertEqual([item["dup_pid"] for item in result["merged_pairs"]], [ids[12]])
-        self.assertEqual((result["candidate_pairs"], result["pairs_merged"], result["pairs_skipped_guard"]), (2, 1, 1))
-        self.assertEqual(repair(self.db, calc_conn=self.calc_db)["candidate_pairs"], 0)
+        self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (ids[11],)).fetchone()[0])
 
     def test_starter_repair_accounts_for_each_unapplied_row_on_lost_provenance(self):
         from vega.panna import reconcile
@@ -546,6 +575,27 @@ class Lot2PannaDataPostgresE2ETest(unittest.TestCase):
         self.assertEqual(repair()["merged"], 1)
         self.assertEqual(actor(), [(target, None)])
         self.assertEqual(repair()["merged"], 0)
+
+    def test_stub_losing_its_only_current_pitchapi_key_stays_independent(self):
+        from vega.panna import ownership
+
+        repair, source, target, _, _ = self._stub_repair()
+        original = ownership._collect_player_sid_mids
+        self.assertEqual(repair(dry_run=True)["merged"], 1)
+        retired = []
+
+        def retire_key(conn, pid):
+            if not retired:
+                with psycopg.connect(DSN, autocommit=True) as writer:
+                    retired.append(writer.execute("""UPDATE core.provider_ids SET is_current=false
+                        WHERE entity_type='player' AND provider='pitchapi' AND entity_id=%s AND is_current""", (target,)).rowcount)
+            return original(conn, pid)
+
+        with patch.object(ownership, "_collect_player_sid_mids", retire_key):
+            result = repair()
+        self.assertEqual(retired, [1])
+        self.assertEqual(result["merged"], 0)
+        self.assertIsNone(self.db.execute("SELECT merged_into FROM core.players WHERE id=%s", (source,)).fetchone()[0])
 
     def test_a_stub_with_facts_arriving_between_checks_stays_independent(self):
         from vega.panna import ownership

@@ -3108,7 +3108,7 @@ def _scan_opta_shots_for_omids(
     clocks = defaultdict(list)
     ambiguous = set()
     wanted = (
-        "match_id", "team_id", "player_id", "event_id", "minute", "second",
+        "match_id", "team_id", "player_id", "player_name", "event_id", "minute", "second",
         "x", "y", "xg", "xgot", "goalmouth_y", "goalmouth_z",
         "is_goal", "type_id", "body_part", "situation", "is_own_goal", "is_blocked",
     )
@@ -3152,6 +3152,7 @@ def _scan_opta_shots_for_omids(
             rows_by_omid[omid].append((
                 minute if minute is not None else -1, second, ev_id, otid, None, minute, op_pid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og,
+                cols["player_name"][i] if "player_name" in cols else None,
             ))
     for omid, rows in rows_by_omid.items():
         told = order_halves(clocks[omid])
@@ -4259,7 +4260,7 @@ def _apply_joint_opta_parquet_tx(
                     existing_shot_keys.add(str(sk))
             resolved_shots = []
             for r in jp["pq_sh"]:
-                m_ord, sec, ev_id, otid, by_order, minute, op_pid, x, y, xg, xgot, is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og = r
+                m_ord, sec, ev_id, otid, by_order, minute, op_pid, x, y, xg, xgot, is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og, _name = r
                 if ev_id in existing_shot_keys:
                     continue
                 vtid = opta_teams.get(otid) if otid else None
@@ -11419,7 +11420,7 @@ def _replay_opta_match_facts_from_parquets(
                         sim_pids: set[int] = set()
                         ins_sh: list[tuple] = []
                         sn = 0
-                        for _mo, sec, eid, otid, _half, mn, op_p, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog in raw_sh:
+                        for _mo, sec, eid, otid, _half, mn, op_p, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog, name in raw_sh:
                             vtid = opta_teams.get(otid) if otid else None
                             vpid = opta_players.get(op_p) if op_p else None
                             if vpid is not None:
@@ -11428,6 +11429,7 @@ def _replay_opta_match_facts_from_parquets(
                             ins_sh.append((
                                 sid_i, mid_i, vtid, sn, eid, sec, mn,
                                 vpid, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog,
+                                None if vpid is not None else (otid, op_p, name),
                             ))
                         if dry_run:
                             result["simulated_shots_by_sm"][(sid_i, mid_i)] = sim_pids
@@ -11470,15 +11472,19 @@ def _replay_opta_match_facts_from_parquets(
                                     kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots")
                                     halves_sh = kept_sh.shots(mid_i, [
                                         (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal",
-                                                    outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
+                                                    own=sr[19], outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
                                     if by_order and mid_i not in kept_sh.attested:
                                         halves_sh = [known or by_order.get(sr[4]) for sr, known in zip(ins_sh, halves_sh)]
+                                    from .shot_evidence import taker_label
+                                    report = kept_sh.reviewed.get(mid_i)
                                     _replace_matches(
                                         conn, "shots",
                                         ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute", "second",
                                          "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
-                                        [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:])
+                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "reported_player_name"],
+                                        [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:20],
+                                          taker_label(sr[20], report, sr[4], sr[2], sr[6], sr[5], per_sh,
+                                                      sr[15], sr[19], sr[8], sr[9]))
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
                                         rejects_joined_shot=kept_sh.rejects_joined_shot,
                                     )

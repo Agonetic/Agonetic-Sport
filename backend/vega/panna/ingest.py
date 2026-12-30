@@ -40,7 +40,7 @@ from .catalog import (
 )
 from .extra_time import settle_extra_time
 from .halves import ACTIONS, KeptHalves, Row, credit_own_goals, order_halves
-from .shot_evidence import shot_outcome as _map_shot_outcome
+from .shot_evidence import shot_outcome as _map_shot_outcome, taker_label
 from .reconcile import (
     _in_transaction,
     _name_keys,
@@ -1921,8 +1921,11 @@ def load_shot_events(
         for i in range(n):
             omid = safe_str(cols["match_id"][i])
             vmid, sid = match_map[omid]
-            vtid = team_map.get(safe_str(cols["team_id"][i]) or "")
-            vpid = player_map.get(safe_str(cols["player_id"][i]) or "")
+            otid = safe_str(cols["team_id"][i])
+            opid = safe_str(cols["player_id"][i])
+            vtid = team_map.get(otid or "")
+            vpid = player_map.get(opid or "")
+            source = None if vpid is not None else (otid, opid, cols["player_name"][i] if "player_name" in cols else None)
             ev_id = _norm_shot_event_id(cols["event_id"][i]) if "event_id" in cols else None
             minute = safe_smallint(cols["minute"][i])
             second = safe_smallint(cols["second"][i]) if "second" in cols else None
@@ -1944,7 +1947,7 @@ def load_shot_events(
             is_blk = bool(cols["is_blocked"][i]) if "is_blocked" in cols and cols["is_blocked"][i] is not None else False
             row_tup = (
                 minute if minute is not None else -1, second, ev_id, vtid, None, minute, vpid, x, y, xg, xgot,
-                is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og,
+                is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og, source,
             )
             by_match[(sid, vmid, omid)].append(row_tup)
 
@@ -1985,7 +1988,7 @@ def load_shot_events(
 
             incoming = {
                 m: [(s[2], Row("shot", s[5], s[1], s[3], s[6], None, s[15] == "penalty", s[14] == "goal",
-                                    outcome=s[14], x=s[7], y=s[8])) for s in shots]
+                                    own=s[18], outcome=s[14], x=s[7], y=s[8])) for s in shots]
                 for (_, m, o), shots in chunk_ if (o, m) in live_cur_pairs
             }
             kept = KeptHalves(conn, [(s, m) for (s, m, o), _sh in chunk_ if (o, m) in live_cur_pairs], "shots",
@@ -2003,7 +2006,10 @@ def load_shot_events(
                 for shot_no, s in enumerate(shots, start=1):
                     if shot_no > 32767:
                         break
-                    rows.append((sid, vmid, shot_no, s[3], s[2], s[4] or told.get(s[2]), *s[5:], s[1]))
+                    period = s[4] or told.get(s[2])
+                    label = taker_label(s[19], kept.reviewed.get(vmid), s[2], s[3], s[5], s[1], period,
+                                        s[14], s[18], s[7], s[8])
+                    rows.append((sid, vmid, shot_no, s[3], s[2], period, *s[5:19], s[1], label))
             rows = joined_details.preserve_played_lists(conn, "shots", rows, touched)
             if not rows:
                 return 0
@@ -2013,7 +2019,7 @@ def load_shot_events(
                 conn, "shots",
                 ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute",
                  "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second"],
+                 "outcome", "situation", "body_part", "is_blocked", "is_own_goal", "second", "reported_player_name"],
                 rows, rejects_joined_shot=kept.rejects_joined_shot,
             )
             # The events were written first: the shots now name their own goals (PN-144), before and after the 90th minute.

@@ -12,7 +12,8 @@ from typing import NamedTuple
 from .. import match_reports
 from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
-from .shot_evidence import PERIODS, has_review, reviewed_fixtures, reviewed_period, shot_outcome, supported_period
+from .shot_evidence import (PERIODS, has_review, reviewed_fixtures, reviewed_goal_keys,
+                            reviewed_goal_period, reviewed_period, shot_outcome, supported_period)
 from .shoot_outs import played_extra_time
 
 ACTIONS = {13: "shot", 14: "shot", 15: "shot", 16: "goal", 17: "card", 18: "substitution", 19: "substitution"}
@@ -487,6 +488,10 @@ class KeptHalves:
 
     def _shot_period(self, mid, key, row) -> str | None:
         raw = self.raw_shots.get(mid)
+        if row.goal and mid in self.reviewed:
+            phase = reviewed_goal_period(self.reviewed[mid], key, row, raw)
+            if phase:
+                return phase
         if raw is not None and key in raw.shots:
             return raw.shot(key, row)
         if mid in self.reviewed and has_review(self.reviewed[mid][0], key):
@@ -760,7 +765,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
     """Settle the stored events and shots of a chunk: (changed matches, to calculate again, with changed kicks, players)."""
     events, shots, evidence = _events(conn, sid, mids), defaultdict(list), _own_goal_evidence(conn, sid, mids)
     for mid, *row in conn.execute(
-        """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text, s.team_id, s.x, s.y, s.second
+        """SELECT s.match_id, s.shot_no, s.provider_shot_key, s.player_id, s.minute, s.period::text, s.situation::text, s.outcome::text, s.team_id, s.x, s.y, s.second, s.is_own_goal
            FROM core.shots s
            JOIN ops.family_provenance p ON p.match_id = s.match_id AND p.family = 'shots' AND p.provider = 'opta'
            WHERE s.season_id = %s AND s.match_id = ANY(%s)
@@ -772,6 +777,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
         for mid, key in conn.execute(_OTHER_ACTIONS, (sid, list(shots), keys, list(ACTIONS))):
             halves[sid, mid].shots[str(key)] = None
     reports = match_reports.load(conn, sid, mids)
+    review_keys = reviewed_goal_keys()
+    reviewed = reviewed_fixtures(conn, [m for m, attempts in shots.items() if any(s[1] in review_keys for s in attempts)], None)
     event_writes, shot_writes, calculate, kicks, players = {}, [], set(), set(), set()
     for mid in mids:
         raw, stored = halves[(sid, mid)], events.get(mid, [])
@@ -780,9 +787,9 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
         rows = [Row(e.kind, e.minute, None, team, e.player, PERIODS.get(code), own=bool(e.own)) for e, team, code in zip(stored, teams, codes)]
         keys = Counter(shot[1] for shot in shots[mid])
         taken = []
-        for _no, key, player, minute, old, situation, outcome, team, x, y, second in shots[mid]:
+        for _no, key, player, minute, old, situation, outcome, team, x, y, second, own in shots[mid]:
             shot = Row("shot", minute, second, team, player, penalty=situation == "penalty", goal=outcome == "goal",
-                       outcome=outcome, x=x, y=y)
+                       own=bool(own), outcome=outcome, x=x, y=y)
             period = None
             if key is not None and keys[key] == 1:
                 if key in raw.shots:
@@ -790,6 +797,8 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found) -> tuple[
                 elif old in ("first_half", "second_half") and minute is not None and 45 <= minute <= 57:
                     # The order of the shots can establish the half even if the raw file only adds a card.
                     period = old
+                if period is None and mid in reviewed:
+                    period = reviewed_goal_period(reviewed[mid], key, shot, raw)
             taken.append(shot._replace(period=period))
         rows = _with_report(rows, reports.get(mid), facts[mid])
         extra = raw.extra

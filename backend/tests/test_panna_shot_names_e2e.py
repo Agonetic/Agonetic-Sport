@@ -249,7 +249,14 @@ class ReportedShotNames(OptaFilesCase):
         self.assertEqual(periods(), expected)
         self.assertEqual(self.labels(mid)[2][2], "L. Sinclair")
         # A conflicting explicit action cannot be papered over by an old match report.
-        self.sync(raw=[(*a[:3], 2, *a[4:]) if a[1] == 2605057159 else a for a in actions])
+        # Replay the historical file explicitly. The daily scan skips settled older matches.
+        from test_panna_halves_e2e import raw_file
+        from vega.panna.ingest import load_match_actions
+        replacement = raw_file(self.dir / "events_Ligue_1.parquet",
+                               [(*a[:3], 2, *a[4:]) if a[1] == 2605057159 else a for a in actions])
+        load_match_actions(self.db, replacement)
+        self.assertEqual(self.db.execute("""SELECT period_code FROM core.match_actions WHERE season_id=2026
+                                            AND match_id=%s AND event_id=2605057159""", (mid,)).fetchone(), (2,))
         self.load(rows, blank_position=True)
         self.assertIsNone(self.labels(mid)[2][2])
         self.assertNotEqual(periods()[2], ("extra_time",))

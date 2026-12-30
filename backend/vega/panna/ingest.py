@@ -5680,6 +5680,10 @@ def repair_opta_events(
                     current = facts_of(conn, lock_mids, lock=True)
                     if any(current.get(mid) != kept.facts.get(mid) for mid in lock_mids):
                         raise ValueError("Match facts changed during event repair. Recompute the repair from current scores.")
+                    # The preview predates the row locks. A different owner or a
+                    # new dispute cannot authorise the planned event replacement.
+                    reviewed = kept.own_reviews.keys() & set(lock_mids)
+                    confirmed = reviewed_own_goals.load(conn, reviewed, current, incoming=observed_goals)
                     live_ok = {
                         (str(r[0]), int(r[1]))
                         for r in conn.execute(
@@ -5716,7 +5720,8 @@ def repair_opta_events(
                     repaired_mids: list[int] = []
                     skipped_live = 0
                     for sid, vmid, omid, ed_id, evs_sorted, old_pids in _diff:
-                        if (omid, vmid) not in live_ok:
+                        if ((omid, vmid) not in live_ok
+                                or vmid in reviewed and confirmed.get(vmid) != kept.own_reviews[vmid]):
                             skipped_live += 1
                             continue
                         repaired_sm.append((sid, vmid))

@@ -156,15 +156,19 @@ def load(conn, mids, facts, *, incoming=None):
                 or [owners.get(("team", club)) for club in r["clubs"]] != [home, away]
                 or any(("player", g[1]) not in owners for g in r["goals"])):
             continue
-        if conn.execute(
-            """SELECT 1 FROM core.match_events WHERE season_id=%s AND match_id=%s
-               AND event_type='goal' AND player_id=%s AND minute=%s AND is_penalty LIMIT 1""",
-            (sid, mid, owners["player", r["own"][1]], r["own"][2]),
-        ).fetchone():
-            continue
-
         def local(goal):
             return (home if goal[0] == "home" else away, owners["player", goal[1]], goal[2])
 
-        out[mid] = Review({local(g): g[4] for g in r["goals"]}, local(r["own"]))
+        own = local(r["own"])
+        beneficiary = away if own[0] == home else home
+        # A credited goal names the beneficiary. A file with no such flag
+        # cannot overturn another decision, even for the very same scorer.
+        if conn.execute(
+            """SELECT 1 FROM core.match_events WHERE season_id=%s AND match_id=%s AND event_type='goal'
+                 AND ((player_id=%s AND minute=%s AND is_penalty)
+                      OR (is_own_goal AND (team_id,player_id,minute) IS DISTINCT FROM (%s,%s,%s)))
+               LIMIT 1""", (sid, mid, own[1], own[2], beneficiary, own[1], own[2]),
+        ).fetchone():
+            continue
+        out[mid] = Review({local(g): g[4] for g in r["goals"]}, own)
     return out

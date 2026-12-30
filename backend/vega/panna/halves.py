@@ -478,11 +478,12 @@ class KeptHalves:
             if action is None:  # reused ID or a non-shot event
                 return True
             team, player, minute, kind, code, _, _, second = action
+            tick = row.get("second") if row.get("second") is not None else old.get("second")
             facts = ((team, row.get("team_id")), (player, row.get("player_id")), (minute, row.get("minute")),
-                     (second, row.get("second")), (shot_outcome(False, kind), row.get("outcome")),
+                     (second, tick), (shot_outcome(False, kind), row.get("outcome")),
                      (PERIODS.get(code), old.get("period")))
             return any(a is not None and b is not None and a != b for a, b in facts)
-        return mid in self.reviewed and has_review(self.reviewed[mid][0], key)
+        return row.get("period") is None and mid in self.reviewed and has_review(self.reviewed[mid][0], key)
 
     def _shot_period(self, mid, key, row) -> str | None:
         raw = self.raw_shots.get(mid)

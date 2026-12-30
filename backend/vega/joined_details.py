@@ -80,7 +80,7 @@ def enrich(table, known, rows, *, rejects_joined_shot=None):
                 continue
             # An explicit rejection by the raw action or the historical review
             # is different from a feed that never supplied the period.
-            if row.get("period") is None and rejects_joined_shot and rejects_joined_shot(row, old):
+            if rejects_joined_shot and rejects_joined_shot(row, old):
                 continue
         for col in _FIELDS[table]:
             if old[col] is not None and row.get(col) is None:

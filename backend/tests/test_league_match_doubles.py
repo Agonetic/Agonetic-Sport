@@ -360,10 +360,17 @@ class TwoSources(Base):
                 self.assertReloaded(match)
                 if attempt:
                     self.assertEqual(changed, 0)
-            self.x("UPDATE core.match_actions SET second=28 WHERE season_id=%s AND match_id=%s", SEASON, match)
-            ingest.load_shot_events(self.db, path)
-            self.assertEqual(self.x("SELECT period, minute_added, xgot FROM core.shots WHERE season_id=%s AND match_id=%s",
-                                    SEASON, match).fetchall(), [(None, None, None)])
+            for tick, code, period in ((None, None, None), (6, None, None), (None, 1, "first_half")):
+                with self.subTest(second=tick, code=code):
+                    self.x("UPDATE core.match_actions SET second=28, period_code=%s WHERE season_id=%s AND match_id=%s",
+                           code, SEASON, match)
+                    shots_file(path, [(account, 51, 52, tick, home, person, SAVED)])
+                    ingest.load_shot_events(self.db, path)
+                    self.assertEqual(self.x("SELECT period, minute_added, xgot, second FROM core.shots WHERE season_id=%s AND match_id=%s",
+                                            SEASON, match).fetchall(), [(period, None, None, tick)])
+                # Restore the independent report before checking the other shape of the file.
+                self.x("""UPDATE core.shots SET period='first_half', minute_added=7, second=6, xgot=0.5
+                          WHERE season_id=%s AND match_id=%s""", SEASON, match)
 
     def test_pitch_refresh_keeps_the_other_sources_extra_measurements(self):
         from vega.normalize import NormalizedFamily

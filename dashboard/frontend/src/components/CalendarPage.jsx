@@ -298,7 +298,9 @@ function livePrediction(fixture, live, model) {
   if (!fixture.forecast || !live) return null;
   // Only a mounted row retains its table, and only for this fixture,
   // observation and model. A different score or dismissal starts afresh.
-  const read = ctmcReader(fixture.rates?.home, fixture.rates?.away, model);
+  const read = ctmcReader(fixture.rates?.home, fixture.rates?.away, model, {
+    singleScore: true,
+  });
   let sample, result;
   return (now) => {
     if (now !== sample) {

@@ -380,6 +380,7 @@ test("upload a whole position without copying its JSON and rereading each chunk 
     body: percentiles,
   });
   const expected = await (await handleReservedAnalysis(request, kind)).json();
+  const encode = t.mock.method(TextEncoder.prototype, "encode");
   const slice = t.mock.method(Blob.prototype, "slice");
   const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
     assert.equal(contentType(options), percentilesType);
@@ -388,4 +389,6 @@ test("upload a whole position without copying its JSON and rereading each chunk 
   assert.deepEqual(await askAnalysis(kind, percentiles), expected.data);
   assert.equal(calls.mock.callCount(), 1);
   assert.equal(slice.mock.callCount(), 0, "use the in-memory scores directly");
+  assert.ok(!encode.mock.calls.some((call) => call.arguments[0] === percentiles),
+    "a compact position known to fit does not need another full UTF-8 copy");
 });

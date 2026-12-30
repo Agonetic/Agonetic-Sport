@@ -151,7 +151,11 @@ import {
 import { comparableShots, shotWindow } from "../services/match-summary.js";
 import { periodShort } from "./PlayerMetrics.jsx";
 import { number, isNumber } from "../services/format.js";
-import { groupedStats, periodStats } from "../services/match-data.js";
+import {
+  groupedStats,
+  onlyCards,
+  periodStats,
+} from "../services/match-data.js";
 import { measuredStats, withoutEmptyXg } from "../services/match-gaps.js";
 import {
   json,
@@ -250,7 +254,7 @@ function ShotQuality({ review, payload, period }) {
   );
 }
 
-function MatchStatistics({ match, review }) {
+export function MatchStatistics({ match, review }) {
   const f = useFootball(),
     { t, td } = useI18n(),
     [period, setPeriod] = useState("All"),
@@ -323,6 +327,9 @@ function MatchStatistics({ match, review }) {
           <dl className="stat-rows stats-possession">
             <StatRow match={match} stat={possession} />
           </dl>
+        )}
+        {groups.every((group) => onlyCards(group.rows)) && (
+          <Empty>{td("match.teamStatsEmpty")}</Empty>
         )}
         <div className="stats-sections">
           {sections.map((group) => (

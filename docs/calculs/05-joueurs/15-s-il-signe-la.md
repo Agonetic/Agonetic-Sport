@@ -12,7 +12,7 @@ Un joueur est titulaire s'il joue **plus de la moitié des minutes de championna
 
 Chaque arrivée depuis juillet 2022 : un joueur que le club n'avait pas aligné ni mis sur le banc depuis trois ans, venu d'un autre club. Les compositions suffisent à la voir, la base des transferts n'est pas nécessaire. Il faut :
 
-- 900 minutes de championnat dans les douze mois d'avant, pour le joueur ;
+- 900 minutes de championnat dans les douze mois d'avant, pour le joueur, dont 450 dans des matchs où ses statistiques sont connues ;
 - 8 matchs de championnat restants, pour le club ;
 - une saison terminée à la date du calcul.
 
@@ -42,7 +42,7 @@ Pour chaque chance entière, cent parts de minutes tirées des arrivées des cin
 
 Pour dix statistiques par 90 minutes, on part de la moyenne de sa ligne dans le championnat d'arrivée, déplacée par : son écart à sa ligne dans son championnat, l'écart de niveau des deux ligues, le produit des deux, la place des deux clubs dans leur ligue, ce que chaque club fait de cette statistique, l'âge et la saison. Les poids sont ceux de moindres carrés sur les joueurs qui ont changé de club avant lui, une régression par ligne et par statistique (au moins 200 déménagements).
 
-La barre contient le résultat **8 fois sur 10** pour 1 200 minutes : 10ᵉ et 90ᵉ centiles des erreurs passées. Les buts sont hors penalty. Une statistique que l'un des deux championnats ne publie pas n'est pas montrée.
+La barre contient le résultat **8 fois sur 10** pour 1 200 minutes : 10ᵉ et 90ᵉ centiles des erreurs passées. Les buts sont hors penalty, buts et penaltys lus dans les mêmes matchs : ceux où ses statistiques sont connues. Une statistique que l'un des deux championnats ne publie pas n'est pas montrée.
 
 ## Vérification
 

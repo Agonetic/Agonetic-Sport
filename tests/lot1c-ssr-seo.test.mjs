@@ -634,6 +634,37 @@ test("LOT1C-12: unobserved player stats stay null (matching seasonMetric) while 
   assert.match(zMeta.description, /0 buts, 0 passes décisives/, `description should keep explicitly observed zeros: ${zMeta.description}`);
 });
 
+test("LOT1C-12: a player's image says how many matches the expected goals cover when some have none", async () => {
+  const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
+  const { ogCard } = await compile("server/og-cards.jsx", {
+    "../brand-mark.js": await import("../dashboard/frontend/src/brand-mark.js"),
+    "../services/format.js": await import("../dashboard/frontend/src/services/format.js"),
+  });
+  const written = (node) =>
+    node == null || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node) : Array.isArray(node) ? node.map(written).join("|") : typeof node.type === "function" ? written(node.type(node.props)) : written(node.props?.children);
+  /** A player's page data: one finished match per figure given, and one more to come. */
+  const read = (...xgs) =>
+    prepareEntityBootstrap("player", new URLSearchParams("id=p_2e0FPo"), async (url) => {
+      if (url.startsWith("/api/dashboard/manifest")) return MANIFEST;
+      if (!url.startsWith("/api/read/player?")) return null;
+      const matches = [...xgs, null].map((_, i) => ({ id: `m${i}`, status: i < xgs.length ? "finished" : "scheduled", date: `2026-10-0${i + 1}`, home: { id: "t1", score: 1 }, away: { id: "t2", score: 0 } }));
+      const appearances = matches.map((m, i) => ({ id: `${m.id}:p_2e0FPo`, playerId: "p_2e0FPo", name: "Part Measured", matchId: m.id, teamId: "t1", team: "PSG", minutes: 90, goals: 1, assists: 0, xg: xgs[i] ?? null }));
+      return { meta: { generation: "77" }, pagination: { page: 1, pages: 1, total: matches.length }, data: { competitions: [], matches, appearances } };
+    }, Date.parse("2026-11-29T12:00:00Z")).then((boot) => boot.entityReady);
+
+  // Two matches of three have it, one of them at 0: a player without a shot in a measured match had none.
+  const part = await read(2.8, 0, null);
+  assert.deepEqual([part.seo.matches, part.seo.goals, part.seo.xg, part.seo.xgMatches], [3, 3, 2.8, 2]);
+  const lines = { fr: "2,8 xG (2 m.) · 3 m.", en: "2.8 xG (2 m.) · 3 m.", es: "2,8 xG (2 p.) · 3 p.", de: "2,8 xG (2 Sp.) · 3 Sp.", it: "2,8 xG (2 p.) · 3 p.", nl: "2,8 xG (2 w.) · 3 w.", pt: "2,8 xG (2 j.) · 3 j.", ru: "2,8 xG (2 м.) · 3 м." };
+  for (const [lang, line] of Object.entries(lines)) assert.ok(written(ogCard("player", part, {}, lang)).split("|").includes(line), `${lang}: ${written(ogCard("player", part, {}, lang))}`);
+
+  // Every match has it: nothing to say. None has: no expected goals at all.
+  assert.match(written(ogCard("player", await read(1, 0.5, 1.3), {}, "fr")), /\|2,8 xG · 3 m\.\|/);
+  const none = await read(null, null);
+  assert.deepEqual([none.seo.xg, none.seo.xgMatches], [null, 0]);
+  assert.match(written(ogCard("player", none, {}, "fr")), /\|2 matchs\|/);
+});
+
 test("player page seeds only the requested player's identity and season level, preserving response age", async () => {
   const { prepareEntityBootstrap } = await import("../dashboard/frontend/src/server/entity-bootstrap.js");
   const { playerPowerResource } = await import("../dashboard/frontend/src/services/ballon-dor.js");

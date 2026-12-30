@@ -7,6 +7,7 @@ import {
   buildMatchup,
   buildPlayerInsights,
   buildPreviewPayload,
+  buildStyleAndTraits,
   buildXPos,
 } from "../src/routes/match-preview.mjs";
 
@@ -299,6 +300,20 @@ test("buildPlayerInsights preserves side identity when a player played for both 
     assert.ok(players["away:p_transfer"].toScorePct > 0);
     assert.ok(players["away:p_transfer"].assistPct > 0);
   }
+});
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D29: the cards are known of every match, the figures of its style only of those that were followed.
+test("a style says how many matches it was measured on, not how many have their cards", () => {
+  const measured = ["ppda_approx", "duels_pct", "aerials_pct", "field_tilt_pct", "pass_accuracy_pct", "possession_pct", "directness_pct", "crosses_pm",
+    "def_actions_adj", "fouls_pm", "xg_per_shot", "box_shots_pct"];
+  const style = (matches) => {
+    const row = (team, metric_key, covered_matches) => ({ team_key: team, metric_key, value: team, percentile: 5 * team - 2, covered_matches });
+    const style_percentiles = Array.from({ length: 20 }, (_, i) => i + 1).flatMap((team) => [
+      ...measured.map((key) => row(team, key, matches)), row(team, "yellow_pm", 18), row(team, "red_pm", 18)]);
+    const made = buildStyleAndTraits({ match: { home_team_key: 5, away_team_key: 14 }, style_percentiles, style_advanced: [], edition_matches: [] }).style;
+    return made && [made.coveredMatches, made.settled, made.axes.length];
+  };
+  assert.deepEqual([style(7), style(18), style(3)], [[7, false, 8], [18, true, 8], null]);
 });
 
 test("buildXPos and buildCongestion gracefully handle empty inputs", () => {

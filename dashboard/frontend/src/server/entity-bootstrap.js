@@ -168,6 +168,10 @@ function summarizePlayer(
     goals: partial ? null : roundInt(observedSum(finished, "goals")),
     assists: partial ? null : roundInt(observedSum(finished, "assists")),
     xg: partial ? null : round1(observedSum(finished, "xg")),
+    // The matches that total covers: one the source did not measure gives none.
+    xgMatches: partial
+      ? null
+      : finished.filter((a) => num(a.xg) != null).length,
     xa: partial ? null : round1(observedSum(finished, "xa")),
     grade,
     powerScore: num(p?.score) != null ? round1(p.score) : null,

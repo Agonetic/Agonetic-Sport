@@ -16,6 +16,17 @@
 - The « Joueurs » tab says there is no team with the sentence the overview already had.
 - To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
 
+# A sheet of zeros is a missing sheet (30 December 2026, `claude/troisieme-division-20261230`)
+
+- Seen on the site: since 9 October the 110 matches of Germany's 3. Liga read 0 shot, 0 pass and 0 % of possession for both teams, and the averages counted them. SC Verl's page gave 23 % of possession, last of 31 comparable clubs, for 59.1 %, first. 1. FC Saarbrücken read « Comfortable without the ball » with 51.9 % of it.
+- The zeros are the source's: we store a zero only where its answer writes one. The proof, and what cannot be seen from here, are in `docs/FAILURE_MODES_MISSING_DATA.md`, section 5.
+- Decision: a sheet with no shot and no possession for both teams is an absence, in every league and season, without a list. Cards, goals and minutes stay; one team without a shot keeps its zero.
+- Migration 307 empties the 118 stored matches (110, four in Ecuador, four in Brazil), has them calculated again and asks the source once more. Replayed on a copy of 3. Liga: the same rows as a corrected collection, and no other match changed.
+- The pages use the words they already had for missing data. A report and a player's share image say how many matches their expected goals cover; a report writes « — » for a figure the league never gives.
+- Consequence: some figures appear only when they cover all of the matches, in every league. So 313 players of 3. Liga lose their percentiles, goals and assists excepted, and the league's page has no possession, shots or passes for its 20 clubs. So do 116 players of Ecuador's Serie A and Brazil's Serie B, whose percentiles were nearly right, for one or two matches; three of their clubs lose their expected goals and points on the league's page. Whether to read the measured matches alone there is for the owner to say (D28, D33).
+- A review of the branch found a figure the healing would have broken: « S'il signe là » took the penalties of every match off the goals of the followed ones, so ten scorers of 3. Liga lost goals. Both now come from the same matches (D35). Seventeen players leave that page, under 450 followed minutes, and its sentence says so. The same mix was then looked for in the worker, the read API and the site: one more, a list of shots that stopped on the way (D36).
+- Next: the merge, then a Deploy of the worker (the healing is in it).
+
 # Tables write the clubs' usual names (30 December 2026, `claude/noms-courts-clubs-20261230`)
 
 - romain, on a match's table: « plutôt mettre ESTAC Troyes et AJA Auxerre enfin faire comme c'est fait sur les classement google ». Google's own Ligue 1 table, read that day, writes « Troyes » and « Auxerre »: that is the rule.

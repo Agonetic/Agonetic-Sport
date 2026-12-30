@@ -41,6 +41,10 @@ CALCULATED = {
 }
 # The statuses whose matches the aggregates count (calculator.py, models.py): nothing of another match moves a figure.
 COUNTED_STATUSES = ("finished", "awarded")
+# What says that the source followed a match, in the tables of the families it fills with zeros when it did not
+# (normalize.unfollowed_period, _unfollowed_players).
+_TOUCHED = "touches > 0 OR accurate_passes > 0 OR accurate_passes_total > 0"
+FOLLOWED = {"team_match_stats": "possession_pct > 0 OR total_shots > 0", "player_match_stats": _TOUCHED, "player_match_half_stats": _TOUCHED}
 # The tables that say who played a match: at the final whistle these players' seasons count it.
 PLAYED = ("player_match_stats", "player_match_advanced", "lineup_players")
 # Cells of core.matches that no edition aggregate reads: often filled hours after the final whistle.
@@ -2273,16 +2277,19 @@ class Store:
 
                     ack(self.conn, *lease)
                 return False
-            if status == "finished" and not any(batch.rows.values()) and any(
+            empty = not any(batch.rows.values())
+            if status == "finished" and (empty or batch.blank) and any(
                 self.conn.execute(
-                    sql.SQL("SELECT EXISTS (SELECT 1 FROM core.{} WHERE season_id=%s AND match_id=%s)").format(sql.Identifier(table)),
+                    sql.SQL("SELECT EXISTS (SELECT 1 FROM core.{} WHERE season_id=%s AND match_id=%s AND ({}))").format(
+                        sql.Identifier(table), sql.SQL("true" if empty else FOLLOWED[table])),
                     (sid, mid),
                 ).fetchone()[0]
                 for table in tables
             ):
                 # A finished match's family answered without a row (an empty list, or unavailable) while it holds the
                 # rows of an accepted answer: refused, the rows kept; the failure path makes the family due again
-                # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before.
+                # (FAILURE_MODES.md §37, E02d). A first empty answer is written as before. So is the sheet of a match the
+                # source did not follow, unless the match has figures (docs/FAILURE_MODES_MISSING_DATA.md, D20).
                 raise StoreError("EMPTY_AFTER_OBSERVATION")
             self.references(batch)
             self._unknown(family, batch)
@@ -2367,7 +2374,7 @@ class Store:
                 (mid, family, fingerprint, batch.coverage),
             )
             if status == "finished":
-                self._note_missing(mid, family, "unavailable" if batch.coverage != "ok" else None if any(batch.rows.values()) else "empty")
+                self._note_missing(mid, family, "unavailable" if batch.coverage != "ok" else "empty" if empty or batch.blank else None)
             if self._has_provenance and batch.coverage == "ok":
                 self.conn.execute(
                     "INSERT INTO ops.family_provenance(match_id,family,provider,updated_at) VALUES(%s,%s,'pitchapi',now()) ON CONFLICT(match_id,family) DO UPDATE SET provider='pitchapi',updated_at=now()",

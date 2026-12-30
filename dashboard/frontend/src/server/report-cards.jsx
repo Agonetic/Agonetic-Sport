@@ -9,6 +9,7 @@ import { SITE_HOST } from "../brand-config.js";
 import { badgeOverflow, placeBadges } from "../services/curve-badges.js";
 import { REPORT_TITLES, reportImages } from "../services/reports.js";
 import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
+import { onlyCards } from "../services/match-data.js";
 import { CARD_COLORS, WORDMARK } from "../brand-mark.js";
 import {
   cardCopy,
@@ -535,6 +536,9 @@ function playerCard(r, n, images, lang = "fr") {
         </div>
       </Frame>
     );
+  // A rate, and the matches it stands on when some have no such figure (docs/FAILURE_MODES_MISSING_DATA.md, D26).
+  const rate = (key, decimals) =>
+    `${num(s.per90[key], decimals)} ${copy.per90Min}${s.known[key] && s.known[key] < s.matches ? ` (${cardFormat(copy.matchesShort, { count: s.known[key] })})` : ""}`;
   if (n === 2)
     return (
       <Frame
@@ -549,27 +553,27 @@ function playerCard(r, n, images, lang = "fr") {
             {
               label: copy.goals,
               value: num(s.totals.goals),
-              sub: `${num(s.per90.goals, 2)} ${copy.per90Min}`,
+              sub: rate("goals", 2),
             },
             {
               label: copy.assists,
               value: num(s.totals.assists),
-              sub: `${num(s.per90.assists, 2)} ${copy.per90Min}`,
+              sub: rate("assists", 2),
             },
             {
               label: "xG",
               value: num(s.totals.xg, 1),
-              sub: `${num(s.per90.xg, 2)} ${copy.per90Min}`,
+              sub: rate("xg", 2),
             },
             {
               label: "xA",
               value: num(s.totals.xa, 1),
-              sub: `${num(s.per90.xa, 2)} ${copy.per90Min}`,
+              sub: rate("xa", 2),
             },
             {
               label: copy.shotsOnTargetPair,
               value: `${num(s.totals.shots)} (${num(s.totals.shotsOnTarget)})`,
-              sub: `${num(s.per90.shots, 1)} ${copy.per90Min}`,
+              sub: rate("shots", 1),
             },
             {
               label: copy.vegaScore,
@@ -938,6 +942,11 @@ function clubCard(r, n, images, lang = "fr") {
     rec = r.record;
   const copy = cardCopy(lang);
   const num = (v, d = 0) => fr(v, d, lang);
+  // How many matches the season's xG counts, when some have none.
+  const xgMatches =
+    rec.xgMatches && rec.xgMatches < rec.matches
+      ? ` · ${cardFormat(copy.matchesShort, { count: rec.xgMatches })}`
+      : "";
   if (n === 1)
     return (
       <Frame
@@ -1050,7 +1059,12 @@ function clubCard(r, n, images, lang = "fr") {
             [copy.matchesLabel, num(rec.matches)],
             [copy.recordWdl, `${rec.wins}-${rec.draws}-${rec.losses}`],
             [copy.goals, `${rec.goalsFor}-${rec.goalsAgainst}`],
-            ["xG", `${num(rec.xgFor, 0)}-${num(rec.xgAgainst, 0)}`],
+            [
+              `xG${xgMatches}`,
+              rec.xgMatches
+                ? `${num(rec.xgFor, 0)}-${num(rec.xgAgainst, 0)}`
+                : "—",
+            ],
           ].map(([label, value]) => (
             <div
               key={label}
@@ -1113,7 +1127,10 @@ function clubCard(r, n, images, lang = "fr") {
       </Frame>
     );
   if (n === 3) {
-    const rows = r.form;
+    // Nothing to draw when none of these matches has expected goals (docs/FAILURE_MODES_MISSING_DATA.md, D25).
+    const rows = r.form.some((m) => m.xgFor != null && m.xgAgainst != null)
+      ? r.form
+      : [];
     const max = Math.max(
       1,
       ...rows.map((m) => Math.max(m.xgFor ?? 0, m.xgAgainst ?? 0)),
@@ -1123,8 +1140,13 @@ function clubCard(r, n, images, lang = "fr") {
         report={r}
         n={n}
         lang={lang}
-        subtitle={`${copy.season} : ${num(rec.xgFor, 1)} xG / ${num(rec.xgAgainst, 1)} xG · ${rec.goalsFor} / ${rec.goalsAgainst}`}
+        subtitle={
+          rec.xgMatches
+            ? `${copy.season} : ${num(rec.xgFor, 1)} xG / ${num(rec.xgAgainst, 1)} xG · ${rec.xgGoalsFor} / ${rec.xgGoalsAgainst}${xgMatches}`
+            : ""
+        }
       >
+        {!rows.length && <Empty text={copy.statsUnavailable} />}
         {rows.map((m) => (
           <div
             key={m.id}
@@ -1172,35 +1194,46 @@ function clubCard(r, n, images, lang = "fr") {
                 fontSize: 26,
                 fontWeight: 700,
               }}
-            >{`${num(m.xgFor, 1)} – ${num(m.xgAgainst, 1)}`}</div>
+            >
+              {m.xgFor == null || m.xgAgainst == null
+                ? "—"
+                : `${num(m.xgFor, 1)} – ${num(m.xgAgainst, 1)}`}
+            </div>
           </div>
         ))}
-        <div
-          style={{ display: "flex", fontSize: 24, color: MUTED, marginTop: 10 }}
-        >
+        {rows.length > 0 && (
           <div
             style={{
               display: "flex",
-              width: 22,
-              height: 22,
-              background: ACCENT,
-              borderRadius: 6,
-              marginRight: 10,
+              fontSize: 24,
+              color: MUTED,
+              marginTop: 10,
             }}
-          />
-          <div style={{ display: "flex", marginRight: 30 }}>{copy.xgFor}</div>
-          <div
-            style={{
-              display: "flex",
-              width: 22,
-              height: 22,
-              background: WARM,
-              borderRadius: 6,
-              marginRight: 10,
-            }}
-          />
-          <div style={{ display: "flex" }}>{copy.xgAgainst}</div>
-        </div>
+          >
+            <div
+              style={{
+                display: "flex",
+                width: 22,
+                height: 22,
+                background: ACCENT,
+                borderRadius: 6,
+                marginRight: 10,
+              }}
+            />
+            <div style={{ display: "flex", marginRight: 30 }}>{copy.xgFor}</div>
+            <div
+              style={{
+                display: "flex",
+                width: 22,
+                height: 22,
+                background: WARM,
+                borderRadius: 6,
+                marginRight: 10,
+              }}
+            />
+            <div style={{ display: "flex" }}>{copy.xgAgainst}</div>
+          </div>
+        )}
       </Frame>
     );
   }
@@ -1543,7 +1576,7 @@ function matchCard(r, n, images, lang = "fr") {
     return (
       <Frame report={r} n={n} lang={lang}>
         {header}
-        {r.stats.length ? (
+        {!onlyCards(r.stats) ? (
           r.stats.slice(0, 9).map((s) => {
             const total = (s.home ?? 0) + (s.away ?? 0) || 1;
             const text = (v) =>

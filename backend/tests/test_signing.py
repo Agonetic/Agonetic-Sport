@@ -229,6 +229,32 @@ class Database(unittest.TestCase):
             WHERE NOT p.data->'league' <@ (SELECT jsonb_agg(DISTINCT c.data->'league') FROM api.signing_clubs c)
             ORDER BY p.market_value_eur DESC NULLS LAST, (p.data->>'elo')::float8 DESC, p.player_key LIMIT %s""", (SMALL["IDEAS"],)))
 
+    def test_a_penalty_of_a_match_nobody_followed_takes_nothing_from_the_others(self):
+        """S15. The goals read are those of the followed matches: so are the penalties taken out of them."""
+        start, end = date(2026, 7, 1), TODAY
+        with self.db.transaction(force_rollback=True):
+            player, club, matches = self.one("""SELECT s.player_id, s.team_id, array_agg(s.match_id ORDER BY s.match_id) FROM core.player_match_stats s
+                JOIN core.matches m ON m.season_id = s.season_id AND m.id = s.match_id
+                WHERE s.season_id = 2026 AND m.match_date >= %s AND m.match_date < %s GROUP BY 1, 2 HAVING count(*) >= 4 ORDER BY 1 LIMIT 1""", start, end)
+            blanked = ", ".join(f"{c} = NULL" for c in sorted({"touches", *signing._SUMS.values()} - {"goals", "assists"}))
+            open_play, penalty, blank, *rest = matches
+            self.db.execute("UPDATE core.player_match_stats SET goals = (match_id = ANY(%s))::int WHERE season_id = 2026 AND player_id = %s", ([open_play, penalty, blank], player))
+            for match in (penalty, blank):
+                self.db.execute("""INSERT INTO core.match_events(season_id, match_id, seq, team_id, player_id, event_type, is_penalty, minute, period)
+                                   VALUES (2026, %s, 1, %s, %s, 'goal', true, 50, 'second_half')""", (match, club, player))
+
+            def read():
+                half = signing.read_half(self.db, start, end)
+                row = [i for i, (p, c) in enumerate(zip(half.player.tolist(), half.team.tolist())) if (p, c) == (player, club)]
+                self.assertEqual(len(row), 1)
+                return float(half.minutes[row[0]]), float(half.sums[row[0]][signing.COL["measured"]]), float(half.sums[row[0]][signing.COL["goals"]])
+
+            # Every match followed: three goals, two of them penalties.
+            self.assertEqual(read(), (90.0 * len(matches), 90.0 * len(matches), 1.0))
+            # One of the two penalties in a match nobody followed: its goal is out of the count, and its penalty with it.
+            self.db.execute(f"UPDATE core.player_match_stats SET {blanked} WHERE season_id = 2026 AND match_id = %s", (blank,))
+            self.assertEqual(read(), (90.0 * len(matches), 90.0 * (len(matches) - 1), 1.0))
+
     def test_the_whole_calculation_and_its_rhythm(self):
         fitted, players, clubs = signing.daily(self.db, TODAY)
         self.assertGreaterEqual(fitted, SMALL["MIN_FIT"])

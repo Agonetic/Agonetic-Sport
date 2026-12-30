@@ -33,6 +33,18 @@ test("a score that the shots do not add up to: when it was reached is unknown", 
   assert.equal(game.shots[0].lead, null);
 });
 
+test("a list of shots that stopped during the match is not his match", () => {
+  const list = [shot("1"), shot("2", { minute: 20, isGoal: true })];
+  const measured = (score, over) => scoutingGames([match("m1", "2026-09-01", list, score)], [{ ...row("m1"), ...over }], "p")[0].measured;
+  // His own count says it, whatever the goals do.
+  assert.equal(measured([1, 0], { shots: 2 }), true);
+  assert.equal(measured([1, 0], { shots: 3 }), false);
+  assert.equal(measured([2, 0], { shots: 2 }), true);
+  // Nobody followed the match: he has no count, and the list has one goal of the two.
+  assert.equal(measured([2, 0], { shots: null }), false);
+  assert.equal(measured([1, 0], { shots: null }), true);
+});
+
 test("every filter but its own leaves the penalties out", () => {
   const penalty = { situation: "penalty", body: "left", zone: "box", lead: 0 };
   for (const key of ["all", "left", "box", "level"]) assert.equal(passes(key)(penalty), false, key);

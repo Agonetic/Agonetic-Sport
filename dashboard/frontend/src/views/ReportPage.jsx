@@ -3,7 +3,7 @@ import React, { useState } from "react";
 import BackLink from "../components/BackLink.jsx";
 import { useSearchParams } from "next/navigation";
 import Layout from "../components/Layout.jsx";
-import { Card, Grade, Segments, Skeleton } from "../components/UI.jsx";
+import { Card, Empty, Grade, Segments, Skeleton } from "../components/UI.jsx";
 import { useFootballData } from "../hooks/FootballContext.jsx";
 import { number, signed } from "../services/format.js";
 import { matchGrade10, matchGradeForDisplay } from "../services/grades.js";
@@ -15,8 +15,9 @@ import {
   REPORT_TITLES,
   reportImages,
 } from "../services/reports.js";
+import { onlyCards } from "../services/match-data.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
-import { formatOrdinal } from "../i18n/engine.js";
+import { formatOrdinal, pluralKey } from "../i18n/engine.js";
 import { localizeMetricLabel, localizePositionBucket } from "../i18n/domain.js";
 import {
   formatMarketAmount,
@@ -247,7 +248,10 @@ function PlayerTechnical({ r }) {
     per = s.per90;
   const stat = (key, digits = 0) => [
     localizeMetricLabel(key, tr),
-    fmt(t[key], digits),
+    // The matches the figure is known in, when it is not all of his.
+    s.known?.[key] && s.known[key] < s.matches
+      ? `${fmt(t[key], digits)} · ${td(pluralKey("absence.matchesCount", s.known[key]), { count: s.known[key] })}`
+      : fmt(t[key], digits),
     fmt(per[key], 2),
   ];
   const footLabel = p.foot ? tr(`report.foot.${p.foot}`) : "—";
@@ -377,9 +381,9 @@ function PlayerTechnical({ r }) {
               a.assists,
               fmt(a.xg, 2),
               fmt(a.xa, 2),
-              a.shots,
-              a.shotsOnTarget,
-              a.chancesCreated,
+              fmt(a.shots),
+              fmt(a.shotsOnTarget),
+              fmt(a.chancesCreated),
               fmt(a.passesAccurate),
               fmt(a.duelsWon),
             ])}
@@ -442,7 +446,9 @@ function ClubTechnical({ r }) {
               }),
             ],
             [
-              "xG",
+              rec.xgMatches && rec.xgMatches < rec.matches
+                ? `xG · ${t(pluralKey("common.match", rec.xgMatches), { count: rec.xgMatches })}`
+                : "xG",
               t("report.clubXgLine", {
                 xgFor: fmt(rec.xgFor, 1),
                 xgAgainst: fmt(rec.xgAgainst, 1),
@@ -605,6 +611,7 @@ function MatchTechnical({ r }) {
       </Card>
       {r.stats.length ? (
         <Card title={t("report.statsTitle")}>
+          {onlyCards(r.stats) && <Empty>{td("match.teamStatsEmpty")}</Empty>}
           <Table
             caption={t("report.statsTitle")}
             head={[m.home.name, "", m.away.name]}

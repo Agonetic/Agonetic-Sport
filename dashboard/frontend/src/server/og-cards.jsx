@@ -224,6 +224,11 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
         ? num(Math.round(seo.grade) / 10, 1)
         : "—";
     const tileColor = gradeColor(hasScore ? seo.powerScore : seo.grade);
+    // Both counts when they differ: under the goals, that of the expected goals alone would read as theirs.
+    const xgMatches =
+      seo.xgMatches < seo.matches
+        ? ` (${cardFormat(copy.matchesShort, { count: seo.xgMatches })})`
+        : "";
     const gradeSub =
       hasScore && seo.powerRank != null
         ? `#${num(seo.powerRank)}`
@@ -282,7 +287,7 @@ export function ogCard(kind, entityReady, images = {}, lang = "fr") {
             value={seo.goals != null ? num(seo.goals, 0) : "—"}
             sub={
               seo.xg != null
-                ? `${num(seo.xg, 1)} xG · ${cardFormat(copy.matchesShort, { count: seo.matches ?? 0 })}`
+                ? `${num(seo.xg, 1)} xG${xgMatches} · ${cardFormat(copy.matchesShort, { count: seo.matches ?? 0 })}`
                 : seo.matches != null
                   ? cardFormat(copy.matchesLong, { count: seo.matches })
                   : copy.season

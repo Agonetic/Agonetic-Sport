@@ -12,6 +12,7 @@ import * as format from "../dashboard/frontend/src/services/format.js";
 import * as curveBadges from "../dashboard/frontend/src/services/curve-badges.js";
 import * as reports from "../dashboard/frontend/src/services/reports.js";
 import * as grades from "../dashboard/frontend/src/services/grades.js";
+import * as matchData from "../dashboard/frontend/src/services/match-data.js";
 import * as cardsServer from "../dashboard/frontend/src/i18n/cards-server.js";
 import * as countries from "../dashboard/frontend/src/i18n/countries.js";
 import * as address from "../dashboard/frontend/src/server/share-image-address.js";
@@ -34,6 +35,7 @@ const shared = {
   "../services/curve-badges.js": curveBadges,
   "../services/reports.js": reports,
   "../services/grades.js": grades,
+  "../services/match-data.js": matchData,
   "../i18n/cards-server.js": cardsServer,
   "../i18n/countries.js": countries,
 };

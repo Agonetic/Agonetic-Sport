@@ -413,11 +413,14 @@ export function ProfileRadar({ reference, candidate }) {
       cy + Math.sin(angle) * R * (v / 100),
     ];
   };
+  // An axis nobody knows has no point: at the centre it would read as the worst (docs/FAILURE_MODES_MISSING_DATA.md, D30).
   const polygon = (axes) =>
-    AXES.map(([key], i) =>
-      at(i, axes?.[key] ?? 0)
-        .map((x) => x.toFixed(1))
-        .join(","),
+    AXES.flatMap(([key], i) =>
+      axes?.[key] == null
+        ? []
+        : at(i, axes[key])
+            .map((x) => x.toFixed(1))
+            .join(","),
     ).join(" ");
   const value = (axes, key) => (axes?.[key] == null ? "—" : axes[key]);
   const players = [
@@ -463,7 +466,8 @@ export function ProfileRadar({ reference, candidate }) {
           hidden[who]
             ? null
             : AXES.map(([key], i) => {
-                const [x, y] = at(i, player.axes?.[key] ?? 0);
+                if (player.axes?.[key] == null) return null;
+                const [x, y] = at(i, player.axes[key]);
                 return (
                   <circle
                     key={`${who}${key}`}

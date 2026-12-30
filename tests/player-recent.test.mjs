@@ -44,6 +44,15 @@ test("R37 goalkeeper (Safonov): five matches, the match itself left out, his fou
   assert.deepEqual(tiles(form), { "Arrêts": "15", "Buts encaissés": "3", "Buts évités": "+1,1", "Sans encaisser": "3 / 5" });
 });
 
+// docs/FAILURE_MODES_MISSING_DATA.md, D31.
+test("a goalkeeper's clean sheets are counted over the matches that say how many he conceded", () => {
+  const read = body("p_2Hn7OB"), unknown = new Set(["2026-11-21", "2026-11-07", "2026-10-26"]);
+  const cut = { ...read, appearances: read.appearances.map((a) => (unknown.has(a.date) ? { ...a, saves: null, goalsConceded: null, goalsPrevented: null } : a)) };
+  const form = recentForm(cut, { playerId: "p_2Hn7OB", matchId: MATCH, positionId: 11 });
+  assert.equal(form.matches.length, 5);
+  assert.match(tiles(form)["Sans encaisser"], /^\d \/ 2$/);
+});
+
 test("R37 defender (Zabarnyi): duels, tackles and interceptions, clearances, passes", () => {
   const form = recentForm(body("p_3jDkWb"), { playerId: "p_3jDkWb", matchId: MATCH, positionId: 34 });
   assert.equal(form.line, "D");

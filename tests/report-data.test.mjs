@@ -24,10 +24,11 @@ const technicalView = async (report, lang) => {
     "next/navigation": { useSearchParams: () => new URLSearchParams("id=" + report.id) },
     "../components/BackLink.jsx": () => null,
     "../components/Layout.jsx": ({ children }) => children,
-    "../components/UI.jsx": { Card: ({ children }) => children, Grade: () => null, Segments: () => null, Skeleton: () => null },
+    "../components/UI.jsx": { Card: ({ children }) => children, Empty: ({ children }) => children, Grade: () => null, Segments: () => null, Skeleton: () => null },
     "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "/" }) },
     "../services/format.js": await src("services/format.js"),
     "../services/grades.js": await src("services/grades.js"),
+    "../services/match-data.js": await src("services/match-data.js"),
     "../services/reports.js": await src("services/reports.js"),
     "../services/resources.js": { useResource: () => ({ value: report }) },
     "../i18n/I18nProvider.jsx": { useI18n: () => ({ lang, locale: lang, t: (key, vars) => translate(messages, key, vars, lang), td: (key, vars) => translateDetail(details, key, vars) }) },
@@ -66,6 +67,58 @@ test("a player's season: totals, per 90, the season grade of 20 minutes or more,
   assert.deepEqual(r.appearances.map((a) => [a.opponent, a.home, a.score, a.result]), [["Espanyol", true, "2-1", "V"], ["Sevilla", false, "0-0", "N"], ["Getafe", true, "1-2", "D"]]);
   assert.deepEqual(r.best.map((a) => a.matchId), ["m1", "m2"]);
   assert.match(localizeReportThread(r, french), /^Kylian \(Real Madrid\) en 5 images\. 2 buts et 1 passe décisive en 3 matchs cette saison\.\napp\.agonetic\.com$/);
+});
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D26: a match the source did not follow keeps his minutes, his goals and his assists.
+test("a match nobody followed is not zero shots in a player's report, nor in his rates", async () => {
+  const minutes = [90, 90], known = { xg: 0.4, xa: 0, shots: 3, shotsOnTarget: 1, chancesCreated: 0, passesAccurate: 20, duelsWon: 4, touches: 50 };
+  const season = (...figures) => buildPlayerReport({ id: "p_aaaaa1", season: "2026/2027", power: null, profile: { data: { name: "Ein Spieler" } }, values: null,
+    read: { data: { matches: figures.map((_, i) => ({ id: `m${i}`, date: `2026-10-0${i + 1}`, home: side("t1", "Saarbrücken", 1, null), away: side("t2", "Verl", 0, null) })),
+      appearances: figures.map((more, i) => ({ playerId: "p_aaaaa1", matchId: `m${i}`, teamId: "t1", team: "Saarbrücken", league: "3. Liga", minutes: minutes[i], grade: null, goals: 1, assists: 0, ...more })) } } }, today);
+  const unknown = Object.fromEntries(Object.keys(known).map((key) => [key, null]));
+  const half = season(known, unknown);
+  // His goals over all his minutes, his shots over those that were followed.
+  assert.deepEqual([half.seasonStats.minutes, half.seasonStats.totals.goals, half.seasonStats.per90.goals], [180, 2, 1]);
+  assert.deepEqual([half.seasonStats.totals.shots, half.seasonStats.per90.shots, half.seasonStats.per90.xg, half.seasonStats.per90.chancesCreated], [3, 3, 0.4, 0]);
+  assert.deepEqual(half.appearances.map((a) => [a.goals, a.shots, a.shotsOnTarget, a.chancesCreated]), [[1, 3, 1, 0], [1, null, null, null]]);
+  // The API writes the zeros of a league that has the measure: what it leaves empty beside his touches, the league never gives.
+  const never = { ...known, xa: null, shotsOnTarget: null }, league = season(never, never);
+  assert.deepEqual([league.seasonStats.totals.xa, league.seasonStats.per90.xa, league.seasonStats.totals.shotsOnTarget, league.appearances[0].shotsOnTarget], [null, null, null, null]);
+  assert.deepEqual(written(league, 2, "fr").filter((text) => /^—|\(/.test(text)), ["—", "— / 90 min", "Tirs (cadrés)", "6 (—)", "—"]); // the last: no Agonetic score here
+  const cells = [...(await technicalView(half, "fr")).matchAll(/<tr>(.*?)<\/tr>/g)].map((row) => [...row[1].matchAll(/<td>(.*?)<\/td>/g)].map((cell) => cell[1]));
+  assert.deepEqual(cells.filter((row) => row.length === 15).map((row) => row.slice(6, 13)), [["1", "0", "—", "—", "—", "—", "—"], ["1", "0", "0,40", "0,00", "3", "1", "0"]]);
+  // How many matches a figure covers is said beside it when some have none, never beside his goals.
+  assert.deepEqual(written(half, 2, "fr").filter((text) => /90 min/.test(text)), ["1,00 / 90 min", "0,00 / 90 min", "0,40 / 90 min (1 m.)", "0,00 / 90 min (1 m.)", "3,0 / 90 min (1 m.)"]);
+  const lines = Object.fromEntries(cells.filter((row) => row.length === 3).map(([label, total]) => [label, total]));
+  assert.deepEqual([lines.Buts, lines[Object.keys(lines).find((label) => /xG/.test(label))], lines.Tirs, lines["Passes réussies"]], ["2", "0,40 · 1 match", "3 · 1 match", "20 · 1 match"]);
+  const whole = season(known, known);
+  assert.doesNotMatch(written(whole, 2, "fr").join(" ") + (await technicalView(whole, "fr")), /\(\d+ m\.\)|· \d+ match/);
+  // Nothing followed at all: no figure, on the page as on the image.
+  const none = season(unknown, unknown);
+  assert.deepEqual([none.seasonStats.totals.shots, none.seasonStats.per90.shots, none.seasonStats.totals.xg, none.seasonStats.totals.goals], [null, null, null, 2]);
+  assert.deepEqual(written(none, 2, "fr").filter((text) => /^0/.test(text)), ["0", "0,00 / 90 min"]); // his assists
+});
+
+test("a club's report says how many matches its expected goals cover when some have none", async () => {
+  const season = (...xgs) => buildClubReport({ id: "t1", season: "2026/2027", clubs: null, projection: null,
+    read: { data: { teams: [{ id: "t1", name: "Saarbrücken", country: "GER" }], competitions: [], fixtures: [],
+      matches: xgs.map((xg, i) => ({ id: `m${i}`, status: "finished", date: `2026-10-0${i + 1}`, home: side("t1", "Saarbrücken", 2, xg && xg[0]), away: side("t2", "Verl", 1, xg && xg[1]) })),
+      appearances: xgs.map((xg) => ({ playerId: "p1", teamId: "t1", name: "Ein Spieler", minutes: 90, goals: 1, assists: 0, xg: xg && 0.5, xa: null, touches: xg && 40 })) } } }, today);
+  const said = async (report) => {
+    const line = (await technicalView(report, "fr")).match(/<td>(xG[^<]*)<\/td><td>(.*?)<\/td>/).slice(1);
+    const first = written(report, 1, "fr"), label = first.findIndex((text) => text.startsWith("xG"));
+    return [first[label], first[label - 1], written(report, 3, "fr").find((text) => text.startsWith("Saison : ")), ...line];
+  };
+  assert.deepEqual(await said(season([1.5, 0.5], [2, 1])), ["xG", "4-2", "Saison : 3,5 xG / 1,5 xG · 4 / 2", "xG", "3,5 pour, 1,5 contre"]);
+  // The goals beside them are those of the same matches.
+  assert.deepEqual(await said(season([1.5, 0.5], null, null)), ["xG · 1 m.", "2-1", "Saison : 1,5 xG / 0,5 xG · 2 / 1 · 1 m.", "xG · 1 match", "1,5 pour, 0,5 contre"]);
+  assert.deepEqual(await said(season(null, null)), ["xG", "—", undefined, "xG", "— pour, — contre"]);
+  // Its image of expected goals gives « — » to a match that has none, and says so when none of the last ten has.
+  const drawn = (report) => written(report, 3, "fr").filter((text) => /Verl| – |^—$|indisponibles|^xG (pour|contre)$/.test(text));
+  assert.deepEqual(drawn(season([1.5, 0.5], null, [2, 0])), ["Verl", "1,5 – 0,5", "Verl", "—", "Verl", "2,0 – 0,0", "xG pour", "xG contre"]);
+  assert.deepEqual(drawn(season(null, null)), ["Statistiques indisponibles."]);
+  // His expected goals too: none in the matches that have them, no figure when no match has.
+  assert.deepEqual([season([1.5, 0.5], null), season(null)].map((r) => [r.players[0].xg, r.players[0].xa]), [[0.5, null], [null, null]]);
 });
 
 // The report's value curve names the clubs he joined as the player page does (same rules:
@@ -301,4 +354,17 @@ test("a value is written one way: on the player's page, his report's table and i
       assert.ok(written(report(value), 5, lang).includes(page[i]), `${lang}: ${page[i]} | ${written(report(value), 5, lang).join(" | ")}`);
     }
   }
+});
+
+test("a match's report says that its statistics are unavailable when only its cards are left", async () => {
+  const report = (...items) => buildMatchReport({ id: "m_aaaaa1",
+    match: { data: { date: "2026-11-07", home_team: { id: "t1", name: "Un" }, away_team: { id: "t2", name: "Deux" }, score_home: 2, score_away: 1 } },
+    stats: { data: { periods: [{ period: "All", groups: [{ items: items.map(([key, home, away]) => ({ key, home, away })) }] }] } } }, today);
+  const image = (...items) => written(report(...items), 2, "fr");
+  const cards = [["yellow_cards", "3", "1"], ["red_cards", "0", "1"]];
+  assert.deepEqual(image(...cards).filter((text) => /indisponibles|Cartons/.test(text)), ["Statistiques indisponibles."]);
+  assert.deepEqual(image(["fouls", "9", "0"], ...cards).filter((text) => /indisponibles|Cartons/.test(text)), ["Cartons jaunes", "Cartons rouges"]);
+  const page = async (...items) => (await technicalView(report(...items), "fr")).split(/<[^>]*>/).filter((text) => /indisponibles|^Cartons/.test(text));
+  assert.deepEqual(await page(...cards), ["Statistiques d’équipe indisponibles.", "Cartons jaunes", "Cartons rouges"]);
+  assert.deepEqual(await page(["fouls", "9", "0"], ...cards), ["Cartons jaunes", "Cartons rouges"]);
 });

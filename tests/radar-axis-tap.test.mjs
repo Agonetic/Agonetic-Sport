@@ -80,3 +80,18 @@ for (const [name, [file, [first, second], element]] of Object.entries(RADARS))
     send(first, [focus(true)]);
     assert.deepEqual(open(), [first], "the keyboard only has to reach it");
   });
+
+// docs/FAILURE_MODES_MISSING_DATA.md, D30: at the centre, an unknown axis would read as the worst.
+test("an axis nobody knows has no point on a radar, a last place has one at the centre", async () => {
+  const points = async (file, element, series) => {
+    const module = await compile(file, new Proxy({ react: React, ...services }, { has: (own, name) => name in own || !name.startsWith("../i18n/"), get: (own, name) => own[name] ?? nothing }));
+    const html = renderToStaticMarkup(h(() => element(module)));
+    return [...html.matchAll(/<polygon[^>]*points="([^"]*)"/g)].slice(4).map((m) => m[1].split(" ").filter(Boolean).length).concat(html.split("<circle").length - 1).slice(0, series + 1);
+  };
+  const centiles = [{ goals: 80, assists: 60, xg: 0 }, { goals: 40, assists: 90, xg: null }];
+  assert.deepEqual(await points("components/PlayerComparison.jsx", ({ ComparisonRadar }) =>
+    h(ComparisonRadar, { keys: ["goals", "assists", "xg"], samples: [{ name: "A" }, { name: "B" }], centiles, active: null, onActive() {} }), 2), [3, 2, 0]);
+  const axes = { construction: 50, creation: 0, percussion: 20, defense: 30, finishing: 60 };
+  assert.deepEqual(await points("components/PlayerReplacements.jsx", ({ ProfileRadar }) =>
+    h(ProfileRadar, { reference: { name: "A", axes }, candidate: { name: "B", axes: { creation: 12, finishing: 34 } } }), 2), [5, 2, 7]);
+});

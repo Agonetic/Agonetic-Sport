@@ -97,10 +97,11 @@ export function scoutingGames(matches, rows, playerId) {
       if (!told) for (const shot of shots) shot.lead = null;
       // A player with zero attempts and a player without a shot feed are different cases.
       const attempts = shots.filter((shot) => shot.mine).length;
+      // Nobody counted his own shots: a list whose goals do not make the final score stopped on the way.
       const measured =
         match.coverage?.shots !== false &&
         (shots.length > 0 || row.shots === 0) &&
-        (!Number.isInteger(row.shots) || attempts === row.shots);
+        (Number.isInteger(row.shots) ? attempts === row.shots : told);
       return { id: match.id, match, row, own, opponent, shots, measured };
     });
 }

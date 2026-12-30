@@ -426,12 +426,15 @@ export function ComparisonRadar({
     const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
     return [cx + Math.cos(a) * R * (v / 100), cy + Math.sin(a) * R * (v / 100)];
   };
+  // An axis nobody knows has no point: at the centre it would read as the worst (docs/FAILURE_MODES_MISSING_DATA.md, D30).
   const polygon = (values) =>
     values
-      .map((v, i) =>
-        at(i, v ?? 0)
-          .map((x) => x.toFixed(1))
-          .join(","),
+      .flatMap((v, i) =>
+        v == null
+          ? []
+          : at(i, v)
+              .map((x) => x.toFixed(1))
+              .join(","),
       )
       .join(" ");
   const ring = (k) => polygon(keys.map(() => k));

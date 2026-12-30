@@ -11,6 +11,7 @@ const HOME_AWAY = new Set([
 ]);
 const FOUR_LEGS = new Set(["l_1eJSA7", "l_2tFk9k", "l_4auCPk", "l_v0000324"]);
 const FIRST_LEAGUE = "l_1BFfna", MLS = "l_0eg6C9", USL = "l_3yVUAO";
+const ARMENIA = "l_v0000260", SEGUNDA = "l_3kyHLd";
 
 // Turkish federation's sanctions. These facts belong only to the edition in which they were published.
 // https://www.tff.org/default.aspx?pageID=1731 and https://www.tff.org/default.aspx?pageID=1772
@@ -71,22 +72,61 @@ function conferenceOrder(rows, games) {
   return order;
 }
 
+// FFA professional regulations, art. 15.02 (2022/23) and 13.02 (from 2023/24).
+// RFEF, Segunda División, art. 17. Goals scored in the mini-league are not
+// a Spanish criterion. For two clubs compare the aggregate score directly.
+// https://rfef.es/sites/default/files/2026-06/1._CNL_Primera_y_Segunda_Division.pdf#page=10
+function directOrder(league, year, rows, matches) {
+  const direct = new Map();
+  for (const points of new Set(rows.map((r) => r.points))) {
+    const peers = new Map(rows.filter((r) => r.points === points).map((r) => [r.id, r]));
+    if (peers.size < 2) continue;
+    const games = matches.filter((m) => peers.has(m.home.id) && peers.has(m.away.id));
+    for (const row of ranked(games, peers)) direct.set(row.id, { ...row, size: peers.size });
+  }
+  const tie = (a, b) => {
+    const x = direct.get(a.id), y = direct.get(b.id);
+    if (league === SEGUNDA) return (x.size > 2 ? y.points - x.points : 0) || y.difference - x.difference ||
+      b.difference - a.difference || b.goalsFor - a.goalsFor;
+    return y.points - x.points || y.difference - x.difference || y.goalsFor - x.goalsFor ||
+      b.wins - a.wins || (year >= 2023 ? b.goalsFor - a.goalsFor : 0) || b.difference - a.difference;
+  };
+  // Discipline and lots cannot be reconstructed from scores. Preserve the stored order there.
+  return positions([...rows].sort((a, b) => b.points - a.points || tie(a, b) || a.position - b.position));
+}
+
+// Promotion semifinals can be labelled "1/2" with no playoff flag, or numbered
+// after the regular rounds. An odd-sized field needs a bye each matchday.
+function segundaRound(round, clubs) {
+  const label = String(round ?? "").trim();
+  if (/^\d+$/.test(label)) return Number(label) <= 2 * (clubs - 1 + clubs % 2);
+  return !/^(?:1\s*\/\s*\d+|(?:semi[ -]?)?final|play[ -]?off)/i.test(label);
+}
+
 /** Keep the original data and signal an incomplete edition when an exact regular
  * calendar cannot be reconciled, even if every team happens to have the same count. */
 export async function historicalTable(league, season, table, fixtures) {
   const { rows } = table;
-  const meetings = HOME_AWAY.has(league) ? 2 : FOUR_LEGS.has(league) ? 4 : null;
+  const year = Number(String(season).slice(0, 4));
+  // FFA art. 12.01 changed from four meetings to three in 2024/25.
+  const meetings = league === ARMENIA ? (year >= 2024 ? 3 : 4) : HOME_AWAY.has(league) ? 2 : FOUR_LEGS.has(league) ? 4 : null;
   if (!meetings && league !== USL && league !== MLS) return table;
   const incomplete = { ...table, incomplete: true };
   if (!rows.length || !rows[0].played || rows.some((r) => r.played !== rows[0].played)) return incomplete;
   if (league === MLS) return { ...table, rows: positions([...rows].sort((a, b) => b.points - a.points || byWins(a, b))) };
   if (meetings && rows[0].played !== meetings * (rows.length - 1)) return incomplete;
-  const games = (await fixtures()).filter((m) => settled(m) && !m.playoff)
+  const strict = league === ARMENIA || league === SEGUNDA;
+  const calendar = (await fixtures()).filter((m) => !m.playoff && (league !== SEGUNDA || segundaRound(m.round, rows.length)));
+  if (strict && calendar.some((m) => m.status !== "canceled" && !settled(m))) return incomplete;
+  const games = calendar.filter(settled)
     .sort((a, b) => a.day.localeCompare(b.day) || String(a.id).localeCompare(String(b.id)));
   const phase = meetings ? roundRobin(games, meetings, rows.length) : games.slice(0, rows[0].played * rows.length / 2);
-  if (!phase) return incomplete;
+  if (!phase || (strict && phase.length !== games.length)) return incomplete;
   const clubs = clubsOf(phase);
-  if (!same(rows, ranked(phase, clubs), [...playedFields, "goalsFor", "goalsAgainst"])) return incomplete;
+  const fields = [...playedFields, "goalsFor", "goalsAgainst"];
+  if (strict) fields.push("points", "difference");
+  if (!same(rows, ranked(phase, clubs), fields)) return incomplete;
+  if (strict) return { ...table, rows: directOrder(league, year, rows, phase) };
   if (league === USL) {
     const ordered = conferenceOrder(rows, phase);
     return ordered ? { ...table, rows: positions(ordered) } : incomplete;

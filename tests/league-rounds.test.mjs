@@ -67,3 +67,29 @@ test("a round that could not be read says so in both cards, and is asked again",
   assert.match(early[0], /Pas encore assez de matchs/);
   assert.doesNotMatch(early.join(), /again/);
 });
+
+test("a league's « Joueurs » tab says when a round has no team, in the overview's words, beside its ranking", async () => {
+  const { React, compile, renderToStaticMarkup, src } = await import("./support/render-component.mjs");
+  const tab = async (body, { leagueLayout = true } = {}) => {
+    const { default: LeagueRace } = await compile("components/LeagueRace.jsx", {
+      "../services/league-rounds.js": { ...(await src("services/league-rounds.js")), useLeagueRounds: () => ({ loading: false, value: { latest: "r8", rounds: [{ key: "r8", label: "8", status: "closed" }] } }), useLeagueRace: () => ({ loading: false, value: body }) },
+      "../services/format.js": { number: String }, "../hooks/FootballContext.jsx": { useFootballData: () => ({ href: () => "#" }) }, "next/link": ({ children }) => children,
+      "./HomeCommon.jsx": { clubLabel: String }, "./UI.jsx": { Empty: ({ children }) => children, Grade: () => null, Media: () => null, Pager: () => null },
+      "./LeagueRoundCards.jsx": { RoundSelect: () => null, RoundPitch: ({ team, roundName }) => `[${roundName}, ${team.formation}]` },
+    });
+    return renderToStaticMarkup(React.createElement(LeagueRace, { competition: "l_1", season: "2026/2027", leagueLayout }));
+  };
+  const text = (html) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  const round = { label: "8" }, race = [{ playerId: "p_1", rank: 1, name: "A", team: "T", matches: 7, minutes: 630, grade: 60 }];
+  const none = /Équipe de la journée Journée 8 Pas assez de matchs notés dans cette journée pour composer une équipe\.$/;
+  const without = await tab({ round, race, raceTotal: 1, team: null });
+  assert.match(text(without), none);
+  // The same two columns as with a team, the ranking first.
+  const withTeam = await tab({ round, race, raceTotal: 1, team: { formation: "4-3-3", players: [] } });
+  assert.match(text(withTeam), /Équipe de la journée Journée 8 · 4-3-3 \[Journée 8, 4-3-3\]$/);
+  const frame = (html) => [...html.matchAll(/class="(ls-[a-z]+|league-race-view)"/g)].map(([, name]) => name);
+  assert.deepEqual(frame(without), frame(withTeam));
+  // A league nobody is graded in keeps its one sentence, and the other layout has the card of LeagueRoundCards below.
+  assert.doesNotMatch(await tab({ round, race: [], raceTotal: 0, team: null }), /Équipe de la journée/);
+  assert.doesNotMatch(await tab({ round, race, raceTotal: 1, team: null }, { leagueLayout: false }), /Équipe de la journée/);
+});

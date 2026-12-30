@@ -71,6 +71,25 @@ export function playerAverage(profile, basis) {
   };
 }
 
+const PERCENTAGES = {
+  passAccuracy: ["passesAccurate", "passesAttempted"],
+  duelRate: ["duelsWon", "duelsLost"],
+};
+
+/**
+ * Whether a player reaches a minimum of minutes, in a list ordered by `sort` (the API's rule, measuredFigures in players.mjs): half
+ * of it is asked of the minutes that gave a rate too, for a percentage those of its two numbers. Totals, goals and assists keep
+ * every minute played. A player it was never measured for stays, after the others.
+ */
+export function playedEnough(profile, minimum, sort, basis) {
+  const key = sort?.key === "finishingDelta" ? "finishing" : sort?.key;
+  const total = basis === "total" || key === "goals" || key === "assists";
+  const figures = PERCENTAGES[key] || (total ? [] : [key]);
+  const { minutes, stats } = profile;
+  const measured = Math.min(...figures.map((f) => stats[f]?.minutes || 0));
+  return Math.min(minutes, 2 * measured || minutes) >= minimum;
+}
+
 export function searchPlayerAverages(rows, query) {
   const needle = normalizeText(query).trim();
   return needle

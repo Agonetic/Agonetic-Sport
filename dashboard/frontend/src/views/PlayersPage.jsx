@@ -48,6 +48,7 @@ import {
   rankSeasonPlayers,
 } from "../services/player-leaderboard.js";
 import {
+  playedEnough,
   playerAverage,
   playerDirectoryScope,
   searchPlayerAverages,
@@ -507,9 +508,11 @@ export default function PlayersPage({ Profile = DeferredProfile, Transfer }) {
   const visibleDirectory = useMemo(
     () =>
       minimum && (!f.compactMode || activeFantasyFilter)
-        ? directoryRows.filter((row) => row.profile.minutes >= minimum)
+        ? directoryRows.filter((row) =>
+            playedEnough(row.profile, minimum, sort, mode),
+          )
         : directoryRows,
-    [minimum, f.compactMode, activeFantasyFilter, directoryRows],
+    [minimum, f.compactMode, activeFantasyFilter, directoryRows, sort, mode],
   );
   const playerRows = useMemo(() => {
     if (!id) return [];

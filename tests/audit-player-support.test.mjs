@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { aggregateSeasonPlayers, seasonMetric } from "../dashboard/frontend/src/services/season-player.js";
-import { playerAverage } from "../dashboard/frontend/src/services/player-directory.js";
+import { playedEnough, playerAverage } from "../dashboard/frontend/src/services/player-directory.js";
 import { rankSeasonPlayers } from "../dashboard/frontend/src/services/player-leaderboard.js";
 import { performanceProfileFromCounts } from "../dashboard/shared/player-profile.js";
 import { performanceProfile } from "../dashboard/frontend/src/services/player-profile.js";
@@ -73,6 +73,43 @@ test("goals beside a total of 0 xG are not finishing: such a player is not in th
     { name: "Y", playerId: "pY", goals: 9, xg: 4.1 },
   ];
   assert.deepEqual(rankSeasonPlayers(totals, "clinical").map((r) => r.playerId), ["pY"]);
+});
+
+// docs/audits/2026-12-30/FAILURE_MODES_MEASURED_MINUTES.md: the API's rule, for the one list the page cuts itself (a fantasy squad).
+test("a minimum of minutes is asked of the minutes behind the figure a list is ordered by", () => {
+  const nothing = { goals: undefined, xg: undefined };
+  const p = profiles([
+    // Two matches of 90 minutes without a statistic, then one minute with six touches: 540 per 90 minutes.
+    ...repeat(2, () => appearance("one", undefined, undefined)),
+    appearance("one", 1, 0.5, { minutes: 1, touches: 6, passesAccurate: 2, passesAttempted: 2 }),
+    ...repeat(2, () => appearance("all", 1, 0.5, { touches: 40, passesAccurate: 30, passesAttempted: 40 })),
+    // His passes of one match, without those that arrived: no percentage.
+    appearance("none", undefined, undefined, { ...nothing, passesAttempted: 40 }),
+    appearance("none", undefined, undefined, nothing),
+    // Followed for all of his 135 minutes, the last 45 of them without a pass or a duel.
+    appearance("quiet", 1, 0.5, { touches: 20, passesAccurate: 5, passesAttempted: 10, duelsWon: 1, duelsLost: 1 }),
+    appearance("quiet", 0, 0, { minutes: 45, touches: 1, passesAccurate: 0, passesAttempted: 0, duelsWon: 0, duelsLost: 0 }),
+    appearance("short", 1, 0.5, { touches: 40 }),
+    // 150 minutes, 60 of them measured.
+    appearance("half", 1, 0.5, { minutes: 60, touches: 30, passesAccurate: 20, passesAttempted: 30 }),
+    appearance("half", undefined, undefined),
+  ]);
+  const kept = (key, basis, minimum = 130) => Object.values(p).filter((profile) => playedEnough(profile, minimum, { key }, basis)).map(({ id }) => id).sort();
+  for (const basis of ["perMatch", "per90"])
+    for (const key of ["touches", "xg", "finishingDelta", "passAccuracy"]) assert.deepEqual(kept(key, basis), ["all", "none", "quiet"], `${key} ${basis}`);
+  // A percentage is a rate on every basis, over the minutes of its two numbers; a total, goals, assists and the other orders keep every minute.
+  assert.deepEqual(kept("passAccuracy", "total"), ["all", "none", "quiet"]);
+  assert.equal(p.quiet.ratios.passAccuracy.minutes, 90);
+  for (const [key, basis] of [["touches", "total"], ["finishingDelta", "total"], ["goals", "per90"], ["assists", "perMatch"], ["score", "per90"], ["name", "per90"], ["minutes", "per90"], ["grade", "per90"]])
+    assert.deepEqual(kept(key, basis), ["all", "half", "none", "one", "quiet"], `${key} ${basis}`);
+  assert.deepEqual(kept("touches", "per90", 0), ["all", "half", "none", "one", "quiet", "short"]);
+  // Half of the minimum is enough for the measured minutes, and all of it is asked of the minutes played.
+  for (const key of ["touches", "xg", "finishingDelta", "passAccuracy"]) {
+    assert.deepEqual(kept(key, "per90", 120), ["all", "half", "none", "quiet"], `${key} 120`);
+    assert.deepEqual(kept(key, "per90", 121), ["all", "none", "quiet"], `${key} 121`);
+    assert.deepEqual(kept(key, "per90", 136), ["all", "none"], `${key} 136`);
+  }
+  assert.equal(playedEnough({ minutes: 0, stats: {} }, 1, { key: "touches" }, "per90"), false);
 });
 
 test("the home's season totals, already strict, still rank (BC)", () => {

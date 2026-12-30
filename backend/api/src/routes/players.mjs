@@ -229,25 +229,31 @@ const countProjectionFor = (keys, decimal = false) =>
     .join(",\n");
 const ratioDefinitions = {
   passAccuracy: {
+    parts: ["passesAccurate", "passesAttempted"],
     numerator: "p.passes_accurate",
     denominator: "p.passes_attempted",
+    known: `${finiteSql("p.passes_accurate")} AND ${finiteSql("p.passes_attempted")}`,
     valid: `${finiteSql("p.passes_accurate")} AND ${finiteSql("p.passes_attempted")} AND p.passes_attempted>0`,
   },
   duelRate: {
+    parts: ["duelsWon", "duelsLost"],
     numerator: "p.duels_won",
     denominator: "(p.duels_won+p.duels_lost)",
+    known: `${finiteSql("p.duels_won")} AND ${finiteSql("p.duels_lost")}`,
     valid: `${finiteSql("p.duels_won")} AND ${finiteSql("p.duels_lost")} AND p.duels_won+p.duels_lost>0`,
   },
 };
-const ratioProjectionFor = (keys) =>
+// `counted`: the matches its count and its minutes are of. A profile shows those with an attempt ("valid"). A selection's sums, which
+// a minimum of play reads and nothing shows, count every match that gives both numbers ("known"; measuredFigures).
+const ratioProjectionFor = (keys, counted = "valid") =>
   keys
     .flatMap((key) => {
       const ratio = ratioDefinitions[key];
       return [
         `sum(${ratio.numerator}) FILTER(WHERE ${ratio.valid}) AS "${key}_numerator"`,
         `sum(${ratio.denominator}) FILTER(WHERE ${ratio.valid}) AS "${key}_denominator"`,
-        `count(*) FILTER(WHERE ${ratio.valid})::int AS "${key}_count"`,
-        `sum(p.minutes) FILTER(WHERE ${ratio.valid}) AS "${key}_minutes"`,
+        `count(*) FILTER(WHERE ${ratio[counted]})::int AS "${key}_count"`,
+        `sum(p.minutes) FILTER(WHERE ${ratio[counted]}) AS "${key}_minutes"`,
       ];
     })
     .join(",\n");
@@ -341,6 +347,28 @@ export function appearanceWhere(filters, params, values, editions, alias = "a") 
 }
 
 /**
+ * The figures whose own minutes a minimum of play is asked of (docs/audits/2026-12-30/FAILURE_MODES_MEASURED_MINUTES.md): those behind the
+ * rates the list is ordered or filtered by. A rate divides by the matches that gave it, and a source can have followed one minute of the
+ * 1,470 a player has played: 540 touches per 90 minutes, first of the 11,245 with 900 minutes or more (30 December 2026). Half of a minimum
+ * in total is asked of them (`twice`), as for a signing's chance (signing.py): the source had followed 7 of the 18 matchdays of a league,
+ * where nobody has 900 measured minutes and everybody would leave. An average per match is asked of theirs in full. A percentage and the
+ * season's grade are rates on every basis. A percentage has the minutes of its two numbers: a match without a duel is known too. Totals,
+ * goals and assists keep every minute played. No match is measured on less than a minute: an average of one a match, which the directory
+ * opens on, asks nothing of them.
+ */
+function measuredFigures({ minTotalMinutes, minutes, ranking, sort, basis, conditions, grade }) {
+  if (!minTotalMinutes && minutes <= 1) return [];
+  const order = ranking || sort, gap = ["clinical", "wasteful", "finishingDelta"].includes(order);
+  const read = new Set([gap ? "finishing" : order, ...conditions.map(({ key }) => key), ...(grade === null ? [] : ["grade"])]);
+  return [...read].filter((key) => key === "grade" || Object.hasOwn(ratioDefinitions, key)
+    || (basis !== "total" && !["goals", "assists"].includes(key) && (key === "finishing" || PLAYER_COUNT_METRICS.includes(key))));
+}
+/** A figure's measured minutes, counted twice: half of a minimum in total is enough. */
+const twice = (minutes) => `2*${minutes}`;
+/** The least of what a player has played and of what each figure was measured on (`of`): least() passes over one he has no measure of. */
+const leastPlay = (played, figures, of) => (figures.length ? `least(${[played, ...figures.map(of)].join(",")})` : played);
+
+/**
  * What a players read selects, whichever rows it reads: the metrics that eligibility
  * and ordering need for every player (the others are computed for the page only), the
  * thresholds, the order and the page. Both statements name their per-player sums `a`
@@ -405,10 +433,15 @@ function playerSelection(filters, values, nameSort) {
     ...(finishingRequired ? [...FINISHING.map((key) => `a."${key}"`), `${metricValue("finishingDelta")} AS "finishingDelta"`] : []),
   ].join(",\n");
   const averageMetrics = metricKeys.map((key) => `${metricValue(key)} AS "${key}"`).join(",\n");
-  const thresholds = ["true"];
-  if (filters.minutes) thresholds.push(`${comparisonNumberSql("d.minutes")}>=${comparisonNumberSql(b(filters.minutes))}`);
-  if (filters.minTotalMinutes)
-    thresholds.push(`${comparisonNumberSql("d.total_minutes")}>=${comparisonNumberSql(b(filters.minTotalMinutes))}`);
+  const thresholds = ["true"], measured = measuredFigures(filters);
+  if (filters.minutes) {
+    const average = leastPlay("d.minutes", filters.minutes > 1 ? measured : [], (key) => `d."${key}_minutes"/nullif(d."${key}_count",0)`);
+    thresholds.push(`${comparisonNumberSql(average)}>=${comparisonNumberSql(b(filters.minutes))}`);
+  }
+  if (filters.minTotalMinutes) {
+    const minutes = leastPlay("d.total_minutes", measured, (key) => twice(`d."${key}_minutes"`));
+    thresholds.push(`${comparisonNumberSql(minutes)}>=${comparisonNumberSql(b(filters.minTotalMinutes))}`);
+  }
   const graded = filters.grade !== null ? [`${comparisonNumberSql("d.grade")}>=${comparisonNumberSql(b(filters.grade))}`] : [];
   thresholds.push(...graded);
   if (filters.minScore !== null)
@@ -515,9 +548,10 @@ export function playerReadQuery(filters, params, editions, { includePower = fals
   );
   const decimal = datedTotals(filters);
   const finishing = finishingProjectionFor("p", { decimal });
-  const earlyAggregates = [countProjectionFor(earlyCounts, decimal), ratioProjectionFor(earlyRatios), finishingRequired ? finishing : ""]
+  const earlyAggregates = [countProjectionFor(earlyCounts, decimal), ratioProjectionFor(earlyRatios, "known"), finishingRequired ? finishing : ""]
     .filter(Boolean)
     .join(",\n");
+  const gradePlay = measuredFigures(filters).includes("grade");
   // The Agonetic score of the season, read for ranking, sorting or filtering (smin) by it.
   const scored = filters.ranking === "score" || filters.sort === "score" || filters.minScore !== null;
   const identityColumns = `s.player_id,s.player_name AS name,s.image_url,s.match_id,s.date,s.team,s.team_id,s.league_id,s.league,s.position_number`;
@@ -566,7 +600,7 @@ source AS MATERIALIZED (
  SELECT p.player_id,count(*)::int matches,sum(p.minutes) total_minutes,
  count(*) FILTER(WHERE p.starter IS TRUE)::int starts,count(*) FILTER(WHERE p.starter IS NOT NULL)::int known_starts,
  ${seasonGradeSql(`sum(p.minutes*p.grade_z) FILTER(WHERE ${GRADED("p")})`, `sum(p.minutes) FILTER(WHERE ${GRADED("p")})`)} grade,
- count(*) FILTER(WHERE ${GRADED("p")})::int grade_count,
+ count(*) FILTER(WHERE ${GRADED("p")})::int grade_count,${gradePlay ? `sum(p.minutes) FILTER(WHERE ${GRADED("p")}) grade_minutes,` : ""}
  array_agg(DISTINCT p.team_id) FILTER(WHERE p.team_id IS NOT NULL) internal_team_ids,
  array_agg(DISTINCT p.league_id) FILTER(WHERE p.league_id IS NOT NULL) league_ids${earlyAggregates ? `,\n${earlyAggregates}` : ""}
  FROM played p GROUP BY p.player_id
@@ -577,7 +611,7 @@ source AS MATERIALIZED (
  coalesce(le.names,'{}'::text[]) leagues,coalesce(r.role_code,${positionLineSql("i.position_number")}) role_code,
  coalesce(a.matches,0) matches,CASE WHEN a.matches>0 THEN a.total_minutes/a.matches WHEN u.amount>0 THEN NULL ELSE 0 END minutes,
  coalesce(a.total_minutes,0) total_minutes,coalesce(a.starts,0) starts,coalesce(a.known_starts,0) known_starts,
- coalesce(u.amount,0) unknown_minutes,a.grade,coalesce(a.grade_count,0) grade_count,
+ coalesce(u.amount,0) unknown_minutes,a.grade,coalesce(a.grade_count,0) grade_count,${gradePlay ? "a.grade_minutes," : ""}
  coalesce(a.internal_team_ids,'{}'::int[]) internal_team_ids,coalesce(a.league_ids,'{}'::text[]) league_ids,
  al.search_aliases${scored ? ",coalesce(lv.score,pp.score) vega_score" : ""}${earlyProfile ? `,\n${earlyProfile}` : ""}
  FROM identities i LEFT JOIN aggregates a USING(player_id) LEFT JOIN latest l USING(player_id)
@@ -631,12 +665,12 @@ const listRatios = (keys) =>
   keys.flatMap((key) => {
     const ratio = ratioDefinitions[key],
       on = (text) => text.replaceAll("p.", "f."),
-      valid = `f.minutes>0 AND ${on(ratio.valid)}`;
+      [known, valid] = [ratio.known, ratio.valid].map((condition) => `f.minutes>0 AND ${on(condition)}`);
     return [
       `sum(${on(ratio.numerator)}) FILTER(WHERE ${valid}) ${snake(key)}_numerator`,
       `sum(${on(ratio.denominator)}) FILTER(WHERE ${valid}) ${snake(key)}_denominator`,
-      `count(*) FILTER(WHERE ${valid})::int ${snake(key)}_count`,
-      `sum(f.minutes) FILTER(WHERE ${valid}) ${snake(key)}_minutes`,
+      `count(*) FILTER(WHERE ${known})::int ${snake(key)}_count`,
+      `sum(f.minutes) FILTER(WHERE ${known}) ${snake(key)}_minutes`,
     ];
   });
 // A date or a kick-off that is not known comes last.
@@ -958,6 +992,8 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   const scored = filters.ranking === "score" || filters.sort === "score" || filters.minScore !== null;
   // The season grade is of another table: where nothing compares it, only the page's players have theirs read.
   const lateGrade = !fromAppearances && filters.grade === null && (filters.ranking || filters.sort) !== "grade";
+  // The figures a minimum is asked of too. The thresholds of the appearances read the graded minutes again, after the sums.
+  const measured = measuredFigures(filters), gradePlay = fromAppearances && measured.includes("grade");
   // What the thresholds read beyond the sums; everything else waits for the page.
   const needsRole = filters.positions.length > 0 || filters.groups.length > 0,
     needsText = Boolean(filters.q) && !oneWord && !wordRows;
@@ -1004,19 +1040,33 @@ export function playerRollupQuery(filters, params, editions, { fromAppearances =
   // surviving players whenever minTotalMinutes, minutes, or teamIds narrows the candidate pool.
   // The season's rows count whole minutes and matches: against a whole number, they are compared as they are. A quotient of
   // two of them is never within a rounding of a whole number it does not reach.
+  // A figure's own minutes go in the same comparison as all of his: the planner expects as many players as without them. The season's rows
+  // keep the minutes of a percentage without the matches where he tried nothing: there, the least of its two numbers' is read.
   const earlyHaving = [], whole = (value) => !fromAppearances && Number.isInteger(value);
-  if (filters.minTotalMinutes)
+  const known = (key, of) => {
+    const parts = !fromAppearances && ratioDefinitions[key]?.parts;
+    return `nullif(${parts ? `least(${parts.map((part) => `coalesce(sum(r.${snake(part)}_${of}),0)`).join(",")})` : `sum(r.${snake(key)}_${of})`},0)`;
+  };
+  const play = (key) => known(key, "minutes"), games = (key) => known(key, "count");
+  if (filters.minTotalMinutes) {
+    const minutes = leastPlay("sum(r.total_minutes)", measured, (key) => twice(play(key)));
     earlyHaving.push(
       whole(filters.minTotalMinutes)
-        ? `sum(r.total_minutes)>=${bindValue(values, filters.minTotalMinutes)}::bigint`
-        : `${comparisonNumberSql("sum(r.total_minutes)::float8")}>=${comparisonNumberSql(bindValue(values, filters.minTotalMinutes))}`,
+        ? `${minutes}>=${bindValue(values, filters.minTotalMinutes)}::bigint`
+        : `${comparisonNumberSql(`${minutes}::float8`)}>=${comparisonNumberSql(bindValue(values, filters.minTotalMinutes))}`,
     );
-  if (filters.minutes)
+  }
+  if (filters.minutes) {
+    const figures = filters.minutes > 1 ? measured : [], asked = bindValue(values, filters.minutes);
+    const average = leastPlay("sum(r.total_minutes)::float8/nullif(sum(r.matches)::int,0)", figures, (key) => `${play(key)}::float8/${games(key)}`);
+    // The quotient of two whole numbers, cut to its whole part, reaches a whole number when it does.
+    const wholeAverage = leastPlay("sum(r.total_minutes)/nullif(sum(r.matches),0)", figures, (key) => `${play(key)}/${games(key)}`);
     earlyHaving.push(
-      whole(filters.minutes)
-        ? `sum(r.matches)>0 AND sum(r.total_minutes)>=${bindValue(values, filters.minutes)}::bigint*sum(r.matches)`
-        : `sum(r.matches)::int>0 AND ${comparisonNumberSql("sum(r.total_minutes)::float8/nullif(sum(r.matches)::int,0)")}>=${comparisonNumberSql(bindValue(values, filters.minutes))}`,
+      !whole(filters.minutes)
+        ? `sum(r.matches)::int>0 AND ${comparisonNumberSql(average)}>=${comparisonNumberSql(asked)}`
+        : `sum(r.matches)>0 AND ${figures.length ? `${wholeAverage}>=${asked}::bigint` : `sum(r.total_minutes)>=${asked}::bigint*sum(r.matches)`}`,
     );
+  }
   // Which players a text can match, from their fields one by one (fieldPatterns), every possible fallback identity team
   // included; the original full-document predicate makes the final decision.
   // For a few selected leagues, keep using the edition index first (foundFirst), but for several words (severalWords). A global name
@@ -1391,7 +1441,7 @@ ${keptWord ? "found AS MATERIALIZED (SELECT DISTINCT player_id FROM candidates),
     : searchCtes ? wordRows && !longWord ? " AND r.player_id IN(SELECT player_id FROM candidates)" : " AND r.player_id=ANY(ARRAY(SELECT DISTINCT player_id FROM candidates))" : "";
   const sums = `SELECT r.player_id,sum(r.matches)::int matches,sum(r.total_minutes)::float8 total_minutes,
  sum(r.unknown_matches)::int unknown_minutes,sum(r.starts)::int starts,sum(r.known_starts)::int known_starts${
-   lateGrade ? "" : `,\n ${gradeSums("sum(r.grade_zm)")}`}${earlyAggregates ? `,\n${earlyAggregates}` : ""}`;
+   lateGrade ? "" : `,\n ${gradeSums("sum(r.grade_zm)")}`}${gradePlay ? ",nullif(sum(r.grade_minutes),0)::float8 grade_minutes" : ""}${earlyAggregates ? `,\n${earlyAggregates}` : ""}`;
   // list_players has one row per player already: the same expressions, without their sums.
   const aggregates = worked?.late
     ? [sums, ` FROM list_players r WHERE TRUE${teamFilterWhere}${candidateFilter}${generation}`, ...earlyHaving.map((condition) => ` AND ${condition}`)].join("\n").replaceAll("sum(", "(")
@@ -1414,7 +1464,7 @@ editions AS MATERIALIZED (
 ${detailSql(true)}${roleFallback}averages AS (
  SELECT a.player_id internal_id,${lateNames ? "" : `${playerFields},`}
  a.matches,CASE WHEN a.matches>0 THEN a.total_minutes/a.matches WHEN a.unknown_minutes>0 THEN NULL ELSE 0 END minutes,
- a.total_minutes,a.starts,a.known_starts,a.unknown_minutes${lateGrade ? "" : ",a.grade,a.grade_count"}${scored ? ",coalesce(lv.score,pp.score) vega_score" : ""}${
+ a.total_minutes,a.starts,a.known_starts,a.unknown_minutes${lateGrade ? "" : ",a.grade,a.grade_count"}${gradePlay ? ",a.grade_minutes" : ""}${scored ? ",coalesce(lv.score,pp.score) vega_score" : ""}${
    earlyIdentity && !fromAppearances
      ? ",\n i.player_id i_player_id,i.match_id i_match_id,i.date i_date,i.team_id i_team_id,i.league_id i_league_id,i.league i_league,i.position_number i_position_number"
      : ""
@@ -1573,7 +1623,7 @@ export function playerProfileRecord(parts) {
 // a selection being read during a Deploy.
 // The one exception: figures that a plan opens left the answer anyone reads (coreRecord), so an older copy is no longer right.
 const PROFILE_SHAPE = "profile-4"; // 2: fouls, fouls suffered and balls lost (116); 3: the finishing gap's own support (128); 4: coreRecord
-const DIR_SHAPE = "players-dir-5"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord
+const DIR_SHAPE = "players-dir-6"; // 3: players found by a fuller name than the stored one (258); 4: no clinical finisher without a measured xG; 5: coreRecord; 6: measuredFigures
 const DAY = 86_400_000;
 
 // A daily power run can change grades without changing edition versions or

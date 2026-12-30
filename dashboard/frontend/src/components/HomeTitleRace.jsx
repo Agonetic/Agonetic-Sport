@@ -175,7 +175,7 @@ function RaceChart({ table, focus, onFocus }) {
               key={team.id}
             >
               <i style={{ background: RACE_COLORS[i] }} />
-              {team.name}
+              {clubLabel(team.name)}
               <b>
                 {pts} {t("common.pts")}
                 {pending && (

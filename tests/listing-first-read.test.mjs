@@ -366,6 +366,7 @@ test("OP-6: a new publication keeps the table drawn until its own comes", async 
       "./NationalFlag.jsx": { __esModule: true, default: Nothing },
       "./Hint.jsx": { Term: Nothing },
       "../services/national-flags.js": { nationalFlagCode: Nothing },
+      "../services/club-names.js": { clubLabel: String },
       "../services/league-fates.js": { useLeagueFates: () => ({}) },
       "../services/cup-worker-client.js": { cupWorkerSnapshot: Nothing },
       "../services/cup-catalog.js": { WORLD_CUP_ID: "l_1XLtP0" },

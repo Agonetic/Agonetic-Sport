@@ -379,8 +379,8 @@ const VERSIONED_FAMILIES = {
 const SHEET_FIXTURES = `WITH requested AS MATERIALIZED (
     SELECT id, api.internal_id('match',id) AS match_id FROM unnest($1::text[]) r(id))
   SELECT r.id AS requested, f.match_id, f.season_id, f.id, f.status, f.kickoff_at, f.day,
-    f.home_team_id, f.home_raw_team_id, f.home_name, f.home_image_url,
-    f.away_team_id, f.away_raw_team_id, f.away_name, f.away_image_url, c.lineups, c.events
+    f.home_internal_id, f.home_team_id, f.home_raw_team_id, f.home_name, f.home_image_url,
+    f.away_internal_id, f.away_team_id, f.away_raw_team_id, f.away_name, f.away_image_url, c.lineups, c.events
   FROM requested r
   JOIN LATERAL (SELECT * FROM api.match_detail_fixtures WHERE match_id=r.match_id LIMIT 1) f ON true
   LEFT JOIN LATERAL (SELECT lineups, events FROM api.match_family_coverage

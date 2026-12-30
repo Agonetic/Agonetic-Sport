@@ -330,6 +330,10 @@ export function matchBody(f) {
 export function lineupsBody(f, teams, players) {
   const body = { match_id: f.id, home_team: team(f.home_team_id, f.home_name, f.home_image_url), away_team: team(f.away_team_id, f.away_name, f.away_image_url) };
   for (const l of teams) {
+    // At neutral venues or after a venue switch the two feeds can list the same clubs in opposite orders.
+    const home = l.internal_team_id === f.home_internal_id;
+    const away = l.internal_team_id === f.away_internal_id;
+    if (l.internal_team_id == null || home === away) continue;
     const mine = players.filter((p) => p.internal_team_id === l.internal_team_id).sort((a, b) => (a.lineup_order ?? 1e4) - (b.lineup_order ?? 1e4) || ascii(a.name, b.name));
     const entry = (p) => ({
       name: p.name, pitch_x: p.pitch_x ?? 0, pitch_y: p.pitch_y ?? 0, player_id: p.player_id, is_captain: p.is_captain ?? false,
@@ -341,7 +345,7 @@ export function lineupsBody(f, teams, players) {
     put(side, "formation", l.formation);
     put(side, "lineup_type", l.lineup_type);
     if (l.coach) side.coach = { name: l.coach };
-    body[l.side] = side;
+    body[home ? "home" : "away"] = side;
   }
   return body;
 }

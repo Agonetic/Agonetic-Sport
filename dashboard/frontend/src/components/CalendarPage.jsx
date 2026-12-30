@@ -747,7 +747,7 @@ function DayCard({
                   <Row
                     key={entry.fixture.id}
                     entry={entry}
-                    now={now}
+                    now={entry.fixture.status === "finished" ? null : now}
                     timeZone={timeZone}
                     live={liveScores?.[entry.fixture.id]}
                     selected={entry === open}
@@ -907,11 +907,11 @@ export default function CalendarPage({ saved = false, record = false }) {
   const entries = useMemo(() => {
     if (read && day && coveredDay(day, read) && days)
       return days.get(day) || [];
-    if (dayFilters && dayRead && !dayRead.publicationUnsettled && day) {
+    if (dayRead && !dayRead.publicationUnsettled && day) {
       return byDay(dayRead.matches, { start: day, end: day }).get(day) || [];
     }
     return null;
-  }, [read, day, days, dayFilters, dayRead]);
+  }, [read, day, days, dayRead]);
   // Cover the whole visible week so unselected day live dots receive both clock ticks and live-score status updates (e.g. finished).
   const weekEntries = useMemo(() => {
     if (!days) return entries || [];

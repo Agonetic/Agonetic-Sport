@@ -423,3 +423,39 @@ test("the comparison page packs its own rows without parsing the same large ques
   assert.deepEqual(current.value, expected.data);
   assert.equal(parsed, 0, "reuse the rows held by the page");
 });
+
+test("the full ranking travels in fewer bytes only when the comparison reader supports it", async (t) => {
+  const full = await (await handleReservedAnalysis(new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: percentiles,
+  }), kind)).text();
+  const expected = JSON.parse(full).data;
+  const replies = [];
+  let previousServer = false;
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    const request = new Request(url, options);
+    if (previousServer) request.headers.delete("accept");
+    const response = await handleReservedAnalysis(request, kind);
+    replies.push(await response.clone().text());
+    return response;
+  });
+  const result = await askAnalysis(kind, percentiles);
+  assert.deepEqual(result, expected);
+  assert.deepEqual(result, expected, "reopen all roles without fetching");
+  previousServer = true;
+  assert.deepEqual(await askAnalysis(kind, percentiles), expected);
+  previousServer = false;
+  const native = Uint8Array.fromBase64;
+  try {
+    Uint8Array.fromBase64 = undefined;
+    assert.deepEqual(await askAnalysis(kind, percentiles), expected);
+  } finally {
+    Uint8Array.fromBase64 = native;
+  }
+  assert.equal(calls.mock.callCount(), 3);
+  assert.equal(replies[1], full);
+  assert.equal(replies[2], full);
+  const bytes = (s) => gzipSync(s, { level: 1 }).length;
+  assert.ok(bytes(replies[0]) < bytes(full), "send fewer bytes for the same rankings");
+});

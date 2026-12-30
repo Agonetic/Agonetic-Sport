@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import match_reports
+from . import reviewed_own_goals
 from .catalog import safe_bigint, safe_real, safe_smallint, safe_str
 from .own_goals import Evidence, other_side, own_goals
 from .shot_evidence import (PERIODS, has_review, recheck_taker, reviewed_fixtures, reviewed_goal_keys,
@@ -177,6 +178,17 @@ def settle_match(rows: list[Row], facts: Facts, evidence: Evidence, extra: bool 
     own, proof = own_goals(rows, facts, evidence)
     teams = [other_side(row.team, facts) if i in own else row.team for i, row in enumerate(rows)]
     return Settled(settle([row._replace(team=team) for row, team in zip(rows, teams)], facts, extra), teams, own, proof)
+
+
+def _seat_goals(reviews, mid, rows, facts, evidence, extra):
+    """Keep the other sources' rules separate from a complete, verified list of goals."""
+    if mid not in reviews:
+        return settle_match(rows, facts, evidence, extra)
+    review = reviews[mid]
+    verified = review.place(rows, evidence) if review else None
+    if verified is None:
+        return None
+    return settle_match(verified, facts, Evidence(), extra)._replace(proof="reviewed_own_goal")
 
 
 def _kicks(rows: list[Row]) -> set[int]:
@@ -368,7 +380,7 @@ class KeptHalves:
     Read it before the delete. A match without raw actions keeps nothing: its stored halves are deduced again.
     """
 
-    def __init__(self, conn, pairs, table: str, *, incoming_shots=None):
+    def __init__(self, conn, pairs, table: str, *, incoming_shots=None, incoming_goals=None):
         bare = _without_raw(conn, pairs)
         self.known: dict[tuple, list] = defaultdict(list)
         self.raw_shots: dict[int, RawHalves] = {}
@@ -379,6 +391,8 @@ class KeptHalves:
         self.evidence: dict[int, Evidence] = {}
         self.reports: dict[int, list] = {}
         self.facts = facts_of(conn, {m for _s, m in pairs})
+        self.own_reviews = (reviewed_own_goals.load(conn, self.facts, self.facts, incoming=incoming_goals)
+                            if incoming_goals is not None else {})
         self.attested: set[int] = set()  # matches of the archive that the order of a file says nothing of (settle_shots_by_order)
         for sid, mids in _by_season(pairs).items():
             stored = [m for m in mids if m not in bare]
@@ -439,7 +453,7 @@ class KeptHalves:
         return (self._stored(mid, kind, minute, player) or self._stored(mid, kind, minute)
                 or clock_half(Row(kind, minute, second), self._extra(mid, [Row(kind, minute)])))
 
-    def events(self, mid, rows: list[Row]) -> list[tuple]:
+    def events(self, mid, rows: list[Row]) -> list[tuple] | None:
         """The half, the side credited and whether it is an own goal, for all the events of a match rewritten whole."""
         there = Counter((row.kind, row.minute) for row in rows)
         rows = [row._replace(period=self._stored(mid, row.kind, row.minute, row.player) or (
@@ -452,9 +466,12 @@ class KeptHalves:
         flagged = any(row.own for row in rows)
         rows = _with_report(rows, self.reports.get(mid), facts)
         extra = self._extra(mid, rows)
-        if flagged:  # a file that flags its own goals is believed as it is
+        if flagged and mid not in self.own_reviews:  # a file that flags its own goals is believed as it is
             return [(half, row.team, row.own) for half, row in zip(settle(rows, facts, extra), rows)]
-        halves, teams, own, _proof = settle_match(rows, facts, self.evidence.get(mid, Evidence()), extra)
+        settled = _seat_goals(self.own_reviews, mid, rows, facts, self.evidence.get(mid, Evidence()), extra)
+        if settled is None:
+            return None
+        halves, teams, own, _proof = settled
         return [(half, team, i in own) for i, (half, team) in enumerate(zip(halves, teams))]
 
     def rank(self, mid, kind, minute, player, period) -> float:
@@ -610,6 +627,7 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
     facts, evidence = facts or facts_of(conn, events), _own_goal_evidence(conn, sid, events)
     bare, last = _without_raw(conn, [(sid, mid) for mid in events]), _last_shots(conn, sid, events)
     reports = match_reports.load(conn, sid, events)
+    reviews = reviewed_own_goals.load(conn, events, facts)
     out = {}
     for mid, stored in events.items():
         rows = [Row(e.kind, e.minute, None, e.scorer(facts[mid]), e.player,
@@ -619,7 +637,10 @@ def seat_events(conn, sid: int, mids, *, facts=None, appended: bool = True, only
         rows = _with_report(rows, reports.get(mid), facts[mid], over=lambda row, bare=mid in bare: bare and row.period != "penalties")
         extra = any(row.period == "extra_time" for row in rows) or went_to_extra_time(
             [last.get(mid), *(row.minute for row in rows if row.period != "penalties")], facts[mid])
-        settled = settle_match(rows, facts[mid], evidence[mid], extra)
+        settled = _seat_goals(reviews, mid, rows, facts[mid], evidence[mid], extra)
+        if settled is None:
+            out[mid] = Match([], "unproven")
+            continue
         changes = _seat(stored, settled, appended=appended)
         if only_own_goals and not any((old.team, old.own) != (new.team, new.own) for old, new in changes):
             changes = []
@@ -786,6 +807,7 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         for mid, key in conn.execute(_OTHER_ACTIONS, (sid, list(shots), keys, list(ACTIONS))):
             halves[sid, mid].shots[str(key)] = None
     reports = match_reports.load(conn, sid, mids)
+    own_reviews = reviewed_own_goals.load(conn, events, facts)
     review_keys = reviewed_goal_keys()
     reviewed = reviewed_fixtures(conn, [m for m, attempts in shots.items() if any(s[1] in review_keys for s in attempts)], None)
     event_writes, shot_writes, calculate, kicks, players = {}, [], set(), set(), set()
@@ -816,11 +838,13 @@ def _settle_match_rows(conn, sid, mids, halves, facts, dry_run, found, *, review
         if extra is None:
             late = _kicks(taken)
             extra = went_to_extra_time([*(r.minute for r in rows), *(r.minute for i, r in enumerate(taken) if i not in late)], facts[mid])
-        match = settle_match(rows, facts[mid], evidence[mid], extra)
-        settled = match.halves
+        match = _seat_goals(own_reviews, mid, rows, facts[mid], evidence[mid], extra)
+        # A disputed goal cannot supply a period to a shot. The shot's own
+        # raw action is independent and can still supply its period below.
+        settled = match.halves if match else []
         found["official_goals"] += sum(
             r.kind == "goal" and r.period is None and half is not None and clock_half(r, extra) is None for r, half in zip(rows, settled))
-        for old, new in (() if reviewed_only else _seat(stored, match, codes)):
+        for old, new in (() if reviewed_only or not match else _seat(stored, match, codes)):
             if new.period != old.period:
                 found["events"] += 1
                 found["unknown_events"] += new.period is None

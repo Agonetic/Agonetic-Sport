@@ -41,14 +41,19 @@ def source_url(kind, year, page=1):
 
 
 def fetch(get, kind, year):
-    members, updated, page = [], None, 1
+    members, updated, total, page = [], None, None, 1
     while True:
         body = get(source_url(kind, year, page))
         data = body["data"]
         part = data["members"]
+        stamp = data.get("lastUpdateDate")
+        size = int(body["meta"]["collection"]["totalElements"])
+        if not isinstance(part, list) or (stamp and not isinstance(stamp, str)):
+            raise SourceError("INVALID_SOURCE_RESPONSE")
+        if (total is not None and size != total) or (updated and stamp and updated != stamp):
+            raise SourceError("INCOMPLETE_PAGINATION")
         members.extend(part)
-        updated = data.get("lastUpdateDate") or updated
-        total = int(body["meta"]["collection"]["totalElements"])
+        updated, total = stamp or updated, size
         if len(members) >= total:
             break
         if not part or page >= MAX_PAGES:
@@ -65,12 +70,20 @@ def fetch(get, kind, year):
     count = lambda value: int(value) if isinstance(value, int) and not isinstance(value, bool) else None
     for entry in members:
         member, rank = entry["member"], entry["overallRanking"]
+        seasons = entry.get("seasonRankings") or []
+        if not isinstance(member, dict) or not isinstance(rank, dict) or not all(isinstance(s, dict) for s in seasons):
+            raise SourceError("INVALID_SOURCE_RESPONSE")
+        ident = member["id"]
+        names = [name for key in ("displayName", "displayOfficialName", "internationalName", "displayNameShort")
+                 if (name := member.get(key))]
+        if type(ident) not in (str, int) or not str(ident).strip() or not all(isinstance(n, str) for n in names):
+            raise SourceError("INVALID_SOURCE_RESPONSE")
         points = rank.get("totalValue", rank.get("totalPoints"))
         rows.append({
-            "id": str(member["id"]),
+            "id": str(ident).strip(),
             "name": member["displayName"],
             # Every spelling UEFA gives, for the strict name match (main's club_links).
-            "names": [n for n in (member.get(k) for k in ("displayName", "displayOfficialName", "internationalName", "displayNameShort")) if n],
+            "names": names,
             "country": member.get("countryCode") or member.get("associationCode"),
             "position": int(rank["position"]) if rank.get("position") is not None else None,
             "points": float(points) if points is not None else None,
@@ -79,9 +92,13 @@ def fetch(get, kind, year):
             "logo": member.get("logoUrl") if isinstance(member.get("logoUrl"), str) and member["logoUrl"].startswith("https://") else None,
             "seasons": [
                 (count(s.get("seasonYear")), real(s.get("totalPoints")), real(s.get("nationalAssociationPoints")), count(s.get("numberOfTeamsStillInPlaying")))
-                for s in entry.get("seasonRankings") or [] if count(s.get("seasonYear"))
+                for s in seasons if count(s.get("seasonYear"))
             ],
         })
+    # A page may repeat its predecessor's last member and still reach totalElements.
+    # Positions can tie and two provider keys can legitimately refer to one team.
+    if len({r["id"] for r in rows}) != total:
+        raise SourceError("INCOMPLETE_PAGINATION")
     return rows, updated
 
 
@@ -96,7 +113,10 @@ def _country(conn, code):
 RANKING_SPELLING = "n.kind = 'source_spelling' AND n.source = 'sportscore'"
 
 
-def _candidates(conn, country, key):
+def _candidates(conn, country, spellings):
+    keys = spellings - {""}
+    if not country or not keys:
+        return set()
     found = set()
     for team, name, short, alias in conn.execute(
         f"""SELECT t.id, t.name, t.short_name, n.name FROM core.teams t
@@ -104,7 +124,7 @@ def _candidates(conn, country, key):
            WHERE t.country_code = %s AND t.is_national IS NOT TRUE AND t.merged_into IS NULL""",
         (country,),
     ):
-        if key in {normalize(name), normalize(short), normalize(alias)} - {""}:
+        if keys & {normalize(name), normalize(short), normalize(alias)}:
             found.add(team)
     return found
 
@@ -118,10 +138,7 @@ def link_team(conn, row):
     if known:
         return known[0], True
     country = _country(conn, row["country"])
-    candidates = set()
-    if country:
-        for spelling in {normalize(n) for n in row.get("names") or [row["name"]]} - {""}:
-            candidates |= _candidates(conn, country, spelling)
+    candidates = _candidates(conn, country, {normalize(n) for n in row.get("names") or [row["name"]]})
     # A team that already carries another UEFA id is not this club.
     candidates = {
         t for t in candidates
@@ -175,10 +192,24 @@ def _real(value):
 ROW_COLUMNS = "row_no, team_id, country_code, position, points, provider_key, entity_name, earned_points, teams_still_playing, image_asset_id"
 
 
+def _bump_version(conn, kind, ident):
+    conn.execute(
+        """INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES (%s, %s)
+           ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1, updated_at = now()""",
+        (kind, ident),
+    )
+
+
 def save(conn, kind, year, rows, updated, now):
     """Write one edition when its rows differ from the stored ones: replaced whole and its version raised once. Identical
     pages write no row and raise no version; the edition's record changes only where a field differs (FAILURE_MODES.md
     §44, 40x). Returns (rows written, clubs not linked to a team)."""
+    if not rows:
+        raise SourceError("EMPTY_EDITION")
+    if kind == "uefa_associations":
+        countries = [r["country"] for r in rows]
+        if not all(isinstance(code, str) and code.strip() for code in countries) or len(set(countries)) != len(rows):
+            raise SourceError("INVALID_SOURCE_RESPONSE")
     label = f"{year - 1}/{year}"
     current = year == current_end_year(now)
     record = ((updated or "")[:10] or None, current, source_url(kind, year), updated or None)
@@ -212,8 +243,6 @@ def save(conn, kind, year, rows, updated, now):
             target = (team, None)
         else:
             target = (None, _country(conn, row["country"]))
-            if target[1] is None:
-                continue
         logo = None
         if row.get("logo"):
             logo = conn.execute(
@@ -229,12 +258,8 @@ def save(conn, kind, year, rows, updated, now):
                 "UPDATE core.teams SET crest_asset_id = %s, updated_at = now() WHERE id = %s AND crest_asset_id IS NULL AND is_national IS NOT TRUE",
                 (logo, club),
             ).rowcount:
-                for resource in (("team", club), ("home", 1)):
-                    conn.execute(
-                        """INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES (%s, %s)
-                           ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1, updated_at = now()""",
-                        resource,
-                    )
+                _bump_version(conn, "team", club)
+                _bump_version(conn, "home", 1)
         planned.append((row_no, *target, row["position"], row["points"], row["id"], row["name"], row.get("earned"), row.get("still"), logo))
         for season_year, points, association, still in row.get("seasons") or []:
             seasons.setdefault((row_no, season_year), (points, association, still))  # ON CONFLICT DO NOTHING: the first
@@ -254,12 +279,7 @@ def save(conn, kind, year, rows, updated, now):
                VALUES (%s,%s,%s,%s,%s,%s)""",
             (edition, row_no, season_year, points, association, still),
         )
-    # The European level reads the current club coefficients: its cohorts recalculate.
-    conn.execute(
-        """INSERT INTO ops.resource_versions(resource_kind, resource_id) VALUES ('ranking', %s)
-           ON CONFLICT (resource_kind, resource_id) DO UPDATE SET version = ops.resource_versions.version + 1, updated_at = now()""",
-        (edition,),
-    )
+    _bump_version(conn, "ranking", edition)
     return len(planned), unmatched
 
 
@@ -292,8 +312,8 @@ def club_countries(conn):
                    JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
                    JOIN core.competitions c ON c.id = cs.competition_id
                    WHERE (m.home_team_id = t2.id OR m.away_team_id = t2.id) AND c.country_code IS NOT NULL
-                     AND c.country_code <> ALL(%s) AND c.kind IS DISTINCT FROM 'international'
-                   ORDER BY m.kickoff_at DESC NULLS LAST, m.id DESC LIMIT 1) AS country
+                     AND m.status = 'finished' AND c.country_code <> ALL(%s) AND c.kind IS DISTINCT FROM 'international'
+                   ORDER BY coalesce(m.kickoff_at, m.match_date::timestamptz) DESC NULLS LAST, m.id DESC LIMIT 1) AS country
                  FROM core.teams t2
                  WHERE t2.country_code IS NULL AND t2.is_national IS NOT TRUE
                    AND EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type = 'team' AND p.entity_id = t2.id AND p.provider = 'pitchapi')) x
@@ -333,6 +353,7 @@ def reconcile_teams(conn, *, calc_conn=None):
     mig188_tables = _existing_mig188_team_tables(conn)
     compact_mig188 = [t for t in mig188_tables if t != "match_actions"]
     merged = []
+    changed_rankings = set()
     dirty_eds: set[int] = set()
     for team, name, country in conn.execute(
         """SELECT t.id, t.name, t.country_code FROM core.teams t
@@ -346,9 +367,7 @@ def reconcile_teams(conn, *, calc_conn=None):
                 f"SELECT n.normalized FROM core.entity_names n WHERE n.entity_type='team' AND n.entity_id=%s AND NOT ({RANKING_SPELLING})", (team,)
             ).fetchall()
         }
-        found = set()
-        for spelling in spellings - {""}:
-            found |= _candidates(conn, country, spelling)
+        found = _candidates(conn, country, spellings)
         targets = {
             t for t in found
             if t != team and conn.execute(
@@ -408,7 +427,9 @@ def reconcile_teams(conn, *, calc_conn=None):
                              AND %s IN (m.home_team_id, m.away_team_id)""",
                         (target, sid, mids, team, target),
                     )
-        conn.execute("UPDATE core.ranking_rows SET team_id=%s WHERE team_id=%s", (target, team))
+        changed_rankings.update(edition for edition, in conn.execute(
+            "UPDATE core.ranking_rows SET team_id=%s WHERE team_id=%s RETURNING edition_id", (target, team)
+        ))
         conn.execute("UPDATE core.provider_ids SET entity_id=%s WHERE entity_type='team' AND entity_id=%s", (target, team))
         conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, valid_from, valid_to, source)
@@ -419,13 +440,12 @@ def reconcile_teams(conn, *, calc_conn=None):
         conn.execute("DELETE FROM core.entity_names WHERE entity_type='team' AND entity_id=%s", (team,))
         # A pointer to the team it is, never a removal (094, identity.py).
         conn.execute("UPDATE core.teams SET merged_into=%s, updated_at=now() WHERE id=%s OR merged_into=%s", (target, team, team))
-        try:
-            from ..panna import reep as _reep_mod
-        except ImportError:
-            _reep_mod = None
-        _rebind_reep = getattr(_reep_mod, "rebind_reep_links_on_merge", None) if _reep_mod is not None else None
-        if _rebind_reep is not None:
-            _rebind_reep(conn, "team", int(team), int(target), reason="uefa_team_merged")
+        from ..panna.reconcile import _rebind_reep_links_safe
+
+        _rebind_reep_links_safe(conn, "team", team, target, reason="uefa_team_merged")
         merged.append(team)
+    # A newly matched club gains a coefficient in Europe's cached summary without the points changing.
+    for edition in sorted(changed_rankings):
+        _bump_version(conn, "ranking", edition)
     record_team_merges(conn, merged, dirty_eds)
     return len(merged)

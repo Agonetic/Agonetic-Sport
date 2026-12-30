@@ -128,6 +128,7 @@ function useClock(active, wakeAt, entries) {
     const listeners = new Set();
     return {
       sample: null,
+      boundary: null,
       subscribe(listener) {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -155,11 +156,13 @@ function useClock(active, wakeAt, entries) {
         if (active) {
           clock.sample = next;
           // A kick-off or change of date also affects the list while hidden.
-          if (clockBoundary(entries.current, previous, next)) notify();
-          else if (!hidden) clock.tick();
+          if (clockBoundary(entries.current, previous, next)) {
+            clock.boundary = { now: next };
+            notify();
+          } else if (!hidden) clock.tick();
           return;
         }
-        clock.sample = null;
+        clock.boundary = clock.sample = null;
         setTime({ now: next });
       };
       const timer = active ? window.setInterval(update, 30_000) : null;
@@ -178,20 +181,21 @@ function useClock(active, wakeAt, entries) {
     },
     [active, wakeAt, entries, clock],
   );
-  const sampled = useSyncExternalStore(
+  const boundary = useSyncExternalStore(
     subscribe,
-    () => clock.sample,
+    () => clock.boundary,
     () => null,
   );
-  return [sampled ?? now, clock];
+  return [boundary?.now ?? now, clock];
 }
 
 // The score's tone belongs to the whole row. Otherwise only the clock,
 // an open match and a forecast need the latest time between boundaries.
+const idle = () => () => {};
 function useMatchTime(clock, now, running, live) {
   const read = () => clock.sample ?? now;
   useSyncExternalStore(
-    clock.subscribe,
+    now != null && (running || live) ? clock.subscribe : idle,
     running ? read : () => isFeedStale(live, read()),
     () => null,
   );
@@ -879,7 +883,10 @@ export default function CalendarPage({ saved = false, record = false }) {
   const [clockActive, setClockActive] = useState(false);
   const [clockWakeAt, setClockWakeAt] = useState(null);
   const clockEntries = useRef([]);
-  const [now, clock] = useClock(clockActive, clockWakeAt, clockEntries),
+  // Newly arrived fixtures need the latest sample. The rows already here
+  // keep their time prop until a schedule change, even on a score refresh.
+  const [rowTime, clock] = useClock(clockActive, clockWakeAt, clockEntries),
+    now = clock.sample ?? rowTime,
     today = parisDay(now);
   const todayLabel = t("common.today");
   const matchCount = (n) => t(pluralKey("common.match", n), { count: n });
@@ -1277,7 +1284,7 @@ export default function CalendarPage({ saved = false, record = false }) {
             key={day}
             entries={displayedEntries}
             clock={clock}
-            now={now}
+            now={rowTime}
             day={day}
             fantasy={fantasy}
             liveScores={liveScores}

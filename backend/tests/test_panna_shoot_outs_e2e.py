@@ -30,6 +30,10 @@ class ShootOutTest(CupFilesCase):
     def shoot_out(self, mid):
         return self.db.execute("SELECT home_penalty_score, away_penalty_score FROM core.matches WHERE id = %s", (mid,)).fetchone()
 
+    def score_state(self, *mids):
+        return self.state(*mids), self.db.execute(
+            "SELECT id, xmin::text, updated_at FROM core.matches WHERE id = ANY(%s) ORDER BY id", (list(mids),)).fetchall()
+
     def first_source(self, key, score, order, minute=120, goals=(), **extra):
         """A match of the first source, its shots with their own periods; the archive of its events is `goals`: (minute, side, period)."""
         mid = self.match(key, score=score, source="pitchapi", **extra)
@@ -83,6 +87,152 @@ class ShootOutTest(CupFilesCase):
                   shots=[row for i, (k, order) in enumerate(lists.items())
                          for row in (shot(k, 100 * i + 1, 20, H, "h1"), shot(k, 100 * i + 2, 80, A, "a1"), *kicks(k, order, first=100 * i + 50))])
         self.assertEqual({k: (self.shoot_out(m), self.scores(m)) for k, m in mids.items()}, dict.fromkeys(lists, ((None, None), self.LEVEL)))
+
+    def test_a_repeated_key_or_missing_outcome_cannot_decide_the_shoot_out(self):
+        """Two duplicated rows would turn four kicks into an apparently complete 3–0."""
+        cases = ("copies", "conflict", "unknown", "earlier", "clean", "given")
+        known = dict(home_penalty_score=5, away_penalty_score=4)
+        mids = {key: self.match(key, score=(1, 1), days=10 + i, **(known if key == "given" else {}))
+                for i, key in enumerate(cases)}
+        events, shots = [], []
+        for key in cases:
+            events.extend((key, *row[1:]) for row in self.GOALS)
+            shots.extend((key, *row[1:]) for row in self.SHOTS)
+            attempts = kicks(key, "H+ A- H+ A- H+ A-")
+            if key in ("copies", "given"):
+                a, b, c, d = attempts[:4]
+                attempts = [a, b, b, c, c, d]
+            if key in ("conflict", "earlier"):
+                attempts[-1] = (key, 1 if key == "earlier" else attempts[3][1], *attempts[-1][2:])
+            if key == "unknown":
+                attempts[-1] = (*attempts[-1][:6], None, *attempts[-1][7:])
+            shots.extend(attempts)
+        self.sync(events=events, shots=shots)
+        for mid in mids.values():
+            self.assertEqual(self.db.execute("""SELECT count(*) FILTER (WHERE period='penalties'), count(*)
+                                      FROM core.shots WHERE season_id=2026 AND match_id=%s""", (mid,)).fetchone(), (6, 8))
+        expected = dict.fromkeys(cases, (None, None)) | {"clean": (3, 0), "given": (5, 4)}
+        self.assertEqual({k: self.shoot_out(m) for k, m in mids.items()}, expected)
+        before = self.score_state(*mids.values())
+        self.sync(events=events, shots=shots)
+        self.assertEqual(self.score_state(*mids.values()), before)
+
+    def test_a_given_shoot_out_stays_given_when_new_goals_would_mark_it_as_deduced(self):
+        given = dict(home_penalty_score=5, away_penalty_score=4)
+        mids = {key: self.match(key, score=(1, 1), days=10 + i, **given)
+                for i, key in enumerate(("om", "ambiguous", "mixed"))}
+        self.key("match", "p", mids["mixed"], provider="pitchapi")
+        events, shots = [], []
+        for key in mids:
+            events.extend([goal(key, 20, H, "h1"), goal(key, 80, A, "a1"), goal(key, 100, H, "h2"), goal(key, 112, A, "a2")])
+            attempts = kicks(key, "H+ A- H+ A- H+ A-")
+            if key == "ambiguous":
+                attempts[-1] = (key, attempts[3][1], *attempts[-1][2:])
+            shots.extend([shot(key, 1, 20, H, "h1"), shot(key, 2, 80, A, "a1"),
+                          shot(key, 3, 100, H, "h2"), shot(key, 4, 112, A, "a2"), *attempts])
+        self.sync(events=events, shots=shots)
+        self.assertEqual(self.scores(mids["mixed"]), ((2, 2), (1, 1), (2, 2)))
+        self.assertEqual([self.shoot_out(m) for m in mids.values()], [(5, 4)] * 3)
+        before = self.score_state(*mids.values())
+        repaired = self.command("repair-opta-extra-time")
+        self.assertEqual([self.shoot_out(m) for m in mids.values()], [(5, 4)] * 3)
+        self.assertEqual((repaired["matches"], self.score_state(*mids.values())), (0, before))
+
+    def test_one_side_of_a_given_score_cannot_have_been_deduced(self):
+        mid = self.match("om", score=(1, 1), home_score_90=1, away_score_90=1,
+                         home_score_et=1, away_score_et=1, home_penalty_score=5)
+        self.sync(events=self.GOALS, shots=[*self.SHOTS, *kicks("om", "H+ A- H+ A- H+ A-")])
+        self.assertEqual(self.shoot_out(mid), (5, None))
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 0)
+
+    def test_corrected_opta_kicks_invalidate_only_the_deduced_score(self):
+        mid = self.match("om", score=(1, 1))
+        attempts = kicks("om", "H+ A- H+ A- H+ A-")
+        self.sync(events=self.GOALS, shots=[*self.SHOTS, *attempts])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+        # Older imports left the kicks in the second half. The late run still identifies the shoot-out.
+        self.db.execute("""UPDATE core.shots SET period='second_half',
+                           provider_shot_key=CASE WHEN provider_shot_key='55' THEN '53' ELSE provider_shot_key END
+                           WHERE season_id=2026 AND match_id=%s AND period='penalties'""", (mid,))
+        before = self.score_state(mid)
+        self.assertEqual(self.command("repair-opta-extra-time", "--dry-run")["matches"], 1)
+        self.assertEqual(self.score_state(mid), before)
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 1)
+        self.assertEqual((self.shoot_out(mid), self.scores(mid)), ((None, None), self.LEVEL))
+        after = self.score_state(mid)
+        self.assertEqual(self.command("repair-opta-extra-time")["matches"], 0)
+        self.assertEqual(self.score_state(mid), after)
+        self.sync(shots=[*self.SHOTS, *attempts])
+        self.assertEqual(self.shoot_out(mid), (3, 0))
+
+    def test_a_first_source_or_mixed_shoot_out_requires_distinct_named_attempts_and_known_outcomes(self):
+        order = "H+ A- H+ A- H+ A-"
+        given = dict(home_penalty_score=4, away_penalty_score=5, home_score_90=1, away_score_90=1)
+        mids = {key: self.first_source(key, (1, 1), order, days=10 + i, **(given if key == "given" else {}))
+                for i, key in enumerate(("unknown", "repeat", "earlier", "mixed", "given", "unkeyed", "clean", "unassigned"))}
+        x = self.db.execute
+        x("""UPDATE core.shots SET provider_shot_key=shot_no::text WHERE season_id=2026 AND match_id<>%s""", (mids["unkeyed"],))
+        x("""UPDATE core.shots SET outcome=NULL WHERE season_id=2026 AND match_id=%s AND shot_no=35""", (mids["unknown"],))
+        x("""UPDATE core.shots SET provider_shot_key='33' WHERE season_id=2026 AND match_id=ANY(%s) AND shot_no=35""",
+          ([mids["repeat"], mids["mixed"], mids["given"]],))
+        x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,period,minute,outcome,provider_shot_key)
+             VALUES (2026,%s,1,%s,'first_half',10,'saved','35')""", (mids["earlier"], self.team[H]))
+        x("UPDATE core.matches SET source='opta' WHERE id=ANY(%s)", ([mids["mixed"], mids["given"]],))
+        x("UPDATE core.matches SET home_team_id=NULL WHERE id=%s", (mids["unassigned"],))
+        x("UPDATE core.shots SET team_id=NULL WHERE season_id=2026 AND match_id=%s AND team_id=%s",
+          (mids["unassigned"], self.team[H]))
+        before = self.score_state(*mids.values())
+        preview = self.command("repair-shoot-outs", "--dry-run")
+        self.assertEqual(self.score_state(*mids.values()), before)
+        self.sync()
+        self.assertEqual({k: self.shoot_out(m) for k, m in mids.items()},
+                         dict.fromkeys(mids, (None, None)) | {"unkeyed": (3, 0), "clean": (3, 0), "given": (4, 5)})
+        self.assertEqual((preview["matches"], preview["unproven"]), (2, 5))
+        after = self.score_state(*mids.values())
+        self.assertEqual(self.command("repair-shoot-outs")["matches"], 0)
+        self.assertEqual(self.score_state(*mids.values()), after)
+
+    def test_kick_evidence_stays_in_the_requested_matches_and_season(self):
+        from vega.panna.shoot_outs import KICKS_SQL
+
+        mid = self.first_source("one", (1, 1), "H+ A- H+ A- H+ A-")
+        self.first_source("other", (1, 1), "H+ A- H+ A- H+ A-", days=11)
+        x = self.db.execute
+        sid = x("SELECT season_id FROM core.matches WHERE id=%s", (mid,)).fetchone()[0]
+        x("INSERT INTO core.seasons(id,label) VALUES (%s,%s) ON CONFLICT DO NOTHING", (sid + 1, f"{sid + 1}/{sid + 2}"))
+        x("SELECT core.ensure_season_partitions(%s)", (sid + 1,))
+        x("UPDATE core.shots SET provider_shot_key=shot_no::text WHERE season_id=%s", (sid,))
+        x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,period,minute,outcome,situation,provider_shot_key)
+             VALUES (%s,%s,1,%s,'second_half',91,'miss','penalty','1')""", (sid, mid, self.team[H]))
+        # A scan of unrelated matches would still return the right number of kicks.
+        x("""WITH others AS (
+                 INSERT INTO core.matches(competition_season_id,season_id,source)
+                 SELECT %s,%s,'pitchapi' FROM generate_series(1,200) RETURNING season_id,id)
+             INSERT INTO core.shots(season_id,match_id,shot_no,team_id,period,minute,outcome,provider_shot_key)
+             SELECT season_id,id,n,%s,'second_half',80,'saved',n::text FROM others CROSS JOIN generate_series(1,40) n""",
+          (self.ed, sid, self.team[H]))
+        x("ANALYZE core.shots")
+        self.assertGreaterEqual(self.db.info.server_version, 180000)
+        for fallback in (True, False):
+            args = {"sid": sid, "mids": [mid], "fallback": fallback}
+            old = """SELECT match_id, period='penalties', team_id, player_id, minute, outcome='goal'
+                     FROM core.shots WHERE season_id=%(sid)s AND match_id=ANY(%(mids)s)
+                       AND (period='penalties' OR (%(fallback)s AND minute>=90 AND situation='penalty'))"""
+            self.assertEqual(x(f"""WITH original AS ({old}), checked AS ({KICKS_SQL})
+                             (TABLE original EXCEPT ALL TABLE checked) UNION ALL (TABLE checked EXCEPT ALL TABLE original)""",
+                               args).fetchall(), [])
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + KICKS_SQL, args).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Actual Rows"], 7 if fallback else 6)
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            nodes, seen = [plan], set()
+            while nodes:
+                node = nodes.pop()
+                nodes.extend(node.get("Plans", []))
+                if node["Actual Loops"] and node.get("Relation Name", "").startswith("shots_"):
+                    seen.add(node["Relation Name"])
+                    self.assertLessEqual(node["Actual Rows"] + node.get("Rows Removed by Filter", 0), 7)
+                    self.assertLessEqual(node["Actual Loops"], 7)
+            self.assertEqual(seen, {f"shots_s{sid}"})
 
     def test_corrected_kicks_are_followed_and_a_decision_stands_alone(self):
         """PN-192, PN-196."""

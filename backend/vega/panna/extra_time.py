@@ -7,10 +7,10 @@ score, the others come after it. A match they do not prove keeps the file's scor
 from collections import Counter
 from typing import NamedTuple
 
-from .halves import (Row, _by_season, _events, _kicks, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
+from .halves import (Row, _by_season, _events, _last_shots, _own_goal_evidence, _without_raw, credit_own_goals, event_rank, facts_of,
                      seat_events, went_to_extra_time)
 from .own_goals import _by_figures, _named
-from .shoot_outs import played_extra_time, shoot_out_score
+from .shoot_outs import kicks_by_match, played_extra_time, score_from_kicks
 
 LATE_PLAY = 112  # from this minute, a row of a cup match proves extra time by itself (PN-194)
 
@@ -96,6 +96,8 @@ def goalless_extra_time(rows, facts, evidence, shoot_out: ShootOut, last: int, r
 # Opta's own finished matches whose rows may say more than the score: as the file gave it, or with scores deduced already.
 _ALONE = """m.source = 'opta' AND NOT EXISTS (
            SELECT 1 FROM core.provider_ids o WHERE o.entity_type = 'match' AND o.provider = 'pitchapi' AND o.entity_id = m.id)"""
+# On an Opta-only match we always deduce both shoot-out scores together with the 90-minute score (PN-192).
+# Leave a given result alone. Adding the 90 minutes would mark it as deduced on the next pass.
 _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et,
      m.home_penalty_score, m.away_penalty_score
    FROM core.matches m
@@ -104,14 +106,16 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
      AND NOT EXISTS (SELECT 1 FROM ops.family_provenance s WHERE s.match_id = m.id AND s.family = 'summary' AND s.provider <> 'opta')
      AND NOT EXISTS (SELECT 1 FROM core.archive_match_attestations a WHERE a.match_id = m.id)
      AND CASE WHEN num_nulls(m.home_score_90, m.away_score_90, m.home_score_et, m.away_score_et) = 4 THEN
-           (SELECT count(*) FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND e.event_type = 'goal'
+           ((SELECT count(*) FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND e.event_type = 'goal'
               AND e.period IS DISTINCT FROM 'penalties') > m.home_score + m.away_score
+            AND (num_nulls(m.home_penalty_score, m.away_penalty_score) = 2 OR NOT ({_ALONE})))
            OR (num_nulls(m.home_penalty_score, m.away_penalty_score) = 2 AND {_ALONE} AND (
              EXISTS (SELECT 1 FROM core.shots s WHERE s.season_id = %(sid)s AND s.match_id = m.id
                        AND (s.period = 'penalties' OR (m.home_score = m.away_score AND (s.period = 'extra_time' OR s.minute >= {LATE_PLAY}))))
              OR (m.home_score = m.away_score AND EXISTS (
                SELECT 1 FROM core.match_events e WHERE e.season_id = %(sid)s AND e.match_id = m.id AND (e.period = 'extra_time' OR e.minute >= {LATE_PLAY})))))
          ELSE num_nulls(m.home_score_90, m.away_score_90) = 0
+           AND num_nulls(m.home_penalty_score, m.away_penalty_score) <> 1
            AND (num_nulls(m.home_score_et, m.away_score_et) = 0
                 OR (num_nulls(m.home_score_et, m.away_score_et) = 2 AND num_nulls(m.home_penalty_score, m.away_penalty_score) = 0))
            AND {_ALONE} END
@@ -119,22 +123,15 @@ _TO_READ = f"""SELECT m.id, m.home_score, m.away_score, m.home_score_90, m.away_
 
 
 def _shoot_outs(conn, sid: int, mids, facts) -> dict[int, ShootOut]:
-    late = {}
-    for mid, player, minute, period, penalty, goal, team in conn.execute(
-        """SELECT match_id, player_id, minute, period::text, situation = 'penalty', outcome = 'goal', team_id FROM core.shots
-           WHERE season_id = %s AND match_id = ANY(%s) AND (minute >= 90 OR period = 'penalties') ORDER BY match_id, shot_no""", (sid, mids)).fetchall():
-        # A deduced second half says nothing here: the run of penalties does (PN-135).
-        late.setdefault(mid, []).append((period == "penalties", Row("shot", minute, None, team, player, None, bool(penalty), bool(goal))))
+    kicks = kicks_by_match(conn, sid, mids, fallback=True)
     out = {}
     for mid in mids:
-        shots = late.get(mid, [])
-        kicks = {i for i, (named, _row) in enumerate(shots) if named} or _kicks([row for _named, row in shots])
-        taken, sides = [shots[i][1] for i in sorted(kicks)], (facts[mid].home, facts[mid].away)
+        taken = kicks.get(mid, [])
         minutes = [row.minute for row in taken]
         out[mid] = ShootOut(
             frozenset((row.player, row.minute) for row in taken if row.player is not None and row.minute is not None),
-            bool(kicks) or facts[mid].shoot_out,
-            shoot_out_score([(row.team == sides[0], row.goal) for row in taken]) if all(row.team in sides for row in taken) else None,
+            bool(taken) or facts[mid].shoot_out,
+            score_from_kicks(taken, facts[mid].home, facts[mid].away),
             None if None in minutes else min(minutes, default=None))
     return out
 

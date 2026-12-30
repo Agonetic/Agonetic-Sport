@@ -431,6 +431,9 @@ function PerformanceRows({
     /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition) &&
     supportsCompactRead(f.manifest, "club"),
   );
+  // Shown rows can still belong to the previous publication. Wait for the
+  // new roster before choosing its teams, and for those teams before cards.
+  const waitingForHistory = history.refreshing || history.refreshError;
   const fixtures = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":team-fixtures:" +
@@ -440,17 +443,11 @@ function PerformanceRows({
         client: f.client,
         signal,
       }),
-    fixtureEnabled,
+    fixtureEnabled && !waitingForHistory,
     {
       publication: compactGeneration(f.manifest),
-      subject: [
-        "player-history",
-        id,
-        season,
-        competition,
-        "team-fixtures",
-        f.client?.id,
-      ],
+      subject: ["player-history", id, season, competition, "team-fixtures"],
+      whileOff: fixtureEnabled,
     },
   );
   const detail = useMemo(
@@ -496,12 +493,12 @@ function PerformanceRows({
         ids.has(match.id) && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(match.id),
     );
   }, [matches, cardMatchIds]);
-  const disciplineEnabled = Boolean(
-    f.client &&
-    f.statusKnown &&
-    nativeMatches.length &&
-    (!fixtureEnabled || !fixtures.loading),
-  );
+  const needsCards = Boolean(f.client && f.statusKnown && nativeMatches.length);
+  const disciplineEnabled =
+    needsCards &&
+    !waitingForHistory &&
+    (!fixtureEnabled ||
+      !(fixtures.loading || fixtures.refreshing || fixtures.refreshError));
   const fixtureIds = nativeMatches.map(({ id }) => id).sort();
   const discipline = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
@@ -513,6 +510,7 @@ function PerformanceRows({
     {
       publication: compactGeneration(f.manifest),
       subject: ["player-history", id, season, competition, "cards", fixtureIds],
+      whileOff: needsCards,
     },
   );
   return (

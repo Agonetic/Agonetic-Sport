@@ -6,8 +6,8 @@ const revisit = new WeakSet();
 
 /** Keep the available rows on screen. Only a visit after leaving the URL
  * retries a failed group, never a rerender or a remount on the same page. */
-export default function usePlayerSheets(key, loader, enabled) {
-  const resource = useResource(key, loader, enabled);
+export default function usePlayerSheets(key, loader, enabled, options) {
+  const resource = useResource(key, loader, enabled, options);
   const { retry } = resource;
   useEffect(() => {
     if (!enabled) return;

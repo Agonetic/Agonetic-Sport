@@ -1183,7 +1183,8 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
   });
   const { PlayerPerformanceStats } = load("components/PlayerSeasonStats.jsx");
   const { FootballDataClient } = load("services/football-client.js");
-  const lineups = Promise.withResolvers(),
+  const history = Promise.withResolvers(),
+    lineups = Promise.withResolvers(),
     updates = Promise.withResolvers();
   const appearances = [a, d].map((m) => ({
     id: m.id + player,
@@ -1202,6 +1203,8 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
     if (family === "routes")
       return Response.json({ routes: { [player]: { [season]: [league] } } });
     if (family === "player" || family === "club") {
+      asked.push([generation, family]);
+      if (generation === "1002" && family === "player") await history.promise;
       const fixtures = family === "player" ? [a, d] : [a, b, c, d];
       return Response.json({
         data: { matches: fixtures, fixtures, appearances },
@@ -1255,6 +1258,10 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
   assert.deepEqual(seen.at(-1), [rows, 1]);
   seen.length = 0;
   await draw("1002");
+  assert.deepEqual(asked.at(-1), ["1002", "player"]);
+  for (const entry of seen) assert.deepEqual(entry, [rows, 1]);
+  history.resolve();
+  await settle();
   assert.deepEqual(asked.at(-1), ["1002", "lineups"]);
   for (const entry of seen) assert.deepEqual(entry, [rows, 1]);
   lineups.resolve();
@@ -1264,6 +1271,20 @@ test("the history keeps rows and cards until a new publication's sheets arrive",
   updates.resolve();
   await settle();
   assert.deepEqual(seen.at(-1), [rows, 0]);
+  assert.deepEqual(
+    asked.filter(([version]) => version === "1002").map(([, family]) => family),
+    ["player", "club", "lineups", "events"],
+  );
+  seen.length = 0;
+  await page.render(
+    React.createElement(PlayerPerformanceStats, { id: "p_000002" }),
+  );
+  await settle();
+  assert.deepEqual(
+    seen,
+    [],
+    "another player never sees the previous player's history",
+  );
 });
 
 for (const status of [403, 429, 503])

@@ -73,8 +73,8 @@ def _record(conn, edition, year, home, away, sheet, now, existing):
         mid = existing
         changed = conn.execute("""
             UPDATE core.matches SET status='finished', home_score=%s, away_score=%s, home_score_ht=%s, away_score_ht=%s,
-                kickoff_at=%s, first_finished_at=%s, source='vega', updated_at=now(), revision=revision+1
-            WHERE id=%s AND source='pitchapi' AND first_finished_at IS NULL AND (kickoff_at IS NULL OR kickoff_at=%s)
+                kickoff_at=%s, first_finished_at=coalesce(first_finished_at,%s), source='vega', updated_at=now(), revision=revision+1
+            WHERE id=%s AND source='pitchapi' AND (kickoff_at IS NULL OR kickoff_at=%s)
               AND home_score_90 IS NULL AND away_score_90 IS NULL AND home_penalty_score IS NULL AND away_penalty_score IS NULL
               AND home_score_et IS NULL AND away_score_et IS NULL
               AND NOT EXISTS (SELECT 1 FROM core.match_score_selections WHERE match_id=%s)

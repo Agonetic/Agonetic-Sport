@@ -9,6 +9,8 @@ FROM core.league_match_links l
 JOIN core.matches m ON m.id=l.match_id AND m.season_id=l.season_id
 JOIN core.competition_seasons a ON a.id=l.archive_season_id AND a.archive_key IS NOT NULL
 JOIN core.competition_seasons e ON e.id=l.competition_season_id
+JOIN core.teams home ON home.id=l.home_team_id AND home.merged_into IS NULL
+JOIN core.teams away ON away.id=l.away_team_id AND away.merged_into IS NULL
 WHERE e.archive_key IS NULL AND e.cup_key IS NULL AND e.is_current IS NOT TRUE
   AND m.archive_key IS NOT NULL AND m.competition_season_id=l.archive_season_id
   AND m.date_unverified IS NOT TRUE AND m.home_penalty_score IS NULL AND m.away_penalty_score IS NULL
@@ -22,47 +24,33 @@ WHERE e.archive_key IS NULL AND e.cup_key IS NULL AND e.is_current IS NOT TRUE
         OR other.away_team_id IN (l.home_team_id,l.away_team_id))
   );
 
--- Publish the league title and canonical clubs with the original match id,
--- coverage and score. Neither the archive reader nor the match facts change.
+-- Check a selected historical key after the match/season/date index
+-- narrows the page. A calendar page contains two reads of its matches.
+-- Keep the verification joins out of both join-order searches.
+CREATE FUNCTION core.league_link_visible(mid integer) RETURNS boolean
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (SELECT 1 FROM core.current_league_links WHERE match_id = mid)
+$$;
+REVOKE ALL ON FUNCTION core.league_link_visible(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION core.league_link_visible(integer) TO vega_read, vega_collect, vega_calc;
 
-CREATE OR REPLACE VIEW api.league_archive_fixtures AS
-SELECT m.id AS match_id, m.season_id, l.competition_season_id, m.revision,
-  coalesce(mk.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS id,
-  se.label AS season, cs.native_label AS native_season, m.match_date AS day, m.kickoff_at,
-  to_char(m.kickoff_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS time_utc,
-  m.status::text AS status, NULL::text AS round_name, false AS has_playoff,
-  l.home_team_id AS home_internal_id,
-  coalesce(hk.provider_key, 't_v' || lpad(l.home_team_id::text, 7, '0')) AS home_team_id,
-  ht.name AS home_name, hc.source_url AS home_image_url,
-  l.away_team_id AS away_internal_id,
-  coalesce(ak.provider_key, 't_v' || lpad(l.away_team_id::text, 7, '0')) AS away_team_id,
-  awt.name AS away_name, ac.source_url AS away_image_url,
-  coalesce(ck.provider_key, 'l_v' || lpad(cs.competition_id::text, 7, '0')) AS league_id,
-  c.name AS league_name, lg.source_url AS league_image_url, c.country_code AS country,
-  m.home_score::float8 AS score_home, m.away_score::float8 AS score_away,
-  m.home_penalty_score::float8 AS score_penalty_home, m.away_penalty_score::float8 AS score_penalty_away,
-  ref.id AS referee_internal_id, ref.name AS referee, v.id AS venue_internal_id, v.name AS stadium,
-  emblem.source_url AS edition_emblem_url
-FROM core.current_league_links l
+-- A compact source for the three season summaries and the club calendar.
+-- The caller still joins competition_seasons to exclude source-only editions.
+CREATE VIEW core.league_calendar_matches AS
+SELECT m.id, m.season_id, m.competition_season_id, m.match_date, m.kickoff_at,
+  m.home_team_id, m.away_team_id, m.home_score, m.away_score, m.status,
+  m.round_id, m.has_playoff, m.home_team_id AS source_home, m.away_team_id AS source_away,
+  m.revision, m.home_penalty_score, m.away_penalty_score, m.referee_id, m.venue_id
+FROM core.matches m
+UNION ALL
+SELECT l.match_id, l.season_id, l.competition_season_id, l.match_date, m.kickoff_at,
+  l.home_team_id, l.away_team_id, l.home_score, l.away_score, l.status,
+  NULL, false, l.source_home, l.source_away,
+  m.revision, NULL::smallint, NULL::smallint, m.referee_id, m.venue_id
+FROM core.league_match_links l
 JOIN core.matches m ON m.id=l.match_id AND m.season_id=l.season_id
-JOIN core.seasons se ON se.id = m.season_id
-JOIN core.competition_seasons cs ON cs.id = l.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-JOIN core.competitions c ON c.id = cs.competition_id
-LEFT JOIN core.teams ht ON ht.id = l.home_team_id
-LEFT JOIN core.teams awt ON awt.id = l.away_team_id
-LEFT JOIN core.assets hc ON hc.id = ht.crest_asset_id
-LEFT JOIN core.assets ac ON ac.id = awt.crest_asset_id
-LEFT JOIN core.assets lg ON lg.id = c.logo_asset_id
-LEFT JOIN core.assets emblem ON emblem.id = cs.emblem_asset_id
-LEFT JOIN core.referees ref ON ref.id = m.referee_id
-LEFT JOIN core.venues v ON v.id = m.venue_id
-LEFT JOIN core.provider_ids mk ON mk.entity_type = 'match' AND mk.entity_id = m.id AND mk.provider = 'pitchapi' AND mk.is_current
-LEFT JOIN core.provider_ids hk ON hk.entity_type = 'team' AND hk.entity_id = l.home_team_id AND hk.provider = 'pitchapi' AND hk.is_current
-LEFT JOIN core.provider_ids ak ON ak.entity_type = 'team' AND ak.entity_id = l.away_team_id AND ak.provider = 'pitchapi' AND ak.is_current
-LEFT JOIN core.provider_ids ck ON ck.entity_type = 'competition' AND ck.entity_id = cs.competition_id AND ck.provider = 'pitchapi' AND ck.is_current;
-GRANT SELECT ON api.league_archive_fixtures TO vega_read;
+WHERE core.league_link_visible(l.match_id);
 
--- Keep the native and cup reads of 144 and 200 unchanged.
 CREATE OR REPLACE VIEW api.fixtures AS
 SELECT m.id AS match_id, m.season_id, m.competition_season_id, m.revision,
   coalesce(mk.provider_key, 'm_v' || lpad(m.id::text, 7, '0')) AS id,
@@ -81,7 +69,7 @@ SELECT m.id AS match_id, m.season_id, m.competition_season_id, m.revision,
   m.home_penalty_score::float8 AS score_penalty_home, m.away_penalty_score::float8 AS score_penalty_away,
   ref.id AS referee_internal_id, ref.name AS referee, v.id AS venue_internal_id, v.name AS stadium,
   emblem.source_url AS edition_emblem_url
-FROM core.matches m
+FROM core.league_calendar_matches m
 JOIN core.seasons se ON se.id = m.season_id
 JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
 JOIN core.competitions c ON c.id = cs.competition_id
@@ -97,9 +85,7 @@ LEFT JOIN core.venues v ON v.id = m.venue_id
 LEFT JOIN core.provider_ids mk ON mk.entity_type = 'match' AND mk.entity_id = m.id AND mk.provider = 'pitchapi' AND mk.is_current
 LEFT JOIN core.provider_ids hk ON hk.entity_type = 'team' AND hk.entity_id = m.home_team_id AND hk.provider = 'pitchapi' AND hk.is_current
 LEFT JOIN core.provider_ids ak ON ak.entity_type = 'team' AND ak.entity_id = m.away_team_id AND ak.provider = 'pitchapi' AND ak.is_current
-LEFT JOIN core.provider_ids ck ON ck.entity_type = 'competition' AND ck.entity_id = cs.competition_id AND ck.provider = 'pitchapi' AND ck.is_current
-UNION ALL
-SELECT * FROM api.league_archive_fixtures;
+LEFT JOIN core.provider_ids ck ON ck.entity_type = 'competition' AND ck.entity_id = cs.competition_id AND ck.provider = 'pitchapi' AND ck.is_current;
 
 CREATE OR REPLACE VIEW api.match_detail_fixtures AS
 SELECT m.id AS match_id, m.season_id, m.competition_season_id, m.revision,
@@ -170,8 +156,8 @@ SELECT f.match_id, f.season_id, f.competition_season_id, f.revision, f.id, f.sea
   f.referee_internal_id, f.referee, f.venue_internal_id, f.stadium, f.edition_emblem_url,
   CASE WHEN l.source_home = l.home_team_id THEN f.home_team_id ELSE api.public_id('team', l.source_home) END,
   CASE WHEN l.source_away = l.away_team_id THEN f.away_team_id ELSE api.public_id('team', l.source_away) END
-FROM api.league_archive_fixtures f
-JOIN core.league_match_links l ON l.match_id = f.match_id;
+FROM api.fixtures f
+JOIN core.league_match_links l ON l.match_id = f.match_id AND l.competition_season_id = f.competition_season_id;
 
 CREATE OR REPLACE VIEW api.editions AS
 SELECT cs.id AS competition_season_id, s.label AS season, cs.native_label, cs.is_current,
@@ -202,17 +188,13 @@ SELECT m.id AS match_id,
   m.away_team_id AS away_internal_id,
   m.home_score::float8 AS score_home,
   m.away_score::float8 AS score_away
-FROM core.matches m
+FROM core.league_calendar_matches m
 JOIN core.competition_seasons cs
   ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
 LEFT JOIN core.rounds r ON r.id = m.round_id
 LEFT JOIN core.provider_ids ck
   ON ck.entity_type = 'competition' AND ck.provider = 'pitchapi'
- AND ck.entity_id = cs.competition_id AND ck.is_current
-UNION ALL
-SELECT match_id, season_id, competition_season_id, league_id, day, kickoff_at, status, has_playoff, round_name,
-  home_internal_id, away_internal_id, score_home, score_away
-FROM api.league_archive_fixtures;
+ AND ck.entity_id = cs.competition_id AND ck.is_current;
 
 CREATE OR REPLACE VIEW api.home_match_dates AS
 SELECT m.id AS match_id,
@@ -224,28 +206,13 @@ SELECT m.id AS match_id,
   m.home_team_id AS home_internal_id,
   m.away_team_id AS away_internal_id,
   m.home_score::float8 AS score_home,
-  m.away_score::float8 AS score_away
-FROM core.matches m
+  m.away_score::float8 AS score_away,
+  se.label AS season, cs.native_label, c.name AS league
+FROM core.league_calendar_matches m
 JOIN core.competition_seasons cs
   ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.cup_key IS NULL
-UNION ALL
-SELECT match_id, season_id, competition_season_id, day, kickoff_at, status,
-  home_internal_id, away_internal_id, score_home, score_away
-FROM api.league_archive_fixtures;
-
--- A compact source for the three season summaries and the club calendar.
--- The caller still joins competition_seasons to exclude source-only editions.
-CREATE VIEW core.league_calendar_matches AS
-SELECT m.id, m.season_id, m.competition_season_id, m.match_date, m.kickoff_at,
-  m.home_team_id, m.away_team_id, m.home_score, m.away_score, m.status,
-  m.round_id, m.has_playoff, m.home_team_id AS source_home, m.away_team_id AS source_away
-FROM core.matches m
-UNION ALL
-SELECT l.match_id, l.season_id, l.competition_season_id, l.match_date, m.kickoff_at,
-  l.home_team_id, l.away_team_id, l.home_score, l.away_score, l.status,
-  NULL, false, l.source_home, l.source_away
-FROM core.current_league_links l
-JOIN core.matches m ON m.id=l.match_id AND m.season_id=l.season_id;
+LEFT JOIN core.seasons se ON se.id = m.season_id
+LEFT JOIN core.competitions c ON c.id = cs.competition_id;
 
 CREATE OR REPLACE VIEW api.season_finished_matches AS
 SELECT m.id AS match_id,

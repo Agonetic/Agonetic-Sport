@@ -9,8 +9,10 @@ CREATE TABLE core.league_match_links (
   season_id smallint NOT NULL,
   competition_season_id integer NOT NULL,
   archive_season_id integer NOT NULL,
-  home_team_id integer NOT NULL REFERENCES core.teams,
-  away_team_id integer NOT NULL REFERENCES core.teams,
+  -- A club merge follows every foreign key to teams. These are immutable
+  -- witnesses instead. A missing or merged side invalidates the read.
+  home_team_id integer NOT NULL,
+  away_team_id integer NOT NULL,
   source_home integer NOT NULL,
   source_away integer NOT NULL,
   match_date date NOT NULL,

@@ -11,7 +11,8 @@ Failure modes, written before the code (W1 and W2 seen on 25 December 2026 with 
 - W7 a wrong number or a missing login is tried again as if it were the network;
 - W9 a read without an answer between two green ones starts the count again: on a poor network, a finished run is never told;
 - W8 a cancelled job, replaced by a newer push, is told as a failure while the newer ones run;
-- W10 a cloud session, where GitHub refuses GraphQL (`gh pr checks`), never gets a verdict.
+- W10 a cloud session or an older CLI without JSON checks never gets a verdict;
+- W11 a green read from the previous push makes the first job of the next push look conclusive.
 
 Exit codes: 0 all passed, 1 a job failed, 2 unknown (never a verdict).
 """
@@ -35,7 +36,13 @@ if any("/logs" in a for a in sys.argv):
     print("2026-12-25T10:00:00.0000000Z setting up\\n2026-12-25T10:00:01.0000000Z FAIL: test_the_broken_one (test_x.X)\\n2026-12-25T10:00:02.0000000Z FAILED (failures=1)")
     sys.exit(0)
 answers = json.load(open(folder + "/answers"))
-seen = sum("/logs" not in line for line in open(folder + "/calls"))
+calls = [line for line in open(folder + "/calls") if "/logs" not in line]
+heads = sum("/pulls/" in line for line in calls)
+if "/pulls/" in calls[-1]:
+    revisions = json.loads(os.environ["FAKE_HEADS"])
+    print(revisions[min(heads, len(revisions)) - 1])
+    sys.exit(0)
+seen = len(calls) - heads
 answer = answers[min(seen, len(answers)) - 1]
 sys.stdout.write(answer.get("out", "")); sys.stderr.write(answer.get("err", ""))
 sys.exit(answer.get("code", 0))
@@ -112,34 +119,46 @@ class FallbackTest(unittest.TestCase):
 
 
 class WaitCiTest(unittest.TestCase):
-    def wait(self, *answers, args=("12",), limit="20"):
+    def wait(self, *answers, args=("12",), limit="20", mode="", heads=(FallbackTest.HEAD,)):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp, "gh")
             # The interpreter's path may hold a space, which a shebang cannot: a shell line calls it.
             Path(tmp, "gh.py").write_text(FAKE.replace("#!{python}\n", ""))
-            gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tmp}/gh.py" "$@"\n')
+            gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "{tmp}/gh.py" "$@"\n')
             gh.chmod(0o755)
             Path(tmp, "answers").write_text(json.dumps(answers))
             Path(tmp, "calls").touch()
             done = subprocess.run([sys.executable, str(SCRIPT), *args, "--interval", "0.01", "--limit", limit], capture_output=True, text=True,
-                                  timeout=60, env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "FAKE_GH": tmp})
+                                  timeout=60, env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                                                   "FAKE_GH": tmp, "FAKE_HEADS": json.dumps(heads), "GH_GRAPHQL": mode})
             self.assertNotIn("Traceback", done.stderr)
-            calls = [json.loads(line) for line in Path(tmp, "calls").read_text().splitlines()]
+            calls = [json.loads(line) for line in Path(tmp, "calls").read_text().splitlines() if "/pulls/" not in line]
             return done.returncode, done.stdout + done.stderr, calls
 
     def test_w10_without_graphql_the_verdict_comes_by_rest(self):
         refused = {"err": "HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API\n", "code": 1}
         runs = lambda state, end: {"out": json.dumps({"total_count": 1, "check_runs": [{"name": "a", "status": state, "conclusion": end, "details_url": "https://github.com/o/r/actions/runs/7/job/100"}]})}
-        head, statuses = {"out": FallbackTest.HEAD}, {"out": "[]"}
-        code, out, calls = self.wait(refused, head, runs("in_progress", None), statuses, head,
-                                     head, runs("completed", "failure"), statuses, head)
+        statuses = {"out": "[]"}
+        code, out, calls = self.wait(refused, runs("in_progress", None), statuses, runs("completed", "failure"), statuses)
         self.assertEqual(code, 1, out)
         self.assertIn("FAILED: a (job 100)", out)
         self.assertEqual(sum("checks" in call for call in calls), 1, "GraphQL is asked once")
-        with unittest.mock.patch.dict(os.environ, GH_GRAPHQL="refused"):
-            code, out, calls = self.wait(*[head, runs("completed", "success"), statuses, head] * 2)
+        ready = [runs("completed", "success"), statuses] * 2
+        code, out, calls = self.wait(*ready, mode="refused")
         self.assertEqual(code, 0, out)
         self.assertEqual(sum("checks" in call for call in calls), 0, "never asked when the session knows")
+        code, out, calls = self.wait({"err": "unknown flag: --json", "code": 1}, *ready)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sum("checks" in call for call in calls), 1)
+
+    def test_w11_a_push_between_or_during_reads_requires_two_new_confirmations(self):
+        a, b = FallbackTest.HEAD, "b" * 40
+        for heads in ((a, a, b, b), (a, a, a, b)):
+            with self.subTest(heads=heads):
+                code, out, _ = self.wait(checks(lint="pass", api="pass"), checks(lint="pass"),
+                                         checks(lint="pass", api="fail"), heads=heads)
+                self.assertEqual(code, 1, out)
+                self.assertIn("FAILED: api", out)
 
     def test_w2_the_first_failed_job_ends_the_wait_with_its_log(self):
         code, out, calls = self.wait(checks(zones="pass"), checks(zones="pass", b="pending", a="pending"),
@@ -158,7 +177,7 @@ class WaitCiTest(unittest.TestCase):
         self.assertEqual(len(calls), 7, "wait for the jobs and two green reads")
 
     def test_w9_no_answer_does_not_undo_a_green_read(self):
-        code, out, calls = self.wait(checks(a="pass"), NETWORK, checks(a="pass"), NETWORK, NETWORK, limit="5")
+        code, out, calls = self.wait(checks(a="pass"), NETWORK, checks(a="pass"), NETWORK, NETWORK)
         self.assertEqual((code, len(calls)), (0, 3), out)
 
     def test_w6_an_unknown_state_has_its_own_code(self):

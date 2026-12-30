@@ -47,7 +47,7 @@ from ..sources import normalize as normalize_name
 from . import handoff
 from .adapters import ADAPTERS, ReplayAdapter
 from .broadcast import AppSyncPublisher
-from .link import link, player, players_by_keys, public_id
+from .link import link, player, players_by_keys, public_id, public_team_ids, registration_identity
 from .model import GOAL_TYPES, TEAM_STATS, Fixture, LiveError
 from .pitchapi_adapter import AuthFailedError, PROVISIONAL_FINISH_WAIT, clean_player_name
 from .store import INGESTOR, DynamoStore, LeaseLostError, MatchFenceError, needs_staging, safe_log
@@ -2118,25 +2118,17 @@ class Ingestor:
             if match_id is None:
                 self.log(f"live provider={self.adapter.name} fixture={fixture.key} outcome=unlinked")
                 continue
-            row = self.conn.execute(
-                """SELECT m.home_team_id, m.away_team_id,
-                          coalesce(ht.merged_into, m.home_team_id), coalesce(awt.merged_into, m.away_team_id),
-                          m.source::text, coalesce(m.is_neutral, false), m.status::text
-                   FROM core.matches m
-                   JOIN core.teams ht ON ht.id = m.home_team_id
-                   JOIN core.teams awt ON awt.id = m.away_team_id
-                   WHERE m.id = %s""",
-                (match_id,),
-            ).fetchone()
+            # A key or team may change while a previous fixture is being stored.
+            row = registration_identity(self.conn, match_id)
             if row is None:
                 continue
-            home, away, home_canon, away_canon, core_source, is_neutral = row[:6]
-            row_core_status = row[6] if len(row) > 6 else None
-            pub_match = public_id(self.conn, "match", match_id, "m")
+            home, away, home_canon, away_canon, core_source, is_neutral, row_core_status, pub_match = row
             expires_at = int(handoff.expiry(fixture.kickoff_at).timestamp())
             # Monotonic generation prevents old-generation leftover children from triggering 503 on re-track (P1-13)!
             prev_row = self.store.get_state(pub_match)
             generation = max(int((prev_row or {}).get("generation", 0)) + 1, int(now.timestamp()))
+            # Keep the team keys fresh across the store read, including a key rotation during it.
+            home_team, away_team = public_team_ids(self.conn, home, away)
             item = {
                 "match": pub_match,
                 "match_id": match_id,
@@ -2146,8 +2138,8 @@ class Ingestor:
                 "away_name": fixture.away,
                 "home_key": fixture.home_key,
                 "away_key": fixture.away_key,
-                "home_team": public_id(self.conn, "team", home, "t"),
-                "away_team": public_id(self.conn, "team", away, "t"),
+                "home_team": home_team,
+                "away_team": away_team,
                 "home_canon_id": fixture.home_canon_id if fixture.home_canon_id is not None else home_canon,
                 "away_canon_id": fixture.away_canon_id if fixture.away_canon_id is not None else away_canon,
                 "core_source": fixture.core_source or core_source,

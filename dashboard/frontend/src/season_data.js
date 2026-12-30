@@ -8,16 +8,40 @@ const chunkCaches = new WeakMap();
 function abortError() {
   return new DOMException("The operation was aborted.", "AbortError");
 }
+// A later publication retires older copies of this league and season only
+// after it is complete. Pending reads can finish out of order. Digests of
+// the same publication keep independent keys.
+function releaseOlderParts(cache, key, entry) {
+  if (!entry.edition || cache.get(key) !== entry) return;
+  for (const [otherKey, other] of cache) {
+    if (!other.settled || other.edition !== entry.edition) continue;
+    if (other.generation < entry.generation) cache.delete(otherKey);
+    if (other.generation > entry.generation) {
+      cache.delete(key);
+      break;
+    }
+  }
+}
+
 /**
  * Ref-counted LRU cache for immutable season partitions.
  * Supports caller AbortSignals without bypassing the cache: an individual caller aborting
  * rejects only that caller while keeping the shared upstream fetch alive for other waiters,
  * and aborts the shared upstream fetch only if all active callers abort.
  */
-function cachedPart(key, fetcher, loader, signal) {
+function cachedPart(
+  { season, league, digest, publication },
+  fetcher,
+  loader,
+  signal,
+) {
   if (signal?.aborted) return Promise.reject(signal.reason || abortError());
   if (!chunkCaches.has(fetcher)) chunkCaches.set(fetcher, new Map());
   const cache = chunkCaches.get(fetcher);
+  // A publication can change while the edition's digest stays the same.
+  const identity = [season, league, digest];
+  if (publication !== null) identity.push(publication);
+  const key = JSON.stringify(identity);
   let entry = cache.get(key);
   if (entry) {
     cache.delete(key);
@@ -26,6 +50,8 @@ function cachedPart(key, fetcher, loader, signal) {
     const controller = new AbortController();
     entry = {
       controller,
+      edition: publication === null ? null : JSON.stringify([season, league]),
+      generation: publication === null ? null : BigInt(publication),
       waiters: 0,
       unbounded: false,
       settled: false,
@@ -36,6 +62,7 @@ function cachedPart(key, fetcher, loader, signal) {
       .then(
         (value) => {
           entry.settled = true;
+          releaseOlderParts(cache, key, entry);
           return value;
         },
         (error) => {
@@ -45,7 +72,14 @@ function cachedPart(key, fetcher, loader, signal) {
         },
       );
     cache.set(key, entry);
-    while (cache.size > 48) cache.delete(cache.keys().next().value);
+    if (cache.size > 48) {
+      // Do not evict this edition's last complete copy to start its refresh.
+      const oldest = cache.entries();
+      const [oldKey, old] = oldest.next().value;
+      const refreshing =
+        entry.edition && old.settled && old.edition === entry.edition;
+      cache.delete(refreshing ? oldest.next().value[0] : oldKey);
+    }
   }
   if (!signal) {
     entry.unbounded = true;
@@ -207,11 +241,16 @@ export function mergeSeason(manifest, selected, parts) {
 
 /** Cursor traversal always returns a complete single generation or throws. `unavailable`: the API has just failed to give
  *  the same rows (503): the small pages at once, as after a first page it could not give. */
-export async function readPages(
+export async function readPages(path, filters, fetcher = fetch, options) {
+  return traversePages(path, filters, fetcher, options);
+}
+
+async function traversePages(
   path,
   filters,
-  fetcher = fetch,
+  fetcher,
   { expectedGeneration, signal, unavailable = false } = {},
+  publication,
 ) {
   // Keep cold RDS reads bounded while several competitions load together.
   let limit = unavailable ? 25 : 50,
@@ -258,7 +297,7 @@ export async function readPages(
       if (
         !page.data ||
         current == null ||
-        (filters.v && current !== filters.v) ||
+        (filters.v && current !== filters.v && current !== publication) ||
         !Object.hasOwn(page.pagination, "nextCursor")
       )
         throw new Error("Page de données invalide.");
@@ -387,6 +426,21 @@ function scheduled(loader, signal) {
   });
 }
 
+// The relational API checks the edition digest (v) on every page, but its
+// pagination and cursor carry the publication. Older pages echo v instead.
+function partitionPublication(manifest, digest) {
+  const version = manifest.publicationVersion;
+  return manifest.storage === "aws-relational" &&
+    manifest.capabilities?.versionedPartitions === true &&
+    typeof digest === "string" &&
+    /^[a-f0-9]{16}$/.test(digest) &&
+    typeof version === "string" &&
+    /^(?:0|[1-9]\d{0,18})$/.test(version) &&
+    BigInt(version) <= 9223372036854775807n
+    ? version
+    : null;
+}
+
 export async function loadSeason(
   manifest,
   selected,
@@ -401,34 +455,39 @@ export async function loadSeason(
     (c) => !leagueIds || leagueIds.has(c.leagueId),
   );
   const parts = await Promise.all(
-    chunks.map((chunk) => {
+    chunks.map(({ leagueId, sourceDigest }) => {
+      const publication = partitionPublication(manifest, sourceDigest);
       const load = (partSignal) =>
         scheduled(
           async () =>
             mergePartition(
-              await readPages(
+              await traversePages(
                 "/api/seasons/partition",
                 {
                   season: selected,
-                  league: chunk.leagueId,
+                  league: leagueId,
                   format: "columns",
-                  // The partition of this very digest: readPages refuses any other.
-                  ...(chunk.sourceDigest ? { v: chunk.sourceDigest } : {}),
+                  ...(sourceDigest ? { v: sourceDigest } : {}),
                 },
                 fetcher,
                 { signal: partSignal },
+                publication,
               ),
             ),
           partSignal,
         );
-      return chunk.sourceDigest
-        ? cachedPart(
-            JSON.stringify([selected, chunk.leagueId, chunk.sourceDigest]),
-            fetcher,
-            load,
-            signal,
-          )
-        : load(signal);
+      if (!sourceDigest) return load(signal);
+      return cachedPart(
+        {
+          season: selected,
+          league: leagueId,
+          digest: sourceDigest,
+          publication,
+        },
+        fetcher,
+        load,
+        signal,
+      );
     }),
   );
   signal?.throwIfAborted();

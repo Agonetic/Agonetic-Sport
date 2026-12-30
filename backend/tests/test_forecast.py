@@ -938,7 +938,7 @@ class DeductionRefreshTest(unittest.TestCase):
         season_rows = [(1, 100, 1, 2, False, "finished", 2, 0, True, True, now - timedelta(days=9), False, 10, False)]
         season_rows += [(2 + k, 100, h, h + 1, False, "not_started", None, None, True, True, now + timedelta(days=30), False, 10, False)
                         for k, h in enumerate((1, 3, 5, 7))]
-        asked, written = [], {}
+        asked, streams = [], []
 
         class Conn:
             @contextmanager
@@ -946,7 +946,13 @@ class DeductionRefreshTest(unittest.TestCase):
                 yield
 
             def cursor(self):
-                return SimpleNamespace(copy=lambda sql: nullcontext(SimpleNamespace(write_row=lambda row: None)))
+                return self
+
+            def copy(self, sql):
+                rows = []
+                if sql.startswith("COPY agg."):
+                    streams.append((sql.split("(")[0], rows))
+                return nullcontext(SimpleNamespace(write_row=rows.append))
 
             def execute(self, sql, params=None):
                 s, rows = " ".join(sql.split()), []
@@ -963,22 +969,41 @@ class DeductionRefreshTest(unittest.TestCase):
                     rows = [(now,)]
                 elif "INSERT INTO agg.forecast_models" in s:
                     rows = [(77,)]
-                elif "INSERT INTO agg.season_projections" in s:
-                    edition, team, _, played, points, projected, _ = params
-                    written[(edition, team)] = (played, points, projected)
                 return SimpleNamespace(fetchall=lambda: list(rows), fetchone=lambda: rows[0] if rows else None)
 
         with patch.object(forecast, "MIN_FIT", 20), \
              patch("vega.sources.identity.pairs", return_value=([],)), \
              patch("vega.rounds.open_league_matches", return_value=frozenset()):
             forecast.refresh(Conn(), 2026)
-        return asked, written
+        written = {(edition, team): (played, points, projected) for sql, rows in streams if sql == "COPY agg.season_projections"
+                   for edition, team, _, played, points, projected, _ in rows}
+        return asked, written, streams
+
+    def test_one_projection_stream_per_table_across_leagues_and_cups(self):
+        from unittest.mock import patch
+
+        cups = {201: {1: {"win": 0.25, "final": 1.0000001}, 2: {"win": 0, "final": -0.01}},
+                202: {1: {"win": 0.75}}}
+        with patch.object(forecast, "knockout_projections", return_value=cups):
+            _, _, streams = self.projected([])
+        self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.season_projection_places", "COPY agg.cup_stage_odds"])
+        teams, places, stages = [rows for _, rows in streams]
+        self.assertEqual(len(teams), 11)
+        self.assertEqual(teams[-3:], [(201, 1, 2026, 0, 0, 0.0, 77), (201, 2, 2026, 0, 0, 0.0, 77), (202, 1, 2026, 0, 0, 0.0, 77)])
+        self.assertEqual({(edition, team) for edition, team, *_ in places}, {(100, t) for t in range(1, 9)})
+        self.assertEqual(stages, [(201, 1, "win", 0.25), (201, 1, "final", 1.0), (202, 1, "win", 0.75)])
+        with patch.object(forecast, "league_state", return_value={}):
+            self.assertEqual(self.projected([])[2], [])
+            with patch.object(forecast, "knockout_projections", return_value=cups):
+                _, _, streams = self.projected([])
+            self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.cup_stage_odds"])
 
     def test_a_projection_starts_from_the_official_points(self):
-        asked, counted = self.projected([])
+        asked, counted, streams = self.projected([])
+        self.assertEqual([sql for sql, _ in streams], ["COPY agg.season_projections", "COPY agg.season_projection_places"])
         self.assertEqual(asked, [([100],)])
         self.assertEqual(counted[(100, 1)][:2], (1, 3))
-        _, official = self.projected([(100, 1, 4)])
+        _, official, _ = self.projected([(100, 1, 4)])
         self.assertEqual(official[(100, 1)][:2], (1, -1))  # a total can be below zero
         self.assertAlmostEqual(official[(100, 1)][2], counted[(100, 1)][2] - 4, places=9)  # the same replays, four points less
         for team in range(2, 9):

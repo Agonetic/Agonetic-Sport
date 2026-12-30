@@ -1373,6 +1373,93 @@ class PitchApiLivePostgresE2ETest(unittest.TestCase):
               (provider_key, match_id, is_current))
         x("INSERT INTO core.match_coverage(season_id, match_id) VALUES (2026, %s)", (match_id,))
 
+    def test_track_limits_public_id_reads_to_two_queries_per_new_fixture(self):
+        from vega.live.broadcast import MemoryPublisher
+        from vega.live.ingestor import Ingestor
+        from vega.live.pitchapi_adapter import PitchApiLiveAdapter
+        from vega.live.store import MemoryStore
+
+        self.db.execute("INSERT INTO core.teams(id, name) VALUES (12345678, 'Visitors')")
+        self._insert_match(11, "m_live11", home=3, away=12345678, source="opta", is_neutral=True)
+        self._insert_match(12, "m_live12")
+        self._insert_match(13, "m_remv13", cs_id=2)
+        self._insert_match(14, "m_retr14", is_current=False)
+        now = KICKOFF - timedelta(minutes=17)
+        expiry = int((KICKOFF + timedelta(hours=72)).timestamp())
+        store, publisher = MemoryStore(), MemoryPublisher()
+        prior = int(now.timestamp()) + 10
+        store.put_state({"match": "m_live11", "generation": prior, "expires_at": int(now.timestamp())})
+        db = SimpleNamespace(execute=self.db.execute)
+        adapter = PitchApiLiveAdapter(conn=db, client=object(), store=store, clock=lambda: now, log=lambda _: None)
+        self.addCleanup(adapter.close)
+        proc = Ingestor(db, adapter, store, publisher, clock=lambda: now, log=lambda _: None, owner="collector")
+        self.assertTrue(proc._renew_ingestor_lease(initial=True))
+        states = []
+        with patch.object(db, "execute", wraps=db.execute) as execute:
+            self.assertTrue(proc.track(now, states=states))
+            initial_reads = execute.call_count
+            execute.reset_mock()
+            self.assertTrue(proc.track(now, states=states))
+            self.assertEqual(execute.call_count, 2, "refresh and discovery only")
+        self.assertEqual([s["match"] for s in states], ["m_live11", "m_live12"])
+        self.assertEqual(store.get_state("m_live11"), {
+            "match": "m_live11", "match_id": 11, "provider": "pitchapi", "provider_match": "m_live11",
+            "home_name": "Olympique Lyonnais Alias", "away_name": "Visitors",
+            "home_key": "t_lyon01", "away_key": None, "home_team": "t_v0000003", "away_team": "t_v12345678",
+            "home_canon_id": 1, "away_canon_id": 12345678, "core_source": "opta", "is_neutral": True,
+            "is_current_season": True, "core_status": "not_started",
+            "competition_tier": None, "competition_kind": None, "competition_country": None, "competition_key": "l_ligue1",
+            "kickoff_at": _iso(KICKOFF), "status": "scheduled", "revision": 0, "generation": prior + 1,
+            "next_seq": 1, "core_families": [], "updated_at": _iso(now), "expires_at": expiry, "children_expires_at": expiry,
+        })
+        self.assertEqual(store.states(), states)
+        self.assertEqual(list(proc._states_cache.values()), states)
+        self.assertEqual(publisher.sent, [])
+        self.assertLessEqual(initial_reads, 1 + 2 * len(states), "discovery plus two identity reads per new match")
+
+    def test_track_rereads_each_match_and_then_its_teams_after_the_state_read(self):
+        from vega.live.broadcast import MemoryPublisher
+        from vega.live.ingestor import Ingestor
+        from vega.live.pitchapi_adapter import PitchApiLiveAdapter
+        from vega.live.store import MemoryStore
+
+        self._insert_match(11, "m_live11")
+        self._insert_match(12, "m_live12")
+        self._insert_match(13, "m_live13")
+        self._insert_match(12345678, "m_live14")
+        db = self.db
+
+        class RotatingStore(MemoryStore):
+            def put_state(self, item, **kwargs):
+                created = super().put_state(item, **kwargs)
+                if item["match"] == "m_live11":
+                    db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider_key IN ('m_live12','m_live14')")
+                    db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('match','pitchapi','m_new012',12)")
+                    db.execute("UPDATE core.matches SET away_team_id=NULL WHERE id=13")
+                return created
+
+            def get_state(self, key):
+                if key == "m_new012":
+                    db.execute("UPDATE core.provider_ids SET is_current=false WHERE provider_key='t_psg001'")
+                    db.execute("INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id) VALUES ('team','pitchapi','t_knew02',2)")
+                return super().get_state(key)
+
+        now = KICKOFF - timedelta(minutes=17)
+        store = RotatingStore()
+        adapter = PitchApiLiveAdapter(conn=db, client=object(), store=store, clock=lambda: now, log=lambda _: None)
+        self.addCleanup(adapter.close)
+        proc = Ingestor(db, adapter, store, MemoryPublisher(), clock=lambda: now, log=lambda _: None, owner="collector")
+        self.assertTrue(proc._renew_ingestor_lease(initial=True))
+        states = []
+        self.assertTrue(proc.track(now, states=states))
+        self.assertEqual([(s["match"], s["provider_match"], s["away_team"]) for s in states], [
+            ("m_live11", "m_live11", "t_psg001"),
+            ("m_new012", "m_live12", "t_knew02"),
+            ("m_v12345678", "m_live14", "t_knew02"),
+        ])
+        self.assertEqual(store.states(), states)
+        self.assertEqual(list(proc._states_cache.values()), states)
+
     def test_PL01_PL02_PL14_PL27_PL30_full_lifecycle_opta_discovery_shadow_public_and_neutrality(self):
         from vega.live.broadcast import MemoryPublisher
         from vega.live.ingestor import Ingestor

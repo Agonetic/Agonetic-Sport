@@ -245,6 +245,7 @@ function vegaSearchQuery(value) {
 function searchHealth() {
   const health = {
     unresolved: 0,
+    clubsOnly: null,
     failures: 0,
     failingSince: 0,
     down: false,
@@ -259,7 +260,31 @@ function searchHealth() {
   return health;
 }
 
-async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
+// A cached player answer can outlive an API rollback. Only the old API's
+// unknown-parameter response permits dropping the new parameter.
+async function unknownParameter(response) {
+  if (response.status !== 400 || response.headers?.has("retry-after"))
+    return false;
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  return (
+    body?.ok === false &&
+    body.available === false &&
+    body.error?.code === "INVALID_PARAMETER" &&
+    body.error.message === "Paramètres invalides." &&
+    body.error.retry === false
+  );
+}
+
+async function searchVega(
+  query,
+  season,
+  { fetchImpl = globalThis.fetch, apiOrigin },
+  health,
+  kind = "players",
+) {
   const q = vegaSearchQuery(query);
   if (q.length < 2) return { players: [], clubs: [] };
   const key = `vega:search:${season}:${q}`;
@@ -268,10 +293,35 @@ async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
   if (health.down) return { players: [], clubs: [], failed: true };
   const asked = Date.now();
   const params = new URLSearchParams({ q, season });
+  const full = `${getApiOrigin(apiOrigin)}/api/search?${params}`;
+  // Invalid parameters can get the same 400 as an unknown one.
+  let narrow =
+    kind === "clubs" &&
+    health.clubsOnly &&
+    SEASON_RE.test(season) &&
+    q.length <= 100 &&
+    !q.includes("\0");
+  const request = async (url, init) => {
+    const response = await fetchImpl(url, init);
+    // Negotiate on this roster's ordinary reads. Mixed or old servers stay
+    // on the original URL without a discovery round trip.
+    if (kind === "players" && response.ok) {
+      health.clubsOnly =
+        health.clubsOnly !== false &&
+        response.headers?.get?.("x-vega-search-only") === "clubs";
+    }
+    if (narrow && (await unknownParameter(response))) {
+      health.clubsOnly = false;
+      if (!health.down && !init.signal.aborted) {
+        narrow = false;
+        return fetchImpl(full, init); // Same signal and deadline.
+      }
+    }
+    return response;
+  };
   const res = await Promise.race([
-    fetchJson(`${getApiOrigin(apiOrigin)}/api/search?${params}`, {
-      fetchImpl,
-      timeoutMs: 10000,
+    fetchJson(narrow ? `${full}&only=clubs` : full, {
+      fetchImpl: request,
     }),
     health.over,
   ]);
@@ -300,7 +350,9 @@ async function searchVega(query, season, { fetchImpl, apiOrigin }, health) {
     return { players: [], clubs: [], failed: true };
   }
   health.failures = 0;
-  if (body) cacheSet(key, body, CACHE_TTL_MS);
+  // Club IDs have their own cache. Never use a clubs-only answer as a
+  // complete search when a player has the same name.
+  if (body && !narrow) cacheSet(key, body, CACHE_TTL_MS);
   return body ?? { players: [], clubs: [] };
 }
 
@@ -487,7 +539,7 @@ async function matchRoster(players, season, deps) {
       if (cached) clubIdByName.set(clubName, cached);
       return;
     }
-    const res = await searchVega(clubName, safeSeason, deps, health);
+    const res = await searchVega(clubName, safeSeason, deps, health, "clubs");
     if (res.failed) return;
     const exact =
       res.clubs.find((c) => foldText(c.name) === foldText(clubName)) ||

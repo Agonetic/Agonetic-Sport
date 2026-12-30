@@ -328,6 +328,56 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
         self.assertEqual(self.snapshot()[1:4], before[1:4])
 
+    def test_reviewed_goals_still_respect_a_disputed_player_on_both_replay_paths(self):
+        from vega.panna.halves import RawHalves, credit_own_goals, settle_opta_halves
+
+        mid, h, a, p1, p2 = self.bdin_events()
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
+                  VALUES('player','opta','home-player','Disputed','LINK_CONFLICT','ignored')""")
+        self.apply(self.command("--dry-run"))
+        before = self.snapshot()[1]
+        for path in ("figures", "actions"):
+            with self.subTest(path=path), self.db.transaction(force_rollback=True):
+                self.x("SET LOCAL ROLE vega_collect")
+                if path == "figures":
+                    credit_own_goals(self.db, [(2023, mid)])
+                else:
+                    settle_opta_halves(self.db, {(2023, mid): RawHalves(whole=False)})
+                self.assertEqual(self.snapshot()[1], before)
+
+    def test_the_action_import_does_not_restore_a_fictitious_extra_period(self):
+        from vega.panna.halves import RawHalves, settle_opta_halves
+
+        mid, _, h, _ = self.game(BRAVO)
+        self.apply(self.command("--dry-run"))
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period)
+                  VALUES (2023,%s,1,%s,'yellow_card',108,'second_half')""", (mid, h))
+        before = self.snapshot()[1]
+        with self.db.transaction():
+            self.x("SET LOCAL ROLE vega_collect")
+            settle_opta_halves(self.db, {(2023, mid): RawHalves(whole=False)})
+        self.assertEqual(self.snapshot()[1], before)
+
+    def test_both_accepted_scores_of_a_reviewed_fixture_survive_the_next_calendar(self):
+        from datetime import date
+        from vega.panna.reconcile import reconcile_matches
+
+        mid = self.game(BDIN)[0]
+        self.apply(self.command("--dry-run"))
+        teams = dict(self.x("SELECT provider_key,entity_id FROM core.provider_ids WHERE entity_type='team'"))
+        cup, = self.x("SELECT competition_id FROM core.competition_seasons").fetchone()
+        key, h, a, sid, day, _ = BDIN
+        row = dict(match_id=key,competition="Bulgarian_Cup",season_id=sid,season_raw=f"{sid}/{sid+1}",
+                   match_date=date.fromisoformat(day),match_status="Played",home_team_id=h,away_team_id=a,
+                   home_team=h,away_team=a,home_score_ht=None,away_score_ht=None,attendance=None)
+        for score in [(1, 1), (1, 2), (2, 0)]:
+            with self.subTest(score=score), self.db.transaction(force_rollback=True):
+                self.x("SET LOCAL ROLE vega_collect")
+                fixture = row | dict(home_score=score[0], away_score=score[1])
+                reconcile_matches(self.db,[fixture],{"Bulgarian_Cup":cup},teams,{sid})
+                expected = (2, 0, None, None, None, None, None, None) if score == (2, 0) else (1, 2, 1, 1, 1, 2, None, None)
+                self.assertEqual(self.read(mid), expected)
+
     def test_scoped_plan_and_exact_parity_around_one_decision(self):
         # Inspect the queries of the CLI itself. A plan for a database with
         # only one game would not catch a cross-history scan.

@@ -218,3 +218,35 @@ class ReviewedOwnGoals(unittest.TestCase):
                 before = self.state()
                 reader(self.db, path)
                 self.assertEqual(self.state(), before)
+
+    def test_a_held_goal_does_not_hide_an_independent_shot_period(self):
+        from test_panna_halves_e2e import MISS, raw_file
+        from vega.panna.halves import repair_opta_halves
+
+        mid = self.seed(AUSTRIA, credited=True)
+        team, player = AUSTRIA["clubs"][0], AUSTRIA["goals"][1][1]
+        self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason)
+                  VALUES('player','opta',%s,'disputed','conflict')""", (BAUMGARTNER,))
+        self.x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES(%s,'shots','opta')", (mid,))
+        self.x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,minute,second,
+                                         provider_shot_key,outcome,x,y)
+                  VALUES(2021,%s,1,%s,%s,47,2,'1','miss',50,50)""", (mid, self.ids[team], self.ids[player]))
+        raw = raw_file(self.path, [(AUSTRIA["match"], 1, MISS, 2, 47, 2, team, player)])
+        before = self.state()[1]
+        repair_opta_halves(self.db, [raw])
+        self.assertEqual(self.state()[1], before)
+        self.assertEqual(self.x("SELECT period::text FROM core.shots").fetchone(), ("second_half",))
+
+    def test_a_full_goal_list_does_not_justify_deleting_the_other_events(self):
+        from vega.panna.ingest import load_events, repair_opta_events
+
+        mid = self.seed(AUSTRIA, credited=True)
+        self.x("""INSERT INTO core.match_events(season_id,match_id,seq,team_id,event_type,minute,period,player_id)
+                  VALUES(2021,%s,9,%s,'yellow_card',124,'extra_time',%s)""",
+               (mid, self.ids[AUSTRIA["clubs"][1]], self.ids[BAUMGARTNER]))
+        path = self.file(AUSTRIA, AUSTRIA["goals"])
+        for reader in (load_events, repair_opta_events):
+            with self.subTest(reader=reader.__name__), self.db.transaction(force_rollback=True):
+                before = self.state()
+                reader(self.db, path)
+                self.assertEqual(self.state(), before)

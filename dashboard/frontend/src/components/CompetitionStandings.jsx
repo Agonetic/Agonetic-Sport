@@ -42,7 +42,7 @@ import {
   standingsOfSeason,
   standingsFromFixtures,
   standingsPhaseGroups,
-  hasCompleteHomeAwaySchedule,
+  canDeriveStandings,
   completeLeagueResults,
 } from "../services/competition-standings.js";
 import { matchStandingsClubs } from "../services/standings-clubs.js";
@@ -786,10 +786,7 @@ export default function CompetitionStandings({
     return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
   if (renderLeague && matches?.length && standingsFromFixtures(matches).played)
     return renderLeague([], true, linkClub);
-  if (
-    SIMPLE_LEAGUES.has(competition.id) ||
-    hasCompleteHomeAwaySchedule(matches)
-  )
+  if (canDeriveStandings(competition.id, matches))
     return (
       <ResultStandings
         compact={compact}

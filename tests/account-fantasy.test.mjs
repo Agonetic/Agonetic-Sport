@@ -1,0 +1,249 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { tree } from "./support/render-tree.mjs";
+import { defaultI18nStub } from "./support/render-component.mjs";
+import { lateReads, openPage, says } from "./support/drive-component.mjs";
+import {
+  FANTASY_BY_ID,
+  FANTASY_PROVIDERS,
+} from "../dashboard/frontend/src/services/fantasy-leagues.js";
+
+const player = { name: "Lima", matched: true, vegaPlayerId: "p_abc123" };
+const button = (key) => (e) => e.type === "button" && says(key)(e);
+const field = (e) => e.type === "input" && e.props.type === "text";
+const picker = (e) => e.type === "select";
+const submit = (row) => row.fire((e) => e.type === "form", "onSubmit");
+const choose = (id) => ({
+  ok: true,
+  needsTeamSelection: true,
+  teams: [
+    { id, name: id },
+    { id: "other", name: "Other" },
+  ],
+});
+
+async function account(t, initial = {}) {
+  const page = openPage(t),
+    sync = lateReads(),
+    roster = lateReads();
+  const saved = [],
+    f = { season: "2026/2027", preferences: {}, href: String };
+  let links = initial,
+    state;
+  const load = tree({
+    "next/navigation": { useRouter: () => ({}) },
+    "next/link": ({ children }) => children,
+    "hooks/FootballContext.jsx": { useFootballData: () => f },
+    "hooks/useAccount.js": { useAccount: () => ({ status: "loading" }) },
+    "hooks/ResearchContext.jsx": { useResearch: () => null },
+    "hooks/useFantasySquads.js": {
+      __esModule: true,
+      default: () => ({
+        squads: {},
+        saveSquad: (id, squad) => {
+          saved.push(id);
+          return squad;
+        },
+        removeSquad() {},
+      }),
+    },
+    "services/local-preferences.js": {
+      readTheme: () => null,
+      readNotificationPrefs: () => null,
+      readDevicePush: () => null,
+      readFantasyLinks: () => links,
+      writeFantasyLinks: (next) => (links = next),
+    },
+    "services/account-switch.js": { accountSyncOn: () => false },
+    "services/account-state.js": { backFromPortal: () => false },
+    "services/auth-client.js": {},
+    "services/fantasy-client.js": {
+      syncFantasyProvider: sync.read,
+      resolveFantasyRoster: roster.read,
+    },
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "components/UI.jsx": {},
+    "components/NationalFlag.jsx": () => null,
+    "components/HomeCountryMenu.jsx": {},
+    "components/CompetitionPicker.jsx": {},
+  });
+  const { useAccountPage } = load("components/AccountParts.jsx");
+  await page.mount(() => {
+    state = useAccountPage();
+    return null;
+  });
+  const Section = load("components/account/AccountFantasySection.jsx").default;
+  const section = async (id, fantasy = state.fantasy) => {
+    if (id)
+      page.window.location = new URL(
+        "https://site.test/?fantasyImport=" + id + "&roster=Lima#fantasy",
+      );
+    return page.mount(Section, { page: { f, fantasy } });
+  };
+  const row = async (provider, squad) => {
+    const Row = (await section()).find(
+      (e) => e.props.provider?.id === "fpl",
+    ).type;
+    return page.mount(Row, {
+      provider: FANTASY_BY_ID[provider],
+      linkedId: links[provider],
+      squad,
+      f,
+      fantasy: state.fantasy,
+      lang: "en",
+      t: (key) => key,
+    });
+  };
+  return {
+    page,
+    section,
+    row,
+    sync,
+    roster,
+    saved,
+    links: () => links,
+    fantasy: () => state.fantasy,
+  };
+}
+
+test("a bookmarklet import saves every manual roster with a valid ID and preserves existing links", async (t) => {
+  const a = await account(t, { mpg: "mine" });
+  for (const provider of FANTASY_PROVIDERS.filter(
+    (p) => p.syncMode === "squad_import",
+  )) {
+    const section = await a.section(provider.id);
+    await a.roster.answer(a.roster.asked.length - 1, {
+      ok: true,
+      players: [player],
+    });
+    assert.equal(
+      a.links()[provider.id],
+      provider.id === "mpg" ? "mine" : provider.id + "-xi",
+    );
+    assert.equal(a.saved.at(-1), provider.id);
+    assert.ok(section.has((e) => e.props.href === "/clubs/"));
+  }
+});
+
+test("a refused save does not claim the team can be analysed", async (t) => {
+  const a = await account(t);
+  const section = await a.section("mpg", {
+    ...a.fantasy(),
+    saveManualSquad: () => ({ ok: false }),
+  });
+  await a.roster.answer(0, { ok: true, players: [player] });
+  assert.equal(
+    section.has((e) => e.props.href === "/clubs/"),
+    false,
+  );
+  assert.equal(
+    section.find((e) => e.props.className === "fc-strip").props.role,
+    "alert",
+  );
+});
+
+test("Fantrax discards old league choices and accepts a second selection prompt", async (t) => {
+  const a = await account(t, { fantrax: "leagueABC" }),
+    row = await a.row("fantrax");
+  await submit(row);
+  await a.sync.answer(0, choose("teamA"));
+  assert.equal(row.find(picker).props.value, "teamA");
+  await row.fire(field, "onChange", { target: { value: "leagueDEF" } });
+  assert.equal(row.has(picker), false);
+  await submit(row);
+  await a.sync.answer(1, choose("teamB"));
+  await row.fire((e) => e.props.type === "button" && button("syncAction")(e));
+  assert.equal(a.sync.asked[2].params.subTeamId, "teamB");
+  await a.sync.answer(2, choose("teamC"));
+  assert.equal(row.find(picker).props.value, "teamC");
+  assert.equal(row.find(field).props.value, "leagueDEF");
+  assert.deepEqual(a.saved, []);
+});
+
+test("disconnect wins over a late team refresh", async (t) => {
+  const a = await account(t, { fpl: "1234" }),
+    row = await a.row("fpl");
+  await submit(row);
+  await row.fire(button("disconnect"));
+  await a.sync.answer(0, { ok: true, teamId: "1234", players: [player] });
+  assert.deepEqual(a.links(), {});
+  assert.deepEqual(a.saved, []);
+  assert.equal(row.find(field)?.props.value || "", "");
+});
+
+test("closing the builder during club lookup cancels the save", async (t) => {
+  const a = await account(t, { mpg: "mine" }),
+    row = await a.row("mpg", { players: [player] });
+  await row.fire(button("squadAction"));
+  const builder = row.find((e) => e.props.onSave);
+  const editor = await a.page.mount(builder.type, builder.props);
+  await editor.fire(button("saveSquadAction"));
+  await editor.fire(button("account.cancel"));
+  assert.equal(
+    row.has((e) => e.props.onSave),
+    false,
+  );
+  await a.roster.answer(0, {
+    ok: true,
+    players: [{ ...player, vegaTeamId: "t_abc123" }],
+  });
+  assert.deepEqual(a.saved, []);
+});
+
+test("an older league cannot replace the team picked after editing", async (t) => {
+  const a = await account(t, { fantrax: "leagueABC" }),
+    row = await a.row("fantrax");
+  await submit(row);
+  await row.fire(field, "onChange", { target: { value: "leagueDEF" } });
+  await submit(row);
+  await a.sync.answer(1, { ok: true, teamId: "leagueDEF", players: [player] });
+  await a.sync.answer(0, choose("oldTeam"));
+  assert.equal(row.has(picker), false);
+  assert.equal(row.find(field).props.value, "leagueDEF");
+  assert.deepEqual(a.links(), { fantrax: "leagueDEF" });
+  assert.deepEqual(a.saved, ["fantrax"]);
+});
+
+test("a pending bookmarklet cannot reconnect a team that was removed", async (t) => {
+  const a = await account(t, { mpg: "mine" });
+  const row = await a.row("mpg");
+  const section = await a.section("mpg");
+  await row.fire(button("disconnect"));
+  await a.roster.answer(0, { ok: true, players: [player] });
+  assert.deepEqual(a.links(), {});
+  assert.deepEqual(a.saved, []);
+  assert.equal(
+    section.has((e) => e.props.href === "/clubs/"),
+    false,
+  );
+});
+
+test("a builder lookup cannot save over a changed team", async (t) => {
+  const a = await account(t, { mpg: "mine" });
+  const row = await a.row("mpg", { players: [player] });
+  await row.fire(button("squadAction"));
+  const builder = row.find((e) => e.props.onSave);
+  const editor = await a.page.mount(builder.type, builder.props);
+  await editor.fire(button("saveSquadAction"));
+  await row.fire(field, "onChange", { target: { value: "another" } });
+  await submit(row);
+  await a.roster.answer(0, { ok: true, players: [player] });
+  assert.deepEqual(a.links(), { mpg: "another" });
+  assert.deepEqual(a.saved, []);
+});
+
+test("removing a player during a club lookup invalidates the old roster", async (t) => {
+  const a = await account(t, { mpg: "mine" });
+  const row = await a.row("mpg", { players: [player] });
+  await row.fire(button("squadAction"));
+  const builder = row.find((e) => e.props.onSave);
+  const editor = await a.page.mount(builder.type, builder.props);
+  await editor.fire(button("saveSquadAction"));
+  await editor.fire((e) => e.props.className === "account-chip-remove");
+  await a.roster.answer(0, { ok: true, players: [player] });
+  assert.deepEqual(a.saved, []);
+  assert.equal(
+    editor.has((e) => e.props.className === "account-chip-remove"),
+    false,
+  );
+});

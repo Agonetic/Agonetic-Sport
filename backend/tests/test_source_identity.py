@@ -749,9 +749,14 @@ class SourceIdentityTest(unittest.TestCase):
         x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id) VALUES ('team','openligadb','name:Italie',960),
              ('team','international_results','Italy',961), ('team','openfootball','name:Narnia A',962), ('team','openfootball','name:Narnia B',963),
              ('team','openfootball','name:Nationland',964)""")
+        x("""INSERT INTO core.provider_ids(entity_type, provider, provider_key, entity_id, is_current)
+             VALUES ('team','opta','retired-only',960,false), ('team','opta','current-club',962,true)""")
         found = [(960, 961, "openligadb", "Italie"), (962, 963, "openfootball", "Narnia A"), (964, 101, "openfootball", "Nationland")]
         with self.db.transaction():
             identity.merge_teams(self.db, found, identity.team_columns(self.db, [row[0] for row in found]))
+        self.assertEqual(x("""SELECT entity_id, is_current FROM core.provider_ids
+                              WHERE entity_type='team' AND provider='opta' AND entity_id IN (961,963)
+                              ORDER BY entity_id""").fetchall(), [(961, False), (963, True)])
         flags = dict(x("SELECT id, is_national IS TRUE FROM core.teams WHERE id IN (961, 963, 101)").fetchall())
         self.assertEqual(flags, {961: True, 963: False, 101: False})  # red before §55: Italy not national
         self.assertEqual(dict(x("SELECT id, merged_into FROM core.teams WHERE id IN (960, 962, 964)").fetchall()), {960: 961, 962: 963, 964: 101})

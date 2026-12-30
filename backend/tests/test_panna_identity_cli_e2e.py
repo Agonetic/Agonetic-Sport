@@ -979,6 +979,107 @@ class IdentityCliAndDeHardcodeE2ETest(unittest.TestCase):
         x("""INSERT INTO agg.team_elo(match_id,team_id,season_id,elo_before,elo_after,expected,result,run_id)
              VALUES (1,1,2026,1500,1510,0.5,1,1), (2,2,2026,1500,1490,0.5,0,1), (2,3,2026,1500,1510,0.5,1,1)""")
 
+    def _duplicate_history(self, automatic):
+        self._two_clubs_and_an_opponent()
+        x = self.db.execute
+        x("""INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source, valid_from, valid_to)
+             VALUES ('team',2,'Former club','formerclub','alias','vega','1953-01-01','1990-05-01')""")
+        x("""UPDATE core.entity_names SET name='Étoile S.C.', valid_from='1990-01-01', valid_to='2000-01-01'
+             WHERE entity_type='team' AND entity_id=2 AND kind='source_spelling'""")
+        if automatic:
+            x("UPDATE core.teams SET name='Étoile SC' WHERE id=1")
+            x("UPDATE core.provider_ids SET provider='pitchapi' WHERE provider_key='amateur'")
+            x("UPDATE core.competitions SET kind='league' WHERE id=1")
+        x("""INSERT INTO core.standings_official(competition_season_id, team_id, position, played, points, source, as_of)
+             VALUES (1, 1, 12, 11, 14, 'sportscore', '2026-11-10'), (1, 2, 8, 15, 24, 'sportscore', '2026-12-01')""")
+        x("INSERT INTO core.players(name) VALUES ('Test signing')")
+        x("""INSERT INTO core.player_contracts(player_id, team_id, start_date, end_date, agent, source, as_of)
+             VALUES (1, 1, '2026-07-01', NULL, 'Jane', 'opta', '2026-07-02'),
+                    (1, 2, '2026-07-01', '2028-07-01', NULL, 'opta', '2026-07-02')""")
+        x("""UPDATE core.player_contracts SET end_season_year=2028, end_season_competition='League'
+             WHERE team_id=1""")
+        x("""INSERT INTO core.player_contracts(player_id, team_id, start_date, end_season_year,
+                                               end_season_competition, source, as_of)
+             VALUES (1, 1, '2022-07-01', NULL, NULL, 'opta', '2022-07-02'),
+                    (1, 2, '2022-07-01', 2025, 'League', 'opta', '2022-07-02')""")
+        edition = x("""INSERT INTO core.ranking_editions(kind, provider, label)
+                       VALUES ('uefa_clubs','uefa','history') RETURNING id""").fetchone()[0]
+        self.addCleanup(x, "DELETE FROM core.ranking_editions WHERE id=%s", (edition,))
+        x("INSERT INTO core.ranking_rows(edition_id,row_no,team_id) VALUES (%s,1,1), (%s,2,2)", (edition, edition))
+        x("""UPDATE core.ranking_rows SET provider_key='club-1', entity_name='Étoile SC', earned_points=8
+             WHERE team_id=2""")
+        x("""INSERT INTO core.ranking_season_points(edition_id,row_no,season_year,points)
+             VALUES (%s,1,2025,5),(%s,2,2026,8)""", (edition, edition))
+        x("INSERT INTO core.ranking_row_seasons(edition_id,row_no,season_id,points) VALUES (%s,2,2026,8)", (edition,))
+
+    def test_club_repairs_preserve_newer_table_and_compatible_history(self):
+        self._check_club_history(False)
+
+    def test_automatic_repair_preserves_newer_table_and_compatible_history(self):
+        self._check_club_history(True)
+
+    def _check_club_history(self, automatic):
+        from vega.panna.identity_cli import unhijack_team
+        from vega.panna.reconcile import repair_duplicate_entities
+
+        self._duplicate_history(automatic)
+        x = self.db.execute
+        with psycopg.connect(DSN, autocommit=True) as calc:
+            calc.execute("SET ROLE vega_calc")
+            x("SET ROLE vega_collect")
+            try:
+                if automatic:
+                    report = repair_duplicate_entities(self.db, calc_conn=calc)
+                    self.assertEqual(report["teams_merged"], 1, report)
+                else:
+                    unhijack_team(self.db, canon_id=1, dup_id=2, calc_conn=calc)
+            finally:
+                x("RESET ROLE")
+        self.assertEqual(x("SELECT merged_into FROM core.teams WHERE id=2").fetchone(), (1,))
+        self.assertEqual(x("SELECT team_id, points FROM core.standings_official").fetchall(), [(1, 24)])
+        self.assertEqual(
+            x("""SELECT team_id, end_date, end_season_year, end_season_competition, agent
+                 FROM core.player_contracts ORDER BY start_date""").fetchall(),
+            [(1, None, 2025, "League", None), (1, date(2028, 7, 1), None, None, "Jane")],
+        )
+        self.assertEqual(x("SELECT row_no, provider_key, entity_name, earned_points FROM core.ranking_rows").fetchall(),
+                         [(1, "club-1", "Étoile SC", 8)])
+        self.assertEqual(x("SELECT row_no, season_year, points FROM core.ranking_season_points ORDER BY season_year").fetchall(),
+                         [(1, 2025, 5), (1, 2026, 8)])
+        self.assertEqual(x("SELECT row_no, season_id, points FROM core.ranking_row_seasons").fetchall(), [(1, 2026, 8)])
+        self.assertEqual(
+            x("""SELECT valid_from, valid_to FROM core.entity_names
+                 WHERE entity_type='team' AND entity_id=1 AND normalized='etoilesc'""").fetchall(),
+            [(date(1990, 1, 1), date(2000, 1, 1))],
+        )
+        self.assertEqual(
+            x("SELECT entity_id, valid_from, valid_to FROM core.entity_names WHERE name='Former club'").fetchall(),
+            [(1, date(1953, 1, 1), date(1990, 5, 1))],
+        )
+
+    def test_contracts_from_different_sources_cannot_be_combined(self):
+        from vega.panna.identity_cli import unhijack_team
+
+        self._duplicate_history(False)
+        x = self.db.execute
+        x("UPDATE core.player_contracts SET source='vega' WHERE team_id=1")
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_PLAYER_CONTRACT"):
+            unhijack_team(self.db, canon_id=1, dup_id=2)
+        self.assertEqual(x("SELECT count(*) FROM core.player_contracts").fetchone(), (4,))
+        self.assertEqual(x("SELECT count(*) FROM core.ranking_rows").fetchone(), (2,))
+
+    def test_same_time_table_conflict_rolls_back_the_whole_repair(self):
+        from vega.panna.identity_cli import unhijack_team
+
+        self._duplicate_history(False)
+        x = self.db.execute
+        x("UPDATE core.standings_official SET as_of='2026-12-01'")
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_STANDINGS_OFFICIAL"):
+            unhijack_team(self.db, canon_id=1, dup_id=2)
+        self.assertEqual(x("SELECT team_id, points FROM core.standings_official ORDER BY team_id").fetchall(), [(1, 14), (2, 24)])
+        self.assertEqual(x("SELECT entity_id FROM core.provider_ids WHERE provider_key='professional'").fetchone(), (2,))
+        self.assertEqual(x("SELECT count(*) FROM core.teams").fetchone(), (3,))
+
     def test_unhijack_names_share_the_alias_index_without_cross_club_claims(self):
         from vega.panna.identity_cli import manage_entity_alias, unhijack_team
 

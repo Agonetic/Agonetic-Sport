@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { handleReservedAnalysis } from "../dashboard/frontend/src/server/reserved-analyses.js";
-import { askAnalysis } from "../dashboard/frontend/src/services/reserved-analysis.js";
+import { askAnalysis, useReservedAnalysis } from "../dashboard/frontend/src/services/reserved-analysis.js";
+import { openPage } from "./support/drive-component.mjs";
+import { React } from "./support/render-component.mjs";
 import {
   ROLE_PROFILES,
   STYLE_KEYS,
@@ -391,4 +393,33 @@ test("upload a whole position without copying its JSON and rereading each chunk 
   assert.equal(slice.mock.callCount(), 0, "use the in-memory scores directly");
   assert.ok(!encode.mock.calls.some((call) => call.arguments[0] === percentiles),
     "a compact position known to fit does not need another full UTF-8 copy");
+});
+
+test("the comparison page packs its own rows without parsing the same large question again", async (t) => {
+  const request = JSON.parse(percentiles);
+  const expected = await (await handleReservedAnalysis(
+    new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: percentiles }),
+    kind,
+  )).json();
+  const ready = Promise.withResolvers();
+  let current, parsed = 0;
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (text, ...rest) => {
+    if (text === percentiles) parsed++;
+    return parse(text, ...rest);
+  });
+  const calls = t.mock.method(globalThis, "fetch", async (_, options) => {
+    const response = await handleReservedAnalysis(new Request(url, options), kind);
+    ready.resolve();
+    return response;
+  });
+  await openPage(t).mount(() => {
+    current = useReservedAnalysis(kind, request);
+    return null;
+  });
+  await React.act(async () => { await ready.promise; });
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(contentType(calls.mock.calls[0].arguments[1]), percentilesType);
+  assert.deepEqual(current.value, expected.data);
+  assert.equal(parsed, 0, "reuse the rows held by the page");
 });

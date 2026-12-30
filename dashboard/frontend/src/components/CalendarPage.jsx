@@ -29,7 +29,7 @@ import useLiveScores from "../hooks/useLiveScores.js";
 import { LiveFirstPlace, LiveFirstScript } from "./LiveFirst.jsx";
 import { FINAL_SPAN_MS } from "../services/live-first.js";
 import { recordPreselectionChange } from "../hooks/usePreselect.js";
-import { liveTickState } from "../services/match-live.js";
+import { isFeedStale, liveTickState } from "../services/match-live.js";
 import { liveForecast, shareTriplet } from "../services/forecasts.js";
 import { useResource } from "../services/resources.js";
 import {
@@ -122,7 +122,21 @@ function useClock(active, wakeAt, entries) {
   }));
   const fromServer = useRef(serverTime != null);
   const lastTick = useRef(now);
-  const sampledTime = useRef(null);
+  // A single timer per calendar. Minute readers can catch up without rerunning
+  // the week, its subscriptions, club links, or the badges on every row.
+  const [clock] = useState(() => {
+    const listeners = new Set();
+    return {
+      sample: null,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      tick() {
+        listeners.forEach((listener) => listener());
+      },
+    };
+  });
   useEffect(() => {
     if (!fromServer.current) return;
     fromServer.current = false;
@@ -133,20 +147,19 @@ function useClock(active, wakeAt, entries) {
   // latest sample without making every hidden tick draw the calendar.
   const subscribe = useCallback(
     (notify) => {
-      const update = (event) => {
+      const update = () => {
         const previous = lastTick.current;
         const next = Date.now();
         lastTick.current = next;
         const hidden = document.visibilityState === "hidden";
-        // Publish the current minute before the first frame back, even if the
-        // browser suspended every interval. Ordinary visible ticks can wait.
-        if (active && (hidden || event?.type === "visibilitychange")) {
-          sampledTime.current = next;
-          if (!hidden || clockBoundary(entries.current, previous, next))
-            notify();
+        if (active) {
+          clock.sample = next;
+          // A kick-off or change of date also affects the list while hidden.
+          if (clockBoundary(entries.current, previous, next)) notify();
+          else if (!hidden) clock.tick();
           return;
         }
-        sampledTime.current = null;
+        clock.sample = null;
         setTime({ now: next });
       };
       const timer = active ? window.setInterval(update, 30_000) : null;
@@ -163,14 +176,37 @@ function useClock(active, wakeAt, entries) {
         document.removeEventListener("visibilitychange", update);
       };
     },
-    [active, wakeAt, entries],
+    [active, wakeAt, entries, clock],
   );
   const sampled = useSyncExternalStore(
     subscribe,
-    () => sampledTime.current,
+    () => clock.sample,
     () => null,
   );
-  return sampled ?? now;
+  return [sampled ?? now, clock];
+}
+
+// The score's tone belongs to the whole row. Otherwise only the clock,
+// an open match and a forecast need the latest time between boundaries.
+function useMatchTime(clock, now, running, live) {
+  const read = () => clock.sample ?? now;
+  useSyncExternalStore(
+    clock.subscribe,
+    running ? read : () => isFeedStale(live, read()),
+    () => null,
+  );
+  return read();
+}
+
+function LiveMinute({ clock, now, live }) {
+  const { t } = useI18n();
+  const time = useMatchTime(clock, now, true);
+  return (
+    <span className="calendar-live-clock">
+      {liveTickState(live, { isLive: true, t, now: time }).clock ||
+        t("common.live")}
+    </span>
+  );
 }
 
 function CalendarBar() {
@@ -451,6 +487,7 @@ function EarlyScore({ id, mayStart }) {
 const Row = memo(function Row({
   entry,
   now,
+  clock,
   timeZone,
   live,
   selected,
@@ -462,7 +499,8 @@ const Row = memo(function Row({
 }) {
   const f = useFootball();
   const { locale, t } = useI18n();
-  const view = fixtureView(entry, now, live, f, t, locale, timeZone);
+  const time = useMatchTime(clock, now, live && entry.fixture.forecast, live);
+  const view = fixtureView(entry, time, live, f, t, locale, timeZone);
   const {
     fixture,
     home,
@@ -560,7 +598,7 @@ const Row = memo(function Row({
                   side="both"
                 />
               )}
-              <span className="calendar-live-clock">{status}</span>
+              <LiveMinute clock={clock} now={now} live={live} />
             </strong>
           ) : scores ? (
             <span
@@ -630,6 +668,7 @@ function toggleFolded(id) {
 
 function DayCard({
   entries,
+  clock,
   now,
   day,
   fantasy,
@@ -701,9 +740,10 @@ function DayCard({
     .formatToParts(new Date(day + "T12:00:00Z"))
     .find((part) => part.type === "timeZoneName")?.value;
   const open = entries.find(({ fixture }) => fixture.id === picked);
+  const time = useMatchTime(clock, now, open);
   const selected =
     open &&
-    fixtureView(open, now, liveScores?.[picked], f, t, locale, timeZone);
+    fixtureView(open, time, liveScores?.[picked], f, t, locale, timeZone);
   let firstRow = 0;
   return (
     <>
@@ -792,6 +832,7 @@ function DayCard({
                   <Row
                     key={entry.fixture.id}
                     entry={entry}
+                    clock={clock}
                     now={entry.fixture.status === "finished" ? null : now}
                     timeZone={timeZone}
                     live={liveScores?.[entry.fixture.id]}
@@ -838,7 +879,7 @@ export default function CalendarPage({ saved = false, record = false }) {
   const [clockActive, setClockActive] = useState(false);
   const [clockWakeAt, setClockWakeAt] = useState(null);
   const clockEntries = useRef([]);
-  const now = useClock(clockActive, clockWakeAt, clockEntries),
+  const [now, clock] = useClock(clockActive, clockWakeAt, clockEntries),
     today = parisDay(now);
   const todayLabel = t("common.today");
   const matchCount = (n) => t(pluralKey("common.match", n), { count: n });
@@ -1235,6 +1276,7 @@ export default function CalendarPage({ saved = false, record = false }) {
           <DayCard
             key={day}
             entries={displayedEntries}
+            clock={clock}
             now={now}
             day={day}
             fantasy={fantasy}

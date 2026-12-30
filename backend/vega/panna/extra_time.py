@@ -166,12 +166,7 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
         events, evidence, last = _events(conn, sid, ids), _own_goal_evidence(conn, sid, ids), _last_shots(conn, sid, ids)
         bare, shoot_outs = _without_raw(conn, [(sid, mid) for mid in ids]), _shoot_outs(conn, sid, ids, facts)
         changed = {}
-        # A reviewed score line is stronger than an incomplete replay, only
-        # for the same dated fixture and as long as all four pairs still match.
-        keep = protected(conn, stored)
         for mid in stored:
-            if mid in keep:
-                continue
             rows = [Row(e.kind, e.minute, None, e.scorer(facts[mid]), e.player,
                         None if mid in bare and e.period != "penalties" else e.period, own=bool(e.own)) for e in events[mid]]
             kicks = shoot_outs[mid]
@@ -201,9 +196,15 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
             found["unproven"] += score is None and sum(row.kind == "goal" and row.period != "penalties" for row in rows) > sum(regular)
             if new != before:
                 changed[mid] = new
-                found["goals"] += sum(score) - sum(regular) if score else 0
-                found["goalless"] += score == regular and before[2] != regular
-                found["shoot_outs"] += new[3] not in (none, before[3])
+        # A partial replay cannot supplant a reviewed result. Only look up the
+        # clubs, date and competition for scores this import would change.
+        for mid in protected(conn, {mid: stored[mid] for mid in changed}):
+            del changed[mid]
+        for mid, new in changed.items():
+            score, regular = new[2], new[1]
+            found["goals"] += sum(score) - sum(regular) if score != none else 0
+            found["goalless"] += score != none and score == regular and stored[mid][2] != regular
+            found["shoot_outs"] += new[3] not in (none, stored[mid][3])
         found["matches"] += len(changed)
         if not changed or dry_run:
             continue

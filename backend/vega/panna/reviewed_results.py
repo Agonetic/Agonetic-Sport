@@ -60,11 +60,13 @@ _LINKS = """
     FROM core.provider_ids o
     JOIN core.matches m ON m.id=o.entity_id
     JOIN core.competition_seasons cs ON cs.id=m.competition_season_id AND cs.season_id=m.season_id
+    JOIN core.provider_ids comp ON comp.entity_type='competition' AND comp.provider='opta'
+                                AND comp.entity_id=cs.competition_id AND comp.is_current
     JOIN core.provider_ids h ON h.entity_type='team' AND h.provider='opta' AND h.entity_id=m.home_team_id AND h.is_current
     JOIN core.provider_ids a ON a.entity_type='team' AND a.provider='opta' AND a.entity_id=m.away_team_id AND a.is_current
     WHERE o.entity_type='match' AND o.provider='opta' AND o.is_current"""
 _ANCHORS = """o.provider_key,m.id,m.season_id,m.match_date,h.provider_key,a.provider_key,
-              cs.archive_key,cs.cup_key,m.archive_key"""
+              cs.archive_key,cs.cup_key,m.archive_key,comp.provider_key"""
 _KEEP = "SELECT " + _ANCHORS + _LINKS + " AND o.entity_id=ANY(%s) AND m.computed_shootout IS NULL"
 _LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.away_team_id,
     m.status::text,m.source::text,m.revision,m.computed_shootout,
@@ -73,6 +75,7 @@ _LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.aw
     EXISTS (SELECT 1 FROM core.archive_match_attestations x WHERE x.match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.match_redirects x WHERE x.old_match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.match_score_selections x WHERE x.match_id=m.id)
+      OR EXISTS (SELECT 1 FROM core.team_side_corrections x WHERE x.match_id=m.id)
       OR EXISTS (SELECT 1 FROM core.teams t WHERE t.id IN (m.home_team_id,m.away_team_id) AND t.merged_into IS NOT NULL),
     EXISTS (SELECT 1 FROM core.provider_ids p WHERE p.entity_type='match' AND p.provider='pitchapi' AND p.entity_id=m.id)
       OR EXISTS (SELECT 1 FROM ops.family_provenance f WHERE f.match_id=m.id AND f.family='summary' AND f.provider<>'opta')
@@ -80,8 +83,8 @@ _LOOKUP = "SELECT " + _ANCHORS + """,m.competition_season_id,m.home_team_id,m.aw
 
 
 def _same(r, row):
-    return r and row[2:9] == (r["season"], date.fromisoformat(r["date"]), *r["clubs"],
-                              r.get("archive"), r.get("cup"), r.get("fixture"))
+    return r and row[2:10] == (r["season"], date.fromisoformat(r["date"]), *r["clubs"],
+                               r.get("archive"), r.get("cup"), r.get("fixture"), r["competition"])
 
 
 def protected(conn, stored):
@@ -102,6 +105,7 @@ class Change(NamedTuple):
     away: int
     revision: int
     computed: list | None
+    before: tuple
     sheet: dict
 
 
@@ -115,7 +119,7 @@ def _plan(conn, book, lock):
                WHERE o.entity_type='match' AND o.provider='opta' AND o.is_current AND o.provider_key=ANY(%s)""", (keys,))})
         for ed in editions:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"fixture_ed:{ed}",))
-    query = _LOOKUP + (" FOR NO KEY UPDATE OF m FOR SHARE OF o,h,a" if lock else "")
+    query = _LOOKUP + (" FOR NO KEY UPDATE OF m FOR SHARE OF o,h,a,comp,cs" if lock else "")
     for offset in range(0, len(keys), 100):
         rows.extend(conn.execute(query, (keys[offset:offset+100],)).fetchall())
     match, team = (_identity_holds(conn, entity) for entity in ("match", "team"))
@@ -125,7 +129,7 @@ def _plan(conn, book, lock):
     for row in rows:
         key, mid, sid = row[:3]
         r = book[key]
-        ed, h, a, status, source, rev, computed, *values, protected, shared = row[9:]
+        ed, h, a, status, source, rev, computed, *values, protected, shared = row[10:]
         scores = tuple(zip(values[::2], values[1::2]))
         if counts[key] != 1 or not _same(r, row) or h == a:
             held[key] = "fixture"
@@ -134,12 +138,39 @@ def _plan(conn, book, lock):
         elif match.blocked(key, mid) or any(team.blocked(p, t) and (p, t) not in verified
                                            for p, t in zip(r["clubs"], (h, a))):
             held[key] = "identity"
-        elif scores != r["result"]:
-            if scores != r["before"] or (computed is not None and tuple(computed) != scores[3]):
-                held[key] = "score"
-            else:
-                changes.append(Change(key, mid, sid, ed, h, a, rev, computed, r))
+        elif scores not in (r["before"], r["result"]) or (computed is not None and tuple(computed) != scores[3]):
+            held[key] = "score"
+        elif scores != r["result"] or (not r.get("archive") and computed is None):
+            # A later file can replace only the list of goals. Recheck that list even if
+            # the result is still right, without publishing an unchanged match.
+            changes.append(Change(key, mid, sid, ed, h, a, rev, computed, scores, r))
     return sorted(changes), held, len(book) - len(counts)
+
+
+def _permitted_credits(conn, sid, seats):
+    """Reject disputed scorers, missing ownership or proof from a different provider."""
+    credits = {mid: [old.player for old, new in match.changes
+                     if old.team != new.team or bool(old.own) != bool(new.own)]
+               for mid, match in seats.items()}
+    relevant = {mid: players for mid, players in credits.items() if players}
+    if not relevant:
+        return set()
+    ids = sorted({pid for players in relevant.values() for pid in players if pid})
+    held = _identity_holds(conn, "player")
+    confirmed = {pid for pid, key in conn.execute(
+        """SELECT k.entity_id,k.provider_key FROM core.provider_ids k
+           JOIN core.players p ON p.id=k.entity_id AND p.merged_into IS NULL
+           WHERE k.entity_type='player' AND k.provider='opta' AND k.is_current AND k.entity_id=ANY(%s)""",
+        (ids,)) if not held.blocked(key, pid)}
+    ours = set(conn.execute(
+        """SELECT match_id,family::text FROM ops.family_provenance
+           WHERE provider='opta' AND family IN ('shots','player_stats') AND match_id=ANY(%s)
+           UNION ALL SELECT match_id,'player_stats' FROM ops.opta_goal_figures
+           WHERE season_id=%s AND match_id=ANY(%s)""", (list(relevant), sid, list(relevant))))
+    family = {"shots": "shots", "figures": "player_stats"}
+    return {mid for mid, players in relevant.items()
+            if all(p in confirmed for p in players) and (seats[mid].proof == "reviewed_own_goal"
+                or (mid, family.get(seats[mid].proof)) in ours)}
 
 
 def _event_plan(conn, changes):
@@ -160,12 +191,15 @@ def _event_plan(conn, changes):
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
                                               extra=extra != _NONE, shoot_out=penalties != _NONE)
         seats = halves.seat_events(conn, sid, mids, facts=facts, appended=False, dry_run=True)
+        permitted = _permitted_credits(conn, sid, seats)
         for mid, match in sorted(seats.items()):
             if not match.changes:
                 continue
-            if match.proof not in ("shots", "figures") and any(
+            if mid not in permitted and any(
                 old.team != new.team or bool(old.own) != bool(new.own) for old, new in match.changes
             ):
+                continue
+            if not facts[mid].extra and any(new.period == "extra_time" for old, new in match.changes):
                 continue
             plan.setdefault(sid, {})[mid] = match.changes
     return plan
@@ -189,13 +223,13 @@ def _apply(conn, changes, events):
     for c in changes:
         r = c.sheet
         scopes = [(None, c.home), (None, c.away)]
+        facts = halves.Facts(home=c.home, away=c.away)
         for old, new in events.get(c.sid, {}).get(c.mid, ()):
-            if old.player:
-                scopes.append((old.player, old.team))
-            if new.player:
-                scopes.append((new.player, new.team))
+            for event in (old, new):
+                if event.player:
+                    scopes.append((event.player, event.scorer(facts)))
         # An edition-wide replay of an external table can discard its imported standings.
-        score_changed = r["result"][0] != r["before"][0]
+        score_changed = r["result"][0] != c.before[0]
         store._dirty(c.mid, c.edition, scopes, edition_wide=score_changed and not (r.get("archive") or r.get("cup")))
         if r.get("archive"):
             store._bump("archive_season", c.sid)
@@ -221,10 +255,11 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key):
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
         events = _event_plan(conn, changes)
+        changes = [c for c in changes if c.before != c.sheet["result"] or c.mid in events.get(c.sid, {})]
         receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),
                       events=sum(len(pairs) for group in events.values() for pairs in group.values()),
-                      phases={name: sum(c.sheet["before"][i] != c.sheet["result"][i] for c in changes)
+                      phases={name: sum(c.before[i] != c.sheet["result"][i] for c in changes)
                               for i, name in enumerate(("final", "regular", "extra", "penalties"))})
         if dry_run:
             return report

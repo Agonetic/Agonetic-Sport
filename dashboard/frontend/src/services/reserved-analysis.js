@@ -5,6 +5,12 @@
 import { useMemo } from "react";
 import { useResource } from "./resources.js";
 import { compactRankings } from "./similar-rankings.js";
+import { packPercentiles, PERCENTILES } from "./similar-upload.js";
+
+// Frozen response from the JSON-only site when it refused application/gzip before reading.
+const OLD_MEDIA_REFUSAL =
+  '{"ok":false,"error":{"code":"INVALID_REQUEST","message":"Requête invalide."}}';
+let jsonOnlyUntil = 0;
 
 /** A short name for a question, so the same one is not asked twice (FNV-1a, 53 bits). */
 function nameOf(text) {
@@ -18,20 +24,90 @@ function nameOf(text) {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}${text.length}`;
 }
 
-export async function askAnalysis(kind, body, signal) {
-  const response = await fetch(`/api/analyses/${kind}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body,
-    cache: "no-store",
-    signal,
+// Blob.stream() can hand gzip half a megabyte in one turn, blocking input on a phone.
+// Read one slice at a time so the browser can paint and handle keys between them.
+function uploadChunks(source) {
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      const part = source.slice(offset, offset + 48 * 1024);
+      offset += part.size;
+      controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+      if (offset === source.size) controller.close();
+    },
   });
+}
+
+// Some browsers can cancel fetch but lack AbortSignal.throwIfAborted().
+function checkCancelled(signal) {
+  if (signal?.aborted)
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
+/** A whole position can cost several seconds of upload. Keep the question and its cache key as JSON. */
+async function compress(body, signal) {
+  checkCancelled(signal);
+  try {
+    const raw = new Blob([body]);
+    // Keep an oversized question intact for the site's 2 MiB limit, even
+    // when parsing and re-encoding it would discard whitespace.
+    const packed = raw.size <= 2 * 1024 * 1024 && packPercentiles(body);
+    const source = packed && packed.size < raw.size ? packed : raw;
+    const stream = uploadChunks(source).pipeThrough(
+      new CompressionStream("gzip"),
+      { signal },
+    );
+    const bytes = await new Response(stream).arrayBuffer();
+    if (bytes.byteLength && bytes.byteLength < source.size)
+      return {
+        type: source === packed ? PERCENTILES : "application/gzip",
+        bytes,
+      };
+  } catch {
+    // An unavailable encoder costs no request. A cancelled read must not start one.
+    checkCancelled(signal);
+  }
+}
+
+export async function askAnalysis(kind, body, signal) {
+  const post = (gzip) => {
+    checkCancelled(signal);
+    return fetch(`/api/analyses/${kind}`, {
+      method: "POST",
+      headers: {
+        "content-type": gzip?.type ?? "application/json",
+      },
+      body: gzip?.bytes ?? body,
+      cache: "no-store",
+      signal,
+    });
+  };
+  const gzip =
+    kind === "similar-profiles" &&
+    body.length >= 128 * 1024 &&
+    performance.now() >= jsonOnlyUntil &&
+    typeof CompressionStream === "function"
+      ? await compress(body, signal)
+      : undefined;
+  let response = await post(gzip);
+  // During a rollback, resend only on that exact refusal. A newer error or a wait must stand.
+  const retryAsJson =
+    gzip &&
+    !response.redirected &&
+    response.status === 400 &&
+    !response.headers.has("retry-after") &&
+    /^application\/json\s*(;|$)/i.test(response.headers.get("content-type")) &&
+    (await response.text().catch(() => null)) === OLD_MEDIA_REFUSAL;
+  if (retryAsJson) response = await post();
   if (!response.ok) {
     const error = new Error(`Analyse indisponible (HTTP ${response.status})`);
     error.status = response.status;
     throw error;
   }
   const { data } = await response.json();
+  // Only a successful resend confirms the rollback. Spare the next player a
+  // double upload in this tab, then give a newer server another chance.
+  if (retryAsJson) jsonOnlyUntil = performance.now() + 60_000;
   return kind === "similar-profiles" ? compactRankings(data) : data;
 }
 

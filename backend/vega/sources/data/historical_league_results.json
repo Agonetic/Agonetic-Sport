@@ -1,0 +1,1237 @@
+[
+  {
+    "league": "l_3kyHLd",
+    "season": "2025/2026",
+    "reference": "https://rfef.es/sites/default/files/2026-11/MEMORIA_RFEF_2025-2026_05.11.2026_baja.pdf?cb=8c3e3921#page=116",
+    "calendar": "6f4474d758833bc1c758ca882737a134d3cad5b1cb385fc2180dfc16902e60b2",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2026-06-14T19:00:00Z",
+        "home": "t_2DcXQn",
+        "away": "t_3EUKlb",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "playoff": "Final",
+        "leg": 1,
+        "evidence": "https://www.laliga.com/partido/temporada-2025-2026-laliga-hypermotion-malaga-cf-ud-almeria-45"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-06-20T19:30:00Z",
+        "home": "t_3EUKlb",
+        "away": "t_2DcXQn",
+        "score": [1, 2],
+        "halftime": [0, 0],
+        "playoff": "Final",
+        "leg": 2,
+        "evidence": "https://www.laliga.com/partido/temporada-2025-2026-laliga-hypermotion-ud-almeria-malaga-cf-46"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000260",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablesa/arme2022.html",
+    "calendar": "8586bfde0acbf11a15a39b47ccf92a5c82e304f38e47bfe4c5e61aaeaa8100be",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2021-07-30T15:00:00Z",
+        "home": "8m135k5lrfhwtx9dxxxf56cq",
+        "away": "6a568y7uc4jumukhqo96lb5du",
+        "score": [0, 4],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2021-2022/reportaz/bkma-pyunik-jerevan-741079/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000260",
+    "season": "2022/2023",
+    "reference": "https://www.rsssf.org/tablesa/arme2023.html",
+    "calendar": "a287c7066f61a4d7baf6dc717fff92e774b8b5fa35cff0ef1a5c9e0d62bc3bad",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2022-07-29T13:45:00Z",
+        "home": "a4us6ecqyddkrpejcr7dmfre2",
+        "away": "233np422ef71q3elcu1tqpe96",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2022-2023/reportaz/lernayin-artsakh-fk-van-813013/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-30T13:45:00Z",
+        "home": "e9x62jymlef5ugsrijq19ur8q",
+        "away": "6vx5338870hj9h2pek3c44phd",
+        "score": [3, 4],
+        "halftime": [1, 3],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2022-2023/reportaz/fc-noah-alashkert-fc-813015/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-30T16:00:00Z",
+        "home": "6a568y7uc4jumukhqo96lb5du",
+        "away": "43urxyyexv3tvrwwxkr5nbtjo",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2022-2023/reportaz/pyunik-jerevan-ararat-jerevan-813017/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-31T15:00:00Z",
+        "home": "8m135k5lrfhwtx9dxxxf56cq",
+        "away": "5xry5ba4p6an2karmgh1ma3yc",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2022-2023/reportaz/bkma-shirak-gyumri-813019/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-31T16:30:00Z",
+        "home": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "away": "e3c3aotjsfoewbuow17vqm0kq",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2022-2023/reportaz/fc-urartu-fc-ararat-armenia-813021/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000260",
+    "season": "2023/2024",
+    "reference": "https://www.rsssf.org/tablesa/arme2024.html",
+    "calendar": "b4eecf479547c4f8db9f4049834e8cbf36499050194223d0bbba5a37555e1298",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2023-07-29T13:00:00Z",
+        "home": "9sf9oy6zrjzk5a535i2xugrqi",
+        "away": "5xry5ba4p6an2karmgh1ma3yc",
+        "score": [2, 4],
+        "halftime": [2, 3],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2023-2024/reportaz/west-armenia-shirak-gyumri-880627/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-29T15:00:00Z",
+        "home": "e9x62jymlef5ugsrijq19ur8q",
+        "away": "233np422ef71q3elcu1tqpe96",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2023-2024/reportaz/fc-noah-fk-van-880623/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-30T14:00:00Z",
+        "home": "8m135k5lrfhwtx9dxxxf56cq",
+        "away": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "score": [1, 2],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2023-2024/reportaz/bkma-fc-urartu-880619/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-30T16:00:00Z",
+        "home": "43urxyyexv3tvrwwxkr5nbtjo",
+        "away": "e3c3aotjsfoewbuow17vqm0kq",
+        "score": [1, 3],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2023-2024/reportaz/ararat-jerevan-fc-ararat-armenia-880621/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-31T14:00:00Z",
+        "home": "6vx5338870hj9h2pek3c44phd",
+        "away": "6a568y7uc4jumukhqo96lb5du",
+        "score": [0, 2],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/armenie/premier-league/2023-2024/reportaz/alashkert-fc-pyunik-jerevan-880625/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000260",
+    "season": "2025/2026",
+    "reference": "https://premierleague.ffa.am/en/history",
+    "calendar": "d96d87d1fe8432861f2faa3dbe42b42b1ad7c63a581c7720e6ed985be5e0e481",
+    "sheets": [
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-23T11:30:00Z",
+        "home": "233np422ef71q3elcu1tqpe96",
+        "away": "8m135k5lrfhwtx9dxxxf56cq",
+        "score": [1, 2],
+        "halftime": [1, 1],
+        "match": "6it80nasclooo7fc1jnfvixp0",
+        "previous": ["2026-04-23", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38897"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-23T14:00:00Z",
+        "home": "6a568y7uc4jumukhqo96lb5du",
+        "away": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "score": [2, 1],
+        "halftime": [1, 0],
+        "match": "6j36r2cjqzx75sjmcwtbl2ec4",
+        "previous": ["2026-04-23", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38899"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-25T11:30:00Z",
+        "home": "6vx5338870hj9h2pek3c44phd",
+        "away": "e9x62jymlef5ugsrijq19ur8q",
+        "score": [1, 1],
+        "halftime": [0, 0],
+        "match": "6jd5628g764tmulsbynx3gl5g",
+        "previous": ["2026-04-25", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38898"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-25T14:00:00Z",
+        "home": "e3c3aotjsfoewbuow17vqm0kq",
+        "away": "43urxyyexv3tvrwwxkr5nbtjo",
+        "score": [4, 0],
+        "halftime": [2, 0],
+        "match": "6jnak40qln6ht0ifzv2gx42dw",
+        "previous": ["2026-04-25", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38900"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-26T12:00:00Z",
+        "home": "2evrs5ueow5u3fw9gto1rbswk",
+        "away": "5xry5ba4p6an2karmgh1ma3yc",
+        "score": [3, 2],
+        "halftime": [0, 2],
+        "match": "6jxab6jn42ibuij0nqdns2z2s",
+        "previous": ["2026-04-26", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38896"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-04-26T14:00:00Z",
+        "home": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "away": "233np422ef71q3elcu1tqpe96",
+        "score": [2, 0],
+        "halftime": [2, 0],
+        "match": "ekqgy3s5yojik4q8vqtppnhn8",
+        "previous": ["2026-04-26", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38863"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-01T12:00:00Z",
+        "home": "5xry5ba4p6an2karmgh1ma3yc",
+        "away": "43urxyyexv3tvrwwxkr5nbtjo",
+        "score": [0, 2],
+        "halftime": [0, 0],
+        "match": "dr4708uupj5xjt4786k9e6978",
+        "previous": ["2026-05-01", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38901"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-02T12:00:00Z",
+        "home": "8m135k5lrfhwtx9dxxxf56cq",
+        "away": "6vx5338870hj9h2pek3c44phd",
+        "score": [2, 2],
+        "halftime": [0, 1],
+        "match": "drglh82hf4fs4buwkphlc92qc",
+        "previous": ["2026-05-02", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38904"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-02T15:00:00Z",
+        "home": "2evrs5ueow5u3fw9gto1rbswk",
+        "away": "233np422ef71q3elcu1tqpe96",
+        "score": [0, 1],
+        "halftime": [0, 1],
+        "match": "drq1kf90l4yjgodeoc17cdlhw",
+        "previous": ["2026-05-02", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38905"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-03T15:00:00Z",
+        "home": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "away": "e3c3aotjsfoewbuow17vqm0kq",
+        "score": [0, 2],
+        "halftime": [0, 0],
+        "match": "ds8ol85553wryy6h7gsbu9zis",
+        "previous": ["2026-05-03", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38902"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-03T15:00:00Z",
+        "home": "e9x62jymlef5ugsrijq19ur8q",
+        "away": "6a568y7uc4jumukhqo96lb5du",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "match": "drzc46rktwdc2s2apcdfeg7x0",
+        "previous": ["2026-05-03", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38903"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-06T15:00:00Z",
+        "home": "2evrs5ueow5u3fw9gto1rbswk",
+        "away": "e9x62jymlef5ugsrijq19ur8q",
+        "score": [1, 4],
+        "halftime": [0, 1],
+        "match": "elm5s81abd4q1tc1z0p57zytw",
+        "previous": ["2026-05-06", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38862"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-06T15:00:00Z",
+        "home": "e3c3aotjsfoewbuow17vqm0kq",
+        "away": "6a568y7uc4jumukhqo96lb5du",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "match": "elbs8r6p3yudv1vu0owip24us",
+        "previous": ["2026-05-06", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38865"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-08T11:00:00Z",
+        "home": "233np422ef71q3elcu1tqpe96",
+        "away": "5xry5ba4p6an2karmgh1ma3yc",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "match": "dshyn9gy0xoi2bzkfkmcj5a8k",
+        "previous": ["2026-05-08", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38906"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-09T11:00:00Z",
+        "home": "6vx5338870hj9h2pek3c44phd",
+        "away": "2evrs5ueow5u3fw9gto1rbswk",
+        "score": [3, 1],
+        "halftime": [2, 0],
+        "match": "dsrby7q0laoc8iqkzn8qkd1qs",
+        "previous": ["2026-05-09", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38907"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-09T15:00:00Z",
+        "home": "6a568y7uc4jumukhqo96lb5du",
+        "away": "8m135k5lrfhwtx9dxxxf56cq",
+        "score": [2, 0],
+        "halftime": [1, 0],
+        "match": "dt0oql9wh9sqwgclke25akl5g",
+        "previous": ["2026-05-09", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38908"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-10T12:00:00Z",
+        "home": "43urxyyexv3tvrwwxkr5nbtjo",
+        "away": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "match": "dta30vf6pbeu8xisbqbs71r10",
+        "previous": ["2026-05-10", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38910"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-10T14:00:00Z",
+        "home": "e3c3aotjsfoewbuow17vqm0kq",
+        "away": "e9x62jymlef5ugsrijq19ur8q",
+        "score": [0, 4],
+        "halftime": [0, 2],
+        "match": "dtjixdpj854cge3ffhgavkjdg",
+        "previous": ["2026-05-10", "not_started", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38909"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-16T12:00:00Z",
+        "home": "233np422ef71q3elcu1tqpe96",
+        "away": "6vx5338870hj9h2pek3c44phd",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38915"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-17T15:00:00Z",
+        "home": "8m135k5lrfhwtx9dxxxf56cq",
+        "away": "e3c3aotjsfoewbuow17vqm0kq",
+        "score": [2, 3],
+        "halftime": [1, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38913"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-18T13:00:00Z",
+        "home": "5xry5ba4p6an2karmgh1ma3yc",
+        "away": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38911"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-18T15:00:00Z",
+        "home": "2evrs5ueow5u3fw9gto1rbswk",
+        "away": "6a568y7uc4jumukhqo96lb5du",
+        "score": [0, 2],
+        "halftime": [0, 1],
+        "evidence": "https://premierleague.ffa.am/en/games/f38914"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-19T15:00:00Z",
+        "home": "e9x62jymlef5ugsrijq19ur8q",
+        "away": "43urxyyexv3tvrwwxkr5nbtjo",
+        "score": [8, 3],
+        "halftime": [3, 1],
+        "evidence": "https://premierleague.ffa.am/en/games/f38912"
+      },
+      {
+        "decision": "finish",
+        "kickoff": "2026-05-23T15:00:00Z",
+        "home": "6a568y7uc4jumukhqo96lb5du",
+        "away": "e9x62jymlef5ugsrijq19ur8q",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "match": "cj4y37g1ab972syazhx10yv4k",
+        "previous": ["2025-11-08", "postponed", null, null],
+        "evidence": "https://premierleague.ffa.am/en/games/f38848"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-26T15:00:00Z",
+        "home": "6vx5338870hj9h2pek3c44phd",
+        "away": "5xry5ba4p6an2karmgh1ma3yc",
+        "score": [2, 0],
+        "halftime": [2, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38916"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-26T15:00:00Z",
+        "home": "43urxyyexv3tvrwwxkr5nbtjo",
+        "away": "8m135k5lrfhwtx9dxxxf56cq",
+        "score": [1, 1],
+        "halftime": [0, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38919"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-27T15:00:00Z",
+        "home": "6a568y7uc4jumukhqo96lb5du",
+        "away": "233np422ef71q3elcu1tqpe96",
+        "score": [2, 1],
+        "halftime": [1, 1],
+        "evidence": "https://premierleague.ffa.am/en/games/f38917"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-27T15:00:00Z",
+        "home": "e3c3aotjsfoewbuow17vqm0kq",
+        "away": "2evrs5ueow5u3fw9gto1rbswk",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://premierleague.ffa.am/en/games/f38918"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2026-05-27T15:00:00Z",
+        "home": "3qmloxmolo1ydf5n3l2e4gqxk",
+        "away": "e9x62jymlef5ugsrijq19ur8q",
+        "score": [0, 5],
+        "halftime": [0, 2],
+        "evidence": "https://premierleague.ffa.am/en/games/f38920"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablesb/bulg2022.html",
+    "calendar": "b24b70fab78bc8db4aa7cae262687bd0e0d60e858dabd3f01488583994d8bd91",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2021-07-23T15:45:00Z",
+        "home": "60qi2g1tdbctbdwhn4p7su9ic",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/carsko-selo-sofia-cerno-more-varna-733843/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-23T18:00:00Z",
+        "home": "a4wlpee3xss8dpq53asz12plz",
+        "away": "aq7e6kamphe8xgeacluqpll28",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/beroe-stara-zagora-lokomotiv-sofia-733844/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-24T15:45:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "1aq33iobvlf9ugidjb6ssu1q2",
+        "score": [2, 1],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/botev-plovdiv-pirin-blagoevgrad-733845/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-24T18:00:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [1, 2],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/levski-sofia-slavia-sofia-733846/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-25T15:45:00Z",
+        "home": "4kazatxv1xzxdg2470lxzbdyi",
+        "away": "3p57ay8255exmoe275uofnle9",
+        "score": [2, 4],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/cska-1948-sofia-cska-sofia-733847/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-25T18:00:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "6uhzci0mwrzly1e4trka6k4ea",
+        "score": [1, 3],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/lokomotiv-plovdiv-ludogorec-razgrad-733848/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-26T18:00:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/botev-vraca-arda-kardzali-733849/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-30T18:00:00Z",
+        "home": "eoktekjf13w5pah96wubgv5w0",
+        "away": "60qi2g1tdbctbdwhn4p7su9ic",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/slavia-sofia-carsko-selo-sofia-733850/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-31T15:45:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "score": [2, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/botev-vraca-levski-sofia-733851/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2021-07-31T18:00:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [3, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2021-2022/reportaz/ludogorec-razgrad-cska-1948-sofia-733852/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2022/2023",
+    "reference": "https://www.rsssf.org/tablesb/bulg2023.html",
+    "calendar": "458f45ab0cf2eb8e9f441be35683e793747955e87cf8a983e83f4c63b5a24d7b",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2022-07-08T15:30:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "90tabptbb6kxxw49vfdoz0mw",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/botev-plovdiv-hebar-1918-799865/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-08T18:00:00Z",
+        "home": "4c7h8bsug5a4unc8x6eo80kmt",
+        "away": "6uhzci0mwrzly1e4trka6k4ea",
+        "score": [0, 3],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/septemvri-sofia-ludogorec-razgrad-799867/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-09T15:30:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "1aq33iobvlf9ugidjb6ssu1q2",
+        "score": [2, 1],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/lokomotiv-plovdiv-pirin-blagoevgrad-799869/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-09T18:00:00Z",
+        "home": "4kazatxv1xzxdg2470lxzbdyi",
+        "away": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cska-1948-sofia-levski-sofia-799871/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-10T15:30:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/lokomotiv-sofia-cerno-more-varna-799873/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-10T18:00:00Z",
+        "home": "3p57ay8255exmoe275uofnle9",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [3, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cska-sofia-arda-kardzali-799875/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-11T15:30:00Z",
+        "home": "58qugv325er2846lbm4gvjzlp",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/spartak-varna-slavia-sofia-799877/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-11T17:45:00Z",
+        "home": "a4wlpee3xss8dpq53asz12plz",
+        "away": "a209967pc0sb0o2gocc4grf5s",
+        "score": [2, 1],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/beroe-stara-zagora-botev-vraca-799879/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-15T15:30:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "4410w9r2fza5ruwgcv0b2kz3",
+        "score": [3, 2],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/botev-vraca-botev-plovdiv-799881/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-15T18:00:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [2, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/ludogorec-razgrad-lokomotiv-plovdiv-799883/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-16T15:30:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "3p57ay8255exmoe275uofnle9",
+        "score": [1, 1],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/lokomotiv-sofia-cska-sofia-799885/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-16T18:00:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "58qugv325er2846lbm4gvjzlp",
+        "score": [5, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/levski-sofia-spartak-varna-799887/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-17T15:30:00Z",
+        "home": "8dvknzmkpm7sdaxjpqoawxis",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cerno-more-varna-slavia-sofia-799889/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-17T18:00:00Z",
+        "home": "1aq33iobvlf9ugidjb6ssu1q2",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [1, 1],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/pirin-blagoevgrad-cska-1948-sofia-799891/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-18T15:30:00Z",
+        "home": "90tabptbb6kxxw49vfdoz0mw",
+        "away": "4c7h8bsug5a4unc8x6eo80kmt",
+        "score": [1, 3],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/hebar-1918-septemvri-sofia-799893/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-18T17:45:00Z",
+        "home": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "away": "a4wlpee3xss8dpq53asz12plz",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/arda-kardzali-beroe-stara-zagora-799895/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-22T15:30:00Z",
+        "home": "58qugv325er2846lbm4gvjzlp",
+        "away": "1aq33iobvlf9ugidjb6ssu1q2",
+        "score": [1, 1],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/spartak-varna-pirin-blagoevgrad-799897/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-22T18:00:00Z",
+        "home": "4kazatxv1xzxdg2470lxzbdyi",
+        "away": "6uhzci0mwrzly1e4trka6k4ea",
+        "score": [2, 2],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cska-1948-sofia-ludogorec-razgrad-799899/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-23T15:30:00Z",
+        "home": "a4wlpee3xss8dpq53asz12plz",
+        "away": "aq7e6kamphe8xgeacluqpll28",
+        "score": [1, 1],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/beroe-stara-zagora-lokomotiv-sofia-799901/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-23T18:00:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [0, 2],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/botev-plovdiv-arda-kardzali-799903/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-24T17:30:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "90tabptbb6kxxw49vfdoz0mw",
+        "score": [2, 1],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/lokomotiv-plovdiv-hebar-1918-799905/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-25T15:15:00Z",
+        "home": "4c7h8bsug5a4unc8x6eo80kmt",
+        "away": "a209967pc0sb0o2gocc4grf5s",
+        "score": [1, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/septemvri-sofia-botev-vraca-799909/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-25T17:30:00Z",
+        "home": "3p57ay8255exmoe275uofnle9",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cska-sofia-cerno-more-varna-799911/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-29T15:30:00Z",
+        "home": "90tabptbb6kxxw49vfdoz0mw",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [0, 1],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/hebar-1918-cska-1948-sofia-799913/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-29T18:00:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "58qugv325er2846lbm4gvjzlp",
+        "score": [5, 0],
+        "halftime": [3, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/ludogorec-razgrad-spartak-varna-799915/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-30T15:30:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/botev-vraca-lokomotiv-plovdiv-799917/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-30T18:00:00Z",
+        "home": "1aq33iobvlf9ugidjb6ssu1q2",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [1, 2],
+        "halftime": [0, 2],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/pirin-blagoevgrad-slavia-sofia-799919/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-31T15:30:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "4410w9r2fza5ruwgcv0b2kz3",
+        "score": [2, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/lokomotiv-sofia-botev-plovdiv-799921/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2022-07-31T18:00:00Z",
+        "home": "3p57ay8255exmoe275uofnle9",
+        "away": "a4wlpee3xss8dpq53asz12plz",
+        "score": [5, 1],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2022-2023/reportaz/cska-sofia-beroe-stara-zagora-799923/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2023/2024",
+    "reference": "https://www.rsssf.org/tablesb/bulg2024.html",
+    "calendar": "d90cf27c774eaadba76bdbdfbab2e3a74554fd9f8f895e12f7c7e7140679e0ef",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2023-07-14T15:45:00Z",
+        "home": "1aq33iobvlf9ugidjb6ssu1q2",
+        "away": "a4wlpee3xss8dpq53asz12plz",
+        "score": [1, 2],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/pirin-blagoevgrad-beroe-stara-zagora-856156/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-14T18:00:00Z",
+        "home": "cdsomsc9tpcc6jxiade1mtqms",
+        "away": "6uhzci0mwrzly1e4trka6k4ea",
+        "score": [3, 1],
+        "halftime": [2, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/levski-krumovgrad-ludogorec-razgrad-856162/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-15T15:45:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [1, 2],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/levski-sofia-cska-1948-sofia-856160/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-15T18:00:00Z",
+        "home": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [3, 3],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/arda-kardzali-cerno-more-varna-856158/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-16T15:30:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "4410w9r2fza5ruwgcv0b2kz3",
+        "score": [1, 1],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/lokomotiv-plovdiv-botev-plovdiv-856164/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-16T18:00:00Z",
+        "home": "90tabptbb6kxxw49vfdoz0mw",
+        "away": "3p57ay8255exmoe275uofnle9",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/hebar-1918-cska-sofia-856166/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-17T15:30:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "a209967pc0sb0o2gocc4grf5s",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/lokomotiv-sofia-botev-vraca-856168/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-17T17:45:00Z",
+        "home": "620oifon8r1yizlkquq9h4gz1",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [0, 1],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/etar-veliko-tarnovo-slavia-sofia-856170/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-21T16:00:00Z",
+        "home": "4kazatxv1xzxdg2470lxzbdyi",
+        "away": "1aq33iobvlf9ugidjb6ssu1q2",
+        "score": [3, 0],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/cska-1948-sofia-pirin-blagoevgrad-856172/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-21T18:00:00Z",
+        "home": "3p57ay8255exmoe275uofnle9",
+        "away": "cdsomsc9tpcc6jxiade1mtqms",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/cska-sofia-levski-krumovgrad-856174/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-22T16:15:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "score": [1, 3],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/botev-plovdiv-levski-sofia-856176/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-22T18:30:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "620oifon8r1yizlkquq9h4gz1",
+        "score": [5, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/ludogorec-razgrad-etar-veliko-tarnovo-856178/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-23T15:45:00Z",
+        "home": "8dvknzmkpm7sdaxjpqoawxis",
+        "away": "90tabptbb6kxxw49vfdoz0mw",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/cerno-more-varna-hebar-1918-856180/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-23T18:00:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [2, 4],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/lokomotiv-sofia-lokomotiv-plovdiv-856182/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-24T15:30:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [2, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/botev-vraca-slavia-sofia-856184/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-24T17:45:00Z",
+        "home": "a4wlpee3xss8dpq53asz12plz",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/beroe-stara-zagora-arda-kardzali-856186/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-28T18:15:00Z",
+        "home": "cdsomsc9tpcc6jxiade1mtqms",
+        "away": "8dvknzmkpm7sdaxjpqoawxis",
+        "score": [1, 3],
+        "halftime": [1, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/levski-krumovgrad-cerno-more-varna-856194/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-29T16:00:00Z",
+        "home": "90tabptbb6kxxw49vfdoz0mw",
+        "away": "a4wlpee3xss8dpq53asz12plz",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/hebar-1918-beroe-stara-zagora-856188/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-29T18:15:00Z",
+        "home": "1aq33iobvlf9ugidjb6ssu1q2",
+        "away": "4410w9r2fza5ruwgcv0b2kz3",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/pirin-blagoevgrad-botev-plovdiv-856198/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-30T18:15:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "aq7e6kamphe8xgeacluqpll28",
+        "score": [6, 0],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/levski-sofia-lokomotiv-sofia-856200/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2023-07-31T18:15:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "a209967pc0sb0o2gocc4grf5s",
+        "score": [4, 0],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2023-2024/reportaz/lokomotiv-plovdiv-botev-vraca-856202/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2024/2025",
+    "reference": "https://www.rsssf.org/tablesb/bulg2025.html",
+    "calendar": "5da4344ce75caca18297d09f24bbcf3c028c736f58025ec60a767662ae3ae4f6",
+    "sheets": [
+      {
+        "decision": "add",
+        "kickoff": "2024-07-19T15:45:00Z",
+        "home": "8dvknzmkpm7sdaxjpqoawxis",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/cerno-more-varna-cska-1948-sofia-938139/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-19T18:15:00Z",
+        "home": "cdsomsc9tpcc6jxiade1mtqms",
+        "away": "eoktekjf13w5pah96wubgv5w0",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/levski-krumovgrad-slavia-sofia-938141/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-20T16:00:00Z",
+        "home": "3j83f5kj3zeed0f5qg85d3lws",
+        "away": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/lokomotiv-plovdiv-arda-kardzali-938143/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-20T18:15:00Z",
+        "home": "aq7e6kamphe8xgeacluqpll28",
+        "away": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "score": [1, 6],
+        "halftime": [1, 4],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/lokomotiv-sofia-levski-sofia-938145/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-21T16:00:00Z",
+        "home": "a209967pc0sb0o2gocc4grf5s",
+        "away": "4410w9r2fza5ruwgcv0b2kz3",
+        "score": [1, 3],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/botev-vraca-botev-plovdiv-938147/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-21T18:15:00Z",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "3p57ay8255exmoe275uofnle9",
+        "score": [1, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/ludogorec-razgrad-cska-sofia-938149/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-22T16:00:00Z",
+        "home": "90tabptbb6kxxw49vfdoz0mw",
+        "away": "58qugv325er2846lbm4gvjzlp",
+        "score": [0, 2],
+        "halftime": [0, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/hebar-1918-spartak-varna-938151/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-22T18:15:00Z",
+        "home": "4c7h8bsug5a4unc8x6eo80kmt",
+        "away": "a4wlpee3xss8dpq53asz12plz",
+        "score": [0, 1],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/septemvri-sofia-beroe-stara-zagora-938153/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-26T16:00:00Z",
+        "home": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "away": "cdsomsc9tpcc6jxiade1mtqms",
+        "score": [1, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/arda-kardzali-levski-krumovgrad-938155/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-26T18:15:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "a209967pc0sb0o2gocc4grf5s",
+        "score": [4, 0],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/levski-sofia-botev-vraca-938157/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-27T16:00:00Z",
+        "home": "3p57ay8255exmoe275uofnle9",
+        "away": "90tabptbb6kxxw49vfdoz0mw",
+        "score": [3, 1],
+        "halftime": [2, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/cska-sofia-hebar-1918-938159/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-28T16:00:00Z",
+        "home": "4kazatxv1xzxdg2470lxzbdyi",
+        "away": "58qugv325er2846lbm4gvjzlp",
+        "score": [2, 2],
+        "halftime": [2, 1],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/cska-1948-sofia-spartak-varna-938163/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-28T18:15:00Z",
+        "home": "4410w9r2fza5ruwgcv0b2kz3",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [2, 2],
+        "halftime": [1, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/botev-plovdiv-lokomotiv-plovdiv-938165/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-29T16:00:00Z",
+        "home": "a4wlpee3xss8dpq53asz12plz",
+        "away": "aq7e6kamphe8xgeacluqpll28",
+        "score": [0, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/beroe-stara-zagora-lokomotiv-sofia-938167/"
+      },
+      {
+        "decision": "add",
+        "kickoff": "2024-07-29T18:15:00Z",
+        "home": "8dvknzmkpm7sdaxjpqoawxis",
+        "away": "4c7h8bsug5a4unc8x6eo80kmt",
+        "score": [2, 0],
+        "halftime": [0, 0],
+        "evidence": "https://www.eurofotbal.cz/souteze/bulharsko/parva-liga/2024-2025/reportaz/cerno-more-varna-septemvri-sofia-938169/"
+      },
+      {
+        "decision": "shootout",
+        "date": "2025-05-31",
+        "home": "5y0ugwe1fh4wt4nsen0n47cxl",
+        "away": "3p57ay8255exmoe275uofnle9",
+        "score": [1, 1],
+        "penalties": [4, 1],
+        "regular": [1, 1],
+        "after_extra_time": true,
+        "duration_evidence": "https://bpfl.bg/news/gol-v-poslednata-minuta-i-duzpi-klasiraxa-arda-za-ligata-na-konferenciite-video",
+        "match": "3vfhotriaj4hm5lyb349net5g",
+        "previous": ["2025-05-31", "finished", 1, 1],
+        "evidence": "https://fcarda.bg/event/%D0%B0%D1%80%D0%B4%D0%B0-%D1%86%D1%81%D0%BA%D0%B0-%D1%81%D1%84-2/"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2025/2026",
+    "reference": "https://www.rsssf.org/tablesb/bulg2026.html",
+    "calendar": "c891149fec0c582819ee16e9ad76c675b352055ab08d335764f06210f6e50ed3",
+    "sheets": [
+      {
+        "decision": "shootout",
+        "date": "2026-05-29",
+        "home": "6uhzci0mwrzly1e4trka6k4ea",
+        "away": "3j83f5kj3zeed0f5qg85d3lws",
+        "score": [0, 0],
+        "penalties": [3, 1],
+        "regular": [0, 0],
+        "after_extra_time": true,
+        "duration_evidence": "https://bpfl.bg/news/drama-do-kraen-predel-v-razgrad-ludogorec-izstrada-kvotata-za-evropa-sled-ruletkata-na-duzpite-i-straxoten-xenrix-bonman-video",
+        "match": "s434tehzybda96hmp9eu8lqs",
+        "previous": ["2026-05-29", "finished", 0, 0],
+        "evidence": "https://ludogorets.com/en/news/posts/ludogorets-srazi-loko-pd-v-bitkata-za-evropa-7547"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000332",
+    "season": "2021/2022",
+    "reference": "https://www.rsssf.org/tablest/tun2022.html",
+    "calendar": "dac9733b0b6788621655f69fd59233600af9d8d947f240cfd34b1de20f0f4547",
+    "sheets": [
+      {
+        "decision": "award",
+        "date": "2022-04-13",
+        "home": "9s0ojv8sdlnx3g7ugpyddejlz",
+        "away": "7s9ufaeo82ocija9hj82cixaz",
+        "score": [0, 2],
+        "match": "8s92d1okp99g3vo3tz8f0jjmc",
+        "previous": ["2022-04-13", "finished", 1, 0],
+        "evidence": "https://www.tas-cas.org/generated/assets/lists/feb900ba-1137-4b78-a9ff-d68af7869087/Sentence_Arbitrale_TAS_2022-A-8986.pdf#page=17"
+      },
+      {
+        "decision": "shootout",
+        "date": "2022-10-13",
+        "home": "25ts9gzqoq19m95udz7hjz1d7",
+        "away": "5gn5kjewqnr9t45abrezl7gjd",
+        "score": [1, 1],
+        "penalties": [1, 3],
+        "regular": [1, 1],
+        "after_extra_time": false,
+        "duration_evidence": "https://www.kawarji.com/amp/actu-74790-ligue-1-la-lnfp-fixe-la-date-du-match-decisif-es-zarzis-es-metlaoui.html",
+        "match": "5rm84s5i0bad9qg77xxvce4gk",
+        "previous": ["2022-10-13", "finished", 1, 1],
+        "evidence": "https://www.kawarji.com/actu-74835-ligue-1-eshs-ess-et-barrage-esz-esm-live-score.html"
+      }
+    ]
+  }
+]

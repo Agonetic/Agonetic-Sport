@@ -863,7 +863,7 @@ export default {
   "report.outsideTop200": "Buiten de top 200",
   "report.recordCol": "Balans",
   "report.clubRecordLine":
-    "{matches} wedstrijden · {wins} W, {draws} G, {losses} V · {points} pnt",
+    "{matches} wedstrijden · {wins} W, {draws} G, {losses} V",
   "report.clubGoalsLine": "{forGoals} voor, {againstGoals} tegen",
   "report.clubXgLine": "{xgFor} voor, {xgAgainst} tegen",
   "report.resultCol": "Resultaat",

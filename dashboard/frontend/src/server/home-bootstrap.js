@@ -10,6 +10,7 @@ import { API_ORIGIN } from "../api-origin.js";
 import { edgeKeyHeaders } from "./api-edge-key.js";
 import { runWithDeadline } from "./bootstrap-deadline.js";
 import { KEPT_GRACE_MS, pageReader, pageReads } from "./page-read.js";
+import { officialTable, pointsTaken } from "./points-taken.js";
 import { currentSeason } from "./report-data.js";
 import {
   DEFAULT_HOME_STATE,
@@ -20,12 +21,35 @@ import { parisDay } from "../services/fixtures.js";
 
 const origin = process.env.NEXT_PUBLIC_API_ORIGIN || API_ORIGIN;
 const BOOTSTRAP_BUDGET_MS = 1600;
+/** The page waits for the official tables a fifth of its time at most: more at a build. */
+const TABLES_WAIT = 0.2;
+/** A league takes points a few times a season. */
+const TABLES_READ_S = 3600;
 
 // Remember the last observed default Europe scope across warm serverless invocations purely
 // as a 1-RTT speculative prefetch hint (always verified strictly against the live manifest).
 let lastDefaultEuropeScope = "";
 
 const quiet = (promise) => promise.catch(() => null);
+
+/**
+ * The points each of these leagues took from its clubs, `{ league: { club: points } }`, for the home's cards: none for a
+ * league without an official table. One whose table does not say them within `ms` is left out: the browser reads it
+ * (hooks/usePointsTaken.js).
+ */
+async function takenByLeague(fetchJson, leagues, season, current, ms) {
+  const answers = await Promise.all(
+    leagues.map(async (id) => {
+      const table = officialTable(fetchJson, id, season, {
+        current,
+        revalidate: TABLES_READ_S,
+      });
+      const taken = await pointsTaken(table, ms);
+      return [id, taken && Object.fromEntries(taken)];
+    }),
+  );
+  return Object.fromEntries(answers.filter(([, taken]) => taken));
+}
 
 const serverJson = pageReader({
   origin,
@@ -66,6 +90,11 @@ export async function prepareHomeBootstrap(
         : 0;
 
   const { read: readJson, madeAt } = pageReads(fetchJson, now);
+  const started = performance.now();
+  const leftMs = () =>
+    effectiveTimeout > 0
+      ? effectiveTimeout - (performance.now() - started)
+      : Infinity;
   const made = await runWithDeadline(
     async (budget) => {
       const canSpeculate =
@@ -277,6 +306,19 @@ export async function prepareHomeBootstrap(
       }
       result.homeReady = true;
       result.homeKey = compactQuery(params);
+      // With `fetchJson`: an old table must not make the page old (pageReads).
+      result.pointsTaken = {
+        [season]: await takenByLeague(
+          fetchJson,
+          (summary.data.tables || []).map((table) => table.leagueId),
+          season,
+          season === manifest.defaultSeason,
+          Math.min(
+            (effectiveTimeout || BOOTSTRAP_BUDGET_MS) * TABLES_WAIT,
+            leftMs(),
+          ),
+        ),
+      };
       return result;
     },
     effectiveTimeout,

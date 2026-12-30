@@ -903,7 +903,7 @@ test("Whichever request fails, or loses its answer, an older credit comes back o
     await s.ask("POST", "/account/withdrawal");
     s.stripe.fail = s.stripe.travel = null;
     // Stripe would repeat that error for a day: the subscription does not wait for it.
-    const isLeft = s.logs.some((line) => /"(GET|POST) customers","status":500/.test(line));
+    const isLeft = s.logs.some((line) => /"((GET|POST) customers|GET checkout\/sessions)","status":500/.test(line));
     if (isLeft) assert.deepEqual([s.held(sub).status, s.logs.some((line) => line.includes('"withdrawal_credit"'))], ["canceled", true], name);
     s.at.offset += 2 * DAY; // Stripe has forgotten the idempotency keys
     const { body } = await s.ask("POST", "/account/withdrawal");
@@ -991,7 +991,7 @@ test("What the machine cannot put back for sure is left to a person: the subscri
     "it speaks of another currency": [500, (s) => s.stripe.kept.balanceTransactions.forEach((row) => (row.currency = "usd"))],
     "it speaks of another bill": [500, (s) => s.stripe.kept.balanceTransactions.forEach((row) => row.amount > 0 && Object.assign(row, { type: "applied_to_invoice", invoice: "in_other" }))],
     "the payment page of an earlier subscription took it": [500, (s) => s.stripe.kept.balanceTransactions.forEach((row) => row.amount > 0 && (row.created -= 2 * DAY))],
-    "the payment page that took it gave it back": [500, (s, sub) => s.stripe.balanceTransaction(sub.customer, -500, { type: "checkout_session_subscription_payment_canceled", checkout_session: "cs_old" })],
+    "the payment page that took it gave it back": [500, (s, sub) => s.stripe.balanceTransaction(sub.customer, -500, { type: "checkout_session_subscription_payment_canceled", checkout_session: s.session().id })],
     // Withdrawn before a credit was given back at all: support may have done it since.
     "the contract has stopped already": [4901, (s, sub) => Object.assign(s.held(sub), { status: "canceled", canceled_at: s.whole(), cancellation_details: { comment: "withdrawal 2026-12-26T10:00:00.000Z" } })],
   };
@@ -1013,6 +1013,21 @@ const refuseLast = (s, more = {}) => {
   Object.assign(bill, { status: "open", status_transitions: { paid_at: null }, amount_due: bill.amount_paid, amount_paid: 0, payments: { data: [] }, ...more });
   return { accept: () => Object.assign(bill, paid, { status_transitions: { paid_at: s.whole() } }) };
 };
+
+test("An open invoice alone cannot certify a zero withdrawal", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro" });
+  refuseLast(s);
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.deepEqual([s.held(sub).status, s.refunds()], ["active", []]);
+});
+
+test("An expired invoice and incomplete renewal cannot certify a zero withdrawal", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro", interval: "year", terms: "uk" });
+  renew(s, sub);
+  refuseLast(s, { lines: { data: [], has_more: true } });
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.deepEqual([s.held(sub).status, s.refunds()], ["active", []]);
+});
 
 test("A bill the card never settled keeps the older credit it took: a person has to void it", { skip }, async () => {
   for (const status of ["open", "uncollectible"]) {
@@ -1189,18 +1204,21 @@ test("A permanent adjustment error after a card refund cannot leave renewal acti
   assert.match(s.logs.join("\n"), /billing_review.*credit/);
 });
 
-test("A lost answer to a concurrent adjustment still unwinds any debit on retry", { skip }, async () => {
-  const s = await open(), { sub, owner } = await annualToMonthly(s);
-  s.stripe.travel = async (method, path, done) => {
-    if (method !== "POST" || !path.endsWith("balance_transactions")) return;
-    if (!done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
-    else throw new Error("reply lost");
-  };
-  await s.ask("POST", "/account/withdrawal");
-  s.stripe.travel = null;
-  await s.ask("POST", "/account/withdrawal");
-  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
-  assert.match(s.logs.join("\n"), /billing_review.*credit/);
+test("A lost answer to a concurrent adjustment unwinds a debit even if other credit hides it", { skip }, async () => {
+  for (const [spent, other] of [[4901, 0], [300, 500]]) {
+    const s = await open(), { sub, owner } = await annualToMonthly(s);
+    if (other) s.stripe.balanceTransaction(sub.customer, -other);
+    s.stripe.travel = async (method, path, done) => {
+      if (method !== "POST" || !path.endsWith("balance_transactions")) return;
+      if (!done) s.stripe.balanceTransaction(sub.customer, spent, { type: "applied_to_invoice", invoice: "in_concurrent" });
+      else throw new Error("reply lost");
+    };
+    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    s.stripe.travel = null;
+    await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], spent - 4901 - other, "canceled"]);
+    assert.match(s.logs.join("\n"), /billing_review.*credit/);
+  }
 });
 
 test("R6: in the United Kingdom, from 2027, the 14 days run again after a trial and at each yearly renewal", () => {
@@ -1211,6 +1229,55 @@ test("R6: in the United Kingdom, from 2027, the 14 days run again after a trial 
   const trial = { trial_end: at + 7 * DAY };
   assert.deepEqual([ask(20, "eu", "month", trial), ask(20, "uk", "month", trial), ask(25, "uk", "month", trial)], [false, true, false]);
   assert.equal(canWithdraw(sub("uk", "month", { start_date: at - 60 * DAY, trial_end: at - 53 * DAY }), at - 40 * DAY), false, "not before the law");
+});
+
+test("R6: refunds on the expired annual payment do not reduce the UK renewal refund", { skip }, async () => {
+  for (const amount of [1000, 19900]) {
+    const s = await open(), sub = await s.buy({ plan: "pro", interval: "year", terms: "uk" });
+    const [old] = s.stripe.kept.invoices.values();
+    s.stripe.kept.refunds.set("re_hand", { id: "re_hand", status: "succeeded", amount, payment_intent: old.payments.data[0].payment.payment_intent, metadata: {} });
+    renew(s, sub);
+    for (let i = 0; i < 2; i++) {
+      const { body } = await s.ask("POST", "/account/withdrawal");
+      assert.deepEqual([body.outcome, body.paid, body.refunded, s.refunds()], ["done", 19900, 19900, [amount, 19900]]);
+    }
+  }
+});
+
+test("R6: renewal credit goes back to the balance and never to last year's card", { skip }, async () => {
+  for (const credit of [500, 19900]) {
+    const s = await open(), sub = await s.buy({ plan: "pro", interval: "year", terms: "uk" });
+    const owner = s.stripe.kept.customers.get(sub.customer);
+    s.stripe.balanceTransaction(owner.id, -credit);
+    renew(s, sub);
+    const renewal = [...s.stripe.kept.invoices.values()].at(-1), card = 19900 - credit;
+    for (let i = 0; i < 2; i++) {
+      const { body } = await s.ask("POST", "/account/withdrawal");
+      assert.deepEqual([body.outcome, body.paid, body.refunded, owner.balance], ["done", card, card, -credit]);
+      assert.deepEqual([...s.stripe.kept.refunds.values()].map((r) => [r.payment_intent, r.amount]),
+        card ? [[renewal.payments.data[0].payment.payment_intent, card]] : []);
+    }
+  }
+});
+
+test("R6: checkout credit from last year does not fund a support note on the renewal", { skip }, async () => {
+  const s = await open(), { sub, owner } = await buyWithCredit(s, 500, { plan: "pro", interval: "year", terms: "uk" });
+  renew(s, sub);
+  [...s.stripe.kept.invoices.values()].at(-1).amount_paid = 19400;
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.deepEqual([s.held(sub).status, s.refunds(), owner.balance], ["canceled", [19400], 0]);
+});
+
+test("R7: a checkout balance debit covers only the subscription bought on that page", { skip }, async () => {
+  const s = await open(), { sub, owner } = await buyWithCredit(s, 500);
+  s.at.offset += 600;
+  const other = { ...s.session(), id: "cs_other", status: "open" };
+  s.stripe.kept.sessions.set(other.id, other);
+  const second = s.stripe.pay(other.id);
+  [...s.stripe.kept.invoices.values()].at(-1).amount_paid = 1499; // Support note on the second order.
+  assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.unresolved, true);
+  assert.deepEqual([s.held(sub).status, s.held(second).status, s.refunds(), owner.balance], ["canceled", "canceled", [1499, 1499], -500]);
 });
 
 test("R7: two subscriptions that run side by side are both left, and one too old is not said to be stopped", { skip }, async () => {

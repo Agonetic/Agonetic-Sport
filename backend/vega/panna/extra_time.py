@@ -150,6 +150,7 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
     `changed_out` receives the (season, match) changed, for a caller with more to publish in its transaction: published
     here, their versions would be held while it queues the others, and the calculator does the reverse (deadlock)."""
     from .ingest import _bump_matches_tx
+    from .reviewed_results import protected
 
     found: Counter = Counter(matches=0, goals=0, goalless=0, shoot_outs=0, unproven=0)
     moved: set[tuple[int, int]] = set()
@@ -165,7 +166,12 @@ def settle_extra_time(conn, pairs, *, dry_run: bool = False, changed_out: set | 
         events, evidence, last = _events(conn, sid, ids), _own_goal_evidence(conn, sid, ids), _last_shots(conn, sid, ids)
         bare, shoot_outs = _without_raw(conn, [(sid, mid) for mid in ids]), _shoot_outs(conn, sid, ids, facts)
         changed = {}
+        # A reviewed score line is stronger than an incomplete replay, only
+        # for the same dated fixture and as long as all four pairs still match.
+        keep = protected(conn, stored)
         for mid in stored:
+            if mid in keep:
+                continue
             rows = [Row(e.kind, e.minute, None, e.scorer(facts[mid]), e.player,
                         None if mid in bare and e.period != "penalties" else e.period, own=bool(e.own)) for e in events[mid]]
             kicks = shoot_outs[mid]

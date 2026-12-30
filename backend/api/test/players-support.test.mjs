@@ -43,7 +43,7 @@ const MEASURED = [
   [125, "p_aaab25", "Tout Mesure", [[1, 90, FULL, 1], [3, 89, FULL, 1]]],
   [126, "p_aaab26", "Jamais Mesure", [[1, 90, null], [3, 90, null]]],
   // 135 minutes, 45 of them measured: his finishing gap (4 goals for 1.0 xG) and his grade are of that half alone.
-  [127, "p_aaab27", "Une Mi-temps", [
+  [127, "p_aaab27", "Une Demie", [
     [1, 45, { touches: 30, accurate_passes: 9, accurate_passes_total: 10, duels_won: 2, duels_lost: 0, goals: 4, assists: 0, xg: 1.0, total_shots: 5 }, 3],
     [3, 90, null],
   ]],

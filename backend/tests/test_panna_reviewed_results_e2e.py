@@ -227,7 +227,8 @@ class ReviewedResults(unittest.TestCase):
     def test_other_sources_and_disputed_scorers_cannot_decide_the_side_of_a_goal(self):
         mid, h, a, p1, p2 = self.bdin_events()
         self.x("UPDATE ops.family_provenance SET provider='pitchapi' WHERE match_id=%s AND family='shots'", (mid,))
-        self.assertEqual(self.command("--dry-run")["events"], 0)
+        with self.subTest("foreign shots"):
+            self.assertEqual(self.command("--dry-run")["events"], 0)
         self.x("UPDATE ops.family_provenance SET provider='opta' WHERE match_id=%s AND family='shots'", (mid,))
         self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,reason,status)
                   VALUES('player','opta','home-player','Disputed','LINK_CONFLICT','ignored')""")
@@ -237,6 +238,37 @@ class ReviewedResults(unittest.TestCase):
         self.apply(plan)
         self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
         self.assertEqual(self.snapshot()[1:4], before[1:4])
+
+    def test_scoped_plan_and_exact_parity_around_one_decision(self):
+        # Inspect the queries of the CLI itself. A plan for a database with
+        # only one game would not catch a cross-history scan.
+        from vega.panna import reviewed_results as reviewed
+        mid, edition, h, a = self.game(BDIN)
+        x = self.x
+        x("""INSERT INTO core.matches(competition_season_id,season_id,status,source,match_date,
+               home_team_id,away_team_id,home_score,away_score)
+               SELECT %s,2023,'finished','opta',date '2023-10-12',%s,%s,0,0 FROM generate_series(1,18000)""",
+          (edition, h, a))
+        x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+             SELECT 'match','opta','outside-' || id,id FROM core.matches WHERE id<>%s""", (mid,))
+        x("ANALYZE core.matches")
+        x("ANALYZE core.provider_ids")
+        x("CREATE TEMP TABLE others AS SELECT xmin::text AS original,* FROM core.matches WHERE id<>%s", (mid,))
+        def nodes(n):
+            yield n
+            for child in n.get("Plans", []):
+                yield from nodes(child)
+        for stmt, values in ((reviewed._KEEP, [mid]), (reviewed._LOOKUP, [BDIN[0]])):
+            plan = x("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + stmt, (values,)).fetchone()[0][0]["Plan"]
+            self.assertEqual(plan["Temp Written Blocks"], 0)
+            for n in nodes(plan):
+                if n.get("Relation Name") in ("matches", "provider_ids"):
+                    self.assertLess(n["Actual Rows"] + n.get("Rows Removed by Filter", 0), 1000, n["Node Type"])
+        self.assertEqual(self.apply(self.command("--dry-run"))["updated"], 1)
+        self.assertEqual(self.read(mid), (1, 2, 1, 1, 1, 2, None, None))
+        self.assertEqual(x("""(TABLE others EXCEPT ALL SELECT xmin::text,* FROM core.matches WHERE id<>%s)
+                             UNION ALL (SELECT xmin::text,* FROM core.matches WHERE id<>%s EXCEPT ALL TABLE others)""",
+                           (mid, mid)).fetchall(), [])
 
     def test_immune_to_a_later_unproven_score_but_not_to_a_different_fixture(self):
         mid, _, h, a = self.game(BDIN)

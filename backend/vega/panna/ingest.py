@@ -307,7 +307,7 @@ def _opta_effective_match_map(conn) -> dict[str, tuple[int, int]]:
     return {k: v for k, v in match_map.items() if k not in retired}
 
 
-def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]]) -> set[tuple[str, int]]:
+def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]], *, sides=None) -> set[tuple[str, int]]:
     """Lock target `core.matches` rows in sorted ID order (`FOR NO KEY UPDATE`) and return ONLY the exact
     `(opta_match_key, vega_match_id)` pairs that remain `is_current=true` under the lock (R2-P1).
     """
@@ -315,7 +315,13 @@ def _lock_and_verify_current_opta_matches(conn, pairs: set[tuple[str, int]]) -> 
         return set()
     ordered = sorted(pairs)
     mids = sorted({vmid for _omid, vmid in ordered})
-    conn.execute("SELECT id FROM core.matches WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE", (mids,))
+    locked = conn.execute("""SELECT id, home_team_id, away_team_id FROM core.matches
+                             WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE""", (mids,))
+    if sides is not None:
+        for mid, home, away in locked:
+            if home != away:
+                sides[mid, home] = "home"
+                sides[mid, away] = "away"
     return {
         (r[0], int(r[1]))
         for r in conn.execute(
@@ -672,7 +678,9 @@ def load_fixtures(
                 "venue_name": safe_str(cols["venue_name"][i]) if "venue_name" in cols else None,
                 "venue_latitude": safe_real(cols["venue_latitude"][i]) if "venue_latitude" in cols else None,
                 "venue_longitude": safe_real(cols["venue_longitude"][i]) if "venue_longitude" in cols else None,
-                "venue_neutral": bool(cols["venue_neutral"][i]) if "venue_neutral" in cols and cols["venue_neutral"][i] is not None else False,
+                # The consolidated fixture file uses the strings "True" and "False".
+                "venue_neutral": "venue_neutral" in cols and (
+                    cols["venue_neutral"][i] is True or cols["venue_neutral"][i] == "True"),
                 "referee_id": safe_str(cols["referee_id"][i]) if "referee_id" in cols else None,
                 "referee_name": safe_str(cols["referee_name"][i]) if "referee_name" in cols else None,
                 "attendance": safe_int(cols["attendance"][i], lo=0) if "attendance" in cols else None,
@@ -1134,7 +1142,6 @@ def load_lineups(
                 "vega_team_id": vtid,
                 "player_id": opid,
                 "player_name": safe_str(cols["player_name"][i]) if "player_name" in cols else None,
-                "side": "away" if str(cols["team_position"][i] or "").strip().lower() == "away" else "home",
                 "position": pos_val,
                 "position_side": safe_str(cols["position_side"][i]) if "position_side" in cols else None,
                 "sub_position": safe_str(cols["sub_position"][i]) if "sub_position" in cols else None,
@@ -1173,8 +1180,9 @@ def load_lineups(
 
         def _write_lineups_batch(obs_batch=obs):
             attempt_coaches = dict(coach_cache)
+            sides = {}
             live_pairs = _lock_and_verify_current_opta_matches(
-                conn, {(r["omid"], r["vega_match_id"]) for r in obs_batch},
+                conn, {(r["omid"], r["vega_match_id"]) for r in obs_batch}, sides=sides,
             )
             lineups_rows = {}
             lp_rows = []
@@ -1183,6 +1191,9 @@ def load_lineups(
             for r in obs_batch:
                 if (r["omid"], r["vega_match_id"]) not in live_pairs:
                     continue
+                side = sides.get((r["vega_match_id"], r["vega_team_id"]))
+                if side is None:
+                    continue
                 vpid = pmap.get(r["player_id"])
                 if not vpid:
                     continue
@@ -1190,7 +1201,7 @@ def load_lineups(
                 touched.add((r["vega_match_id"], r["season_id"]))
                 if key not in lineups_rows:
                     coach_id = _resolve_coach(conn, r["team_official_json"], attempt_coaches)
-                    lineups_rows[key] = (r["season_id"], r["vega_match_id"], r["vega_team_id"], r["side"], True, coach_id, r.get("team_formation"))
+                    lineups_rows[key] = (r["season_id"], r["vega_match_id"], r["vega_team_id"], side, True, coach_id, r.get("team_formation"))
                 pos_id = opta_position_id(r["position"], r["position_side"], r["sub_position"], formation=r.get("team_formation"))
                 lp_rows.append((
                     r["season_id"], r["vega_match_id"], r["vega_team_id"], vpid,

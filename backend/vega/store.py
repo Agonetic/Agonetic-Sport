@@ -731,10 +731,11 @@ class Store:
         Check the whole page once under the edition lock. A score filter would miss extra
         time, and an Opta key can already have a different PitchAPI key on its fixture.
         """
-        probes = [(i, r.get("match_date"), r.get("home_team_id"), r.get("away_team_id"))
-                  for i, _, r, _, bound in prepared if not bound]
-        if not probes or not self._has_provenance:
+        fresh = {i: (key, r) for i, key, r, _, bound in prepared if not bound}
+        if not fresh or not self._has_provenance:
             return {}
+        probes = [(i, r.get("match_date"), r.get("home_team_id"), r.get("away_team_id"))
+                  for i, (_, r) in fresh.items()]
         home, away = "m.home_team_id", "m.away_team_id"
         if "merged_into" in self.columns.get("teams", ()):
             home, away = "coalesce(h.merged_into,m.home_team_id)", "coalesce(a.merged_into,m.away_team_id)"
@@ -751,7 +752,18 @@ class Store:
                 WHERE p.home<>p.away AND {home}=p.away AND {away}=p.home""",
             (*map(list, zip(*probes)), edition, sid),
         ):
-            conflicts.setdefault(index, []).append(mid)
+            # A second mention on this page can name the earlier leg. Hold the entire key.
+            key, row = fresh[index]
+            conflicts.setdefault(key, (row, []))[1].append(mid)
+        if self._has_identity_review:
+            # Nor can a later page containing only the older leg resolve an open conflict.
+            for (key,) in self.conn.execute(
+                """SELECT provider_key FROM ops.identity_review
+                   WHERE entity_type='match' AND provider='pitchapi' AND provider_key=ANY(%s)
+                     AND reason='MATCH_LINK_CONFLICT' AND status IN ('pending','ignored')""",
+                ([key for key, _ in fresh.values()],),
+            ):
+                conflicts[key] = None
         return conflicts
 
     def _hold_fixture_sides(self, key, row, candidates):
@@ -768,7 +780,7 @@ class Store:
 
     def _align_opta_sides(self, mid, current, row, source, incoming_day):
         """Only an already bound match with two current, exact club keys may report in reverse."""
-        edition, sid, home, away, _, day = current[:6]
+        _, sid, home, away, _, day = current[:6]
         if (current[:2] != (row["competition_season_id"], row["season_id"])
                 or (day is not None and incoming_day is not None and day != incoming_day)
                 or (row.get("home_team_id"), row.get("away_team_id")) != (away, home)):
@@ -791,6 +803,10 @@ class Store:
                 return False
             if h is not None:
                 row[left], row[right] = a, h
+        # Extra time is cumulative, so its score and the final must name the same result.
+        if (row.get("home_score_et") is not None and row.get("home_score") is not None
+                and (row["home_score_et"], row["away_score_et"]) != (row["home_score"], row["away_score"])):
+            return False
         row["home_team_id"], row["away_team_id"] = home, away
         return True
 
@@ -1886,8 +1902,9 @@ class Store:
                             row.get("away_team_id"), row.get("status"), row.get("home_score"), row.get("away_score"))
                         if conflicts or (sheet and not reviewed.permits(self.conn, "pitchapi", key, sheet)):
                             raise StoreError("MATCH_KEY_CONFLICT")
-                    if not sheet and orig_idx in opposite:
-                        self._hold_fixture_sides(key, row, opposite[orig_idx])
+                    if not sheet and key in opposite:
+                        if opposite[key]:
+                            self._hold_fixture_sides(key, *opposite[key])
                         continue
                     matched_mid = sheet or self._match_opta_only_match(competition_season_id, sid, row)
                     if matched_mid is not None:

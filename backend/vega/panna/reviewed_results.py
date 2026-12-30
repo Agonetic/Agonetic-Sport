@@ -182,7 +182,7 @@ def _permitted_credits(conn, sid, seats):
                 or (mid, family.get(seats[mid].proof)) in ours)}
 
 
-def _event_plan(conn, changes):
+def _event_plan(conn, changes, *, lock):
     """Run the same event placement as the worker under the proposed result.
 
     The score alone never changes an actor or turns an ordinary goal into an
@@ -195,6 +195,18 @@ def _event_plan(conn, changes):
     plan = {}
     for sid, scores in sorted(grouped.items()):
         mids = sorted(scores)
+        if lock:
+            # A sequence number can be reused by an updated sheet. Wait for any
+            # such writer before evaluating the evidence and hashing the plan.
+            conn.execute("""SELECT match_id FROM ops.family_provenance WHERE match_id=ANY(%s)
+                            ORDER BY match_id,family FOR SHARE""", (mids,))
+            conn.execute("""SELECT seq FROM core.match_events
+                            WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                            ORDER BY match_id,seq FOR NO KEY UPDATE""", (sid, mids))
+            conn.execute("""SELECT shot_no FROM core.shots WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                            ORDER BY match_id,shot_no FOR SHARE""", (sid, mids))
+            conn.execute("""SELECT player_id FROM ops.opta_goal_figures WHERE season_id=%s::smallint AND match_id=ANY(%s)
+                            ORDER BY match_id,player_id FOR SHARE""", (sid, mids))
         facts = halves.facts_of(conn, mids)
         for mid, (final, regular, extra, penalties) in scores.items():
             facts[mid] = facts[mid]._replace(final=final, at_90=final if regular == _NONE else regular,
@@ -263,7 +275,7 @@ def repair(conn, *, dry_run, at_most, plan_sha256, key):
         if not conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('vega_v2_panna_sync',0))").fetchone()[0]:
             return report | {"status": "busy"}
         changes, held, absent = _plan(conn, book, lock=not dry_run)
-        events = _event_plan(conn, changes)
+        events = _event_plan(conn, changes, lock=not dry_run)
         changes = [c for c in changes if c.before != c.sheet["result"] or c.mid in events.get(c.sid, {})]
         receipt = json.dumps([key, changes, events], sort_keys=True, allow_nan=False).encode()
         report.update(matches=len(changes), held=held, absent=absent, plan=hashlib.sha256(receipt).hexdigest(),

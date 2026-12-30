@@ -1,5 +1,6 @@
 import { aggregateSeason } from "./season-player.js";
 import {
+  COUNTRY_NAMES,
   FEATURED_EUROPE_IDS,
   FEATURED_LEAGUE_IDS,
 } from "./competition-selector.js";
@@ -28,16 +29,29 @@ export function isNationalTeamCompetition(id) {
   return NATIONAL_COMPETITIONS.has(id);
 }
 
-function competitionKind(id) {
+export function competitionKind(id, meta) {
   if (isNationalTeamCompetition(id)) return "selection";
   if (CLUB_COMPETITIONS.has(id)) return "club";
-  return "unknown";
+  const country = String(
+    meta?.providerCountry || meta?.country || "",
+  ).toUpperCase();
+  return /^[A-Z]{3}$/.test(country) &&
+    country !== "INT" &&
+    Object.hasOwn(COUNTRY_NAMES, country)
+    ? "club"
+    : "unknown";
 }
 
 /** Group only actual, played appearances by provider team ID and native season. */
 export function playerTeamSeasons(history) {
   return history.flatMap(({ season, data, profile }) => {
     const teams = new Map((data?.teams || []).map((team) => [team.id, team]));
+    const competitions = new Map(
+      (data?.competitions || []).map((competition) => [
+        competition.id,
+        competition,
+      ]),
+    );
     const groups = new Map();
     // profile.rows has already passed aggregateSeason's played-match and duplicate checks.
     for (const row of profile?.rows || []) {
@@ -49,7 +63,9 @@ export function playerTeamSeasons(history) {
       .map(([teamId, rows]) => {
         const kinds = new Set(
           rows
-            .map((row) => competitionKind(row.leagueId))
+            .map((row) =>
+              competitionKind(row.leagueId, competitions.get(row.leagueId)),
+            )
             .filter((kind) => kind !== "unknown"),
         );
         const kind = kinds.size === 1 ? [...kinds][0] : "unknown";

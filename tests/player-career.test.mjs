@@ -1,5 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {
+  React,
+  defaultI18nStub,
+  renderToStaticMarkup,
+} from "./support/render-component.mjs";
+import { tree } from "./support/render-tree.mjs";
+
+import { playerTeamSeasons } from "../dashboard/frontend/src/services/player-team-seasons.js";
 import { playerCareerGroups } from "../dashboard/frontend/src/services/player-career.js";
 import {
   aggregateSeason,
@@ -91,6 +99,17 @@ test("MLS and Saudi domestic leagues classify clubs using published country code
     { id: "l_0eg6C9", name: "MLS", country: "USA" },
     { id: "l_0Lpz1f", name: "Saudi Pro League", providerCountry: "KSA" },
   );
+  const clubs = playerTeamSeasons([history]).filter(
+    (item) => item.kind === "club",
+  );
+  assert.equal(
+    clubs.reduce((sum, item) => sum + item.profile.matches, 0),
+    2,
+  );
+  assert.equal(
+    clubs.reduce((sum, item) => sum + item.profile.minutes, 0),
+    180,
+  );
   const groups = playerCareerGroups([history], id);
   assert.deepEqual(
     new Set(groups.clubs.map((x) => x.key)),
@@ -120,4 +139,64 @@ test("one player match across seasons belongs to one group and prefers a played 
     ["l_0eg6C9"],
   );
   assert.equal(groups.clubs[0].profile.matches, 1);
+});
+
+function careerKpis(history, record) {
+  const hidden = () => null;
+  const load = tree({
+    "i18n/I18nProvider.jsx": defaultI18nStub,
+    "hooks/FootballContext.jsx": { useFootballData: () => ({ manifest: {} }) },
+    "hooks/useAccess.js": { useAccess: () => "open" },
+    "services/resources.js": {
+      useResource: (key) => (key.startsWith("player-history:") ? history : {}),
+    },
+    "components/Hint.jsx": { Term: ({ children }) => children },
+    "components/PlayerCareerCards.jsx": {
+      PlayerInjuries: hidden,
+      VegaIndexHistory: hidden,
+    },
+    "components/SelectPill.jsx": hidden,
+    "components/PlayerMarketValueCard.jsx": hidden,
+    "components/UI.jsx": { AsyncState: hidden, Segments: hidden },
+  });
+  const Career = load("components/PlayerScoutCareer.jsx").default;
+  const html = renderToStaticMarkup(
+    React.createElement(Career, {
+      id,
+      record,
+      season: "2030/2031",
+      team: { id: "club", name: "Club A" },
+    }),
+  );
+  return [...html.matchAll(/<strong[^>]*>([^<]*)<\/strong>/g)].map((m) => m[1]);
+}
+
+test("a failed history read leaves totals unknown and does not erase the confirmed club", () => {
+  const record = { contract_until: "2031-06-30", contract_team: "Club A" };
+  const failed = careerKpis({ error: "failed" }, record);
+  assert.equal(failed[0], "Club A");
+  assert.deepEqual(failed.slice(3, 5), ["—", "—"]);
+  assert.deepEqual(careerKpis({ value: [] }, record).slice(3, 5), ["0", "0"]);
+});
+
+test("current club requires a confirmed team, not a minutes leader, last appearance or past observation", () => {
+  const season = entry("2030/2031", [
+    row("a", "club", "l_0ErfuF", { date: "2030-08-03" }),
+    row("b", "club", "l_0ErfuF", { date: "2030-08-10" }),
+    row("c", "new", "l_0ErfuF", { date: "2030-09-10", team: "New" }),
+    row("d", "spain", "l_1XLtP0", { date: "2030-09-23" }),
+  ]);
+  const history = { value: [season] };
+  assert.equal(
+    careerKpis(history, {
+      contract_until: "2031-06-30",
+      contract_team: "Confirmed",
+    })[0],
+    "Confirmed",
+  );
+  assert.equal(careerKpis(history, { observed_contract_team: "Past" })[0], "—");
+  assert.deepEqual(careerKpis({ ...history, error: "refresh" }).slice(3, 5), [
+    "3",
+    "270",
+  ]);
 });

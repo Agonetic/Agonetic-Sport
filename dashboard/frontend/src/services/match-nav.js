@@ -26,6 +26,22 @@ const side = (team, score, xg) => ({
   xg,
 });
 
+// An absent field leaves a cached result alone. An explicit, incomplete pair withdraws it.
+export function navPenalties(row) {
+  const hasRaw =
+    Object.hasOwn(row, "score_penalty_home") ||
+    Object.hasOwn(row, "score_penalty_away");
+  if (!hasRaw && row.penalties === undefined) return undefined;
+  const pair = hasRaw
+    ? [row.score_penalty_home, row.score_penalty_away]
+    : row.penalties;
+  return Array.isArray(pair) &&
+    pair.length === 2 &&
+    pair.every((n) => Number.isInteger(n) && n >= 0)
+    ? pair
+    : null;
+}
+
 /** A fixture row of the API (or an already normalised match) in one shape. */
 export function navMatch(row) {
   const home = row.home_team || row.home,
@@ -40,6 +56,7 @@ export function navMatch(row) {
     date: row.date,
     timeUtc: row.time_utc || row.timeUtc || null,
     status: row.status || (row.finished === false ? "not_started" : "finished"),
+    penalties: navPenalties(row),
     round:
       row.round_name != null && String(row.round_name).trim()
         ? {

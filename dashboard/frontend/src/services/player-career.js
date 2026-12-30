@@ -1,30 +1,7 @@
 import { isNumber } from "../model.js";
 import { aggregateSeason } from "./season-player.js";
 import { playerSeasonLog } from "./player-season-history.js";
-import { isNationalTeamCompetition } from "./player-team-seasons.js";
-import {
-  COUNTRY_NAMES,
-  FEATURED_EUROPE_IDS,
-  FEATURED_LEAGUE_IDS,
-} from "./competition-selector.js";
-
-const CLUB_IDS = new Set([
-  ...FEATURED_EUROPE_IDS,
-  ...FEATURED_LEAGUE_IDS,
-  "open-cup:club-world-cup",
-]);
-function competitionKind(id, meta) {
-  if (isNationalTeamCompetition(id)) return "selection";
-  if (CLUB_IDS.has(id)) return "club";
-  const country = String(
-    meta?.providerCountry || meta?.country || "",
-  ).toUpperCase();
-  return /^[A-Z]{3}$/.test(country) &&
-    country !== "INT" &&
-    Object.hasOwn(COUNTRY_NAMES, country)
-    ? "club"
-    : "unknown";
-}
+import { competitionKind } from "./player-team-seasons.js";
 
 /**
  * One candidate per match across editions, preferring a played observation: of each season's

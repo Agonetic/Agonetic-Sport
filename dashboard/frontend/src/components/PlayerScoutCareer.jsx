@@ -352,10 +352,12 @@ export default function PlayerScoutCareer({
   const selections = seasons.filter((row) => row.kind === "selection");
   const clubTotals = sumRows(clubs);
   const selectionTotals = sumRows(selections);
+  // contract_team is confirmed by the profile API. The season's minutes leader may have been transferred.
+  const currentClub = record?.contract_team?.trim() || "—";
   const contract = playerContractFact(record);
   const contractSummary = localizeContractSummary(contract, td, locale);
   const kpis = [
-    ["club", "Club actuel", td("player.career.currentClub"), team?.name || "—"],
+    ["club", "Club actuel", td("player.career.currentClub"), currentClub],
     [
       "contract",
       "Fin de contrat",
@@ -373,13 +375,13 @@ export default function PlayerScoutCareer({
       "matches",
       "Matchs en club",
       td("player.career.clubMatches"),
-      show(clubTotals.matches),
+      show(history.value && clubTotals.matches),
     ],
     [
       "minutes",
       "Minutes en club",
       td("player.career.clubMinutes"),
-      show(clubTotals.minutes),
+      show(history.value && clubTotals.minutes),
     ],
     [
       "ga",

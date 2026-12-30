@@ -3043,7 +3043,7 @@ def reconcile_matches(
     with conn.cursor() as cur:
         if corrected_aet:
             cur.execute("""UPDATE core.matches SET home_score_90 = NULL, away_score_90 = NULL, home_score_et = NULL, away_score_et = NULL,
-                             home_penalty_score = NULL, away_penalty_score = NULL
+                             home_penalty_score = NULL, away_penalty_score = NULL, computed_shootout = NULL
                            WHERE id = ANY(%s)""", (corrected_aet,))
         if updates:
             # Evaluate core.match_score_selections AND monotonic lifecycle rewind guard INSIDE SQL under row lock!

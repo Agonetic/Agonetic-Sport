@@ -652,7 +652,7 @@ export async function summary(req, mid, read, clock = Date.now) {
   const { state, match } = summaryMatch(r);
   const message = notice(r, clock());
   if (message) match.coverage.notice = message;
-  if (r.fixture.status === "finished" && (r.has_passes || r.families?.network === "ok"))
+  if (r.fixture.status === "finished" && (r.has_passes || r.gaps?.has_network))
     match.coverage.passes = true;
   match.summaryVersion = 1;
   match.leadingPlayers = (r.leaders || []).map(camelRow);

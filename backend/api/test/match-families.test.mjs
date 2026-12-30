@@ -423,8 +423,16 @@ test("a finished match declares missing statistics independently of access, then
     await change("shots='ok'");
     assert.equal(await status(), undefined);
     await db.query("DELETE FROM core.match_actions WHERE season_id=$1 AND match_id=$2",key);
+    await db.query("DELETE FROM core.pass_network_edges WHERE season_id=$1 AND match_id=$2",key);
+    assert.equal((await read("/territory")).topics.passes, false, "an empty network is not an analysis");
+    assert.equal((await read("/summary")).match.coverage.passes, undefined);
     await change(["lineups","team_stats","player_stats","shots","events","advanced","advanced_players","player_halves","heatmaps","momentum","network"].map(k=>k+"='unavailable'").join(","));
     assert.equal(await status(), "result");
+    await change("network='ok'");
+    await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'network','empty',2)",[f.match_id]);
+    const coverage = (await read("/summary")).match.coverage;
+    assert.equal(coverage.notice, "result");
+    assert.equal(coverage.passes, undefined, "a locked offer must have an analysis behind it");
     await change("events='pending'");
     assert.equal(await status(), undefined, "a pending check cannot mean result only");
     await db.query("DELETE FROM core.match_events WHERE season_id=$1 AND match_id=$2",key);

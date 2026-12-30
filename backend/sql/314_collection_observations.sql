@@ -147,10 +147,16 @@ SELECT c.season_id,c.match_id,
          WHERE s.season_id=c.season_id AND s.match_id=c.match_id
            AND s.period IN ('first_half','second_half')
            AND (s.passes IS NOT NULL OR s.total_shots IS NOT NULL OR s.xg IS NOT NULL)) < 4)
-    OR (c.network='ok' AND
-     (SELECT count(DISTINCT e.team_id) FROM core.pass_network_edges e
-         WHERE e.season_id=c.season_id AND e.match_id=c.match_id AND e.passes>0) < 2)) AS partial
-FROM core.match_coverage c;
+    OR (c.network='ok' AND net.teams < 2)) AS partial,
+   (c.network='ok' AND net.teams > 0) AS has_network
+FROM core.match_coverage c
+CROSS JOIN LATERAL (
+    SELECT count(DISTINCT e.team_id) AS teams
+    FROM core.pass_network_edges e
+    JOIN core.pass_network_teams t USING (season_id,match_id,team_id)
+    WHERE c.network='ok' AND e.season_id=c.season_id AND e.match_id=c.match_id
+      AND e.passes>0 AND e.from_player_id<>e.to_player_id
+) net;
 
 -- A successful but empty response has no displayable content. Never
 -- discount a real row from the other source or expose a failed request.
@@ -175,8 +181,7 @@ SELECT g.*,
                  WHERE p.season_id=g.season_id AND p.match_id=g.match_id LIMIT 1) IS NULL
               WHEN 'advanced_players' THEN (SELECT true FROM core.player_match_advanced p
                  WHERE p.season_id=g.season_id AND p.match_id=g.match_id LIMIT 1) IS NULL
-              WHEN 'network' THEN (SELECT true FROM core.pass_network_edges p
-                 WHERE p.season_id=g.season_id AND p.match_id=g.match_id LIMIT 1) IS NULL
+              WHEN 'network' THEN NOT g.has_network
               WHEN 'heatmaps' THEN (SELECT true FROM core.team_heatmaps p
                  WHERE p.season_id=g.season_id AND p.match_id=g.match_id LIMIT 1) IS NULL
               WHEN 'momentum' THEN (SELECT true FROM core.match_momentum p

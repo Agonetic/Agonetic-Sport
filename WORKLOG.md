@@ -5,8 +5,8 @@
 - The first idea, to list them in #989's table, was left aside: its rule counts the matches played before the closure. Six of the 123 closed in the middle of the round, and would have the team of one match or two for good. A team is now made of all the round's matches, once those on time are over (four days and eight hours after the median kick-off). The teams #989 takes away come back by the same rule.
 - Ten of the 123 closed with a right Player of the Season race: it stays as published. The others get theirs with the team.
 - Replayed on the season's public facts: 121 matchdays gain a team, two weeks of the Copa Libertadores make no eleven, the 1,025 other teams and their races do not move, and a second pass writes nothing.
-- To put online: a Deploy. Each region's first night then makes its own. After #989, which it needs.
-- Left as it is: 107 published teams come from matchdays closed before 80 % of their matches were played, 51 of them from a single match. Rewriting a published team is another decision.
+- To put online: a Deploy of its own, two nights after the one that carries #983, never the same one. Since 21 December the nightly import writes the matches played since 22 October without the players on hold; #983 gives them back, and 22 of the 121 matchdays have such a match. Their ratings are made again by the players' run, once a night, from 01:00 UTC: a long import can still be writing by then. A team is made once, so one made before that run would keep the ratings of today. Each region's first night then makes its own.
+- Left as it is: 97 published teams were made before 80 % of the matches on time had been played, 51 of them from a single match. Rewriting a published team is another decision.
 
 # Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
 

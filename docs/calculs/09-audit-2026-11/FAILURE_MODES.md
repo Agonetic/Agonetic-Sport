@@ -7357,8 +7357,14 @@ Ecuador.
   then get the team of its first part, if the grades of that part come after the closure and before the second. Two rounds have had that
   shape, and have had their team since their closure: matchday 7 of the UAE's Pro League (one match of four on 28 November, three on
   29 December) and 17 of the Eerste Divisie (four of ten by 29 November, six from 7 December).
-- 107 published teams come from rounds closed before four matches in five were played, 51 of them from a single match: matchdays 11 to
-  15 of the largest leagues, most of them before the correction of 7 December. A published team is not rewritten.
+- 97 published teams, in 39 competitions, were made before four in five of the matches on time had been played, 51 of them from a single
+  match: 15 are in the five largest leagues, matchdays 10 to 15. All but one closed before the correction of 7 December. Their Player of
+  the Season race dates from the same closure, without the matches played after it. A published team is not rewritten.
+- A late team is made once, from the ratings of its night. When a repair writes old matches again, it must come after the players' run that
+  follows: one a night, from 01:00 UTC (6 hours at least between two, `worker.RECOMPUTE_AFTER`), and a long import can still be writing by
+  then. Nothing in the base says that a match waits for a repair, so the rule cannot wait for one: the order of the Deploys does. On
+  30 December 2026 22 of the 121 rounds have a match written without its players on hold (#983): this rule goes online two nights after it.
+  22 of the 49 teams published since the night of 21 December were made from such matches, and stay.
 - When data comes back for some of the rounds only, the race of the others takes it in at the league's next closure, as it does a
   postponed match.
 - A team made with data goes too when one of its matches loses its grades later and that takes the round under 80 % (one match is

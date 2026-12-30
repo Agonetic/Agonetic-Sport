@@ -7245,7 +7245,7 @@ Each piece of the change was undone in turn: at least one test failed every time
 
 ---
 
-## 100. A Team of the Round made without data is taken away (30 Dec 2026; written before the tests)
+## 100. A Team of the Round made without data is taken away, one whose grades came late is made, one published too early is made again (30 Dec 2026; written before the tests)
 
 ### 100.1 What was measured (public API, 30 Dec 2026)
 
@@ -7266,19 +7266,53 @@ One of the others, a week of MLS, is announced with two matches and lists one: i
 The Player of the Season race beside the team counted the same grades. Made with today's, it is empty: half of the minutes of 18
 matches is 810, and seven graded matches give 630. It would have emptied at matchday 19, in January 2027.
 
+The 592 other closed rounds have no team, and their page says there are not enough rated matches. For 123 of them, in 22
+competitions, that is no longer true: at least 80 % of their matches are graded today. The team was tried once, at the closure, and
+the grades came after it.
+
+Six of the 123 closed too early, in the middle of the round: the Bundesliga's matchday 11 after one match of nine, the Championship's
+19 after one of twelve and, on 15 December, in spite of the correction of the 7th, Saudi Arabia's 16 after two of nine. Made of what
+was played before the closure, the Bundesliga's eleven would be that of one match for good, rated 45.8 to 71.2; made of the nine
+matches, it is rated 68.5 to 82.8.
+
+97 published teams, in 39 competitions, were made while more than one in five of the matches on time were not over, 51 of them from a
+single match: 15 are in the five largest leagues, matchdays 10 to 15. All but one closed before the correction of 7 December. Their Player
+of the Season race dates from the same closure, without the matches played after it. The Premier League's matchday 12 shows five players
+of Chelsea and six of Nottingham Forest, the only match played.
+
 ### 100.2 The rule
 
-- **A team goes** when fewer than `GRADED_SHARE` (80 %) of the matches played before its round closed are graded today, **and**
-  some of its players come from a match without a grade. The share alone would also take the two Brazilian teams, whose eleven
-  players are all graded today: they were made with data, and stay. Every other published team is still never rewritten.
-- **It comes back by itself** the night the share is reached, made from the new grades as at a closure, then never rewritten.
-  `agg.withdrawn_round_teams` lists the rounds concerned; a round that never had a team is not one of them.
-- **The race of that round is made again** both times.
+- **A team goes** when fewer than `GRADED_SHARE` (80 %) of the matches played before its round closed (of all its matches, for a team
+  that came late: 100y) are graded today, **and** some of its players come from a match without a grade. The share alone would also
+  take the two Brazilian teams, whose eleven players are all graded today: they were made with data, and stay. Every other published
+  team is still never rewritten.
+- **A closed round without a team gets one** the night that share of its matches is graded, whether its team was taken away or its
+  grades came after its closure. It is made as at a closure, from all its matches played by then, and never rewritten after.
+  A match the source moved to another round or another week counts there only, though the round it left still lists it.
+- **Not before its matches on time are over**: `LATE_TEAM`, four days and eight hours after the median kick-off of those played. A
+  match on time starts within four days, lasts two hours, and its statistics are corrected for six. Tried on the 1,480 closed rounds
+  whose matches the public API lists, as if each had closed without a team and its matches been graded as they ended: at the first
+  night, 134 have the team of a part of their matches, 54 of them of less than half; with the wait, 34 and 2, whose other matches came
+  later still (100.5). Seven days protect no better, and make the rounds closed since 8 December wait five days (median) instead of two.
+- **A team published too early is made again once**, when `agg.round_teams_to_remake` lists its round. Too early: at its closure, more than
+  one in five of the round's matches on time were not over (two hours after their kick-off). Migration 315 lists the rounds in that case
+  on the day of its Deploy. The night replaces the team as soon as a late one could be made (the same share, the same wait, an eleven),
+  with its race, and takes the line away. Until then the page keeps the old team. Nothing but a migration adds a line: a published team
+  is rewritten on the owner's decision, not on the program's.
+- **A list of its own, not `agg.withdrawn_round_teams`.** The code in service before the Deploy reads that one too. It takes its rounds for
+  ones without a team, makes them one from the matches played before the closure, and erases the line. Tried on the season: 49 of the 51
+  teams made of a single match come back the same, and nothing is left to say they were wrong. It ignores the new table, so the
+  migration runs without stopping the services.
+- **The race of a round whose team was taken away is made again** both times: it counted the same grades. A round that never had a
+  team keeps the race it closed with (10 of the 123, six of them stopped too early: 100.5), and gets one with its team when it has none.
+  `agg.withdrawn_round_teams` tells the two apart: it lists the rounds whose team was taken away, and no other.
 - **A club's possible minutes are those of its graded matches** (`_race_after_enriched`), in every league: nobody has a minute in
   a match the source did not follow. Half of them and three matches are still asked.
 - `rounds.withdraw_unfounded` does this at the end of each region's nightly pass, and `worker.rounds_due` starts that pass for it:
   outside Europe nothing else would, on a night without a round to close. Migration 309 does the first part once, at the Deploy
   (100k). Neither touches `agg.league_rounds`, so no projection is made again.
+- A round without a team needs no list of its own: it is closed and has none. The rounds closed before this rule are found the same
+  way, by the first night of their region, without a migration.
 
 ### 100.3 Failure modes and expected outcomes
 
@@ -7288,7 +7322,8 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
 - **100d A postponed match played after the closure, without a grade**: not counted, the team never stood on it.
 - **100e A region's pass**: its own leagues only.
 - **100f The data comes back**: a team again at four matches in five, from their grades; the fifth match changes nothing after.
-- **100g A round that closed without a team, graded since**: still none.
+- **100g A round that closed without a team, graded since**: a team at four matches in five, from their grades; the fifth match
+  changes nothing after. The round, its counts and its projection as they were.
 - **100h The source stops during a season**: the race goes on with the matches it followed.
 - **100i Less than half of a club's graded minutes**: still not in the race.
 - **100j The race of a round whose team goes**: made again without the lost grades; the other rounds' races are not touched.
@@ -7306,6 +7341,30 @@ matches is 810, and seven graded matches give 630. It would have emptied at matc
   the team comes when an eleven can be made.
 - **100t The night's task**: started for these rounds alone when nothing else is due, in their region, and not again once they are
   done. It is asked for every five minutes.
+- **100u A round closed too early, or still open**: no team from the matches played so far. The first waits until its matches on time
+  are over, the second for its closure.
+- **100v A match moved out of the round**: neither its grade nor its players count in the round it left, by name or by week; nor in its
+  week once the source has named its round, nor in the league once it is in another edition. A round with no match left has no team,
+  and does not stop the pass. Nor does a finished match without a date, which counts in none.
+- **100w The race of a round that never had a team**: kept if it has one, dated or not; made with the team if it has none, from the
+  matches of the rounds closed up to it, and never without it.
+- **100x A round without a team that cannot have one** (never graded, under the share, no goalkeeper, too early): the night's task does
+  not start for it, and a pass started for another writes nothing.
+- **100y The data of a late team goes**: it is taken away like any other, judged on all the matches its round has today. Those played
+  before the closure would not do: one match without a grade would take away the team of nine, or one with a grade would keep it. A
+  team of the closure is still judged on those it was made of, moved since or not.
+- **100z A round closed too early whose team was taken away**: when the data comes back, the team of all its matches. In the same pass
+  if its other matches have theirs already.
+- **100aa A team published too early**: listed by the Deploy, which leaves its page as it was; made again by the night from all its
+  matches, with its race; the next pass writes nothing.
+- **100ab The list**: fewer than four in five of the matches on time over at the closure, two hours after their kick-off. A match
+  postponed by more than four days after the median was not on time; one moved out of the round, or called off, is not of it. A round
+  still open, or without a team, is not listed.
+- **100ac The new team is not ready** (too early, under the share, no eleven): the page keeps the old one, and the night's task does not
+  start for it. It keeps it too when matches lose their grades between the count and the publication.
+- **100ad The data of a listed round goes**: its team is taken away like any other, and comes back with the data, from all its matches.
+  A team whose eleven players are all graded stays until the new one is ready.
+- **100ae The race of a team made again**: made again too, since it stopped at the same closure; the other rounds' races stay.
 
 ### 100.4 What the minutes of graded matches change elsewhere
 
@@ -7317,10 +7376,30 @@ Ecuador.
 
 ### 100.5 Not covered
 
-- 123 closed rounds have no team though 80 % of their matches are graded today, their grades having come after the closure
-  (Allsvenskan 28, Copa Sudamericana 24, Copa Libertadores 16, Women's Super League 11, and one matchday each of the Bundesliga,
-  the Championship and Brazil's Serie A). Whether to give them one is another decision.
-- The « Joueurs » tab now says there are not enough rated matches for five of them, as the overview did: true when they closed.
+- Two weeks of the Copa Libertadores (17 and 24 February 2026) have the share but no eleven: they stay without a team.
+- The wait counts from the matches played so far: the base may not have the dates of the others yet. A round played in two parts can
+  then get the team of its first part, if the grades of that part come after the closure and before the second. Two rounds have had that
+  shape: matchday 7 of the UAE's Pro League (one match of four on 28 November, three on 29 December) and 17 of the Eerste Divisie (four of
+  ten by 29 November, six from 7 December). Both had their team at their closure, and are among the 97: the second part is played, so the
+  new team is of both. The UAE's is made on 2 January 2027 at the earliest, four days and eight hours after the median kick-off.
+- The list is made once, from the matches played by then. A round that closes too early after migration 315 keeps its team; so does one
+  that closed too early in the four days before, its other matches still to come. Saudi Arabia's matchdays 15 and 16 still did on 10 and
+  15 December, for another reason than the one corrected on the 7th (their postponed matches carry the median kick-off).
+- Six races stopped too early beside no team, and stay as published: the Bundesliga's matchday 11 (one match of nine over at its closure),
+  the Championship's 19 (one of twelve), 35 of Brazil's Serie A (one of ten), Denmark's 15 (one of six), Saudi Arabia's 16 (two of nine)
+  and Slovakia's 16 (four of six). Their team is made of the whole round. The owner's decision was on the 97 teams and their races.
+- A race made again counts every match of its rounds known that night, postponed ones too. The next one, if its round closed on time, stays
+  as published: after 13 of the 97, some players have fewer matches in it. It shows after two of them. Three matchdays of Brazil's Serie A
+  and three of Norway's Eliteserien closed on 24 and 25 December, after the last one: that last race does not count them, today already,
+  and has fewer matches than the one made again before it (for 151 players of 162, five at most, and for 133 of 147, six at most).
+- A round whose team was taken away is not listed, though three of the 3. Liga's (14 to 16) had closed too early: this code makes theirs
+  from all their matches. The code before it would make the early one again, if the data came back after a Deploy that stopped between
+  this migration and the new code.
+- A late team is made once, from the ratings of its night. When a repair writes old matches again, it must come after the players' run that
+  follows: one a night, from 01:00 UTC (6 hours at least between two, `worker.RECOMPUTE_AFTER`), and a long import can still be writing by
+  then. Nothing in the base says that a match waits for a repair, so the rule cannot wait for one: the order of the Deploys does. On
+  30 December 2026 22 of the 121 rounds have a match written without its players on hold (#983), and 68 of the 97: this rule goes online
+  two nights after it. 22 of the 49 teams published since the night of 21 December were made from such matches, and stay.
 - When data comes back for some of the rounds only, the race of the others takes it in at the league's next closure, as it does a
   postponed match.
 - A team made with data goes too when one of its matches loses its grades later and that takes the round under 80 % (one match is
@@ -7332,7 +7411,7 @@ Ecuador.
 
 | Test | Case |
 |---|---|
-| `test_models.py`, `RoundWithoutDataTest` | 100a to 100t |
-| `test_deploy_migrations.py` | migration 309, once |
+| `test_models.py`, `RoundWithoutDataTest` | 100a to 100ae |
+| `test_deploy_migrations.py` | migrations 309 and 315, once |
 | `api/test/data-versions.test.mjs`, « a Team of the Round taken away » | the answer without its team, its race kept |
 | `tests/league-rounds.test.mjs`, « a league's « Joueurs » tab » | the page says so in the team's place |

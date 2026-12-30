@@ -57,17 +57,18 @@ export class FootballDataClient {
       undefined,
       kind,
     );
-    const grouped = kind === "group" || kind === "group-retry";
+    const sheet =
+      kind === "group" || kind === "group-retry" || kind === "member";
     // A malformed success can still carry a server wait. Keep it on
     // missing members without discarding the ones that did arrive.
     const held =
-      ((grouped || !response.ok) && response.headers?.has?.("retry-after")) ||
-      (grouped && response.ok && response.headers?.has?.("x-amzn-errortype"));
+      ((sheet || !response.ok) && response.headers?.has?.("retry-after")) ||
+      (sheet && response.ok && response.headers?.has?.("x-amzn-errortype"));
     const retryAt = publicApiRetryAt(response) ?? (held ? Infinity : undefined);
     let body;
     try {
       body = await response.json();
-      if (grouped && body === null) throw new TypeError();
+      if (sheet && body === null) throw new TypeError();
     } catch (error) {
       signal?.throwIfAborted();
       if (error?.name === "AbortError") throw error;
@@ -80,7 +81,7 @@ export class FootballDataClient {
       else if (
         response.ok &&
         (kind === "group-retry" ||
-          (kind === "group" &&
+          (sheet &&
             response.status === 200 &&
             /^application\/json(?:\s*;|$)/i.test(
               response.headers?.get?.("content-type"),
@@ -89,7 +90,7 @@ export class FootballDataClient {
         unavailable.retryAt = 0;
       throw unavailable;
     }
-    if (grouped && response.ok && !body?.error)
+    if (sheet && response.ok && !body?.error)
       return { data: body?.data, retryAt };
     if (!response.ok || body.error) {
       const error = new Error(

@@ -19,7 +19,7 @@ function rememberFailure(entry, error) {
 }
 
 function sheet(reply, id, section) {
-  const answer = reply.data[id];
+  const answer = id ? reply.data[id] : reply;
   if (answer?.error?.code === "RESOURCE_NOT_FOUND")
     throw Object.assign(new Error(answer.error.message), {
       code: answer.error.code,
@@ -29,10 +29,12 @@ function sheet(reply, id, section) {
     !side || (Array.isArray(side.starters) && Array.isArray(side.subs));
   if (
     !MATCH.test(data?.match_id) ||
-    data.match_id !== (answer.aliasOf ?? id) ||
+    (id && data.match_id !== (answer.aliasOf ?? id)) ||
     !(section === "events"
       ? Array.isArray(data.events) &&
-        data.events.every((e) => e && typeof e === "object")
+        data.events.every(
+          (e) => e?.event_type === null || typeof e?.event_type === "string",
+        )
       : Object.hasOwn(data.home_team ?? {}, "id") &&
         Object.hasOwn(data.away_team ?? {}, "id") &&
         validSide(data.home) &&
@@ -108,6 +110,18 @@ async function together(client, section, misses, groups) {
   }
 }
 
+// A partial group may leave just one cold member, even on a narrower page.
+// Its individual endpoint names the canonical match directly, without aliasOf.
+// Keep the group's validation and wait rules before warming the shared cache.
+async function member(client, section, match, signal) {
+  signal.throwIfAborted();
+  const reply = await client.request(`matches/${match.id}/${section}`, {
+    signal,
+    kind: "member",
+  });
+  return sheet(reply, null, section);
+}
+
 function groupLoader(client, section, groups, unsupported) {
   const misses = [];
   let group,
@@ -138,10 +152,7 @@ function groupLoader(client, section, groups, unsupported) {
     signal.throwIfAborted();
     if (answers) return sheet(answers, match.id, section);
     // One cold key left, an older API or a group over the size limit.
-    const next = single.then(() => {
-      signal.throwIfAborted();
-      return client.endpointResponse(match, section, { signal });
-    });
+    const next = single.then(() => member(client, section, match, signal));
     single = next.catch(() => {});
     return next;
   };
@@ -179,7 +190,11 @@ export async function visitPlayerSheets(
       const retryFailed = canRetrySheets(client.payloads?.get(key));
       const entry = await client.ensureEndpoint(match, section, false, {
         signal,
-        load,
+        load:
+          load ||
+          (retryFailed
+            ? (match, signal) => member(client, section, match, signal)
+            : undefined),
         retryFailed,
         onFailure: load || retryFailed ? rememberFailure : undefined,
       });

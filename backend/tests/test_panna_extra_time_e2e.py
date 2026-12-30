@@ -166,13 +166,32 @@ class ReconciledResults(CupFilesCase):
         self.reconcile(award)
         self.assertEqual(self.state(mid), after)
 
+    def test_a_partial_played_report_cannot_mix_ninety_minutes_and_extra_time(self):
+        mid = self.match("played", score=(1, 2), home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=2)
+        before = self.state(mid)
+        for score in [(None, 1), (2, None)]:
+            with self.subTest(score=score):
+                self.reconcile(self.fixture("played", score=score))
+                self.assertEqual(self.scores(mid), ((1, 2), (1, 1), (1, 2)))
+                self.assertEqual(self.state(mid), before)
+        self.reconcile(self.fixture("played", score=(2, 0)))
+        self.assertEqual(self.scores(mid), self.as_filed(2, 0))
+
+    def test_a_new_one_sided_result_waits_for_the_complete_sheet(self):
+        linked, stats = self.reconcile(self.fixture("partial", score=(0, None)))
+        self.assertNotIn("partial", linked)
+        self.assertEqual(stats["quarantined_match"], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM core.matches").fetchone(), (0,))
+        linked, stats = self.reconcile(self.fixture("partial", score=(0, 0)))
+        self.assertEqual(self.scores(linked["partial"][0]), self.as_filed(0, 0))
+
     def test_an_award_survives_an_older_fixture(self):
-        mid = self.match("played", score=(1, 1))
+        mid = self.match("played", score=(1, 1), attendance=501)
         self.reconcile(self.fixture("played", status="Awarded", score=(0, 3)))
         before = self.state(mid)
-        self.reconcile(self.fixture("played", status="Fixture", score=(None, None), days=11))
-        self.assertEqual(self.db.execute("SELECT status, home_score, away_score FROM core.matches WHERE id=%s", (mid,)).fetchone(),
-                         ("awarded", 0, 3))
+        self.reconcile(self.fixture("played", status="Fixture", score=(None, None), days=11) | {"attendance": 15})
+        self.assertEqual(self.db.execute("SELECT status, home_score, away_score, attendance FROM core.matches WHERE id=%s", (mid,)).fetchone(),
+                         ("awarded", 0, 3, 501))
         self.assertEqual(self.state(mid), before)
 
     def test_dual_source_correction_drops_obsolete_kicks_and_periods(self):
@@ -250,6 +269,96 @@ class ExtraTimeTest(CupFilesCase):
             self.sync(fixtures=[(*self.file_row("om", (None, None)), status)])
             self.assertEqual(self.scores(mid), self.WON)
             self.assertEqual(self.state(mid), before)
+
+    def test_an_earlier_status_cannot_erase_the_played_match(self):
+        # The file gives the 90-minute score. A Fixture, postponed game or live update does not
+        # give a new 90-minute score, even when it still carries a running score or the old venue.
+        mid = self.match("om", score=(1, 1))
+        played = dict(venue_id="new-ground", venue_name="Actual ground", referee_id="new-ref", referee_name="Actual referee", attendance="15100")
+        stale = dict(venue_id="old-ground", venue_name="Scheduled ground", referee_id="old-ref", referee_name="Scheduled referee", attendance="15")
+        self.sync(fixtures=[(*self.file_row("om", (1, 1), ht=(1, 0)), "Played", played)], events=self.EVENTS, figures=self.FIGURES)
+        self.assertEqual(self.scores(mid), self.WON)
+        x = self.db.execute
+        self.assertEqual(x("""SELECT v.name, r.name, m.attendance FROM core.matches m JOIN core.venues v ON m.venue_id=v.id
+                              JOIN core.referees r ON r.id=m.referee_id WHERE m.id=%s""", (mid,)).fetchone(),
+                         ("Actual ground", "Actual referee", 15100))
+        x("DELETE FROM ops.dirty_scopes")
+        row = lambda: x("SELECT xmin::text, m.* FROM core.matches m WHERE id=%s", (mid,)).fetchone()  # noqa: E731
+        held = row(), self.state(mid), self.events(mid)
+        for status in ("Fixture", "Postponed", "Suspended", "Playing", "Fixture"):
+            with self.subTest(status=status):
+                self.sync(fixtures=[(*self.file_row("om", (0, 0), days=17, ht=(0, 0)), status, stale)])
+                self.assertEqual(self.scores(mid), self.WON)
+                self.assertEqual((row(), self.state(mid), self.events(mid)), held)
+                self.assertEqual(x("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
+        # A later final report can still correct both the ground and the result.
+        self.sync(fixtures=[(*self.file_row("om", (2, 1), days=9, ht=(2, 0)), "Played", stale)])
+        self.assertEqual(self.scores(mid), self.as_filed(2, 1))
+        self.assertEqual(x("""SELECT m.match_date,m.home_score_ht,m.away_score_ht,v.name,r.name,m.attendance
+                              FROM core.matches m JOIN core.venues v ON m.venue_id=v.id JOIN core.referees r ON m.referee_id=r.id
+                              WHERE m.id=%s""", (mid,)).fetchone(), (TODAY - timedelta(days=9), 2, 0, "Scheduled ground", "Scheduled referee", 15))
+
+    def test_an_earlier_status_keeps_the_shootout_and_its_owner(self):
+        # The final and 90-minute scores can even be identical. No stale change to the metadata
+        # of a computed shootout or to a decision supplied by the other source is permitted.
+        mids = []
+        rows = []
+        for days, key in enumerate(("computed", "reported", "amended"), start=10):
+            mid = self.match(key, score=(1, 1), days=days, home_score_90=1, away_score_90=1, home_score_et=1, away_score_et=1,
+                             home_penalty_score=4, away_penalty_score=3, computed_shootout=None if key == "reported" else [4, 3],
+                             source="pitchapi" if key == "reported" else "opta", attendance=3010)
+            mids.append(mid)
+            if key == "reported":
+                self.key("match", "m_ext123", mid, "pitchapi")
+                self.db.execute("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'summary','pitchapi')", (mid,))
+            if key == "amended":
+                self.db.execute("UPDATE core.matches SET away_penalty_score=2 WHERE id=%s", (mid,))
+            rows.append((*self.file_row(key, (0, 0), days=days + 8), "Interrupted", {"attendance": "700"}))
+
+        def held():
+            return self.db.execute("""SELECT m.xmin::text,m.*,p.provider FROM core.matches m
+                LEFT JOIN ops.family_provenance p ON p.match_id=m.id AND p.family='summary'
+                WHERE m.id=ANY(%s) ORDER BY m.id""", (mids,)).fetchall()
+
+        before = held()
+        other = self.match("other", days=25)
+        self.sync(fixtures=[*rows, self.file_row("other", (3, 0), days=25)])
+        self.assertEqual(held(), before)
+        self.assertEqual(self.scores(other), self.as_filed(3, 0))
+
+    def test_another_writer_finishes_while_the_fixture_is_being_imported(self):
+        # The planner sees a scheduled fixture. Its UPDATE waits for another writer's final whistle.
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic
+
+        import psycopg
+
+        mid = self.match("race", score=(None, None), status="not_started", source="pitchapi")
+        self.key("match", "m_ext123", mid, "pitchapi")
+        watch = self.db.execute("INSERT INTO ops.match_watch(match_id) VALUES (%s) RETURNING *", (mid,)).fetchone()
+        old = (*self.file_row("race", (0, 0), days=17, ht=(0, 0)), "Fixture", {"attendance": "75"})
+        before = self.state(mid)
+        pid = self.db.info.backend_pid
+        with ThreadPoolExecutor(1) as pool, psycopg.connect(DSN) as final:
+            final.execute("""UPDATE core.matches SET status='finished',home_score=2,away_score=1,home_score_90=1,away_score_90=1,
+                        home_score_et=2,away_score_et=1,home_score_ht=1,away_score_ht=0,attendance=4200,first_finished_at=now()
+                        WHERE id=%s""", (mid,))
+            held = final.execute("SELECT xmin::text,m.* FROM core.matches m WHERE id=%s", (mid,)).fetchone()
+            job = pool.submit(self.sync, fixtures=[old])
+            try:
+                deadline = monotonic() + 15
+                while not job.done() and monotonic() < deadline:
+                    if final.execute("SELECT pg_backend_pid()=ANY(pg_blocking_pids(%s))", (pid,)).fetchone()[0]:
+                        break
+                else:
+                    self.fail("the fixture import did not meet the concurrent final update")
+            finally:
+                final.commit()
+            job.result(timeout=30)
+        self.assertEqual(self.db.execute("SELECT xmin::text,m.* FROM core.matches m WHERE id=%s", (mid,)).fetchone(), held)
+        self.assertEqual(self.state(mid), before)
+        self.assertEqual(self.db.execute("SELECT * FROM ops.match_watch WHERE match_id=%s", (mid,)).fetchone(), watch)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ops.dirty_scopes").fetchone()[0], 0)
 
     def test_a_correction_of_the_source_is_followed(self):
         """PN-153: the file's score changes; then the goal of extra time disappears."""

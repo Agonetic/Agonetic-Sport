@@ -643,6 +643,44 @@ test("A13 quota fallback references unchanged objects without serializing them i
   assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind === "clubs").length, 0);
 });
 
+test("A13 fresh snapshots keep unchanged entries by position without serializing each one", async (t) => {
+  const base = contract({ lists: [{ id: "main", name: "Mix", entries: [
+    club("t_a"), { ...club("t_a"), kind: "nations" }, { id: "m_a", kind: "matches" },
+    { id: "p_a", kind: "players", name: "Alex", scope: { leagues: ["l_abc123", "l_def456"] }, replaces: true },
+  ] }] });
+  const storage = compactStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const first = adapterFor(fakeServer(base), { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const local = structuredClone(base);
+  local.lists[0].entries.shift();
+  first.setLocal(local);
+  const stringify = t.mock.method(JSON, "stringify");
+  first.adapter.keep();
+  const record = JSON.parse(storage.getItem(UNSENT_KEY));
+  assert.deepEqual(record.packed.mine.lists[0].entries, [1, 2, 3]);
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.kind).length, 0);
+});
+
+test("A13 an obvious change and its clean acknowledgement need no whole-document equality checks", async (t) => {
+  const base = withClubs("t_a", "t_b"), storage = memoryStorage();
+  storage.setItem(MERGED_KEY, '["acc-1"]');
+  const server = fakeServer(base);
+  const first = adapterFor(server, { local: base, storage });
+  first.adapter.rebase(await first.adapter.load());
+  const stringify = t.mock.method(JSON, "stringify");
+  for (const local of [withClubs("t_a"), { ...withClubs("t_a"), language: "en" }]) {
+    first.setLocal(local);
+    first.adapter.keep();
+    assert.deepEqual(JSON.parse(storage.getItem(UNSENT_KEY)).mine, local);
+    await first.adapter.save(local);
+    assert.equal(storage.getItem(UNSENT_KEY), null);
+    assert.deepEqual(server.document, local);
+  }
+  // The fake server serializes each document it receives once.
+  assert.equal(stringify.mock.calls.filter((call) => call.arguments[0]?.v === 1).length, 2);
+});
+
 test("A13 a fresh list snapshot keeps both kinds of a team and the latest nested player edit", async () => {
   const base = contract({ lists: [{ id: "main", name: "Mix", entries: [
     club("t_a"), { ...club("t_a"), kind: "nations" },

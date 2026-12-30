@@ -13,6 +13,7 @@ import {
   playerHistorySeasons,
   playerRoutes,
 } from "../services/scouting-history.js";
+import usePlayerSheets from "../hooks/usePlayerSheets.js";
 import { loadDisciplineByMatch } from "../services/player-discipline.js";
 import {
   playerHistoryInPeriod,
@@ -430,26 +431,25 @@ function PerformanceRows({
     /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(competition) &&
     supportsCompactRead(f.manifest, "club"),
   );
-  const fixtures = useResource(
+  // Shown rows can still belong to the previous publication. Wait for the
+  // new roster before choosing its teams, and for those teams before cards.
+  const waitingForHistory = history.refreshing || history.refreshError;
+  const fixtures = usePlayerSheets(
+    // A tab change can replace the client. A publication still owns its
+    // valid sheets and any Retry-After on the ones it could not get.
     playerHistoryKey(f.manifest, id, season, competition) +
-      ":team-fixtures:" +
-      f.client?.id,
+      ":team-fixtures" +
+      (compactGeneration(f.manifest) ? "" : ":" + f.client?.id),
     ({ signal }) =>
       loadPlayerCompetitionFixtures(f.manifest, entries, id, competition, {
         client: f.client,
         signal,
       }),
-    fixtureEnabled,
+    fixtureEnabled && !waitingForHistory,
     {
       publication: compactGeneration(f.manifest),
-      subject: [
-        "player-history",
-        id,
-        season,
-        competition,
-        "team-fixtures",
-        f.client?.id,
-      ],
+      subject: ["player-history", id, season, competition, "team-fixtures"],
+      whileOff: fixtureEnabled,
     },
   );
   const detail = useMemo(
@@ -495,14 +495,14 @@ function PerformanceRows({
         ids.has(match.id) && /^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(match.id),
     );
   }, [matches, cardMatchIds]);
-  const disciplineEnabled = Boolean(
-    f.client &&
-    f.statusKnown &&
-    nativeMatches.length &&
-    (!fixtureEnabled || !fixtures.loading),
-  );
+  const needsCards = Boolean(f.client && f.statusKnown && nativeMatches.length);
+  const disciplineEnabled =
+    needsCards &&
+    !waitingForHistory &&
+    (!fixtureEnabled ||
+      !(fixtures.loading || fixtures.refreshing || fixtures.refreshError));
   const fixtureIds = nativeMatches.map(({ id }) => id).sort();
-  const discipline = useResource(
+  const discipline = usePlayerSheets(
     playerHistoryKey(f.manifest, id, season, competition) +
       ":cards:" +
       fixtureIds.join(","),
@@ -512,6 +512,7 @@ function PerformanceRows({
     {
       publication: compactGeneration(f.manifest),
       subject: ["player-history", id, season, competition, "cards", fixtureIds],
+      whileOff: needsCards,
     },
   );
   return (

@@ -15,6 +15,7 @@ import {
   resolveBootstrapResource,
 } from "./bootstrap-manifest.js";
 const cache = createResourceCache();
+export const { observers, recent } = cache;
 const unavailable = Object.freeze({ loading: true });
 const COMPACT_COHORT_LIMIT = 4;
 /**
@@ -99,6 +100,9 @@ const onScreen = new Set();
  * meanwhile, the others are forgotten.
  */
 export function rereadResources(test) {
+  // An evicted body can still have a timestamp in a mounted row.
+  for (const key of observers.keys())
+    if (!cache.peek(key) && test(key)) cache.forget(key);
   for (const key of [...cache.keys()]) if (test(key)) cache.forget(key);
   for (const reread of [...onScreen]) reread(test);
 }
@@ -155,7 +159,7 @@ class ResourceRead {
     return this.revalidate().catch(() => {});
   }
 }
-function useRead(key, loader, enabled) {
+export function useRead(key, loader, enabled, stamp) {
   const bootstrap = useResourceBootstrap();
   const read = useMemo(
     () => new ResourceRead(key, loader, enabled),
@@ -230,6 +234,7 @@ function useRead(key, loader, enabled) {
         reconnect = state?.error ? state : undefined;
       }
       if (document.visibilityState === "hidden") return;
+      if (stamp?.fresh()) return;
       read.load(reconnect && { reconnect }).catch(() => {});
       reconnect = undefined;
     };
@@ -248,7 +253,7 @@ function useRead(key, loader, enabled) {
       window.removeEventListener("online", refreshIfStale);
       document.removeEventListener("visibilitychange", refreshIfStale);
     };
-  }, [key, enabled, retry]);
+  }, [key, enabled, retry, stamp]);
   return {
     ...result,
     retry,

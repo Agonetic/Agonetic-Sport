@@ -7,7 +7,14 @@
  * With the paywall off, or in a preview (whose locks protect nothing), everyone is answered. The body is a question
  * the page can already answer for itself: nothing of it is kept or logged.
  */
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { FEATURES } from "../../../shared/plan-access.js";
+import {
+  MAX_METRICS,
+  MAX_PLAYERS,
+  PERCENTILES,
+} from "../services/similar-upload.js";
 import { handleAccountRequest } from "./account-proxy.js";
 import { matchPlan } from "./opposition-plan.js";
 import { shotZonesFile, WORDS, ZONES } from "./shot-zones-file.js";
@@ -15,10 +22,12 @@ import { similarProfiles } from "./similar-profiles.js";
 
 export const MAX_BODY = 512 * 1024;
 const JSON_TYPE = /^application\/json\s*(;.*)?$/i;
+const unzip = promisify(gunzip);
 const TEXT = {
   NOT_FOUND: [404, "Analyse inconnue."],
   METHOD_NOT_ALLOWED: [405, "Méthode non permise."],
   INVALID_REQUEST: [400, "Requête invalide."],
+  INVALID_GZIP_REQUEST: [400, "Requête invalide."],
   SESSION_REQUIRED: [401, "Connexion requise."],
   LEVEL_REQUIRED: [403, "Offre insuffisante."],
   BODY_TOO_LARGE: [413, "Corps trop volumineux."],
@@ -119,10 +128,10 @@ const KINDS = {
     maxBody: 2 * 1024 * 1024,
     read({ keys, target, rows } = {}) {
       return isId(target) &&
-        listOf(keys, 60, (key) => typeof key === "string") &&
+        listOf(keys, MAX_METRICS, (key) => typeof key === "string") &&
         listOf(
           rows,
-          15_000,
+          MAX_PLAYERS,
           (row) =>
             Array.isArray(row) &&
             row.length === keys.length + 1 &&
@@ -205,6 +214,51 @@ export async function handleReservedList(request, feature, read, options) {
     : refuse("NOT_FOUND");
 }
 
+/** Cap both the upload (even with no Content-Length) and the decoder's output at the JSON limit. */
+async function gzipQuestion(request, limit, packed) {
+  if (!request.body) return;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body) {
+    size += chunk.byteLength;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  const bytes = await unzip(Buffer.concat(chunks), { maxOutputLength: limit });
+  const decode = new TextDecoder("utf-8", { fatal: true });
+  if (!packed) return JSON.parse(decode.decode(bytes)) ?? undefined;
+
+  const end = bytes.indexOf(10);
+  if (end < 0) return;
+  const header = JSON.parse(decode.decode(bytes.subarray(0, end)));
+  const { keys, target, rows: ids } = header;
+  if (
+    !listOf(keys, MAX_METRICS, (key) => typeof key === "string") ||
+    !listOf(ids, MAX_PLAYERS, isId) ||
+    !isId(target) ||
+    bytes.length !== end + 1 + ids.length * keys.length
+  )
+    return;
+  let at = end + 1;
+  // Each ID gains two brackets and at most five bytes per value (",null").
+  // Count an unusually wide table exactly before it can exceed the JSON cap.
+  let sizeInJSON = end + 2 * ids.length;
+  const count = sizeInJSON + 5 * ids.length * keys.length > limit;
+  for (let r = 0; r < ids.length; r++) {
+    const row = new Array(keys.length + 1);
+    row[0] = ids[r];
+    for (let i = 0; i < keys.length; i++) {
+      const value = bytes[at++];
+      if (value > 100 && value !== 255) return;
+      row[i + 1] = value === 255 ? null : value;
+      if (count) sizeInJSON += 1 + String(row[i + 1]).length;
+    }
+    if (sizeInJSON > limit) return null;
+    header.rows[r] = row;
+  }
+  return header;
+}
+
 /** `mode`: paywallSetting(); `account`: the options of handleAccountRequest. */
 export async function handleReservedAnalysis(
   request,
@@ -213,20 +267,41 @@ export async function handleReservedAnalysis(
 ) {
   if (!Object.hasOwn(KINDS, kind)) return refuse("NOT_FOUND");
   if (request.method !== "POST") return refuse("METHOD_NOT_ALLOWED");
-  if (!JSON_TYPE.test(request.headers.get("content-type") ?? ""))
-    return refuse("INVALID_REQUEST");
+  const type = request.headers.get("content-type") ?? "";
+  const packed =
+    kind === "similar-profiles" && type.toLowerCase() === PERCENTILES;
+  const gzip =
+    packed ||
+    (kind === "similar-profiles" && /^application\/gzip$/i.test(type));
+  if (!gzip && !JSON_TYPE.test(type)) return refuse("INVALID_REQUEST");
   const { feature, read, answer, maxBody = MAX_BODY } = KINDS[kind];
   const { refusal } = await admit(request, feature, { mode, account });
   if (refusal) return refusal;
   if (Number(request.headers.get("content-length")) > maxBody)
     return refuse("BODY_TOO_LARGE");
-  const text = await request.text();
-  if (text.length > maxBody) return refuse("BODY_TOO_LARGE");
   let question;
-  try {
-    question = read(JSON.parse(text) ?? undefined);
-  } catch {}
-  if (!question) return refuse("INVALID_REQUEST");
+  if (gzip) {
+    try {
+      const input = await gzipQuestion(request, maxBody, packed);
+      if (input === null) return refuse("BODY_TOO_LARGE");
+      question = read(input);
+    } catch (error) {
+      return refuse(
+        error?.code === "ERR_BUFFER_TOO_LARGE"
+          ? "BODY_TOO_LARGE"
+          : "INVALID_GZIP_REQUEST",
+      );
+    }
+  } else {
+    const text = await request.text();
+    if (text.length > maxBody) return refuse("BODY_TOO_LARGE");
+    try {
+      question = read(JSON.parse(text) ?? undefined);
+    } catch {}
+  }
+  // An older site returns INVALID_REQUEST for the unsupported gzip media type, before reading.
+  if (!question)
+    return refuse(gzip ? "INVALID_GZIP_REQUEST" : "INVALID_REQUEST");
   return new Response(JSON.stringify({ ok: true, data: answer(question) }), {
     headers: HEADERS,
   });

@@ -1,3 +1,4 @@
+import { visitPlayerSheets } from "./player-match-sheets.js";
 import { actorReadParams } from "./actor-reads.js";
 import {
   mergeActorPages,
@@ -78,68 +79,50 @@ export async function loadPlayerCompetitionFixtures(
     }
   }
   const rows = [...candidates.values()];
-  let cursor = 0;
-  async function worker() {
-    while (cursor < rows.length) {
-      signal?.throwIfAborted();
-      const row = rows[cursor++];
-      if (
-        row.appearance ||
-        row.match.status !== "finished" ||
-        !client ||
-        !/^m_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(row.match.id)
-      )
-        continue;
-      try {
-        const result = await client.ensureEndpoint(
-          row.match,
-          "lineups",
-          false,
-          { signal },
-        );
-        signal?.throwIfAborted();
-        const data = result?.data;
-        const side =
-          data?.home_team?.id === row.teamId
-            ? data.home
-            : data?.away_team?.id === row.teamId
-              ? data.away
-              : null;
-        if (
-          side &&
-          (Array.isArray(side.starters) || Array.isArray(side.subs))
-        ) {
-          const valid = (list) =>
-            (Array.isArray(list) ? list : [])
-              .map((player) => player?.player_id)
-              .filter(
-                (id) =>
-                  typeof id === "string" &&
-                  /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id),
-              );
-          const starters = valid(side.starters),
-            subs = valid(side.subs);
-          row.lineup = {
-            confirmed: side.confirmed === true,
-            complete:
-              side.confirmed === true &&
-              Array.isArray(side.starters) &&
-              Array.isArray(side.subs) &&
-              starters.length === 11 &&
-              new Set(starters).size === 11 &&
-              starters.length === side.starters.length &&
-              subs.length === side.subs.length &&
-              new Set([...starters, ...subs]).size ===
-                starters.length + subs.length,
-            starters,
-            subs,
-          };
-        }
-      } catch (error) {
-        if (signal?.aborted) throw signal.reason || error;
+  if (!client) return rows;
+  const missing = rows.filter(
+    (row) => !row.appearance && row.match.status === "finished",
+  );
+  await visitPlayerSheets(
+    client,
+    missing,
+    "lineups",
+    { signal, result: rows },
+    (row, data) => {
+      const side =
+        data?.home_team?.id === row.teamId
+          ? data.home
+          : data?.away_team?.id === row.teamId
+            ? data.away
+            : null;
+      if (side && (Array.isArray(side.starters) || Array.isArray(side.subs))) {
+        const valid = (list) =>
+          (Array.isArray(list) ? list : [])
+            .map((player) => player?.player_id)
+            .filter(
+              (id) =>
+                typeof id === "string" &&
+                /^p_(?:[A-Za-z0-9]{6}|v\d{7})$/.test(id),
+            );
+        const starters = valid(side.starters),
+          subs = valid(side.subs);
+        row.lineup = {
+          confirmed: side.confirmed === true,
+          complete:
+            side.confirmed === true &&
+            Array.isArray(side.starters) &&
+            Array.isArray(side.subs) &&
+            starters.length === 11 &&
+            new Set(starters).size === 11 &&
+            starters.length === side.starters.length &&
+            subs.length === side.subs.length &&
+            new Set([...starters, ...subs]).size ===
+              starters.length + subs.length,
+          starters,
+          subs,
+        };
       }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(2, rows.length) }, worker));
+    },
+  );
   return rows;
 }

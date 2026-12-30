@@ -16,6 +16,7 @@ import { formatOrdinal, pluralKey } from "../../i18n/engine.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 import { useResearch } from "../../hooks/ResearchContext.jsx";
 import {
+  FollowedOwner,
   useClubSeason,
   useNear,
   usePlayerNotes,
@@ -528,7 +529,7 @@ export default function AccountFollowTab({ page, editCompetitions }) {
                 <span>{t("follow.lastMatches")}</span>
                 <span>{t("follow.last")}</span>
               </p>
-              {playerRows}
+              <FollowedOwner value={page.user?.id}>{playerRows}</FollowedOwner>
             </>
           ) : (
             none

@@ -12,7 +12,7 @@
  *         on the contract just loaded, what an earlier visit or this page changed and never got through.
  * Errors carry the API's code and message only: never a token, an address or an account id.
  */
-import { CHANGES_TYPE, changesOf } from "./account-changes.js";
+import { CHANGES_TYPE, changesOf, sameSnapshot } from "./account-changes.js";
 import {
   mergeFirstSignIn,
   mergeThreeWay,
@@ -283,11 +283,7 @@ function packUnsent({ id, revision, base, mine, sent, lost }) {
       if (!index) return entries;
       return entries.map((entry) => {
         const match = index.get(entry.kind)?.get(entry.id);
-        if (!match) return entry;
-        if (match.entry === entry) return match.i;
-        // Compare the entire entry, including its scope. Nothing is cached across edits.
-        match.json ??= JSON.stringify(match.entry);
-        return match.json === JSON.stringify(entry) ? match.i : entry;
+        return match && sameSnapshot(match.entry, entry) ? match.i : entry;
       });
     });
   const packed = { mine: pack(mine), lost: pack(lost) };
@@ -415,7 +411,7 @@ export function createAccountAdapter({
     // Not merged: the first sign-in unites everything, and after a sign-out nothing of the account stays here.
     const waits =
       hasMerged(storage, accountId) &&
-      (unsent.sent || !same(unsent.mine, unsent.base));
+      (unsent.sent || !sameSnapshot(unsent.mine, unsent.base));
     writeUnsent(
       storage,
       waits ? { id: accountId, ...unsent } : null,

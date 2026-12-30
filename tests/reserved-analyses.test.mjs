@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { FEATURES } from "../dashboard/shared/plan-access.js";
 import { handleReservedAnalysis, handleReservedList, MAX_BODY } from "../dashboard/frontend/src/server/reserved-analyses.js";
@@ -161,6 +162,48 @@ test("R8 the CSV is Pro, holds the figures asked and nothing else, and the brows
   assert.deepEqual(files.filter((f) => /text\/csv/.test(fs.readFileSync(path.join(SRC, f), "utf8"))), [path.join("components", "PlanGate.jsx")]);
 });
 
+test("gzip comparisons keep the plan gate ahead of reading and accept no other kind", async () => {
+  const packed = gzipSync(JSON.stringify(SIMILAR));
+  for (const level of [null, 0, 1, 2, 3, 4, "down"]) {
+    const request = postGzip(packed);
+    const response = await handleReservedAnalysis(request, "similar-profiles", { mode: "on", account: visitor(level) });
+    const status = level === "down" ? 503 : level === null ? 401 : level < FEATURES.similar.level ? 403 : 200;
+    assert.equal(response.status, status);
+    assert.equal(request.bodyUsed, status === 200);
+    assert.equal("data" in await response.json(), status === 200);
+    assert.match(response.headers.get("cache-control"), /no-store/);
+  }
+  for (const kind of ["match-plan", "shot-zones-file"])
+    assert.equal((await handleReservedAnalysis(postGzip(gzipSync(JSON.stringify(QUESTIONS[kind]))), kind)).status, 400);
+});
+
+function postGzip(body, headers = {}) {
+  return new Request("https://site.example/api/analyses/similar-profiles", {
+    method: "POST", headers: { "content-type": "application/gzip", cookie: "session=1", ...headers }, body, duplex: "half",
+  });
+}
+
+test("gzip comparisons bound uploaded and decoded bytes and apply the same question checks", async () => {
+  const limit = 2 * 1024 * 1024;
+  const read = (body, headers) => handleReservedAnalysis(postGzip(body, headers), "similar-profiles");
+  const valid = JSON.stringify(SIMILAR).padEnd(limit);
+  assert.equal((await read(gzipSync(valid))).status, 200);
+  assert.equal((await read(gzipSync(valid + " "))).status, 413);
+  assert.equal((await read(gzipSync("{}"), { "content-length": String(limit + 1) })).status, 413);
+  let cancelled = false, chunks = 0;
+  const stream = new ReadableStream({
+    pull(controller) { if (++chunks > 34) controller.close(); else controller.enqueue(new Uint8Array(64 * 1024)); },
+    cancel() { cancelled = true; },
+  });
+  assert.equal((await read(stream)).status, 413);
+  assert.equal(cancelled, true);
+  for (const body of [null, "plain", gzipSync(valid).subarray(0, 10), gzipSync("{"), gzipSync(JSON.stringify({ ...SIMILAR, rows: Array(15_001).fill(SIMILAR.rows[0]) }))]) {
+    const response = await read(body);
+    assert.equal(response.status, 400);
+    assert.notEqual((await response.json()).error.code, "INVALID_REQUEST", "the old server's unsupported media response");
+  }
+});
+
 test("R11 a list the site keeps goes to the plan alone, read with the pass of who asks", async () => {
   const LIST = { rows: [{ id: "p_a", name: "Kept" }] };
   for (const feature of ["finds", "clubStats"])
@@ -182,4 +225,43 @@ test("R12 a list that is missing, or that cannot be read, says which", async () 
   const ask = async (read) => (await handleReservedList(new Request("https://site.example/api/finds"), "finds", read, { mode: "" })).status;
   assert.equal(await ask(async () => null), 404);
   assert.equal(await ask(async () => { throw new Error("down"); }), 503);
+});
+
+test("the compact comparison checks access before decoding and refuses corrupt or expanded questions", async () => {
+  const headers = { "content-type": "application/gzip; format=percentiles-v1" };
+  const header = { keys: SIMILAR.keys, target: SIMILAR.target, rows: SIMILAR.rows.map(([id]) => id) };
+  const scores = Buffer.from(SIMILAR.rows.flatMap((row) => row.slice(1)));
+  const pack = (meta, data) => gzipSync(Buffer.concat([Buffer.from(JSON.stringify(meta) + "\n"), data]));
+  const valid = pack(header, scores);
+  for (const level of [null, 0, 1, 2, 3, 4, "down"]) {
+    const request = postGzip(valid, headers);
+    const response = await handleReservedAnalysis(request, "similar-profiles", { mode: "on", account: visitor(level) });
+    const status = level === "down" ? 503 : level === null ? 401 : level < FEATURES.similar.level ? 403 : 200;
+    assert.equal(response.status, status);
+    assert.equal(request.bodyUsed, status === 200);
+    assert.deepEqual((await response.json()).data, status === 200 ? similarProfiles(SIMILAR) : undefined);
+    assert.match(response.headers.get("cache-control"), /no-store/);
+  }
+  const ask = (body, kind = "similar-profiles") => handleReservedAnalysis(postGzip(body, headers), kind);
+  for (const kind of ["match-plan", "shot-zones-file"])
+    assert.equal((await ask(valid, kind)).status, 400);
+  const invalid = Buffer.from(scores);
+  invalid[0] = 101;
+  for (const body of [
+    gzipSync(JSON.stringify(header)), gzipSync("{\n"), pack(header, invalid),
+    pack(header, scores.subarray(1)), pack(header, Buffer.concat([scores, Buffer.from([0])])),
+    pack({ ...header, rows: ["", "p_b", "p_c"] }, scores),
+    pack({ ...header, rows: Array(15_001).fill("a"), keys: [] }, Buffer.alloc(0)),
+    pack({ ...header, keys: Array(61).fill("k") }, Buffer.alloc(183)),
+    pack({ ...header, keys: "x" }, scores),
+  ]) {
+    const response = await ask(body);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "INVALID_GZIP_REQUEST");
+  }
+  // 450,000 missing values fit the wire limit but exceed it as the original JSON.
+  assert.equal((await ask(pack(
+    { keys: Array(60).fill("k"), target: "x", rows: Array(7500).fill("x") },
+    Buffer.alloc(450_000, 255),
+  ))).status, 413);
 });

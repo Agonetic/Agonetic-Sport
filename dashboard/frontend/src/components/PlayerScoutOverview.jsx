@@ -11,7 +11,9 @@ import {
   advancedMetric,
   median,
   cohortTraits,
+  displayMetricPercentile,
   rankMetric,
+  peerRoleScore,
   roleAssessments,
   SCOUT_METRICS,
   comparablePlayers,
@@ -320,43 +322,40 @@ function SeasonKpis({ subject, season, mode }) {
 }
 
 /** A family's score out of 100: the mean centile of its ranked indicators. */
-function familyScores(target, cohorts, group) {
-  return scoutFamilies(group).map((section) => {
-    const centiles = section.keys
-      .map((key) => {
-        const definition = SCOUT_METRICS[key];
-        if (!definition?.rankable) return null;
-        const ranked = rankMetric(target, key, cohorts);
-        if (ranked.percentile == null) return null;
-        return definition.lowerIsBetter
-          ? 100 - ranked.percentile
-          : ranked.percentile;
-      })
-      .filter((value) => value != null);
-    return {
-      ...section,
-      label: section.title,
-      value: centiles.length
-        ? Math.round(
-            centiles.reduce((sum, value) => sum + value, 0) / centiles.length,
-          )
-        : null,
-    };
-  });
+function familyScore(target, cohorts, section) {
+  const distributions = cohorts.groups.get(target.role?.group)?.distributions;
+  let sum = 0,
+    count = 0;
+  for (const key of section.keys) {
+    if (!distributions?.[key]) continue;
+    const value = displayMetricPercentile(
+      key,
+      rankMetric(target, key, cohorts).percentile,
+    );
+    if (value != null) {
+      sum += value;
+      count++;
+    }
+  }
+  return count ? Math.round(sum / count) : null;
 }
 
-/** `own`'s items with their rank among the same items of `others` (higher is better). */
-function withRanks(own, others) {
+/** Count eligible peers and strictly higher scores only for ranked items.
+ * The selected player counts once, even when absent from the sample. */
+function withRanks(own, profile, cohorts, score) {
+  const peers = cohorts.groups.get(profile.role?.group)?.profiles || [];
   return own.map((item) => {
     if (item.value == null) return item;
-    const values = others
-      .map((list) => list.find((other) => other.id === item.id)?.value)
-      .filter((value) => value != null);
-    return {
-      ...item,
-      rank: 1 + values.filter((value) => value > item.value).length,
-      of: values.length + 1,
-    };
+    let rank = 1,
+      of = 1;
+    for (const peer of peers) {
+      if (peer.id === profile.id) continue;
+      const value = score(peer, cohorts, item);
+      if (value == null) continue;
+      of++;
+      if (value > item.value) rank++;
+    }
+    return { ...item, rank, of };
   });
 }
 
@@ -1058,21 +1057,17 @@ export default function PlayerScoutOverview({
   // Each role index with the player's rank among the peers of his position.
   const roles = useMemo(() => {
     const own = roleAssessments(profile, cohorts);
-    const others = (cohorts.groups.get(group)?.profiles || [])
-      .filter((peer) => peer.id !== profile.id)
-      .map((peer) => roleAssessments(peer, cohorts));
-    return withRanks(own, others).sort(
-      (a, b) => (b.value ?? -1) - (a.value ?? -1),
-    );
+    return withRanks(own, profile, cohorts, peerRoleScore);
   }, [profile, cohorts, group]);
   const best = roles.find((role) => role.value != null);
   // Each skill score with the player's rank among the peers of his position.
   const families = useMemo(() => {
-    const own = familyScores(profile, cohorts, group);
-    const others = (cohorts.groups.get(group)?.profiles || [])
-      .filter((peer) => peer.id !== profile.id)
-      .map((peer) => familyScores(peer, cohorts, group));
-    return withRanks(own, others);
+    const own = scoutFamilies(group).map((section) => ({
+      ...section,
+      label: section.title,
+      value: familyScore(profile, cohorts, section),
+    }));
+    return withRanks(own, profile, cohorts, familyScore);
   }, [profile, cohorts, group]);
   const localizedRoles = roles.map((item) => ({
     ...item,

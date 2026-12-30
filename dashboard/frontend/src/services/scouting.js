@@ -252,6 +252,13 @@ export function displayMetricPercentile(key, rawPercentile) {
     : rawPercentile;
 }
 
+const totalWeight = (weights) =>
+  weights.reduce((sum, item) => sum + item.weight, 0);
+const indexScore = (item, centile) =>
+  centile == null ? null : item.direction === "min" ? 100 - centile : centile;
+const indexContribution = (item, score, total) =>
+  score == null ? null : (score * item.weight) / total;
+
 export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
   if (
     config.weights.some((w) => w.weight > 0 && !SCOUT_METRICS[w.key]?.rankable)
@@ -270,21 +277,16 @@ export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
       parts: [],
       reason: "Choisir au moins un indicateur pondéré.",
     };
-  const total = weights.reduce((sum, item) => sum + item.weight, 0);
+  const total = totalWeight(weights);
   const parts = weights.map((item) => {
     const ranked = rankMetric(profile, item.key, cohorts);
-    const score =
-      ranked.percentile == null
-        ? null
-        : item.direction === "min"
-          ? 100 - ranked.percentile
-          : ranked.percentile;
+    const score = indexScore(item, ranked.percentile);
     return {
       ...item,
       ...ranked,
       score,
       share: item.weight / total,
-      contribution: score == null ? null : (score * item.weight) / total,
+      contribution: indexContribution(item, score, total),
     };
   });
   return {
@@ -296,6 +298,23 @@ export function customIndex(profile, cohorts, config = DEFAULT_INDEX) {
       "Les indicateurs doivent couvrir tous les matchs joués ; 30 joueurs comparables et le minimum de minutes sont requis.",
     version: SCOUTING_VERSION,
   };
+}
+
+/** Reuse the selected role's validated weights without making a breakdown
+ * for every peer. Add contributions in the same order to preserve exact ties. */
+export function peerRoleScore(profile, cohorts, role) {
+  const total = totalWeight(role.parts);
+  let value = 0;
+  for (const item of role.parts) {
+    const score = indexScore(
+      item,
+      rankMetric(profile, item.key, cohorts).percentile,
+    );
+    const contribution = indexContribution(item, score, total);
+    if (!isNumber(contribution)) return null;
+    value += contribution;
+  }
+  return value;
 }
 
 export function roleAssessments(profile, cohorts) {

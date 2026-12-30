@@ -135,8 +135,9 @@ const KINDS = {
           (row) =>
             Array.isArray(row) &&
             row.length === keys.length + 1 &&
-            isId(row[0]) &&
-            row.slice(1).every(isFigure),
+            row.every((cell, index) =>
+              index === 0 ? isId(cell) : isFigure(cell),
+            ),
         )
         ? { keys, target, rows, rolesFor }
         : null;

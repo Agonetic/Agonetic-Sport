@@ -375,6 +375,34 @@ try {
         (await fold.getAttribute("aria-expanded")) === "true"
       )
         await fold.click();
+      // The figures, column titles and club names of the season's cards are whole. « +10,2 » lost its last digit, « Passes
+      // déc. » its end, and both clubs of the winning streak's next match ended in « … ».
+      const seasonTexts = [
+        ".home-finishing b",
+        ".home-leaders-head span",
+        ".home-race-table-head span",
+        ".home-race-pts",
+      ];
+      const assertWhole = async (state) =>
+        assert.deepEqual(
+          await p
+            // The club of the streak may have no match left to show.
+            .locator([...seasonTexts, ".home-streak-next strong"].join())
+            .evaluateAll(
+              (texts, wanted) => ({
+                missing: wanted.filter(
+                  (one) => !texts.some((el) => el.matches(one)),
+                ),
+                cut: texts
+                  .filter((el) => el.scrollWidth > el.clientWidth + 1)
+                  .map((el) => `${el.className} ${el.textContent}`),
+              }),
+              seasonTexts,
+            ),
+          { missing: [], cut: [] },
+          `season cards at ${width} px, ${state}`,
+        );
+      await assertWhole("first choices");
       // Per-card controls stay independent and preserve the pinned shot.
       const leagues = p.locator(".home-race .home-tabs-scroll button");
       if ((await leagues.count()) > 1) {
@@ -384,6 +412,10 @@ try {
         const other = leagues.nth(original === 0 ? 1 : 0);
         await other.click();
         assert.equal(await other.getAttribute("aria-pressed"), "true");
+        for (let i = 0; i < (await leagues.count()); i++) {
+          await leagues.nth(i).click();
+          await assertWhole(await leagues.nth(i).getAttribute("title"));
+        }
         await leagues.nth(original).click();
       }
       const leaders = p.locator(".home-season-scorers");
@@ -391,6 +423,7 @@ try {
       const metrics = leaders.locator(".segmented-control button");
       await metrics.last().click();
       assert.notEqual(await leaders.getAttribute("aria-label"), goals);
+      await assertWhole("assists");
       await metrics.first().click();
       await assertPanels();
       assert.equal(await current(), pin);
@@ -413,6 +446,46 @@ try {
             left,
           );
         }
+      }
+      // A followed player's line leaves out what it has no room for: cut, « 65′ » read « 6 ».
+      {
+        const follow = (ids) =>
+          p.evaluate((ids) => {
+            const entries = ids.map((id) => ({ kind: "players", id }));
+            const list = { id: "main", name: "Main", entries };
+            localStorage.setItem(
+              "statarena.research.v1",
+              JSON.stringify({ version: 1, lists: [list] }),
+            );
+          }, ids);
+        const scorers = p.locator(".home-scorers-list li");
+        await follow(
+          await scorers.evaluateAll((rows) =>
+            rows.map((row) => row.dataset.playerId).slice(0, 8),
+          ),
+        );
+        await p.reload({ waitUntil: "domcontentloaded" });
+        await p.locator(".home-list-row").first().waitFor();
+        const cut = await p
+          .locator(".home-list-line.is-week")
+          .evaluateAll((lines) =>
+            lines.flatMap((line) => {
+              const box = line.getBoundingClientRect();
+              return [...line.querySelectorAll(".home-list-group > *")]
+                .filter((el) => !el.matches(".home-list-opponent"))
+                .filter((el) => {
+                  const part = el.getBoundingClientRect();
+                  return (
+                    part.top < box.bottom - 1 && part.right > box.right + 1
+                  );
+                })
+                .map((el) => el.textContent);
+            }),
+          );
+        assert.deepEqual(cut, [], `followed players at ${width} px`);
+        await follow([]);
+        await p.reload({ waitUntil: "domcontentloaded" });
+        await p.locator(".home-potw").waitFor();
       }
       // The weekly player's bookmark belongs to the existing local list.
       const star = p.locator(".home-potw .research-bookmark");

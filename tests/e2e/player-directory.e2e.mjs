@@ -53,6 +53,8 @@ try {
       .last()
       .click({ timeout: 3500 })
       .catch(() => {});
+    // The page is shorter without it: gone later, it would scroll the page up as a reader does.
+    await p.locator(".consent").waitFor({ state: "detached" });
     const $ = (s) => p.locator(s);
     const rows = $(".pd-roster tbody tr");
     await $(".pd-rate").first().waitFor();
@@ -118,8 +120,12 @@ try {
     assert.equal(await $("#pd-minimum").isVisible(), false);
     assert.equal(await menu.isVisible(), false);
     if (width >= 820) {
+      // One line from 1140 px in French; under it, the tabs then the bar and the search.
       const bounds = await $(".players-tabs-row").boundingBox();
-      assert.ok(bounds.height <= 44, "desktop header wrapped");
+      assert.ok(
+        bounds.height <= (width >= 1140 ? 44 : 94),
+        "desktop header wrapped",
+      );
     }
     if (width > 520) {
       await $(".pd-tools .segmented-control").waitFor();
@@ -424,6 +430,103 @@ try {
     assert.deepEqual(errors, []);
     console.log(width, "ok");
     await p.close();
+  }
+  // The bar's words are whole beside the tabs in every language, and a click in the middle of a control reaches it: the
+  // league was 4 px wide at 1366 px in French, and its click opened the filters. With a window's scroll bar and letters at
+  // their true width, as on Windows or a Mac: a headless browser rounds each to a whole pixel.
+  for (const lang of (process.env.LANGS || "fr,en,it,de").split(",")) {
+    const context = await browser.newContext({
+      locale: lang,
+      viewport: { width: 1366, height: 930 },
+    });
+    await context.addCookies([{ name: "vega.lang", value: lang, url: origin }]);
+    await context.addInitScript((lang) => {
+      localStorage.setItem("statarena.language", lang);
+      localStorage.setItem(
+        "vega.consent.v1",
+        JSON.stringify({ measurement: false, at: new Date().toISOString() }),
+      );
+    }, lang);
+    const p = await context.newPage();
+    p.setDefaultTimeout(18000);
+    for (const view of [
+      "",
+      "?pos=M&gmin=60",
+      "?playersView=lists",
+      "?playersView=compare",
+    ]) {
+      await p.goto(origin + "/joueurs" + view, {
+        waitUntil: "domcontentloaded",
+      });
+      await p.addStyleTag({
+        content:
+          "html{padding-right:17px;box-sizing:border-box}*{text-rendering:geometricPrecision!important}",
+      });
+      // The comparison reads a season alone: its bar has no league to choose.
+      await p.locator(".players-bar .home-settings-segment").first().waitFor();
+      assert.equal(
+        await p.locator("#league-filter").count(),
+        view.endsWith("compare") ? 0 : 1,
+        `${lang} ${view}: league filter`,
+      );
+      await p.evaluate(() => document.fonts.ready.then(() => 1));
+      for (const width of [1024, 1180, 1280, 1366, 1440, 1600, 1920]) {
+        await p.setViewportSize({ width, height: 930 });
+        const faults = await p.evaluate(() => {
+          const bar = document.querySelector(".players-tabs-row");
+          const controls = bar.querySelectorAll(
+            ".players-bar .home-settings-segment, .players-bar .advanced-toggle",
+          );
+          return [...controls].flatMap((control) => {
+            const box = control.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              (box.left + box.right) / 2,
+              (box.top + box.bottom) / 2,
+            );
+            const cut = [...control.querySelectorAll("span")].filter(
+              (word) => word.scrollWidth > word.clientWidth + 1,
+            );
+            const name = control.id || control.className;
+            return [
+              ...cut.map((word) => `${name}: ${word.textContent} is cut`),
+              ...(control.contains(hit) ? [] : [`${name}: missed by a click`]),
+            ];
+          });
+        });
+        assert.deepEqual(faults, [], `${lang} ${view} ${width}`);
+      }
+    }
+    // Docked on two lines, a view chosen from the bar opens under both, and under the one line of « Transfer ».
+    await p.goto(origin + "/joueurs", { waitUntil: "domcontentloaded" });
+    await p.locator(".pd-roster tbody tr").first().waitFor();
+    await p.setViewportSize({ width: 1024, height: 600 });
+    for (const view of ["finds", "table", "transfer", "table"]) {
+      // At once: a wheel still turning would scroll the view just opened.
+      await p.evaluate(() => scrollBy({ top: 900, behavior: "instant" }));
+      await p.waitForFunction(() => {
+        const row = document.querySelector(".players-tabs-row");
+        return row.dataset.stuck && !row.getAnimations().length;
+      });
+      const tab = await p
+        .locator(`.players-tabs-row [role="tab"][id$="-${view}"]`)
+        .boundingBox();
+      await p.mouse.click(tab.x + tab.width / 2, tab.y + tab.height / 2);
+      await p
+        .locator(`[role="tab"][id$="-${view}"][aria-selected="true"]`)
+        .waitFor();
+      await p.waitForTimeout(1000);
+      const hidden = await p.evaluate(
+        () =>
+          document.querySelector(".players-tabs-row").getBoundingClientRect()
+            .bottom -
+          document
+            .getElementById("player-workspace-panel")
+            .getBoundingClientRect().top,
+      );
+      assert.ok(hidden <= 0, `${lang} ${view}: ${hidden} px under the bar`);
+    }
+    console.log(lang, "ok");
+    await context.close();
   }
 } finally {
   await writeFile(dir + "/workflow.json", JSON.stringify(runs, null, 2));

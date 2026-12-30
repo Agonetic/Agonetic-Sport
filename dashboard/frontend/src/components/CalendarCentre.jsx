@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import Link from "next/link";
 import { useFootball } from "../hooks/FootballContext.jsx";
+import { usePointsTaken } from "../hooks/usePointsTaken.js";
 import { nationalFlagCode } from "../services/national-flags.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import {
@@ -20,7 +21,7 @@ import { WORLD_CUP_ID } from "../services/competition-artwork.js";
 import { useResource } from "../services/resources.js";
 import { loadMatchNav } from "../services/match-nav.js";
 import { shiftDay } from "../services/fixtures.js";
-import { calendarForm } from "../services/calendar-form.js";
+import { calendarForm, OFFICIAL_LEAGUES } from "../services/calendar-form.js";
 import {
   matchForecastReading,
   share,
@@ -251,10 +252,6 @@ function Form({ fixture, competition, today, day, teams, finished }) {
     Boolean(league && season && f.statusKnown),
   );
   const matches = history.value?.matches;
-  const rows = useMemo(
-    () => calendarForm(matches || [], fixture, through),
-    [matches, fixture, through],
-  );
   const byId = useMemo(
     () => new Map(matches?.map((match) => [match.id, match])),
     [matches],
@@ -271,6 +268,13 @@ function Form({ fixture, competition, today, day, teams, finished }) {
     info?.source ||
     fixture.has_playoff ||
     matches?.some((m) => m.round?.playoff);
+  // Nothing above tells a national cup from a league: without an official table, there is nothing to read.
+  const official = !cup && OFFICIAL_LEAGUES.has(league);
+  const taken = usePointsTaken(official ? league : null, season);
+  const rows = useMemo(
+    () => calendarForm(matches || [], fixture, through, taken),
+    [matches, fixture, through, taken],
+  );
   if (!league || !season) return null;
   return (
     <section className="calendar-form">
@@ -368,7 +372,8 @@ function Form({ fixture, competition, today, day, teams, finished }) {
               <ComparisonRow
                 metric="points"
                 label={t("home.points")}
-                values={rows.map((row) => row.points)}
+                // Not a figure that would change once the league's table is there.
+                values={rows.map((row) => (taken ? (row.points ?? "—") : ""))}
               />
             )}
             {["goals", "xg", "xga"].map((key) => (

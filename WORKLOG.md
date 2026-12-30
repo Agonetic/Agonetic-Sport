@@ -1,3 +1,21 @@
+# Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
+
+- What sums up a club in one line (search result, share image) counts one league, that of the club's page (`services/club-league.js`). Every competition was added under its name: Arsenal had « 49 points » in the Premier League for 38. The season report keeps every competition, says so, and turns none of it into points.
+- Points a league took: its official table alone knows them. The title race, the winning streak and « Forme en championnat » take them off (`services/points-deducted.js`). Without that table, no figure rather than the points won.
+- The players' bar keeps its line, its order and its pills. The league's name comes first: short of room, « Filtres avancés » becomes « Filtres », then its symbol. Under 1140 px in French (1210 in English, 1280 in German) the bar and the search take a second line, as on the clubs' board. A tab added or renamed asks for new widths (`NARROW` in `directory-board-styles.js`), measured with letters at their true width and a scroll bar.
+- A followed player's line leaves out what does not fit: cut, « 65′ » read « 6 ».
+- Weight: the leagues with an official table are listed in the schedule's own module, ids alone. The same 0.4 KB in a module that other pages share added 2 to 16 KB to the site's total: the build copies it, or groups the code another way.
+- Left as it is: the API ranks the race's six clubs on the points they won. Southampton, four points docked, is shown sixth and is tenth.
+
+# A Team of the Round made without data is taken away (30 December 2026, `claude/equipes-journee-20261230`)
+
+- Seen in production: matchdays 8 to 18 of Germany's 3. Liga each show an eleven graded on goals alone. The source had filled those matches with zeros; since 23 December nobody is graded there, but a closed round was never rewritten.
+- Decision taken: a team made without data is not a published result to keep. Every other one still never changes.
+- Rule (FAILURE_MODES.md §100): fewer than 80 % of the round's matches graded today, and players from the others. Read on the 1,033 published teams, it takes those eleven and no other. The share alone would also take two teams of Brazil's Serie B, made from graded matches.
+- A team comes back by itself if the data does, and the night's task starts for it in every region. The Player of the Season race beside it is made again, and a club's possible minutes are now those of its graded matches: the race was to empty at matchday 19, in January.
+- The « Joueurs » tab says there is no team with the sentence the overview already had.
+- To put online: a Deploy (migration 309, online), with #982 or before it. After it, data back before this change is in place would leave the false teams.
+
 # The result of Tenerife – Andorra (30 December 2026, `claude/resultat-tenerife-andorra-20261230`)
 
 - The federation declared this LaLiga2 match finished 2–2 on 4 November. The table counts it; the match page still says « no result », after the reviewed results of 29 December.

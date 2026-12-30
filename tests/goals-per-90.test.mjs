@@ -28,6 +28,8 @@ const ONE_GOAL = [...Array(12).fill([75]), [15], [10], [12, { goals: 1 }]];
 // One match followed, without a goal; then one goal in a match that is not, and nothing in another.
 const MIXED = [[90, { ...FOLLOWED, goals: 0, assists: 0 }], [60, { goals: 1 }], [30]];
 const EVERYWHERE = [[90, { ...FOLLOWED, goals: 1, assists: 1 }], [90, { ...FOLLOWED, goals: 1, assists: 0 }]];
+// The minutes the source gave to the eleven of three cup matches of July 2025: 8,307 to 23,707 each.
+const IMPOSSIBLE = [[90, { ...FOLLOWED, goals: 1, assists: 0 }], [60, { ...FOLLOWED, goals: 0, assists: 0 }], [8307]];
 
 test("GP1 a goal is divided by every minute and every match he has played", () => {
   const one = aggregateSeason(season(ONE_GOAL), "p_a");
@@ -81,7 +83,7 @@ test("GP7 « Fiabilité » and the duel start from the figure of the page", () =
     const profile = aggregateSeason(season(games), "p_a"), sample = sampleOf("goals", profile.rows), raw = seasonMetric(profile, "goals", "per90").value;
     assert.deepEqual([sample.sum, sample.matches], [profile.stats.goals.sum, profile.matches]);
     near(sample.exposure, profile.minutes / 90);
-    const page = belief("goals", "O", sample), duel = belief("goals", "O", sampleOfTotals("goals", profile.stats, profile.minutes));
+    const page = belief("goals", "O", sample), duel = belief("goals", "O", sampleOfTotals("goals", profile.stats, profile));
     near(page.raw, raw);
     near(duel.raw, raw);
     near(page.value, duel.value);
@@ -95,9 +97,9 @@ test("GP7 « Fiabilité » and the duel start from the figure of the page", () =
   const none = aggregateSeason(season([[90], [90]]), "p_a"), mixed = aggregateSeason(season(MIXED), "p_a");
   assert.equal(sampleOf("goals", none.rows).matches, 0);
   assert.equal(path("goals", "O", none.rows).length, 0);
-  assert.equal(sampleOfTotals("goals", none.stats, none.minutes).exposure, 0);
+  assert.equal(sampleOfTotals("goals", none.stats, none).exposure, 0);
   assert.equal(sampleOf("touches", mixed.rows).matches, 1);
-  near(sampleOfTotals("touches", mixed.stats, mixed.minutes).exposure, 1);
+  near(sampleOfTotals("touches", mixed.stats, mixed).exposure, 1);
 });
 
 test("GP7 the card of the duel gives each player the belief of his page", async () => {
@@ -127,7 +129,8 @@ test("GP7 the award's panel divides as the page does", () => {
   assert.deepEqual(read([[90, { goals: 1 }], [90], [90, { goals: 5, statsReliable: false }]]).metric("goals"), { total: 1, minutes: 180, rate: 0.5 });
 });
 
-test("GP7 the comparison of two contexts names the minutes it divides by", async () => {
+/** The cells of the goals' line when two leagues of a season are compared, without the tags. */
+async function contexts(first, second) {
   const { default: Compare } = await compile("components/PlayerContextCompare.jsx", {
     "next/link": { __esModule: true, default: ({ children }) => children },
     "../hooks/FootballContext.jsx": { useFootball: () => ({ data: { matches: [] }, href: () => "#" }) },
@@ -139,9 +142,40 @@ test("GP7 the comparison of two contexts names the minutes it divides by", async
     "./SelectPill.jsx": { __esModule: true, default: () => null },
     "./PlayerScoreContext.jsx": { __esModule: true, default: () => null },
   });
-  const rows = [...season(EVERYWHERE, "p_a"), ...season([[90], [80], [10, { goals: 1 }]], "p_b", { leagueId: "l_2", league: "Coupe" }).map((row) => ({ ...row, playerId: "p_a" }))];
+  const rows = [...season(first), ...season(second, "p_b", { leagueId: "l_2", league: "Coupe" }).map((row) => ({ ...row, playerId: "p_a" }))];
   const html = renderToStaticMarkup(React.createElement(Compare, { profile: { ...aggregateSeason(rows, "p_a"), role: { group: "O" } } }));
-  const goals = /<tr><th scope="row">Buts<\/th>(.*?)<\/tr>/.exec(html)?.[1].replace(/<[^>]+>/g, "|") ?? html;
+  return /<tr><th scope="row">Buts<\/th>(.*?)<\/tr>/.exec(html)?.[1].replace(/<[^>]+>/g, "|") ?? html;
+}
+test("GP7 the comparison of two contexts names the minutes it divides by", async () => {
+  const goals = await contexts(EVERYWHERE, [[90], [80], [10, { goals: 1 }]]);
   assert.match(goals, /0,50/, goals);
   assert.match(goals, /1\/3 · 180 min/, goals);
+  // Never named, he has no figure, over no minute.
+  const none = await contexts(EVERYWHERE, [[90], [80], [10]]);
+  assert.match(none, /—\|*0\/3 · 0 min/, none);
+  assert.match(await contexts(EVERYWHERE, IMPOSSIBLE), /0,60.*2\/3 · 150 min/);
+});
+
+test("GP12 a season with more minutes than its matches can last keeps those of the matches that gave the number", async () => {
+  const profile = aggregateSeason(season(IMPOSSIBLE), "p_a"), pass = aggregateSeason(season([[90, { assists: 1 }], [23707]]), "p_a");
+  assert.deepEqual([profile.matches, profile.minutes], [3, 8457]);
+  assert.deepEqual(BASES.map((basis) => seasonMetric(profile, "goals", basis)), [
+    { value: 1, count: 2, minutes: 150 }, { value: 0.5, count: 2, minutes: 150 }, { value: 0.6, count: 2, minutes: 150 },
+  ]);
+  near(seasonMetric(pass, "assists", "per90").value, 1);
+  // « Fiabilité », its road, the duel and the award's panel with it.
+  const sample = sampleOf("goals", profile.rows);
+  assert.deepEqual([sample.sum, sample.matches], [1, 2]);
+  near(sample.exposure, 150 / 90);
+  assert.equal(path("goals", "O", profile.rows).length, 2);
+  near(sampleOfTotals("goals", profile.stats, profile).exposure, 150 / 90);
+  assert.deepEqual(awardPlayerSummary(season(IMPOSSIBLE), "p_a", "2026/2027").metric("goals"), { total: 1, minutes: 150, rate: 0.6 });
+  // Extra time in each of his matches is not too long.
+  near(seasonMetric(aggregateSeason(season([[120], [120, { goals: 1 }]]), "p_a"), "goals", "per90").value, 0.375);
+});
+
+test("GP7 a goal in a match of unknown minutes does not make the others matches without a goal", () => {
+  const rows = season([[90], [90], [90]]).concat({ ...season([[null, { goals: 1 }]], "p_z")[0], playerId: "p_a" });
+  assert.deepEqual(sampleOf("goals", rows), { sum: 0, exposure: 0, matches: 0 });
+  assert.equal(aggregateSeason(rows, "p_a").stats.goals, undefined);
 });

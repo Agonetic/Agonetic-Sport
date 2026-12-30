@@ -1,6 +1,6 @@
 // What a player's figure is worth once the luck of a few matches is set aside. Method, limits
 // and failure modes: docs/FAILURE_MODES_RELIABILITY.md.
-import { isNamed } from "../../../shared/named-figures.js";
+import { overAll } from "../../../shared/named-figures.js";
 
 /**
  * By measure and role (defenders, midfielders, forwards): the average, the spread between
@@ -147,9 +147,14 @@ export function exposure(key, row) {
 /** The matches that know the measure. A goal or an assist: every match he played, once one of them gave him a number. */
 function matchesOf(key, rows) {
   const source = RATES[key]?.[0],
-    knows = (row) => (source ? finite(row[source]) : known(key, row)),
-    everyMatch = isNamed(key) && rows.some(knows);
-  return rows.filter((row) => exposure(key, row) && (everyMatch || knows(row)));
+    played = rows.filter((row) => exposure(key, row)),
+    given = played.filter((row) =>
+      source ? finite(row[source]) : known(key, row),
+    ),
+    minutes = played.reduce((sum, row) => sum + row.minutes, 0);
+  return given.length && overAll(key, { matches: played.length, minutes })
+    ? played
+    : given;
 }
 /** The total of these matches and the play behind it. */
 function addUp(key, rows) {
@@ -260,8 +265,8 @@ export function atLeastNext({ value, sd }, matches) {
 }
 
 /** The same from a season's totals, as the player lists hold them: { sum, minutes } by measure.
- * `played`: all his minutes, which are those behind a goal or an assist. */
-export function sampleOfTotals(key, stats, played) {
+ * `played`: all his matches and minutes, which are those behind a goal or an assist. */
+export function sampleOfTotals(key, stats, played = {}) {
   const rate = RATES[key],
     total = stats?.[rate?.[0] ?? key];
   if (!finite(total?.sum) || !(total.minutes > 0))
@@ -274,7 +279,9 @@ export function sampleOfTotals(key, stats, played) {
     );
   return {
     sum: total.sum,
-    exposure: rate ? tried : ((isNamed(key) && played) || total.minutes) / 90,
+    exposure: rate
+      ? tried
+      : (overAll(key, played) ? played : total).minutes / 90,
     matches: total.count || 0,
   };
 }

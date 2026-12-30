@@ -1,6 +1,6 @@
 # Agrégation d'une saison joueur
 
-Code : `addAppearance`, `finish`, `seasonMetric` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L128). La base fait le même calcul par saison et compétition dans `agg.player_season_stats` ([calculator.py](../../../backend/vega/calculator.py)).
+Code : `addAppearance`, `finish`, `seasonMetric` dans [season-player.js](../../../dashboard/frontend/src/services/season-player.js#L129). La base fait le même calcul par saison et compétition dans `agg.player_season_stats` ([calculator.py](../../../backend/vega/calculator.py)).
 
 ## Quels matchs comptent
 
@@ -69,6 +69,7 @@ Exemple : 3 matchs de 90, 45 et 90 minutes ; xG observé 0,4 et 0,3 sur les deux
 - Par 90 = 90 × 1 / 937 = **0,10** (et non 90 × 1 / 12 = 7,50) ; par match = 1 / 15 = **0,07** (et non 1).
 - `count` et `minutes` gardent le match qui a donné le nombre (1 match, 12 minutes) : ils décident toujours d'un centile ou d'un rang.
 - Un joueur sans aucun nombre de buts garde « — ».
+- Une saison de plus de 120 minutes par match en moyenne garde les matchs qui ont donné le nombre : trois matchs de la Coupe d'Autriche de juillet 2025 donnent de 8 307 à 23 707 minutes à leurs titulaires.
 
 La liste des joueurs, « Fiabilité », le duel, la comparaison de deux contextes et le panneau du Ballon d'Or suivent cette règle ([modes de panne](../../audits/2026-12-30/FAILURE_MODES_GOALS_PER_90.md)).
 

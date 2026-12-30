@@ -5,12 +5,13 @@
 //
 // Written after the seed and before the tests (the next test file seeds again): the league's matches 1, 3 and 5, that the
 // source followed for some of these players and not for the others.
+import { createHash } from "node:crypto";
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { PLANNER_SETTINGS } from "../src/db.mjs";
 import { resolveEditions, seasonPlan } from "../src/publication.mjs";
-import { parsePlayerRead, playerRollupQuery } from "../src/routes/players.mjs";
+import { parsePlayerRead, playerRollupQuery, resolveDirectoryState } from "../src/routes/players.mjs";
 import { context, get, skip } from "./context.mjs";
 
 // (id, key, name, what the tests call him, [match, minutes, statistics]). No statistics: the source gave the minutes alone.
@@ -23,6 +24,8 @@ const PLAYERS = [
   [134, "p_aaab34", "Suivi Puis Non", "followed once", [[1, 90, { touches: 40, goals: 0, assists: 0, xg: 0.2 }], [3, 60, { goals: 1 }], [5, 30, null]]],
   [135, "p_aaab35", "Zero Partout", "none", [[1, 90, { touches: 40, goals: 0, assists: 0, xg: 0.1 }], [3, 90, { touches: 40, goals: 0, assists: 0, xg: 0.1 }]]],
   [136, "p_aaab36", "Aucun Chiffre", "never named", [[1, 90, null], [3, 90, null]]],
+  // The minutes the source gave to the eleven of a cup match of July 2025.
+  [137, "p_aaab37", "Minutes Impossibles", "impossible", [[1, 90, { touches: 40, goals: 1, assists: 0 }], [3, 60, { touches: 40, goals: 0, assists: 0 }], [5, 8307, null]]],
 ];
 const CALLED = Object.fromEntries(PLAYERS.map(([, key, , called]) => [key, called]));
 
@@ -50,7 +53,7 @@ before(async () => {
 });
 after(() => owner?.end());
 
-/** The six players, in the order a list gives them. */
+/** These players, in the order a list gives them. */
 const listed = async (query, play = "&minTotalMinutes=100") => {
   const { response, body } = await get(`/api/read/players?depth=full&season=2025/2026&leagues=all&limit=100${play}${query}`);
   assert.equal(response.status, 200, query);
@@ -59,28 +62,29 @@ const listed = async (query, play = "&minTotalMinutes=100") => {
 const close = (actual, expected, label) =>
   assert.ok(expected === null ? actual === null : actual !== null && Math.abs(actual - expected) < 1e-9, `${label}: ${actual} instead of ${expected}`);
 
-// (figure, basis, what each of the six has done of it): his goals or his assists over all the minutes, or all the matches, he has played.
+// (figure, basis, what each has done of it): his goals or his assists over all the minutes, or all the matches, he has played.
+// GP12. With 8,307 minutes in one match, over those of the matches that gave the number.
 const RATES = [
-  ["goals", "per90", { followed: 1, "followed once": 0.5, "one goal": 90 / 192, none: 0, "never named": null, "one assist": null }],
-  ["goals", "perMatch", { followed: 1, "followed once": 1 / 3, "one goal": 1 / 3, none: 0, "never named": null, "one assist": null }],
-  ["assists", "per90", { followed: 0.5, "one assist": 90 / 190, "followed once": 0, none: 0, "never named": null, "one goal": null }],
-  ["assists", "perMatch", { followed: 0.5, "one assist": 1 / 3, "followed once": 0, none: 0, "never named": null, "one goal": null }],
+  ["goals", "per90", { followed: 1, impossible: 0.6, "followed once": 0.5, "one goal": 90 / 192, none: 0, "never named": null, "one assist": null }],
+  ["goals", "perMatch", { followed: 1, impossible: 0.5, "followed once": 1 / 3, "one goal": 1 / 3, none: 0, "never named": null, "one assist": null }],
+  ["assists", "per90", { followed: 0.5, "one assist": 90 / 190, "followed once": 0, impossible: 0, none: 0, "never named": null, "one goal": null }],
+  ["assists", "perMatch", { followed: 0.5, "one assist": 1 / 3, "followed once": 0, impossible: 0, none: 0, "never named": null, "one goal": null }],
 ];
 // (what is asked, who is listed, in order)
 const ASKED = [
   // GP4. A filter on the figure, and with another one.
-  ["sort=name&direction=asc&stats=goals:0.4&basis=per90", ["one goal", "followed", "followed once"]],
-  ["sort=name&direction=asc&stats=goals:0.48&basis=per90", ["followed", "followed once"]],
-  ["sort=name&direction=asc&stats=goals:0.5&basis=perMatch", ["followed"]],
+  ["sort=name&direction=asc&stats=goals:0.4&basis=per90", ["one goal", "impossible", "followed", "followed once"]],
+  ["sort=name&direction=asc&stats=goals:0.48&basis=per90", ["impossible", "followed", "followed once"]],
+  ["sort=name&direction=asc&stats=goals:0.5&basis=perMatch", ["impossible", "followed"]],
   ["sort=name&direction=asc&stats=goals:0.4,assists:0.4&basis=per90", ["followed"]],
   // The two rankings.
-  ["ranking=goals&basis=per90", ["followed", "followed once", "one goal"]],
-  ["ranking=goals&basis=perMatch", ["followed", "followed once", "one goal"]],
+  ["ranking=goals&basis=per90", ["followed", "impossible", "followed once", "one goal"]],
+  ["ranking=goals&basis=perMatch", ["followed", "impossible", "followed once", "one goal"]],
   ["ranking=assists&basis=per90", ["followed", "one assist"]],
   ["ranking=assists&basis=perMatch", ["followed", "one assist"]],
   // GP5. Totals are what they were.
-  ["sort=goals&basis=total", ["followed", "one goal", "followed once", "none", "never named", "one assist"]],
-  ["sort=name&direction=asc&stats=goals:1&basis=total", ["one goal", "followed", "followed once"]],
+  ["sort=goals&basis=total", ["followed", "one goal", "impossible", "followed once", "none", "never named", "one assist"]],
+  ["sort=name&direction=asc&stats=goals:1&basis=total", ["one goal", "impossible", "followed", "followed once"]],
   ["ranking=assists&basis=total", ["one assist", "followed"]],
 ];
 
@@ -127,18 +131,36 @@ for (const [label, query] of [["rollup", ""], ["appearances", "&from=2025-08-01"
   });
 }
 
-// GP10. The same rows are read, once, and nothing goes to disk.
-test("the order by goals per 90 minutes writes nothing", { skip }, async () => {
-  const params = new URLSearchParams("season=2025/2026&leagues=all&depth=full&sort=goals&basis=per90&minTotalMinutes=100"), filters = parsePlayerRead(params);
+/** What a list reads: the rows of each scan, those it leaves out, and the blocks written to the disk. */
+async function reads(sort) {
+  const params = new URLSearchParams(`season=2025/2026&leagues=all&depth=full&sort=${sort}&basis=per90&minTotalMinutes=100`), filters = parsePlayerRead(params);
   const editions = await resolveEditions(context.reader.read, filters.scope);
-  const { sql, values } = playerRollupQuery(filters, params, editions, { includePower: false });
-  assert.match(sql, /90\.0\*a\."goals_sum"\/nullif\(a\.total_minutes,0\) AS "goals"/);
+  const { sql, values } = playerRollupQuery(filters, params, editions, { includePower: false }), scans = [];
   await owner.query("BEGIN READ ONLY");
   try {
     for (const name of seasonPlan(filters.scope).plan) await owner.query(`SET LOCAL ${PLANNER_SETTINGS[name]}`);
     const plan = (await owner.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values)).rows[0]["QUERY PLAN"][0].Plan;
-    assert.equal(plan["Temp Written Blocks"], 0);
+    (function walk(node) {
+      if (node["Relation Name"]) scans.push([node["Relation Name"], Math.round(node["Actual Rows"] * node["Actual Loops"]), node["Rows Removed by Filter"] || 0].join(" "));
+      for (const child of node.Plans || []) walk(child);
+    })(plan);
+    return { scans: scans.sort(), written: plan["Temp Written Blocks"] };
   } finally {
     await owner.query("ROLLBACK");
   }
+}
+// GP10. The list by goals reads the rows of the list by touches, which kept its rate, and nothing goes to disk.
+test("the order by goals per 90 minutes reads the same rows, and writes nothing", { skip }, async () => {
+  const goals = await reads("goals");
+  assert.ok(goals.scans.some((scan) => scan.startsWith("player_list_editions")), goals.scans.join(", "));
+  assert.deepEqual(goals, await reads("touches"));
+  assert.equal(goals.written, 0);
+});
+
+// GP11. The state of the season has not moved, the list has: under main's number (5) or the next one (6), a browser would keep it.
+test("a list kept before the rate changed is not said unchanged", async () => {
+  const state = { season_id: 2025, ids: [1], editions: [[1, 5]], list: [3, 9, 700, 0], grade_runs: [2], level_run: 4 }, now = Date.parse("2025-09-06T12:00:00Z");
+  const { version } = await resolveDirectoryState(async () => [state], { season: "2025/2026", leagueIds: null }, now);
+  const under = (shape) => createHash("sha256").update(JSON.stringify([`players-dir-${shape}`, ...Object.values(state), Math.floor(now / 86_400_000)])).digest("hex").slice(0, 16);
+  assert.ok(Array.from({ length: 50 }, (_, i) => under(i + 7)).includes(version), "a later shape than 6, of the same state");
 });

@@ -1,4 +1,4 @@
-import { isNamed } from "../../../shared/named-figures.js";
+import { overAll } from "../../../shared/named-figures.js";
 import { isNumber } from "../model.js";
 import { positionOf } from "./player-profile.js";
 import { GRADE_SEASON_MINUTES, gradeOf } from "./grades.js";
@@ -350,7 +350,7 @@ export function seasonMetric(profile, key, mode = "total") {
   const stat = profile.stats[key];
   if (!stat?.count) return { value: null, count: 0, minutes: 0 };
   const { count, minutes } = stat,
-    over = isNamed(key) ? profile : { matches: count, minutes };
+    over = overAll(key, profile) ? profile : { matches: count, minutes };
   const value =
     mode === "perMatch"
       ? stat.sum / over.matches

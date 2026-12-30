@@ -7,7 +7,9 @@ Une mesure que le fournisseur ne donne pas reste `null`. Elle n'est remplacée p
 - les agrégats ne comptent une valeur que si elle est un nombre fini (`isNumber`, `finiteSql` côté SQL) ;
 - un total « saison » conserve, pour chaque mesure, le **nombre de matchs observés** (`count`) et les **minutes de ces matchs** (`minutes`).
 
-Conséquence : pour un joueur de 10 matchs dont le xG n'est renseigné que sur 8, le xG total est la somme des 8, le « par 90 » divise par les minutes de ces 8 matchs, et le joueur n'est pas classé sur cette mesure au niveau saison (couverture incomplète, voir [Centiles et cohortes](../05-joueurs/02-centiles-et-cohortes.md)). Les buts et les passes décisives se divisent, eux, par tout ce qu'il a joué : la source les nomme dans chaque match (voir [Agrégation](../05-joueurs/01-agregation-saison.md#trois-bases-daffichage)).
+Conséquence : pour un joueur de 10 matchs dont le xG n'est renseigné que sur 8, le xG total est la somme des 8, le « par 90 » divise par les minutes de ces 8 matchs, et le joueur n'est pas classé sur cette mesure au niveau saison (couverture incomplète, voir [Centiles et cohortes](../05-joueurs/02-centiles-et-cohortes.md)).
+
+Exception : les buts et les passes décisives se divisent par tout ce qu'il a joué, car la source nomme leurs auteurs dans chaque match, même quand elle n'y mesure rien d'autre (voir [Agrégation](../05-joueurs/01-agregation-saison.md#trois-bases-daffichage)).
 
 ## Zéros suspects (règle de l'ancien backend)
 

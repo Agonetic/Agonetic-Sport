@@ -1,4 +1,4 @@
-import { isNamed } from "../../../shared/named-figures.js";
+import { overAll } from "../../../shared/named-figures.js";
 
 // Season totals are distinct from award points. Every per-90 uses only
 // the minutes for which that particular metric was actually observed: all
@@ -33,10 +33,9 @@ export function awardPlayerSummary(appearances, playerId, season, before) {
         known = reliable.filter((game) => Number.isFinite(game[key]));
       if (!known.length) return null;
       const total = known.reduce((n, game) => n + game[key], 0),
-        minutes = (isNamed(key) ? reliable : known).reduce(
-          (n, game) => n + game.minutes,
-          0,
-        );
+        sum = (games) => games.reduce((n, game) => n + game.minutes, 0),
+        all = { matches: reliable.length, minutes: sum(reliable) },
+        minutes = overAll(key, all) ? all.minutes : sum(known);
       return { total, minutes, rate: (90 * total) / minutes };
     },
   };

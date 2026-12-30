@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { calendarDay, matchesEtag, reject, send, validateParams } from "../http.mjs";
 import { namedPlayers } from "../full-names.mjs";
 import { isCoreStat } from "../../../../dashboard/shared/core-stats.js";
-import { isNamed } from "../../../../dashboard/shared/named-figures.js";
+import { isNamed, LONGEST_MATCH } from "../../../../dashboard/shared/named-figures.js";
 import { everyScoreJoinSql, fullDepth, playerScoreJoinSql } from "./rankings.mjs";
 import {
   EDITIONS_SQL,
@@ -375,13 +375,13 @@ function playerSelection(filters, values, nameSort) {
           ? `90.0*a."finishing_sum"/nullif(a."finishing_minutes",0)`
           : `a."finishing_sum"/nullif(a."finishing_count",0)`;
     if (Object.hasOwn(ratioDefinitions, key)) return `100.0*a."${key}_numerator"/nullif(a."${key}_denominator",0)`;
-    // A goal or an assist is over all he has played, any other figure over the matches that gave it.
-    const [matches, minutes] = isNamed(key) ? ["a.matches", "a.total_minutes"] : [`a."${key}_count"`, `a."${key}_minutes"`];
+    // A goal or an assist is over all he has played, any other figure over the matches that gave it (overAll, named-figures.js).
+    const over = (all, given) => (isNamed(key) ? `CASE WHEN a.total_minutes<=${LONGEST_MATCH}*a.matches THEN ${all} ELSE ${given} END` : given);
     return filters.basis === "total"
       ? `a."${key}_sum"`
       : filters.basis === "per90"
-        ? `90.0*a."${key}_sum"/nullif(${minutes},0)`
-        : `a."${key}_sum"/nullif(${matches},0)`;
+        ? `90.0*a."${key}_sum"/nullif(${over("a.total_minutes", `a."${key}_minutes"`)},0)`
+        : `a."${key}_sum"/nullif(${over("a.matches", `a."${key}_count"`)},0)`;
   };
   // Eligibility and ordering aggregate only the metrics they need; the page's
   // players get their complete profile after LIMIT, from the same played rows.

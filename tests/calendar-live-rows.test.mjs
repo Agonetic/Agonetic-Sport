@@ -160,6 +160,16 @@ test("a live message draws the row of its match only", async (t) => {
   );
 });
 
+test("on returning to a full day, a simultaneous score refresh only redraws the changed match", async (t) => {
+  const matches = Array.from({ length: 108 }, (_, i) => fixture("m_" + i, "26T15:00"));
+  const { state, change, tick, visibility } = await calendar(t, matches);
+  await visibility("hidden");
+  await tick(120_000);
+  await visibility("visible");
+  const scores = { ...state().scores, m_50: live("m_50", 2, 1) };
+  assert.deepEqual(await change({ scores }), [["m_50", 1]]);
+});
+
 test("the live clock skips hidden rows and catches up as soon as the calendar is seen", async (t) => {
   const { tick, visibility } = await calendar(t, inPlay());
   await tick(1_000);

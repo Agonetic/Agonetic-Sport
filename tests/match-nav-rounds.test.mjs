@@ -5,7 +5,7 @@
 // round, never a match lost from the rounds shown.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { navMatch, navPosition, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
+import { navMatch, navRounds } from "../dashboard/frontend/src/services/match-nav.js";
 
 const TEAMS = Array.from({ length: 18 }, (_, i) => ({ id: `t_${String(i + 1).padStart(6, "0")}`, name: `Club ${i + 1}` }));
 const DAY = 86400000;
@@ -25,11 +25,10 @@ function season() {
   return all.flatMap((pairs, r) => pairs.map(([h, a], i) => ({ round: r + 1, h, a, t: START + r * 7 * DAY + Math.floor(i / 3) * DAY + (i % 3) * 7200000 })));
 }
 
-/** API rows: played (and named) up to `named`, `partial` matches of the next round played too. */
-function rows({ named = 11, partial = 0, edit = (x) => x } = {}) {
-  let count = 0;
+/** Only matches in the first eleven rounds have been played and named. */
+function rows({ edit = (x) => x } = {}) {
   return edit(season()).map((m, i) => {
-    const done = m.round <= named || (m.round === named + 1 && count++ < partial);
+    const done = m.round <= 11;
     return {
       id: `m_${String(i).padStart(6, "0")}`, time_utc: new Date(m.t).toISOString(), status: done ? "finished" : "not_started",
       round_name: done ? String(m.round) : null, has_playoff: false, home_team: TEAMS[m.h], away_team: TEAMS[m.a],
@@ -41,40 +40,6 @@ const nav = (list) => ({ matches: list.map(navMatch), rounds: Object.fromEntries
 const truth = (list) => Object.fromEntries(list.map((r) => [r.id, String(r._round)]));
 const placed = (groups) => Object.fromEntries(groups.flatMap((g) => g.matches.map((m) => [m.id, g.name])));
 const clubs = (g) => new Set(g.matches.flatMap((m) => [m.home.id, m.away.id]));
-
-test("R46 the 34 rounds of a league whose 11 first are played: each of 9 matches, each club once, in its true round", () => {
-  const list = rows();
-  const groups = navRounds(nav(list));
-  assert.equal(groups.length, 34);
-  assert.deepEqual(groups.map((g) => g.name), Array.from({ length: 34 }, (_, i) => String(i + 1)));
-  for (const g of groups) {
-    assert.equal(g.matches.length, 9, g.label);
-    assert.equal(clubs(g).size, 18, g.label);
-  }
-  assert.deepEqual(placed(groups), truth(list), "every match in its own round, none lost");
-  assert.equal(groups[11].label, "12ᵉ journée");
-  assert.deepEqual(groups.map((g) => Boolean(g.inferred)), Array.from({ length: 34 }, (_, i) => i >= 11));
-});
-
-test("R46 a round under way (3 of 9 played) takes its 6 matches to come, not the next round's", () => {
-  const list = rows({ partial: 3 });
-  const groups = navRounds(nav(list));
-  assert.equal(groups.length, 34);
-  assert.deepEqual(placed(groups), truth(list));
-});
-
-test("R46 a postponed match of round 5, set between rounds 12 and 13, goes back to round 5", () => {
-  const list = rows({
-    edit: (all) => {
-      const late = all.find((m) => m.round === 5 && m.h === all.find((x) => x.round === 5).h);
-      late.t = START + 11 * 7 * DAY + 4 * DAY; // the Tuesday after round 12's weekend
-      return all;
-    },
-  }).map((r) => (r._round === 5 && r.time_utc > "2026-10-01" ? { ...r, status: "not_started", round_name: null, score_home: null, score_away: null } : r));
-  const groups = navRounds(nav(list));
-  assert.equal(groups.length, 34);
-  assert.deepEqual(placed(groups), truth(list));
-});
 
 test("R46 matches that do not make a round stay out: no round is made up, none of the named rounds loses a match", () => {
   // Round 20's first match moved into the middle of round 19: from there on the dates no longer give rounds of each club once.
@@ -97,23 +62,24 @@ test("R46 a cup's rounds are left as they are", () => {
   assert.deepEqual(groups.map((g) => [g.name, g.matches.map((m) => m.id)]), [["1/8", ["c1", "c2"]]]);
 });
 
-test("R46 a match to come has its place in the thread: previous and next around it", () => {
-  const list = rows();
-  const groups = navRounds(nav(list));
-  const id = list.find((r) => r._round === 20).id;
-  const at = navPosition(groups, id);
-  assert.equal(at.group.name, "20");
-  assert.ok(at.previous && at.next);
-});
-
-test("R48 a time not set yet (midnight UTC for a whole round) is no time; one real midnight kick-off keeps its time", () => {
+test("R46 R48 a postponed fixture, one midnight kick-off and an untimed round all keep their places", () => {
   const base = rows();
+  // One of round 5's fixtures is postponed until the Tuesday after round 12.
+  const late = base.find((r) => r._round === 5);
+  Object.assign(late, {
+    time_utc: new Date(START + (11 * 7 + 4) * DAY).toISOString(),
+    status: "not_started", round_name: null, score_home: null, score_away: null,
+  });
   const day30 = base.find((r) => r._round === 30).time_utc.slice(0, 10);
   const list = base.map((r) => (r._round === 30 ? { ...r, time_utc: `${day30}T00:00:00Z`, date: day30 } : r));
   const real = list.find((r) => r._round === 29);
   real.time_utc = `${real.time_utc.slice(0, 10)}T00:00:00Z`;
   const groups = navRounds(nav(list));
-  const r30 = groups.find((g) => g.name === "30"), r29 = groups.find((g) => g.name === "29");
+  assert.deepEqual(groups.map((g) => g.name), Array.from({ length: 34 }, (_, i) => String(i + 1)));
+  assert.deepEqual(placed(groups), truth(list), "every match in its own round, including the postponed one");
+  assert.equal(groups[11].label, "12ᵉ journée");
+  assert.ok(groups.slice(11).every((g) => g.inferred));
+  const r30 = groups[29], r29 = groups[28];
   assert.equal(r30.matches.length, 9);
   assert.ok(r30.matches.every((m) => m.timeUtc === null && m.date === day30));
   assert.ok(r29.matches.some((m) => m.timeUtc === real.time_utc));

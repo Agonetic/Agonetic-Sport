@@ -6,6 +6,7 @@ import { loadDetails } from "../i18n/details-registry.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { pluralKey } from "../i18n/engine.js";
 import { normalizeText } from "../services/format.js";
+import { clubLabel } from "../services/club-names.js";
 import { supportsCompactRead } from "../services/compact-reads.js";
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import ClubDirectoryForm from "./ClubDirectoryForm.jsx";
@@ -282,7 +283,7 @@ export default function ClubDirectoryBoard({
     (c) =>
       (country === "all" || c.league.country === country) &&
       (competition === "all" || c.league.id === competition) &&
-      normalizeText(c.name).includes(search),
+      normalizeText(`${c.name} ${clubLabel(c.name)}`).includes(search),
   );
   const full =
     all ||
@@ -518,8 +519,8 @@ export default function ClubDirectoryBoard({
                           ) : (
                             <Media name={c.name} url={c.imageUrl} kind="club" />
                           )}
-                          <span className="rb-name">
-                            {c.name}
+                          <span className="rb-name" title={c.name}>
+                            {clubLabel(c.name)}
                             <span className="rb-phone rb-sub">
                               {c.league.name}
                             </span>

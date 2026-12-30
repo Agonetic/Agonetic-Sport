@@ -1,8 +1,8 @@
 // The players of « Pépites »: the API's season list, kept by the site with only what the tool reads
-// (app/api/finds, docs/FAILURE_MODES_TOOLS.md SP-6 to SP-9).
+// (app/api/finds, docs/FAILURE_MODES_TOOLS.md SP-6 to SP-9), for the plan that opens it.
 import { EUROPE_FOCUS } from "../../../shared/competition-scope.js";
 import { again } from "./again.js";
-import { PROFILES } from "./finds.js";
+import { PROFILES, rate } from "./finds.js";
 import { SOURCES } from "./true-level.js";
 
 export const FIVE = EUROPE_FOCUS.slice(0, 5);
@@ -31,8 +31,8 @@ export const site = async (url) => {
 export const keptUrl = (tool, season, role) =>
   `/api/${tool}/${season.replace("/", "-")}${role ? `/${role}` : ""}`;
 
-/** Every player of the role in the five leagues, with his season's totals. */
-export const findsQuery = (season, role) =>
+/** Every player of the role in the five leagues, with his season's totals: all of them with `depth`, else the main ones. */
+export const findsQuery = (season, role, depth) =>
   "/api/read/players?" +
   new URLSearchParams({
     season,
@@ -46,6 +46,7 @@ export const findsQuery = (season, role) =>
     page: "1",
     limit: "100",
     group: role,
+    ...(depth && { depth }),
   });
 
 export const eligible = (players) =>
@@ -58,6 +59,35 @@ const measures = (role) => [
       .flatMap((key) => SOURCES[key] || [key]),
   ),
 ];
+
+/** What everyone sees of the tool: the first name of a profile made of the main figures alone, among those who played little. */
+export const EXAMPLE = { role: "M", kind: "keeper", most: 900 };
+export function exampleOf(players) {
+  const { role, kind, most } = EXAMPLE;
+  const [best] = rate(eligible(players), PROFILES[role][kind], role).filter(
+    (row) => row.minutes <= most,
+  );
+  return (
+    best && {
+      role,
+      kind,
+      most,
+      player: {
+        id: best.player.id,
+        name: best.player.name,
+        imageUrl: best.player.imageUrl,
+        team: best.player.teams?.at(-1),
+      },
+      minutes: best.minutes,
+      chance: best.chance,
+      parts: best.parts.map(({ key, shown, believed }) => ({
+        key,
+        shown,
+        believed,
+      })),
+    }
+  );
+}
 
 /** The API's players as the site keeps them: a player a row, his measures in the order of `keys`. */
 export function pack(players, role) {
@@ -108,11 +138,11 @@ export function unpack(body) {
 }
 
 /** The site's list; the API's own when the site has none. */
-export const readFinds = (season, role, { site: kept = site, api }) =>
+export const readFinds = (season, role, { site: kept = site, api, depth }) =>
   kept(keptUrl("finds", season, role))
     .then(unpack)
     .catch(() =>
-      again(() => api(findsQuery(season, role))).then((body) =>
+      again(() => api(findsQuery(season, role, depth))).then((body) =>
         eligible(body.data?.players || []),
       ),
     );

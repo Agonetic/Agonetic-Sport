@@ -53,6 +53,9 @@ export function parseReadScope(params) {
 /** What a statement over every competition of a season asks of the planner (db.mjs, PLANNER_SETTINGS); chosen leagues: nothing. */
 export const seasonPlan = (scope) => (scope.leagueIds === null ? { plan: ["groupedReads", "sortMemory"] } : undefined);
 
+/** What a statement whose plan its connection keeps asks of the planner (keptPlan). Not in db.mjs: the site's own tests read the routes without `pg`. */
+export const KEPT_PLAN = Object.freeze({ plan: Object.freeze(["keptPlan"]) });
+
 /** `alias` must expose `season` (Agonetic label) and `league_id` (public competition id);
  * with `seasonId`, also `season_id`: the season's id is pinned, so only its partitions
  * are read (the appearance reads). */

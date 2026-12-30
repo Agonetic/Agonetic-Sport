@@ -17,9 +17,11 @@ class and fair play 10 %. This is the only published race (/api/rankings/award).
 write() runs inside power.refresh_players' write transaction; reread() reads the honours and the
 cards again (results and events, not the player statistics), then stores; due() lists the years
 whose editions changed after their race; stale() the years whose race is missing or out of date.
+Friendlies count in none of the three (friendlies()); the minutes bar is Score Agonetic's.
 """
 
 from collections import defaultdict
+from contextlib import nullcontext
 from datetime import date
 from hashlib import sha256
 from math import exp, log, sqrt
@@ -27,7 +29,7 @@ import re
 
 from . import level, power, unified_engine
 
-AWARD_VERSION = "vega-award-v3"  # a race of another version is computed again (stale)
+AWARD_VERSION = "vega-award-v3.1"  # a race of another version is computed again (stale); v3 counted the friendlies in I and F
 COMPATIBLE_INDIVIDUAL_VERSIONS = frozenset({AWARD_VERSION})
 WEIGHTS = {"individual": 0.6, "collective": 0.3, "fair_play": 0.1}
 Z_CAP = 4.0  # standard deviations, for z_F
@@ -56,7 +58,7 @@ B2B_FULL_SHARE = 0.50
 B2B_MAX_BONUS = 0.15
 TOP_PRESTIGE = 1.30  # legacy prestige normalization anchor (decoupled from power.PRESTIGE)
 CARD_PRIOR_MINUTES = 900  # minutes of the position's mean a player's card rate is pulled with
-NATIONAL_MATCHES = True  # the national teams' matches enter I, with their stakes
+NATIONAL_MATCHES = True  # the national teams' matches enter I, with their stakes, friendlies aside
 NATIONAL_PROXY_SHARE = 0.0  # v2: no blind 50% participation gift without verified minutes
 KEEPER_IN_RACE = False  # a keeper not measured (level.keeper_measured) is computed, not ranked
 LEAGUE, NATIONAL_CUP, INTERNATIONAL = "league", "national_cup", "international"
@@ -907,6 +909,13 @@ LEFT JOIN agg.league_level_seasons ls ON ls.competition_id = cs.competition_id A
 JOIN LATERAL (SELECT max(m.match_date) AS last FROM core.matches m
               WHERE m.competition_season_id = cs.id AND m.status <> 'canceled') e ON true
 WHERE cs.season_id = ANY(%(seasons)s) AND cs.archive_key IS NULL AND e.last >= %(start)s AND e.last < %(end)s"""
+# Every competition's keys, whatever its editions: a friendly of July belongs to an edition that ends in the next award year.
+COMPETITIONS = """
+SELECT c.id, cp.provider_key, op.provider_key, pr.family
+FROM core.competitions c
+LEFT JOIN core.provider_ids cp ON cp.entity_type = 'competition' AND cp.provider = 'pitchapi' AND cp.is_current AND cp.entity_id = c.id
+LEFT JOIN core.provider_ids op ON op.entity_type = 'competition' AND op.provider = 'opta' AND op.is_current AND op.entity_id = c.id
+LEFT JOIN core.competition_prestige pr ON pr.competition_id = c.id"""
 # Strongest measured (linked) top-division Elo for each country in the award season: prefer historical season rows
 # consistently (falling back to current league_levels only for countries missing from season rows).
 COUNTRY_LEAGUES = """
@@ -1098,7 +1107,7 @@ SELECT e.player_id, bool_or(e.event_type::text = 'yellow_card'), bool_or(e.event
 FROM core.match_events e
 JOIN core.match_coverage mc ON mc.season_id = e.season_id AND mc.match_id = e.match_id AND mc.events = 'ok'
 JOIN core.matches m ON m.id = e.match_id AND m.season_id = e.season_id AND m.status = 'finished' AND m.match_date >= %(start)s AND m.match_date < %(end)s
-JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
+JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.competition_id <> ALL(%(friendlies)s)
 WHERE e.season_id = ANY(%(seasons)s) AND e.player_id IS NOT NULL AND e.event_type::text IN ('yellow_card', 'second_yellow', 'red_card')
 GROUP BY e.player_id, e.match_id"""
 COVERED = """
@@ -1106,7 +1115,7 @@ SELECT s.player_id, sum(s.minutes_played)::float8
 FROM core.player_match_stats s
 JOIN core.match_coverage mc ON mc.season_id = s.season_id AND mc.match_id = s.match_id AND mc.events = 'ok'
 JOIN core.matches m ON m.id = s.match_id AND m.season_id = s.season_id AND m.status = 'finished' AND m.match_date >= %(start)s AND m.match_date < %(end)s
-JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL
+JOIN core.competition_seasons cs ON cs.id = m.competition_season_id AND cs.archive_key IS NULL AND cs.competition_id <> ALL(%(friendlies)s)
 WHERE s.season_id = ANY(%(seasons)s) AND s.minutes_played > 0
 GROUP BY 1"""
 
@@ -1359,12 +1368,19 @@ def _international_key(family, *, provider_key=None, opta_key=None, cup_key=None
     return ("family", family), order
 
 
+def friendlies(conn):
+    """The competitions of friendlies, which no part of the race counts (02-ballon-dor.md § 1)."""
+    return sorted(c for c, provider_key, opta_key, db_family in conn.execute(COMPETITIONS).fetchall()
+                  if family_of(db_family=db_family, provider_key=provider_key, opta_key=opta_key) == "friendlies")
+
+
 def read_inputs(conn, season):
-    """The year's honours, before the players' shares are kept, and its cards: set-based reads of
-    the results, the rounds, the tables and the events (a dozen queries whatever the year's size)."""
+    """The year's honours, before the players' shares are kept, its cards and the competitions of
+    friendlies: set-based reads of the results, the rounds, the tables and the events (a dozen
+    queries whatever the year's size)."""
     start, end = power.award_year(season)
     seasons = [season, season + 1]
-    window = {"season": season, "seasons": seasons, "start": start, "end": end}
+    window = {"season": season, "seasons": seasons, "start": start, "end": end, "friendlies": friendlies(conn)}
     editions, competitions, dedup_competitions, held = {}, {}, {}, set()
     for edition, competition, kind, cup_key, provider_key, league_level, top, country_code, db_family, opta_key, comp_name in conn.execute(EDITIONS, window).fetchall():
         raw_comp = _competition(edition, provider_key or opta_key, cup_key)
@@ -1542,7 +1558,7 @@ def read_inputs(conn, season):
             "max_rivals_elo": max_rivals_elo, "league_tables": league_tables,
             "excluded_unfinished_leagues": excluded_unfinished_leagues,
             "staked_shares": staked_shares, "prev_won_shares": prev_won_shares, "prev_won_digest": prev_won_digest,
-            "minutes": dict(minutes), "honoured": honoured, "windows": windows, "national_cups": cups,
+            "minutes": dict(minutes), "honoured": honoured, "windows": windows, "national_cups": cups, "friendlies": frozenset(window["friendlies"]),
             "cards": {p: (cards.get(p, 0), covered.get(p, 0.0)) for p in set(cards) | set(covered)}}
 
 
@@ -1564,25 +1580,46 @@ def with_shootouts(conn, editions, competitions, rows):
     then (3) the residual REVIEWED_SHOOTOUTS list. Nothing is written to match rows."""
     finals = [(r[13], r[0], r[2], r[3], r[1], r[5], r[6], r[7], r[8]) for r in rows
               if r[4] and (r[9] is None or r[10] is None) and reached_round(None if editions[r[0]][3] else r[11], r[12]) == "final"]
+    failures = []
+
+    def lookup(query, params):
+        # A failed SELECT aborts its transaction. A savepoint leaves the other
+        # independent sources readable, including inside the ranking transaction.
+        try:
+            with conn.transaction() if hasattr(conn, "transaction") else nullcontext():
+                return conn.execute(query, params).fetchall()
+        except (OSError, RuntimeError, getattr(conn, "Error", RuntimeError)) as error:
+            failures.append(error)
+            return []
+
     lent = {}
     if finals:
-        try:
-            for mid, hp, ap in conn.execute(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}).fetchall():
-                if hp is not None and ap is not None and hp != ap:
-                    lent[mid] = (int(hp), int(ap))
-        except Exception:
-            pass
+        for mid, hp, ap in lookup(EVENT_SHOOTOUTS, {"ids": [f[0] for f in finals]}):
+            if hp is not None and ap is not None and hp != ap:
+                lent[mid] = (int(hp), int(ap))
         need_copy = [f for f in finals if f[0] not in lent]
         if need_copy:
-            copies = conn.execute(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
+            copies = lookup(COPIES, {"ids": [f[0] for f in need_copy], "editions": [f[1] for f in need_copy],
                                            "homes": [f[2] for f in need_copy], "aways": [f[3] for f in need_copy],
-                                           "days": [f[4] for f in need_copy]}).fetchall()
+                                           "days": [f[4] for f in need_copy]})
             lent.update(lent_shootouts(need_copy, copies, competitions))
         rest = [f for f in finals if f[0] not in lent]
         if rest and REVIEWED_SHOOTOUTS:
-            keys = {m: (key, h, a) for m, key, h, a in conn.execute(LISTED, {"ids": [f[0] for f in rest], "keys": sorted(REVIEWED_SHOOTOUTS)}).fetchall()}
+            keys = {m: (key, h, a) for m, key, h, a in lookup(LISTED, {"ids": [f[0] for f in rest], "keys": sorted(REVIEWED_SHOOTOUTS)})}
             lent.update(listed_shootouts(rest, keys, competitions))
-    return [(*r[:9], *lent[r[13]], *r[11:13]) if r[13] in lent else tuple(r[:13]) for r in rows]
+    result = [(*r[:9], *lent[r[13]], *r[11:13]) if r[13] in lent else tuple(r[:13]) for r in rows]
+    if failures:
+        # Only a final whose winner still depends on the missing evidence
+        # blocks publication. Use the same rule for a single and a two-leg final.
+        ties = defaultdict(list)
+        unresolved = {(edition, frozenset((home, away))) for mid, edition, home, away, *_ in finals if mid not in lent}
+        for row in result:
+            key = row[0], frozenset(row[2:4])
+            if key in unresolved:
+                ties[key].append(row)
+        if any(reason == "no_winner" for tie in ties.values() for _, reason in _reached(editions, tie).values()):
+            raise RuntimeError("Incomplete shootout evidence") from failures[0]
+    return result
 
 
 def _reached(editions, knockouts):

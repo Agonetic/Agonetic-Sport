@@ -39,15 +39,16 @@ before(async () => {
 });
 after(() => owner?.end());
 
-test("A1, A2: judged on the fuller name, by the rules of the others", { skip }, async () => {
-  assert.deepEqual(await players("jude berrin"), [["p_judebe", 0]]);
+test("A1, A2, A5: full-name matching, case, accents and separators", { skip }, async () => {
+  const { players: matches } = (await get(path("JUDÉ  BÉRRIN"))).body;
+  assert.deepEqual(matches.map((p) => [p.id, p.rank, p.name, p.kind]), [["p_judebe", 0, "J. Berrin", "players"]]);
+  assert.equal(typeof matches[0].meta, "string");
   assert.deepEqual(await players("jobe berrin"), [["p_jobebe", 0]]);
   assert.deepEqual(await players("erling haland"), [["p_erling", 1]], "two whole words of three");
   assert.deepEqual(await players("erling braut haland"), [], "the stored name has no middle word: not looked for, as in the directory");
   assert.deepEqual(await players("jude ber"), [["p_judebe", 2]], "a fragment");
   assert.deepEqual(await players("josh berrin"), []);
-  const [row] = (await get(path("jude berrin"))).body.players;
-  assert.deepEqual([row.name, row.kind, typeof row.meta], ["J. Berrin", "players", "string"]);
+  for (const q of ["jude %", "jude _errin", "jude berrin\\"]) assert.deepEqual(await players(q), [], q);
 });
 
 test("A3: a guess only when nobody else answers, and never as an exact name", { skip }, async () => {
@@ -62,11 +63,6 @@ test("A4: not in the season, not shown", { skip }, async () => {
   assert.deepEqual(await players("jude berrin", "2024/2025"), []);
 });
 
-test("A5: case, accents, separators", { skip }, async () => {
-  for (const q of ["JUDE BERRIN", "Judé  Bérrin"]) assert.deepEqual(await players(q), [["p_judebe", 0]], q);
-  for (const q of ["jude %", "jude _errin", "jude berrin\\"]) assert.deepEqual(await players(q), [], q);
-});
-
 test("B2: those already found keep their order; the fuller name has the place of its relevance, after the names shown as typed", { skip }, async () => {
   assert.deepEqual(await players("lucas herran"), [["p_lucash", 0], ["p_lshort", 0], ["p_lucand", 1]]);
   assert.deepEqual(await players("herran"), [["p_lshort", 1], ["p_luislh", 1], ["p_lucand", 1], ["p_lucash", 1]]);
@@ -74,14 +70,15 @@ test("B2: those already found keep their order; the fuller name has the place of
 
 test("B1, B3, C1: any other search: the same statement, and one word asks nothing more", { skip }, async () => {
   const ask = counting(), main = async (q) => (await ask(path(q))).statements;
-  const plain = (await main("berrin")).at(-1);
-  assert.equal((await main("berrin")).length, 2, "the season, then the search");
+  const single = await main("berrin"), plain = single.at(-1);
+  assert.equal(single.length, 2, "the season, then the search");
   for (const q of ["cr7", "us", "j. berrin", "berrin j", "olympique ete", "durand olympique", "berrin jude", "zzzz zzzz", "luis javier suarel"]) {
     const statements = await main(q);
     assert.equal(statements.at(-1), plain, `${q}: the statement of before`);
     assert.ok(statements.length <= 3, `${q}: ${statements.length} statements`);
   }
-  assert.notEqual((await main("jude berrin")).at(-1), plain);
-  assert.deepEqual(await players("cr7"), [["p_aaaab4", 0]]);
+  const full = await ask(path("jude berrin"));
+  assert.notEqual(full.statements.at(-1), plain);
+  assert.deepEqual(full.body.players.map((p) => [p.id, p.rank]), [["p_judebe", 0]]);
   assert.deepEqual(await players("didier"), [], "a word of a fuller name is no alias");
 });

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { context, counting, get, skip } from "./context.mjs";
-import { comingMatches, consensusOdds, cupFormat, cupStages, groupsByTeam, levelReason, levelsByTeam, LIVE_SQL, powerRow, provisionalReason, roundOpponents, roundRace } from "../src/routes/rankings.mjs";
+import { comingMatches, consensusOdds, cupFormat, cupStages, groupsByTeam, levelReason, levelsByTeam, likeliestPlace, LIVE_SQL, powerRow, provisionalReason, roundOpponents, roundRace } from "../src/routes/rankings.mjs";
 
 test("a club's UEFA ranking history", { skip }, async () => {
   const history = (await get("/api/rankings/club?club=t_aaaaa1")).body;
@@ -202,6 +202,8 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
   assert.equal((await get("/api/rankings/rounds?competition=l_3FJFUl&season=2024/2025")).response.status, 404);
   // A coming match's odds: each bookmaker (its opening line, its margin), the market's consensus, the best prices, Agonetic's forecast and fair odds.
   const odds = (await get("/api/forecasts/odds?match=m_aaaaa6")).body;
+  assert.deepEqual([odds.homeId, odds.awayId, odds.kickoffAt, odds.expiresAt],
+    ["t_aaaaa2", "t_aaaaa3", "2025-09-06T19:00:00.000Z", "2025-09-06T19:00:00.000Z"]);
   assert.deepEqual(odds.bookmakers.map((b) => [b.name, b.home, b.draw, b.away, b.opening.home]), [["Betclic", 2, 3.4, 3.5, 2.1], ["Winamax", 1.95, 3.35, 3.6, 1.95]]);
   const expectedConsensus = consensusOdds([{ home: 2, draw: 3.4, away: 3.5 }, { home: 1.95, draw: 3.35, away: 3.6 }]);
   assert.deepEqual(odds.market, expectedConsensus);
@@ -227,7 +229,7 @@ test("the clubs' power ranking of a season, the leagues' levels, a match's grade
 });
 
 test("the forecast of a match still to play and a league replayed to its end", { skip }, async () => {
-  const season = (await get("/api/forecasts/season?competition=l_3FJFUl&season=2025/2026")).body;
+  const season = (await get("/api/forecasts/season?competition=l_3FJFUl&season=2025/2026&depth=full")).body;
   assert.deepEqual([season.competition, season.season, season.model.version, season.model.replays], ["l_3FJFUl", "2025/2026", "forecast-v1", 1000]);
   // The clubs by projected points; one share per place, 0 where a club never finished.
   assert.deepEqual(season.teams.map((t) => [t.id, t.played, t.points, t.projectedPoints, t.places]),
@@ -247,7 +249,7 @@ test("the forecast of a match still to play and a league replayed to its end", {
   assert.equal((await get("/api/forecasts/season?competition=ligue1&season=2025/2026")).response.status, 400);
   // The seed's first match still to play.
   const matches = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => "m_aaaaa" + n);
-  const answers = await Promise.all(matches.map((id) => get("/api/forecasts/match?match=" + id)));
+  const answers = await Promise.all(matches.map((id) => get(`/api/forecasts/match?match=${id}&depth=full`)));
   const found = answers.filter((a) => a.response.status === 200);
   assert.equal(found.length, 1);
   const { forecast: { grid, ...forecast }, model, lineups: { forecast: { grid: lineupGrid, ...lineupForecast }, ...lineups } } = found[0].body;
@@ -274,6 +276,23 @@ test("the forecast of a match still to play and a league replayed to its end", {
   assert.deepEqual([model.version, model.matches], ["forecast-v1", 60000]);
   assert.ok(answers.filter((a) => a.response.status !== 200).every((a) => a.response.status === 404));
   assert.equal((await get("/api/forecasts/match?match=12")).response.status, 400);
+});
+
+// docs/COMPTES_SITE.md section 16, F1 and F2: what a plan opens is not in the answer anyone can ask for.
+test("without its depth, a forecast has the three chances and a projection the likeliest place, nothing more", { skip }, async () => {
+  const season = "/api/forecasts/season?competition=l_3FJFUl&season=2025/2026", match = "/api/forecasts/match?match=m_aaaaa6";
+  const open = (await get(season)).body, full = (await get(`${season}&depth=full`)).body;
+  assert.deepEqual(open.teams.map((t) => [t.id, t.projectedPoints, t.place]), [["t_aaaaa1", 71.4, 1], ["t_aaaaa2", 55.3, 2]]);
+  assert.ok(open.teams.every((t) => !("places" in t) && !("stages" in t)));
+  assert.deepEqual(open.teams, full.teams.map(({ places: _, ...team }) => team));
+  const { forecast, lineups } = (await get(match)).body;
+  assert.deepEqual(forecast, { home: 0.5123, draw: 0.2501, away: 0.2376 });
+  assert.deepEqual(lineups.forecast, { home: 0.5642, draw: 0.2389, away: 0.1969 });
+  for (const url of [season, match]) assert.equal((await get(`${url}&depth=1`)).response.status, 400);
+});
+
+test("a club's likeliest place: the first of the most frequent, none when no place was drawn", () => {
+  assert.deepEqual([[0.2, 0.5, 0.3], [0.4, 0.4, 0.2], [0, 0], []].map(likeliestPlace), [2, 1, null, null]);
 });
 
 test("a club's coming matches: five at most, ranked by the opponents' strength", () => {

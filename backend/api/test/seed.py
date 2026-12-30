@@ -334,10 +334,8 @@ def build_seed(db):
            peers, vaep_rank, vaep_percentile, pv_rank, pv_percentile, xt_rank, xt_percentile) VALUES
          (2025, 101, 1, 'centre_forward', 1260, 0.4126, 0.4391, -0.0268, 0.3871, 0.3802, 0.0069, 0.0834, 24, 3, 89.58, 5, 81.25, 14, 43.75),
          (2025, 102, 1, 'central_midfielder', 990, 0.1512, 0.1403, 0.0109, 0.1298, NULL, NULL, 0.0911, 7, NULL, NULL, NULL, NULL, NULL, NULL)""")
-    # Élie Durand's season by block and by role (two roles: 200 minutes up front, 60 on the wing).
+    # Élie Durand's season by block.
     x("UPDATE agg.player_power SET finishing_total=3.1,creation_total=0.8,defence_total=0.3,finishing_percentile=95,creation_percentile=70.5,defence_percentile=40 WHERE player_id=101")
-    x("""INSERT INTO agg.player_power_roles(season_id,player_id,role,matches,minutes,total,rate,run_id)
-         VALUES (2025,101,'centre_forward',2,200,3.9,0.539,%(run)s),(2025,101,'winger',1,60,0.3,0.053,%(run)s)""", {"run": run})
     # A match forecast and a league projection, as forecast.refresh writes them (076). The fit's time has microseconds,
     # as now() gives them: the grid's model is found in SQL, never by a JavaScript Date (FAILURE_MODES § 81.1, 81b).
     model = x("""INSERT INTO agg.forecast_models(version,fitted_at,matches,home_base,home_slope,away_base,away_slope,rho,strength_spread,simulations)
@@ -350,6 +348,9 @@ def build_seed(db):
         x("""INSERT INTO core.match_odds(season_id,match_id,bookmaker,title,home,draw,away,first_home,first_draw,first_away,updated_at,fetched_at)
              VALUES (2025,%(m)s,'betclic_fr','Betclic',2.00,3.40,3.50,2.10,3.30,3.40,'2025-09-06T10:00Z','2025-09-06T10:05Z'),
                     (2025,%(m)s,'winamax_fr','Winamax',1.95,3.35,3.60,1.95,3.35,3.60,'2025-09-06T09:00Z','2025-09-06T10:05Z')""", {"m": pending[0]})
+        x("""UPDATE core.match_odds o SET quoted_edition_id=m.competition_season_id, quoted_home_id=m.home_team_id,
+                    quoted_away_id=m.away_team_id, quoted_kickoff_at=m.kickoff_at, source_kickoff_at=m.kickoff_at
+             FROM core.matches m WHERE o.season_id=m.season_id AND o.match_id=m.id AND m.id=%s""", (pending[0],))
     # The same forecast read with the two confirmed line-ups (091), and a finished match that was forecast with its own.
     lineup_forecast = """INSERT INTO agg.match_lineup_forecasts(match_id, season_id, home_win, draw, away_win, home_goals, away_goals, likely_home, likely_away,
                            home_elo, away_elo, home_deviation, away_deviation, elo_per_unit, first_computed_at, computed_at)

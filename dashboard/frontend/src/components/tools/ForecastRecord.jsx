@@ -26,7 +26,7 @@ import { useResource } from "../../services/resources.js";
 import { clubLabel } from "../HomeCommon.jsx";
 import SelectPill from "../SelectPill.jsx";
 import ToolView, { ToolFailed } from "../ToolView.jsx";
-import { Empty, Segments, Skeleton } from "../UI.jsx";
+import { Segments, Skeleton } from "../UI.jsx";
 import {
   Block,
   Chart,

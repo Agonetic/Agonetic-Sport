@@ -25,7 +25,7 @@ const reason = (token, at = NOW) => {
 
 test("a signed pass verifies and gives back the account, the level and the expiry, nothing else", () => {
   const token = signPass({ accountId: "acc_1", level: 2, now: NOW }, ring);
-  assert.deepEqual(verifyPass(token, ring, NOW + 599), { ok: true, accountId: "acc_1", level: 2, expiresAt: NOW + 600 });
+  assert.deepEqual(verifyPass(token, ring, NOW + 599), { ok: true, accountId: "acc_1", level: 2, match: null, expiresAt: NOW + 600 });
   const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url"));
   assert.deepEqual(Object.keys(payload).sort(), ["exp", "iat", "lvl", "sub"]); // P13
 });
@@ -136,4 +136,11 @@ test("P14: an account holds one pass per window and level, valid five minutes at
     const { ok, expiresAt } = verifyPass(at(now), ring, now);
     assert.ok(ok && expiresAt - now >= 300 && expiresAt - now <= MAX_LIFETIME);
   }
+});
+
+test("W5: a pass may name one match, and nothing that is not one", () => {
+  const made = signPass({ accountId: "acc_1", level: 1, match: "m_AbC123", now: NOW }, ring);
+  assert.equal(verifyPass(made, ring, NOW).match, "m_AbC123");
+  assert.equal(verifyPass(signPass({ accountId: "acc_1", level: 1, now: NOW }, ring), ring, NOW).match, null);
+  for (const match of ["p_AbC123", "m_AbC123/", "", 1]) assert.throws(() => signPass({ accountId: "acc_1", level: 1, match, now: NOW }, ring), /match/);
 });

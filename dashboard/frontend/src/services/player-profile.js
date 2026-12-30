@@ -15,7 +15,6 @@ export {
   keyFigures,
   metricValue,
   percentile,
-  performanceProfileFromCounts,
   positionOf,
 } from "../../../shared/player-profile.js";
 

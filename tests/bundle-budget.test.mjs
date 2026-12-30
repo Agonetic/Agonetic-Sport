@@ -3,13 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -108,12 +102,4 @@ test("E3: a page's own weight, and what every page downloads, have their caps", 
   // A chunk listed twice is downloaded once.
   const twice = build(base, { [EMPTY]: Array(9).fill("core.js") });
   assert.equal(twice.code, 0, twice.err);
-});
-
-test("CI runs it on the build it has just made", () => {
-  const ci = readFileSync(path.join(".github", "workflows", "ci.yml"), "utf8");
-  assert.match(
-    ci,
-    /run: python3 tests\/support\/bundle_budget\.py dashboard\/frontend\/\.next\n/,
-  );
 });

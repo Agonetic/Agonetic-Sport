@@ -2,6 +2,7 @@
 // Serves /i18n/glossary/<lang>.json from public/ with 0 bytes added to client JS chunks.
 import { useEffect, useState } from "react";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./config.js";
+import { textFile } from "./text-file.js";
 
 const cache = new Map();
 const inflight = new Map();
@@ -18,7 +19,7 @@ export async function loadGlossary(lang) {
   if (cache.has(code)) return cache.get(code);
   if (typeof fetch !== "function" || typeof window === "undefined") return null;
   if (inflight.has(code)) return inflight.get(code);
-  const promise = fetch(`/i18n/glossary/${code}.json`, {
+  const promise = fetch(textFile("glossary", code), {
     credentials: "same-origin",
   })
     .then((res) => (res.ok ? res.json() : null))

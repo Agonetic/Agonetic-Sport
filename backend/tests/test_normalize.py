@@ -32,8 +32,9 @@ class NormalizeTest(unittest.TestCase):
         data = {"home_team": T, "away_team": {"id": "t_654321", "name": "Other"},
                 "home": side([dict(P, player_id="p_123456", shirt_number="")]), "away": side([])}
         data["away"]["subs"] = []
+        data["home"]["starters"][0]["pitch_x"] = 0.5
         players = normalize_family("lineups", data).rows["core.lineup_players"]
-        self.assertEqual([(r["player_id"], r["is_starter"], r.get("shirt_number")) for r in players], [("p_123456", True, None)])
+        self.assertEqual([(r["player_id"], r["is_starter"], r.get("shirt_number"), r["pitch_x"]) for r in players], [("p_123456", True, None, 0.5)])
         with self.assertRaises(NormalizationError):
             normalize_family("lineups", dict(data, home=side([dict(P, player_id="p_123456", shirt_number="x")])))
 
@@ -102,19 +103,6 @@ class NormalizeTest(unittest.TestCase):
         data["grid"]["frame"] = "home_ltr"
         with self.assertRaises(NormalizationError):
             normalize_family("heatmaps", data)
-
-    def test_lineup_pitch_and_reference(self):
-        data = {
-            "home_team": T,
-            "away_team": {"id": "t_abcdef"},
-            "home": {
-                "starters": [{"player_id": P["id"], "pitch_x": 0.5, "pitch_y": 0.9}],
-                "subs": [],
-            },
-            "away": {"starters": [], "subs": []},
-        }
-        row = normalize_family("lineups", data).rows["core.lineup_players"][0]
-        self.assertEqual(row["pitch_x"], 0.5)
 
     def test_source_gaps_seen_on_the_backfill(self):
         # 2026-11-12, seen on 97 line-ups of one league: a coach the source does not name ({"name": ""}) is none.

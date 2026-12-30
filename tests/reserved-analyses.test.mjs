@@ -6,7 +6,7 @@ import test from "node:test";
 import { gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { FEATURES } from "../dashboard/shared/plan-access.js";
-import { handleReservedAnalysis, MAX_BODY } from "../dashboard/frontend/src/server/reserved-analyses.js";
+import { handleReservedAnalysis, handleReservedList, MAX_BODY } from "../dashboard/frontend/src/server/reserved-analyses.js";
 import { similarProfiles } from "../dashboard/frontend/src/server/similar-profiles.js";
 import { ROLE_PROFILES, STYLE_KEYS } from "../dashboard/frontend/src/services/scouting.js";
 
@@ -202,4 +202,27 @@ test("gzip comparisons bound uploaded and decoded bytes and apply the same quest
     assert.equal(response.status, 400);
     assert.notEqual((await response.json()).error.code, "INVALID_REQUEST", "the old server's unsupported media response");
   }
+});
+
+test("R11 a list the site keeps goes to the plan alone, read with the pass of who asks", async () => {
+  const LIST = { rows: [{ id: "p_a", name: "Kept" }] };
+  for (const feature of ["finds", "clubStats"])
+    for (const level of [null, "down", 0, 1, 2, 3, 4]) {
+      const passes = [];
+      const account = visitor(level);
+      if (Number.isInteger(level)) account.fetch = async () => Response.json({ accountId: "acc", level, pass: "own-pass" });
+      const response = await handleReservedList(new Request("https://site.example/api/finds", { headers: { cookie: "session=1" } }), feature,
+        async (pass) => (passes.push(pass), LIST), { mode: "on", account });
+      const text = await response.text(), open = level >= FEATURES[feature].level;
+      assert.equal(response.status, level === null ? 401 : level === "down" ? 503 : open ? 200 : 403, `${feature} ${level}`);
+      assert.equal(text.includes("Kept"), open && Number.isInteger(level));
+      assert.deepEqual(passes, response.status === 200 ? ["own-pass"] : []);
+      assert.match(response.headers.get("cache-control"), /no-store/);
+    }
+});
+
+test("R12 a list that is missing, or that cannot be read, says which", async () => {
+  const ask = async (read) => (await handleReservedList(new Request("https://site.example/api/finds"), "finds", read, { mode: "" })).status;
+  assert.equal(await ask(async () => null), 404);
+  assert.equal(await ask(async () => { throw new Error("down"); }), 503);
 });

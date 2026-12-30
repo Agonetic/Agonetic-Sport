@@ -1,6 +1,23 @@
 import { SCOUT_METRICS, DEFAULT_INDEX, METRIC_PRESETS } from "./scouting.js";
 import { playerLeagueIds } from "./player-leaderboard.js";
 export const RESEARCH_KEY = "statarena.research.v1";
+export const FAVORITE_LIMITS = Object.freeze({ lists: 100, entries: 5000 });
+
+// The account adapter runs outside React. A merge can reject an addition
+// after its star was already shown. Alert the mounted provider on this page.
+const capacityListeners = new Set();
+export function onFavoriteLimit(listener) {
+  capacityListeners.add(listener);
+  return () => capacityListeners.delete(listener);
+}
+export function notifyFavoriteLimit(kind) {
+  for (const listener of capacityListeners) {
+    try {
+      listener(kind);
+    } catch {}
+  }
+}
+
 const idPattern = /^(p|t|m)_[A-Za-z0-9]+$/;
 // A nation is a team too (t_…): its own kind keeps it out of everything that reads saved clubs.
 const kinds = { players: "p", clubs: "t", nations: "t", matches: "m" };
@@ -173,7 +190,7 @@ export function cleanResearch(value) {
   if (!value || value.version !== 1 || !Array.isArray(value.lists))
     throw new Error("Format de recherches non reconnu.");
   const listIds = new Set();
-  const lists = value.lists.slice(0, 50).flatMap((list) => {
+  const lists = value.lists.slice(0, FAVORITE_LIMITS.lists).flatMap((list) => {
     if (
       typeof list?.id !== "string" ||
       !/^[\w-]{1,80}$/.test(list.id) ||
@@ -185,7 +202,7 @@ export function cleanResearch(value) {
       seen = new Set();
     for (const raw of (Array.isArray(list.entries) ? list.entries : []).slice(
       0,
-      5000,
+      FAVORITE_LIMITS.entries,
     )) {
       const entry = cleanEntry(raw),
         key = entry && entry.kind + ":" + entry.id;

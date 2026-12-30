@@ -6,9 +6,11 @@ import { useFootballData } from "../hooks/FootballContext.jsx";
 import { seasonMetric } from "../services/season-player.js";
 import { SCOUT_METRICS } from "../services/scouting.js";
 import { percentile } from "../services/player-profile.js";
-import { number } from "../services/format.js";
 import { RankingDialog } from "./RankingDialog.jsx";
+import Icon from "./Icon.jsx";
+import { PlanPill } from "./PlanGate.jsx";
 import SettingsPicker from "./SettingsPicker.jsx";
+import { useAccess } from "../hooks/useAccess.js";
 import { useI18n } from "../i18n/I18nProvider.jsx";
 import { localizeMetricLabel } from "../i18n/domain.js";
 import {
@@ -25,6 +27,7 @@ export function PlayerLevelGroup({ level, onLevel, state, outside }) {
     [true, td("player.rank.comparableLevel")],
     [false, td("player.rank.allClubs")],
   ];
+  const locked = useAccess("playerStats") !== "open";
   const loading = Boolean(level && state?.status === "loading");
   const comparable = level && !outside && state?.status !== "error";
   const choice = comparable
@@ -33,6 +36,14 @@ export function PlayerLevelGroup({ level, onLevel, state, outside }) {
   const text = loading
     ? td("club.ref.loadingEurope")
     : td("player.rank.compareToText", { choice });
+  if (locked)
+    return (
+      <PlanPill feature="playerStats" label={td("player.rank.compareTo")}>
+        <Icon name="compare" />
+        <span className="ps-level-wide">{text}</span>
+        <span className="ps-level-short">{loading ? text : choice}</span>
+      </PlanPill>
+    );
   return (
     <SettingsPicker
       pane="level"

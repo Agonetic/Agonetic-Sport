@@ -23,7 +23,7 @@ test("a goal label laid out on several lines is read; the raw label is kept", ()
 
 test("goal-only keys keep their legacy numbering; a merge the legacy reading did not make is held (§22)", () => {
   const edition = season([
-    event("1972-04-05", "Clean A vs. Clean B 1:0", "10", "P1", "Clean A", [1, 0]),
+    event("1972-04-05", "Manchester United vs. Manchester City 1:0", "10", "P1", "Manchester United", [1, 0]),
     // One match, captured once with layout whitespace (legacy: unread) and once clean (legacy: read).
     // (The unread capture holds the final goal: its legacy score is the label's, so nothing is held.)
     event("1972-04-12", "1. FC Köln vs. Bayern München 5:1 \t\t\n\t(Hinspiel 0:3)", "80", "P2", "1. FC Köln", [5, 1]),
@@ -36,6 +36,9 @@ test("goal-only keys keep their legacy numbering; a merge the legacy reading did
   assert.deepEqual(Object.keys(matches).sort(), [
     "g:dfb-pokal:1972-04-05:0", "g:dfb-pokal:1972-04-12:1", "g:dfb-pokal:1972-04-12:2", "g:dfb-pokal:1972-04-19:3", "g:dfb-pokal:1972-05-01:4",
   ]);
+  const parsed = matches["g:dfb-pokal:1972-04-05:0"];
+  assert.equal(parsed.held, undefined);
+  assert.equal(parsed.goals[0].side, "home");
   // §22: the two captures stay the two published rows, each with its own goal; nothing is absorbed.
   assert.deepEqual([1, 2].map((i) => [matches[`g:dfb-pokal:1972-04-12:${i}`].held, matches[`g:dfb-pokal:1972-04-12:${i}`].goals.length]),
     [["absorption", 1], ["absorption", 1]]);

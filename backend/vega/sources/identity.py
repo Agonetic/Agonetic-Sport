@@ -55,11 +55,10 @@ scores differ), the PitchAPI match id in the detail.
 """
 
 import re
-import unicodedata
 
 import psycopg
 
-from . import alias_seed, normalize
+from . import alias_seed, fold, normalize, team_name_key
 
 CUP_PROVIDERS = ("openfootball", "openligadb", "international_results", "open_matchday")
 # The country of an archive key whose edition is a European cup.
@@ -172,8 +171,8 @@ def spelling_row(conn, team, provider, name):
     if name and name.strip():
         conn.execute(
             """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-               VALUES ('team', %s, %s, lower(%s), 'source_spelling', %s) ON CONFLICT DO NOTHING""",
-            (team, name, name, provider),
+               VALUES ('team', %s, %s, %s, 'source_spelling', %s) ON CONFLICT DO NOTHING""",
+            (team, name, team_name_key(name), provider),
         )
 
 
@@ -188,7 +187,7 @@ def club_parts(name):
     The ordinal of "1. FC Köln" says nothing of the club's form, and "FK" is how some
     sources write "FC": neither can contradict.
     """
-    folded = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    folded = fold(name)
     words = [w for w in re.split(r"[^a-z0-9]+", folded) if w]
     forms = set()
     while words and words[0] in CLUB_FORMS:
@@ -197,10 +196,6 @@ def club_parts(name):
         forms.add(words.pop())
     forms.discard("1")
     return "".join(words), frozenset("fc" if form == "fk" else form for form in forms)
-
-
-def club_core(name):
-    return club_parts(name)[0]
 
 
 # Archive spellings that only lack the form word of PitchAPI's name, reviewed one by one on
@@ -436,10 +431,10 @@ def merge_teams(conn, found, columns):
     conn.execute("DELETE FROM core.entity_names WHERE entity_type = 'team' AND entity_id = ANY(%s)", (drops,))
     conn.execute(
         """INSERT INTO core.entity_names(entity_type, entity_id, name, normalized, kind, source)
-           SELECT 'team', m.kept, m.name, lower(m.name), 'source_spelling', m.provider::core.provider
-           FROM unnest(%s::int[], %s::text[], %s::text[]) m(kept, name, provider) WHERE btrim(m.name) <> ''
+           SELECT 'team', m.kept, m.name, m.key, 'source_spelling', m.provider::core.provider
+           FROM unnest(%s::int[], %s::text[], %s::text[], %s::text[]) m(kept, name, provider, key) WHERE btrim(m.name) <> ''
            ON CONFLICT DO NOTHING""",
-        (keeps, [row[3] or "" for row in found], [row[2] for row in found]),
+        (keeps, [row[3] or "" for row in found], [row[2] for row in found], [team_name_key(row[3]) for row in found]),
     )
     # The team that stays is national when a team merged into it is (FAILURE_MODES.md §55: « Italie » into « Italy »),
     # unless it is a PitchAPI team: a national one already is, and a club is never made a nation by a merge.
@@ -467,21 +462,38 @@ def merge_teams(conn, found, columns):
     if _rebind_reep is not None:
         for gone_tid, kept_tid in zip(drops, keeps):
             _rebind_reep(conn, "team", int(gone_tid), int(kept_tid), reason="team_merged")
-    # PN-77 + R2-P0-2: Queue ONLY modern rebuild-safe competition_season_ids in ops.dirty_scopes so
-    # calculator.process_dirty NEVER runs STANDINGS_STALE_SQL on <2021 / archive / partially-covered editions!
-    if dirty_eds and conn.execute("SELECT to_regclass('ops.dirty_scopes') IS NOT NULL").fetchone()[0]:
-        from ..panna.reconcile import filter_safe_rebuild_editions
+    record_team_merges(conn, drops, dirty_eds)
 
-        safe_dirty_eds = filter_safe_rebuild_editions(conn, dirty_eds)
-        if safe_dirty_eds:
-            conn.execute(
-                """INSERT INTO ops.dirty_scopes(scope_kind, player_id, team_id, competition_season_id)
-                   SELECT 'competition_season'::ops.scope_kind, NULL::integer, NULL::integer, e
-                   FROM unnest(%s::integer[]) AS e
-                   ON CONFLICT (scope_kind, player_id, team_id, competition_season_id, cohort_id) DO UPDATE
-                   SET revision = ops.dirty_scopes.revision + 1, queued_at = now()""",
-                (sorted(safe_dirty_eds),),
-            )
+
+def record_team_merges(conn, drops, editions):
+    """Keep the cleanup request in the same commit as the identity change."""
+    if drops:
+        conn.execute(
+            "INSERT INTO ops.source_team_merges(team_ids, edition_ids) VALUES (%s, %s)",
+            (sorted(set(drops)), sorted(set(editions))),
+        )
+
+
+def finish_team_merges(conn, calc_conn):
+    """Resume committed source merges, including those from an interrupted day."""
+    from ..panna.reconcile import purge_merged_team_agg
+
+    pending = conn.execute("SELECT id, team_ids, edition_ids, queued FROM ops.source_team_merges ORDER BY id").fetchall()
+    # Finish the work already queued before combining the new source batches.
+    # Otherwise one unrelated new batch bumps all the old revisions again.
+    for queued in (True, False):
+        batch = [row for row in pending if row[3] == queued]
+        if not batch:
+            continue
+        ids = [row[0] for row in batch]
+        result = purge_merged_team_agg(
+            conn, calc_conn, team_ids=sorted({team for _, teams, _, _ in batch for team in teams}),
+            source_batches=ids, source_editions={ed for _, _, editions, _ in batch for ed in editions},
+            rebuild_historical=False,
+        )
+        if result["status"] != "ok":
+            raise RuntimeError("SOURCE_TEAM_MERGE_INCOMPLETE")
+        conn.execute("DELETE FROM ops.source_team_merges WHERE id = ANY(%s)", (ids,))
 
 
 def _merge(conn, found, columns):

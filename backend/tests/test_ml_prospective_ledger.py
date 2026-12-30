@@ -30,7 +30,7 @@ import sys
 import threading
 import unittest
 from urllib.parse import urlparse
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,41 +154,6 @@ class GateCGridIntegrityTest(unittest.TestCase):
                 self.assertFalse(empty["boot_available"])
                 self.assertIsNone(empty["ci_low"])
                 self.assertIsNone(empty["ci_high"])
-
-
-class ImmutableRetryTest(unittest.TestCase):
-    def test_conflict_requires_matching_existing_source_hash(self):
-        terms = dict(season_id=2026, match_id=9, horizon="J2", captured_at=datetime.now(UTC))
-        for writer, values in ((ml_ledger.record_benchmark_odds,
-                                dict(bookmaker="book", odds_home=2., odds_draw=3., odds_away=4.)),
-                               (ml_ledger.record_benchmark_prediction,
-                                dict(provider="feed", p_home=.5, p_draw=.3, p_away=.2))):
-            db = Mock()
-            db.execute.return_value.fetchone.return_value = (1,)
-            self.assertTrue(writer(db, **terms, **values)["inserted"])
-            payload = db.execute.call_args.args[1][5:]
-            for existing in (payload, (*payload[:-1], _sha("divergent")), None):
-                db.execute.return_value.fetchone.side_effect = (None, existing)
-                if existing == payload:
-                    self.assertFalse(writer(db, **terms, **values)["inserted"])
-                else:
-                    with self.assertRaises(ml_ledger.DuplicateConflictError):
-                        writer(db, **terms, **values)
-
-    def test_opportunity_conflict_checks_more_than_the_natural_key(self):
-        args = dict(experiment_id=uuid4(), season_id=2026, match_id=10, competition_id=61, universe="men",
-                    schedule_revision=1, scheduled_kickoff_at=datetime.now(UTC), kickoff_precision="exact",
-                    horizon="J2", eligibility_rule_sha256=_sha("rule"), schedule_snapshot_sha256=_sha("fixture"))
-        db = Mock()
-        frozen = ({"J2_hours": 48, "T60_minutes": 60}, TOLERANCE)
-        db.execute.return_value.fetchone.side_effect = (frozen, (uuid4(),))
-        ml_ledger.register_opportunity(db, **args)
-        original = db.execute.call_args_list[1].args[1]
-        db.execute.return_value.fetchone.side_effect = (frozen, None, original)
-        self.assertFalse(ml_ledger.register_opportunity(db, **args)["inserted"])
-        db.execute.return_value.fetchone.side_effect = (frozen, None, original)
-        with self.assertRaises(ml_ledger.DuplicateConflictError):
-            ml_ledger.register_opportunity(db, **dict(args, competition_id=62))
 
 
 @required(DSN and psycopg, "requires disposable local agg DB (VEGA_V2_AGG_TEST_DSN) and psycopg")

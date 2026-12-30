@@ -16,7 +16,6 @@ from vega.panna import sync as panna_sync
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_YAML = ROOT / "infra/aws/worker.yaml"
 DOCKERFILE = ROOT / "backend/Dockerfile"
-REQUIREMENTS = ROOT / "backend/requirements.txt"
 
 
 class _FakeHTTPResponse(io.BytesIO):
@@ -64,11 +63,6 @@ class PannaFargateInfraTest(unittest.TestCase):
         self.assertIn("ecs:RunTask", role)
         self.assertIn("iam:PassRole", role)
         self.assertIn("events.amazonaws.com", role)
-
-    def test_PN30_worker_image_includes_pyarrow_for_ephemeral_parquet_streaming(self):
-        reqs = REQUIREMENTS.read_text()
-        self.assertIn("pyarrow", reqs)
-
 
 class PannaSyncMetadataRetryTest(unittest.TestCase):
     def _remote_asset(self, payload: bytes, *, updated_at: str = "2026-12-07T16:00:00Z", sha256: str | None = None, size: int | None = None) -> dict:

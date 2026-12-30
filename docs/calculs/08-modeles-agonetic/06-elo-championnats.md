@@ -9,9 +9,9 @@
 
 ---
 
-## 1. Trois grandeurs de ligue strictement distinctes *(P0 — hotfix immédiat `v4.1`)*
+## 1. Trois grandeurs de ligue strictement distinctes *(P0 — hotfix `v4.1`, en service)*
 
-L'audit a mis au jour un bug concret en production (`power.py:1283`) : `agg.league_levels.level` appelle aujourd'hui `league_means(strengths, leagues)`, qui moyenne l'Elo **actuel** des clubs groupés par leur **ligue de première saison** (`home_leagues`). Pour la Premier League, ~7 clubs de la cohorte 2021 jouent désormais en divisions inférieures, tirant artificiellement `agg.league_levels.level` de **`~−35` Elo** (soit `~−6 %` sur `league_translation` dans la zone de pente !).
+L'audit a mis au jour un bug concret en production, corrigé depuis (`power.current_league_means`) : `agg.league_levels.level` appelait `league_means(strengths, leagues)`, qui moyenne l'Elo **actuel** des clubs groupés par leur **ligue de première saison** (`home_leagues`). Pour la Premier League, ~7 clubs de la cohorte 2021 jouaient désormais en divisions inférieures, tirant artificiellement `agg.league_levels.level` de **`~−35` Elo** (soit `~−6 %` sur `league_translation` dans la zone de pente !).
 
 On sépare définitivement les **trois grandeurs** :
 
@@ -21,7 +21,7 @@ On sépare définitivement les **trois grandeurs** :
 | **`agg.league_levels.level`** ($L_j(u)$) | Moyenne Elo à la date $u$ des **membres domestiques actuels** de la ligue $j$ : $\|M_j(u)\|^{-1}\sum_{i \in M_j(u)} R_i(u)$ | Affichage courant de la ligue & contexte daté en cours de saison |
 | **`agg.league_level_seasons.level`** ($L_{j,s}^{\text{end}}$ / $L_{j,s}^{\text{open}}$) | Moyenne Elo des **participants réels de la saison $s$** (en fin de saison pour l'historique ; à l'ouverture pour éviter toute fuite dans `move_evidence` ou en cours de saison) | `league_translation`, `league_factor`, `dom_club_weight`, `move_evidence` |
 
-*(Action immédiate indépendante de `v5` : corriger `agg.league_levels.level` pour lire les membres de la saison en cours $L_j(u)$, exclure explicitement les coupes domestiques et de la ligue — `Taça da Liga`, `Coppa Italia`, `FA Cup`, `Coupe de France`, etc. via un garde-fou dédié `is_non_league_competition`, même lorsque `core.competitions.kind IS NULL` — de `agg.league_levels` et `/api/rankings/leagues`, et corriger la variance signée de l'a priori de division en $|t - u|\,\tau_b^2$ via des incréments adjacents indépendants $\ell_{t+1} - \ell_t \sim \mathcal{N}(-b, \tau_b^2)$.)*
+*(Fait en `v4.1`, indépendamment de `v5` : corriger `agg.league_levels.level` pour lire les membres de la saison en cours $L_j(u)$, exclure explicitement les coupes domestiques et de la ligue — `Taça da Liga`, `Coppa Italia`, `FA Cup`, `Coupe de France`, etc. via un garde-fou dédié `is_non_league_competition`, même lorsque `core.competitions.kind IS NULL` — de `agg.league_levels` et `/api/rankings/leagues`, et corriger la variance signée de l'a priori de division en $|t - u|\,\tau_b^2$ via des incréments adjacents indépendants $\ell_{t+1} - \ell_t \sim \mathcal{N}(-b, \tau_b^2)$.)*
 
 ### Une saison qui vient de commencer (10 décembre 2026)
 
@@ -132,8 +132,8 @@ $$R_i = \ell_{j(i,s)} + u_i \qquad \left(\sum_{i \in j} u_i = 0\right)$$
 
 ## 4. Univers féminin et harmonisation des deux courbes aval
 
-### A. Univers féminin séparé *(P0 — migration SQL additive requise)*
-- Remplacer la constante en dur `WOMEN = frozenset({"l_1SGwQT"})` par des **métadonnées typées genre/compétition** : ajouter `is_women` / `gender` sur `core.competitions` et `core.teams` (colonnes absentes aujourd'hui de `001_core.sql`, avec backfill des éditions existantes ; fusions d'équipes strictement cloisonnées par genre).
+### A. Univers féminin séparé *(P0 — migration SQL `225`, en service)*
+- Remplacer la constante en dur `WOMEN = frozenset({"l_1SGwQT"})` par des **métadonnées typées genre/compétition** : ajouter `is_women` / `gender` sur `core.competitions` et `core.teams` (colonnes ajoutées par la migration `225`, avec backfill des éditions existantes, et lues par `power.elo_groups`, la constante ne servant plus que de repli ; fusions d'équipes strictement cloisonnées par genre).
 - Exclure tous les matchs féminins de $\varphi, h$, des transferts et des classements masculins.
 - **Jauge propre ancrée à `1 780`** (jamais `1 500` sur l'axe masculin, qui infligeait mécaniquement $\tau(1500) = 0,508$ à la D1 Arkema !) :
   $$L_{j,w}^{\text{courbe}} = 1780 + (L_{j,w} - L_w^{\text{réf}})$$

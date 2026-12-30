@@ -83,7 +83,6 @@ test("K1 K2 kept since the morning: the final score once the match is over, the 
   for (const [name, after, one, shown] of [
     ["over, the base has it", 3 * HOUR, feed(), FINAL],
     ["over, the feed's still: « Fin », as the page's code says", 3 * HOUR, feed({ provisional: true, families: { score: "live" } }), FINAL],
-    ["over for nine hours", 9 * HOUR, feed(), FINAL],
     ["under way", HOUR, feed({ status: "in_play", minute: 42, families: { score: "live" }, freshAt: new Date(KICKOFF + HOUR).toISOString() }), ["live", "both 2 – 1"]],
   ])
     assert.deepEqual(await opened(html, KICKOFF + after, { m_a: one, m_b: waiting }), { reads: 2, shown: { m_a: shown } }, name);

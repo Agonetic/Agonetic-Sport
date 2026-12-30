@@ -5,6 +5,7 @@
  *   status  "off" (accounts off) | "unknown" (not read yet) | "signed-out" | "signed-in"
  *   user    { id, email, name } while signed in; kept in memory only, never in a URL, a log or storage
  *   level   the account's level (POST /account/session), null until known; levelFailed: that read failed
+ *   weekly  { match, until } of the match a free account opened this week, or null
  *   sync    { state, reason? }: unavailable | idle | syncing | synced | failed | stopped
  *   purchase  after a payment (awaitPlan): null | "waiting" | "slow" | "open" | "signed-out"
  *
@@ -29,6 +30,7 @@ import {
   onlyMerged,
 } from "./account-sync.js";
 import { paywallMode, providePass } from "./plan-access.js";
+import { notifyFavoriteLimit } from "./research-storage.js";
 import { clearPreferences, setPreferencesSync } from "./user-preferences.js";
 
 const initial = () => ({
@@ -37,6 +39,7 @@ const initial = () => ({
   session: null,
   level: null,
   levelFailed: false,
+  weekly: null,
   isOnboarded: null,
   sync: { state: accountSyncOn() ? "idle" : "unavailable" },
   purchase: null,
@@ -129,6 +132,7 @@ function attach() {
     readLocal: () => (readLocal ? readLocal() : null),
     opened: opened ?? undefined,
     onStatus: (sync) => current?.adapter === adapter && set({ sync }),
+    onFull: (kind) => current?.adapter === adapter && notifyFavoriteLimit(kind),
     onSessionLost: () => refreshSession({ force: true }),
   });
   opened = null;
@@ -168,6 +172,30 @@ globalThis.window?.addEventListener?.("storage", () => {
 let held = null,
   asking = null,
   askedAt = 0;
+/** What the account holds, as /account/session and /account/match answer it. */
+function take(answer, accountId) {
+  if (state.user?.id !== accountId || state.status !== "signed-in") return null;
+  const patch = {};
+  if (Number.isInteger(answer?.level))
+    Object.assign(patch, {
+      level: answer.level,
+      levelFailed: false,
+      weekly: answer.weekly?.match ? answer.weekly : null,
+    });
+  if (typeof answer?.isOnboarded === "boolean")
+    patch.isOnboarded = answer.isOnboarded;
+  held =
+    typeof answer?.pass === "string" && patch.level !== undefined
+      ? {
+          pass: answer.pass,
+          level: answer.level,
+          match: patch.weekly?.match ?? null,
+          until: (Number(answer.passExpiresAt) || 0) * 1000,
+        }
+      : null;
+  if (Object.keys(patch).length) set(patch);
+  return held;
+}
 function readLevel(api = current?.api ?? createAccountApi()) {
   const accountId = state.user?.id;
   if (asking?.accountId === accountId) return asking.answer;
@@ -176,23 +204,7 @@ function readLevel(api = current?.api ?? createAccountApi()) {
   read.answer = api.session().then(
     (answer) => {
       if (asking === read) asking = null;
-      if (state.user?.id !== accountId || state.status !== "signed-in")
-        return null;
-      const patch = {};
-      if (Number.isInteger(answer?.level))
-        Object.assign(patch, { level: answer.level, levelFailed: false });
-      if (typeof answer?.isOnboarded === "boolean")
-        patch.isOnboarded = answer.isOnboarded;
-      held =
-        typeof answer?.pass === "string" && patch.level !== undefined
-          ? {
-              pass: answer.pass,
-              level: answer.level,
-              until: (Number(answer.passExpiresAt) || 0) * 1000,
-            }
-          : null;
-      if (Object.keys(patch).length) set(patch);
-      return held;
+      return take(answer, accountId);
     },
     () => {
       if (asking === read) asking = null;
@@ -213,6 +225,23 @@ async function accountPass(force = false) {
   return readLevel();
 }
 providePass({ pass: accountPass });
+
+/**
+ * Opens a match whole for a free account, the one of its week. { ok: true }, or { ok: false, until? } when another one
+ * was opened since (another tab): the state then says which.
+ */
+export async function openWeeklyMatch(match) {
+  const accountId = state.user?.id;
+  if (!accountId) return { ok: false };
+  try {
+    const api = current?.api ?? createAccountApi();
+    take(await api.openMatch(match), accountId);
+    return { ok: true };
+  } catch (error) {
+    if (error?.status === 409 || error?.status === 401) await readLevel();
+    return { ok: false };
+  }
+}
 
 /** Reads the level again: after a failure, or on return from a payment. */
 export const refreshLevel = () => accountPass(true);
@@ -286,8 +315,19 @@ export async function openPayment(order, back, { change, hasTrial } = {}) {
   try {
     const api = current?.api ?? createAccountApi();
     const page = await (order ? api.checkout(order) : api.portal(change));
-    if (hasTrial && page.hasTrial === false)
-      return { ok: false, code: "TRIAL_USED" };
+    // Both the price and the first payment date belong to the approved order.
+    // A changed answer, even a new trial after a refusal, needs a fresh review.
+    if (
+      order &&
+      (typeof page.hasTrial !== "boolean" || page.hasTrial !== hasTrial)
+    )
+      return {
+        ok: false,
+        code:
+          hasTrial && page.hasTrial === false
+            ? "TRIAL_USED"
+            : "PAYMENTS_FAILED",
+      };
     const { url } = page;
     if (new URL(url).protocol !== "https:") throw new Error("not https");
     if (!order)

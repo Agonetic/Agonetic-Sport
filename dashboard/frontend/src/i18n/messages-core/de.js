@@ -373,6 +373,7 @@ export default {
   "calendar.canceled": "Abgesagt",
   "calendar.abandoned": "Abgebrochen",
   "calendar.suspended": "Unterbrochen",
+  "calendar.withoutResult": "Ohne Ergebnis",
   "calendar.awarded": "Gewertet",
   "calendar.tbd": "Offen",
   "calendar.timeTbd": "Anstoß offen",
@@ -886,8 +887,7 @@ export default {
     "{score} / 100 · {rank} von {of} · Elo {elo} ({change})",
   "report.outsideTop200": "Außerhalb der Top 200",
   "report.recordCol": "Bilanz",
-  "report.clubRecordLine":
-    "{matches} Spiele · {wins} S, {draws} U, {losses} N · {points} Pkt.",
+  "report.clubRecordLine": "{matches} Spiele · {wins} S, {draws} U, {losses} N",
   "report.clubGoalsLine": "{forGoals} erzielt, {againstGoals} kassiert",
   "report.clubXgLine": "{xgFor} für, {xgAgainst} gegen",
   "report.resultCol": "Ergebnis",
@@ -898,9 +898,6 @@ export default {
   "report.endOfSeasonProjection": "Saisonend-Prognose",
   "report.projectionNote":
     "Nach {played} Spielen: {points} Punkte, {position}. Prognostizierte Punkte: {projected}.",
-  "report.placeOddsCaption": "Platzierungschancen",
-  "report.placeCol": "Platz",
-  "report.chanceCol": "Chance",
   "report.nextMatches": "Nächste Spiele",
   "report.theMatch": "Das Spiel",
   "report.roundWord": "Spieltag {round}",
@@ -959,6 +956,10 @@ export default {
   "account.cancel": "Abbrechen",
   "account.signOutAnyway": "Trotzdem abmelden",
   "research.defaultList": "Meine Auswahl",
+  "research.listFull":
+    "Favorit nicht hinzugefügt. Diese Liste ist voll. Wähle eine andere Liste oder entferne einen Favoriten.",
+  "research.listsFull":
+    "Du hast die maximale Anzahl an Listen erreicht. Verwende eine vorhandene Liste oder lösche eine.",
   "research.storageUnavailable":
     "Lokaler Speicher nicht verfügbar. Deine Suchen bleiben in diesem Tab nutzbar.",
   "research.compareMax4":
@@ -1046,4 +1047,9 @@ export default {
   "broadcast.note.singleMatch": "Einzelspiel",
   "broadcast.note.konferenz": "Konferenz",
   "broadcast.otherCountries": "In weiteren Ländern verfügbar",
+  "research.plan.account":
+    "Ein kostenloses Konto speichert deine Favoriten und Listen.",
+  "research.plan.lists": "Dein Tarif speichert {lists} Listen.",
+  "research.plan.players": "Dein Tarif speichert {players} Spieler pro Liste.",
+  "account.signUp": "Konto erstellen",
 };

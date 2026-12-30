@@ -121,10 +121,8 @@ export default {
     "Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.",
   "account.save": "Speichern",
   "account.exportFailed": "Export fehlgeschlagen. Bitte versuche es erneut.",
-  "account.deleteConfirmPrompt":
-    "Gib {word} ein, um das Konto und seine Einstellungen zu löschen",
+  "account.deleteConfirmPrompt": "Zum Bestätigen {word} eingeben",
   "account.deletePermanent": "Endgültig löschen",
-  "account.erased": "Dein Konto ist gelöscht.",
   "account.showMore_one": "1 weiteres anzeigen",
   "account.showMore_other": "{count} weitere anzeigen",
   "account.sync.failed": "Synchronisierung fehlgeschlagen",

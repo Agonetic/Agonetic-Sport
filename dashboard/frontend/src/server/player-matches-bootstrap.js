@@ -22,9 +22,14 @@ export async function preparePlayerMatches(
   if (!read || made.state.season !== season) return null;
   const { manifest, [read]: data } = made.resources;
   const key = playerMatchesKey(id, season);
+  const at = Math.min(
+    made.now,
+    made.resourceTimes?.[read] ?? made.createdAt ?? made.now,
+  );
   return {
     resources: { manifest, [key]: data },
-    resourceUntil: { [key]: made.now + SHOWN_FOR_MS },
+    resourceTimes: { [key]: at },
+    resourceUntil: { [key]: at + SHOWN_FOR_MS },
     now: made.now,
     createdAt: made.createdAt,
   };

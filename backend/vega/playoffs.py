@@ -78,6 +78,18 @@ def _level(played, clubs):
     return len({played[club] for club in clubs}) == 1
 
 
+def complete_round_robin(matches):
+    """Return each club's fixture count only when every pair and return venue is accounted for."""
+    clubs = set(_played(matches))
+    if len(clubs) < 3 or len(matches) * 2 % (len(clubs) * (len(clubs) - 1)):
+        return {}
+    visits = Counter((m.home, m.away) for m in matches)
+    each = len(matches) * 2 // (len(clubs) * (len(clubs) - 1))
+    if any(h == a or n + visits[a, h] != each or abs(n - visits[a, h]) > 1 for (h, a), n in visits.items()):
+        return {}
+    return dict.fromkeys(clubs, each * (len(clubs) - 1))
+
+
 def _matches(ties):
     return [match for tie in ties for match in tie.matches]
 
@@ -156,7 +168,14 @@ def _at_the_end(matches):
         # Fewer matches than three quarters of another club's: the base misses too many to tell a shape.
         if not level and (match.day - matches[i - 1].day).days < 2 or min(before.values()) * 4 < max(before.values()) * 3:
             continue
-        if _are_playoffs(_ties(matches[i:]), level):
+        if not _are_playoffs(_ties(matches[i:]), level):
+            continue
+        # A few league games can be put off together. A gap alone does not distinguish
+        # them from a final. Without level counts, require meetings beyond both league
+        # legs or a bracket joining clubs from separate groups.
+        prior = Counter(frozenset((m.home, m.away)) for m in matches[:i])
+        extra = all(prior[frozenset((m.home, m.away))] >= 2 for m in matches[i:])
+        if level or extra or len(_phases(_ties(matches[:i]))) > 1:
             found = set(matches[i:])
     return found
 
@@ -197,12 +216,14 @@ def _by_who_met(matches):
 
 
 def _two_legs_between_tournaments(matches):
-    """5. A final in two legs, while no other club plays."""
+    """5. A final in two legs in addition to the clubs' league meetings in both tournaments."""
     found = set()
-    for first, second, after in zip(matches, matches[1:], matches[2:]):
+    for i, (first, second, after) in enumerate(zip(matches, matches[1:], matches[2:])):
         if first.named or second.named or (first.home, first.away) != (second.away, second.home):
             continue
-        if (second.day - first.day).days < REST <= (after.day - first.day).days:
+        pair = {first.home, first.away}
+        if ((second.day - first.day).days < REST <= (after.day - first.day).days
+                and all(any({m.home, m.away} == pair for m in part) for part in (matches[:i], matches[i + 2:]))):
             found |= {first, second}
     return found
 
@@ -210,7 +231,7 @@ def _two_legs_between_tournaments(matches):
 def playoffs(matches):
     """The ids of the matches of one edition that are its play-offs. `matches`: those its table counts, in the order they were played."""
     matches, found = list(matches), set()
-    if min(_played(matches).values(), default=0) < FEWEST:
+    if min(_played(matches).values(), default=0) < FEWEST or complete_round_robin(matches):
         return found
     for rule in (_after_their_rounds, _between_two_tournaments, _two_legs_between_tournaments, _at_the_end, _by_who_met):
         found |= rule([match for match in matches if match not in found])

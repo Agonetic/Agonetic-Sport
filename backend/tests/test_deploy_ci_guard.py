@@ -79,7 +79,7 @@ class GateTest(unittest.TestCase):
                  "head_repository": {"id": REPO_ID, "full_name": REPO}}
         return {**found, **changes}
 
-    def gate(self, stdout="", code=0, stderr="", **env):
+    def gate(self, stdout="", code=0, stderr="", *, expected_output=None, **env):
         """The real gate in the temporary checkout, gh answering stdout, stderr and code; a variable None is unset."""
         with tempfile.TemporaryDirectory() as scratch:
             log, answer = Path(scratch, "calls"), Path(scratch, "answer.json")
@@ -88,8 +88,12 @@ class GateTest(unittest.TestCase):
             variables = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log),
                          "FAKE_GH_ANSWER": str(answer), "GITHUB_REPOSITORY": REPO, "GITHUB_REPOSITORY_ID": str(REPO_ID),
                          "GITHUB_SHA": self.sha, "GITHUB_REF": "refs/heads/main", "GITHUB_SERVER_URL": "https://github.com"}
-            # Never leak the CI runner's own GITHUB_OUTPUT file into unit tests unless explicitly passed.
+            # Keep the runner's output file out of this checkout.
             variables.pop("GITHUB_OUTPUT", None)
+            if expected_output is not None:
+                output = Path(scratch, "github_output")
+                output.touch()
+                variables["GITHUB_OUTPUT"] = str(output)
             for name, value in env.items():
                 if value is None:
                     variables.pop(name, None)
@@ -98,6 +102,8 @@ class GateTest(unittest.TestCase):
             done = subprocess.run([sys.executable, str(GATE)], cwd=self.checkout, env=variables, capture_output=True,
                                   text=True, timeout=120)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
+            if expected_output is not None:
+                self.assertEqual(output.read_text().splitlines(), expected_output, done.stderr)
         self.assertNotIn("Traceback", done.stderr, "a decision, not a crash")
         return done, calls
 
@@ -111,7 +117,6 @@ class GateTest(unittest.TestCase):
         run = self.ci_run
         for name, pages, number in (
             ("a push", [page(run(5))], 5),
-            ("a manual run", [page(run(5, event="workflow_dispatch"))], 5),
             ("a green re-run", [page(run(5, run_attempt=2))], 5),
             ("a manual run after a failed push", [page(run(6, event="workflow_dispatch"), run(5, conclusion="failure"))], 6),
             ("its path with a ref", [page(run(5, path=".github/workflows/ci.yml@refs/heads/main"))], 5),
@@ -119,20 +124,21 @@ class GateTest(unittest.TestCase):
             ("on the first of two pages", [page(run(6)), page(run(5, conclusion="failure"))], 6),
         ):
             with self.subTest(name):
-                done, calls = self.gate(json.dumps(pages))
+                run_id = 46147100000 + number
+                done, calls = self.gate(json.dumps(pages), expected_output=[f"ci_run_id={run_id}", f"deploy_sha={self.sha}"])
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn(self.sha, done.stdout)
-                self.assertIn(f"https://github.com/{REPO}/actions/runs/{46147100000 + number}", done.stdout)
+                self.assertIn(f"https://github.com/{REPO}/actions/runs/{run_id}", done.stdout)
                 self.assertEqual(calls, [self.query])
 
     def test_GH196_b_the_newest_eligible_run_not_green_refuses_naming_it(self):
-        for status, conclusion in (("completed", "failure"), ("completed", "cancelled"), ("completed", "timed_out"),
-                                   ("completed", None), ("queued", None), ("in_progress", None), ("waiting", None)):
+        for status, conclusion in (("completed", "cancelled"), ("completed", "timed_out"), ("completed", None),
+                                   ("queued", None), ("in_progress", None), ("waiting", None)):
             with self.subTest(status=status, conclusion=conclusion):
                 done, calls = self.gate(json.dumps([page(self.ci_run(5, status=status, conclusion=conclusion))]))
                 self.assert_refused(done, calls, self.sha, "46147100005", "attempt 1", status, conclusion or "none")
         observed = self.ci_run(574, id=46147167497, conclusion="failure")
-        done, calls = self.gate(json.dumps([page(observed)]))
+        done, calls = self.gate(json.dumps([page(observed)]), expected_output=[])
         self.assert_refused(done, calls, self.sha, "46147167497", "#574", "attempt 1", "push", "failure")
 
     def test_GH196_c_an_older_green_run_never_hides_a_newer_one(self):
@@ -196,25 +202,6 @@ class GateTest(unittest.TestCase):
             with self.subTest(name):
                 done, calls = self.gate(stdout, code, stderr)
                 self.assert_refused(done, calls, self.sha, *named)
-
-    def test_GH196_g_one_query_for_every_run_of_the_commit_and_never_aws(self):
-        for pages in ([page(self.ci_run(5))], [page(self.ci_run(5, conclusion="failure"))]):
-            done, calls = self.gate(json.dumps(pages))
-            self.assertEqual(calls, [self.query], "all pages, branch and commit filters, no status or conclusion filter")
-
-    def test_GH196_i_exports_ci_run_id_to_github_output_only_when_green(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            out_ok = Path(scratch, "github_output_ok")
-            out_ok.touch()
-            done, _ = self.gate(json.dumps([page(self.ci_run(6))]), GITHUB_OUTPUT=str(out_ok))
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(out_ok.read_text().splitlines(), ["ci_run_id=46147100006", f"deploy_sha={self.sha}"])
-
-            out_fail = Path(scratch, "github_output_fail")
-            out_fail.touch()
-            refused, _ = self.gate(json.dumps([page(self.ci_run(6, conclusion="failure"))]), GITHUB_OUTPUT=str(out_fail))
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertEqual(out_fail.read_text(), "", "refused gate must never emit ci_run_id")
 
 
 class LatestGreenAncestorTest(unittest.TestCase):

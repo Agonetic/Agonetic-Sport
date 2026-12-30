@@ -35,7 +35,8 @@ Parameters:
     Description: 'Neon API key that deletes auth users (SSM /vega/v2/neon-api-key); empty, DELETE /account answers 503 and erases nothing'
   NeonProjectId: {Type: String, Default: '', AllowedPattern: '([A-Za-z0-9_-]{1,64})?'}
   NeonBranchId: {Type: String, Default: '', AllowedPattern: '([A-Za-z0-9_-]{1,64})?'}
-  # Payments: all four or none (stripe.mjs, stripeFromEnv); empty, the payment routes answer 503.
+  # Payments: all four (stripe.mjs, stripeFromEnv); without the first two, the payment routes answer 503. The last two
+  # alone send the sign-in e-mails (auth-mails.mjs).
   StripeSecretKey:
     Type: String
     NoEcho: true
@@ -53,14 +54,14 @@ Parameters:
     NoEcho: true
     Default: ''
     AllowedPattern: '(re_[A-Za-z0-9_]+)?'
-    Description: 'Resend key that sends the subscription e-mails; SSM /vega/v2/resend-api-key'
+    Description: 'Resend key that sends the sign-in and subscription e-mails; SSM /vega/v2/resend-api-key'
   MailFrom:
     Type: String
     Default: ''
     AllowedPattern: '([^<>@]+ <[^<>@ ]+@[a-z0-9.-]+>)?'
     Description: 'Their sender, on a domain verified at Resend, e.g. Agonetic Sport <support@agonetic.com>; SSM /vega/v2/mail-from'
 Conditions:
-  # Payments are open: deploy.sh gives the four settings of Stripe and Resend together, or none.
+  # Payments are open: deploy.sh gives Stripe's two settings together, and never without Resend's.
   Payments: !Not [!Equals [!Ref StripeSecretKey, '']]
 Resources:
   FrontLogs:
@@ -235,7 +236,7 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!ImportValue vega-v2-alerts-topic]
       OKActions: [!ImportValue vega-v2-alerts-topic]
-  # The filters read the lines of the front (src/front.mjs, src/stripe.mjs) inside the runtime's JSON, where a quote is
+  # The filters read the lines of the front (src/front.mjs, src/stripe.mjs, src/auth-mails.mjs, src/mails.mjs) inside the runtime's JSON, where a quote is
   # written \". No default value: a figure is sent, and billed, only when a line is met.
   # What Stripe or the person tries again: an event refused, a 502 (Stripe or Neon did not do it), a payment page while the
   # base is down, settings that close the payments.
@@ -321,6 +322,54 @@ Resources:
       WarmUpConfiguration:
         WarmUpPeriodDurationInMinutes: 1680
         OnlyStartEvaluatingAfterWarmUpPeriodEnds: true
+      AlarmActions: [!ImportValue vega-v2-alerts-topic]
+      OKActions: [!ImportValue vega-v2-alerts-topic]
+  # A code or a reset link of Neon Auth that did not leave: Neon tells the person « sent » all the same, so nobody else says it.
+  CodesLostFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FrontLogs
+      FilterPattern: '%sign_in_mail\W+\w+\W+code\W+lost%'
+      MetricTransformations:
+        - {MetricNamespace: Vega/Account, MetricName: CodesLost, MetricValue: '1', Unit: Count}
+  # Six hours: an evening without e-mails is one alert, and the same limit reached the next evening is another.
+  CodesLostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: vega-v2-account-codes-lost
+      AlarmDescription: A sign-up code or a password e-mail did not leave, and the person was told it did. If Resend's 100 e-mails of the day are used up, nobody new can sign up before 00:00 UTC. Upgrade at https://resend.com/settings/billing, or see backend/account/DEPLOYMENT.md, section 8
+      Namespace: Vega/Account
+      MetricName: CodesLost
+      Statistic: Sum
+      Period: 21600
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!ImportValue vega-v2-alerts-topic]
+      OKActions: [!ImportValue vega-v2-alerts-topic]
+  MailsNearLimitFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref FrontLogs
+      FilterPattern: '%mail_quota%'
+      MetricTransformations:
+        - {MetricNamespace: Vega/Account, MetricName: MailsNearLimit, MetricValue: '1', Unit: Count}
+  MailsNearLimitAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: vega-v2-account-mail-limit
+      AlarmDescription: 80 of the 100 e-mails that Resend's free plan sends in a day are used. Past 100, new people get no sign-up code before 00:00 UTC. To lift the limit, upgrade at https://resend.com/settings/billing
+      Namespace: Vega/Account
+      MetricName: MailsNearLimit
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
       AlarmActions: [!ImportValue vega-v2-alerts-topic]
       OKActions: [!ImportValue vega-v2-alerts-topic]
 Outputs:

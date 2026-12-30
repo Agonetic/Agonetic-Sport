@@ -84,10 +84,6 @@ test("home: the Champions League's league phase joins the title race", { skip },
   );
   assert.deepEqual([cup.rows[0].form, cup.rows[0].cumulative], [["W", "W", "W"], [3, 6, 9]]);
   assert.deepEqual(cup.rows[1].cumulative, [0, 3, 4]);
-});
-
-test("home: the cup gives no rank, streak nor season progress", { skip }, async () => {
-  const d = (await get(home)).body.data;
   const ranks = new Map(d.ranks);
   // The seed's clubs keep their Ligue 1 ranks, though the cup's id sorts first.
   assert.deepEqual(

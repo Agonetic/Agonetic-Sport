@@ -48,6 +48,69 @@ def checks(**buckets):
     return {"out": json.dumps(rows), "code": 8 if "pending" in buckets.values() else 1 if "fail" in buckets.values() else 0}
 
 
+class FallbackTest(unittest.TestCase):
+    HEAD = "a" * 40
+
+    def snapshot(self, checks, statuses, *, final=None, total=None):
+        import importlib.util
+        from urllib.parse import parse_qs, urlparse
+
+        spec = importlib.util.spec_from_file_location("wait_ci", SCRIPT)
+        ci = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci)
+        self.calls = []
+        heads = iter((self.HEAD, final or self.HEAD))
+
+        def api(method, url, *_):
+            self.assertEqual(method, "api")
+            self.calls.append(url)
+            if "/pulls/" in url:
+                return next(heads), ""
+            self.assertIn(f"/commits/{self.HEAD}/", url)
+            page = int(parse_qs(urlparse(url).query).get("page", ["1"])[0])
+            self.assertLess(page, 5)
+            piece = slice(100 * (page - 1), 100 * page)
+            if "/check-runs" in url:
+                return json.dumps({"check_runs": checks[piece], "total_count": len(checks) if total is None else total}), ""
+            self.assertIn("/statuses", url)
+            if statuses is None:
+                return "", "status page unavailable"
+            return json.dumps(statuses[piece]), ""
+
+        with unittest.mock.patch.object(ci, "gh", api):
+            return ci.rest("12")[0]
+
+    def run_row(self, key, name, conclusion="success"):
+        return {"head_sha": self.HEAD, "name": name, "app": {"id": 5}, "id": key,
+                "status": "in_progress" if conclusion is None else "completed", "conclusion": conclusion}
+
+    def test_paginated_checks_and_statuses_choose_the_latest_attempt_per_context(self):
+        for state, expected in (("pending", "pending"), ("failure", "fail"), ("error", "fail"), ("success", "pass")):
+            with self.subTest(state=state):
+                checks = [self.run_row(i, f"build-{i}") for i in range(100)]
+                checks.extend([self.run_row(101, "build-1", "failure"), self.run_row(103, "build-1"), self.run_row(102, "build-1", None)])
+                statuses = [{"id": i, "context": f"external-{i}", "state": "success"} for i in range(100)]
+                statuses.extend([{"id": 105, "context": "Vercel", "state": state}, {"id": 100, "context": "Vercel", "state": "failure"}])
+                rows = self.snapshot(checks, statuses)
+                self.assertIn(("Vercel", expected, None), rows)
+                self.assertEqual([b for n, b, _ in rows if n == "build-1"], ["pass"])
+                self.assertEqual(len(rows), 201)
+                self.assertEqual(sum("page=2" in url for url in self.calls), 2)
+
+    def test_the_newest_check_can_still_be_pending_or_failed(self):
+        for end, expected in ((None, "pending"), ("failure", "fail")):
+            jobs = self.snapshot([self.run_row(9, "build", end), self.run_row(5, "build")], [])
+            self.assertEqual(jobs, [("build", expected, None)])
+
+    def test_obsolete_or_incomplete_evidence_has_no_verdict(self):
+        good = self.run_row(10, "build")
+        for checks, statuses, options in (([good], [], {"final": "b" * 40}), ([good], None, {}),
+                ([good], [], {"total": 101}), ([dict(good, head_sha="c" * 40)], [], {}),
+                ([good], [{"state": "unexpected", "context": "preview"}], {}), ([{}], [], {})):
+            with self.subTest(checks=checks, statuses=statuses, options=options):
+                self.assertIsNone(self.snapshot(checks, statuses, **options))
+
+
 class WaitCiTest(unittest.TestCase):
     def wait(self, *answers, args=("12",), limit="20"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,42 +127,35 @@ class WaitCiTest(unittest.TestCase):
             calls = [json.loads(line) for line in Path(tmp, "calls").read_text().splitlines()]
             return done.returncode, done.stdout + done.stderr, calls
 
-    def test_w1_a_network_error_is_not_a_verdict(self):
-        code, out, _ = self.wait(checks(a="pending"), NETWORK, {"out": "", "err": "unexpected EOF\n", "code": 1}, checks(a="pass"))
-        self.assertEqual(code, 0, out)
-
     def test_w10_without_graphql_the_verdict_comes_by_rest(self):
         refused = {"err": "HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API\n", "code": 1}
-        runs = lambda state, end: {"out": json.dumps({"check_runs": [{"name": "a", "status": state, "conclusion": end, "details_url": "https://github.com/o/r/actions/runs/7/job/100"}]})}
-        code, out, calls = self.wait(refused, {"out": "abc123\n"}, runs("in_progress", None), {"out": "abc123\n"}, runs("completed", "failure"))
+        runs = lambda state, end: {"out": json.dumps({"total_count": 1, "check_runs": [{"name": "a", "status": state, "conclusion": end, "details_url": "https://github.com/o/r/actions/runs/7/job/100"}]})}
+        head, statuses = {"out": FallbackTest.HEAD}, {"out": "[]"}
+        code, out, calls = self.wait(refused, head, runs("in_progress", None), statuses, head,
+                                     head, runs("completed", "failure"), statuses, head)
         self.assertEqual(code, 1, out)
         self.assertIn("FAILED: a (job 100)", out)
         self.assertEqual(sum("checks" in call for call in calls), 1, "GraphQL is asked once")
         with unittest.mock.patch.dict(os.environ, GH_GRAPHQL="refused"):
-            code, out, calls = self.wait(*[{"out": "abc123\n"}, runs("completed", "success")] * 2)
+            code, out, calls = self.wait(*[head, runs("completed", "success"), statuses, head] * 2)
         self.assertEqual(code, 0, out)
         self.assertEqual(sum("checks" in call for call in calls), 0, "never asked when the session knows")
 
     def test_w2_the_first_failed_job_ends_the_wait_with_its_log(self):
-        code, out, calls = self.wait(checks(a="pending", b="pending"), checks(a="pending", b="fail"), checks(a="pass", b="fail"))
+        code, out, calls = self.wait(checks(zones="pass"), checks(zones="pass", b="pending", a="pending"),
+                                     checks(zones="pass", b="fail", a="pending"), checks(zones="pass", b="fail", a="pass"))
         self.assertEqual(code, 1, out)
         self.assertIn("test_the_broken_one", out)
-        self.assertEqual(len([c for c in calls if "/logs" not in " ".join(c)]), 2, "it did not wait for a")
+        self.assertEqual(len([c for c in calls if "/logs" not in " ".join(c)]), 3, "it did not wait for a")
         self.assertTrue(any("actions/jobs/101/logs" in " ".join(c) for c in calls), calls)
-
-    def test_w3_passed_and_skipped_jobs_end_the_wait(self):
-        code, out, _ = self.wait(checks(a="pass", b="skipping"))
-        self.assertEqual(code, 0, out)
 
     def test_w4_no_check_yet_is_waited_for(self):
         none = {"err": "no checks reported on the 'x' branch\n", "code": 1}
-        code, out, calls = self.wait(none, {"out": "[]"}, checks(a="pending"), checks(a="pass"))
+        ready = checks(a="pass", b="skipping")
+        code, out, calls = self.wait(none, {"out": "[]"}, checks(a="pending"), NETWORK,
+                                     {"out": "", "err": "unexpected EOF\n", "code": 1}, ready, ready)
         self.assertEqual(code, 0, out)
-        self.assertGreaterEqual(len(calls), 4)
-
-    def test_w5_green_is_read_twice_in_a_row(self):
-        code, out, _ = self.wait(checks(zones="pass"), checks(zones="pass", suite="pending"), checks(zones="pass", suite="fail"))
-        self.assertEqual(code, 1, out)
+        self.assertEqual(len(calls), 7, "wait for the jobs and two green reads")
 
     def test_w9_no_answer_does_not_undo_a_green_read(self):
         code, out, calls = self.wait(checks(a="pass"), NETWORK, checks(a="pass"), NETWORK, NETWORK, limit="5")

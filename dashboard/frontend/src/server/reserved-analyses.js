@@ -26,6 +26,7 @@ const TEXT = {
   SESSION_REQUIRED: [401, "Connexion requise."],
   LEVEL_REQUIRED: [403, "Offre insuffisante."],
   BODY_TOO_LARGE: [413, "Corps trop volumineux."],
+  LIST_UNREACHABLE: [503, "Les données ne répondent pas."],
   ACCOUNT_UNREACHABLE: [503, "Le serveur des comptes ne répond pas."],
 };
 const HEADERS = {
@@ -162,8 +163,8 @@ const KINDS = {
   },
 };
 
-/** The visitor's level, asked of the account API with the session of this request: a number, or the refusal's code. */
-async function levelOf(request, account) {
+/** The visitor's level and pass, asked of the account API with the session of this request, or the refusal's code. */
+async function holderOf(request, account) {
   const url = new URL("/api/account/session", request.url);
   const response = await handleAccountRequest(
     new Request(url, {
@@ -178,8 +179,34 @@ async function levelOf(request, account) {
   );
   if (response.status === 401) return "SESSION_REQUIRED";
   if (!response.ok) return "ACCOUNT_UNREACHABLE";
-  const level = (await response.json())?.level;
-  return Number.isInteger(level) ? level : "ACCOUNT_UNREACHABLE";
+  const { level, pass } = (await response.json()) || {};
+  return Number.isInteger(level) ? { level, pass } : "ACCOUNT_UNREACHABLE";
+}
+
+/** What a request for a feature gets: `{ refusal }`, or `{ pass }`, the account's own for the reserved reads behind it. */
+async function admit(request, feature, { mode, account } = {}) {
+  if (mode !== "on") return {};
+  const { level: minimumLevel } = FEATURES[feature];
+  const holder = await holderOf(request, account);
+  if (typeof holder === "string")
+    return { refusal: refuse(holder, { minimumLevel }) };
+  if (holder.level < minimumLevel)
+    return { refusal: refuse("LEVEL_REQUIRED", { minimumLevel }) };
+  return { pass: holder.pass };
+}
+
+/**
+ * A list the site keeps for the plans that open `feature` (server/kept-list.js): `read(pass)` gives it, or null for a
+ * season or a role that has none.
+ */
+export async function handleReservedList(request, feature, read, options) {
+  const { refusal, pass } = await admit(request, feature, options);
+  if (refusal) return refusal;
+  const list = await read(pass).catch(() => undefined);
+  if (list === undefined) return refuse("LIST_UNREACHABLE");
+  return list
+    ? new Response(JSON.stringify(list), { headers: HEADERS })
+    : refuse("NOT_FOUND");
 }
 
 /** Cap both the upload (even with no Content-Length) and the decoder's output at the JSON limit. */
@@ -208,12 +235,8 @@ export async function handleReservedAnalysis(
   const gzip = kind === "similar-profiles" && /^application\/gzip$/i.test(type);
   if (!gzip && !JSON_TYPE.test(type)) return refuse("INVALID_REQUEST");
   const { feature, read, answer, maxBody = MAX_BODY } = KINDS[kind];
-  if (mode === "on") {
-    const { level: minimumLevel } = FEATURES[feature];
-    const level = await levelOf(request, account);
-    if (typeof level === "string") return refuse(level, { minimumLevel });
-    if (level < minimumLevel) return refuse("LEVEL_REQUIRED", { minimumLevel });
-  }
+  const { refusal } = await admit(request, feature, { mode, account });
+  if (refusal) return refusal;
   if (Number(request.headers.get("content-length")) > maxBody)
     return refuse("BODY_TOO_LARGE");
   let text;

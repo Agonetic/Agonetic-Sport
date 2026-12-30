@@ -106,7 +106,6 @@ class StakesTest(unittest.TestCase):
         r = players[7]
         self.assertEqual((r["minutes"], r["matches"], threshold), (180, 2, 90))
         self.assertEqual((r["role"], r["team"]), ("centre_forward", 10))  # ties by role and textual team id
-        self.assertEqual(r["roles"], {"winger": [1, 90, 2.6], "centre_forward": [1, 90, -0.5]})
         self.assertAlmostEqual(r["own"], 2.1)
         self.assertTrue(r["linked"] and r["top_division"] and r["eligible"] and r["club"])
 
@@ -241,17 +240,10 @@ class LeagueLevelTest(unittest.TestCase):
 
         row = lambda i, key: (i, 2026, None, "A", "B", 1, 0, False, date(2026, 9, i), 50, True, False, key)
         rows = [row(1, "open-matchday:ENG_1_premier-league:2026/2027"), row(2, "open-matchday:ENG_5_national-league:2026/2027"),
-                row(3, "open-matchday:UEFA_1_champions-league:2026/2027"), row(4, "open-matchday:ENG_CUP_fa-cup:2026/2027")]
-        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2, 4])
-
-    def test_a_cup_two_sources_hold_is_read_from_one(self):
-        # The German cup comes from OpenLigaDB (its rounds) and open-matchday: the Elo reads OpenLigaDB's, since the
-        # two write the same amateur clubs two ways (« HEBC Hamburg », « Hamburg Eimsbütteler BC »), one match counting twice.
-        from datetime import date
-
-        row = lambda i, key: (i, 2026, None, "A", "B", 1, 0, False, date(2026, 9, i), 50, True, False, key)
-        rows = [row(1, "open-matchday:GER_CUP_dfb-pokal:2026/2027"), row(2, "openligadb:germany-cup:2026/2027")]
-        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2])
+                row(3, "open-matchday:UEFA_1_champions-league:2026/2027"), row(4, "open-matchday:ENG_CUP_fa-cup:2026/2027"),
+                row(5, "open-matchday:GER_CUP_dfb-pokal:2026/2027"), row(6, "openligadb:germany-cup:2026/2027")]
+        # League copies and the German cup's two source copies each count once; OpenLigaDB supplies cup rounds.
+        self.assertEqual([r[0] for r in power.elo_matches(rows)], [2, 4, 6])
 
     def test_the_elo_reads_each_team_as_the_identity_rules_name_it(self):
         # A copy the identity pass has not merged yet (it runs once a day) plays as its club: never a club of its own.

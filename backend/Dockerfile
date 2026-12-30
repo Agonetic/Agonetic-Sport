@@ -37,7 +37,7 @@ COPY backend/sql sql
 # account is on (vega/migrate.py ACCOUNT_SQL, backend/account/DEPLOYMENT.md section 4).
 COPY backend/account/sql account/sql
 # PannaData's tables (backend/panna/sql), applied by the migrate task once SSM /vega/v2/panna-deploy is on
-# (vega/migrate.py PANNA_SQL). Nothing else of the loader: it runs outside AWS (backend/panna/README.md).
+# (vega/migrate.py PANNA_SQL). The loader itself left on 27 December 2026 (backend/panna/README.md).
 COPY backend/panna/sql panna/sql
 # The archive import: its builders, the honours collector and the edition script, with the
 # site's shared/archive.js.
@@ -55,7 +55,7 @@ COPY dashboard/frontend/src/data-url.js dashboard/frontend/src/model.js dashboar
 COPY dashboard/frontend/src/services/api-routes.js dashboard/frontend/src/services/
 # model.js folds a name's letters with this module.
 COPY dashboard/shared/fold-letters.js dashboard/shared/
-COPY dashboard/shared/player-aliases.js dashboard/shared/league-rules.json dashboard/shared/cup-logos.json dashboard/shared/
+COPY dashboard/shared/player-aliases.js dashboard/shared/league-rules.json dashboard/shared/cup-logos.json dashboard/shared/club-projections.json dashboard/shared/
 # The cup source projections (vega/sources/cups.py) read these services of the site.
 COPY dashboard/frontend/src/services/openfootball-france-cup.js dashboard/frontend/src/services/openfootball-cups.js \
      dashboard/frontend/src/services/openfootball-euro.js \

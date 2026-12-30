@@ -15,7 +15,7 @@ Contract and seam: [PREFERENCES_UTILISATEUR.md](PREFERENCES_UTILISATEUR.md). Acc
 | Switch | `src/services/account-switch.js` | `accountFeatures(env)`: `{ auth, sync }` from the environment; `accountsOn()`, `accountSyncOn()`: the same, frozen into the bundle at build time by `next.config.mjs`. |
 | Neon server | `src/server/neon-auth.js` | `createNeonAuth` once, or null when the switch is off. |
 | Auth route | `app/api/auth/[...path]/route.js` | Neon's handler (`auth.handler()`); 404 when off. |
-| Account route | `app/api/account/[[...path]]/route.js`, `src/server/account-proxy.js` | Same-origin relay of the five account routes, the Neon JWT added server-side. |
+| Account route | `app/api/account/[[...path]]/route.js`, `src/server/account-proxy.js` | Same-origin relay of the account routes (section 2), the Neon JWT added server-side. |
 | Merge | `src/services/account-merge.js` | First sign-in merge, three-way merge after a 409. |
 | Adapter | `src/services/account-sync.js` | `{ load, save, report }` for `setPreferencesSync`, the client of `/api/account`, the first-merge marker. |
 | State | `src/services/account-state.js`, `src/hooks/useAccount.js` | The signed-in state, read anywhere (no provider needed), and the sync status. |
@@ -38,8 +38,9 @@ two booleans at build time.
 
 ## 2. The account route (`tests/account-proxy.test.mjs`)
 
-Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PUT /api/account/preferences`, `GET /api/account/export`,
-`DELETE /api/account` → the same path without `/api` on `ACCOUNT_API_ORIGIN`, header `X-Vega-Session: <Neon JWT>`.
+Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `POST /api/account/match`, `GET|POST /api/account/billing`,
+`POST /api/account/checkout`, `POST /api/account/portal`, `POST /api/account/withdrawal`, `GET|PUT /api/account/preferences`,
+`GET /api/account/export`, `DELETE /api/account` → the same path without `/api` on `ACCOUNT_API_ORIGIN`, header `X-Vega-Session: <Neon JWT>`.
 
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
@@ -50,7 +51,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PU
 | P5 | No Neon session, or an expired one. | `401 SESSION_REQUIRED` in the API's envelope; nothing forwarded. Neon out of reach: `503 AUTH_UNAVAILABLE`, `retry: true`. |
 | P6 | The JWT reaches the browser, a log or a URL. | It is fetched server-side (`auth.token()`), put in `X-Vega-Session` only, never in an answer, a header back, a log line or an error. The browser's `Cookie`, `Origin` and other headers are not forwarded upstream. |
 | P7 | A personal answer is cached (Vercel, a browser). | Every answer of the route, errors included, says `Cache-Control: no-store`; `dynamic = "force-dynamic"`. |
-| P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most, or on a non-JSON answer; no upstream text is shown. |
+| P8 | The account API is down, slow or answers something else than JSON. | `502 ACCOUNT_UNREACHABLE` (`retry: true`) after 8 s at most (25 s for what asks Stripe, P8b), or on a non-JSON answer; no upstream text is shown. |
 | P9 | The status or body of the API is altered (a 409's `revision`, a 503's code). | Status and JSON body passed through as they are, `If-Match` forwarded when it is a revision, `Content-Disposition` kept for the export. |
 | P10 | A huge body. | Over 4 MiB: `413 BODY_TOO_LARGE`, nothing forwarded (the API's own bound). |
 
@@ -62,7 +63,7 @@ Forwarding: `POST /api/account/session`, `POST /api/account/onboarding`, `GET|PU
 | --- | --- | --- |
 | M1 | The browser's choices are lost when the account already has some, or the account's are overwritten. | Per key: the account's value at its « not chosen » value takes the browser's; any other value of the account wins (`focus`, `theme`, `leagues`, `country`, `homePriority`, `defaultSeason`, `competition`, `comparison`, `researchSettings`). |
 | M2 | Onboarding is asked again. | `onboarded` is true if either is. |
-| M3 | Favourites added before signing in are lost, or duplicated. | `lists` united by id, the account's first; inside a list of the same id, entries united by kind + id, the account's first (its version of a shared entry kept). An untouched default list (« Ma sélection », empty) of either side is not a choice: it does not add a list. Bounds kept: 50 lists, 5000 entries. |
+| M3 | Favourites added before signing in are lost, or duplicated. | `lists` united by id, the account's first; inside a list of the same id, entries united by kind + id, the account's first (its version of a shared entry kept). An untouched default list (« Ma sélection », empty) of either side is not a choice: it does not add a list. Bounds kept: 100 lists, 5000 entries. |
 | M4 | Saved searches and indices are lost or doubled. | `views` and `templates` united by id, the account's first, 50 each at most. |
 | M5 | `activeList` names a list that no longer exists. | The account's when its lists are not the untouched default, else the browser's; always one of the merged lists. |
 | M6 | The merge yields something the site's contract would change or refuse. | The result is checked with `validateContract`; if it throws or alters the result, the account's contract is kept unchanged and the problem goes to `report`. |
@@ -125,7 +126,7 @@ API sees the same `PUT` as before. Failure modes C1 to C8:
 | O5 | Sign-in errors are cryptic. | Plain French: wrong address or password, account already exists, password too short (8), invalid address, too many attempts, service unreachable. Never the address in a URL or a log. |
 | O6 | The header jumps when the state arrives. | The entry has a fixed size from the first paint (an empty slot of the same size while unknown). |
 | O7 | Google sign-in breaks. | `signIn.social({ provider: "google", callbackURL, errorCallbackURL })` with same-origin URLs; an error is shown in plain words (the return: section 9). Against the local stand-in Google is not configured: only the error path is exercised here. |
-| O8 | Export or deletion fails silently. | « Exporter mes données » downloads `agonetic-account-export.json` from `GET /account/export`. « Supprimer mon compte » asks to type « SUPPRIMER »; `503 DELETION_UNAVAILABLE` and `409 SUBSCRIPTION_ACTIVE` are told in plain words, nothing is signed out; after the second the level is read again, so the page shows where to cancel a subscription it did not know; an end nobody knows (no answer, `STORE_UNAVAILABLE`, `INTERNAL`) is never told as « rien n'a été effacé ». Success signs out and empties the stores. |
+| O8 | Export or deletion fails silently. | « Exporter mes données » downloads `agonetic-account-export.json` from `GET /account/export`. « Supprimer mon compte » asks to type « SUPPRIMER »; `503 DELETION_UNAVAILABLE` and `409 SUBSCRIPTION_ACTIVE` are told in plain words, nothing is signed out; after the second the level is read again, so the page shows where to cancel a subscription it did not know; an end nobody knows (no answer, `STORE_UNAVAILABLE`, `INTERNAL`) is never told as « rien n'a été effacé ». Success signs out, empties the stores and goes to the home page. |
 | O9 | An address, a token or an account id ends in analytics, logs, URLs or error reports. | None in a URL (`/compte` takes no parameter, `?next=` only a path), no `console` line carries them, the adapter's errors carry the API's code and message only. Vercel Analytics sees URLs only. |
 | O10 | The CSP blocks the flow. | Everything is same-origin (`/api/auth`, `/api/account`); Google's sign-in is a top-level navigation, which `connect-src` does not govern. No CSP change. |
 | O11 | The site is open in two tabs: signing out in one empties the stores they share, and the other, still signed in, saves them empty over the account (when Neon is slow to end the session, or does not). | The hint that this browser holds a session is removed before the stores are emptied. The other tabs hear it, or read it before their next load or save, their own « Se déconnecter » and the end of the welcome included: signed out there too, nothing written (`tests/account-tabs.test.mjs`). |
@@ -144,7 +145,7 @@ site's header; its panel is the scene of section 13 since 24 December 2026. `/co
 | S6 | Changing between « Se connecter » and « Créer un compte » loses the address typed, or keeps a stale error. | The address stays, the password and the error are cleared, the browser's password manager gets `current-password` / `new-password`. |
 | S7 | The password cannot be checked before sending. | An eye button shows or hides it (`aria-pressed`), without changing the value. |
 | S9 | The screen without the site's header leaves no way back. | The wordmark links to `/`, and « Fermer » goes back to `?next=` (same rule as O4). |
-| S10 | The header entry changes width between its states. | 124 px in every state from 1024 px up, the icon size below, as before (O6). |
+| S10 | The header entry changes width between its states. | Since 1 December 2026 its width follows its label, in each language, from 1024 px up; below, a round of one size in every state. |
 
 ## 8. Forgotten password and address confirmation (`tests/account-code.test.mjs`, E2E phase `verify`)
 
@@ -152,6 +153,10 @@ Both use a six-digit code sent by Neon Auth's Email OTP plugin,
 as steps of `/connexion`: « Confirmer l'adresse », « Mot de passe oublié », « Nouveau mot de passe ». Neon's
 settings these steps are written for: verification required, by code, a code sent at sign-up, none at sign-in
 (the site asks for it), auto sign-in after verification. The site also works with verification off, as before.
+
+Since 28 December 2026 Neon makes the codes and our account API sends them, from our own sender and in the site's language
+(`backend/account/DEPLOYMENT.md`, section 8). `src/server/auth-language.js` adds the language to the browser's name that
+`/api/auth` forwards, for the requests that send an e-mail (`tests/auth-language.test.mjs`).
 
 | # | What can go wrong | Expected outcome |
 | --- | --- | --- |
@@ -167,12 +172,12 @@ settings these steps are written for: verification required, by code, a code sen
 | R10 | After the reset the new password must be typed again. | A successful `emailOtp.resetPassword` is followed by `signIn.email` with the address and the new password, then `?next=`. If that sign-in fails: « Connexion », the address filled, « Mot de passe modifié. Connectez-vous. » |
 | R11 | A step loses the address, or keeps a password longer than needed. | « Retour » gives « Connexion » with the address kept. The password survives only from sign-up or sign-in to the confirmation that follows (R6); codes and passwords are cleared on every other change of step and after success. |
 | R12 | A phone reloads the page on the way back from the e-mail, and the code has nowhere to go. | A step that waits for a code is kept in the tab (`vega.signin-step`: the step and the address, never a password nor a code) and opens again at the same address. Leaving the page, « Retour » or an accepted code forgets it. The other steps live in memory; only `?mode=creer` and `?mode=oubli` open one. |
-| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field; errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
+| R13 | A step has no title, no focus, or says nothing to a screen reader. | Each step has its `h1` and focuses its first empty field (« Créer un compte » on a phone, its title: the clubs come first, and a field opened the keyboard over the form); errors are `role="alert"`, « Code envoyé » is `role="status"`. Google's button and « ou » show only on « Connexion » and « Créer un compte ». |
 
 ### Password changes from Security
 
 The settings flow uses a [Neon Auth reset link](https://neon.com/docs/auth/guides/password-reset).
-Neon sends the e-mail and returns the browser to `/api/recuperation`. That handler redirects to
+The account API sends the e-mail, and Neon's link returns the browser to `/api/recuperation`. That handler redirects to
 `/connexion?mode=reinitialisation` and passes the token in the URL fragment. The recovery component removes
 the fragment immediately and keeps the token in memory. It accepts a new password with or without a signed-in
 session and calls `resetPassword` once per submission. Missing, invalid and used links lead back to Security
@@ -209,7 +214,8 @@ narrow column read down the page. « Mon compte. » in the logo's letters, the a
 then Favoris (clubs, players, nations, and the competitions the home page follows, with « Modifier » opening the home
 page's picker: they are no longer a setting of their own), Paramètres (`#parametres`: theme, « Français » as a quiet
 row, the home country with « Automatique ») and Sécurité (`#securite`). No tab, no frame, no count. The default season
-and the home priority stay in the contract and are synced, but have no control: no page reads them yet. The signed-in
+and the home priority stay in the contract and are synced, but have no control: the home page applies the home
+priority, no page opens on the default season yet. The signed-in
 header entry opens a menu: who is signed in, « Mon compte » (`/compte`), « Paramètres » (`/compte#parametres`),
 « Se déconnecter ». The pure rules are in `src/services/account-page.js`.
 
@@ -219,7 +225,7 @@ header entry opens a menu: who is signed in, « Mon compte » (`/compte`), « Pa
 | C2 | A Google-only account is offered a password reset. | Only show the e-mail action if Better Auth's `listAccounts()` returns a `credential` provider. Hide the action while loading and after a lookup failure. |
 | C2-link | Account settings collect passwords, confirm an unsuccessful send or resend immediately. | « Recevoir un lien par e-mail » calls Managed Better Auth's `requestPasswordReset` with the signed-in address. Allow an immediate retry after failure. After success, show the destination and pause resends for 30 seconds. |
 | C3 | The page talks about the sync when it works, or says nothing when it does not. | `localizeSyncNote(sync, syncOn, t)`: `null` for `idle`, `syncing`, `synced` and any unknown state; « Synchronisation en échec » (detail: the reason, then « Nouvel essai au prochain changement. »), « Synchronisation arrêtée » (detail: the reason) or « Synchronisation indisponible » otherwise, and always « indisponible » when the switch has no sync (W2). The block `.account-syncblock` is always there with `data-state`, empty when all is well. |
-| C6 | The menu cannot be opened or closed without a mouse, or traps the person. | The entry is a `button` with `aria-label="Mon compte"`, `aria-expanded`, `aria-controls` while open. A mouse opens it on hover and closes it 180 ms after leaving; a click on a hovered entry keeps it open; a tap toggles it. Keyboard focus (`:focus-visible`) opens it and Tab goes into its links; Escape closes it and puts the focus back on the button without opening it again; a pointer down outside and a change of page close it. Signed out, the entry stays the link « Se connecter » (no menu, no `aria-expanded`). Its width does not change (S10). |
+| C6 | The menu cannot be opened or closed without a mouse, or traps the person. | The entry is a `button` with `aria-label="Mon compte"`, `aria-expanded`, `aria-controls` while open. A mouse opens it on hover and closes it 180 ms after leaving; a click on a hovered entry keeps it open; a tap toggles it. Keyboard focus (`:focus-visible`) opens it and Tab goes into its links; Escape closes it and puts the focus back on the button without opening it again; a pointer down outside and a change of page close it. Signed out, the entry stays the link « Se connecter » (no menu, no `aria-expanded`). Its width follows its label (S10). |
 | C7 | « Se déconnecter » from the page or the menu loses the last changes. | Both go through the same `signOut` (O1 to O3): a failed last save is told (« Vos derniers changements n’ont pas pu être enregistrés sur le compte. ») with « Annuler » and « Se déconnecter quand même ». From `/compte` the person then lands on `/`. |
 | C8 | Deletion becomes one click, or export stops working. | Unchanged contracts: « Supprimer mon compte » asks to type « SUPPRIMER » before « Supprimer définitivement » is enabled, and its refusals read as O8; « Exporter mes données » downloads `agonetic-account-export.json`. Both only with the account API (W2). |
 
@@ -285,6 +291,8 @@ club and what its season looks like. The matches are facts of the past, kept in 
 | V5 | A club outside the projected leagues breaks the panel. | Its name and crest, and its next matches when there are any. |
 | V6 | The suggested clubs do not load. | The search and the form still work. |
 | V7 | What is typed, filled in by the browser or refused puts lines or coloured blocks around the fields. | A field is one plain fill: lighter while typed in, red when refused, the same under the browser's own filling. Its name moves up once it holds something. No border, no ring; an outline shows only in the high-contrast modes. |
+| V8 | The match played above the form moves on a phone (hugo on his iPhone, 28 December 2026: « remove the animations its not good »). | Under 820 px no match is played nor read: the logo, then the form. « Créer un compte » keeps its clubs, without the fade. A phone held sideways has the computer's two columns and the finished match, still. |
+| V9 | What stands above the form on a phone looks cut (hugo on his iPhone, 29 December 2026: « ugly »): an empty framed panel under the status bar, a cross that turned blue. | Under 820 px the logo, the cross and the clubs stand on the page itself, with no frame and no large crest behind the chosen club. A tap never colours a link (`a:hover` only with a real pointer). |
 
 To look at these screens without any account server: `node tests/e2e/support/account-preview.mjs <site> <port>` serves
 the site with a made-up person signed in.
@@ -315,6 +323,8 @@ data (`backend/account/src/access-rules.mjs`). `VEGA_PAYWALL` says what the site
 | P10 | A paid block that fails, or has nothing, leaves a hole: the subscriber thinks the plan is not open. | `Missing` (`UI.jsx`): nothing while it loads, « Chargement impossible » with « Réessayer » when the read failed, « Aucune donnée disponible. » when there is none (404). |
 | P11 | A lock sells a block the player cannot have (too few minutes). | `none` on `PlanGate`: the block says there is none, no price. |
 | P12 | The accounts are out of reach when the CSV is asked. | The button says so and reads the plan again on the next click; a refusal (401, 403) reads it again too. |
+| P14 | The lock of the pass maps or of the ball sells a view the player or the match does not have. | The public `/territory` of the match (for a player, of some of his matches) says whether the actions exist; when they do not, the block says there is none, no price. Actions that do not fit the match's shots are not drawn. Tests: `tests/player-passes.test.mjs`, `tests/ball-track.test.mjs`. |
+| P15 | A player's passes are read without Pro, through another address or a page of the site. | `/api/players/{id}/passes` is refused at the edge below level 3 (`edge-gate.test.mjs`); a visitor's or a Plus page never asks for it. |
 | O1, O3 | The table under the plans promises a feature that does not exist, or a language lacks one. | The ticks are read from the grid, the rows name every feature of it and nothing else in each language, and each feature is locked somewhere on the site. |
 | O5 | A row cannot be found on the site, or free and paid rows are mixed up. | A row that stands for one block bears that block's own title in the 8 languages; on each page the rows go from Free to Pro. |
 | O6 | A lock names a block without saying what it holds, or in other words than `/offres`. | Each lock carries the sentence of its row (`says`, `lock.*` of the tools packs), checked in the 8 languages; a visitor also reads the free days before the price. |
@@ -398,12 +408,62 @@ The statement is the form: one sentence (`letter` in `i18n/subscription-server.j
 The e-mails of the site (withdrawal) use the variables of the feedback form (`RESEND_API_KEY`, `FEEDBACK_TO_EMAILS`,
 `FEEDBACK_FROM_EMAIL`); those of a subscription are sent by the account API.
 
+## 16. The plans of 29 December 2026: what is free, and the rest (`tests/public-half.test.mjs`, `tests/list-limits.test.mjs`, `tests/plan-count.test.mjs`, `backend/api/test/depth.test.mjs`)
+
+Before, a visitor opened 56 of the 60 tabs and a free account nothing more. The owner chose the split of xG Stat on 29 December 2026: the season's
+figures are free, digging is paid.
+
+| Plan | Opens |
+| --- | --- |
+| Visitor | Scores, tables, archives, rankings. A match: summary, line-ups, shot map, chances of winning. A player or a club: the season's main figures, percentiles. The likeliest final place. One example of each tool that finds players. |
+| Free account | Favourites, 3 lists of 10 players, « Suivi », one match's whole analysis a week. |
+| Plus | Every analysis of a match, every figure, periods and levels, « Stats avancées », « Scouting », physical, similar players; a club's style and trends; exact scores, the chance of each final place; 100 lists of 30. |
+| Pro | « Pépites », « Où peut-il jouer ? », a replacement, « S'il signe là », « Recruter », match plan, simulations, passes on the pitch, exports. |
+
+**One read, two halves.** `/api/read/players`, `/api/read/player`, `/api/read/club`, `/api/forecasts/match`, `/api/forecasts/season` and
+`/api/matches/{id}/preview` answer everyone with the public half. `depth=full` adds the rest, and the gate refuses the parameter below Plus. The
+figures everyone reads are one list, `dashboard/shared/core-stats.js`. The API says that it knows the parameter (`capabilities.depth` of its
+manifest): until it is deployed, the site takes the reserved parts out of the answer itself (`services/public-half.js`). So the site goes online
+first, then the API; until the API does, those parts are hidden, not refused.
+
+| # | What can go wrong | Expected outcome |
+| --- | --- | --- |
+| D1, D5 | A figure added to the records leaks to everyone. | It is reserved until `core-stats.js` names it. |
+| D2, D4 | The public half says something else than the whole. | It is the whole less the reserved figures, for a page, a profile and each match of a season. |
+| D3 | The reserved figures are guessed by filters or by the order of a list. | A period, a context, a condition or an order on one of them asks for the depth. |
+| D6 | The two halves share a cache entry. | Two addresses, two ETags. |
+| D7 | The styles of a coming match are in the public answer. | Without the depth it has neither the zones, the styles nor the similar sides. |
+| F1 | The exact score is worked out from the public forecast. | It has the three chances alone: no expected goals, no grid. |
+| F2, F6 | A projection's public half differs from one API to the other, or replaces the whole one in memory. | The points and the likeliest place, from either; two reads, kept apart. |
+| F3, F4 | A table empties without the chances. | A cup is sorted by strength, the nations by group and points; the league keeps its column, with the likeliest place. |
+| F5 | A main figure of a player is locked, or a reserved one stays. | The list of `core-stats.js`, no other. |
+| F7 | A list already over the limit is cut. | It stays whole and can be shortened; only an addition is refused, with the plan that takes it. Clubs, nations and fantasy squads do not count. |
+| P16 | The match of the week opens more than its analyses. | The features marked `weekly` in the grid, on that match, for a free account; the exact score stays with Plus. |
+| P17 | The pass of a free account reads another match. | Its `mat` claim names one: what is under `/api/matches/{id}/`, below Pro, at the edge as on the site. |
+| P18 | A public read asks for a pass, and splits the cache. | Only the read with `depth` is reserved. |
+| P19 | A page hides that some of it is paid, or tells a subscriber again. | One line under the tabs counts those that are free and those of each plan; nothing once all is open. |
+| P20 | A lock shows before its sentences have come. | One « Se connecter », and no lone separator in the count: a missing sentence keeps its line, empty. |
+| R11, R12 | A list the site keeps (« Pépites », « Styles de jeu ») goes to a lower plan. | 401 or 403 and no row; read with the pass of who asks. Missing: 404. Out of reach: 503. |
+
+**The match of the week.** `POST /account/match` writes the choice (`account.weekly_matches`, one row an account) and gives a pass that names it.
+It holds seven days from the choice, and cannot be changed before (W1 to W8, `backend/account/FAILURE_MODES.md`, section 17).
+
+**What stays on screen only.** These are worked out by the browser from public facts, or are in a read that is everyone's: a lock hides them, no
+server refuses them.
+
+- « Tournants », « Banc de touche », « Chances », zones and « Modèles » of a match, and the bench of a coming one: shots, line-ups and events are public.
+- « Où peut-il jouer ? » (Pro) for a Plus account, which already reads the figures it is made of.
+- A club's figures over the season, which its public matches add up to; the opponent's card of « Style collectif ».
+- The limits of the lists: a list is what a person wrote, not our data.
+- The reserved figures of a season, for who adds up a player's matches one by one: a match's own page keeps every figure of that match.
+
 ## Not covered here
 
 - A real Neon token, Neon's cookies and Google: the container cannot reach Neon. The E2E runs against a local
   Better Auth server (Neon Auth is managed Better Auth) with the JWT plugin and the account API's real front and
   store on the local PostgreSQL. To be checked on a Vercel preview: sign-up, sign-in, Google, `iss` / `aud` of
   Neon's JWT against the account front's verifier.
-- Neon's real e-mails (the shared sender, their wording, their delay): the E2E reads the codes from the stand-in's
-  outbox (the same Better Auth Email OTP plugin). To be checked by a person on the public site.
+- The real e-mails (Neon's call, Resend, their delay): the E2E reads the codes from the stand-in's outbox (the same
+  Better Auth Email OTP plugin), and the account API's tests sign Neon's call themselves. To be checked by a person on
+  the public site.
 - A session ended in another tab: this tab keeps its stores until its next save answers 401.

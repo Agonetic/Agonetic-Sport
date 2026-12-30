@@ -51,6 +51,22 @@ class MirrorTest(unittest.TestCase):
         cls.db.execute("DROP SCHEMA IF EXISTS api,ops,agg,core CASCADE")
         cls.db.close()
 
+    def test_persistent_mirror_failures_saturate_before_interval_or_power_overflows(self):
+        x = self.db.execute
+        for i, attempts in enumerate((1, 9, 10, 32, 90, 1024, 31999, 32000), 50):
+            with self.subTest(attempts=attempts), self.db.transaction(force_rollback=True):
+                x("INSERT INTO core.assets(id,kind,source_url) VALUES (%s,'crest','https://cdn.pitchapi.dev/teams/50.png')", (i,))
+                x("""INSERT INTO ops.asset_mirror(asset_id,attempts,next_attempt_at,error_code,updated_at)
+                     VALUES (%s,%s,%s,'HTTP_404',now())""", (i, attempts, NOW))
+                def offline(url):
+                    raise MediaError("HTTP_503")
+                self.assertEqual(mirror(self.db, offline, None, NOW), {"HTTP_503": 1})
+                self.assertEqual(x("SELECT attempts,next_attempt_at,error_code FROM ops.asset_mirror WHERE asset_id=%s",
+                                   (i,)).fetchone(),
+                                 (min(32000, attempts+1), NOW + timedelta(hours=2 ** attempts if attempts < 10 else 720),
+                                  "HTTP_503"))
+                self.assertEqual(mirror(self.db, offline, None, NOW), {})
+
     def test_copies_and_retries(self):
         x = self.db.execute
         x("""INSERT INTO core.assets(id, kind, source_url) VALUES

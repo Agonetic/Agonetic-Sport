@@ -372,6 +372,7 @@ export default {
   "calendar.canceled": "Cancelado",
   "calendar.abandoned": "Interrompido",
   "calendar.suspended": "Suspenso",
+  "calendar.withoutResult": "Sem resultado",
   "calendar.awarded": "Atribuído",
   "calendar.tbd": "A confirmar",
   "calendar.timeTbd": "Horário a confirmar",
@@ -882,8 +883,7 @@ export default {
     "{score} / 100 · {rank} de {of} · Elo {elo} ({change})",
   "report.outsideTop200": "Fora do top 200",
   "report.recordCol": "Campanha",
-  "report.clubRecordLine":
-    "{matches} jogos · {wins} V, {draws} E, {losses} D · {points} pts",
+  "report.clubRecordLine": "{matches} jogos · {wins} V, {draws} E, {losses} D",
   "report.clubGoalsLine": "{forGoals} pró, {againstGoals} contra",
   "report.clubXgLine": "{xgFor} pró, {xgAgainst} contra",
   "report.resultCol": "Resultado",
@@ -894,9 +894,6 @@ export default {
   "report.endOfSeasonProjection": "Projeção de fim de temporada",
   "report.projectionNote":
     "Após {played} jogos: {points} pontos, {position}. Pontos projetados: {projected}.",
-  "report.placeOddsCaption": "Chances por colocação",
-  "report.placeCol": "Colocação",
-  "report.chanceCol": "Chance",
   "report.nextMatches": "Próximos jogos",
   "report.theMatch": "O jogo",
   "report.roundWord": "rodada {round}",
@@ -955,6 +952,10 @@ export default {
   "account.cancel": "Cancelar",
   "account.signOutAnyway": "Sair mesmo assim",
   "research.defaultList": "Minha seleção",
+  "research.listFull":
+    "Favorito não adicionado. Esta lista está cheia. Escolha outra lista ou remova um favorito.",
+  "research.listsFull":
+    "Você atingiu o limite de listas. Use uma lista existente ou exclua uma.",
   "research.storageUnavailable":
     "O armazenamento local está indisponível. Suas buscas continuam funcionando nesta aba.",
   "research.compareMax4":
@@ -1041,4 +1042,9 @@ export default {
   "broadcast.note.singleMatch": "Jogo completo",
   "broadcast.note.konferenz": "Multiplex",
   "broadcast.otherCountries": "Disponível em outros países",
+  "research.plan.account":
+    "Uma conta gratuita guarda os seus favoritos e listas.",
+  "research.plan.lists": "O seu plano guarda {lists} listas.",
+  "research.plan.players": "O seu plano guarda {players} jogadores por lista.",
+  "account.signUp": "Criar uma conta",
 };

@@ -845,7 +845,7 @@ def _best_thumbnail(video_id, thumbnails):
     return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
 
-def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50, worth=None):
+def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50, worth=None, verify=()):
     """Fetch recent channel uploads using 1-unit playlistItems.list + 1-unit batched videos.list, the second only if the
     videos as listed, without their length, are `worth` it."""
     if not CHANNEL_ID_RE.fullmatch(channel_id or ""):
@@ -854,7 +854,9 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50,
     list_url = f"{YOUTUBE_API_BASE}/playlistItems?{urlencode({'part': 'snippet,contentDetails', 'playlistId': uploads_playlist, 'maxResults': min(50, max_results), 'key': api_key})}"
     listing = get(list_url)
     items = listing.get("items") if isinstance(listing, dict) else None
-    if not items:
+    if not isinstance(items, list):
+        if verify:
+            raise SourceError("INVALID_LIST")
         return []
 
     recent_ids, listed = [], []
@@ -884,7 +886,11 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50,
                 )
             )
 
-    if not recent_ids or (worth is not None and not worth(listed)):
+    # A playlist may be empty or a previous upload may have fallen off the
+    # page. Ask for the provisional IDs explicitly before treating them as gone.
+    if verify:
+        recent_ids = list(dict.fromkeys((*verify, *recent_ids)))
+    elif not recent_ids or (worth is not None and not worth(listed)):
         return []
 
     videos = []
@@ -892,7 +898,11 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50,
         batch = recent_ids[i:i + 50]
         detail_url = f"{YOUTUBE_API_BASE}/videos?{urlencode({'part': 'snippet,contentDetails,status', 'id': ','.join(batch), 'key': api_key})}"
         detail_body = get(detail_url)
-        for item in (detail_body.get("items") if isinstance(detail_body, dict) else None) or []:
+        details = detail_body.get("items") if isinstance(detail_body, dict) else None
+        if verify and (not isinstance(details, list) or any(
+                not isinstance(item, dict) or item.get("id") not in batch for item in details)):
+            raise SourceError("INVALID_DETAILS")
+        for item in details or []:
             vid = item.get("id")
             snippet = item.get("snippet") or {}
             content = item.get("contentDetails") or {}
@@ -904,6 +914,8 @@ def fetch_channel_videos_api(get, channel_id, api_key, *, since, max_results=50,
             if snippet.get("liveBroadcastContent") in ("live", "upcoming"):
                 continue
             pub = _parse_iso_datetime(snippet.get("publishedAt"))
+            if vid in verify and (pub is None or not snippet.get("title")):
+                raise SourceError("INVALID_DETAILS")
             if pub is None or pub < since:
                 continue
             restriction = content.get("regionRestriction") or {}
@@ -1143,9 +1155,11 @@ def held_channels(conn):
     return {key: (channel_id, checked_at) for key, channel_id, checked_at in rows}
 
 
-def load_recent_fixtures(conn, now, whole_at=None):
-    """Load recent finished matches in covered competitions, their team aliases, and existing highlights: with `whole_at`,
-    those found by then only."""
+def load_recent_fixtures(conn, now, whole_at=None, *, pending=None):
+    """Load finished matches, team aliases and coverage. A quick look leaves
+    the channel's check time alone. Its newer rows await the next successful
+    whole check, even after losing the in-memory pass time on restart.
+    """
     since = now - LOOKBACK
     cutoff = now - MIN_PUBLISH_AFTER_KICKOFF
     rows = conn.execute(
@@ -1177,11 +1191,16 @@ def load_recent_fixtures(conn, now, whole_at=None):
         extra_names.setdefault(tid, []).append(name)
 
     existing: dict[int, set[str]] = {}
-    for mid, ckey, src in conn.execute(
-        """SELECT match_id, channel_key, source FROM core.match_highlights
-           WHERE match_id = ANY(%s) AND (%s::timestamptz IS NULL OR fetched_at <= %s)""",
-        (match_ids, whole_at, whole_at),
+    for mid, ckey, src, vid, fetched, checked in conn.execute(
+        """SELECT h.match_id, h.channel_key, h.source, h.video_id, h.fetched_at, c.last_checked_at
+           FROM core.match_highlights h JOIN core.highlight_channels c USING (channel_key)
+           WHERE h.match_id = ANY(%s)""", (match_ids,),
     ).fetchall():
+        if pending is not None and src == "youtube_api" and (checked is None or fetched > checked):
+            pending.setdefault(ckey, {})[mid] = (vid, fetched)
+            continue
+        if whole_at is not None and fetched > whole_at:
+            continue
         # Store channel keys that already hold a highlight (allow API mode to upgrade RSS rows).
         existing.setdefault(mid, set()).add(f"{ckey}:{src}")
 
@@ -1233,6 +1252,10 @@ def _needs_channel(channel: HighlightChannel, fixtures, existing, api_enabled):
     return want
 
 
+class _LookSpent(Exception):
+    """The last saved request was used before this retry or detail lookup."""
+
+
 def refresh(
     conn,
     get,
@@ -1266,7 +1289,8 @@ def refresh(
         china_api_key = (os.environ.get("V2_CHINA_HIGHLIGHTS_API_KEY") or "").strip() or None
 
     channel_state = sync_catalog(conn, instant) if looked is None else held_channels(conn)
-    fixtures, existing = load_recent_fixtures(conn, instant, whole_at)
+    pending = {}
+    fixtures, existing = load_recent_fixtures(conn, instant, whole_at, pending=pending if looked is None else None)
     if not fixtures:
         return {"channels": 0, "fetched": 0, "written": 0, "errors": 0, "incomplete": False, "asked": 0, "saved": 0}
 
@@ -1291,12 +1315,24 @@ def refresh(
     incomplete = False
     asked = saved = 0
 
-    def ask(*args, **kwargs):
+    def reserve():
         nonlocal asked
-        asked += 2  # one that fails has been made twice (json_getter)
-        body = get(*args, **kwargs)
-        asked -= 1
-        return body
+        if looked is not None and asked >= room:
+            raise _LookSpent()
+        asked += 1
+
+    def ask(url):
+        if getattr(get, "counts_attempts", False) is True:
+            return get(url, before_request=reserve)
+        # A custom getter exposes one call only. Keep the existing conservative
+        # allowance for an unobservable retry when it reports a refusal.
+        reserve()
+        try:
+            return get(url)
+        except SourceError:
+            if looked is None or asked < room:
+                reserve()
+            raise
 
     for ch in channels:
         if ch.platform == "vkvideo" and not vk_token:
@@ -1324,10 +1360,11 @@ def refresh(
         all_channel_fixtures = [f for f in fixtures if f.competition_key in covered_set]
         needed_ids = {f.match_id for f in target_fixtures}
 
-        nothing_new = False
+        verify = {mid: row for mid, row in pending.get(ch.channel_key, {}).items() if mid in needed_ids}
+        confirmed = False
 
         def worth(listed):
-            nonlocal nothing_new, saved
+            nonlocal saved
             nothing_new = not needed_ids & match_videos_to_fixtures(listed, all_channel_fixtures).keys()
             saved += nothing_new
             return not nothing_new
@@ -1339,7 +1376,9 @@ def refresh(
                 channels_checked += 1
                 if api_key and not api_quota_exhausted:
                     try:
-                        videos = fetch_channel_videos_api(ask, channel_id, api_key, since=since, worth=worth)
+                        videos = fetch_channel_videos_api(ask, channel_id, api_key, since=since, worth=worth,
+                                                          verify=tuple(vid for vid, _ in verify.values()))
+                        confirmed = bool(verify and CHANNEL_ID_RE.fullmatch(channel_id or ""))
                     except SourceError as error:
                         if str(error) in ("HTTP_403", "HTTP_429"):
                             api_quota_exhausted = True
@@ -1357,6 +1396,8 @@ def refresh(
                 channels_checked += 1
                 videos = fetch_channel_videos_china(get, ch.platform_channel_id, china_api_key, since=since)
             videos_fetched += len(videos)
+        except _LookSpent:
+            break
         except SourceError as error:
             error_code = str(error)[:64]
             errors += 1
@@ -1375,16 +1416,22 @@ def refresh(
                 conn.execute(
                     """UPDATE core.highlight_channels
                        SET youtube_channel_id = COALESCE(%s, youtube_channel_id),
-                           last_checked_at = %s,
+                           last_checked_at = coalesce(%s, last_checked_at),
                            last_error_code = %s,
                            updated_at = %s
                        WHERE channel_key = %s""",
-                    (channel_id, instant, error_code, instant, ch.channel_key),
+                    (channel_id, instant if not verify or confirmed else None, error_code, instant, ch.channel_key),
                 )
-                if whole_at is not None and (videos or nothing_new) and not api_quota_exhausted:
-                    # What a look found since is chosen again below: a longer video may have followed, or this one be gone.
-                    conn.execute("DELETE FROM core.match_highlights WHERE channel_key = %s AND match_id = ANY(%s) AND fetched_at > %s",
-                                 (ch.channel_key, sorted(needed_ids), whole_at))
+                if confirmed:
+                    for mid, (vid, fetched) in verify.items():
+                        if mid in matched and matched[mid][0].video_id == vid:
+                            continue
+                        # Only the version whose ID was verified, never a later upload.
+                        conn.execute("""DELETE FROM core.match_highlights
+                                        WHERE channel_key=%s AND match_id=%s AND video_id=%s AND fetched_at=%s""",
+                                     (ch.channel_key, mid, vid, fetched))
+                elif verify:
+                    needed_ids.difference_update(verify)  # keep the previous answer through outages and RSS fallback
             for match_id, (video, mscore) in matched.items():
                 if match_id not in needed_ids:
                     continue

@@ -81,12 +81,39 @@ export function levelNow(account, mode, plan) {
   if (account.level !== null) return account.level;
   return account.levelFailed ? "error" : null;
 }
-/** "open" | "pending" | "locked" | "error" for a feature of the grid. */
-export function accessTo(feature, level) {
+/**
+ * "open" | "pending" | "locked" | "error" for a feature of the grid. `match`: the one the page is about; `weekly`: the
+ * one a free account opened this week.
+ */
+export function accessTo(feature, level, { match, weekly } = {}) {
   if (level === null) return "pending";
   if (level === "error") return "error";
-  return level >= FEATURES[feature].level ? "open" : "locked";
+  const { level: wanted, weekly: byMatch } = FEATURES[feature];
+  const own = byMatch && level === 1 && Boolean(match) && weekly === match;
+  return level >= wanted || own ? "open" : "locked";
 }
+
+/* The match a preview build opened as a free account, in the place of the account's own. */
+const PLAYED_MATCH = "vega-plan-preview-match";
+export function playedMatch() {
+  try {
+    return sessionStorage.getItem(PLAYED_MATCH);
+  } catch {
+    return null;
+  }
+}
+export function playMatch(id) {
+  try {
+    sessionStorage.setItem(PLAYED_MATCH, id);
+  } catch {}
+  for (const listener of listeners) listener();
+}
+/** What a pass opens: the level's reads, and what is under the match it names. */
+const opens = (held, level, input) =>
+  held.level >= level ||
+  (level === LEVELS.plus &&
+    Boolean(held.match) &&
+    new RegExp(`/api/matches/${held.match}/`).test(String(input)));
 
 /** Set by account-state.js: { pass(force) } gives the account's pass, or null without one. */
 let account = null;
@@ -110,13 +137,14 @@ export async function readWithPlan(input, options, send) {
   const level = mode ? levelOfRead(input) : 0;
   if (!level) return send(options);
   if (mode === "preview") {
-    if (levelNow(null, mode, playedPlan()) < level)
-      throw new PlanRequired(level);
+    const played = { level: levelNow(null, mode, playedPlan()) };
+    if (played.level === LEVELS.free) played.match = playedMatch();
+    if (!opens(played, level, input)) throw new PlanRequired(level);
     return send(options);
   }
   const ask = async (force) => {
     const held = await account?.pass(force);
-    if (!held || held.level < level) throw new PlanRequired(level);
+    if (!held || !opens(held, level, input)) throw new PlanRequired(level);
     const headers = new Headers(options?.headers);
     headers.set(PASS_HEADER, held.pass);
     return send({ ...options, headers });

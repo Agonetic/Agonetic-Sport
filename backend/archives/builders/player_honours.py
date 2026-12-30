@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
-USER_AGENT = "StatArena/1.0 (https://github.com/OrionQuantPlatform/STATARENA)"
+USER_AGENT = "Agonetic/1.0 (https://github.com/Agonetic/Agonetic-Sport)"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
 SEASON = re.compile(r"\b(?:18|19|20)\d{2}(?:\s*[–—−/-]\s*(?:\d{4}|\d{2}))?\b")
@@ -90,18 +90,24 @@ def entities(ids, props="labels|aliases|claims|sitelinks"):
         return {}
     result = {}
     for start in range(0, len(ids), 50):
-        result.update(api(WIKIDATA, action="wbgetentities", ids="|".join(ids[start:start + 50]),
-                          props=props, languages="en|fr|es|de|it|pt").get("entities", {}))
+        chunk = ids[start:start + 50]
+        found = api(WIKIDATA, action="wbgetentities", ids="|".join(chunk),
+                    props=props, languages="en|fr|es|de|it|pt").get("entities")
+        if not isinstance(found, dict) or set(found) != set(chunk):
+            raise ValueError("Incomplete Wikidata entities")
+        result.update(found)
     return result
 
 
 def resolve_player(name, observations):
     """Return a unique Wikidata entity, or None when the join is ambiguous."""
     result = api(WIKIDATA, action="wbsearchentities", search=name, language="en", type="item", limit=50)
-    search = result.get("search", [])
+    search = result.get("search")
+    if not isinstance(search, list) or any(not re.fullmatch(r"Q[1-9]\d*", row.get("id", "")) for row in search):
+        raise ValueError("Invalid Wikidata search")
     if len(search) >= 50:
         return None
-    ids = [row["id"] for row in search if re.fullmatch(r"Q[1-9]\d*", row.get("id", ""))]
+    ids = [row["id"] for row in search]
     candidates = entities(ids)
     exact = {qid: entity for qid, entity in candidates.items()
              if normalized(name) in {normalized(n) for n in names(entity)}
@@ -219,14 +225,17 @@ def collect_player(name, observations):
     qid, entity = identity
     title = entity["sitelinks"]["enwiki"]["title"]
     info = api(WIKIPEDIA, action="parse", page=title, prop="sections")
-    section = next((s for s in info.get("parse", {}).get("sections", [])
+    sections = info.get("parse", {}).get("sections")
+    if not isinstance(sections, list) or any(not isinstance(s.get("line"), str) for s in sections):
+        raise ValueError("Invalid Wikipedia sections")
+    section = next((s for s in sections
                     if re.fullmatch(r"hono[u]?rs", s.get("line", ""), re.I)), None)
     if not section:
         return None
     parsed = api(WIKIPEDIA, action="parse", page=title, section=section["index"], prop="text|revid").get("parse", {})
-    rows = parse_honours(parsed.get("text", {}).get("*", ""))
-    if not rows:
-        return None
+    text = parsed.get("text", {}).get("*")
+    if not isinstance(text, str) or not (rows := parse_honours(text)):
+        raise ValueError("Unreadable Wikipedia honours section")
     return {"available": True, "source": "Wikipédia", "identitySourceUrl": "https://www.wikidata.org/wiki/" + qid,
             "sourceUrl": "https://en.wikipedia.org/w/index.php?title=" + quote(title.replace(" ", "_"))
                          + "&oldid=" + str(parsed.get("revid")) + "#Honours",

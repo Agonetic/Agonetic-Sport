@@ -114,7 +114,9 @@ test("W1 next.config freezes the flags, never a secret", async () => {
     Object.assign(process.env, { NEON_AUTH_BASE_URL: NEON, NEON_AUTH_COOKIE_SECRET: SECRET, ACCOUNT_API_ORIGIN: FRONT });
     delete process.env.RESEND_API_KEY;
     const config = (await import(`../dashboard/frontend/next.config.mjs?flags=${Date.now()}`)).default;
-    assert.deepEqual(config.env, { NEXT_PUBLIC_VEGA_ACCOUNTS: "1", NEXT_PUBLIC_VEGA_ACCOUNT_SYNC: "1", NEXT_PUBLIC_VEGA_PAYWALL: "", NEXT_PUBLIC_VEGA_FEEDBACK: "" });
+    // The texts' version is no switch: tests/text-file-version.test.mjs.
+    const { NEXT_PUBLIC_TEXTS_VERSION: _, ...switches } = config.env;
+    assert.deepEqual(switches, { NEXT_PUBLIC_VEGA_ACCOUNTS: "1", NEXT_PUBLIC_VEGA_ACCOUNT_SYNC: "1", NEXT_PUBLIC_VEGA_PAYWALL: "", NEXT_PUBLIC_VEGA_FEEDBACK: "" });
     assert.ok(!JSON.stringify(config.env).includes(SECRET));
     assert.ok(!JSON.stringify(config.env).includes("neonauth"));
   } finally {

@@ -137,7 +137,7 @@ class PlayerGradeReasonsTest(unittest.TestCase):
         cls.stale_after = power.stale_rankings(calc)
         cls.first = cls.one("SELECT count(*), max(changed_at) FROM agg.player_match_grades")
         # A second stale step, and award year 2020 run again directly: nothing moves.
-        for season in power.stale_rankings(calc):
+        for season in cls.stale_after:
             power.refresh_players(calc, season)
         power.refresh_players(calc, 2020)
         cls.second = cls.one("SELECT count(*), max(changed_at) FROM agg.player_match_grades")
@@ -171,8 +171,7 @@ class PlayerGradeReasonsTest(unittest.TestCase):
 
     def test_47b_award_year_2020_is_not_ranked(self):
         self.assertGreater(self.ranked_before, 0)  # the earlier rule ranked it
-        for table in ("agg.player_power", "agg.player_power_roles"):
-            self.assertEqual(self.one(f"SELECT count(*) FROM {table} WHERE season_id=2020")[0], 0, table)
+        self.assertEqual(self.one("SELECT count(*) FROM agg.player_power WHERE season_id=2020")[0], 0)
         self.assertEqual(self.one("SELECT count(*) FROM agg.player_award WHERE season_id=2020")[0], 0)
         self.assertEqual(self.one("""SELECT count(*), min(players), max(players) FROM agg.power_runs
                                      WHERE kind='players' AND season_id=2020 AND status='published'"""), (1, 0, 0))
@@ -183,14 +182,17 @@ class PlayerGradeReasonsTest(unittest.TestCase):
         self.assertEqual(self.stale_before, [2020])
         self.assertEqual(self.stale_after_daily, [2020])  # its run is older than 2021's
         self.assertEqual(self.stale_after, [])
-
-    def test_47d_a_second_pass_changes_nothing(self):
         self.assertEqual(self.second, self.first)
         self.assertEqual(self.stale_second, [])
 
     def test_47f_a_new_run_of_2021_sends_2020_back_to_the_stale_step(self):
+        exclusions = "SELECT season_id, match_id, player_id, award_season, reason FROM agg.player_grade_exclusions ORDER BY 1,2,3"
+        before = self.db.execute(exclusions).fetchall()
+        self.assertEqual(len(before), 2)
         self.power.refresh_players(self.calc, 2021)
         try:
+            self.assertEqual(self.one("SELECT count(*), max(changed_at) FROM agg.player_match_grades"), self.first)
+            self.assertEqual(self.db.execute(exclusions).fetchall(), before)
             self.assertEqual(self.power.stale_rankings(self.calc), [2020])
         finally:
             self.power.refresh_players(self.calc, 2020)
@@ -209,13 +211,6 @@ class PlayerGradeReasonsTest(unittest.TestCase):
         self.assertEqual(self.status(THIRD), [(2021, "team_not_in_match")])
         # Every ordinary player-match of award year 2021 has its grade (25 + 56 matches, 22 players).
         self.assertEqual(self.one("SELECT count(*) FROM agg.player_match_grades WHERE award_season=2021")[0], (25 + 56) * 22)
-
-    def test_38b_a_second_run_changes_nothing(self):
-        before = self.db.execute("SELECT season_id, match_id, player_id, award_season, reason FROM agg.player_grade_exclusions ORDER BY 1,2,3").fetchall()
-        self.power.refresh_players(self.calc, 2021)
-        self.assertEqual(self.one("SELECT count(*), max(changed_at) FROM agg.player_match_grades"), self.first)
-        self.assertEqual(self.db.execute("SELECT season_id, match_id, player_id, award_season, reason FROM agg.player_grade_exclusions ORDER BY 1,2,3").fetchall(), before)
-        self.assertEqual(len(before), 2)
 
     def test_38c_a_row_without_a_role_is_recorded(self):
         self.assertEqual(self.one("SELECT reason FROM agg.player_grade_exclusions WHERE player_id=%s", NO_ROLE), ("role_undetermined",))

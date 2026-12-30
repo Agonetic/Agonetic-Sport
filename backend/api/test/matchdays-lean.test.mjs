@@ -111,8 +111,8 @@ async function served(competition, season, headers = {}, method = "GET") {
   const text = await response.text();
   return { status: response.status, etag: response.headers.get("etag"), body: text ? JSON.parse(text) : null, cache: response.headers.get("cache-control") };
 }
-async function same(competition, season, why) {
-  const [want, got] = [await legacy(competition, season), await served(competition, season)];
+async function same(competition, season, why, headers) {
+  const [want, got] = [await legacy(competition, season), await served(competition, season, headers)];
   assert.equal(got.status, want.status, `${why}: status`);
   if (want.status === 200) {
     assert.deepEqual(got.body, want.body, `${why}: body`);
@@ -150,24 +150,24 @@ const SELECTIONS = [
   ["l_bulk07", "2025/2026", 200, "a league of 1 000 matches"],
 ];
 
-test("GH137M-a every selection: the base commit's status, body and ETag", { skip }, async () => {
+test("GH137M-a,b check each selection and revalidate the seed league's answer", { skip }, async () => {
+  const selections = new Map();
   for (const [competition, season, status, why] of SELECTIONS) {
     const want = await same(competition, season, why);
+    selections.set(path(competition, season), want);
     assert.equal(want.status, status, `${why}: the oracle`);
   }
-  const ligue1 = (await legacy("l_3FJFUl", "2025/2026")).body.matches;
+  const want = selections.get(path("l_3FJFUl", "2025/2026"));
+  const ligue1 = want.body.matches;
   assert.equal(Object.keys(ligue1).length, 1 + 108, "the seed's round 1 and 108 of the 120 (12 without a round)");
   assert.ok(Object.keys(ligue1).some((id) => id.startsWith("m_v")), "a match without a key");
   assert.ok(!Object.keys(ligue1).some((id) => id.startsWith("m_o")), "never a former key");
   assert.equal(ligue1.m_k00005.playoff, true, "has_playoff");
   assert.equal(ligue1.m_k00110.name, "Barrages");
   assert.equal(ligue1.m_k00110.playoff, true, "a round of stage playoff");
-  assert.equal(Object.keys((await legacy("l_bulk07", "2025/2026")).body.matches).length, 1000);
-  assert.deepEqual((await legacy("l_calyr1", "2026")).body, (await legacy("l_calyr1", "2026/2027")).body);
-});
+  assert.equal(Object.keys(selections.get(path("l_bulk07", "2025/2026")).body.matches).length, 1000);
+  assert.deepEqual(selections.get(path("l_calyr1", "2026")).body, selections.get(path("l_calyr1", "2026/2027")).body);
 
-test("GH137M-b HEAD and the validator", { skip }, async () => {
-  const want = await legacy("l_3FJFUl", "2025/2026");
   const head = await served("l_3FJFUl", "2025/2026", {}, "HEAD");
   assert.deepEqual([head.status, head.etag, head.body], [200, want.etag, null]);
   assert.match(head.cache, /^public, max-age=30, s-maxage=60/);
@@ -188,27 +188,27 @@ test("GH137M-c corrections inside the selection: another answer and tag each, th
     ["a match added", "INSERT INTO core.matches(id,competition_season_id,season_id,source,status,home_team_id,away_team_id,round_id) SELECT 8999,1,2025,'pitchapi','not_started',3,4,id FROM core.rounds WHERE competition_season_id=1 AND name='5'"],
     ["a match taken out of the edition", "UPDATE core.matches SET round_id=NULL WHERE id=8007"],
   ];
+  let before = await legacy("l_3FJFUl", "2025/2026");
   for (const [why, sql] of corrections) {
-    const before = await legacy("l_3FJFUl", "2025/2026");
     await write(sql);
-    const after = await same("l_3FJFUl", "2025/2026", why);
+    const after = await same("l_3FJFUl", "2025/2026", why, { "if-none-match": before.etag });
+    assert.equal(after.status, 200, why);
     assert.notEqual(after.etag, before.etag, `${why}: another tag`);
-    assert.equal((await served("l_3FJFUl", "2025/2026", { "if-none-match": before.etag })).status, 200, `${why}: never 304 for the old tag`);
+    before = after;
   }
 });
 
 test("GH137M-d writes outside the selection: the same tag, 304", { skip }, async () => {
   const before = await legacy("l_3FJFUl", "2025/2026");
-  for (const sql of [
-    "UPDATE core.rounds SET name='Journée 1' WHERE competition_season_id=9907 AND name='1'",
-    "UPDATE core.matches SET has_playoff=true WHERE id=8301",
-    "UPDATE core.rounds SET name='Une' WHERE competition_season_id=9811 AND name='1'",
-  ]) {
-    await write(sql);
-    const now = await same("l_3FJFUl", "2025/2026", sql);
-    assert.equal(now.etag, before.etag, sql);
-    assert.equal((await served("l_3FJFUl", "2025/2026", { "if-none-match": before.etag })).status, 304, sql);
-  }
+  // Unrelated league, unrelated fixture and archived edition, in one commit.
+  await write(`
+    UPDATE core.rounds SET name='Journée 1' WHERE competition_season_id=9907 AND name='1';
+    UPDATE core.matches SET has_playoff=true WHERE id=8301;
+    UPDATE core.rounds SET name='Une' WHERE competition_season_id=9811 AND name='1';
+  `);
+  const now = await same("l_3FJFUl", "2025/2026", "unrelated writes");
+  assert.deepEqual(now, before);
+  assert.equal((await served("l_3FJFUl", "2025/2026", { "if-none-match": before.etag })).status, 304);
 });
 
 test("GH137M-e parameters", { skip }, async () => {

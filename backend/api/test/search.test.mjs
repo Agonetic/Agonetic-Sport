@@ -164,7 +164,7 @@ test("a letter Unicode does not decompose is found typed plainly or as it is, wh
   await as("player", "p_aaaab1", LETTERS.players, async (q, label) => {
     assert.deepEqual((await search(q)).body.players.map((p) => p.id), ["p_aaaab1"], label);
     for (const scope of ["leagues=all", "league=l_3FJFUl", "leagues=all&venue=home"])
-      assert.deepEqual((await read(`/api/read/players?${scope}&minutes=0`, q)).players.map((p) => p.playerId), ["p_aaaab1"], `${label} ${scope}`);
+      assert.deepEqual((await read(`/api/read/players?depth=full&${scope}&minutes=0`, q)).players.map((p) => p.playerId), ["p_aaaab1"], `${label} ${scope}`);
   });
   await as("team", "t_aaaaa3", LETTERS.clubs, async (q, label) => {
     assert.deepEqual((await search(q)).body.clubs.map((c) => c.id), ["t_aaaaa3"], label);

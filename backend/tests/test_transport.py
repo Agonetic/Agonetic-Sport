@@ -197,9 +197,9 @@ class TransportTest(unittest.TestCase):
         self.assertIn(2, waits)
         self.assertNotIn("private", str(events))
 
-    def test_521_exhaustion_distinct_and_4xx_not_retried(self):
+        # Exhausting retries preserves the distinct 521 error and all attempts.
         events = []
-        client = PitchClient(
+        exhausted = PitchClient(
             "pk_test_secret",
             interval=0,
             retries=3,
@@ -208,13 +208,13 @@ class TransportTest(unittest.TestCase):
             on_attempt=events.append,
         )
         with self.assertRaises(PitchError) as error:
-            client.fetch("/leagues")
+            exhausted.fetch("/leagues")
         self.assertEqual(
             (error.exception.code, error.exception.status), ("HTTP_SERVER_ERROR", 521)
         )
-        self.assertEqual(client.requests, 4)
+        self.assertEqual(exhausted.requests, 4)
         self.assertEqual(len(events), 4)
-        client = PitchClient(
+        no_retry = PitchClient(
             "pk_test_secret",
             interval=0,
             retries=3,
@@ -222,8 +222,8 @@ class TransportTest(unittest.TestCase):
             sleep=lambda _: None,
         )
         with self.assertRaises(PitchError):
-            client.fetch("/leagues")
-        self.assertEqual(client.requests, 1)
+            no_retry.fetch("/leagues")
+        self.assertEqual(no_retry.requests, 1)
 
     def test_network_errors_retry_then_success_or_exhaust(self):
         from urllib.error import URLError

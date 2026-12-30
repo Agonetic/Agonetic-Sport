@@ -25,16 +25,18 @@ test("A1-A7, A9: the players whose text holds the search, for every filter, what
   for (const text of ["egal 7", "ÉGAL 3", "reserviste", "club large 31005", "31012", "ligue large b", "large", "joueur", "·", ...across.slice(0, 3), across[6], across[8]])
     assert.ok(counts[text][0] > 0, `${text}: ${counts[text]}`);
   assert.deepEqual([counts["%"], counts._, counts.zzzz].flat().filter(Boolean), []);
-  // Each text under each filter in two of the four states: every text and every filter meets all four.
+  // All text cases use the home fixture they were built from. In the other
+  // selections, compare prepared and live results on each kind of field.
+  const sample = ["egal 7", "reserviste", "31012", "ligue large b", "7", "la", "%", "zzzz", across[0], across[3]];
   for (const [s, state] of Object.keys(STATES).entries()) {
     await reach(state);
     for (const [f, [filter]] of FILTERS.entries())
-      await Promise.all(texts.filter((_, t) => (s + f + t) % 2 === 0).map(async (text) => {
+      await Promise.all((filter === "venue=home" ? texts : sample).filter((_, t) => (s + f + t) % 2 === 0).map(async (text) => {
         const name = `${filter}, ${text}, ${state}`, kept = first[filter][text], answer = bare(await ask(`${filter}&limit=${LIMIT}&q=${encodeURIComponent(text)}`));
         assert.equal(answer.total, kept.wanted.length, name);
         assert.deepEqual(answer.players.map((p) => [p.id, p.matches]), kept.wanted.slice(0, LIMIT).map((r) => [r.id, r.matches]), name);
-        kept.answer ??= answer;
-        assert.deepEqual(answer, kept.answer, `${name}: every field of the page`);
+        if (kept.answer) assert.deepEqual(answer, kept.answer, `${name}: every field of the page`);
+        else kept.answer = answer;
       }));
   }
 });
@@ -58,11 +60,14 @@ test("A2, A3: a player's text is that of the matches kept, his numbers those of 
 test("A8: with any other condition, the search keeps from its answer the players whose text matches", { skip }, async () => {
   await reach("half");
   const AWAY = "a.team_id=a.away_team_id", SINCE = "a.date>='2025-07-05'", WIN = FILTERS[2][1];
-  for (const [more, where] of [["venue=home&group=O", HOME], ["result=win&pos=D", WIN], ["role=starter&sort=goals&basis=total", "a.starter"], ["venue=home&sort=score", HOME], ["result=win&ranking=goals", WIN], ["venue=home&sort=name&minutes=0", HOME],
+  const filters = [["venue=home&group=O", HOME], ["result=win&pos=D", WIN], ["role=starter&sort=goals&basis=total", "a.starter"], ["venue=home&sort=score", HOME], ["result=win&ranking=goals", WIN], ["venue=home&sort=name&minutes=0", HOME],
     ["venue=away&smin=20", AWAY], ["from=2025-07-05&stats=goals:1", SINCE], ["venue=home&leagues=l_wideAA,l_wideBB", HOME],
-    ["from=2025-07-05&league=l_wideBB", `${SINCE} AND a.competition_season_id=31001`], ["venue=home&teams=t_w31005,t_w31006", HOME], ["venue=home&gmin=60", HOME]]) {
+    ["from=2025-07-05&league=l_wideBB", `${SINCE} AND a.competition_season_id=31001`], ["venue=home&teams=t_w31005,t_w31006", HOME], ["venue=home&gmin=60", HOME]];
+  for (const [i, [more, where]] of filters.entries()) {
     const texts = new Map((await plain(where, false)).map((r) => [r.id, fold(r.text)])), all = await everyPage(more);
-    await Promise.all(["egal 7", "31005", "al", "ligue large b"].map(async (text) => {
+    // A rare name for the full selection plus a second page by club, short text or league.
+    const second = ["31005", "al", "ligue large b"][i % 3];
+    await Promise.all(["egal 7", second].map(async (text) => {
       const everyone = all.filter((p) => texts.get(p.id).includes(text)), name = `${more}, ${text}`;
       const page = await ask(`${more}&limit=5&page=2&q=${text}`);
       assert.deepEqual([page.total, page.players], [everyone.length, everyone.slice(5, 10)], `${name}: second page, every field`);

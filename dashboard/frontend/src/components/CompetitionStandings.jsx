@@ -8,6 +8,7 @@ import IfOld from "./IfOld.jsx";
 import { PhoneFoldToggle, usePhoneFold } from "./PhoneFold.jsx";
 import NationalFlag from "./NationalFlag.jsx";
 import { nationalFlagCode } from "../services/national-flags.js";
+import { clubLabel } from "../services/club-names.js";
 import { normalizeText, number, seasonLabel } from "../services/format.js";
 import { useResource, json } from "../services/resources.js";
 import { SPORTSCORE_LEAGUES } from "../services/sportscore-standings.js";
@@ -42,6 +43,7 @@ import {
   standingsFromFixtures,
   standingsPhaseGroups,
   hasCompleteHomeAwaySchedule,
+  completeLeagueResults,
 } from "../services/competition-standings.js";
 import { matchStandingsClubs } from "../services/standings-clubs.js";
 import { useLeagueFates } from "../services/league-fates.js";
@@ -339,7 +341,7 @@ function ResultStandings({
                         ) : (
                           <Media name={row.name} url={row.imageUrl} />
                         )}{" "}
-                        <span>{row.name}</span>
+                        <span title={row.name}>{clubLabel(row.name)}</span>
                       </Link>
                     </th>
                     <td className="standings-points">{row.points}</td>
@@ -495,7 +497,7 @@ function SportscoreTable({
                       afterCode
                     />
                   )}
-                  <span>{row.name}</span>
+                  <span title={row.name}>{clubLabel(row.name)}</span>
                 </>
               );
               return (
@@ -629,6 +631,7 @@ export default function CompetitionStandings({
   }, [competition.id, season]);
   const derived = resultDerived(external.value);
   const published = external.value?.tables;
+  const incomplete = derived && published?.some((table) => table.incomplete);
   const whole = useMemo(
     () =>
       derived && !current ? wholeSeasonTable(competition, published) : null,
@@ -645,11 +648,12 @@ export default function CompetitionStandings({
       external.value.format === "split" ||
       plainLeagueTable(competition, published, season));
   useEffect(() => {
-    if (!enabled || (!external.loading && !readable)) onNeedFixtures?.();
-  }, [enabled, external.loading, readable, onNeedFixtures]);
+    if (!incomplete && (!enabled || (!external.loading && !readable)))
+      onNeedFixtures?.();
+  }, [enabled, incomplete, external.loading, readable, onNeedFixtures]);
   useEffect(() => {
-    if (external.value) onStandings?.(external.value);
-  }, [external.value, onStandings]);
+    if (external.value) onStandings?.(incomplete ? null : external.value);
+  }, [external.value, incomplete, onStandings]);
   if (enabled && external.loading)
     return expectTable ? (
       <StandingsTableSkeleton label={t("competitions.loadingStandings")} />
@@ -661,6 +665,8 @@ export default function CompetitionStandings({
         lines={8}
       />
     );
+  if (enabled && incomplete)
+    return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
   if (enabled && readable) {
     const tooOld = (
       <IfOld resource={standingsKey(competition.id, season, f.manifest)}>
@@ -691,6 +697,7 @@ export default function CompetitionStandings({
       );
     }
     const counted =
+      tables[0]?.matchesCounted ??
       tables.reduce(
         (sum, table) =>
           sum + table.rows.reduce((n, row) => n + (row.played || 0), 0),
@@ -769,6 +776,14 @@ export default function CompetitionStandings({
         </button>
       </div>
     );
+  // A fallback after a missing response must not promote a partial past
+  // schedule to a final table, even on the preview or custom league layout.
+  if (
+    !current &&
+    SIMPLE_LEAGUES.has(competition.id) &&
+    !completeLeagueResults(competition.id, matches)
+  )
+    return <Empty>{t("competitions.noSeasonStandings")}</Empty>;
   if (renderLeague && matches?.length && standingsFromFixtures(matches).played)
     return renderLeague([], true, linkClub);
   if (

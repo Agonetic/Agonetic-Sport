@@ -113,7 +113,8 @@ export async function fetchWikidataStadium(
   });
   if (!response.ok) throw new Error(`Wikidata HTTP ${response.status}`);
   const entity = (await response.json()).entities?.[id];
-  return entity && !Object.hasOwn(entity, "missing")
-    ? extractStadium(entity, id, now())
-    : null;
+  if (entity && Object.hasOwn(entity, "missing")) return null;
+  if (!entity?.claims || (entity.id && entity.id !== id))
+    throw new Error("Incomplete Wikidata stadium response");
+  return extractStadium(entity, id, now());
 }

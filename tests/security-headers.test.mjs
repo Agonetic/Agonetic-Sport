@@ -58,6 +58,11 @@ const byKey = (headers) => Object.fromEntries(headers.map(({ key, value }) => [k
 const production = () =>
   byKey(securityHeaders({ NODE_ENV: "production", NEXT_PUBLIC_API_ORIGIN: API }));
 
+test("I1 the image resizing address is shut: each new size asked there would be billed", async () => {
+  const { default: config } = await import("../dashboard/frontend/next.config.mjs");
+  assert.equal(config.images?.unoptimized, true);
+});
+
 test("H1 one rule carries every header on every path", async () => {
   process.env.NEXT_PUBLIC_API_ORIGIN = API;
   const { default: config } = await import("../dashboard/frontend/next.config.mjs");
@@ -66,22 +71,22 @@ test("H1 one rule carries every header on every path", async () => {
   assert.equal(all.length, 1);
   assert.equal(all[0].has, undefined);
   assert.equal(all[0].missing, undefined);
-  for (const key of [
-    "Strict-Transport-Security",
-    "Cross-Origin-Opener-Policy",
-    "X-Content-Type-Options",
-    "Referrer-Policy",
-    "X-Frame-Options",
-    "Permissions-Policy",
-    "Content-Security-Policy",
-    "Content-Security-Policy-Report-Only",
-    "Reporting-Endpoints",
-  ])
-    assert.ok(byKey(all[0].headers)[key], `${key} missing`);
+  const headers = byKey(all[0].headers);
+  const fixed = {
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Reporting-Endpoints": 'csp="/api/csp-report"',
+  };
+  for (const [key, value] of Object.entries(fixed)) assert.equal(headers[key], value, key);
+  for (const key of ["Permissions-Policy", "Content-Security-Policy", "Content-Security-Policy-Report-Only"])
+    assert.ok(headers[key], key + " missing");
   // No later rule overrides them for a narrower path.
   for (const rule of rules.filter((r) => r !== all[0]))
     for (const { key } of rule.headers)
-      assert.ok(!(key in byKey(all[0].headers)), `${rule.source} overrides ${key}`);
+      assert.ok(!(key in headers), `${rule.source} overrides ${key}`);
 });
 
 const BLOCKING = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
@@ -94,7 +99,9 @@ test("H2 the full policy observes; only what cannot break a page blocks", () => 
     // Each blocking directive as the full policy says it; nothing that loads or runs anything.
     const full = parse(headers["Content-Security-Policy-Report-Only"]);
     for (const [name, values] of Object.entries(parse(headers["Content-Security-Policy"]))) assert.deepEqual(values, full[name], name);
-    assert.doesNotMatch(headers["Content-Security-Policy"], /default-src|script-src|style-src|img-src|connect-src|frame-src|report/);
+    assert.doesNotMatch(headers["Content-Security-Policy-Report-Only"], /unsafe-eval/);
+    assert.deepEqual(full["report-uri"], ["/api/csp-report"]);
+    assert.deepEqual(full["report-to"], ["csp"]);
   }
   // In development too: React's eval stays allowed, by the observing policy alone.
   const development = byKey(securityHeaders({ NODE_ENV: "development" }));
@@ -112,18 +119,6 @@ test("H6 CSP_ENFORCE=1 blocks with the full policy, as before", () => {
   }
 });
 
-test("H3 HSTS: two years, subdomains, no preload", () => {
-  assert.equal(production()["Strict-Transport-Security"], "max-age=63072000; includeSubDomains");
-});
-
-test("H4 no framing by another site", () => {
-  const headers = production();
-  assert.equal(headers["X-Frame-Options"], "DENY");
-  assert.deepEqual(parse(headers["Content-Security-Policy-Report-Only"])["frame-ancestors"], ["'none'"]);
-  assert.equal(headers["X-Content-Type-Options"], "nosniff");
-  assert.equal(headers["Referrer-Policy"], "strict-origin-when-cross-origin");
-});
-
 test("H5 permissions: off, geolocation for the map that asks for it only", () => {
   const policy = production()["Permissions-Policy"];
   for (const feature of ["camera", "microphone", "payment", "usb", "browsing-topics"])
@@ -137,10 +132,6 @@ test("H5 permissions: off, geolocation for the map that asks for it only", () =>
   ];
   assert.ok(asking.length >= 1);
   assert.match(policy, new RegExp(`(^|, )geolocation=\\(${asking.map((o) => `"${o}"`).join(" ")}\\)`));
-});
-
-test("H7 no handle for the site that opened this one", () => {
-  assert.equal(production()["Cross-Origin-Opener-Policy"], "same-origin-allow-popups");
 });
 
 test("C1 no directive allows everything", () => {
@@ -197,11 +188,6 @@ test("C2 every origin the site needs is allowed", () => {
   assert.deepEqual([...csp["frame-src"]].sort(), embedded.sort());
 });
 
-test("C3 no eval in production, only in development", () => {
-  assert.doesNotMatch(production()["Content-Security-Policy-Report-Only"], /unsafe-eval/);
-  assert.match(contentSecurityPolicy({ NODE_ENV: "development" }), /'unsafe-eval'/);
-});
-
 test("C4 Vercel's toolbar on previews only", () => {
   const preview = parse(
     contentSecurityPolicy({ NODE_ENV: "production", VERCEL_ENV: "preview", NEXT_PUBLIC_API_ORIGIN: API }),
@@ -212,14 +198,6 @@ test("C4 Vercel's toolbar on previews only", () => {
     contentSecurityPolicy({ NODE_ENV: "production", VERCEL_ENV: "production", NEXT_PUBLIC_API_ORIGIN: API }),
     /vercel\.live/,
   );
-});
-
-test("C5 reports go to the site's own endpoint", () => {
-  const headers = production();
-  const csp = parse(headers["Content-Security-Policy-Report-Only"]);
-  assert.deepEqual(csp["report-uri"], ["/api/csp-report"]);
-  assert.deepEqual(csp["report-to"], ["csp"]);
-  assert.equal(headers["Reporting-Endpoints"], 'csp="/api/csp-report"');
 });
 
 // The route, called as Next calls it.

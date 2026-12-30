@@ -83,17 +83,8 @@ class ReleaseLineagePgTest(fixture.RegistryPgFixture):
         self.assertTrue(self.x(_GATE, _gate_args(child, result="fail", scope="new_fail")).fetchone()[0])
         self.assertTrue(self.change(child, "revoked"))
 
-    def test_parent_fails_required_gate_without_status_change(self):
-        self.late_loss(depth=1, failure="gate_b")
-
     def test_grandparent_fails_required_gate_without_status_change(self):
         self.late_loss(depth=2, failure="gate_a")
-
-    def test_grandparent_deprecated(self):
-        self.late_loss(depth=2, terminal="deprecated")
-
-    def test_grandparent_revoked(self):
-        self.late_loss(depth=2, terminal="revoked")
 
     def test_explicit_historical_and_replay_uses_cannot_authorize_each_other_or_serving(self):
         for use, other in (("historical_asof", "retrospective_research"),

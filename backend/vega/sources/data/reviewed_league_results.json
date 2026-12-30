@@ -1,0 +1,102 @@
+[
+  {
+    "league": "l_v0000260",
+    "season": "2026/2027",
+    "provider": "opta",
+    "sheets": [
+      {
+        "decision": "missing",
+        "kickoff": "2026-07-31T12:00:00Z",
+        "home": "233np422ef71q3elcu1tqpe96",
+        "away": "1xbvyokv7i6retzwi0gyp5zx0",
+        "score": [1, 4],
+        "halftime": [0, 2],
+        "evidence": "https://premierleague.ffa.am/en/games/f96108"
+      },
+      {
+        "decision": "duplicate",
+        "date": "2026-08-08",
+        "home": "2evrs5ueow5u3fw9gto1rbswk",
+        "away": "d3sn63wt5jftkio0riwj9qri5",
+        "match": "bkdr7qwihvu0ruvp78dc8sfmc",
+        "score": [3, 1],
+        "evidence": "https://premierleague.ffa.am/en/games/f96112"
+      }
+    ],
+    "order": {
+      "evidence": "https://premierleague.ffa.am/en/table",
+      "clubs": [
+        ["233np422ef71q3elcu1tqpe96", 17, 3, 4, 10, 15, 38, 13],
+        ["8m135k5lrfhwtx9dxxxf56cq", 17, 3, 4, 10, 16, 30, 13]
+      ]
+    }
+  },
+  {
+    "league": "l_v0000270",
+    "season": "2026/2027",
+    "provider": "opta",
+    "sheets": [
+      {
+        "decision": "missing",
+        "kickoff": "2026-07-17T16:00:00Z",
+        "home": "58qugv325er2846lbm4gvjzlp",
+        "away": "4kazatxv1xzxdg2470lxzbdyi",
+        "score": [2, 2],
+        "halftime": [2, 0],
+        "evidence": "https://bpfl.bg/schedule/2469"
+      },
+      {
+        "decision": "missing",
+        "kickoff": "2026-07-17T18:15:00Z",
+        "home": "c3yrcw3g5bj4rlmcxw9i8tale",
+        "away": "dh8dclby3pro34ot9l49iflw",
+        "score": [2, 1],
+        "halftime": [1, 0],
+        "evidence": "https://bpfl.bg/schedule/2470"
+      }
+    ],
+    "order": {
+      "evidence": "https://bpfl.bg/ranking",
+      "clubs": [
+        ["58qugv325er2846lbm4gvjzlp", 17, 4, 5, 8, 15, 28, 17],
+        ["3j83f5kj3zeed0f5qg85d3lws", 17, 4, 5, 8, 10, 19, 17],
+        ["8dvknzmkpm7sdaxjpqoawxis", 17, 4, 5, 8, 18, 28, 17]
+      ]
+    }
+  },
+  {
+    "league": "l_3kyHLd",
+    "season": "2026/2027",
+    "provider": "pitchapi",
+    "sheets": [
+      {
+        "decision": "unplayed",
+        "kickoff": "2026-11-02T13:00:00Z",
+        "home": "t_0xIzhj",
+        "away": "t_4HU7yw",
+        "match": "m_0pqafD",
+        "score": [2, 2],
+        "halftime": [2, 0],
+        "evidence": "https://rfef.es/sites/default/files/sanciones/Resolucion_TFE_AND_2D.pdf",
+        "report": "https://www.laliga.com/es-FR/partido/temporada-2026-2027-laliga-hypermotion-cd-tenerife-fc-andorra-12"
+      }
+    ]
+  },
+  {
+    "league": "l_v0000332",
+    "season": "2026/2027",
+    "provider": "opta",
+    "sheets": [
+      {
+        "decision": "replay",
+        "date": "2026-09-12",
+        "home": "cbkl7ahrcwzkn5a23dbs99msw",
+        "away": "8uspwtlw2da5l8x4ga4mtq8fo",
+        "match": "6jl3vbkgefh5pqjgz1cu7cutw",
+        "score": [1, 0],
+        "evidence": "https://www.lapresse.tn/2026/11/02/foot-as-marsa-etoile-du-sahel-la-commission-dappel-confirme-la-la-decision-de-faire-rejouer-le-match/",
+        "report": "https://www.kawarji.com/actu-104940-ligue-1-la-date-du-match-as-marsa-etoile-du-sahel-toujours-inconnue.html"
+      }
+    ]
+  }
+]

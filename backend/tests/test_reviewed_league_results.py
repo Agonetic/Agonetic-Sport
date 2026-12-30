@@ -193,6 +193,26 @@ class ReviewedLeagueResults(unittest.TestCase):
         self.read(rows)
         self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
 
+    def test_another_providers_disputed_key_blocks_its_owner_even_without_candidates(self):
+        self.league(ESP)
+        mid = self.game(0, 1, date(2026, 11, 2), (None, None), "not_started", "m_0pqafD")
+        rows = self.widget((0, 1, 2, 2))
+        before = self.snapshot()
+        for kind, owner in (("team", self.ids[0]), ("match", mid)):
+            self.x("""INSERT INTO core.provider_ids(entity_type,provider,provider_key,entity_id)
+                      VALUES (%s,'opta','disputed',%s)""", (kind, owner))
+            self.x("""INSERT INTO ops.identity_review(entity_type,provider,provider_key,provider_name,
+                                                     candidate_entity_ids,reason)
+                      VALUES (%s,'opta','disputed','alias','{}','duplicate')""", (kind,))
+            for current in (True, False):
+                with self.subTest(kind=kind, current=current):
+                    self.x("UPDATE core.provider_ids SET is_current=%s WHERE provider_key='disputed'", (current,))
+                    self.read(rows)
+                    self.assertEqual(self.snapshot(), before)
+            self.x("DELETE FROM ops.identity_review WHERE provider_key='disputed'")
+        self.read(rows)
+        self.assertEqual(self.schedule()[-1][3:6], ("finished", 2, 2))
+
     def test_tunisia_replay_is_pending_and_later_a_final(self):
         self.league(TUN)
         mid = self.game(0, 1, date(2026, 9, 12), (None, None), "postponed", "6jl3vbkgefh5pqjgz1cu7cutw")

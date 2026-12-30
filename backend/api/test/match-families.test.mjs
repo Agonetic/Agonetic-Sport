@@ -337,6 +337,42 @@ test("finished match actions, ordering, coverage, prior shots and partition boun
   }
 });
 
+test("the shot list, summary and full page show a reported taker without linking a profile", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await owner.connect();
+  try {
+    const { rows: [match] } = await owner.query("SELECT season_id,match_id FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    await owner.query(`CREATE TEMP TABLE saved_takers AS SELECT season_id, match_id, shot_no, player_id, reported_player_name
+       FROM core.shots WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3)`, [match.season_id, match.match_id]);
+    const { rows } = await owner.query(`UPDATE core.shots
+       SET player_id=CASE WHEN shot_no=3 THEN player_id END,
+           reported_player_name=CASE shot_no WHEN 1 THEN 'A. McEneff' WHEN 3 THEN 'Not the linked player' END
+       WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3) RETURNING provider_shot_key AS id,shot_no`,
+      [match.season_id, match.match_id]);
+    assert.equal(rows.length, 3);
+    const find = (shots, n) => shots.find((s) => s.id === rows.find((r) => r.shot_no === n).id);
+    const detail = await read("/shots");
+    const shots = detail.periods.flatMap((p) => p.shots);
+    assert.deepEqual(find(shots, 1).player, { name: "A. McEneff" });
+    assert.ok(!find(shots, 2).player);
+    assert.ok(find(shots, 3).player.id);
+    assert.notEqual(find(shots, 3).player.name, "Not the linked player");
+    const summary = await read("/summary");
+    const first = find(summary.match.shots, 1);
+    assert.equal(first.playerId, null);
+    assert.equal(first.playerName, "A. McEneff");
+    const page = await read("/page");
+    assert.deepEqual(page.parts[BASE + "/shots"].body.data, detail);
+    assert.deepEqual(page.parts[BASE + "/summary"].body.data.match.shots, summary.match.shots);
+  } finally {
+    try {
+      await owner.query(`UPDATE core.shots s SET player_id = t.player_id, reported_player_name = t.reported_player_name
+        FROM saved_takers t WHERE s.season_id = t.season_id AND s.match_id = t.match_id AND s.shot_no = t.shot_no`);
+    } finally { await owner.end(); }
+  }
+});
+
 test("the published timeline keeps measured passes on their own, without a shot or a usable network", { skip }, async () => {
   const { default: pg } = await import("pg");
   const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
@@ -440,35 +476,4 @@ test("a finished match declares missing statistics independently of access, then
     await db.query("INSERT INTO ops.missing_match_data(match_id,family,reason,requests) VALUES ($1,'events','empty',2)",[f.match_id]);
     assert.equal(await status(), "result", "a checked empty list carries no statistics");
   } finally { await db.end(); }
-});
-
-test("the shot list, summary and full page show a reported taker without linking a profile", { skip }, async () => {
-  const { default: pg } = await import("pg");
-  const owner = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
-  await owner.connect();
-  try {
-    const { rows: [match] } = await owner.query("SELECT season_id,match_id FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
-    const { rows } = await owner.query(`UPDATE core.shots
-       SET player_id=CASE WHEN shot_no=3 THEN player_id END,
-           reported_player_name=CASE shot_no WHEN 1 THEN 'A. McEneff' WHEN 3 THEN 'Not the linked player' END
-       WHERE season_id=$1 AND match_id=$2 AND shot_no IN (1,2,3) RETURNING provider_shot_key AS id,shot_no`,
-      [match.season_id, match.match_id]);
-    assert.equal(rows.length, 3);
-    const find = (shots, n) => shots.find((s) => s.id === rows.find((r) => r.shot_no === n).id);
-    const detail = await read("/shots");
-    const shots = detail.periods.flatMap((p) => p.shots);
-    assert.deepEqual(find(shots, 1).player, { name: "A. McEneff" });
-    assert.ok(!find(shots, 2).player);
-    assert.ok(find(shots, 3).player.id);
-    assert.notEqual(find(shots, 3).player.name, "Not the linked player");
-    const summary = await read("/summary");
-    const first = find(summary.match.shots, 1);
-    assert.equal(first.playerId, null);
-    assert.equal(first.playerName, "A. McEneff");
-    const page = await read("/page");
-    assert.deepEqual(page.parts[BASE + "/shots"].body.data, detail);
-    assert.deepEqual(page.parts[BASE + "/summary"].body.data.match.shots, summary.match.shots);
-  } finally {
-    await owner.end();
-  }
 });

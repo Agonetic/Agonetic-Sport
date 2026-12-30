@@ -56,7 +56,7 @@ import { countryFlag } from "../../services/home-country.js";
 import { localizeCountry } from "../../i18n/countries.js";
 import { useI18n } from "../../i18n/I18nProvider.jsx";
 
-function Feedback({ error, saved, children }) {
+function Feedback({ error, children }) {
   if (error) {
     return (
       <p className="account-error account-feedback" role="alert">
@@ -64,7 +64,7 @@ function Feedback({ error, saved, children }) {
       </p>
     );
   }
-  if (!saved) return null;
+  if (!children) return null;
   return (
     <p className="account-done account-feedback" role="status">
       <Check size={14} strokeWidth={2.2} aria-hidden="true" />
@@ -99,15 +99,7 @@ function CountryBadge({ code }) {
 }
 
 /** Synced squad summary & player chip strip shown under any linked & populated fantasy team. */
-function SyncedSquadPanel({
-  provider,
-  squad,
-  f,
-  syncing,
-  onRefresh,
-  onEdit,
-  t,
-}) {
+function SyncedSquadPanel({ squad, f, syncing, onRefresh, onEdit, t }) {
   const [expanded, setExpanded] = useState(false);
   const matched = squad.players.filter((p) => p.matched);
   const shown = expanded ? squad.players : squad.players.slice(0, 8);
@@ -144,7 +136,7 @@ function SyncedSquadPanel({
           </span>
         </div>
         <div className="account-squad-actions">
-          {provider.syncMode === "live_api" && onRefresh && (
+          {onRefresh && (
             <button
               type="button"
               className="account-btn-outline account-btn-sm"
@@ -274,6 +266,7 @@ function SyncedSquadPanel({
 function SquadImportBuilder({
   provider,
   existingSquad,
+  teamId,
   season,
   onSave,
   onClose,
@@ -299,6 +292,17 @@ function SquadImportBuilder({
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const [unmatched, setUnmatched] = useState([]);
+  const saving = useRef(null);
+  useEffect(
+    () => () => {
+      saving.current = null;
+    },
+    [players, season, teamId],
+  );
+  function closeBuilder() {
+    saving.current = null;
+    onClose();
+  }
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -372,10 +376,6 @@ function SquadImportBuilder({
   async function handlePasteImport() {
     setError("");
     setUnmatched([]);
-    if (!pasteText.trim()) {
-      setError(t("account.fantasy.pasteEmpty"));
-      return;
-    }
     setImporting(true);
     const res = await resolveFantasyRoster({
       providerId: provider.id,
@@ -408,14 +408,12 @@ function SquadImportBuilder({
   }
 
   async function handleSaveSquad() {
-    if (!players.length) {
-      setError(t("account.fantasy.emptySquadSave"));
-      return;
-    }
     // Enrich any search-picked players missing vegaTeamId via server resolver so fixture badges light up too.
     const needsClubIds = players.filter((p) => p.vegaPlayerId && !p.vegaTeamId);
     let finalPlayers = players;
     if (needsClubIds.length) {
+      const request = Symbol();
+      saving.current = request;
       setImporting(true);
       const res = await resolveFantasyRoster({
         providerId: provider.id,
@@ -423,6 +421,8 @@ function SquadImportBuilder({
         season,
       });
       setImporting(false);
+      if (saving.current !== request) return;
+      saving.current = null;
       if (res.ok && Array.isArray(res.players)) {
         const teamByPlayerId = new Map(
           res.players
@@ -442,41 +442,32 @@ function SquadImportBuilder({
     <div className="account-builder">
       <div className="account-builder-head">
         <div className="account-choice account-builder-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "search"}
-            aria-pressed={tab === "search"}
-            onClick={() => setTab("search")}
-          >
-            <Search size={13} strokeWidth={2} aria-hidden="true" />
-            <span>{t("account.fantasy.tabSearch")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "paste"}
-            aria-pressed={tab === "paste"}
-            onClick={() => setTab("paste")}
-          >
-            <ClipboardPaste size={13} strokeWidth={2} aria-hidden="true" />
-            <span>{t("account.fantasy.tabPaste")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "bookmarklet"}
-            aria-pressed={tab === "bookmarklet"}
-            onClick={() => setTab("bookmarklet")}
-          >
-            <MousePointerClick size={13} strokeWidth={2} aria-hidden="true" />
-            <span>{t("account.fantasy.tabBookmarklet")}</span>
-          </button>
+          {[
+            ["search", Search, t("account.fantasy.tabSearch")],
+            ["paste", ClipboardPaste, t("account.fantasy.tabPaste")],
+            [
+              "bookmarklet",
+              MousePointerClick,
+              t("account.fantasy.tabBookmarklet"),
+            ],
+          ].map(([key, Icon, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              aria-pressed={tab === key}
+              onClick={() => setTab(key)}
+            >
+              <Icon size={13} strokeWidth={2} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
         <button
           type="button"
           className="account-btn-ghost account-btn-sm"
-          onClick={onClose}
+          onClick={closeBuilder}
         >
           <X size={14} strokeWidth={2} aria-hidden="true" />
         </button>
@@ -684,7 +675,7 @@ function SquadImportBuilder({
           <button
             type="button"
             className="account-btn-ghost account-btn-sm"
-            onClick={onClose}
+            onClick={closeBuilder}
           >
             {t("account.cancel")}
           </button>
@@ -732,6 +723,7 @@ function FantasyProviderRow({
 
   useEffect(() => {
     setDraft(linkedId || "");
+    setFantraxTeams(null);
   }, [linkedId]);
   useEffect(() => {
     if (asked) field.current?.focus({ preventScroll: true });
@@ -763,57 +755,25 @@ function FantasyProviderRow({
   }, [cartolaQuery, cartolaSearchOpen, provider.id]);
 
   const isLive = provider.syncMode === "live_api";
-  const syncing = fantasy.syncingId === provider.id;
+  const syncing = fantasy.syncing.has(provider.id);
   const dirty = draft.trim() !== (linkedId || "");
 
-  async function handleSubmit(event) {
-    event.preventDefault();
+  async function syncTeam(id, subTeamId) {
     setError("");
     setSavedMsg("");
     setFantraxTeams(null);
-
-    if (isLive) {
-      const res = await fantasy.syncLive(provider.id, draft);
-      if (!res.ok) {
-        setError(localizeSyncError(res.code, t));
-        return;
-      }
-      if (res.needsTeamSelection) {
-        setFantraxTeams(res.teams || []);
-        setFantraxTeamId(res.teams?.[0]?.id || "");
-        return;
-      }
-      setDraft(res.id);
-      setSavedMsg(
-        t("account.fantasy.syncedSummary", {
-          matched: res.matchedCount ?? 0,
-          total: res.totalCount ?? 0,
-        }),
-      );
-      return;
-    }
-
-    const res = fantasy.saveLink(provider.id, draft);
-    if (!res.ok) {
-      setError(t("account.fantasy.invalidId"));
-      return;
-    }
-    setDraft(res.id);
-    setSavedMsg(t("account.fantasy.savedStatus"));
-    setBuilderOpen(true);
-  }
-
-  async function handleFantraxPick() {
-    if (!fantraxTeamId) return;
-    setError("");
-    const res = await fantasy.syncLive(provider.id, draft, {
-      subTeamId: fantraxTeamId,
-    });
+    const res = await fantasy.syncLive(provider.id, id, { subTeamId });
+    if (res.cancelled) return;
     if (!res.ok) {
       setError(localizeSyncError(res.code, t));
       return;
     }
-    setFantraxTeams(null);
+    if (res.needsTeamSelection) {
+      setDraft(id);
+      setFantraxTeams(res.teams || []);
+      setFantraxTeamId(res.teams?.[0]?.id || "");
+      return;
+    }
     setDraft(res.id);
     setSavedMsg(
       t("account.fantasy.syncedSummary", {
@@ -823,22 +783,19 @@ function FantasyProviderRow({
     );
   }
 
-  async function handleRefresh() {
+  function handleSubmit(event) {
+    event.preventDefault();
+    if (isLive) return syncTeam(draft);
     setError("");
     setSavedMsg("");
-    const res = await fantasy.syncLive(provider.id, linkedId || draft);
+    const res = fantasy.saveLink(provider.id, draft);
     if (!res.ok) {
-      setError(localizeSyncError(res.code, t));
+      setError(t("account.fantasy.invalidId"));
       return;
     }
-    if (!res.needsTeamSelection) {
-      setSavedMsg(
-        t("account.fantasy.syncedSummary", {
-          matched: res.matchedCount ?? 0,
-          total: res.totalCount ?? 0,
-        }),
-      );
-    }
+    setDraft(res.id);
+    setSavedMsg(t("account.fantasy.savedStatus"));
+    setBuilderOpen(true);
   }
 
   return (
@@ -909,6 +866,8 @@ function FantasyProviderRow({
             className="account-input account-input-sm"
             value={draft}
             onChange={(event) => {
+              fantasy.cancelSync(provider.id);
+              setFantraxTeams(null);
               setDraft(event.target.value);
               setError("");
               setSavedMsg("");
@@ -1009,18 +968,7 @@ function FantasyProviderRow({
                           setDraft(target);
                           setCartolaSearchOpen(false);
                           setCartolaHits([]);
-                          setError("");
-                          const res = await fantasy.syncLive("cartola", target);
-                          if (!res.ok) setError(localizeSyncError(res.code, t));
-                          else {
-                            setDraft(res.id);
-                            setSavedMsg(
-                              t("account.fantasy.syncedSummary", {
-                                matched: res.matchedCount ?? 0,
-                                total: res.totalCount ?? 0,
-                              }),
-                            );
-                          }
+                          await syncTeam(target);
                         }}
                       >
                         <span className="account-builder-result-copy">
@@ -1058,7 +1006,7 @@ function FantasyProviderRow({
             <button
               type="button"
               className="account-button account-btn-sm"
-              onClick={handleFantraxPick}
+              onClick={() => syncTeam(draft, fantraxTeamId)}
               disabled={syncing || !fantraxTeamId}
             >
               {t("account.fantasy.syncAction")}
@@ -1067,18 +1015,15 @@ function FantasyProviderRow({
         </div>
       )}
 
-      <Feedback error={error} saved={Boolean(savedMsg)}>
-        {savedMsg}
-      </Feedback>
+      <Feedback error={error}>{savedMsg}</Feedback>
 
       {squad?.players?.length > 0 && !builderOpen && (
         <div className="account-league-extra">
           <SyncedSquadPanel
-            provider={provider}
             squad={squad}
             f={f}
             syncing={syncing}
-            onRefresh={isLive ? handleRefresh : null}
+            onRefresh={isLive ? () => syncTeam(linkedId || draft) : null}
             onEdit={!isLive ? () => setBuilderOpen(true) : null}
             t={t}
           />
@@ -1090,6 +1035,7 @@ function FantasyProviderRow({
           <SquadImportBuilder
             provider={provider}
             existingSquad={squad}
+            teamId={draft}
             season={f.season}
             onClose={() => setBuilderOpen(false)}
             onSave={(pickedPlayers) => {
@@ -1102,6 +1048,7 @@ function FantasyProviderRow({
                   teamName: linkedId || draft.trim() || provider.shortName,
                 },
               );
+              if (out.cancelled) return;
               if (out.ok) {
                 setDraft(out.id);
                 setBuilderOpen(false);
@@ -1137,7 +1084,8 @@ export default function AccountFantasySection({ page }) {
     const sp = new URLSearchParams(window.location.search);
     const providerId = sp.get("fantasyImport") || "";
     const roster = parseImportedRosterParam(sp.get("roster") || "");
-    if (!providerId || !FANTASY_BY_ID[providerId] || !roster) return;
+    if (FANTASY_BY_ID[providerId]?.syncMode !== "squad_import" || !roster)
+      return;
     setIncoming({ providerId, roster });
     // Clean URL params immediately so reloads do not re-trigger import
     sp.delete("fantasyImport");
@@ -1183,14 +1131,20 @@ export default function AccountFantasySection({ page }) {
         });
         return;
       }
-      fantasy.saveManualSquad(
+      const saved = fantasy.saveManualSquad(
         providerId,
-        FANTASY_BY_ID[providerId].shortName,
+        fantasy.links[providerId] || `${providerId}-xi`,
         matched,
-        {
-          teamName: FANTASY_BY_ID[providerId].shortName,
-        },
+        { teamName: FANTASY_BY_ID[providerId].shortName },
       );
+      if (saved.cancelled) {
+        setImportBanner(null);
+        return;
+      }
+      if (!saved.ok) {
+        setImportBanner({ ...banner, error: t("account.fantasy.invalidId") });
+        return;
+      }
       setImportBanner({ ...banner, done: true, matched: matched.length });
     });
     return () => {
@@ -1274,7 +1228,10 @@ export default function AccountFantasySection({ page }) {
             type="button"
             className="fc-btn fc-btn--icon"
             aria-label={t("ui.close")}
-            onClick={() => setImportBanner(null)}
+            onClick={() => {
+              setIncoming(null);
+              setImportBanner(null);
+            }}
           >
             <X size={13} aria-hidden="true" />
           </button>

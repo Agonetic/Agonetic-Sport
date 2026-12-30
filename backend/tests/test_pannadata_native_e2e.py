@@ -3129,11 +3129,7 @@ class PannaDataNativeE2ETest(unittest.TestCase):
             finally:
                 self.db.execute("RESET ROLE")
 
-    def test_pn52_dual_pitchapi_keys_migration197_and_prevention(self):
-        """PN-52: Dual PitchAPI keys (P_vs_PO & hijacked PO_vs_PO), Migration 197 historical player redirects, and loader prevention."""
-        from vega.panna.ingest import load_lineups, load_player_stats, load_shot_aggregates, load_xmetrics
-        from vega.panna.reconcile import repair_player_ownership
-
+    def _seed_dual_pitch_players(self, td):
         self._reset_data()
         seed = self._seed_pitchapi_world()
         with self.db.transaction():
@@ -3326,19 +3322,89 @@ class PannaDataNativeE2ETest(unittest.TestCase):
                 (m_ret, m_ret),
             )
 
+        p_players = _write_parquet(
+            Path(td), "opta_players.parquet",
+            {
+                "player_id": ["op_52_soucek", "op_52_gud", "op_52_lameira", "op_52_jvictor"],
+                "player_name": ["D. Souček", "J. Gudmundsson", "João Lameira", "João Victor"],
+                "first_name": ["Daniel", "Jóhann Berg", "João Pedro", "João Victor"],
+                "last_name": ["Souček", "Guðmundsson", "Lameira", "Cunha Borges"],
+                "dob": [None, "1990-10-27", "1999-04-19", "1998-07-17"],
+                "nationality": ["Czech Republic", "Iceland", "Portugal", "Brazil"],
+            },
+        )
+        p_lineups = _write_parquet(Path(td), "opta_lineups.parquet", pq_lineups)
+        pairs = [[p_sou_p, p_sou_po], [p_gud_p, p_gud_po], [p_lam_c, p_lam_d]]
+        return pairs, t_jab, p_players, p_lineups, p_nat, m_ret
+
+    def test_pn52_contract_sources(self):
+        self._check_contract_merges(precision=False)
+
+    def test_pn52_contract_expiry_precision(self):
+        self._check_contract_merges(precision=True)
+
+    def _check_contract_merges(self, *, precision):
+        from vega.panna.reconcile import repair_player_ownership
+
         with tempfile.TemporaryDirectory() as td:
-            p_players = _write_parquet(
-                Path(td), "opta_players.parquet",
-                {
-                    "player_id": ["op_52_soucek", "op_52_gud", "op_52_lameira", "op_52_jvictor"],
-                    "player_name": ["D. Souček", "J. Gudmundsson", "João Lameira", "João Victor"],
-                    "first_name": ["Daniel", "Jóhann Berg", "João Pedro", "João Victor"],
-                    "last_name": ["Souček", "Guðmundsson", "Lameira", "Cunha Borges"],
-                    "dob": [None, "1990-10-27", "1999-04-19", "1998-07-17"],
-                    "nationality": ["Czech Republic", "Iceland", "Portugal", "Brazil"],
-                },
-            )
-            p_lineups = _write_parquet(Path(td), "opta_lineups.parquet", pq_lineups)
+            pairs, team, players, lineups, _, _ = self._seed_dual_pitch_players(td)
+            x = self.db.execute
+            if not precision:
+                x("""INSERT INTO ops.provider_links(entity_type, provider, provider_key, entity_id, rule, quarantined_at, quarantine_reason)
+                     VALUES ('player', 'transfermarkt', '32120952', %s, 'test', now(), 'disputed')""", (pairs[0][0],))
+
+            # The first two pairs disagree. The last has a missing expiry that can be filled safely.
+            club = "https://club.example/signing"
+            expiry = date.today() + timedelta(days=500)
+            for i, pair in enumerate(pairs):
+                for side, pid in enumerate(pair):
+                    by_season = precision and i < 2 and side == i
+                    exact = None if by_season or (i == 2 and side == 0) else expiry
+                    provider, url = "other", club
+                    if not precision and side == 0:
+                        if i == 0:
+                            provider, url = "transfermarkt", None
+                        elif i == 1:
+                            url = "https://club.example/renewal"
+                    x("""INSERT INTO core.player_contracts(player_id, team_id, start_date, source, as_of, source_url,
+                                                           end_date, end_season_year, end_season_competition)
+                         VALUES (%s, %s, current_date - 30, %s, current_date - 30, %s, %s, %s, %s)""",
+                      (pid, team, provider, url, exact, expiry.year if by_season else None, "MLS" if by_season else None))
+
+            def disputed():
+                return x("""SELECT * FROM core.player_contracts WHERE player_id = ANY(%s) ORDER BY player_id""",
+                         (pairs[0] + pairs[1],)).fetchall()
+
+            before = disputed()
+            with psycopg.connect(DSN, autocommit=True) as calc:
+                calc.execute("SET ROLE vega_calc")
+                x("SET ROLE vega_collect")
+                try:
+                    result = repair_player_ownership(self.db, opta_players_path=players, opta_lineups_path=lineups, calc_conn=calc)
+                finally:
+                    x("RESET ROLE")
+            self.assertEqual(result["dual_pitchapi_merged"], 1, result)
+            self.assertEqual(result["pairs_skipped_on_error"], 0, result)
+            self.assertEqual(disputed(), before)
+            for canon, dup in pairs[:2]:
+                self.assertEqual(x("SELECT merged_into FROM core.players WHERE id = %s", (dup,)).fetchone(), (None,))
+                self.assertEqual(x("""SELECT status, reason FROM ops.identity_review WHERE provider_key = %s""",
+                                   (f"history_conflict:player_contracts:{canon}:{dup}",)).fetchall(),
+                                 [("pending", "CONFLICTING_HISTORY_VALUE")])
+            self.assertEqual(x("SELECT player_id, end_date FROM core.player_contracts WHERE player_id = ANY(%s)",
+                               (pairs[2],)).fetchall(), [(pairs[2][0], expiry)])
+            if not precision:
+                self.assertEqual(x("SELECT player_id, contract_until FROM api.player_profiles WHERE player_id = ANY(%s) ORDER BY player_id",
+                                   (pairs[0],)).fetchall(), [(pairs[0][0], None), (pairs[0][1], expiry.isoformat())])
+
+    def test_pn52_dual_pitchapi_keys_migration197_and_prevention(self):
+        """PN-52: Dual PitchAPI keys (P_vs_PO & hijacked PO_vs_PO), Migration 197 historical player redirects, and loader prevention."""
+        from vega.panna.ingest import load_lineups, load_player_stats, load_shot_aggregates, load_xmetrics
+        from vega.panna.reconcile import repair_player_ownership
+
+        with tempfile.TemporaryDirectory() as td:
+            pairs, _, p_players, p_lineups, p_nat, m_ret = self._seed_dual_pitch_players(td)
+            (p_sou_p, p_sou_po), (p_gud_p, p_gud_po), (p_lam_c, p_lam_d) = pairs
             self.db.execute("SET ROLE vega_collect")
             try:
                 res = repair_player_ownership(

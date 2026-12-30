@@ -6,7 +6,7 @@
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { get, skip } from "./context.mjs";
+import { context, counting, get, skip } from "./context.mjs";
 
 const home = "/api/read/home?season=2025/2026&leagues=all";
 // The three national editions: every international of the season, OpenLigaDB's Nations League, International
@@ -117,4 +117,40 @@ test("home: the week's national results, the latest day first, the strongest sid
   // Thursday: the eight strongest pairs, strongest first (the weakest pair, Nation 00–01, drops out).
   const thursday = d.internationals.filter((m) => m.date === "2025-09-04");
   assert.deepEqual(thursday.map((m) => m.home.name), [16, 14, 12, 10, 8, 6, 4, 2].map((i) => `Nation ${String(i).padStart(2, "0")}`));
+});
+
+test("a league home revalidates the national results of its displayed week, including archives", { skip }, async () => {
+  const saved = context.now;
+  const score = (response) => response.body.data.internationals.find((m) => m.id === ids.match9301).home.score;
+  const pages = [];
+  try {
+    for (const day of ["2025-09-06", "2025-09-24"]) {
+      context.now = Date.parse(`${day}T12:00:00Z`);
+      for (const archive of ["", "&archive=1"]) {
+        const path = home.replace("leagues=all", "leagues=l_3FJFUl") + archive;
+        const ask = counting();
+        const first = await ask(path);
+        assert.equal(score(first), 5);
+        assert.equal(first.statements.length, 2);
+        pages.push({ ask, path, now: context.now, etag: first.etag });
+      }
+    }
+    await owner.query("UPDATE core.matches SET home_score=4 WHERE season_id=2025 AND id=9301");
+    const changed = [];
+    for (const { ask, path, now, etag } of pages) {
+      context.now = now;
+      changed.push(await ask(path, { "if-none-match": etag }));
+    }
+    assert.deepEqual(changed.map((p) => p.status), [200, 200, 200, 200]);
+    for (const [index, response] of changed.entries()) {
+      assert.equal(score(response), 4);
+      const { ask, path, now } = pages[index];
+      context.now = now;
+      const unchanged = await ask(path, { "if-none-match": response.etag });
+      assert.deepEqual([unchanged.status, unchanged.statements.length], [304, 1]);
+    }
+  } finally {
+    context.now = saved;
+    await owner.query("UPDATE core.matches SET home_score=5 WHERE season_id=2025 AND id=9301");
+  }
 });

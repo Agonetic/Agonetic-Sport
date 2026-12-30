@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 
 from test_panna_halves_e2e import A, DSN, H, MISS, SAVED, OptaFilesCase
 
@@ -166,6 +167,46 @@ class MissingShotPeriods(OptaFilesCase):
         self.assertEqual(self.command("--at-most", "1")["updated"], 0)
         self.assertEqual(self.state(mid), after)
 
+    def test_reviewed_halves_only_fill_the_exact_missing_attempts_without_an_action(self):
+        x = self.db.execute
+        # The clock never runs backwards here. 46:34 is added time, 47:27 is after the restart.
+        key = "4cw5oqbgauof9nl4rw7t50v10"
+        mid = self.match(key, match_date=date(2021, 8, 14), score=(1, 3))
+        x("INSERT INTO ops.family_provenance(match_id,family,provider) VALUES (%s,'shots','opta')", (mid,))
+        x("""INSERT INTO core.shots(season_id,match_id,shot_no,team_id,player_id,provider_shot_key,minute,outcome,x,y)
+             SELECT 2026,%s,n,%s,%s,k,m,'saved',u,v FROM (VALUES
+                (1,'2318549551',46,99.5,19.7954),(2,'2318571917',47,96.7018,23.2285),
+                (3,'2318587683',55,100.5431,41.1957),(4,'unknown',46,99.5,19.7954)) t(n,k,m,u,v)""",
+          (mid, self.team[H], self.player["h1"]))
+        for change in ("match_date=match_date+1", "away_score=1"):
+            x(f"UPDATE core.matches SET {change} WHERE id=%s", (mid,))
+            self.assertEqual(self.command("--dry-run")["shots"], 0)
+            x("UPDATE core.matches SET match_date=%s,away_score=3 WHERE id=%s", (date(2021, 8, 14), mid))
+        for change in ("minute=minute+1", "outcome='post'", "x=x-1", "y=NULL", "player_id=NULL",
+                       f"team_id={self.team[A]}"):
+            x(f"UPDATE core.shots SET {change} WHERE match_id=%s AND shot_no=1", (mid,))
+            self.assertEqual(self.command("--dry-run")["shots"], 2, change)
+            x("""UPDATE core.shots SET minute=46,outcome='saved',x=99.5,y=19.7954,team_id=%s,player_id=%s
+                 WHERE match_id=%s AND shot_no=1""", (self.team[H], self.player["h1"], mid))
+        # A conflicting action, including a non-shot reusing the key, vetoes the fallback.
+        x("""INSERT INTO core.match_actions(season_id,match_id,ordinal,event_id,team_id,player_id,minute,type_code,period_code)
+             SELECT season_id,match_id,shot_no,provider_shot_key::bigint,team_id,player_id,minute,
+                    CASE WHEN shot_no=2 THEN 13 ELSE 17 END,1
+             FROM core.shots WHERE match_id=%s AND shot_no IN (2,3)""", (mid,))
+        self.assertEqual(self.command("--dry-run")["shots"], 1)
+        x("DELETE FROM core.match_actions WHERE match_id=%s", (mid,))
+        before = self.state(mid)
+        preview = self.command("--dry-run")
+        self.assertEqual(preview["periods"], {"first_half": 1, "second_half": 2})
+        self.assertEqual(preview["reviewed"], 3)
+        self.assertEqual(self.state(mid), before)
+        self.assertEqual(self.command("--at-most", "3")["updated"], 3)
+        self.assertEqual(x("SELECT period::text FROM core.shots ORDER BY shot_no").fetchall(),
+                         [("first_half",), ("second_half",), ("second_half",), (None,)])
+        after = self.state(mid)
+        self.assertEqual(self.command("--at-most", "3")["updated"], 0)
+        self.assertEqual(self.state(mid), after)
+
     def test_a_missing_key_and_an_unrelated_filter_cannot_silently_change_the_scope(self):
         mid = self.seed("opta")
         before = self.state(mid)
@@ -208,7 +249,7 @@ class MissingShotPeriods(OptaFilesCase):
         from vega.panna.missing_shot_periods import ACTIONS_SQL, MISSING_SQL, SHOTS_SQL
 
         self.assertGreaterEqual(self.db.info.server_version, 180000)
-        for query, params in ((MISSING_SQL, (sid,)), (SHOTS_SQL, (sid, [mid])), (ACTIONS_SQL, (sid, [mid]))):
+        for query, params in ((MISSING_SQL, (sid,)), (SHOTS_SQL, (sid, [mid])), (ACTIONS_SQL, (sid, [mid], ["18"]))):
             relation = "match_actions_" if query == ACTIONS_SQL else "shots_"
             root = self.db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, params).fetchone()[0][0]["Plan"]
             self.assertEqual(root["Temp Written Blocks"], 0)

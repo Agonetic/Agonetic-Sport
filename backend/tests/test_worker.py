@@ -3657,6 +3657,8 @@ class W11WorkerDispatchTest(unittest.TestCase):
                     return types.SimpleNamespace(fetchall=lambda: list(daily_steps))
                 if "SELECT DISTINCT season_id FROM core.matches" in s:
                     return types.SimpleNamespace(fetchall=lambda: [(2026,)])
+                if "agg.round_teams" in s:  # rounds.unsettled: no round is closed
+                    return types.SimpleNamespace(fetchall=lambda: [])
                 if "FROM core.matches m" in s:
                     return types.SimpleNamespace(fetchall=lambda: list(match_rows))
                 if "FROM agg.power_runs" in s:

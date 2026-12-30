@@ -27,7 +27,8 @@ for the data (the round is marked amended); the projections refresh immediately,
 cumulative race takes it in at the next closure.
 
 The Team of the Round is never rewritten, but for one built on matches without data (withdraw_unfounded):
-the grades it stood on are gone, so it goes with them, and comes back if the data does.
+the grades it stood on are gone, so it goes with them. A closed round without a team, taken away or never
+published because its grades came too late, gets one when they are there.
 """
 
 from collections import Counter, defaultdict
@@ -47,6 +48,9 @@ TEAM_MINUTES = 60
 RETRY_MINUTES = 45
 # A round's team is published when this share of its played matches is graded.
 GRADED_SHARE = 0.8
+# A closed round without a team waits this long after the median kick-off of its matches played so far: those on time are over, and the
+# statistics of the last one corrected. Sooner, a round closed after one match of nine would have the team of that match alone, for good.
+LATE_TEAM = ON_TIME + MATCH_LENGTH + GRACE
 # Player of the Season: shrunk mean z, Σ m·z / (Σ m + PRIOR_MINUTES), over matches of
 # SEASON_MATCH_MINUTES or more; eligible with RACE_SHARE of his club's possible league
 # minutes, those of its graded matches, and RACE_MATCHES matches. The whole race is kept
@@ -448,27 +452,35 @@ SELECT g.match_id, g.player_id, g.team_id, g.role, g.minutes, g.z
 FROM agg.player_match_grades g WHERE g.season_id = %s AND g.match_id = ANY(%s)
 ORDER BY g.match_id, g.player_id"""
 
-# The closed rounds whose team is in doubt: it was taken away, or it holds a player of a match without a grade today. Of each: was it
-# taken away, is its race older than that, the matches it was built on (played before the round closed), and how many are graded.
+# The closed rounds without a team, or whose team holds a player of a match without a grade today; then the matches of those rounds alone.
+# Of each: when it closed, was its team taken away, is its race older than that, the matches its team's players come from; then, of its
+# finished matches, the ids, the keys of the rounds they are in today (null without a round, '-' in another edition), the kick-offs, and
+# which ones are graded. A match without a date is not played (round_state).
 IN_DOUBT = """
-WITH doubt AS (
-  SELECT w.competition_season_id, w.round_key, w.withdrawn_at FROM agg.withdrawn_round_teams w
-  UNION ALL
-  SELECT DISTINCT t.competition_season_id, t.round_key, NULL::timestamptz FROM agg.round_teams t
-  WHERE t.season_id = %(season)s
-    AND NOT EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.season_id = t.season_id AND g.match_id = t.match_id))
-SELECT r.competition_season_id, r.round_key, d.withdrawn_at IS NOT NULL,
-  EXISTS (SELECT 1 FROM agg.round_season_race s WHERE s.competition_season_id = r.competition_season_id AND s.round_key = r.round_key
-            AND (s.cutoff_at IS NULL OR s.cutoff_at < d.withdrawn_at)),
-  array_agg(m.id ORDER BY m.id),
-  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.season_id = m.season_id AND g.match_id = m.id))
+WITH doubt AS MATERIALIZED (
+  SELECT r.season_id, r.competition_season_id, r.round_key, r.closed_at, w.withdrawn_at, t.matches
+  FROM agg.league_rounds r
+  LEFT JOIN agg.withdrawn_round_teams w ON w.competition_season_id = r.competition_season_id AND w.round_key = r.round_key
+  CROSS JOIN LATERAL (
+    SELECT array_agg(t.match_id) AS matches,
+      bool_and(EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.season_id = t.season_id AND g.match_id = t.match_id)) AS graded
+    FROM agg.round_teams t WHERE t.competition_season_id = r.competition_season_id AND t.round_key = r.round_key) t
+  WHERE r.season_id = %(season)s AND (%(editions)s::int[] IS NULL OR r.competition_season_id = ANY(%(editions)s))
+    AND r.status <> 'open' AND t.graded IS NOT TRUE)
+SELECT d.competition_season_id, d.round_key, d.closed_at, d.withdrawn_at IS NOT NULL,
+  EXISTS (SELECT 1 FROM agg.round_season_race s WHERE s.competition_season_id = d.competition_season_id AND s.round_key = d.round_key
+            AND coalesce(s.cutoff_at, '-infinity') < d.withdrawn_at),
+  d.matches, m.ids, m.rounds, m.kickoffs, m.graded
 FROM doubt d
-JOIN agg.league_rounds r ON r.competition_season_id = d.competition_season_id AND r.round_key = d.round_key
-JOIN agg.league_round_matches l ON l.competition_season_id = r.competition_season_id AND l.round_key = r.round_key
-JOIN core.matches m ON m.id = l.match_id AND m.season_id = r.season_id
-WHERE r.season_id = %(season)s AND (%(editions)s::int[] IS NULL OR r.competition_season_id = ANY(%(editions)s))
-  AND m.status = 'finished' AND coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') < r.closed_at
-GROUP BY r.competition_season_id, r.round_key, d.withdrawn_at
+CROSS JOIN LATERAL (
+  SELECT array_agg(m.id ORDER BY m.id) AS ids,
+    array_agg(CASE WHEN m.competition_season_id <> d.competition_season_id THEN '-' ELSE 'r' || m.round_id END ORDER BY m.id) AS rounds,
+    array_agg(coalesce(m.kickoff_at, m.match_date::timestamp AT TIME ZONE 'UTC') ORDER BY m.id) AS kickoffs,
+    array_agg(EXISTS (SELECT 1 FROM agg.player_match_grades g WHERE g.season_id = m.season_id AND g.match_id = m.id) ORDER BY m.id) AS graded
+  FROM agg.league_round_matches l JOIN core.matches m ON m.id = l.match_id AND m.season_id = d.season_id
+  WHERE l.competition_season_id = d.competition_season_id AND l.round_key = d.round_key
+    AND m.status = 'finished' AND num_nonnulls(m.kickoff_at, m.match_date) > 0) m
+WHERE m.ids IS NOT NULL
 ORDER BY 1, 2"""
 
 
@@ -594,44 +606,58 @@ def refresh(conn, season, now=None, *, editions=None):
                         (len(matches), played, amended_last, edition, key),
                     )
                     closed_now.add(edition)
-    withdraw_unfounded(conn, season, edition_set)
+    withdraw_unfounded(conn, season, now, edition_set)
     return closed_now
 
 
-def unsettled(conn, season, editions=None):
-    """The closed rounds withdraw_unfounded has to change: [(edition, round key, the matches it was built on, how many are graded)].
-    None once it has run: worker.rounds_due starts the night's task for them, and asks every five minutes."""
+def enough_graded(matches):
+    return sum(graded for *_, graded in matches) >= GRADED_SHARE * len(matches)
+
+
+def unsettled(conn, season, now, editions=None):
+    """The closed rounds withdraw_unfounded has to change: [(edition, round key, whether it ever had a team, the matches a team can be
+    made of today)]. None once it has run: worker.rounds_due starts the night's task for them, and asks every five minutes."""
     scope = {"season": season, "editions": None if editions is None else sorted(editions)}
     out = []
-    for edition, key, gone, former_race, played, graded in conn.execute(IN_DOUBT, scope).fetchall():
-        enough = graded >= GRADED_SHARE * len(played)
-        if gone:
-            due = former_race or (enough and eleven_of(conn, season, played) is not None)
+    for edition, key, closed_at, withdrawn, former_race, team, *matches in conn.execute(IN_DOUBT, scope).fetchall():
+        matches = list(zip(*matches))
+        # A match counts where it is today, by name, or by week without one: the round it left still lists it.
+        own = [m for m in matches if key == (m[1] or f"w{week_key(m[2]).date()}")]
+        kickoffs = sorted(m[2] for m in own)
+        ready = own if own and now >= kickoffs[(len(own) - 1) // 2] + LATE_TEAM else []
+        played = [m[0] for m in ready]
+        if team:
+            # The matches it was made of: those played before the closure, or all of the round's when it came late.
+            late = any(kickoff >= closed_at for match, _, kickoff, _ in matches if match in team)
+            due = not enough_graded(own if late else [m for m in matches if m[2] < closed_at])
         else:
-            due = not enough
+            due = former_race or (ready and enough_graded(ready) and eleven_of(conn, season, played))
         if due:
-            out.append((edition, key, played, graded))
+            out.append((edition, key, bool(team) or withdrawn, played))
     return out
 
 
-def withdraw_unfounded(conn, season, editions=None):
-    """Take away the Team of a closed round whose grades are gone: fewer than GRADED_SHARE of the matches it was built on are
-    graded today, and some of its players come from the others (FAILURE_MODES.md §100). When that share is back, the round is
-    published as at its closure, from the new grades. Its race, which counted the same matches, is made again both times. No other
-    round is touched: a team whose players are all graded stays, and a round that never had one gets none."""
+def withdraw_unfounded(conn, season, now, editions=None):
+    """The Team of a closed round follows its grades (FAILURE_MODES.md §100). It is taken away when they are gone: fewer than
+    GRADED_SHARE of the matches it was made of are graded today, and some of its players come from the others. A round without a
+    team, taken away or never published, gets one when that share of its own matches is graded, LATE_TEAM after their median kick-off at
+    the earliest. The race of a team taken away counted the same matches: it is made again both times. Another race stays as it was
+    published. No other round is touched: a team whose players are all graded stays."""
     of_round = "WHERE competition_season_id = %s AND round_key = %s"
-    for edition, key, played, graded in unsettled(conn, season, editions):
+    for edition, key, had_team, played in unsettled(conn, season, now, editions):
         at = datetime.now(timezone.utc)
         with conn.transaction():
-            conn.execute(f"DELETE FROM agg.round_teams {of_round}", (edition, key))
-            conn.execute(f"DELETE FROM agg.round_season_race {of_round}", (edition, key))
+            if had_team:
+                conn.execute(f"DELETE FROM agg.round_teams {of_round}", (edition, key))
+                conn.execute(f"DELETE FROM agg.round_season_race {of_round}", (edition, key))
             # What was published decides, not the count above: a match may have gained or lost its grades since.
-            team = publish(conn, season, edition, key, played)
+            team = publish(conn, season, edition, key, played, had_team)
             if team:
                 conn.execute(f"DELETE FROM agg.withdrawn_round_teams {of_round}", (edition, key))
-            else:
+            elif had_team:
                 conn.execute("INSERT INTO agg.withdrawn_round_teams VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (edition, key, at))
-        print(f"round team edition={edition} round={key} graded={graded}/{len(played)} team={'published' if team else 'withdrawn'}", flush=True)
+        done = "published" if team else "withdrawn" if had_team else "none"
+        print(f"round team edition={edition} round={key} matches={len(played)} team={done}", flush=True)
 
 
 def eleven_of(conn, season, played):
@@ -642,9 +668,10 @@ def eleven_of(conn, season, played):
     return team_of_round(round_candidates(grades))
 
 
-def publish(conn, season, edition, key, played):
-    """A newly closed round's Team of the Round (when GRADED_SHARE of its played matches are
-    graded) and the league's Player of the Season race over its closed rounds. True when it has a team."""
+def publish(conn, season, edition, key, played, race_alone=True):
+    """A closed round's Team of the Round (when GRADED_SHARE of its played matches are graded) and, unless
+    it has one, the league's Player of the Season race over its closed rounds: without a team too, if
+    `race_alone`. True when it has a team."""
     best = eleven_of(conn, season, played)
     if best:
         formation, _, slots = best
@@ -653,6 +680,10 @@ def publish(conn, season, edition, key, played):
         ) as copy:
             for index, line, slot, (player, role, minutes, z, team, match, *_) in slots:
                 copy.write_row((edition, key, index, line, slot, formation, player, team, match, season, role, minutes, z))
+    # A round that gets its team after its closure can have its race already: right that day, it stays as it was published.
+    if not (best or race_alone) or conn.execute(
+            "SELECT 1 FROM agg.round_season_race WHERE competition_season_id = %s AND round_key = %s LIMIT 1", (edition, key)).fetchone():
+        return best is not None
     race = _race_after_enriched(conn, edition, key, season)
     cutoff = datetime.now(timezone.utc)
     with conn.cursor().copy(

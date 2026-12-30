@@ -53,7 +53,7 @@ Tous ces réglages sont **choisis** ; aucun n'est ajusté sur les données.
 
 **Pourquoi le classement global n'attend pas.** Des centaines de compétitions ont des journées qui se chevauchent : elles ne sont jamais toutes fermées en même temps, et l'attente ne ferait que le retarder. Une journée à moitié jouée ne le fausse pas plus que des matchs en retard. Faire attendre la projection d'un championnat est un choix de cohérence pour le lecteur : elle se lit « après la journée N ».
 
-**Un match reporté joué plus tard** reste dans sa journée pour les données, et la journée passe « amendée ». La projection se recalcule aussitôt ; la course au joueur de la saison, qui cumule toute la saison, le prend à la fermeture suivante. L'équipe de la journée, une fois publiée, ne change plus ; seule une équipe établie sans données est retirée (plus bas).
+**Un match reporté joué plus tard** reste dans sa journée pour les données, et la journée passe « amendée ». La projection se recalcule aussitôt ; la course au joueur de la saison, qui cumule toute la saison, le prend à la fermeture suivante. L'équipe de la journée, une fois publiée, ne change plus ; seule une équipe établie sans données est retirée, et une journée close sans équipe peut en recevoir une (plus bas).
 
 **Un match déplacé dans une autre semaine ou une autre journée** reste inscrit dans celle qu'il quitte. La course au joueur de la saison le compte une seule fois.
 
@@ -83,7 +83,11 @@ Les candidats sont les joueurs qui ont joué **au moins 60 minutes dans un même
 
 L'équipe n'est publiée que si au moins 80 % des matchs joués de la journée ont leurs notes. Il n'y a pas de limite de joueurs par club.
 
-**Une équipe établie sans données est retirée.** Quand la source n'a pas suivi des matchs, leurs notes disparaissent, parfois après la fermeture de la journée. Chaque nuit, une journée close perd son équipe si deux conditions sont réunies : moins de 80 % des matchs joués avant sa fermeture sont encore notés, et certains de ses onze joueurs viennent des matchs sans note. La page dit alors qu'il n'y a pas assez de matchs notés. Si les données arrivent, la journée retrouve une équipe d'elle-même, la nuit où ces 80 % sont atteints et où un onze est possible, établie avec les nouvelles notes ; elle ne change plus ensuite. La course au joueur de la saison de cette journée, qui comptait les mêmes matchs, est refaite les deux fois. Une journée qui n'a jamais eu d'équipe n'en reçoit pas plus tard. Cas et preuves : [FAILURE_MODES.md, §100](../09-audit-2026-11/FAILURE_MODES.md).
+**Une équipe établie sans données est retirée.** Quand la source n'a pas suivi des matchs, leurs notes disparaissent, parfois après la fermeture de la journée. Chaque nuit, une journée close perd son équipe si deux conditions sont réunies : moins de 80 % des matchs joués avant sa fermeture sont encore notés (de tous ses matchs, si l'équipe est arrivée après la fermeture), et certains de ses onze joueurs viennent des matchs sans note. La page dit alors qu'il n'y a pas assez de matchs notés. La course au joueur de la saison de cette journée, qui comptait les mêmes matchs, est refaite.
+
+**Une journée close sans équipe en reçoit une quand ses notes arrivent**, que la sienne ait été retirée ou que ses matchs aient été notés après sa fermeture. Chaque nuit, il suffit que 80 % de ses matchs joués soient notés et qu'un onze soit possible. L'équipe vient de tous les matchs de la journée joués à cette date, et ne change plus ensuite ; un match passé dans une autre journée ou une autre semaine ne compte que là-bas. Elle attend que les matchs à l'heure soient finis et leurs statistiques corrigées : 4 jours et 8 heures après le coup d'envoi médian de ceux déjà joués. Sans cette attente, une journée fermée trop tôt, après un match sur neuf, aurait pour toujours l'équipe de ce seul match. La course au joueur de la saison publiée à la fermeture d'une telle journée reste la même ; si elle n'en avait pas, elle arrive avec l'équipe.
+
+Cas et preuves : [FAILURE_MODES.md, §100](../09-audit-2026-11/FAILURE_MODES.md).
 
 ## Le joueur de la saison
 

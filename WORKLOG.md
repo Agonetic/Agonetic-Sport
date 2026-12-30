@@ -1,3 +1,13 @@
+# A matchday whose grades came late gets its Team of the Round (30 December 2026, `claude/equipes-manquantes-20261230`)
+
+- Seen in production: 123 closed matchdays, in 22 competitions, say there are not enough rated matches, though at least 80 % of theirs are rated today. The team was tried once, when the matchday closed; the grades came after it.
+- Rule (FAILURE_MODES.md §100): a closed round without a team gets one the night 80 % of its own matches are graded, then never changes. « Closed and without a team » is the whole condition: no list to keep, no migration, the rounds closed before are found the same way.
+- The first idea, to list them in #989's table, was left aside: its rule counts the matches played before the closure. Six of the 123 closed in the middle of the round, and would have the team of one match or two for good. A team is now made of all the round's matches, once those on time are over (four days and eight hours after the median kick-off). The teams #989 takes away come back by the same rule.
+- Ten of the 123 closed with a right Player of the Season race: it stays as published. The others get theirs with the team.
+- Replayed on the season's public facts: 121 matchdays gain a team, two weeks of the Copa Libertadores make no eleven, the 1,025 other teams and their races do not move, and a second pass writes nothing.
+- To put online: a Deploy. Each region's first night then makes its own. After #989, which it needs.
+- Left as it is: 107 published teams come from matchdays closed before 80 % of their matches were played, 51 of them from a single match. Rewriting a published team is another decision.
+
 # Official points, and words cut on the home and the players' page (30 December 2026, `claude/points-et-defauts-20261230`)
 
 - What sums up a club in one line (search result, share image) counts one league, that of the club's page (`services/club-league.js`). Every competition was added under its name: Arsenal had « 49 points » in the Premier League for 38. The season report keeps every competition, says so, and turns none of it into points.

@@ -61,6 +61,34 @@ test("the line-ups, each player with his photo", { skip }, async () => {
   assert.deepEqual(Object.keys(lineups.home.starters[0]).at(-1), "image_url");
 });
 
+test("the sheet, the player's batched history and the match page follow team ids after a venue switch", { skip }, async () => {
+  const { default: pg } = await import("pg");
+  const db = new pg.Client({ connectionString: process.env.VEGA_V2_API_NODE_TEST_DSN });
+  await db.connect();
+  try {
+    const expected = await read("/lineups");
+    const { rows: [f] } = await db.query("SELECT * FROM api.match_detail_fixtures WHERE id='m_08LEIz'");
+    const key = [f.season_id, f.match_id];
+    const side = (order) => db.query(`UPDATE core.lineups SET side=CASE WHEN team_id=$3 THEN 'home'::core.side
+      ELSE 'away'::core.side END WHERE season_id=$1 AND match_id=$2`, [...key, order]);
+    try {
+      assert.equal((await side(f.away_internal_id)).rowCount, 2);
+      const sheets = await get("/api/matches/lineups?ids=m_08LEIz,m_zzzzzz");
+      const page = await read("/page");
+      for (const result of [await read("/lineups"), sheets.body.data.m_08LEIz.data, page.parts[BASE + "/lineups"].body.data]) {
+        assert.deepEqual(result.home.starters.map((r) => r.player_id), expected.home.starters.map((r) => r.player_id));
+        assert.deepEqual(result, expected);
+      }
+      await db.query("UPDATE core.lineups SET side='home' WHERE season_id=$1 AND match_id=$2", key);
+      assert.deepEqual(await read("/lineups"), expected);
+    } finally {
+      await side(f.home_internal_id);
+    }
+  } finally {
+    await db.end();
+  }
+});
+
 test("team statistics: groups, labels and display strings of every period", { skip }, async () => {
   assert.deepEqual(await read("/stats"), fixture("stats"));
 });

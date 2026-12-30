@@ -97,6 +97,70 @@ test("a merged side and its own goal retain the match page's team ids", { skip }
   }
 });
 
+test("the roster may use a club alias while the match already uses the retained club", { skip }, async () => {
+  const ask = counting();
+  const list = ["m_aaaaa1", "m_aaaaa3"];
+  const one = "/api/matches/m_aaaaa1/lineups";
+  const expected = (await ask(one)).body;
+  assert.ok(expected.data.home.starters.length);
+  const move = async (before, after) => {
+    for (const table of ["lineups", "lineup_players"])
+      await db.query(`UPDATE core.${table} SET team_id=$2 WHERE season_id=2025 AND match_id=1 AND team_id=$1`, [before, after]);
+  };
+  await db.query("UPDATE core.teams SET merged_into=1 WHERE id=4");
+  try {
+    await move(1, 4);
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+    // Both sides now point at the same club. Assigning the players to either would be guesswork.
+    await db.query("UPDATE core.teams SET merged_into=1 WHERE id=(SELECT away_team_id FROM core.matches WHERE id=1)");
+    const sheet = (await ask(one)).body.data;
+    assert.equal(sheet.home, undefined);
+    assert.equal(sheet.away, undefined);
+  } finally {
+    await move(4, 1);
+    await db.query("UPDATE core.teams SET merged_into=NULL WHERE id=4 OR id=(SELECT away_team_id FROM core.matches WHERE id=1)");
+  }
+});
+
+test("the roster may already belong to the kept club while the fixture keeps its former id", { skip }, async () => {
+  const ask = counting();
+  const list = ["m_aaaaa1", "m_aaaaa3"];
+  const one = "/api/matches/m_aaaaa1/lineups";
+  await db.query("UPDATE core.teams SET merged_into=4 WHERE id=1");
+  const move = async (before, after) => {
+    for (const table of ["lineups", "lineup_players"])
+      await db.query(`UPDATE core.${table} SET team_id=$2 WHERE season_id=2025 AND match_id=1 AND team_id=$1`, [before, after]);
+  };
+  try {
+    const expected = (await ask(one)).body;
+    assert.ok(expected.data.home.starters.length);
+    await move(1, 4);
+    await db.query("UPDATE core.lineups SET side='away' WHERE season_id=2025 AND match_id=1 AND team_id=4");
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+    // A previous import left an empty header under the fixture's original identifier.
+    await db.query("INSERT INTO core.lineups(season_id, match_id, team_id, side) VALUES(2025,1,1,'home')");
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+    // A surviving bench player does not make the older sheet the starting eleven.
+    const bench = await db.query(`INSERT INTO core.lineup_players(season_id,match_id,team_id,player_id,is_starter)
+      SELECT 2025,1,1,p.id,false FROM core.players p
+      WHERE NOT EXISTS (SELECT 1 FROM core.lineup_players l WHERE l.season_id=2025 AND l.match_id=1 AND l.player_id=p.id)
+      LIMIT 1 RETURNING player_id`);
+    assert.equal(bench.rowCount, 1);
+    assert.deepEqual((await ask(one)).body, expected);
+    assert.deepEqual((await ask(path("lineups", list))).body.data.m_aaaaa1, expected);
+  } finally {
+    await db.query(`DELETE FROM core.lineup_players WHERE season_id=2025 AND match_id=1 AND team_id=1
+      AND EXISTS (SELECT 1 FROM core.lineups WHERE season_id=2025 AND match_id=1 AND team_id=4)`);
+    await db.query("DELETE FROM core.lineups WHERE season_id=2025 AND match_id=1 AND team_id=1 AND formation IS NULL");
+    await move(4, 1);
+    await db.query("UPDATE core.lineups SET side='home' WHERE season_id=2025 AND match_id=1 AND team_id=1");
+    await db.query("UPDATE core.teams SET merged_into=NULL WHERE id=1");
+  }
+});
+
 test("a name can change without a new match revision, and a revision invalidates the event tag", { skip }, async () => {
   const ask = counting();
   const first = await ask(path("lineups"));

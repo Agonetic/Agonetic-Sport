@@ -390,7 +390,13 @@ What the bank has sent back is owed by another means, and so is the rest of `veg
 withdrawal owes, written on each of its refunds: nothing more goes out by itself. It may hold the credit of a change of
 plan: an adjustment that names the subscription (`vega_withdrawal`) says that this credit is off the balance; without
 one it is still there, and is not owed twice. When the alert names a subscription instead of a refund (`sub_…`), Stripe
-billed it again after the statement, before it could be stopped: give back what was taken since.
+billed it again after the statement, before it could be stopped: give back what was taken since. What the statement itself
+owed may not have gone out either:
+
+- No refund carries `vega_due`, and none was made by hand since: the same sum is the `due` of its row in
+  `account.withdrawals`, in cents, still owed to the card.
+- An older credit paid some of the days, no adjustment names the subscription (`vega_restored`), and none was made by hand:
+  those days are still owed to the balance, as above.
 
 If the subscription still runs, stop it in Stripe: the service tries again only when the statement is sent again. A
 reply to a withdrawal receipt goes to the same support address as the terms of sale.

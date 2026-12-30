@@ -36,7 +36,7 @@ const termsPage = (path) => `<!doctype html><nav>Menu</nav><article class="legal
   .join("")}</article><script>secret()</script>`;
 
 /** A site with Stripe connected, one signed-in person, and a clock that can be moved. */
-async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id}@example.com`, stripe: shared } = {}) {
+async function open({ key = KEY, pauseMs = 0, env = {}, id = `acc-${++person}`, email = `${id}@example.com`, stripe: shared } = {}) {
   const at = { offset: 0 }, clock = () => Date.now() / 1000 + at.offset, whole = () => Math.floor(clock());
   const stripe = shared ?? createStripeStandIn({ clock }), sent = [], logs = [], signer = makeKey("k1");
   await setUpStripe({ secretKey: key, accountApi: "https://account.example/", fetch: stripe.fetch, say() {} });
@@ -54,7 +54,7 @@ async function open({ key = KEY, env = {}, id = `acc-${++person}`, email = `${id
       VEGA_NEON_AUTH_URL: AUTH_URL, VEGA_SITE_ORIGINS: SITE, VEGA_PASS_KEYS: `k1:${Buffer.alloc(32, 7).toString("base64url")}`, VEGA_PASS_KEY_CURRENT: "k1",
       VEGA_ACCOUNT_STORE_FUNCTION: "store", VEGA_STRIPE_SECRET_KEY: key, VEGA_STRIPE_WEBHOOK_SECRET: SECRET, VEGA_RESEND_API_KEY: "re_x", VEGA_MAIL_FROM: "Agonetic Sport <hello@app.example>", VEGA_SITE_URL: SITE_URL, ...env,
     },
-    { invoke: async (payload) => (base.isDown ? Promise.reject(new Error("the base is down")) : store(payload)), fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch: fetch, neon: { deleteUser: async () => ({ ok: neon.ok, retry: true }) }, log: (line) => logs.push(line) },
+    { invoke: async (payload) => (base.isDown ? Promise.reject(new Error("the base is down")) : store(payload)), fetchJwks: jwksServer(() => [signer]).fetch, clock: whole, stripeFetch: fetch, stripePauseMs: pauseMs, neon: { deleteUser: async () => ({ ok: neon.ok, retry: true }) }, log: (line) => logs.push(line) },
   );
   const ask = async (method, path, body) => {
     const headers = { "X-Vega-Session": token(signer, { sub: id, email, iat: whole() - 10, exp: whole() + 890 }), "Content-Type": "application/json" };
@@ -655,9 +655,10 @@ test("An interrupted second refund keeps the date and total of the first stateme
     const s = await twoPaid();
     let attempts = 0;
     s.stripe.travel = async (method, path, after) => {
-      if (method === "POST" && path === "refunds" && after === lost && ++attempts === 2) throw new Error("offline");
+      if (method === "POST" && path === "refunds" && after === lost && ++attempts >= 2) throw new Error("offline");
     };
-    assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
+    const first = await s.ask("POST", "/account/withdrawal");
+    assert.equal(lost ? first.body.outcome : first.code, lost ? "done" : "PAYMENTS_FAILED", "made but not said, it is found again at once");
     s.stripe.travel = null;
     const next = await open({ id: s.id, stripe: s.stripe });
     next.at.offset = 19 * DAY;
@@ -919,10 +920,12 @@ test("Two contracts that an older credit paid in part: one answer adds up what w
   }
 });
 
-test("Whichever request fails, or loses its answer, an older credit comes back once, and not a day less; a person is told when its own request failed", { skip }, async () => {
-  await eachFault(async (begin, name) => {
-    const s = await open(), { sub, owner } = await buyWithCredit(s, 1200);
-    s.at.offset = 10 * DAY;
+test("Whichever request fails, or loses its answer, nothing given back goes on renewing, and a credit is settled once, not a day less, or left to a person", { skip }, async () => {
+  // An older credit goes back to the balance; that of a change of plan leaves it, for the card.
+  for (const isOlder of [true, false]) await eachFault(async (begin, fault) => {
+    const s = await open(), { sub, owner } = await (isOlder ? buyWithCredit(s, 1200) : annualToMonthly(s)), name = `${isOlder ? "older" : "change"}, ${fault}`;
+    const [refunded, restored, balance] = isOlder ? [799, 534, -534] : [6900, 0, 0];
+    if (isOlder) s.at.offset = 10 * DAY;
     // A first try leaves the statement, its date, and nothing else.
     s.stripe.fail = (_, path) => path === "invoices";
     await s.ask("POST", "/account/withdrawal");
@@ -930,13 +933,36 @@ test("Whichever request fails, or loses its answer, an older credit comes back o
     begin(s.stripe);
     await s.ask("POST", "/account/withdrawal");
     s.stripe.fail = s.stripe.travel = null;
-    // Stripe would repeat that error for a day: the subscription does not wait for it.
-    const isLeft = s.logs.some((line) => /"(GET|POST) customers","status":500/.test(line));
-    if (isLeft) assert.deepEqual([s.held(sub).status, s.logs.some((line) => line.includes('"withdrawal_credit"'))], ["canceled", true], name);
+    // The next statement may never come. An error of Stripe's own on the balance is kept for a day: a person is told.
+    const isLeft = s.logs.some((line) => /"POST customers","status":500/.test(line)), isTold = s.logs.some((line) => line.includes('"withdrawal_credit"'));
+    if (s.refunds().length) assert.deepEqual([s.held(sub).status, isTold, owner.balance], ["canceled", isLeft, isLeft ? (isOlder ? 0 : -4901) : balance], name);
     s.at.offset += 2 * DAY; // Stripe has forgotten the idempotency keys
     const { body } = await s.ask("POST", "/account/withdrawal");
-    assert.deepEqual([body.outcome, body.restored, s.refunds(), owner.balance, s.held(sub).status], isLeft ? ["none", undefined, [799], 0, "canceled"] : ["done", 534, [799], -534, "canceled"], name);
+    const [outcome, back, left] = isLeft && isOlder ? ["none", undefined, 0] : ["done", restored, balance];
+    assert.deepEqual([body.outcome, body.restored, s.refunds(), owner.balance, s.held(sub).status], [outcome, back, [refunded], left, "canceled"], name);
   });
+});
+
+test("R5: once the card has its money back, no request on a credit keeps the subscription renewing: a person sees to that credit", { skip }, async () => {
+  // The older credit that paid (none: the credit of a change of plan), what goes back to the card, and what the person reads.
+  for (const [credit, refunded] of [[1200, 799], [4901, 0], [null, 6900]]) for (const verb of ["GET", "POST"]) for (const answer of [409, 424, 429, 500, "none"]) {
+    const s = await open(), { sub, owner } = await (credit ? buyWithCredit(s, credit) : annualToMonthly(s)), name = `${credit ?? "change"}, ${verb}, ${answer}`;
+    if (credit === 1200) s.at.offset = 10 * DAY;
+    // The credit of a change is also read before the card is refunded: nothing has moved then, and nothing stops (R9).
+    let asked = 0;
+    const isHeld = (method, path) => method === verb && path.endsWith("/balance_transactions") && (credit || s.refunds().length > 0) && ++asked > 0;
+    if (answer === "none") s.stripe.travel = async (method, path, isDone) => { if (!isDone && isHeld(method, path)) throw new Error("no answer"); };
+    else s.stripe.refuse = (method, path) => isHeld(method, path) && answer;
+    const { balance } = owner, { code, body } = await s.ask("POST", "/account/withdrawal");
+    s.stripe.refuse = s.stripe.travel = null;
+    assert.equal(asked, answer === 409 ? 5 : 2, `${name}: once more, or while the key is in use; no longer, for the account API has 60 s`);
+    assert.deepEqual([s.held(sub).status, await s.level(), s.refunds(), owner.balance], ["canceled", 1, refunded ? [refunded] : [], balance], name);
+    assert.match(s.logs.join("\n"), /"billing_review","type":"withdrawal_credit"/, name);
+    // The older credit is still owed: never « done », and nothing more by itself. The other is ours to take back: the card had it.
+    assert.equal(credit ? code : body.outcome, credit ? "PAYMENTS_FAILED" : "done", name);
+    const next = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual(credit ? [next.body.unresolved, owner.balance] : [next.body.outcome, owner.balance], credit ? [true, balance] : ["done", 0], name);
+  }
 });
 
 test("Two statements at once, or the same credit spent again on the next subscription: each time it comes back once", { skip, timeout: 15000 }, async () => {
@@ -1001,6 +1027,10 @@ test("A deleted account that still paid gets its older credit back too, once", {
   await s.ask("DELETE", "/account");
   page.status = "open";
   const sub = s.stripe.pay(page.id);
+  // Stripe sends an event again by itself: a credit that fails for the moment waits for it, and nobody is called.
+  s.stripe.refuse = (method, path) => method === "POST" && path.endsWith("/balance_transactions") && 429;
+  assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 500);
+  s.stripe.refuse = null;
   for (let i = 0; i < 2; i++) assert.equal(await s.hook(s.stripe.event("customer.subscription.created", sub)), 200);
   assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[1499], -500, "canceled"]);
   assert.doesNotMatch(s.logs.join("\n"), /billing_review/);
@@ -1221,14 +1251,18 @@ test("A permanent adjustment error after a card refund cannot leave renewal acti
   assert.match(s.logs.join("\n"), /billing_review.*credit/);
 });
 
-test("A lost answer to a concurrent adjustment still unwinds any debit on retry", { skip }, async () => {
+test("A lost answer to a concurrent adjustment still unwinds any debit, without a second statement", { skip }, async () => {
   const s = await open(), { sub, owner } = await annualToMonthly(s);
+  let isSpent = false;
   s.stripe.travel = async (method, path, done) => {
     if (method !== "POST" || !path.endsWith("balance_transactions")) return;
-    if (!done) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
-    else throw new Error("reply lost");
+    if (done) throw new Error("reply lost");
+    // Once: no credit is left for another invoice.
+    if (!isSpent) s.stripe.balanceTransaction(sub.customer, 4901, { type: "applied_to_invoice", invoice: "in_concurrent" });
+    isSpent = true;
   };
   await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([owner.balance, s.held(sub).status], [0, "canceled"], "the customer owes nothing, even without a second statement");
   s.stripe.travel = null;
   await s.ask("POST", "/account/withdrawal");
   assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], 0, "canceled"]);
@@ -1257,6 +1291,21 @@ test("R7: two subscriptions that run side by side are both left, and one too old
   }
 });
 
+test("An adjustment that is undone late is told to a person: read again meanwhile, it still looks in place", { skip }, async () => {
+  const s = await open(), { sub, owner } = await annualToMonthly(s);
+  s.stripe.balanceTransaction(sub.customer, -500);
+  let writes = 0;
+  s.stripe.travel = async (method, path, isDone) => {
+    if (isDone || method !== "POST" || !path.endsWith("balance_transactions")) return;
+    // Another invoice takes 3.00 between the reading and the adjustment; then its undoing gets no answer in time.
+    if (++writes === 1) s.stripe.balanceTransaction(sub.customer, 300, { type: "applied_to_invoice", invoice: "in_other" });
+    else throw new Error("no answer in time");
+  };
+  assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done");
+  assert.deepEqual([s.refunds(), owner.balance, s.held(sub).status], [[6900], -200, "canceled"]);
+  assert.match(s.logs.join("\n"), /"billing_review","type":"withdrawal_credit"/);
+});
+
 test("R8: given back and stopped, then the base or Stripe fails, or an answer is lost on the way: it is said to be done", { skip }, async () => {
   for (const cut of ["base", "stripe", "answer", "release"]) {
     const s = await open(), sub = await s.buy({ plan: "pro" });
@@ -1267,12 +1316,14 @@ test("R8: given back and stopped, then the base or Stripe fails, or an answer is
       else if (cut === "stripe") s.stripe.fail = () => true;
       else throw new Error("the answer is lost");
     };
+    // Its documentation does not say how Stripe answers the cancellation of one already canceled: it is read first.
+    s.stripe.refuse = (method) => method === "DELETE" && s.held(sub).status === "canceled" && 404;
     const { body } = await s.ask("POST", "/account/withdrawal");
     assert.deepEqual([body.outcome, body.refunded, s.refunds(), s.held(sub).status], ["done", 1999, [1999], "canceled"], cut);
   }
 });
 
-test("R8: whichever request of a withdrawal fails, or loses its answer: « done » once all is stopped and given back, by the next try at the latest", { skip }, async () => {
+test("R8: whichever request of a withdrawal fails, or loses its answer: nothing given back goes on renewing, and « done » by the next try, or the next day", { skip }, async () => {
   await eachFault(async (begin, name) => {
     const s = await open(), subs = [await s.buy({ plan: "pro" })], page = s.session();
     page.status = "open";
@@ -1285,9 +1336,71 @@ test("R8: whichever request of a withdrawal fails, or loses its answer: « done 
     s.stripe.fail = s.stripe.travel = null;
     if (body.outcome === "done") assert.deepEqual(state(), over, name);
     else assert.equal(code, "PAYMENTS_FAILED", name);
+    for (const { metadata } of s.stripe.kept.refunds.values()) assert.equal(s.stripe.kept.subscriptions.get(metadata.vega_withdrawal).status, "canceled", name);
+    // An error of Stripe's own on a refund is repeated for a day (api/idempotent_requests).
+    if (s.logs.some((line) => line.includes('"POST refunds","status":500'))) s.at.offset += DAY;
     assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "done", `${name}, then again`);
     assert.deepEqual(state(), over, `${name}, then again`);
   });
+});
+
+test("R8: once money moves, an answer that asks for another try gets one: « done » at the first statement, and nobody is called", { skip }, async () => {
+  const requests = { refund: ["POST", /^refunds$/], ledger: ["GET", /\/balance_transactions$/], credit: ["POST", /\/balance_transactions$/], cancellation: ["DELETE", /^subscriptions/], release: ["POST", /\/release$/] };
+  for (const [kind, [verb, path]] of Object.entries(requests)) for (const answer of [409, 424, 429, "none"]) {
+    const s = await open(), { sub, owner } = await buyWithCredit(s, 1200), name = `${kind}, ${answer}`;
+    s.stripe.plan(sub.id, "vega_plus_month");
+    s.at.offset = 10 * DAY;
+    let times = 0;
+    const isHeld = (method, asked) => method === verb && path.test(asked) && ++times === 1;
+    if (answer === "none") s.stripe.travel = async (method, asked, isDone) => { if (!isDone && isHeld(method, asked)) throw new Error("no answer"); };
+    else s.stripe.refuse = (method, asked) => isHeld(method, asked) && answer;
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, body.refunded, body.restored, s.refunds(), owner.balance, s.held(sub).status, times], ["done", 799, 534, [799], -534, "canceled", 2], name);
+    assert.doesNotMatch(s.logs.join("\n"), /billing_review/, name);
+  }
+});
+
+test("R8: a request still at work when it is asked again is given time: « done » at the first statement, and nobody is called", { skip }, async () => {
+  for (const [verb, path, busy] of [["POST", /^refunds$/, 409], ["POST", /\/balance_transactions$/, 409], ["DELETE", /^subscriptions/, 429]]) {
+    const s = await open({ pauseMs: 20 }), { sub, owner } = await buyWithCredit(s, 1200);
+    s.at.offset = 10 * DAY;
+    let isLate = true, isBusy = false;
+    const isIt = (method, asked) => method === verb && path.test(asked);
+    s.stripe.travel = async (method, asked, isDone) => {
+      if (isDone || !isLate || !isIt(method, asked)) return;
+      [isLate, isBusy] = [false, true];
+      setTimeout(() => {
+        isBusy = false;
+        if (verb === "DELETE") s.held(sub).status = "canceled";
+      }, verb === "DELETE" ? 5 : 45);
+      throw new Error("no answer in time");
+    };
+    // The key is in use (error-codes) or the object locked (rate-limits); then a cancellation already made is refused.
+    s.stripe.refuse = (method, asked) => isIt(method, asked) && (isBusy ? busy : s.held(sub).status === "canceled" && 404);
+    const { body } = await s.ask("POST", "/account/withdrawal");
+    assert.deepEqual([body.outcome, s.refunds(), owner.balance, s.held(sub).status], ["done", [799], -534, "canceled"], `${verb} ${path}`);
+    assert.doesNotMatch(s.logs.join("\n"), /billing_review/, `${verb} ${path}`);
+  }
+});
+
+test("R8: a refund made all the same, its answer an error of Stripe's own, or lost with the reading that looks for it: the subscription stops", { skip }, async () => {
+  const s = await open(), sub = await s.buy({ plan: "pro" }), { fetch } = s.stripe;
+  // Its result is not known (error-low-level), and the key only repeats it.
+  s.stripe.fetch = async (url, options) => {
+    const answer = await fetch(url, options);
+    return options.method === "POST" && url.endsWith("/refunds") ? new Response('{"error":{"type":"api_error"}}', { status: 500 }) : answer;
+  };
+  const { body } = await s.ask("POST", "/account/withdrawal");
+  assert.deepEqual([body.outcome, body.refunded, s.refunds(), s.held(sub).status], ["done", 1999, [1999], "canceled"]);
+  const other = await open(), held = await other.buy({ plan: "pro" });
+  let isMade = false, lost = 0;
+  other.stripe.travel = async (method, path, isDone) => {
+    if (path !== "refunds" || !isDone) return;
+    isMade ||= method === "POST";
+    if (isMade && ++lost < 3) throw new Error("the answer is lost");
+  };
+  const { body: said } = await other.ask("POST", "/account/withdrawal");
+  assert.deepEqual([said.outcome, said.refunded, other.refunds(), other.held(held).status, lost], ["done", 1999, [1999], "canceled", 3]);
 });
 
 test("R9: a refund that Stripe refuses (a payment disputed at the bank) stops the subscription all the same, and is left to a person each time", { skip }, async () => {
@@ -1303,6 +1416,7 @@ test("R9: a refund that Stripe refuses (a payment disputed at the bank) stops th
   assert.deepEqual([[sub, older].map((one) => s.held(one).status), s.refunds(), await s.level()], [["canceled", "canceled"], [1999], 1], "the other one is given back");
   assert.match(s.held(sub).cancellation_details.comment, /^refund refused, withdrawal 20/);
   assert.equal((await s.ask("POST", "/account/withdrawal")).body.outcome, "none", "sent again, it is not said to be done");
+  assert.equal(s.stripe.calls.filter(({ params }) => params.payment_intent === disputed.payment_intent && params.amount).length, 1, "and what was refused is not asked again");
 });
 
 test("R9: a refund the bank sends back before the subscription has stopped does not keep it renewing", { skip }, async () => {
@@ -1347,15 +1461,15 @@ test("R9: a refund sent back on one of two contracts does not hold the other one
   }
 });
 
-test("R9: an answer that only asks for another try is no refusal: nothing stops, and the refund is asked again", { skip }, async () => {
-  for (const status of [409, 424, 429]) for (const [credit, path, refunded] of [[0, /^refunds$/, 1999], [4901, /\/balance_transactions$/, 0]]) {
-    const s = await open(), { sub, owner } = await buyWithCredit(s, credit);
-    s.stripe.refuse = (method, asked) => method === "POST" && path.test(asked) && status;
+test("R9: an answer that only asks for another try is no refusal of the card's refund: nothing stops, and it is asked again", { skip }, async () => {
+  for (const status of [409, 424, 429]) {
+    const s = await open(), sub = await s.buy({ plan: "pro" });
+    s.stripe.refuse = (method, path) => method === "POST" && path === "refunds" && status;
     assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
     assert.equal(s.held(sub).status, "active");
     s.stripe.refuse = null;
     const { body } = await s.ask("POST", "/account/withdrawal");
-    assert.deepEqual([body.outcome, body.refunded, owner.balance, s.held(sub).status], ["done", refunded, 0 - credit, "canceled"]);
+    assert.deepEqual([body.outcome, body.refunded, s.held(sub).status], ["done", 1999, "canceled"]);
   }
 });
 
@@ -1363,7 +1477,7 @@ test("R9: once the bank has sent a refund back, nothing more goes out by itself:
   const s = await open(), sub = await s.buy({ plan: "pro" }), [{ period }] = [...s.stripe.kept.invoices.values()][0].lines.data;
   s.stripe.bill(sub.id, [{ amount: 500, period }]);
   let asked = 0;
-  s.stripe.fail = (method, path) => method === "POST" && path === "refunds" && ++asked === 2;
+  s.stripe.fail = (method, path) => method === "POST" && path === "refunds" && ++asked >= 2;
   assert.equal((await s.ask("POST", "/account/withdrawal")).code, "PAYMENTS_FAILED");
   s.stripe.fail = null;
   const [refund, ...others] = s.stripe.kept.refunds.values();

@@ -30,7 +30,8 @@ export function createStripeStandIn({ clock }) {
   const kept = { customers: new Map(), products: new Map(), prices: new Map(), subscriptions: new Map(), sessions: new Map(), invoices: new Map(), refunds: new Map(), configurations: new Map(), endpoints: new Map(), schedules: new Map() };
   kept.balanceTransactions = new Map();
   const calls = [], replays = new Map();
-  // A test's ways into a request, by its method and path. `fail`: it gets a 500. `refuse`: it is told no, with the status
+  // A test's ways into a request, by its method and path. `fail`: it gets a 500, and so does its key for a day. `refuse`:
+  // it is told no, with the status
   // given (400: a disputed payment cannot be refunded, disputes/withdrawing). `travel`: awaited before it is worked out,
   // then (`isDone`) before its answer leaves; a throw loses it.
   const stripe = { kept, calls, fail: null, refuse: null, travel: null };
@@ -186,13 +187,18 @@ export function createStripeStandIn({ clock }) {
 
   const replyTo = (method, path, params, { headers, body }) => {
     calls.push({ method, path, params, headers });
-    if (stripe.fail?.(method, path)) return [500, { error: { type: "api_error", message: `failed for ${KEY}` } }];
+    const key = headers["idempotency-key"], isKept = () => replays.has(key) && now() - replays.get(key)[2] < DAY;
+    if (stripe.fail?.(method, path)) {
+      const reply = [500, { error: { type: "api_error", message: `failed for ${KEY}` } }];
+      // Its own errors are kept with the rest, what it refuses is not (api/idempotent_requests).
+      if (key && !isKept()) replays.set(key, [body, reply, now()]);
+      return reply;
+    }
     if (!/^Bearer (sk|rk)_/.test(headers.authorization)) return [401, { error: { type: "invalid_request_error" } }];
     const no = stripe.refuse?.(method, path, params);
     if (no) return [no, { error: { type: "invalid_request_error" } }];
-    const key = headers["idempotency-key"];
-    // Kept for a day (api/idempotent_requests).
-    if (key && replays.has(key) && now() - replays.get(key)[2] < DAY) {
+    // Kept for a day.
+    if (key && isKept()) {
       const [was, reply] = replays.get(key);
       return was === body ? reply : [400, { error: { type: "idempotency_error" } }];
     }

@@ -122,7 +122,7 @@ export async function stripeList(call, path, params) {
   }
 }
 
-export function createStripeBilling({ secretKey, webhookSecret, store, mailer, site, fetch = globalThis.fetch, timeoutMs = 4000, clock = () => Date.now() / 1000, log = () => {} }) {
+export function createStripeBilling({ secretKey, webhookSecret, store, mailer, site, fetch = globalThis.fetch, timeoutMs = 4000, pauseMs = 1000, clock = () => Date.now() / 1000, log = () => {} }) {
   if (!/^(sk|rk)_(test|live)_\w+$/.test(secretKey ?? "")) throw new Error("not a Stripe secret key");
   if (!/^whsec_\w+$/.test(webhookSecret ?? "")) throw new Error("not a Stripe webhook secret");
   const isTest = /^.k_test_/.test(secretKey);
@@ -156,6 +156,22 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     throw new BillingError("PAYMENTS_FAILED", { status, stripeCode: code });
   }
   const list = (path, params) => stripeList(call, path, params);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, pauseMs));
+  /**
+   * Once money moves, what fails for the moment is asked again a second later: the next statement may never come. Once, or
+   * up to four times while Stripe is still at work on the same key (409, error-low-level). Only for what cannot count
+   * twice: `act`, told which try it is, sends a key or first reads what is done.
+   */
+  async function insist(act) {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        return await act(tries);
+      } catch (error) {
+        if (isRefusal(error) || tries > (error.status === 409 ? 4 : 1)) throw error;
+        await pause();
+      }
+    }
+  }
   /** Nothing, for a customer Stripe does not know: made in the other mode. */
   const noneIfGone = (error) => {
     if (error.stripeCode === GONE) return [];
@@ -290,23 +306,27 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       // Offset the credit only after returning it to the original payment. A lost reply can
       // be recovered from the ledger even after the Stripe idempotency key has expired.
       async offset(amount) {
-        try {
+        const convert = async () => {
           const current = await read();
           if (current.converted === amount) {
             if (current.unexpectedDebit) {
-              await adjust(-amount, "reverse");
               review();
+              await adjust(-amount, "reverse");
             }
             return;
           }
           if (current.converted !== 0 || current.available < amount) return review();
           const change = await adjust(amount, "refund");
           // A different invoice may have used credit between the read and the write. Never leave
-          // the customer with a debit in that case. Undo this adjustment only.
+          // the customer with a debit in that case. Undo this adjustment only. A person is told
+          // first: undone late, it still looks in place when the ledger is read again.
           if (change.ending_balance !== current.balance + amount) {
-            await adjust(-amount, "reverse");
             review();
+            await adjust(-amount, "reverse");
           }
+        };
+        try {
+          await insist(convert);
         } catch (error) {
           review();
           throw error;
@@ -323,48 +343,48 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
    * balance, once, and only what the balance is seen to have paid: a discount, or a credit note, is no credit. The answer
    * is the sum put back, read on the ledger's own row, so that a statement sent again gives the same. Null: a person sees
    * to it. So it is for a contract already stopped, which pays nothing more by itself, for one billed again since its
-   * credit went back, and for a bill never settled: it keeps the credit it took until somebody voids it
-   * (billing/customer/balance).
+   * credit went back, for a bill never settled: it keeps the credit it took until somebody voids it
+   * (billing/customer/balance), and when Stripe refuses or keeps failing. That last one still throws for an event
+   * (`isStatement` false): Stripe sends it again by itself, while a statement may never be.
    */
-  async function restoreCredit(sub, bills, left) {
+  async function restoreCredit(sub, bills, left, isStatement) {
     const paid = bills.filter(({ status }) => status === "paid");
     const gaps = new Map(paid.filter(({ total, amount_paid }) => total > amount_paid).map(({ id, total, amount_paid }) => [id, total - amount_paid]));
     const amount = Math.min(left, [...gaps.values()].reduce((sum, gap) => sum + gap, 0));
-    let isBack = amount <= 0, restored = 0;
-    if (!isBack) {
+    const putBack = async () => {
       const path = `customers/${sub.customer.id}/balance_transactions`;
-      try {
-        const rows = (await list(path)).filter(({ currency }) => currency === sub.currency);
-        const before = rows.find(({ metadata }) => metadata?.vega_restored === sub.id);
-        // Spent on the payment page, a credit is written under the page, not under the invoice that follows
-        // (changelog/basil/2025-03-31/new-customer-transaction-types).
-        const isOurs = ({ invoice, type, created }) => (invoice ? gaps.has(invoice) : /^checkout_session_subscription_payment/.test(type) && created > sub.start_date - DAY);
-        const spent = rows.filter(isOurs).reduce((sum, row) => sum + row.amount, 0);
-        isBack = before ? !isBilledSince(paid, before.created) : sub.status !== "canceled" && spent >= amount;
-        if (isBack) {
-          const row = before ?? (await call("POST", path, { amount: -amount, currency: sub.currency, metadata: { vega_restored: sub.id } }, `vega-credit-${sub.id}-restore`));
-          restored = -row.amount;
-        }
-      } catch (error) {
-        // An error of Stripe's own is kept under the key for a day (error-low-level): to ask again would only keep the
-        // subscription renewing. A person looks whether the credit went back.
-        if (!isRefusal(error) && !(error.status >= 500)) throw error;
-        isBack = false;
-      }
-    }
-    if (isBack && !bills.some(({ status, total, amount_due }) => (status === "open" || status === "uncollectible") && total > amount_due)) return restored;
+      const rows = (await list(path)).filter(({ currency }) => currency === sub.currency);
+      const before = rows.find(({ metadata }) => metadata?.vega_restored === sub.id);
+      // Spent on the payment page, a credit is written under the page, not under the invoice that follows
+      // (changelog/basil/2025-03-31/new-customer-transaction-types).
+      const isOurs = ({ invoice, type, created }) => (invoice ? gaps.has(invoice) : /^checkout_session_subscription_payment/.test(type) && created > sub.start_date - DAY);
+      const spent = rows.filter(isOurs).reduce((sum, row) => sum + row.amount, 0);
+      if (before ? isBilledSince(paid, before.created) : sub.status === "canceled" || spent < amount) return null;
+      const row = before ?? (await call("POST", path, { amount: -amount, currency: sub.currency, metadata: { vega_restored: sub.id } }, `vega-credit-${sub.id}-restore`));
+      return -row.amount;
+    };
+    const restored = amount <= 0 ? 0 : await insist(putBack).catch((error) => {
+      // An error of Stripe's own is kept under the key for a day (error-low-level): an event would only meet it again.
+      if (!isStatement && !isRefusal(error) && !(error.status >= 500)) throw error;
+      return null;
+    });
+    if (restored !== null && !bills.some(({ status, total, amount_due }) => (status === "open" || status === "uncollectible") && total > amount_due)) return restored;
     log(JSON.stringify({ alert: "billing_review", type: "withdrawal_credit", object: sub.id }));
     return null;
   }
 
   /** Stops a subscription at once, for good. The answer may be all that was lost: read again before it is a failure. */
   async function stop({ id, schedule }, reason) {
-    // One held by a schedule cannot be stopped as the others are. Not released, it is the cancellation that fails.
-    if (schedule) await call("POST", `subscription_schedules/${schedule.id ?? schedule}/release`).catch(() => {});
     const comment = `${reason} ${new Date(now() * 1000).toISOString()}`;
-    await call("DELETE", `subscriptions/${id}`, { prorate: false, invoice_now: false, cancellation_details: { comment } }).catch(async (error) => {
-      if ((await call("GET", `subscriptions/${id}`)).status !== "canceled") throw error;
-    });
+    const end = async () => {
+      // One held by a schedule cannot be stopped as the others are. Not released, it is the cancellation that fails.
+      if (schedule) await call("POST", `subscription_schedules/${schedule.id ?? schedule}/release`).catch(() => {});
+      await call("DELETE", `subscriptions/${id}`, { prorate: false, invoice_now: false, cancellation_details: { comment } }).catch(async (error) => {
+        if ((await call("GET", `subscriptions/${id}`)).status !== "canceled") throw error;
+      });
+    };
+    // Once more a second later, even when it is refused: its release may be all that failed.
+    await end().catch(() => pause().then(end));
   }
 
   /**
@@ -434,7 +454,12 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       if (amount <= 0) continue;
       try {
         const metadata = { vega_withdrawal: sub.id, vega_due: due, ...(credit > 0 && { vega_credit: credit }) };
-        const refund = await call("POST", "refunds", { payment_intent: payment, amount, metadata }, `vega-withdrawal-${invoice}-${due}`);
+        const refund = await insist(async (tries) => {
+          // Asked before, it may be made all the same: an error of Stripe's own is only repeated (api/idempotent_requests).
+          // Not read, it is asked again: its key gives what was made.
+          const { ours: all = [] } = tries > 1 ? await refundsOf(payment, sub.id).catch(() => ({})) : {};
+          return all.find(({ id }) => !ours.some((known) => known.id === id)) ?? call("POST", "refunds", { payment_intent: payment, amount, metadata }, `vega-withdrawal-${invoice}-${due}`);
+        });
         refusal = refundProblem(refund, sub.id);
         if (refusal) break;
         if (refund.status === "pending") pending = true;
@@ -452,13 +477,13 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         try {
           await ledger.offset(credit);
         } catch (error) {
-          // The card refund has succeeded. An adjustment refused for good needs manual review,
-          // but must not keep the subscription renewing. For a transient error a retry resumes it.
-          if (!isRefusal(error)) throw error;
+          // The card refund has succeeded. An adjustment that fails needs manual review, but must not keep the
+          // subscription renewing: a statement may never be sent again. An event is, and resumes a transient error.
+          if (!accountId && !isRefusal(error)) throw error;
         }
       }
     }
-    const restored = isStale ? null : await restoreCredit(sub, bills, unused - paid);
+    const restored = isStale ? null : await restoreCredit(sub, bills, unused - paid, Boolean(accountId));
     if (restored === null) refusal ??= new BillingError("PAYMENTS_FAILED");
     // A refused request can leave no refund at Stripe and cancellation
     // can fail too. Keep its disposition before attempting the cancellation.

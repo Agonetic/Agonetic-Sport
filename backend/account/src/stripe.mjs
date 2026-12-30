@@ -264,7 +264,8 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         balance = row.ending_balance;
         if (row.type === "adjustment" && row.metadata?.vega_withdrawal === sub.id) {
           converted += row.amount;
-          if (row.amount > 0 && balance > 0) unexpectedDebit = true;
+          // Other credits can hide a shortfall even when Stripe's balance never goes positive.
+          if (row.amount > 0 && (balance > 0 || row.amount > available)) unexpectedDebit = true;
         }
         if (row.type === "applied_to_invoice" && row.amount < 0 && expected.has(row.invoice)) {
           available += Math.min(-row.amount, expected.get(row.invoice));
@@ -335,9 +336,13 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
       try {
         const rows = (await list(path)).filter(({ currency }) => currency === sub.currency);
         const before = rows.find(({ metadata }) => metadata?.vega_restored === sub.id);
-        // Spent on the payment page, a credit is written under the page, not under the invoice that follows
-        // (changelog/basil/2025-03-31/new-customer-transaction-types).
-        const isOurs = ({ invoice, type, created }) => (invoice ? gaps.has(invoice) : /^checkout_session_subscription_payment/.test(type) && created > sub.start_date - DAY);
+        // A checkout debit names its session, not the invoice. The same customer can buy twice
+        // within minutes. Only that session's first invoice can have spent the balance this way.
+        const atCheckout = paid.some(({ id, lines }) => gaps.has(id) && lines.data.some(({ period }) => period.start === sub.start_date));
+        const pages = atCheckout && !before ? await list("checkout/sessions", { customer: sub.customer.id, status: "complete" }) : [];
+        const page = pages.find(({ subscription }) => subscription === sub.id);
+        const isOurs = ({ invoice, checkout_session, type, created }) => invoice ? gaps.has(invoice) :
+          page && checkout_session === page.id && created >= page.created && /^checkout_session_subscription_payment/.test(type);
         const spent = rows.filter(isOurs).reduce((sum, row) => sum + row.amount, 0);
         isBack = before ? !isBilledSince(paid, before.created) : sub.status !== "canceled" && spent >= amount;
         if (isBack && !before) await call("POST", path, { amount: -amount, currency: sub.currency, metadata: { vega_restored: sub.id } }, `vega-credit-${sub.id}-restore`);
@@ -370,20 +375,31 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
    * put back, or Stripe has billed it again since that try. It stops all the same, and a person sees to the money.
    */
   async function settle(sub, reason, requestedAt = now(), accountId) {
-    const bills = (await list("invoices", { subscription: sub.id, expand: ["data.payments"] })).sort((a, b) => b.created - a.created);
-    const invoices = bills.filter(({ status }) => status === "paid");
-    // Even a trial has its zero-value invoice. A vanished payment history
-    // must not turn a receipt for two subscriptions into one for half.
-    if (!invoices.length && reason === "withdrawal") throw new BillingError("PAYMENTS_FAILED");
-    const payments = [];
-    let refusal = null;
-    for (const { id, total, amount_paid, payments: made, lines } of invoices) {
+    const history = await list("invoices", { subscription: sub.id, expand: ["data.payments"] });
+    // Keep every proration covering this period, including the original charge. A renewal
+    // starts a new refund window. A retry still belongs to the day of the declaration.
+    const start = Math.min(requestedAt, sub.items.data[0].current_period_start);
+    const unsettled = (status) => status === "open" || status === "uncollectible";
+    const bills = history.filter(({ status, total, amount_paid, payments: made, lines }) => {
+      if (status !== "paid" && !unsettled(status)) return true;
       // An expanded list can be truncated. Do not cancel against a partial
       // receipt, or attribute a split payment to one of its cards.
       if (!Number.isSafeInteger(total) || !Number.isSafeInteger(amount_paid) || amount_paid < 0 || !Array.isArray(lines?.data) || !lines.data.length || lines.has_more || made?.has_more
           || lines.data.some(({ amount, period }) => !Number.isSafeInteger(amount) || !Number.isSafeInteger(period?.start)
             || !Number.isSafeInteger(period?.end) || period.end < period.start))
         throw new BillingError("PAYMENTS_FAILED");
+      return lines.data.some(({ period }) => period.end > start);
+    });
+    const invoices = bills.filter(({ status }) => status === "paid").sort((a, b) => b.created - a.created);
+    if (!invoices.length && reason === "withdrawal") {
+      // A refused renewal can follow a paid period or a free trial. Even that trial leaves
+      // a zero-value paid invoice. Without both records the history may be incomplete.
+      if (!history.some(({ status }) => status === "paid") || !bills.some(({ status }) => unsettled(status)))
+        throw new BillingError("PAYMENTS_FAILED");
+    }
+    const payments = [];
+    let refusal = null;
+    for (const { id, amount_paid, payments: made } of invoices) {
       if (amount_paid <= 0) continue;
       const settled = made?.data.filter(({ status }) => status === "paid") ?? [];
       const intent = settled[0]?.payment;
@@ -397,12 +413,13 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
     // One the bank sent back still tells what the first try owed.
     const before = payments.flatMap(({ refunds }) => refunds), ours = payments.flatMap((payment) => payment.ours);
     const total = (refunds) => refunds.reduce((sum, { amount }) => sum + amount, 0);
+    let refunded = total(before);
     const unused = Math.max(0, Math.ceil(invoices.reduce((sum, invoice) => sum + unusedPart(invoice, requestedAt), 0) - 1e-9));
     const ordinary = Math.min(paid, unused);
     const ledger = changeCredit(sub, invoices);
     const credit = ours.length ? Number(ours[0].metadata.vega_credit ?? 0)
       : Math.min(paid - ordinary, (await ledger?.remaining()) ?? 0);
-    const due = ours.length ? Number(ours[0].metadata.vega_due ?? total(before)) : ordinary + credit;
+    const due = ours.length ? Number(ours[0].metadata.vega_due ?? refunded) : ordinary + credit;
     if (!Number.isSafeInteger(due) || due < 0 || due > paid || !Number.isSafeInteger(credit) || credit < 0 || credit > due)
       throw new BillingError("PAYMENTS_FAILED");
     const obligation = { accountId, customerId: sub.customer.id, subscriptionId: sub.id, currency: sub.currency, paid, due };
@@ -419,7 +436,7 @@ export function createStripeBilling({ secretKey, webhookSecret, store, mailer, s
         refusal ??= new BillingError("PAYMENTS_FAILED");
       }
     }
-    let owed = refusal ? 0 : Math.max(0, due - total(before)), refunded = total(before);
+    let owed = refusal ? 0 : Math.max(0, due - refunded);
     // A canceled contract has already been processed. Verify each refund
     // at its source, even on a later retry after a provider rejection.
     if (sub.status === "canceled" && owed > 0) throw new BillingError("PAYMENTS_FAILED");

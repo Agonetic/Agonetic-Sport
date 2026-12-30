@@ -2249,6 +2249,40 @@ class Store:
             (season, mid),
         )
 
+    def _only_shot_names(self, sid, mid, batch, prior):
+        """Under the match lock, prove the previous receipt differs only in its unlinked names."""
+        rows = batch.rows.get("core.shots")
+        if not rows or not any(r.get("player_id") is None for r in rows):
+            return False
+        stored = {no: (key, name, pid) for no, key, name, pid in self.conn.execute(
+            """SELECT shot_no,provider_shot_key,reported_player_name,player_id FROM core.shots
+               WHERE season_id=%s AND match_id=%s AND reviewed_scorer IS NULL""", (sid, mid))}
+        if len(stored) != len(rows):
+            return False
+        previous, renamed = [], []
+        for r in rows:
+            no = r["shot_no"]
+            if no not in stored or stored[no][0] != r.get("provider_shot_key"):
+                return False
+            _, old, player = stored.pop(no)
+            row = dict(r)
+            name = row.pop("reported_player_name", None)
+            if name != old:
+                if player is not None or r.get("player_id") is not None:
+                    return False
+                renamed.append((no, name))
+            if old:
+                row["reported_player_name"] = old
+            previous.append(row)
+        if not renamed or digest(NormalizedFamily(rows={"core.shots": previous})) != prior:
+            return False
+        self.conn.execute(
+            """UPDATE core.shots s SET reported_player_name=n.name, updated_at=now()
+               FROM unnest(%s::smallint[],%s::text[]) n(no,name)
+               WHERE s.season_id=%s AND s.match_id=%s AND s.shot_no=n.no AND s.player_id IS NULL""",
+            (*map(list, zip(*renamed)), sid, mid))
+        return True
+
     def save_family(self, mid, family, batch, *, lease=None, provider_key=None):
         if family not in FAMILY_TABLES or batch.coverage not in ("ok", "unavailable"):
             raise StoreError("INVALID_FAMILY")
@@ -2357,7 +2391,12 @@ class Store:
                 or bytes(prior[0]) != fingerprint
                 or (self._has_provenance and batch.coverage == "ok" and prior_prov == "opta")
             )
-            if changed:
+            if (changed and family == "shots" and prior_prov == "pitchapi" and batch.coverage == "ok"
+                    and prior and prior[0] is not None and prior[1] == "ok"
+                    and self._only_shot_names(sid, mid, batch, bytes(prior[0]))):
+                self.conn.execute("UPDATE core.matches SET revision=revision+1,updated_at=now() WHERE id=%s", (mid,))
+                self._bump("match", mid)
+            elif changed:
                 scopes = self._scopes(mid, tables, season_id=sid) | {(None, home), (None, away)}
                 details = joined_details.previous(self.conn, tables[0], [(sid, mid)]) if len(tables) == 1 else {}
                 for table in reversed(tables):

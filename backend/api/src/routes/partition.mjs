@@ -24,7 +24,11 @@ import { editionCounts, editionDigest } from "./system.mjs";
 const LEAGUE = /^l_(?:[A-Za-z0-9]{6}|v\d{7})$/,
   SEASON = /^\d{4}(?:\/\d{4})?$/;
 const iso = (v) => (v instanceof Date ? v.toISOString() : v ?? null);
-const EDITION = "(e.season=$1 OR e.native_label=$1) AND e.league_id=$2";
+const editionSql = (season, league) =>
+  `SELECT e.*,(SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id) AS season_id,
+     (SELECT generation::text FROM api.publication) AS version
+   FROM api.editions e WHERE (e.season=${season} OR e.native_label=${season}) AND e.league_id=${league}
+   ORDER BY e.season=${season} DESC LIMIT 1`;
 // The edition's page is read on its ids ($1 the season's, $2 the edition's): bound, they
 // prune the other seasons' partitions when the query is planned and read the indexes.
 const SEASON_ID = "$1::smallint",
@@ -133,32 +137,31 @@ export function createPartitionRoute(read) {
     if (!SEASON.test(season || "") || !LEAGUE.test(league || "")) reject(400, "Saison ou compétition invalide.");
     if (params.has("v") && !/^[a-f0-9]{16}$/.test(params.get("v"))) reject(400, "Version de partition invalide.");
     const args = pageArgs(params, 25, columns ? ["partition", season, league, "columns"] : ["partition", season, league]);
-    const [edition] = await read(
-      `SELECT e.*,(SELECT k.season_id FROM api.edition_keys k WHERE k.competition_season_id=e.competition_season_id) AS season_id,
-         (SELECT generation::text FROM api.publication) AS version
-       FROM api.editions e WHERE ${EDITION} ORDER BY e.season=$1 DESC LIMIT 1`,
-      [season, league],
-    );
-    if (!edition) reject(404, "Partition introuvable.");
-    const digest = editionDigest(edition);
-    if (params.has("v") && params.get("v") !== digest) reject(409, "La publication a changé. Rechargez le catalogue.");
-    const state = { version: edition.version };
-    if (req.method === "HEAD" || req.headers.has("if-none-match")) {
-      nextPage([], state, args);
-      const etag = tag(req, digest + "|" + state.version);
+    const [known] = await read(editionSql("$1", "$2"), [season, league]);
+    if (!known) reject(404, "Partition introuvable.");
+    const checkedTag = (edition) => {
+      const digest = editionDigest(edition);
+      if (params.has("v") && params.get("v") !== digest) reject(409, "La publication a changé. Rechargez le catalogue.");
+      return tag(req, digest + "|" + edition.version);
+    };
+    if (params.has("v") || req.method === "HEAD" || req.headers.has("if-none-match")) {
+      const etag = checkedTag(known);
+      nextPage([], known, args);
       if (req.method === "HEAD" || matchesEtag(req.headers.get("if-none-match"), etag)) return send(req, null, 200, { etag, ttl: 30 });
     }
-    const values = [edition.season_id, edition.competition_season_id, args.limit, league];
+    // Keep the bound ids for pruning. The edition, its version and the fixtures must share the page's snapshot.
+    const values = [known.season_id, known.competition_season_id, args.limit, league, season];
     const after = args.cursor
       ? (values.push(args.cursor.day, args.cursor.id),
-        ` AND (x.day > $5::date OR (x.day IS NULL AND $5::date IS NOT NULL) OR (x.day IS NOT DISTINCT FROM $5::date AND x.id > $6))`)
+        ` AND (x.day > $6::date OR (x.day IS NULL AND $6::date IS NOT NULL) OR (x.day IS NOT DISTINCT FROM $6::date AND x.id > $7))`)
       : "";
     const [r] = await read(
       `WITH keys AS MATERIALIZED (SELECT x.season_id,x.match_id,x.id,x.day FROM api.fixtures x WHERE ${SCOPE}${after}
          ORDER BY x.day NULLS LAST,x.id LIMIT ($3::int+1)),
        f AS MATERIALIZED (SELECT x.* FROM api.fixtures x WHERE x.season_id=${SEASON_ID}
          AND x.match_id=ANY(ARRAY(SELECT k.match_id FROM (SELECT * FROM keys ORDER BY day NULLS LAST,id LIMIT $3) k)))
-       SELECT (SELECT coalesce(json_agg(json_build_object('id',id,'day',day::text) ORDER BY day NULLS LAST,id),'[]'::json) FROM keys) keys,
+       SELECT edition.*,
+         (SELECT coalesce(json_agg(json_build_object('id',id,'day',day::text) ORDER BY day NULLS LAST,id),'[]'::json) FROM keys) keys,
          (SELECT coalesce(json_agg(row_to_json(f) ORDER BY f.day NULLS LAST,f.id),'[]'::json) FROM f) fixtures,
          (SELECT coalesce(json_agg(r ORDER BY r.day NULLS LAST,r.id),'[]'::json) FROM (SELECT f.day,f.id,${matchRecordColumns({ season: SEASON_ID })} FROM f) r) records,
          (SELECT coalesce(json_agg(r ORDER BY r.match_key,r.appearance_id),'[]'::json) FROM (
@@ -176,22 +179,26 @@ export function createPartitionRoute(read) {
               CROSS JOIN LATERAL (VALUES (x.home_internal_id),(nullif(x.away_internal_id,x.home_internal_id))) side(team_id)
               WHERE ${SCOPE} AND side.team_id IS NOT NULL GROUP BY side.team_id
             ) s JOIN api.team_keys k ON k.team_id=s.team_id) r) teams,
-         (SELECT coalesce(json_agg(c),'[]'::json) FROM api.competitions c WHERE c.id=$4) competitions`,
+         (SELECT coalesce(json_agg(c),'[]'::json) FROM api.competitions c WHERE c.id=$4) competitions
+       FROM (${editionSql("$5", "$4")}) edition`,
       values,
     );
-    const pagination = nextPage(r.keys, state, args);
+    if (!r || r.season_id !== known.season_id || r.competition_season_id !== known.competition_season_id)
+      reject(409, "La publication a changé. Rechargez le catalogue.");
+    const etag = checkedTag(r);
+    const pagination = nextPage(r.keys, r, args);
     const appearances = (r.appearances || []).map(appearanceRecord);
     const ids = new Map();
     for (const a of appearances) ids.set(a.matchId, [...(ids.get(a.matchId) || []), a.id]);
-    const sample = Number(edition.collected_count);
+    const sample = Number(r.collected_count);
     const data = {
       meta: {
-        ...editionCounts(edition),
+        ...editionCounts(r),
         source: "AWS",
-        retrievedAt: iso(edition.retrieved_at),
+        retrievedAt: iso(r.retrieved_at),
         currentSeason: season,
-        startDate: edition.start_date,
-        endDate: edition.end_date,
+        startDate: r.start_date,
+        endDate: r.end_date,
         notes: [],
       },
       metrics: [],
@@ -210,7 +217,7 @@ export function createPartitionRoute(read) {
       appearances,
     };
     return send(req, { data: columns ? packPartition(data) : data, pagination }, 200, {
-      etag: tag(req, digest + "|" + state.version),
+      etag,
       ttl: 30,
       maxBytes: 2 * 1024 * 1024,
     });

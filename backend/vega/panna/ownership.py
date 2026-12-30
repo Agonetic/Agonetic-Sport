@@ -1763,6 +1763,38 @@ def _collect_player_sid_mids(cur, pid: int) -> dict[int, list[int]]:
     return _group_by_season([(int(s), int(m)) for s, m in rows])
 
 
+def _defer_contract_conflict(cur, dup_pid: int, canon_pid: int, *, dry_run: bool = False) -> bool:
+    """Check colliding spells before moving player keys or facts. Keep both identities available for review."""
+    # A missing expiry can be filled from the same source. A season and a date
+    # are mutually exclusive, even if the date falls within the named season.
+    collisions = cur.execute(
+        """SELECT d.team_id, d.start_date,
+                  c.source <> d.source
+                  OR (c.source_url IS NOT NULL AND d.source_url IS NOT NULL AND c.source_url <> d.source_url)
+                  OR c.superseded_on IS DISTINCT FROM d.superseded_on
+                  OR ((c.end_date IS NOT NULL OR c.end_season_year IS NOT NULL)
+                      AND (d.end_date IS NOT NULL OR d.end_season_year IS NOT NULL)
+                      AND (c.end_date, c.end_season_year, c.end_season_competition)
+                          IS DISTINCT FROM (d.end_date, d.end_season_year, d.end_season_competition))
+           FROM core.player_contracts d
+           JOIN core.player_contracts c USING (team_id, start_date)
+           WHERE d.player_id = %s AND c.player_id = %s
+           ORDER BY d.team_id, d.start_date""" + ("" if dry_run else " FOR NO KEY UPDATE OF d, c"),
+        (dup_pid, canon_pid),
+    ).fetchall()
+    for team_id, start_date, disputed in collisions:
+        if not disputed:
+            continue
+        if not dry_run:
+            record_review(
+                cur, "player", "opta", f"history_conflict:player_contracts:{canon_pid}:{dup_pid}",
+                f"player:{canon_pid}", [canon_pid, dup_pid], "CONFLICTING_HISTORY_VALUE",
+                context=f"table=core.player_contracts;team_id={team_id};start_date={start_date}",
+            )
+        return True
+    return False
+
+
 def _merge_player_full(
     cur,
     dup_pid: int,
@@ -2018,7 +2050,11 @@ def _merge_player_full(
     # 3. Player history & remaining core/ops FKs (per-row natural-key dedup with conflict retention — R2-P0-3 + Astra P0-6!)
     explicit_keys = {
         ("core", "player_market_values"): (("valued_at", "source"), ("value_eur", "team_id", "provider_club", "absent_since"), None),
-        ("core", "player_contracts"): (("team_id", "start_date"), ("end_date", "release_clause_eur", "agent", "end_season_year", "end_season_competition", "superseded_on"), None),
+        ("core", "player_contracts"): (
+            ("team_id", "start_date"),
+            ("source", "source_url", "end_date", "end_season_year", "end_season_competition", "release_clause_eur", "agent", "superseded_on"),
+            None,
+        ),
         ("core", "player_transfers"): (
             ("source_key",),
             ("transfer_date", "from_team_id", "to_team_id", "kind", "fee_eur", "season_label", "from_provider_club", "to_provider_club", "market_value_eur", "contract_until", "pending", "absent_since"),
@@ -3108,7 +3144,7 @@ def _scan_opta_shots_for_omids(
     clocks = defaultdict(list)
     ambiguous = set()
     wanted = (
-        "match_id", "team_id", "player_id", "event_id", "minute", "second",
+        "match_id", "team_id", "player_id", "player_name", "event_id", "minute", "second",
         "x", "y", "xg", "xgot", "goalmouth_y", "goalmouth_z",
         "is_goal", "type_id", "body_part", "situation", "is_own_goal", "is_blocked",
     )
@@ -3152,6 +3188,7 @@ def _scan_opta_shots_for_omids(
             rows_by_omid[omid].append((
                 minute if minute is not None else -1, second, ev_id, otid, None, minute, op_pid, x, y, xg, xgot,
                 is_on_target, gy, gz, outcome, situation, body_part, is_blk, is_og,
+                cols["player_name"][i] if "player_name" in cols else None,
             ))
     for omid, rows in rows_by_omid.items():
         told = order_halves(clocks[omid])
@@ -4259,7 +4296,7 @@ def _apply_joint_opta_parquet_tx(
                     existing_shot_keys.add(str(sk))
             resolved_shots = []
             for r in jp["pq_sh"]:
-                m_ord, sec, ev_id, otid, by_order, minute, op_pid, x, y, xg, xgot, is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og = r
+                m_ord, sec, ev_id, otid, by_order, minute, op_pid, x, y, xg, xgot, is_ot, gy, gz, outcome, situation, body_part, is_blk, is_og, _name = r
                 if ev_id in existing_shot_keys:
                     continue
                 vtid = opta_teams.get(otid) if otid else None
@@ -6074,6 +6111,8 @@ def _repair_player_ownership_impl(
                                 # conflicting published first_z grades; survivor c_pid's first_z wins in Pass 6!
                                 # (Pass 1 migrated_pm cross-identity splits c_pid -> h_pid strictly retain protection.)
 
+                                if outcome is None and not plan["is_po_vs_po"] and _defer_contract_conflict(cur, d_pid, c_pid):
+                                    outcome = "skip"
                                 if outcome is None:
                                     # 1. Re-verify locked adoption target (merged_into, no current opta key, AND live name/DOB/TM/PitchAPI or Reep anchors!)
                                     adopted_reep_meta: tuple[str, str] | None = None
@@ -7809,7 +7848,7 @@ def _repair_player_ownership_impl(
                                             live_stale_pa = []
                                         # PN-69: Confirmed same-player Pass 3 merge no longer defers on conflicting
                                         # first_z grades; survivor s_pid's published first_z wins in Pass 6!
-                                        if still_valid:
+                                        if still_valid and not _defer_contract_conflict(cur, l_pid, s_pid):
                                             if live_stale_pa:
                                                 # P1-3: Delete the single stale PitchAPI alias (e.g. 'Mariano Moreno') BEFORE merge
                                                 # so _merge_player_full does not publish it onto the survivor!
@@ -8115,7 +8154,7 @@ def _repair_player_ownership_impl(
                                             still_valid4 = _pass4_pair_eligible(l_ro, l_rpo, live_same4, live_meas4, live_eq4, live_diff4)
                                         # PN-69: Confirmed same-player Pass 4 merge no longer defers on conflicting
                                         # first_z grades; survivor po_pid's published first_z wins in Pass 6!
-                                        if still_valid4:
+                                        if still_valid4 and not _defer_contract_conflict(cur, o_pid, po_pid):
                                             if keep_key == ko:
                                                 cur.execute(
                                                     "UPDATE core.provider_ids SET is_current = false, updated_at = now() WHERE entity_type='player' AND provider='opta' AND entity_id=%s AND is_current",
@@ -10602,7 +10641,7 @@ def merge_reep_zero_fact_stubs(
     pending_assets: list[str] = []
     for o_pid, stub_pid, okey, tm_key in unique_pairs:
         ok_pre, _, _ = _stub_pair_passes_gates(conn, o_pid, stub_pid, okey, tm_key)
-        if not ok_pre:
+        if not ok_pre or (dry_run and _defer_contract_conflict(conn, o_pid, stub_pid, dry_run=True)):
             summary["skipped"] += 1
             continue
         if dry_run:
@@ -10632,7 +10671,7 @@ def merge_reep_zero_fact_stubs(
                             need_m_relock = True
                         else:
                             ok_live, fill_dob, live_rid = _stub_pair_passes_gates(cur, o_pid, stub_pid, okey, tm_key)
-                            if not ok_live or not live_rid:
+                            if not ok_live or not live_rid or _defer_contract_conflict(cur, o_pid, stub_pid):
                                 tx_skipped_st = True
                             else:
                                 dup_by_s = _merge_player_full(
@@ -10946,6 +10985,13 @@ def merge_reep_zero_fact_stubs(
     return summary
 
 
+def _existing_shot_credits(conn, sid, mid, attempts, players, holds):
+    """A replay may keep an existing credit on a disputed key. Never create one."""
+    from .shot_evidence import prior_credits
+    disputed = any(r[6] and holds.blocked(r[6], players.get(r[6])) for r in attempts)
+    return prior_credits(conn, sid, [mid]) if disputed else {}
+
+
 def _replay_opta_match_facts_from_parquets(
     conn,
     target_sm_omids: list[tuple[int, int, str]],
@@ -10973,6 +11019,7 @@ def _replay_opta_match_facts_from_parquets(
     and keeps `dry_run=True` 100% parity with live (including unresolved `player_id IS NULL` actions).
     """
     from .ingest import (
+        _bump_matches_tx,
         _bump_shots_invalidation_tx,
         _replace_matches,
         _map_event_type,
@@ -11224,6 +11271,10 @@ def _replay_opta_match_facts_from_parquets(
                                             ) as cp_in:
                                                 for crow in copy_rows:
                                                     cp_in.write_row(crow)
+                                        from .shot_evidence import reviewed_goal_owners
+                                        if omid_s in reviewed_goal_owners():
+                                            from .halves import recheck_replayed_goals
+                                            recheck_replayed_goals(conn, sid_i, mid_i)
                                         eds_ma = {int(m_r[0])} if m_r[0] is not None else set()
                                         cur.execute("UPDATE core.matches SET revision = revision + 1, updated_at = now() WHERE id = %s", (mid_i,))
                                         _bump_invalidation_tx(
@@ -11394,11 +11445,17 @@ def _replay_opta_match_facts_from_parquets(
                 )
             }
             if sh_omids:
+                from .native_identity import _identity_holds
+                from .shot_evidence import goal_action, same_credit, taker_label
+                holds = _identity_holds(conn, "player")
                 sh_rows_by_omid: dict[str, list[tuple]] = {}
+                missing_names = False
 
                 def _scan_sh(p: Path):
+                    nonlocal missing_names
                     if not _has_req_cols(p, {"match_id", "team_id", "player_id", "event_id", "minute"}):
                         return
+                    missing_names = "player_name" not in pq.ParquetFile(p).schema_arrow.names
                     _, rows, _ = _scan_opta_shots_for_omids(p, dict.fromkeys(sh_omids))
                     sh_rows_by_omid.update(rows)
 
@@ -11416,18 +11473,23 @@ def _replay_opta_match_facts_from_parquets(
                             continue
                         if dry_run and _replay_key_error(conn, sid_i, mid_i, raw_sh, shots=True):
                             continue
+                        credits = _existing_shot_credits(conn, sid_i, mid_i, raw_sh, opta_players, holds)
                         sim_pids: set[int] = set()
                         ins_sh: list[tuple] = []
                         sn = 0
-                        for _mo, sec, eid, otid, _half, mn, op_p, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog in raw_sh:
+                        for _mo, sec, eid, otid, _half, mn, op_p, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog, name in raw_sh:
                             vtid = opta_teams.get(otid) if otid else None
                             vpid = opta_players.get(op_p) if op_p else None
+                            if op_p and holds.blocked(op_p, vpid):
+                                if not same_credit(credits.get((mid_i, eid)), vpid, vtid, mn, sec, out_v):
+                                    vpid = None
                             if vpid is not None:
                                 sim_pids.add(vpid)
                             sn += 1
                             ins_sh.append((
                                 sid_i, mid_i, vtid, sn, eid, sec, mn,
                                 vpid, sx, sy, xg, xgot, isot, gy, gz, out_v, sit_v, bp, iblk, iog,
+                                None if vpid is not None else (otid, op_p, name),
                             ))
                         if dry_run:
                             result["simulated_shots_by_sm"][(sid_i, mid_i)] = sim_pids
@@ -11459,6 +11521,8 @@ def _replay_opta_match_facts_from_parquets(
                                         continue
                                     if _replay_key_error(cur, sid_i, mid_i, raw_sh, shots=True):
                                         continue
+                                    if credits != _existing_shot_credits(cur, sid_i, mid_i, raw_sh, opta_players, holds):
+                                        continue
                                     old_sh_pids = {
                                         int(p)
                                         for r in cur.execute(
@@ -11470,22 +11534,32 @@ def _replay_opta_match_facts_from_parquets(
                                     kept_sh = KeptHalves(cur, [(sid_i, mid_i)], "shots")
                                     halves_sh = kept_sh.shots(mid_i, [
                                         (sr[4], Row("shot", sr[6], sr[5], sr[2], sr[7], None, sr[16] == "penalty", sr[15] == "goal",
-                                                    outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
+                                                    own=sr[19], outcome=sr[15], x=sr[8], y=sr[9])) for sr in ins_sh])
                                     if by_order and mid_i not in kept_sh.attested:
                                         halves_sh = [known or by_order.get(sr[4]) for sr, known in zip(ins_sh, halves_sh)]
-                                    _replace_matches(
+                                    report = kept_sh.reviewed.get(mid_i)
+                                    labels_only = set()
+                                    _, changes = _replace_matches(
                                         conn, "shots",
                                         ["season_id", "match_id", "shot_no", "team_id", "provider_shot_key", "period", "minute", "second",
                                          "player_id", "x", "y", "xg", "xgot", "is_on_target", "goal_crossed_y", "goal_crossed_z",
-                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal"],
-                                        [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:])
+                                         "outcome", "situation", "body_part", "is_blocked", "is_own_goal",
+                                         "reported_player_name", "reviewed_scorer", "reported_player_key"],
+                                        [(sr[0], sr[1], sr[3], sr[2], sr[4], per_sh, sr[6], sr[5], *sr[7:20],
+                                          *taker_label(sr[20], report, sr[4], sr[2], sr[6], sr[5], per_sh,
+                                                       sr[15], sr[19], sr[8], sr[9], action=goal_action(kept_sh.raw_shots.get(mid_i), sr[4])),
+                                          sr[20][1] if sr[20] else None)
                                          for sr, per_sh in zip(ins_sh, halves_sh)],
                                         rejects_joined_shot=kept_sh.rejects_joined_shot,
+                                        labels_only=labels_only, preserve_missing_names=missing_names,
                                     )
                                     # Record shots agg.shot_xg invalidation & bump revision atomically INSIDE the locked tx!
-                                    _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")
+                                    if changes:
+                                        _bump_shots_invalidation_tx(conn, [(sid_i, mid_i)], asset_prefix="replay_shots")
+                                    elif labels_only:
+                                        _bump_matches_tx(conn, {mid_i}, calculate=set())
                                     all_sh_pids = old_sh_pids | sim_pids
-                                    if all_sh_pids:
+                                    if changes and all_sh_pids:
                                         _bump_invalidation_tx(cur, pids=all_sh_pids, mids=set(), eds=set(), queue_dirty=False)
                                     committed_sh = True
                             if committed_sh:
@@ -13095,6 +13169,9 @@ def repair_pitchapi_lineup_duplicates(
                 canon_pid, dup_pid = p1, p2
             else:
                 canon_pid, dup_pid = p2, p1
+            if dry_run and _defer_contract_conflict(conn, dup_pid, canon_pid, dry_run=True):
+                summary["pairs_skipped_guard"] += 1
+                continue
             approved.append((dup_pid, canon_pid, same_sh, p1, p2))
             used_pids.add(p1)
             used_pids.add(p2)
@@ -13216,6 +13293,8 @@ def repair_pitchapi_lineup_duplicates(
                             ).fetchone()[0]:
                                 break
 
+                            if _defer_contract_conflict(cur, dup_pid, canon_pid):
+                                break
                             pref_dup_opta = ("opta" in live_keys_by_p[dup_pid] and "opta" not in live_keys_by_p[canon_pid])
                             by_s = _merge_player_full(
                                 cur, dup_pid, canon_pid, other_core_ops_fks,

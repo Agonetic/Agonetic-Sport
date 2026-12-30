@@ -410,7 +410,7 @@ function keyringOf(env) {
 /**
  * The front from its environment (the Lambda entry). A missing or invalid setting makes every
  * request answer 503 NOT_CONFIGURED, and the cold start logs the names of the faulty settings
- * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, mailFetch, clock, log } for tests.
+ * (never their values). `deps`: { invoke, fetchJwks, neon, neonFetch, billing, stripeFetch, stripePauseMs, mailFetch, clock, log } for tests.
  */
 export function createFrontFromEnv(env, deps = {}) {
   const log = deps.log ?? (() => {});
@@ -439,7 +439,7 @@ export function createFrontFromEnv(env, deps = {}) {
   // Payments alone close when their settings are wrong: sign-in and the plans already paid go on.
   let billing = deps.billing ?? null;
   try {
-    billing ??= stripeFromEnv(env, { store, log, ...(deps.stripeFetch && { fetch: deps.stripeFetch }), ...(deps.clock && { clock: deps.clock }) });
+    billing ??= stripeFromEnv(env, { store, log, ...(deps.stripeFetch && { fetch: deps.stripeFetch, pauseMs: deps.stripePauseMs }), ...(deps.clock && { clock: deps.clock }) });
     if (!billing) log(JSON.stringify({ configuration: "no Stripe key: payments answer 503 PAYMENTS_UNAVAILABLE" }));
   } catch (error) {
     log(JSON.stringify({ configuration: "payments closed", problem: error.message }));

@@ -77,16 +77,21 @@ export function askMatchPage(url, timeout) {
     });
 }
 
-/** Says that the page of this match opens: its reads take their parts. Asks nothing by itself. */
-export function expectMatchPage(manifest, match) {
-  const url = globalThis.window && matchPageUrl(manifest, match);
+/** Says that the page of this answer opens: its reads, `paths` and those that `more` tells, take their parts. Asks nothing
+ * by itself. */
+export function expectPage(url, paths, more) {
   const held = globalThis.window?.__vegaMatchPage;
-  if (!url || (held?.url === url && held.left)) return;
+  if (!globalThis.window || (held?.url === url && held.left)) return;
   window.__vegaMatchPage = {
     url,
     answer: held?.url === url ? held.answer : null,
-    left: new Map(matchPageParts(match.id).map((part) => [apiUrl(part), part])),
+    left: new Map(paths.map((part) => [apiUrl(part), part])),
+    more,
   };
+}
+export function expectMatchPage(manifest, match) {
+  const url = matchPageUrl(manifest, match);
+  if (url) expectPage(url, matchPageParts(match.id));
 }
 
 /** What « Résumé » draws, 16 KB compressed. Each player's figures, 135 KB, are left to the page's one answer. */

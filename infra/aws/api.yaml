@@ -287,7 +287,7 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
@@ -299,7 +299,7 @@ Resources:
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.page players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '
@@ -375,7 +375,7 @@ Resources:
           'archives.index assets club-facts clubs.europe clubs.europe.matches clubs.europe.summary ' +
           'coach-portrait competitions cup-index cup-snapshot cup-table cups.edition cups.index ' +
           'dashboard.manifest fixtures fixtures.season forecasts.live forecasts.match forecasts.odds forecasts.season ' +
-          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id player-form player-honours ' +
+          'forecasts.signing forecasts.signing-example forecasts.swap health league-history matchdays nations ops.status ops.home-snapshots.0 ops.home-snapshots.1 ops.home-snapshots.2 ops.home-snapshots.3 ops.home-snapshots.4 ops.match-pages.id ops.player-pages.id player-form player-honours ' +
           'player-market-values rankings.associations rankings.award ' +
           'rankings.award.player rankings.breakouts rankings.club rankings.fates ' +
           'rankings.leagues rankings.level rankings.level.history rankings.level.player rankings.match ' +
@@ -387,7 +387,7 @@ Resources:
           'matches.id.stats matches.id.players matches.id.players.halves matches.id.players.display ' +
           'matches.id.momentum matches.id.territory matches.id.advanced matches.id.advanced.players matches.id.advanced.network matches.id.advanced.actions ' +
           'matches.id.heatmaps matches.id.h2h players.id players.id.actions players.id.faced ' +
-          'players.id.halves players.id.injuries players.id.partners players.id.passes players.id.physical players.id.return ' +
+          'players.id.halves players.id.injuries players.id.page players.id.partners players.id.passes players.id.physical players.id.return ' +
           'players.id.similar players.id.style players.id.transfers teams.id teams.id.absences ' +
           'teams.id.age-profile teams.id.depth teams.id.passing teams.id.similar teams.id.squad teams.id.substitutions ' +
           'nations.id nations.lines worldcup.matches.id live.config live.scores live.matches.id '

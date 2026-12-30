@@ -28,6 +28,10 @@ import {
   matchPageResources,
 } from "../services/match-page-reads.js";
 import { matchResourceKey } from "../services/match-resources.js";
+import {
+  playerPageParts,
+  playerPagePath,
+} from "../services/player-page-reads.js";
 import { finishedAppearances } from "../services/season-player.js";
 import { isNationalTeamCompetition } from "../services/player-team-seasons.js";
 import { API_ORIGIN } from "../api-origin.js";
@@ -100,6 +104,8 @@ const MATCH_PAGE_READ = Object.freeze({
   keptS: 3600,
   revalidate: 60,
 });
+/** A player's: one light read, or his page makes its own reads after it. */
+const PLAYER_PAGE_WAIT_MS = 500;
 /** How long a club's text waits for the points its league took, when none are kept. */
 const TAKEN_WAIT_MS = 1000;
 
@@ -509,26 +515,56 @@ export async function prepareEntityBootstrap(
               actorTimes.set(key, Math.min(actorTimes.get(key) ?? now, at));
             },
           });
-        const optimisticReadPromise = quiet(readActor(optimisticQuery));
+        // What a player's page reads first, in one answer kept ready for the season in progress. A read it has no part for
+        // is made at its own address, after it.
+        let wholeAt = now;
+        const whole =
+          kind === "player" &&
+          optimisticSeason >= currentSeason(new Date(now)) &&
+          within(
+            readJson(`${playerPagePath(id, optimisticSeason)}&first=1`, {
+              revalidate: 60,
+              signal: budget,
+              onReadAt: (at) => (wholeAt = Math.min(wholeAt, at)),
+            }),
+            PLAYER_PAGE_WAIT_MS,
+          );
+        // `read` when the answer has no part for `path`; null for a part that is a 404.
+        const partOr = async (path, read, onPart) => {
+          const part = whole && (await whole)?.data?.parts?.[path];
+          if (!part) return quiet(read());
+          if (part.status !== 200) return null;
+          onPart?.();
+          return part.body;
+        };
+        const optimisticReadPromise = partOr(
+          playerPageParts(id, optimisticSeason)[0],
+          () => readActor(optimisticQuery),
+          () => actorTimes.set(optimisticQuery, wholeAt),
+        );
         // A cached HTTP response can predate the static page that uses it.
         const resourceTimes = {};
         const readPlayer = (key, path) =>
-          quiet(
-            readJson(path, {
-              revalidate: 300,
-              signal: budget,
-              onHeaders(headers) {
-                const date = Date.parse(headers.get("date"));
-                const age = Number(headers.get("age") || 0);
-                if (Number.isFinite(date) && Number.isFinite(age) && age >= 0)
-                  resourceTimes[key] = Math.min(date, now - age * 1000);
-              },
-            }),
+          partOr(
+            path,
+            () =>
+              readJson(path, {
+                revalidate: 300,
+                signal: budget,
+                onHeaders(headers) {
+                  const date = Date.parse(headers.get("date"));
+                  const age = Number(headers.get("age") || 0);
+                  if (Number.isFinite(date) && Number.isFinite(age) && age >= 0)
+                    resourceTimes[key] = Math.min(date, now - age * 1000);
+                },
+              }),
+            () => (resourceTimes[key] = wholeAt),
           );
         const readLevel = (season) =>
           readPlayer(
             playerLevelKey(season, id),
-            `/api/rankings/level/player?${compactQuery({ season, player: id })}`,
+            // Written as the browser does: the kept answer's part goes by its address.
+            `/api/rankings/level/player?${new URLSearchParams({ season, player: id })}`,
           );
         const extraPromises =
           kind === "player"
@@ -539,11 +575,13 @@ export async function prepareEntityBootstrap(
                 ),
                 readLevel(optimisticSeason),
                 // His seasons and their competitions: whether his nation's pill is to come (PlayerScoutRail).
-                quiet(
-                  readJson(
-                    `/api/scouting/routes?${compactQuery({ player: id })}`,
-                    { revalidate: 300, signal: budget },
-                  ),
+                partOr(
+                  `/api/scouting/routes?${compactQuery({ player: id })}`,
+                  () =>
+                    readJson(
+                      `/api/scouting/routes?${compactQuery({ player: id })}`,
+                      { revalidate: 300, signal: budget },
+                    ),
                 ),
               ]
             : [

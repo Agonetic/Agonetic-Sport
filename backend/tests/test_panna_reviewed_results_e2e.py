@@ -217,6 +217,34 @@ class ReviewedResults(unittest.TestCase):
         self.assertEqual(self.snapshot(), done)
         self.assertEqual(done[2:4], before[2:4])
 
+    def test_a_replacement_goal_cannot_inherit_the_credit_of_its_predecessor(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic
+
+        mid, h, *_ = self.bdin_events()
+        preview = self.command("--dry-run")
+        self.assertGreater(preview["events"], 0)
+        # A concurrent correction is still uncommitted as the collector starts.
+        # It replaces the corroborated action in the very same slot on the sheet.
+        with ThreadPoolExecutor(1) as pool:
+            with self.db.transaction():
+                self.x("""UPDATE core.match_events SET minute=51,player_id=NULL
+                          WHERE season_id=2023 AND match_id=%s AND seq=1""", (mid,))
+                before = self.snapshot()
+                job = pool.submit(self.apply, preview, status="changed")
+                deadline = monotonic() + 15
+                while not job.done() and monotonic() < deadline:
+                    if self.x("""SELECT EXISTS (SELECT 1 FROM pg_locks
+                                 WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))""").fetchone()[0]:
+                        break
+                else:
+                    self.fail("the collector did not meet the writer of the new event")
+            job.result(timeout=30)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.x("""SELECT minute, team_id, is_own_goal FROM core.match_events
+                                 WHERE season_id=2023 AND match_id=%s AND seq=1""", (mid,)).fetchone(),
+                         (51, h, False))
+
     def test_an_own_goal_does_not_move_its_author_to_the_opposition(self):
         mid, h, a, p1, p2 = self.bdin_events()
         self.apply(self.command("--dry-run"))
